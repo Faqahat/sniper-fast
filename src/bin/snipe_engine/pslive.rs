@@ -163,6 +163,9 @@ const B43FLAGS: [&str; 12] = ["--presend-live-reroute", "--presend-live-single-t
     "--presend-live-exit-lots", "--presend-live-exit-lots-ab", "--presend-live-exit-lots-kinds", "--presend-live-lot2-cu-price-micro", "--presend-live-timer-sell-cu-price-micro",
     "--presend-live-timer-sell-ab", "--presend-live-exit-ab"];
 
+/// dip44 FARM FLOOR shadow (LOG ONLY; ps44_farm.rs): its flags (each needs --presend-live; the hub file / fund mode need --presend-live-farm-log on)
+const F44FLAGS: [&str; 3] = ["--presend-live-farm-log", "--presend-live-farm-hubs", "--presend-live-farm-fund"];
+
 const RFLAGS: [&str; 5] = ["--presend-live-rearm", "--presend-live-rearm-size-sol", "--presend-live-rearm-gap-slots", "--presend-live-rearm-quiet-stop",
     "--presend-live-rearm-r5-skip"];
 
@@ -237,6 +240,10 @@ pub mod ps43_guard;
 // dip42 Q1: the quiet-token fresh-wallet big-buy reactive trigger as a shadow log (LOG ONLY, its own thread; off unless --q1-log on)
 #[path = "psq1.rs"]
 pub mod psq1;
+
+// dip44 FARM FLOOR shadow: the 5aK4 farm's floor buy as a virtual standing order (LOG ONLY, its own thread; off unless --presend-live-farm-log on)
+#[path = "ps44_farm.rs"]
+pub mod ps44_farm;
 
 // dip43 Builder A: the feed-stall watchdog / dead-man (ps43_stall.rs) and the safety / control / shadow items (ps43.rs); off / log by default
 #[path = "ps43_stall.rs"]
@@ -534,6 +541,8 @@ pub struct Cfg {
     pub f2: Option<psfam2::F2Cfg>,
     /// dip42 Q1 (LOG ONLY; None = off): --q1-log on, --q1-bots FILE, --q1-fresh-state FILE and the rule's thresholds (psq1.rs)
     pub q1: Option<psq1::Q1Cfg>,
+    /// dip44 FARM FLOOR shadow (LOG ONLY; None = off, the default): --presend-live-farm-log on, --presend-live-farm-hubs FILE, --presend-live-farm-fund
+    pub farm: Option<ps44_farm::FarmCfg>,
     /// dip43 Builder A's options (ps43.rs; all off / log by default)
     pub c43: ps43::Cfg43,
     /// dip43 BUILDER B's items (ps43_b.rs; Default = all off = dip42)
@@ -573,7 +582,7 @@ impl Cfg {
         // dip43 B: its flags need --presend-live too
         ps43_b::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(F44FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -703,6 +712,8 @@ impl Cfg {
             // dip42 (LOG ONLY; set below)
             f2: None,
             q1: None,
+            // dip44 (LOG ONLY; set below)
+            farm: None,
             // dip43 (ps43.rs)
             c43: ps43::Cfg43::parse(argv)?,
             // dip43 B (every item off unless its flag)
@@ -742,6 +753,14 @@ impl Cfg {
             c.q1 = Some(psq1::Q1Cfg { min_sol: (min_sol * 1e9).round() as u64, age, bot_slots, dip_slots, fresh_max: fresh_max as u32, gap, size: (size * 1e9).round() as u64,
                 fresh_ns: (hours * 3.6e12).round() as u64, bots, state: arg("--q1-fresh-state"), fam: f2_wallets });
         }
+        // dip44 FARM FLOOR (LOG ONLY; off unless --presend-live-farm-log on): every value given; the others need the switch; the resolver path needs
+        // dip38's resolver (--presend-live-insider-log on) unless --presend-live-farm-fund off
+        for f in F44FLAGS { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
+        if onoff("--presend-live-farm-log", false)? {
+            let fund = match arg("--presend-live-farm-fund") { Some(v) => ps44_farm::FundMode::parse(&v)?, None if c.insider_log => ps44_farm::FundMode::Core, None => ps44_farm::FundMode::Off };
+            if fund != ps44_farm::FundMode::Off && !c.insider_log { bail!("--presend-live-farm-fund {} needs --presend-live-insider-log on (dip38's funding resolver answers it); or --presend-live-farm-fund off", fund.s()); }
+            c.farm = Some(ps44_farm::FarmCfg { hubs: arg("--presend-live-farm-hubs"), fund });
+        } else if let Some(f) = F44FLAGS[1..].iter().find(|f| has(f)) { bail!("{f} needs --presend-live-farm-log on"); }
         // dip41: every value given; the state / the tier's flags need the ledger
         for f in DLFLAGS { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
         if !c.dl_on { if let Some(f) = DLFLAGS[1..].iter().find(|f| has(f)) { bail!("{f} needs --presend-live-dumper-ledger on"); } }
@@ -1013,6 +1032,8 @@ impl Cfg {
         // dip42: only when on (off: dip41's record)
         if let Some(f) = &self.f2 { j["fam2"] = f.json(); }
         if let Some(q) = &self.q1 { j["q1"] = q.json(); }
+        // dip44: only when on (off: dip43's record)
+        if let Some(f) = &self.farm { j["farm"] = f.json(); }
         // dip43: only when an option is given (off: dip42's record)
         if self.c43.any() { j["dip43"] = self.c43.json(); }
         // dip43 B: only when an item is on (off: dip42's record)
@@ -2340,6 +2361,8 @@ pub struct PsLive {
     f2: Option<psfam2::Fam2>,
     /// dip42 Q1 (LOG ONLY): the handle of its thread (None = off, the default; psq1.rs)
     q1: Option<psq1::Q1Tap>,
+    /// dip44 FARM FLOOR shadow (LOG ONLY): the handle of its thread (None = off, the default; ps44_farm.rs)
+    farm: Option<ps44_farm::FarmTap>,
     /// dip43 Builder A's state (ps43.rs; idle by default)
     d43: ps43::D43,
     /// dip43 B: the lots exits under way, the lots mode, counters (empty with its flags off)
@@ -2422,6 +2445,8 @@ impl PsLive {
                 f.cfg.wallets.iter().map(|w| b58(w)[..8].to_string()).collect::<Vec<_>>().join(", "), f.cfg.slots);
         }
         let q1 = cfg.q1.clone().map(|c| psq1::Q1Tap::start(c, user, &out, false));
+        // dip44 (LOG ONLY; None with it off): the farm shadow's own thread (its hub file read, its start record)
+        let farm = cfg.farm.clone().map(|c| ps44_farm::FarmTap::start(c, cfg.insider_log, &out, false));
         arbx::feeds::own_fail_watch(user);
         // dip32: the creator histories' preload (the offline seed / the last run's state)
         if let Some(p) = &cfg.cr_state {
@@ -2579,7 +2604,7 @@ impl PsLive {
             st: Stats::default(), out, thread: Some(thread), user, key, rpc: rpc.clone(), path: Some(path.clone()), mtx, allow_holder, stopped: None, stopped_at: None,
             q: None, pid: 0, atas: FxHashMap::default(), quiet: FxHashMap::default(), ends: FxHashMap::default(), retry: Vec::new(), reading: FxHashMap::default(),
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
-            fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1,
+            fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, farm,
             d43: Default::default(), b43: ps43_b::B43St::default() };
         if let Some(r) = qrec { p.rec(r); }
         // dip37: the ledgers' control file decides the start modes (nothing without it)
@@ -2826,6 +2851,8 @@ impl PsLive {
         for c in &x.creates { self.det.create(c.mint, a.slot, c.creator, c.user, x.mayhem); }
         // dip42 Q1 (log-only): the creates to its thread (nothing with it off)
         if let Some(q) = self.q1.as_mut() { for c in &x.creates { q.create(c.mint, a.slot, x.mayhem); } }
+        // dip44 (log-only): the tx to the farm shadow's thread; its creates' payers asked for their funding chain (nothing with it off)
+        if self.farm.is_some() { self.farm_exec(a, x); }
         // dip38: the launchers (the create tx's fee payer; nothing with the blocklist's launcher match and the logs off)
         if !x.creates.is_empty() && self.l38_launch_on() { self.l38_creates(&x.creates, a.tx.keys.first().copied(), a.slot); }
         // dip36 (log-only): FP-NOBOT's chain store takes the creates, then the trades, before any trigger decision (nothing without the flag)
@@ -4360,7 +4387,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.status43() + &self.b43_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.farm.as_ref().map(|f| f.status()).unwrap_or_default() + &self.status43() + &self.b43_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -4545,6 +4572,8 @@ impl PsLive {
         // dip42: only with them on (Q1: its thread saves the wallet history and answers)
         if let Some(j) = self.f2_finish() { fin["fam2"] = j; }
         if let Some(j) = self.q1.as_mut().and_then(|q| q.finish()) { fin["q1"] = j; }
+        // dip44: only with it on
+        if let Some(j) = self.farm.as_mut().and_then(|f| f.finish()) { fin["farm"] = j; }
         // dip43: only when an option is given / something happened (the exit shadows still open are written)
         if let Some(j) = self.finish43() { fin["dip43"] = j; }
         // dip43 B: only with an item on
@@ -4705,6 +4734,8 @@ impl PsLive {
         // dip42: FAM2's book; Q1 inline (every message handled at once; no thread)
         let f2 = cfg.f2.clone().map(psfam2::Fam2::new);
         let q1 = cfg.q1.clone().map(|c| psq1::Q1Tap::start(c, user, &out, true));
+        // dip44: the farm shadow inline
+        let farm = cfg.farm.clone().map(|c| ps44_farm::FarmTap::start(c, cfg.insider_log, &out, true));
         // dip38: the anti-bait log with the tests' queue (no task, no RPC)
         let l38 = pslog38::L38::new(&cfg, None).unwrap();
         let (atx, arx) = crossbeam_channel::unbounded();
@@ -4729,7 +4760,7 @@ impl PsLive {
             // clock; the tests set its lists
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
-            fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, d43: Default::default(),
+            fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, farm, d43: Default::default(),
             b43: ps43_b::B43St::default() }, atx, orx)
     }
 
@@ -4845,6 +4876,10 @@ mod dip42_tests;
 #[cfg(test)]
 #[path = "dip43a_tests.rs"]
 mod dip43a_tests;
+// dip44 (11-11 PKT): the FARM FLOOR shadow (ps44_farm.rs; LOG ONLY, off by default = dip43d)
+#[cfg(test)]
+#[path = "dip44_tests.rs"]
+mod dip44_tests;
 
 // dip43 BUILDER B (11-10): cap / re-route / single token / skip clients, fee tier, two-lot exit, cheap timer sells, window start
 // (ps43_b.rs); off by default = dip42

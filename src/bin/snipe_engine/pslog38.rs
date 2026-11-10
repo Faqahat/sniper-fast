@@ -507,11 +507,17 @@ impl PsLive {
                 r["ms"] = ((ms * 10.0).round() / 10.0).into();
                 r["calls"] = calls.into();
                 self.rec(r);
+                // dip44 (log-only): a chain the farm shadow waits for (nothing with it off)
+                if let Some(f) = self.farm.as_mut().filter(|f| f.pending.contains(&w)) { f.fund(w, Some(c.clone()), arbx::feeds::clock::now_ns()); }
                 self.l38.chains.insert(w, c);
             }
             FundOut::Loaded(v, info) => {
                 let n = v.len();
-                for (k, c) in v { self.l38.chains.insert(k, c); }
+                for (k, c) in v {
+                    // dip44 (log-only): a chain the farm shadow waits for
+                    if let Some(f) = self.farm.as_mut().filter(|f| f.pending.contains(&k)) { f.fund(k, Some(c.clone()), arbx::feeds::clock::now_ns()); }
+                    self.l38.chains.insert(k, c);
+                }
                 self.l38.st.loaded += n as u64;
                 let ok = !info.contains("NOT reloaded");
                 self.rec(serde_json::json!({"ev": "presend_live_fund_state", "ok": ok, "new": n, "info": info, "cached": self.l38.chains.len()}));
