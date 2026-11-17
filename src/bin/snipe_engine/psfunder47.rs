@@ -114,6 +114,8 @@ pub struct Funder {
     cache_q: VecDeque<Pk>,
     lined: FxHashSet<u64>,
     pub queued: u64, pub events: u64,
+    /// dip52 FUNDER BLOCK (false without it: nothing kept): the mints of the lookups cached since its last look
+    pub track: bool, pub fresh: Vec<Pk>,
 }
 
 /// one job: paced, looked up, sent back (a failed lookup: counted, the wallet may be asked again)
@@ -138,7 +140,7 @@ impl Funder {
     pub fn idle() -> Funder {
         let (tx, rx) = crossbeam_channel::unbounded();
         Funder { sh: Arc::new(FuSh::default()), rx, tx, first: FxHashMap::default(), asked: FxHashMap::default(), cache: FxHashMap::default(), cache_q: VecDeque::new(),
-            lined: FxHashSet::default(), queued: 0, events: 0 }
+            lined: FxHashSet::default(), queued: 0, events: 0, track: false, fresh: Vec::new() }
     }
     /// the workers on `url` (never printed)
     pub fn start(url: String, rps: u32) -> Funder {
@@ -160,9 +162,10 @@ impl Funder {
     }
     /// the tests: every queued job through `src` now
     pub fn pump(&mut self, src: &Src) { while work(&self.sh, src, Duration::ZERO, &self.tx) {} }
-    fn drain(&mut self) {
+    pub(super) fn drain(&mut self) {
         while let Ok((w, r)) = self.rx.try_recv() {
             if !r.ok { self.asked.remove(&w); continue; }
+            if self.track && self.fresh.len() < QUEUE_MAX { self.fresh.push(r.mint); }
             if self.cache.insert(w, r).is_none() { self.cache_q.push_back(w); }
             while self.cache_q.len() > CACHE_MAX { if let Some(o) = self.cache_q.pop_front() { self.cache.remove(&o); self.asked.remove(&o); } }
         }
