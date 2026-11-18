@@ -1,0 +1,1 @@
+parity: 250000 rows; max |Rust - sklearn| 0.000e0 mSOL; bit-exact 250000 (100.0000%); th30 decision agrees 250000 (100.0000%); th20 agrees 250000 (100.0000%); armed th30 sklearn 19031 Rust 19031; 3535 ns per score
