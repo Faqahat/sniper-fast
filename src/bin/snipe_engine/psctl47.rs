@@ -480,7 +480,9 @@ impl PsLive {
         self.sh.rf.set(s.rf, s.rf_live);
         self.sh.rg.set(s.rg, s.rg_slots, s.rg_live);
         if let Some(p) = self.cfg.ledger_ctl.clone() {
-            self.line(format!("DIP47 CONTROL KEYS ({p}): {} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", ")));
+            // dip52: with --presend-live-predl7 on the line names its key too (without the flag: dip51b's line)
+            self.line(format!("DIP47 CONTROL KEYS ({p}): {}{} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", "),
+                if self.pd7.is_some() { ", predl7 (dip52: off | log | live; absent = log)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -622,6 +624,8 @@ impl PsLive {
         put("funder_log", self.cfg.funder_log.into());
         // dip48: only when on (off: dip47's state, its hash unchanged)
         if self.cfg.flow_log { put("flow_log", true.into()); }
+        // dip52: only with the flag (without it: dip51b's state, its hash unchanged)
+        if let Some(d) = self.pd7.as_ref() { put(ps52_predl7::KEY, d.mode.s().into()); }
         // start-only settings that decide
         put("guard", self.cfg.g43.as_ref().map_or(off(), |g| serde_json::json!({"mode": if g.mode == ps43_guard::Mode::Holders { "holders" } else { "deadline" },
             "holders": format!("{}:{}:{}:{}", g.n, g.theta, g.max_leavers, g.min_pct), "ab": g.ab})));

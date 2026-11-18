@@ -290,6 +290,13 @@ pub mod psrival49;
 pub mod ps51;
 /// dip51 flags (here, not in ps51.rs: check_flags reads every "--flag" literal of this file's source; r94 start refused them)
 pub const D51FLAGS: [&str; 2] = ["--presend-live-front", "--presend-live-front-kinds"];
+// dip52 PRE-DL7: the frozen holder-dump arm rule as a third arm kind "predl7" (off unless --presend-live-predl7 on; the control key
+// "predl7": off | log | live, log at the start)
+#[path = "ps52_predl7.rs"]
+pub mod ps52_predl7;
+/// dip52 flags (here, not in ps52_predl7.rs: check_flags reads every "--flag" literal of this file's source)
+pub const D52FLAGS: [&str; 6] = ["--presend-live-predl7", "--presend-live-predl7-size-sol", "--presend-live-predl7-state", "--presend-live-predl7-preload", "--presend-live-predl7-k",
+    "--presend-live-predl7-unguarded"];
 const D49FLAGS: [&str; 6] = ["--presend-live-rival-gate", "--presend-live-rival-gate-mode", "--presend-live-rival-gate-slots", "--presend-live-fresh-skip-ra-def",
     "--presend-live-devage-rpc", "--presend-live-devage-fallback"];
 
@@ -591,6 +598,8 @@ pub struct Cfg {
     pub b43: ps43_b::B43Cfg,
     /// dip51 dense front (off: D51Cfg::default() with front None)
     pub d51: ps51::D51Cfg,
+    /// dip52 PRE-DL7 (off: Pd7Cfg::off(); nothing of it runs)
+    pub pd7: ps52_predl7::Pd7Cfg,
     /// dip43 C2 snipe-guard (None = off, the default: the Lighthouse deadline as dip42)
     pub g43: Option<ps43_guard::G43>,
     /// dip46 probe tries + filter A/B (psprobe46.rs; Default = off = dip43g)
@@ -673,7 +682,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -811,6 +820,8 @@ impl Cfg {
             // dip43 B (every item off unless its flag)
             b43: ps43_b::B43Cfg::from_argv(argv)?,
             d51: ps51::D51Cfg::from_argv(argv, arg_u64("--presend-live-k", 4))?,
+            // dip52 (off unless --presend-live-predl7 on)
+            pd7: ps52_predl7::Pd7Cfg::from_argv(argv, &D52FLAGS, spend, cap, live)?,
             // dip43 C2 (set below)
             g43: None,
             // dip46 (every item off unless its flag)
@@ -1094,6 +1105,7 @@ impl Cfg {
             "whale_pct": self.whale_pct, "window_slots": self.window_slots, "live_ms": self.live_ms, "exit_slots": self.exit_slots, "exit_ms": self.exit_ms, "tp": self.tp, "sl": self.sl,
             "fail_fee": self.fail_fee(), "margin_ms": MARGIN_MS, "whale_sell_ms": WHALE_SELL_MS});
         if self.d51.front.is_some() { j["d51"] = self.d51.json(); }   // dip51: only when on (the no-flag records stay dip49c's)
+        if self.pd7.on { j["predl7"] = self.pd7.json(); }             // dip52: only when on (the no-flag records stay dip51b's)
         // dip20: only when a QUIET flag is on (flags off: dip19's record)
         if self.quiet.on() { j["quiet"] = self.quiet.json(); }
         // dip23: only with the v2 log flag
@@ -1256,7 +1268,9 @@ struct SWin { id: u64, mint: Pk, launch: Launch, st_ns: u64, stop_ns: u64, en_sl
               /// dip47 re-arm fleet rule: the mint's fleet tries per slot, kept by the main loop (re-arm windows; zero otherwise)
               rfl: psrfleet47::FlSnap,
               /// dip49 RIVAL GATE: the T2 window's rival payers + dev age, kept by the main loop (off: a re-arm / wide window, the rule off)
-              rg: psrival49::RgSnap }
+              rg: psrival49::RgSnap,
+              /// dip52: Some = a PRE-DL7 window (its tries carry the rule's own limit); None = every other window (dip51b)
+              pd7: Option<ps52_predl7::Pd7W> }
 
 /// dip28: the deeper limit's holder threshold (% of supply)
 pub const DEEP_OB6: f32 = 6.0;
@@ -1508,6 +1522,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if probe.is_none() { ps43::cur_set(&sh.g43, w.id, slot); }
             // why not now (each counted); dip26: the same gate for every window (send_gate: unit-tested), at the window's own spend
             if let Some(why) = send_gate(&sh, sc.cfg.one_position, w.spend) { skp(&sh, probe, why); continue; }
+            // dip52 PRE-DL7 (None for every other window: nothing): the rule's own limit, decided before any rate token is taken (its cap, a
+            // dump too small now: not sent, counted)
+            let lim52 = match &w.pd7 { None => None, Some(x) => match ps52_predl7::att_limit(x, w.vsol, w.vtok, w.spend, w.fr) { Ok(v) => Some(v), Err(why) => { skp(&sh, probe, why); continue; } } };
             // dip46: a probe window's try: its first in this slot and a global probe token
             if probe.is_some() && !s46.want_win(&sh.p46, w.id, slot, now) { continue; }
             let mut leak43: Option<&'static str> = None;
@@ -1571,7 +1588,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip39 BOT DEPTH: fewer than MIN listed bot wallets traded the mint in the last SLOTS slots (the window's copy, kept by the main
                 // loop: a count over <= 16 slots here) -> withheld (live) or counted (log); no good list: fail open (counted). Nothing with it off
-                bdv = sc.cfg.bd.as_ref().map(|g| psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm));
+                bdv = sc.cfg.bd.as_ref().filter(|_| w.pd7.is_none()).map(|g| psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm));
                 if let Some(v) = bdv.filter(|v| v.ok && v.block) {
                     let first = psbd::rec_due(&mut bd_last, w.id, slot);
                     if first == Some(true) { let c = if v.live { &sh.bd.wins_held } else { &sh.bd.wins_would }; c.fetch_add(1, Ordering::Relaxed); }
@@ -1619,7 +1636,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let r = &mut rs[ri];
             // dip28: the deeper limit while another big holder is in (off: dip27's drop)
             let drop = att_drop(&w, &sc.cfg);
-            let Some((min_out, lim, _)) = att_limit(&w, drop) else { skp(&sh, probe, "untradeable"); continue };
+            let Some((min_out, lim, _)) = lim52.or_else(|| att_limit(&w, drop)) else { skp(&sh, probe, "untradeable"); continue };
             // dip46: a probe signs the impossible min_out (the real try's stays in its record as would_min_out)
             let min_sig = if probe.is_some() { psprobe46::PROBE_MIN_OUT } else { min_out };
             // dip37: this attempt's CU limit / price / tip: its window's fee arm, the client rule on this attempt's leader (off: the run's own)
@@ -1677,6 +1694,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len()});
             // dip26: a re-arm window's attempt says so (T2 attempts: dip25's record)
             if w.rearm { rec["kind"] = "rearm".into(); }
+            // dip52: a PRE-DL7 window's try says so, with the reference it signed on
+            if let Some(x) = &w.pd7 { rec["kind"] = "predl7".into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal}); }
             // dip28: the drop used, only with the deeper limit on
             if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
             // dip37: only with the fee A/B on
@@ -2622,6 +2641,8 @@ pub struct PsLive {
     fl48: Option<psflow48::Flow48>,
     /// dip49 RIVAL GATE's main-loop side (None = off)
     rg49: Option<psrival49::Rg49>,
+    /// dip52 PRE-DL7 (None = off, the default; ps52_predl7.rs)
+    pd7: Option<ps52_predl7::Pd7>,
 }
 
 impl PsLive {
@@ -2868,7 +2889,10 @@ impl PsLive {
             q: None, pid: 0, atas: FxHashMap::default(), quiet: FxHashMap::default(), ends: FxHashMap::default(), retry: Vec::new(), reading: FxHashMap::default(),
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
-            d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None };
+            d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
+            pd7: None };
+        // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
+        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         if let Some(r) = qrec { p.rec(r); }
         // dip37: the ledgers' control file decides the start modes (nothing without it)
         p.ledger_ctl_open();
@@ -2884,6 +2908,8 @@ impl PsLive {
         p.b43_start();
         // dip46: the probe / A/B modes and the control file's "ab46" / "probe46" (a record only with its flags)
         p.p46_start();
+        // dip52: the rule's start record, its mode from the control file (nothing without the flag; before the filter state fv 0)
+        p.pd7_start();
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
         p.f47_start();
         // dip47 FUNDER-CLUSTER log (log only; None with the flag off)
@@ -3101,11 +3127,14 @@ impl PsLive {
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
         // dip26: a re-arm window's end goes to the re-arm's own counters and its record says so (T2 windows: dip25's)
         let re = self.rm.as_mut().and_then(|rm| rm.end(id, why));
-        let is_re = re.is_some();
+        // dip52: a PRE-DL7 window's end goes to its own counters too (None without the flag / for every other window)
+        let pd = self.pd7.as_mut().and_then(|d| d.end(id, why));
+        let is_re = re.is_some() || pd.is_some();
         if !is_re { *self.st.disarms.entry(why).or_default() += 1; }
         let mut r = serde_json::json!({"ev": "presend_live_disarm", "w": id, "mint": b58(&w.mint), "why": why, "t": arbx::feeds::clock::now_ns(), "trig_slot": w.trig_slot, "en_slot": w.en_slot,
             "slot": self.sh.slot.load(Ordering::Relaxed), "armed_ms": w.armed_at.elapsed().as_secs_f64() * 1e3, "attempts": w.sent, "filled": w.filled});
         if let Some(x) = re { r["kind"] = "rearm".into(); r["rearm"] = x; }
+        if let Some(x) = pd { r["kind"] = "predl7".into(); r["predl7"] = x; }
         // dip41: a wide window's end
         if let Some((k, v)) = self.wd.as_ref().and_then(|d| d.wins.get(&id)) { r["kind"] = k.key().into(); r[k.field()] = v.json(*k); }
         // dip29: a window that ran under the deeper limit and never filled: what the normal limit would have done (approx: the deepest
@@ -3256,7 +3285,8 @@ impl PsLive {
                         // dip46: a probe window stops as a real one would (nothing without probe windows)
                         if !self.p46.by_mint.is_empty() { self.p46_whale_sell(&e.mint, &whale); }
                         // dip26: never a re-arm window's (its own stops: rearm_trade)
-                        if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.rearm_w(*id)) {
+                        // dip52: nor a PRE-DL7 window's (its holder's sells are the rule's own: the window stops at half sold)
+                        if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.rearm_w(*id) && !self.pd7_w(*id)) {
                             if let Some(w) = self.wins.get_mut(&id) {
                                 if w.whale == whale && w.stop_at.is_none() {
                                     let at = Instant::now() + Duration::from_millis(WHALE_SELL_MS);
@@ -3304,7 +3334,8 @@ impl PsLive {
             // a pre-send position's exit on this price (take-profit / stop-loss: at once)
             if e.user != self.user {
                 if let Some(p) = self.pos.get_mut(&e.mint) {
-                    if p.exit.is_none() && p.tokens > 0 {
+                    // dip52: a PRE-DL7 position has no price exit (the rule's exit is its 1-slot timer)
+                    if p.exit.is_none() && p.tokens > 0 && !self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) {
                         let v = pl::value(e.vsol, e.vtok, p.tokens, t.fr(), p.spend);
                         // dip47: the position's take-profit / stop-loss at its opening (the start's without a tp / sl key)
                         let (_, tp, sl) = self.f47.px.get(&p.pid).copied().unwrap_or((self.cfg.exit_ms, self.cfg.tp, self.cfg.sl));
@@ -3320,6 +3351,8 @@ impl PsLive {
         }
         // dip43 A3 (--presend-live-tbal on): this tx's creates and post balances into the book (after its trades: a fill saw the state before it)
         if self.d43.book.is_some() { self.book43(a, x); }
+        // dip52 PRE-DL7: the rule on this tx, AFTER T2 / wide / re-arm decided on it (nothing without the flag / with the key "off")
+        if self.pd7.is_some() { self.pd7_exec(a, x, &launch_of, reactive_open); }
         self.tick(slot_now, first);
         self.st.us.add((t0.elapsed().as_secs_f64() * 1e6) as f32);
     }
@@ -3385,7 +3418,8 @@ impl PsLive {
             else if cs_hit && self.d43.g.create_slot { Some("create_slot") }
             else if ya_hit && self.d43.g.young_age { Some("young_age") }
             // dip26: a re-arm window armed on the token does not block a T2 trigger: the T2 window takes the token over (below)
-            else if self.armed.get(&t.mint).is_some_and(|id| !self.rearm_w(*id)) { Some("blocked_armed") }
+            // dip52: nor a PRE-DL7 window (it gives the token up, below)
+            else if self.armed.get(&t.mint).is_some_and(|id| !self.rearm_w(*id) && !self.pd7_w(*id)) { Some("blocked_armed") }
             else if self.pos.contains_key(&t.mint) || self.free_at.get(&t.mint).is_some_and(|f| Instant::now() < *f) { Some("blocked_position") }
             // dip19: our token account of the mint is still open (sold and kept open until no attempt can land, then closed; or an
             // UNSOLD retry holds it): every attempt would fail at its ATA create
@@ -3579,6 +3613,8 @@ impl PsLive {
         // dip26: the T2 window takes the token over: its armed re-arm window is disarmed "superseded", its waiting ones end (nothing
         // without the re-arm)
         if self.rm.is_some() { self.rearm_take_over(&t.mint); }
+        // dip52: an armed PRE-DL7 window on the token ends "superseded" (nothing without the flag)
+        self.pd7_take_over(&t.mint);
         self.launches.insert(t.mint, launch.clone());
         self.wid += 1;
         let id = self.wid;
@@ -3593,7 +3629,7 @@ impl PsLive {
         let fab = self.fab_assign(id);
         let sw = SWin { id, mint: t.mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol: t.vsol, vtok: t.vtok, fr: t.fr(), pos: t.pos(), pace: pl::Pace::with_front(st_ns, self.cfg.k, slot_ns, self.cfg.d51.front_for(false)), n: 0, done: false,
             spend, rearm: false, ob6: ob6_pct(&self.det, self.cfg.ann || self.cfg.deep_drop > 0.0, &t.mint, &whale, &self.user),
-            grd: grd_set(&self.det, self.cfg.ann, &t.mint, &self.user, t.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&t.mint), bd: self.bd_snap(&t.mint), g43: self.g43_set(&t.mint), p46: None, rfl: Default::default(), rg: self.rg49_snap(&t.mint, wide.is_none()) };
+            grd: grd_set(&self.det, self.cfg.ann, &t.mint, &self.user, t.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&t.mint), bd: self.bd_snap(&t.mint), g43: self.g43_set(&t.mint), p46: None, rfl: Default::default(), rg: self.rg49_snap(&t.mint, wide.is_none()), pd7: None };
         // dip49b: a failed dev-age lookup: one more at the trigger; its error text for the window's summary (nothing with the gate off)
         if wide.is_none() { if let Some(r) = self.rg49.as_mut() { r.trigger(&t.mint); if let Some(e) = r.err_of(&t.mint) { psrival49::Rg49::note_err(&self.sh.rg, id, e); } } }
         self.sh.wins.lock().unwrap().push(sw);
@@ -3714,6 +3750,8 @@ impl PsLive {
         if rearm { rec["kind"] = "rearm".into(); rec["spend"] = spend.into(); }
         // dip41: a wide window's fill (its size, the whale's ledger values at the arm)
         if let Some((k, v)) = self.wd_win(att.w) { rec["kind"] = k.key().into(); rec["spend"] = spend.into(); rec[k.field()] = v.json(k); }
+        // dip52: a PRE-DL7 window's fill (its size, its holder)
+        if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = "predl7".into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
         // dip38 PSM12-S1 (log only): the window's verdict at its arm (nothing with the log off)
         if let Some(j) = self.s1_fill(att.w, true) { rec["s1"] = j; }
         // dip39 (only with the gate on): the filling attempt's verdict at its send, the depth at the fill's slot
@@ -4168,6 +4206,8 @@ impl PsLive {
         let s1 = self.s1_fill(p.w, false);
         // dip41: a wide window's position (its record says so; the values kept until now are let go)
         let wd = self.wd.as_mut().and_then(|d| d.wins.remove(&p.w)).map(|(k, v)| (k.key(), k.field(), v.json(k)));
+        // dip52: a PRE-DL7 window's position (the same tag: "kind": "predl7")
+        let wd = wd.or_else(|| self.pd7_tag(p.w).map(|j| ("predl7", "predl7", j)));
         // dip42 (log-only): the fill's family view (None with the flag off)
         let f2 = self.f2_realized(p.w);
         self.exec(Cmd::Realized { pid: p.pid, w: p.w, mint: p.mint, buys, sells: p.sells.clone(), rearm: p.rearm, cr, ab, wh, hl, l38, s1, wd, f2 });
@@ -4369,7 +4409,9 @@ impl PsLive {
         let wall = self.wall43();
         let due: Vec<(Pk, &'static str)> = self.pos.values().filter(|p| p.exit.is_none()).filter_map(|p| {
             // dip43 B6: the position's ms timer (off: cfg.exit_ms, dip42); A2: the wall backstop (dead-man live only)
-            time_exit_due_w(slot_now, p.land.0, self.cfg.exit_slots, p.opened.elapsed().as_millis() as u64, self.b43_exit_ms(p.pid), wall).map(|w| (p.mint, w))
+            // dip52: a PRE-DL7 position's own slot timer (1 slot, no ms timer); every other position: the run's (dip51b)
+            let (xs, xms) = self.pd7_exit(p.w).unwrap_or_else(|| (self.cfg.exit_slots, self.b43_exit_ms(p.pid)));
+            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, wall).map(|w| (p.mint, w))
         }).collect();
         for (m, why) in due { self.exit(&m, why, slot_now, f64::NAN, arbx::feeds::clock::now_ns()); }
         if self.d43.blind.is_some() { self.deadman43(slot_now); }
@@ -4442,6 +4484,8 @@ impl PsLive {
         self.wh_tick(slot_now);
         // dip37: the holder ledger's state and the ledgers' control file (nothing without them)
         self.hl_tick(slot_now);
+        // dip52: the control key "predl7", the cap's flag, the list's save (nothing without the flag)
+        self.pd7_tick(slot_now);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -4807,7 +4851,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5002,6 +5046,8 @@ impl PsLive {
         if let Some(j) = self.b43_finish() { fin["b43"] = j; }
         // dip46: only with its flags (probe totals by kind, probe fees, the A/B's counts)
         if let Some(j) = self.finish46() { fin["dip46"] = j; }
+        // dip52: only with the flag (the open windows' records, the list's last save)
+        if let Some(j) = self.pd7_finish() { fin["predl7"] = j; }
         fin
     }
 
@@ -5184,9 +5230,12 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None };
+        // dip52: the rule without its saver thread (the tests save inline)
+        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip46: its modes (nothing with its flags off)
         p.p46_start();
+        p.pd7_start();
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
         p.f47_start();
         // dip47: the funder log without workers (the tests pump its queue)
@@ -5338,6 +5387,10 @@ mod dip49_tests;
 #[cfg(test)]
 #[path = "dip51_tests.rs"]
 mod dip51_tests;
+// dip52 tests: PRE-DL7 (the list, the arm rule, the limit, the windows, the cap, the control key, off = dip51b)
+#[cfg(test)]
+#[path = "dip52_tests.rs"]
+mod dip52_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

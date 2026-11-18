@@ -1,0 +1,42 @@
+{
+ "fit_days": "11-08..11-13 PKT",
+ "frozen": "2026-11-18 PKT",
+ "meaning": {
+  "arm": "holder (not the creator; position built by a plain self-signed single buy) whose full dump would take >= V SOL out of the curve and drop the price >= D; token age in [age_lo, age_hi)",
+  "buy": "when the holder balance is <= r x his balance before his first sell AND price after our buy <= floor + f x (reference - floor) in price terms (reference = curve at the start of the dump slot, floor = curve after his full remaining dump)",
+  "cap": "max positions open at once (0 = no cap)",
+  "close": "window closes grace slots after the position stops qualifying, or wmax slots after arming",
+  "exit": "timer: sell everything exit slots after the fill slot; if fol_exit_k > 0 and fewer than that many buys by others by the end of the fill slot, leave after 1 slot",
+  "list": "wallet on the list when, of its last N plain buys >= minbuy SOL in tokens <= 300 slots old whose outcome window (K slots) had closed, at least minrate were followed by a sell (metric q) / a >= 90% exit (metric o) within K slots; needs >= minn such buys"
+ },
+ "name": "PRE-DL7 v1",
+ "objective": "fit days: mean of position rows 10 and 20, 0.69 SOL, followers x0.8, 11 tries per armed slot at 10,500 lamports, top 5 trades removed",
+ "params": {
+  "D": 0.1,
+  "K": 10,
+  "N": 20,
+  "V": 3.0,
+  "age_hi": 200,
+  "age_lo": 0,
+  "block_off": "",
+  "cap": 1,
+  "exit": 1,
+  "f": 0.5,
+  "fol_exit_k": 0,
+  "grace": 12,
+  "list": "own",
+  "max_pieces": 99,
+  "metric": "o",
+  "minbuy": 2.0,
+  "minn": 2,
+  "minrate": 0.7,
+  "r": 0.5,
+  "rearm": true,
+  "skip_age_2_9": false,
+  "vref_min": 2.0,
+  "vs_hi": 60.0,
+  "wmax": 20
+ },
+ "validation_days": "11-14..11-17 PKT",
+ "variants_tried": 159
+}
