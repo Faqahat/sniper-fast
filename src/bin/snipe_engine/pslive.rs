@@ -1655,7 +1655,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip46 A/B (holder_floors A/B'd): odd windows carry snipe-guard deadline + band, no floors (off: try_ixs_k exactly)
             let nofloors = psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_FLOORS, w.id);
             let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref(), w.id, w.rearm, nofloors, &w.g43, t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
-                let (mut ixs, roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
+                let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
+                // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
+                ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
                 speed16::add_ll(&mut ixs, speed16::loaded_limit());
                 (ixs, roles)
             });
@@ -1695,7 +1697,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip26: a re-arm window's attempt says so (T2 attempts: dip25's record)
             if w.rearm { rec["kind"] = "rearm".into(); }
             // dip52: a PRE-DL7 window's try says so, with the reference it signed on
-            if let Some(x) = &w.pd7 { rec["kind"] = "predl7".into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal}); }
+            if let Some(x) = &w.pd7 { rec["kind"] = "predl7".into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal,
+                "check": x.hold.map(|_| ps52_predl7::check_of(w.n)), "ceiling": x.hold.map(|h| h.1), "holder_acct": x.hold.map(|h| b58(&h.0))}); }
             // dip28: the drop used, only with the deeper limit on
             if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
             // dip37: only with the fee A/B on
@@ -3037,6 +3040,8 @@ impl PsLive {
         self.land_note43(&a.tx.sig, &att.mint, &res);
         // dip43 C2: a snipe-guard try's failure at the guard, decoded ("deadline" stays; any other kind "guard_abort"; nothing with it off)
         let (res, _) = ps43_guard::reclassify_sg(self.cfg.g43.as_ref(), att.w, ps43_guard::sg_l_has(&att.sig), res, &err);
+        // dip52b: a PRE-DL7 try that failed at its holder check (nothing for any other try)
+        let res = if self.pd7_w(att.w) { ps52_predl7::holder_result(&err, &att.roles).map_or(res, |r| r.to_string()) } else { res };
         self.st.fees += fee;
         // dip37: the fee A/B's share (nothing with it off)
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fail += 1; c.fail_fee += fee; }
@@ -3215,6 +3220,7 @@ impl PsLive {
                     let mut r = serde_json::json!({"ev": "presend_live_sell_land", "w": p.w, "mint": b58(&e.mint), "sig": bs58::encode(&a.tx.sig).into_string(), "slot": a.slot, "idx": x.index,
                         "t": a.t_rx, "sol": e.sol, "fee": x.fee, "pid": p.pid, "round": p.round});
                     if p.rearm { r["kind"] = "rearm".into(); }
+                    else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = "predl7".into(); }
                     // dip43 B3: which lot (only a lots exit's position)
                     if !self.b43.lots.is_empty() { if let Some(l) = self.b43_land_lot(&e.mint, e.tok) { r["lot"] = l.into(); } }
                     self.rec(r);
@@ -3901,6 +3907,7 @@ impl PsLive {
             "t": t, "slots_held": slot as i64 - p.land.0 as i64, "pid": p.pid, "round": 1, "tokens": p.tokens});
         // dip26: a re-arm position's exit says so (the line's end: its prefix unchanged)
         if p.rearm { r["kind"] = "rearm".into(); }
+        else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = "predl7".into(); }
         let pid = p.pid;
         let l = format!("  PRESEND LIVE EXIT {} {why} slot {slot} (held {} slots){}{}", b58(mint), slot as i64 - p.land.0 as i64, if val.is_nan() { String::new() } else { format!(" value x{val:.3}") },
             if p.rearm { " [rearm]" } else { "" });
@@ -4283,6 +4290,8 @@ impl PsLive {
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
+                    // dip52b: such a position's REALIZED line ends with its kind, as a re-arm's does (" [predl7]"; T2 lines stay untagged)
+                    let line = ps52_predl7::kind_line(line, wd.as_ref().map(|x| x.0));
                     if let Some((k, f, j)) = wd { rec["kind"] = k.into(); rec[f] = j; }
                     // dip42 (log-only): the fill's family view
                     if let Some(j) = f2 { rec["fam2"] = j; }
@@ -4697,6 +4706,8 @@ impl PsLive {
         if let Some(f) = first_rx(&a.sig) { j["first_rx"] = serde_json::json!(f); j["ms_send_to_first_rx"] = serde_json::json!((f as i64 - a.t_send as i64) as f64 / 1e6); }
         // dip26: a re-arm window's attempt says so (T2 attempts: dip25's record)
         if self.rearm_w(a.w) { j["kind"] = "rearm".into(); }
+        // dip52b: a PRE-DL7 try's landing says so
+        else if self.pd7_w(a.w) { j["kind"] = "predl7".into(); }
         // dip37: only with the fee A/B on
         if let Some(f) = &a.fa { f.put(&mut j, a.tip); }
         // dip43 C2: the guard's decoded abort {kind, idx, cnt, gap_bucket, ...} (a snipe-guard try that failed at the guard; nothing with it off)

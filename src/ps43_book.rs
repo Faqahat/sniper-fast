@@ -108,6 +108,11 @@ impl TBook {
         self.toks.get(mint)?.own.get(owner)?.iter().filter(|x| x.0 != SNAP_ACCT && x.0 != [0u8; 32]).max_by_key(|x| x.1).map(|x| x.0)
     }
 
+    /// dip52: the same account with its amount (the PD7 holder check goes on it)
+    pub fn acct_amount_of(&self, mint: &Pk, owner: &Pk) -> Option<(Pk, u64)> {
+        self.toks.get(mint)?.own.get(owner)?.iter().filter(|x| x.0 != SNAP_ACCT && x.0 != [0u8; 32]).max_by_key(|x| x.1).copied()
+    }
+
     /// the newest snapshot of `mint`: (slot, arrival mono ns)
     pub fn snap(&self, mint: &Pk) -> Option<(u64, u64)> { self.toks.get(mint)?.snap }
 

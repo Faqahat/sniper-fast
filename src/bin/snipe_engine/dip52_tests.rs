@@ -252,7 +252,7 @@ fn dip52_limit_maths() {
     assert_eq!(p7::try_limit(0.0, p7::K, bal, spend, fr, &p), Err("predl7_no_state"));
     // the sender's wrapper: the cap withholds the try
     let cap = Arc::new(AtomicBool::new(false));
-    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone() };
+    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None };
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr).unwrap().0, min_out);
     cap.store(true, Ordering::Relaxed);
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr), Err("predl7_cap"));
@@ -482,7 +482,7 @@ fn dip52_control_key_parse() {
     assert_eq!(ctl_parse(br#"{"predl7": "live"}"#), Ok(Some(Mode::Live)));
     assert!(ctl_parse(br#"{"predl7": "on"}"#).is_err() && ctl_parse(br#"{"predl7": true}"#).is_err() && ctl_parse(b"{").is_err() && ctl_parse(b"[]").is_err());
     assert_eq!(mode_allowed(Mode::Live, true), Ok(Mode::Live));
-    assert!(mode_allowed(Mode::Live, false).is_err(), "live needs --presend-live-predl7-unguarded on");
+    assert_eq!(mode_allowed(Mode::Live, false), Ok(Mode::Live), "dip52b: live tries carry the holder check: no interlock");
     assert_eq!((mode_allowed(Mode::Log, false), mode_allowed(Mode::Off, false)), (Ok(Mode::Log), Ok(Mode::Off)));
 }
 
@@ -502,9 +502,13 @@ impl Tk {
     fn create(&self) -> CreateEvent { CreateEvent { mint: self.mint, bonding_curve: self.launch.bonding_curve, user: CREATOR, creator: CREATOR } }
 }
 
-struct Ctx { p: PsLive, atx: crossbeam_channel::Sender<Att>, orx: crossbeam_channel::Receiver<Out>, launches: Vec<Launch>, recs: Vec<serde_json::Value>, lines: Vec<String>, cmds: Vec<Cmd>, nsig: u8 }
+struct Ctx { p: PsLive, atx: crossbeam_channel::Sender<Att>, orx: crossbeam_channel::Receiver<Out>, launches: Vec<Launch>, recs: Vec<serde_json::Value>, lines: Vec<String>, cmds: Vec<Cmd>, nsig: u8,
+    /// the wallets' true token balances, posted to the true-balance book as the feed would (only with --presend-live-tbal on)
+    tb: std::collections::HashMap<(Pk, Pk), u64>, tb_skip: Vec<Pk> }
+/// a wallet's token account in the tests (not an ATA: the book gives the real one)
+fn tacct(owner: &Pk, mint: &Pk) -> Pk { let mut a = *owner; a[0] ^= 0xAC; a[1] = mint[0]; a }
 impl Ctx {
-    fn with(c: Cfg) -> Ctx { let (p, atx, orx) = PsLive::for_test(c, USER); let mut x = Ctx { p, atx, orx, launches: Vec::new(), recs: Vec::new(), lines: Vec::new(), cmds: Vec::new(), nsig: 0 }; x.pump(); x }
+    fn with(c: Cfg) -> Ctx { let (mut p, atx, orx) = PsLive::for_test(c, USER); if p.cfg.c43.tbal { p.d43_start(); } let mut x = Ctx { p, atx, orx, launches: Vec::new(), recs: Vec::new(), lines: Vec::new(), cmds: Vec::new(), nsig: 0, tb: Default::default(), tb_skip: Vec::new() }; x.pump(); x }
     fn new(extra: &[&str]) -> Ctx { Ctx::with(cfg(extra).unwrap().unwrap()) }
     fn pump(&mut self) {
         for o in self.orx.try_iter() { match o { Out::Rec(v) => self.recs.push(v), Out::Line(l) => self.lines.push(l) } }
@@ -513,6 +517,15 @@ impl Ctx {
     /// one executed tx; the fee payer is its first trade's wallet (a plain self-signed trade) unless `payer` says otherwise
     fn tx_as(&mut self, slot: u64, idx: u64, sig: [u8; 64], payer: Option<Pk>, trades: Vec<TradeEvent>, creates: Vec<CreateEvent>) {
         let payer = payer.or_else(|| trades.first().map(|t| t.user)).unwrap_or(CREATOR);
+        if self.p.cfg.c43.tbal {
+            let mut v = Vec::new();
+            for t in &trades {
+                let b = self.tb.entry((t.mint, t.user)).or_default();
+                *b = if t.buy { *b + t.tok } else { b.saturating_sub(t.tok) };
+                if !self.tb_skip.contains(&t.user) { v.push(arbx::feeds::TokBal { mint: t.mint, owner: t.user, acct: tacct(&t.user, &t.mint), amount: *b }); }
+            }
+            arbx::feeds::tbal_note(&sig, v);
+        }
         let x = arbx::feeds::ExecInfo { index: idx, fee: 5_000, ok: true, trades, creates, mayhem: false };
         let a = arbx::feeds::Arrival { feed: 0, slot, t_rx: 1_700_000_000_000_000_000 + slot * 400_000_000 + idx, t_decoded: 0, executed: Some(true),
             tx: arbx::tx::Tx { sig, keys: vec![payer], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
@@ -582,13 +595,16 @@ fn dip52_control_key_modes() {
     let st = c.ev("presend_live_predl7_start");
     assert_eq!((st.len(), st[0]["mode"].as_str(), st[0]["cfg"]["k"].as_u64(), st[0]["cfg"]["size"].as_u64(), st[0]["wallets"].as_u64()), (1, Some("log"), Some(11), Some(350_000_000), Some(0)));
     assert_eq!(c.p.fs_map()["predl7"], "log");
-    assert!(c.lines.iter().any(|l| l.contains("DIP52 PRE-DL7 v1") && l.contains("\"live\" is REFUSED")), "{:?}", c.lines);
-    // live without the unguarded flag: refused, the mode stays, a record says why
+    assert!(c.lines.iter().any(|l| l.contains("DIP52 PD7 (PRE-DL7 v1") && l.contains("--presend-live-tbal is OFF")), "{:?}", c.lines);
+    // live is taken without the unguarded flag (dip52b: the tries carry the holder check), and back to log
     c.mode(Mode::Live);
-    assert_eq!(c.pd().mode, Mode::Log);
+    assert_eq!((c.pd().mode, c.p.fs_map()["predl7"].as_str()), (Mode::Live, Some("live")));
+    assert!(c.lines.iter().any(|l| l.contains("predl7 log -> live") && l.contains("with the price limit and the on-chain holder check")));
+    c.mode(Mode::Log);
+    c.recs.retain(|r| r["ev"] != "presend_live_ledger_mode");
+    c.p.pd7_ctl_apply(ctl_parse(br#"{"predl7": 7}"#), "test"); c.pump();
     let m = c.ev("presend_live_ledger_mode");
     assert_eq!((m.len(), m[0]["ok"].as_bool(), m[0]["key"].as_str(), m[0]["kept"].as_str()), (1, Some(false), Some("predl7"), Some("log")));
-    assert!(m[0]["err"].as_str().unwrap().contains("holder-balance"));
     // off, then log again: a record each, the filter state follows
     c.mode(Mode::Off);
     assert_eq!((c.pd().mode, c.p.fs_map()["predl7"].as_str()), (Mode::Off, Some("off")));
@@ -607,10 +623,10 @@ fn dip52_control_key_modes() {
 
     // with the unguarded flag "live" is taken (and said loudly)
     let mut c = Ctx::new(&UNG);
-    assert!(c.lines.iter().any(|l| l.contains("UNGUARDED LIVE ALLOWED")));
+    assert!(c.lines.iter().any(|l| l.contains("UNGUARDED: live tries carry the price limit only")));
     c.mode(Mode::Live);
     assert_eq!((c.pd().mode, c.p.fs_map()["predl7"].as_str()), (Mode::Live, Some("live")));
-    assert!(c.lines.iter().any(|l| l.contains("predl7 log -> live") && l.contains("no on-chain holder-balance check")));
+    assert!(c.lines.iter().any(|l| l.contains("predl7 log -> live") && l.contains("LIVE UNGUARDED")));
 
     // the control FILE: read at the start and on its change
     let f = std::env::temp_dir().join(format!("dip52-ctl-{}.json", std::process::id()));
@@ -624,7 +640,7 @@ fn dip52_control_key_modes() {
     assert_eq!(c.pd().mode, Mode::Log);
     std::fs::write(&f, br#"{"whale": "live", "predl7": "live"}"#).unwrap();
     c.p.pd7_ctl_check(true); c.pump();
-    assert_eq!(c.pd().mode, Mode::Log, "live refused without the unguarded flag");
+    assert_eq!(c.pd().mode, Mode::Live, "the control-file edit alone switches to live");
     std::fs::remove_file(&f).unwrap();
     c.p.pd7_ctl_check(true); c.pump();
     assert_eq!(c.pd().mode, Mode::Log, "a missing file = log");
@@ -672,7 +688,7 @@ fn dip52_log_mode_sends_nothing() {
     // still nothing sent, no position, no chain work
     assert!(c.p.armed.is_empty() && c.p.pos.is_empty() && c.p.sh.wins.lock().unwrap().is_empty() && c.cmds.is_empty());
     assert_eq!((c.p.sh.sent.load(Ordering::Relaxed), c.p.st.fills), (0, 0));
-    assert!(c.p.status().contains("PREDL7 LOG") && c.p.status().contains("row 10: 1 fills"));
+    assert!(c.p.status().contains("PD7 LOG") && c.p.status().contains("row 10: 1 fills"));
     // an unlisted wallet's same buy: no record at all
     let (_, _) = c.token(2, w(0x62), 33 * S / 10, 10);
     assert_eq!(c.ev("presend_live_predl7_arm").len(), 1);
@@ -790,7 +806,7 @@ fn dip52_live_window_fill_exit_cap() {
     assert!(c.cmds.iter().any(|m| matches!(m, Cmd::Sell { .. })), "the engine's sell loop started");
     assert_eq!(c.p.pd7_tag(id).unwrap()["holder"], b58(&h), "the window is gone; its id still marks the position (its holder for the realized record)");
     assert!(c.p.pd7_w(id));
-    assert!(c.p.status().contains("PREDL7 LIVE") && c.p.status().contains("live windows 1 (now 0) fills 1"));
+    assert!(c.p.status().contains("PD7 LIVE") && c.p.status().contains("live windows 1 (now 0) fills 1"));
 }
 
 /// LIVE: the window's ends (holder dumped -> 30 ms, expired by the rule's close, the mode leaving live), every global rule at the arm,
@@ -916,7 +932,7 @@ fn dip52_off_is_dip51b() {
     let pre = std::env::temp_dir().join(format!("dip52-golden-pre-{}.json", std::process::id())).to_string_lossy().to_string();
     std::fs::write(&pre, serde_json::json!({"predl7_hist": 1, "slot": 20, "wallets": ws}).to_string()).unwrap();
     let strip = |l: &str| -> Option<String> {
-        if l.contains("PREDL7") || l.contains("DIP52") { return None; }
+        if l.contains(" PD7 ") || l.contains("DIP52") { return None; }
         let (tag, body) = l.split_at(2);
         if tag != "R " && tag != "F " { return Some(l.to_string()); }
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(body) else { return Some(l.to_string()) };
@@ -1125,7 +1141,14 @@ fn dip52_engine_parity_on_tape() {
             raw: arbx::feeds::RawTx::None, exec: None };
         c.p.on_exec(&a, &x, s, |_: &Pk| None, &|_| false, None);
         *n_tx += 1;
-        for o in c.orx.try_iter() { if let Out::Rec(v) = o { if v["ev"] == "presend_live_predl7_result" { res.push(v); } } }
+        for o in c.orx.try_iter() { if let Out::Rec(v) = o {
+            // PREDL7_DUMP=<file>: every record of the rule as the run's jsonl would hold it (a sample for the tools that read it)
+            if let (Ok(f), true) = (std::env::var("PREDL7_DUMP"), v["ev"].as_str().is_some_and(|e| e.starts_with("presend_live_predl7"))) {
+                use std::io::Write;
+                if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(f) { let _ = writeln!(fh, "{v}"); }
+            }
+            if v["ev"] == "presend_live_predl7_result" { res.push(v); }
+        } }
     };
     // the files a little past the hours: the last windows' papers need the trades after their dumps
     for (_, p) in files.iter().filter(|(t, _)| *t < t1 + 600) {
@@ -1174,4 +1197,127 @@ fn dip52_engine_parity_on_tape() {
     assert!(armed as f64 >= 0.95 * sh.len() as f64, "parity below 95%");
     assert_eq!(c.p.sh.sent.load(Ordering::Relaxed), 0, "log mode sent nothing");
     assert!(c.p.armed.is_empty() && c.p.pos.is_empty());
+}
+
+const GUARDED: [&str; 5] = ["--presend-live-predl7", "on", "--presend-live-tbal", "on", "--presend-live-fam-log"];
+
+/// THE HOLDER CHECK's bytes: the Python payout bot's encoding (sniper-psnipe/psnipe/spl.py lh_token_amount_ix: bytes([9, 0, 2]) +
+/// struct.pack("<Q", value) + bytes([op]), LH_LE = 5), the lamports form found by simulation; the rule's ceiling
+#[test]
+fn dip52_lighthouse_encoding() {
+    // python3 -c "import struct; print((bytes([9,0,2])+struct.pack('<Q',123456789012345)+bytes([5])).hex())"
+    assert_eq!(p7::lh_token_amount_le(123_456_789_012_345).iter().map(|b| format!("{b:02x}")).collect::<String>(), "09000279df0d864870000005");
+    assert_eq!(p7::lh_token_amount_le(0), [9, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 5]);
+    assert_eq!(p7::lh_token_amount_le(u64::MAX)[3..11], [0xFF; 8]);
+    assert_eq!((p7::LH_LE, p7::LH_EQ, p7::LH_ERR_ASSERT, p7::LH_ERR_ACCOUNT), (5, 0, 6001, 6009));
+    assert_eq!(p7::lh_account_closed(), [5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    // the rule: buy at balance <= r x bp + 1 -> the ceiling floor(0.5 x bp + 1)
+    let p = p7::Params::V1;
+    assert_eq!((p7::holder_ceiling(100.0, &p), p7::holder_ceiling(101.0, &p), p7::holder_ceiling(0.0, &p), p7::holder_ceiling(76_000_000_000_000.0, &p)), (51, 51, 1, 38_000_000_000_001));
+    // the same test as the rule's on integers: bal <= r x bp + 1
+    for bp in [3u64, 100, 101, 76_123_456_789_011] { let c = p7::holder_ceiling(bp as f64, &p); assert!(c as f64 <= p.r * bp as f64 + 1.0 && (c + 1) as f64 > p.r * bp as f64 + 1.0); }
+    // a failed check's landing result (the instruction after the guard, only on a try that carries it)
+    let shifted = pl::Roles { guard: Some(2), ata: Some(4), buy: Some(6), tip: Some(7) };
+    let plain = pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) };
+    assert_eq!(holder_result("ix3:custom:0x1771", &shifted), Some("predl7_holder"));
+    assert_eq!(holder_result("ix3:custom:0x1779", &shifted), Some("predl7_no_account"));
+    assert_eq!(holder_result("ix3:ie5", &shifted), Some("predl7_check_other"));
+    assert_eq!((holder_result("ix2:custom:0x1771", &shifted), holder_result("ix6:custom:0x1782", &shifted), holder_result("", &shifted)), (None, None, None));
+    assert_eq!(holder_result("ix3:custom:0x1771", &plain), None, "a try without the check: its ix 3 is the ATA create");
+    assert_eq!(pl::classify("ix6:custom:0x179a", &shifted), "6042", "the shifted roles still read the pump buy's slippage");
+    assert_eq!(pl::classify("ix4:custom:0x0", &shifted), "ata_exists");
+}
+
+/// THE HOLDER CHECK on a live try: one Lighthouse instruction after the guard on the holder's REAL token account (the book's), amount <=
+/// half on odd tries / account closed on even ones; everything else of the try unchanged; the size; no account = no live window; a T2
+/// window's try is untouched
+#[test]
+fn dip52_holder_check_on_live_tries() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let h = w(0xC1 ^ 0x70);
+    let mut c = Ctx::new(&GUARDED);
+    c.list(h);
+    c.mode(Mode::Live);
+    let (mut tk, tok) = c.token(1, h, 33 * S / 10, 10);
+    let a = c.ev("presend_live_predl7_arm");
+    let id = a[0]["w"].as_u64().unwrap_or_else(|| panic!("armed live: {}", a[0]));
+    let sw = c.swin(id).unwrap();
+    let (acct, ceiling) = sw.pd7.as_ref().unwrap().hold.expect("the check");
+    assert_eq!((acct, ceiling), (tacct(&h, &tk.mint), tok / 2 + 1), "the book's account (not an ATA), half of its balance (+1 raw, the rule's)");
+    // the sender's try, as it builds it: without the check, with the amount form (try 1), with the closed form (try 2)
+    let guard = guard_ix_enc(GuardEnc { disc: 15, op: 4, acct: true }, 461_000_123);
+    let tip = Some(([0x77u8; 32], 200_000u64));
+    let (m7, _, _) = ps52_predl7::att_limit(sw.pd7.as_ref().unwrap(), sw.vsol, sw.vtok, sw.spend, sw.fr).unwrap();
+    let build_n = |n: u32, on: bool| { let (mut ixs, mut r) = att_ixs_fee(USER, &sw, m7, c.p.cfg.cu_limit, c.p.cfg.cu_price, guard.clone(), tip); if on { add_holder(sw.pd7.as_ref(), n, &mut ixs, &mut r); } (ixs, r) };
+    let (base, rb) = build_n(1, false);
+    let (amt, ra) = build_n(1, true);
+    let (cls, rc) = build_n(2, true);
+    assert_eq!((rb, ra, rc), (pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, pl::Roles { guard: Some(2), ata: Some(4), buy: Some(6), tip: Some(7) }, pl::Roles { guard: Some(2), ata: Some(4), buy: Some(6), tip: Some(7) }));
+    assert_eq!((base.len(), amt.len(), cls.len()), (7, 8, 8));
+    for v in [&amt, &cls] {
+        assert_eq!(v[3].program, *LIGHTHOUSE);
+        assert_eq!(v[3].accounts.iter().map(|m| (m.key, m.signer, m.writable)).collect::<Vec<_>>(), vec![(acct, false, false)], "one read-only account: the holder's token account");
+        // every other instruction is the unchecked try's, byte for byte
+        let rest: Vec<&build::Ix> = v.iter().enumerate().filter(|(i, _)| *i != 3).map(|(_, x)| x).collect();
+        for (x, y) in rest.iter().zip(&base) { assert_eq!((x.program, &x.data, x.accounts.len()), (y.program, &y.data, y.accounts.len())); assert!(x.accounts.iter().zip(&y.accounts).all(|(a, b)| (a.key, a.signer, a.writable) == (b.key, b.signer, b.writable))); }
+    }
+    assert_eq!(amt[3].data, p7::lh_token_amount_le(ceiling).to_vec());
+    assert_eq!(cls[3].data, p7::lh_account_closed().to_vec());
+    assert_eq!((check_of(1), check_of(2), check_of(3), check_of(10), check_of(11)), ("amount", "closed", "amount", "closed", "amount"));
+    // the size: one more account key (32 bytes) + the instruction (program index, 1 account index, 12 data bytes, 2 lengths = 16)
+    let size = |ixs: &[build::Ix]| { let m = build::compile_v0(USER, ixs, [7u8; 32], &[], &[]).unwrap(); m.bytes.len() + 65 };
+    let keys = |ixs: &[build::Ix]| { let mut k: Vec<Pk> = vec![USER]; for ix in ixs { for a in ix.accounts.iter().map(|m| m.key).chain([ix.program]) { if !k.contains(&a) { k.push(a); } } } k.len() };
+    eprintln!("dip52 PD7 try: {} bytes / {} account keys without the holder check -> {} bytes / {} keys with it (limit 1232; no lookup table is used by the tries)", size(&base), keys(&base), size(&amt), keys(&amt));
+    assert_eq!((size(&amt) - size(&base), size(&cls) - size(&base), keys(&amt) - keys(&base)), (48, 48, 1));
+    assert!(size(&amt) <= 1232);
+    // a T2 / re-arm window's try: the sender's call does nothing (None), the bytes are the unchecked ones
+    let mut t2 = sw.clone(); t2.pd7 = None;
+    let (mut x, mut rx) = att_ixs_fee(USER, &t2, m7, c.p.cfg.cu_limit, c.p.cfg.cu_price, guard.clone(), tip);
+    add_holder(t2.pd7.as_ref(), 1, &mut x, &mut rx);
+    assert_eq!((size(&x), rx, x.len()), (size(&base), rb, 7));
+    assert!(x.iter().zip(&base).all(|(a, b)| a.data == b.data && a.program == b.program));
+    // the ceiling follows the rule's bp: the holder buys more before any sell -> half of the new balance from the next slot; its first
+    // sell fixes bp (the balance before it): the ceiling stays there through later sells
+    let e = tk.buy(h, S); let tok2 = tok + e.tok; c.tx(1011, 3, vec![e], vec![]);
+    c.clock(1012);
+    assert_eq!(c.swin(id).unwrap().pd7.unwrap().hold.unwrap().1, tok2 / 2 + 1);
+    let e = tk.sell_tok(h, tok2 / 5); c.tx(1012, 5, vec![e], vec![]);
+    assert_eq!(c.swin(id).unwrap().pd7.unwrap().hold.unwrap().1, tok2 / 2 + 1, "bp = the balance before its first sell");
+    c.clock(1013);
+    assert_eq!(c.swin(id).unwrap().pd7.unwrap().hold.unwrap().1, tok2 / 2 + 1, "not half of what is left");
+    let d = { c.p.disarm(id, "test"); c.pump(); c.ev("presend_live_disarm") };
+    assert_eq!(d[0]["predl7"]["holder_acct"], b58(&acct));
+
+    // NO ACCOUNT, NO LIVE WINDOW: the book never saw the holder's account (its buy came without balances) -> "predl7_no_account"
+    let mut c = Ctx::new(&GUARDED);
+    c.list(h); c.mode(Mode::Live); c.tb_skip.push(h);
+    c.token(1, h, 33 * S / 10, 10);
+    let a = c.ev("presend_live_predl7_arm");
+    assert_eq!((a[0]["live_skip"].as_str(), c.p.armed.len()), (Some("predl7_no_account"), 0));
+    // the account holds far less than the position the rule sees (the tokens are elsewhere): no live window either
+    let mut c = Ctx::new(&GUARDED);
+    c.list(h); c.mode(Mode::Live);
+    c.tb.insert((mint(1), h), 0);
+    let mut tk = Tk::new(1); c.launches.push(tk.launch.clone());
+    let dev = tk.buy(CREATOR, 3 * S / 10); c.tx(1000, 1, vec![dev], vec![tk.create()]);
+    for i in 0..5u8 { let e = tk.buy(w(0xE0 + i), S); c.tx(1001, 2 + i as u64, vec![e], vec![]); }
+    let e = tk.buy(h, 33 * S / 10);
+    let mut sig = [0x44u8; 64]; sig[1] = 9;
+    arbx::feeds::tbal_note(&sig, vec![arbx::feeds::TokBal { mint: tk.mint, owner: h, acct: tacct(&h, &tk.mint), amount: e.tok / 2 }]);
+    c.tb_skip.push(h);
+    c.tx_as(1010, 50, sig, None, vec![e], vec![]);
+    assert_eq!(c.ev("presend_live_predl7_arm")[0]["live_skip"], "predl7_no_account");
+    // without the true-balance book (--presend-live-tbal off) a guarded live arms nothing; unguarded arms without the instruction
+    let mut c = Ctx::new(&ON);
+    c.list(h); c.mode(Mode::Live);
+    c.token(1, h, 33 * S / 10, 10);
+    assert_eq!(c.ev("presend_live_predl7_arm")[0]["live_skip"], "predl7_no_account");
+    let mut c = Ctx::new(&UNG);
+    c.list(h); c.mode(Mode::Live);
+    c.token(1, h, 33 * S / 10, 10);
+    let id = c.ev("presend_live_predl7_arm")[0]["w"].as_u64().unwrap();
+    assert!(c.swin(id).unwrap().pd7.unwrap().hold.is_none());
+    // the REALIZED line's tag comes from the kind
+    assert_eq!(kind_line("  PRESEND LIVE REALIZED x +0.010000 SOL (tx: 1/1 buy tx(s), 1/1 sell tx(s))".into(), Some("predl7")), "  PRESEND LIVE REALIZED x +0.010000 SOL (tx: 1/1 buy tx(s), 1/1 sell tx(s)) [predl7]");
+    assert_eq!(kind_line("  PRESEND LIVE REALIZED x".into(), None), "  PRESEND LIVE REALIZED x");
 }

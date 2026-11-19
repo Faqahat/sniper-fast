@@ -39,7 +39,9 @@ fn main() -> anyhow::Result<()> {
                 let mut j = r.shadow_json();
                 // not the shadow's: the holder's share of supply at the arm (>= 6% = also a T2 trigger size in the live runs)
                 j["holder_pct"] = ((r.arm.bal / 1e15 * 1e4).round() / 100.0).into();
-                if let Some((s, i, by, left)) = r.xcross { j["xcross"] = serde_json::json!({"slot": s, "idx": i, "by": arbx::predl7::b58(&by), "holder_left": left}); }
+                // the holder's Token-2022 associated token account (what a live try's holder check reads)
+                j["ata"] = arbx::predl7::b58(&arbx::pda::ata(&r.holder, &r.mint, &arbx::pda::TOKEN_2022)).into();
+                if r.xcross.is_some() { j["xcross"] = r.engine_json(0.69, 0.5)["xcross"].clone(); }
                 writeln!(out, "{j}")?;
                 *n_rec += 1;
             }

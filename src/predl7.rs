@@ -116,6 +116,42 @@ pub fn try_limit(ref_vsol: f64, k: f64, bal: f64, spend: u64, fr: f64, p: &Param
     Ok((q as u64, vl / tl, vl as u64))
 }
 
+// ---- the live try's holder check --------------------------------------------------------------------------------------
+
+/// Lighthouse (L2TExMFK...) AssertTokenAccount / Amount: [9, 0, 2] + u64 LE value + operator; ONE read-only account (the token account).
+/// The bytes are the payout bot's (sniper-psnipe/psnipe/spl.py lh_token_amount_ix), confirmed by simulation on mainnet 11-19
+/// (engine_port/lh_sim.py): `<=` passes at the balance and above it, fails with custom 6001 (0x1771) when the account holds more,
+/// and fails with custom 6009 (0x1779) when the account does not exist / is closed / is not a token account (NOT read as 0). ~700 CU.
+pub const LH_TOKEN_AMOUNT: [u8; 3] = [9, 0, 2];
+/// Lighthouse's integer operators (spl.py: LH_EQ, LH_NE, LH_GT, LH_LT, LH_GE, LH_LE = 0..5)
+pub const LH_LE: u8 = 5;
+/// the assertion's custom errors: the amount is above the ceiling / the account is not a readable token account
+pub const LH_ERR_ASSERT: u32 = 6001;
+pub const LH_ERR_ACCOUNT: u32 = 6009;
+/// the instruction data of "token account amount <= value"
+pub fn lh_token_amount_le(value: u64) -> [u8; 12] {
+    let mut d = [0u8; 12];
+    d[..3].copy_from_slice(&LH_TOKEN_AMOUNT);
+    d[3..11].copy_from_slice(&value.to_le_bytes());
+    d[11] = LH_LE;
+    d
+}
+/// Lighthouse AssertAccountInfo / Lamports: [5, 0, 0] + u64 LE lamports + operator; ONE read-only account. Found and confirmed by
+/// simulation on mainnet 11-19 (engine_port/lh_sim2.py): `== N` passes on an account holding exactly N lamports and fails 6001
+/// otherwise; `== 0` passes on an account that does not exist (closed / never created) and fails 6001 on a live one. ~830 CU.
+pub const LH_ACCOUNT_LAMPORTS: [u8; 3] = [5, 0, 0];
+pub const LH_EQ: u8 = 0;
+/// the instruction data of "this account holds no lamports" = it is closed
+pub fn lh_account_closed() -> [u8; 12] {
+    let mut d = [0u8; 12];
+    d[..3].copy_from_slice(&LH_ACCOUNT_LAMPORTS);
+    d[11] = LH_EQ;
+    d
+}
+/// THE BUY RULE's holder test as a ceiling on its token account (raw tokens): the rule buys at balance <= r x bp + 1, `bp` = its
+/// balance before its first sell since the arm (while it has not sold: its balance now, which is what bp becomes at its next sell)
+pub fn holder_ceiling(bp: f64, p: &Params) -> u64 { (p.r * bp.max(0.0) + 1.0).floor() as u64 }
+
 // ---- the wallet list ------------------------------------------------------------------------------------------------
 
 /// one plain buy >= minbuy of a wallet in a token <= 300 slots old: its slot, lamports, and how many slots later the wallet was
@@ -263,7 +299,12 @@ pub struct Dump { pub sd: u64, pub id: u32, pub bt: u64, pub sol: f64, pub refer
     /// the holder's balance before its first sell and after this one
     pub bp: f64, pub bal: f64 }
 
-struct Pend { key: (Pk, Pk), arm: ArmInfo, d: Dump, xcross: Option<(u64, u32, Pk, f64)>, tr: Vec<(u64, u32, Pk, bool, f64, f64, f64)> }
+struct Pend { key: (Pk, Pk), arm: ArmInfo, d: Dump, xcross: Option<(u64, u32, Pk, f64)>, tr: Vec<Tp> }
+/// a tape row of a paper: (slot, idx, wallet, buy, lamports, tokens, the curve after it)
+type Tp = (u64, u32, Pk, bool, f64, f64, f64);
+/// log-only: the paper of a buy at the moment the price limit was met while the holder was still above r x its pre-dump balance
+/// (what a live try WITHOUT the holder check does there): the crossing trade's place, the slot's reference and floor, the tape after it
+struct XPend { key: (Pk, Pk), sd: u64, id: u32, reference: f64, floor: f64, vs_after: f64, tr: Vec<Tp> }
 
 struct MintSt { vs: f64, bal: FxHashMap<Pk, f64>, h: Vec<Holder>, hidx: FxHashMap<Pk, usize>, slot: u64, vss: f64, open: FxHashMap<Pk, Vec<(u64, f64)>>, npend: u32 }
 
@@ -288,7 +329,9 @@ pub struct Cell { pub row: i32, pub size: f64, pub fill: bool, pub why: &'static
 
 #[derive(Clone, Debug)]
 pub struct Res { pub mint: Pk, pub holder: Pk, pub arm: ArmInfo, pub last: u64, pub result: &'static str, pub dump: Option<Dump>, pub cells: Vec<Cell>,
-    pub xcross: Option<(u64, u32, Pk, f64)> }
+    pub xcross: Option<(u64, u32, Pk, f64)>,
+    /// the paper of a buy at `xcross` (no cap; empty without one)
+    pub xcells: Vec<Cell> }
 
 impl Res {
     pub fn armed_slots(&self) -> u64 { self.last.saturating_sub(self.arm.arm_s) + 1 }
@@ -316,7 +359,16 @@ impl Res {
                 o.insert("price".into(), (c.size * 1e9 / tk / 1e3).into()); o.insert("price_post".into(), ((c.vs0 + c.net) * (c.vs0 + c.net) / K / 1e3).into());
             }
         }
-        if let Some((s, i, by, left)) = self.xcross { j["xcross"] = serde_json::json!({"slot": s, "idx": i, "by": b58(&by), "holder_left": (left * 1e4).round() / 1e4}); }
+        if let Some((s, i, by, left)) = self.xcross {
+            let mut paper = serde_json::Map::new();
+            for c in &self.xcells {
+                let k = format!("{}|{}", c.row, if c.size.fract() == 0.0 { format!("{:.1}", c.size) } else { format!("{}", c.size) });
+                paper.insert(k, if c.fill { serde_json::json!({"fill": true, "place": c.place, "pnl": c.pnl, "followers": c.followers, "slot": c.fs}) } else { serde_json::json!({"fill": false, "why": c.why}) });
+            }
+            // "above_half": the price limit was met while the holder still held more than r x its pre-dump balance: the rule does not buy
+            // there, a try without the holder check does; "paper" = that buy's result (the rows count from the crossing trade)
+            j["xcross"] = serde_json::json!({"above_half": true, "slot": s, "idx": i, "by": b58(&by), "holder_left": (left * 1e4).round() / 1e4, "paper": paper});
+        }
         j
     }
 
@@ -345,6 +397,8 @@ pub struct Core {
     m: FxHashMap<Pk, MintSt>,
     launch: FxHashMap<Pk, (u64, Pk)>,
     pending: Vec<Pend>,
+    xp: Vec<XPend>,
+    xdone: FxHashMap<(Pk, Pk), Vec<Cell>>,
     pub cur_slot: u64,
     /// the paper's sizes (SOL); the cap's open paper position per (row, size)
     pub sizes: Vec<f64>,
@@ -357,7 +411,7 @@ pub struct Core {
 
 impl Core {
     pub fn new(p: Params, sizes: Vec<f64>) -> Core {
-        Core { p, hist: Hist::default(), m: FxHashMap::default(), launch: FxHashMap::default(), pending: Vec::new(), cur_slot: 0, sizes, last_exit: FxHashMap::default(), ev: Vec::new(),
+        Core { p, hist: Hist::default(), m: FxHashMap::default(), launch: FxHashMap::default(), pending: Vec::new(), xp: Vec::new(), xdone: FxHashMap::default(), cur_slot: 0, sizes, last_exit: FxHashMap::default(), ev: Vec::new(),
             n_trades: 0, n_unknown: 0, n_arms: 0, n_refused: 0 }
     }
     pub fn take(&mut self) -> Vec<Ev> { std::mem::take(&mut self.ev) }
@@ -430,6 +484,7 @@ impl Core {
         }
         m.vs = t.vsol;
         if m.npend > 0 { for pd in self.pending.iter_mut().filter(|x| x.key.0 == t.mint) { pd.tr.push((s, t.i, user, t.buy, t.sol, t.tok, t.vsol)); } }
+        if !self.xp.is_empty() { for x in self.xp.iter_mut().filter(|x| x.key.0 == t.mint) { x.tr.push((s, t.i, user, t.buy, t.sol, t.tok, t.vsol)); } }
         let net0 = net_of(self.sizes.first().copied().unwrap_or(REF_SIZE));
         let (vss, vsol) = (m.vss, t.vsol);
         let mut closes: Vec<(usize, u64, Option<Dump>, &'static str)> = Vec::new();
@@ -485,13 +540,15 @@ impl Core {
                 if vss - fss >= p.vref_min * 1e9 && fills(vsol, net0, vss, fss, p.f) {
                     let left = match h.bp { Some(b) if b > 0.0 => bal / b, _ => 1.0 };
                     h.xcross = Some((s, t.i, user, left));
+                    self.xp.push(XPend { key: (t.mint, hu), sd: s, id: t.i, reference: vss, floor: fss, vs_after: vsol, tr: Vec::new() });
                 }
             }
         }
         for (ix, last, d, why) in closes {
             let h = &mut m.h[ix];
             h.st = 2;
-            let r = Res { mint: t.mint, holder: h.u, arm: h.arm.clone().expect("armed"), last, result: why, dump: d, cells: Vec::new(), xcross: h.xcross };
+            let xcells = Core::x_take(&mut self.xp, &mut self.xdone, &self.sizes, &p, &(t.mint, h.u));
+            let r = Res { mint: t.mint, holder: h.u, arm: h.arm.clone().expect("armed"), last, result: why, dump: d, cells: Vec::new(), xcross: h.xcross, xcells };
             self.ev.push(Ev::Result(Box::new(r)));
         }
     }
@@ -506,7 +563,8 @@ impl Core {
                     let close = Core::close_at(&p, h);
                     if cur > close {
                         h.st = 2;
-                        self.ev.push(Ev::Result(Box::new(Res { mint: *mint, holder: h.u, arm: h.arm.clone().expect("armed"), last: close, result: "no_dump", dump: None, cells: Vec::new(), xcross: h.xcross })));
+                        let xcells = Core::x_take(&mut self.xp, &mut self.xdone, &self.sizes, &p, &(*mint, h.u));
+                        self.ev.push(Ev::Result(Box::new(Res { mint: *mint, holder: h.u, arm: h.arm.clone().expect("armed"), last: close, result: "no_dump", dump: None, cells: Vec::new(), xcross: h.xcross, xcells })));
                     }
                 }
             }
@@ -517,6 +575,11 @@ impl Core {
         for g in gone { self.m.remove(&g); }
         // the launches of tokens long past their age (the shadow keeps them; nothing reads them again)
         if self.launch.len() > 20_000 { let m = &self.m; self.launch.retain(|k, v| cur as i64 - v.0 as i64 <= 4 * DROP_AGE || m.contains_key(k)); }
+        // the crossing papers due (before the dumps': a window's dump paper takes its crossing paper along)
+        let mut i = 0;
+        while i < self.xp.len() {
+            if cur >= self.xp[i].sd + FINAL_SLOTS { let x = self.xp.remove(i); let c = Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, &self.sizes, &p, None); self.xdone.insert(x.key, c); } else { i += 1; }
+        }
         let mut i = 0;
         while i < self.pending.len() {
             if cur >= self.pending[i].d.sd + FINAL_SLOTS { let pd = self.pending.remove(i); self.finalize(pd); } else { i += 1; }
@@ -525,26 +588,38 @@ impl Core {
 
     /// a dump's paper (predl7_shadow.py finalize()): our buy at each position row behind the dump with every other trade left on the
     /// tape, the exit one slot after the fill slot at block position ~100, the cap
-    fn finalize(&mut self, pd: Pend) {
-        if let Some(m) = self.m.get_mut(&pd.key.0) { m.npend = m.npend.saturating_sub(1); }
-        let (d, tr) = (&pd.d, &pd.tr);
+    /// a crossing paper of `key` for its window's record: the finished one, or the one still waiting computed on the tape so far
+    fn x_take(xp: &mut Vec<XPend>, xdone: &mut FxHashMap<(Pk, Pk), Vec<Cell>>, sizes: &[f64], p: &Params, key: &(Pk, Pk)) -> Vec<Cell> {
+        if let Some(c) = xdone.remove(key) { return c; }
+        match xp.iter().position(|x| x.key == *key) {
+            Some(i) => { let x = xp.remove(i); Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, sizes, p, None) }
+            None => Vec::new(),
+        }
+    }
+
+    /// THE PAPER (predl7_shadow.py finalize()): our buy at each position row behind the trade at (sd, id) with every other trade left on
+    /// the tape, the exit one slot after the fill slot at block position ~100; `cap`: the one-position cap's book (None: no cap)
+    #[allow(clippy::too_many_arguments)]
+    fn paper(sd: u64, id: u32, vs_after: f64, reference: f64, floor: f64, tr: &[Tp], sizes: &[f64], p: &Params, mut cap: Option<&mut FxHashMap<(i32, usize), u64>>) -> Vec<Cell> {
         let key = |s: u64, i: u32| s * 4096 + i as u64;
         let keys: Vec<u64> = tr.iter().map(|t| key(t.0, t.1)).collect();
         let mut cells = Vec::new();
         for row in ROWS {
-            let (fs, lk) = if row < 0 { (d.sd + 1, (d.sd + 1) * 4096 - 1) } else { (d.sd, d.sd * 4096 + d.id as u64 + row as u64) };
+            let (fs, lk) = if row < 0 { (sd + 1, (sd + 1) * 4096 - 1) } else { (sd, sd * 4096 + id as u64 + row as u64) };
             let jj = keys.iter().filter(|k| **k <= lk).count();
-            let vs0 = if jj > 0 { tr[jj - 1].6 } else { d.vs_after };
+            let vs0 = if jj > 0 { tr[jj - 1].6 } else { vs_after };
             let place = 1 + tr[..jj].iter().filter(|t| t.3).count() as u32;
             let xk = (fs + 1) * 4096 + 100;
             let (mut nf, mut sf) = (0u32, 0.0f64);
             for t in tr[jj..].iter().filter(|t| t.3 && t.0 <= fs + 1) { nf += 1; sf += t.4; }
-            for (si, &size) in self.sizes.iter().enumerate() {
+            for (si, &size) in sizes.iter().enumerate() {
                 let net = net_of(size);
                 let mut c = Cell { row, size, fill: false, why: "", place, fs, vs0, net, pnl: [0.0; 3], followers: nf, followers_sol: sf / 1e9 };
-                if !fills(vs0, net, d.reference, d.floor, self.p.f) { c.why = "limit"; cells.push(c); continue; }
-                if self.p.cap == 1 && self.last_exit.get(&(row, si)).copied().unwrap_or(0) > fs { c.why = "position_open"; cells.push(c); continue; }
-                self.last_exit.insert((row, si), fs + self.p.exit);
+                if !fills(vs0, net, reference, floor, p.f) { c.why = "limit"; cells.push(c); continue; }
+                if let Some(le) = cap.as_deref_mut() {
+                    if p.cap == 1 && le.get(&(row, si)).copied().unwrap_or(0) > fs { c.why = "position_open"; cells.push(c); continue; }
+                    le.insert((row, si), fs + p.exit);
+                }
                 let tk = K / vs0 - K / (vs0 + net);
                 for (fi, fol) in FOLS.iter().enumerate() {
                     let mut vs = vs0 + net;
@@ -559,7 +634,16 @@ impl Core {
                 cells.push(c);
             }
         }
-        let r = Res { mint: pd.key.0, holder: pd.key.1, arm: pd.arm, last: pd.d.sd, result: "dump", dump: Some(pd.d), cells, xcross: pd.xcross };
+        cells
+    }
+
+    /// a dump's paper is due: its window's record
+    fn finalize(&mut self, pd: Pend) {
+        if let Some(m) = self.m.get_mut(&pd.key.0) { m.npend = m.npend.saturating_sub(1); }
+        let p = self.p.clone();
+        let cells = Core::paper(pd.d.sd, pd.d.id, pd.d.vs_after, pd.d.reference, pd.d.floor, &pd.tr, &self.sizes, &p, Some(&mut self.last_exit));
+        let xcells = Core::x_take(&mut self.xp, &mut self.xdone, &self.sizes, &p, &pd.key);
+        let r = Res { mint: pd.key.0, holder: pd.key.1, arm: pd.arm, last: pd.d.sd, result: "dump", dump: Some(pd.d), cells, xcross: pd.xcross, xcells };
         self.ev.push(Ev::Result(Box::new(r)));
     }
 
