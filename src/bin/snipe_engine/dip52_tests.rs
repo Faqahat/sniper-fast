@@ -1120,7 +1120,13 @@ fn dip52_engine_parity_on_tape() {
     let shadow = std::env::var("PREDL7_SHADOW").expect("PREDL7_SHADOW");
     let hours: u64 = std::env::var("PREDL7_HOURS").ok().and_then(|x| x.parse().ok()).unwrap_or(3);
     let pk = |s: &str| -> Option<Pk> { bs58::decode(s).into_vec().ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) };
-    let mut c = Ctx::with(cfg_p(&["--presend-live-predl7", "on", "--presend-live-predl7-size-sol", "0.69", "--presend-live-predl7-preload", &pre], arbx::presend::Params { whale_pct: 6.0, ..Default::default() }).unwrap().unwrap());
+    // MH1=1: the dip53 MH1 rule runs beside it (its records go to PREDL7_DUMP too; the loop's cost is printed either way)
+    let mut flags = vec!["--presend-live-predl7", "on", "--presend-live-predl7-size-sol", "0.69", "--presend-live-predl7-preload", pre.as_str()];
+    let mh1_pre = std::env::var("MH1_PRELOAD").ok();
+    if std::env::var("MH1").is_ok() { flags.extend(["--presend-live-mh1", "on"]); if let Some(p) = &mh1_pre { flags.extend(["--presend-live-mh1-preload", p.as_str()]); } }
+    let mut c = Ctx::with(cfg_p(&flags, arbx::presend::Params { whale_pct: 6.0, ..Default::default() }).unwrap().unwrap());
+    // MH1=thread: the rule on its own thread, as in a run (the main loop pays the queue send only)
+    if std::env::var("MH1").as_deref() == Ok("thread") { c.p.mh1 = Some(ps53_mh1::Mh1::open(&c.p.cfg.mh1.clone(), &c.p.out.clone(), true)); }
     assert_eq!(c.pd().mode, Mode::Log);
     let lj: serde_json::Value = serde_json::from_slice(&std::fs::read(format!("{tape}/launches.json")).unwrap()).unwrap();
     for (m, v) in lj.as_object().unwrap() { if let (Some(mint), Some(slot)) = (pk(m), v[0].as_u64()) { c.pd().core.create(mint, slot, v[1].as_str().and_then(pk).unwrap_or([0u8; 32])); } }
@@ -1143,7 +1149,7 @@ fn dip52_engine_parity_on_tape() {
         *n_tx += 1;
         for o in c.orx.try_iter() { if let Out::Rec(v) = o {
             // PREDL7_DUMP=<file>: every record of the rule as the run's jsonl would hold it (a sample for the tools that read it)
-            if let (Ok(f), true) = (std::env::var("PREDL7_DUMP"), v["ev"].as_str().is_some_and(|e| e.starts_with("presend_live_predl7"))) {
+            if let (Ok(f), true) = (std::env::var("PREDL7_DUMP"), v["ev"].as_str().is_some_and(|e| e.starts_with("presend_live_predl7") || e.starts_with("presend_live_mh1"))) {
                 use std::io::Write;
                 if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(f) { let _ = writeln!(fh, "{v}"); }
             }
@@ -1169,8 +1175,17 @@ fn dip52_engine_parity_on_tape() {
         }
     }
     flush(&mut c, &mut cur, &mut n_tx, &mut res);
-    let _ = c.p.finish(c.p.pd7.as_ref().unwrap().core.cur_slot + 200, None);
-    for o in c.orx.try_iter() { if let Out::Rec(v) = o { if v["ev"] == "presend_live_predl7_result" { res.push(v); } } }
+    let (l50, l99) = c.p.st.us.pct();
+    eprintln!("dip52/53 tape: PsLive::on_exec per executed tx p50 {l50:.2} us p99 {l99:.2} us (MH1 {})", if std::env::var("MH1").is_ok() { "ON" } else { "off" });
+    let fin = c.p.finish(c.p.pd7.as_ref().unwrap().core.cur_slot + 200, None);
+    if !fin["mh1"].is_null() { eprintln!("dip53 MH1 on the tape: {}", fin["mh1"]); }
+    for o in c.orx.try_iter() { if let Out::Rec(v) = o {
+        if let (Ok(f), true) = (std::env::var("PREDL7_DUMP"), v["ev"].as_str().is_some_and(|e| e.starts_with("presend_live_mh1"))) {
+            use std::io::Write;
+            if let Ok(mut fh) = std::fs::OpenOptions::new().create(true).append(true).open(f) { let _ = writeln!(fh, "{v}"); }
+        }
+        if v["ev"] == "presend_live_predl7_result" { res.push(v); }
+    } }
     let key = |r: &serde_json::Value| (r["mint"].as_str().unwrap_or("").to_string(), r["watched"].as_str().unwrap_or("").to_string(), r["arm_slot"].as_u64().unwrap_or(0));
     let mine: std::collections::HashMap<_, _> = res.iter().map(|r| (key(r), r.clone())).collect();
     let sh: Vec<serde_json::Value> = std::fs::read_to_string(&shadow).unwrap().lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())

@@ -297,6 +297,11 @@ pub mod ps52_predl7;
 /// dip52 flags (here, not in ps52_predl7.rs: check_flags reads every "--flag" literal of this file's source)
 pub const D52FLAGS: [&str; 6] = ["--presend-live-predl7", "--presend-live-predl7-size-sol", "--presend-live-predl7-state", "--presend-live-predl7-preload", "--presend-live-predl7-k",
     "--presend-live-predl7-unguarded"];
+// dip53 MH1: the Mayhem pre-send rule as a LOG-ONLY arm kind "mh1" on its own thread (off unless --presend-live-mh1 on)
+#[path = "ps53_mh1.rs"]
+pub mod ps53_mh1;
+/// dip53 flags (here: check_flags reads every "--flag" literal of this file's source)
+pub const D53FLAGS: [&str; 2] = ["--presend-live-mh1", "--presend-live-mh1-preload"];
 const D49FLAGS: [&str; 6] = ["--presend-live-rival-gate", "--presend-live-rival-gate-mode", "--presend-live-rival-gate-slots", "--presend-live-fresh-skip-ra-def",
     "--presend-live-devage-rpc", "--presend-live-devage-fallback"];
 
@@ -600,6 +605,8 @@ pub struct Cfg {
     pub d51: ps51::D51Cfg,
     /// dip52 PRE-DL7 (off: Pd7Cfg::off(); nothing of it runs)
     pub pd7: ps52_predl7::Pd7Cfg,
+    /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
+    pub mh1: ps53_mh1::Mh1Cfg,
     /// dip43 C2 snipe-guard (None = off, the default: the Lighthouse deadline as dip42)
     pub g43: Option<ps43_guard::G43>,
     /// dip46 probe tries + filter A/B (psprobe46.rs; Default = off = dip43g)
@@ -682,7 +689,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -822,6 +829,8 @@ impl Cfg {
             d51: ps51::D51Cfg::from_argv(argv, arg_u64("--presend-live-k", 4))?,
             // dip52 (off unless --presend-live-predl7 on)
             pd7: ps52_predl7::Pd7Cfg::from_argv(argv, &D52FLAGS, spend, cap, live)?,
+            // dip53 (off unless --presend-live-mh1 on)
+            mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
             // dip43 C2 (set below)
             g43: None,
             // dip46 (every item off unless its flag)
@@ -1106,6 +1115,7 @@ impl Cfg {
             "fail_fee": self.fail_fee(), "margin_ms": MARGIN_MS, "whale_sell_ms": WHALE_SELL_MS});
         if self.d51.front.is_some() { j["d51"] = self.d51.json(); }   // dip51: only when on (the no-flag records stay dip49c's)
         if self.pd7.on { j["predl7"] = self.pd7.json(); }             // dip52: only when on (the no-flag records stay dip51b's)
+        if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         // dip20: only when a QUIET flag is on (flags off: dip19's record)
         if self.quiet.on() { j["quiet"] = self.quiet.json(); }
         // dip23: only with the v2 log flag
@@ -2646,6 +2656,8 @@ pub struct PsLive {
     rg49: Option<psrival49::Rg49>,
     /// dip52 PRE-DL7 (None = off, the default; ps52_predl7.rs)
     pd7: Option<ps52_predl7::Pd7>,
+    /// dip53 MH1 (None = off, the default; ps53_mh1.rs)
+    mh1: Option<ps53_mh1::Mh1>,
 }
 
 impl PsLive {
@@ -2893,9 +2905,11 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None };
+            pd7: None, mh1: None };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
+        // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
+        if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open(&p.cfg.mh1, &p.out, true)); }
         if let Some(r) = qrec { p.rec(r); }
         // dip37: the ledgers' control file decides the start modes (nothing without it)
         p.ledger_ctl_open();
@@ -2913,6 +2927,7 @@ impl PsLive {
         p.p46_start();
         // dip52: the rule's start record, its mode from the control file (nothing without the flag; before the filter state fv 0)
         p.pd7_start();
+        p.mh1_start();
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
         p.f47_start();
         // dip47 FUNDER-CLUSTER log (log only; None with the flag off)
@@ -3020,6 +3035,8 @@ impl PsLive {
     pub fn on_arrival(&mut self, a: &arbx::feeds::Arrival, slot_now: u64) {
         // dip45 (log-only): the slot clock and the fleet-shape test, every feed (nothing with it off)
         if let Some(h) = self.fleet.as_mut().and_then(|f| f.arrival(a)) { if self.cfg.rearm_fleet.is_some() { self.rf47_hit(h.0, h.1, h.2); } }
+        // dip53 MH1 (log only): the agent's tx first seen before execution (nothing without the flag)
+        if self.mh1.is_some() { self.mh1_arrival(a); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
         self.last_t = self.last_t.max(a.t_rx);
         if a.executed != Some(false) || a.tx.keys.first() != Some(&self.user) { return; }
@@ -3359,6 +3376,8 @@ impl PsLive {
         if self.d43.book.is_some() { self.book43(a, x); }
         // dip52 PRE-DL7: the rule on this tx, AFTER T2 / wide / re-arm decided on it (nothing without the flag / with the key "off")
         if self.pd7.is_some() { self.pd7_exec(a, x, &launch_of, reactive_open); }
+        // dip53 MH1 (log only): this tx's Mayhem trades queued for the mh1 thread (a set lookup per trade; nothing without the flag)
+        if self.mh1.is_some() { self.mh1_exec(a, x); }
         self.tick(slot_now, first);
         self.st.us.add((t0.elapsed().as_secs_f64() * 1e6) as f32);
     }
@@ -4495,6 +4514,7 @@ impl PsLive {
         self.hl_tick(slot_now);
         // dip52: the control key "predl7", the cap's flag, the list's save (nothing without the flag)
         self.pd7_tick(slot_now);
+        self.mh1_tick();
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -4862,7 +4882,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.mh1_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5059,6 +5079,8 @@ impl PsLive {
         if let Some(j) = self.finish46() { fin["dip46"] = j; }
         // dip52: only with the flag (the open windows' records, the list's last save)
         if let Some(j) = self.pd7_finish() { fin["predl7"] = j; }
+        // dip53: only with the flag (the mh1 thread's last hour and totals)
+        if let Some(j) = self.mh1_finish() { fin["mh1"] = j; }
         fin
     }
 
@@ -5241,12 +5263,15 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
+        // dip53: MH1 inline (no thread)
+        if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open(&p.cfg.mh1, &p.out, false)); }
         // dip46: its modes (nothing with its flags off)
         p.p46_start();
         p.pd7_start();
+        p.mh1_start();
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
         p.f47_start();
         // dip47: the funder log without workers (the tests pump its queue)
@@ -5402,6 +5427,10 @@ mod dip51_tests;
 #[cfg(test)]
 #[path = "dip52_tests.rs"]
 mod dip52_tests;
+// dip53 tests: MH1 (flags, the control key, the feed filter, the records, the queue, off = dip52b)
+#[cfg(test)]
+#[path = "dip53_tests.rs"]
+mod dip53_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

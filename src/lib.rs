@@ -47,6 +47,8 @@ pub mod presend_live;
 pub mod presend_quiet;
 // dip52 PRE-DL7 v1: the frozen holder-dump arm rule (pure; the engine wrapper is src/bin/snipe_engine/ps52_predl7.rs)
 pub mod predl7;
+// dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
+pub mod mh1;
 // dip43 A3: the true token-balance book (off unless --presend-live-tbal on)
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)

@@ -254,6 +254,8 @@ impl Core {
     pub fn is_agent_user(&self, u: &Pk) -> bool { *u == self.agent_user }
     pub fn take(&mut self) -> Vec<Rec> { std::mem::take(&mut self.out) }
     pub fn open_windows(&self) -> usize { self.wins.len() }
+    /// dip53 wiring: the windows in an armed slot now (the ones a pre-send would be sending tries for)
+    pub fn armed_windows(&self) -> usize { self.wins.values().filter(|w| matches!(w.st, St::Armed(_))).count() }
     /// a token's state known before the first trade seen (the preload; a create: Res { v: 30e9, k: 1.073e15, r: 0 })
     pub fn preload(&mut self, mint: Pk, b: Book) { self.books.insert(mint, b); }
     /// "would this agent instruction cross an armed window's limit?" for a tx seen before execution: (predicted price / limit, predicted
