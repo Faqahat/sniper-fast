@@ -26,7 +26,7 @@ import (
 	"dipmon/internal/ui"
 )
 
-const version = "3.3"
+const version = "5.0"
 
 const defaultDir = "/root/prod/runs"
 
@@ -197,6 +197,7 @@ func main() {
 	fs.Var(&run, "run", "run number N: <dir>/dip_ams_rN or dip_rN")
 	region := fs.String("region", "", "with --run: ams | fra")
 	dir := fs.String("dir", defaultDir, "run files directory")
+	calibF := fs.String("calib", "", "the Filters tab's calibration table (JSON; default: the embedded gatecheck 11-11 table; none = raw paper only)")
 	gcrSeed := fs.String("gcr-seed", "", "the Filters tab's bad-creator ledger seed (default /root/dip/gcr_seed.json if it exists; none = this run's fills only)")
 	budget := fs.String("budget", "", "the dip budget file (default: <dir>/../dip_budget_ams.json or dip_budget.json)")
 	snapshot := fs.Bool("snapshot", false, "print a plain-text summary and exit (no UI)")
@@ -215,7 +216,7 @@ func main() {
 	noLinks := fs.Bool("no-links", false, "no OSC 8 hyperlinks (mints -> GMGN, signatures -> Solscan)")
 	screen := fs.String("screen", "", "render the UI once at WxH as plain text to stdout, then exit (--tab, --page)")
 	tab := fs.Int("tab", 1, "with --screen: the tab 1-8")
-	page := fs.String("page", "", "with --screen: help | detail | splash | today")
+	page := fs.String("page", "", "with --screen: help | detail | splash | today | skips | skipsall | find:%MINT%[,skips]")
 	screens := fs.String("screens", "", "write text screenshots of every tab to DIR and exit")
 	sizes := fs.String("sizes", "200x35,160x50,120x40,80x24,50x30", "with --screens: WxH list")
 	screensTag := fs.String("screens-tag", "", "")
@@ -232,6 +233,11 @@ func main() {
 	showVersion := fs.Bool("version", false, "print the version")
 	view := fs.Bool("view", strings.HasPrefix(filepath.Base(os.Args[0]), "dipview"), "dipview: the run explorer (every run in --dir; enter opens one in dipmon)")
 	listOnly := fs.Bool("list", false, "with --view: print the runs and their numbers as text, then exit")
+	v5All := fs.Bool("v5", false, "with --snapshot: add the run-wide v5 panels (P&L by hour, big trades, landing by client) to the text / JSON")
+	probeTape := fs.String("probe-tape", "", "the dip46 probes' chain tape (tests/probe_tape.py FILE): exit pricing as probe_check.py (default: the run's own trades, approx)")
+	hoursFiles := fs.String("runs-files", "", "P&L by hour and landing by client across these run files too (comma-separated paths / globs; tab 9 and --snapshot --v5)")
+	hoursOnly := fs.Bool("hours", false, "print the P&L by hour (PKT) of the run files given as arguments (or --runs-files), then exit")
+	landOnly := fs.Bool("landing", false, "print the landing by leader client / path of the run files given as arguments (or --runs-files), then exit")
 	_ = fs.Parse(os.Args[1:])
 	opts0 := func() ui.Options {
 		return ui.Options{Interval: *interval, LoadDuty: *loadDuty, NoColor: *noColor, ASCII: *ascii, Sound: *sound, Notify: *notify,
@@ -257,6 +263,29 @@ func main() {
 	}
 	core.SetASCII(*ascii)
 
+	var hoursList []string
+	for _, g := range strings.Split(*hoursFiles, ",") {
+		if g = strings.TrimSpace(g); g == "" {
+			continue
+		}
+		if m, _ := filepath.Glob(g); len(m) > 0 {
+			hoursList = append(hoursList, m...)
+		} else {
+			hoursList = append(hoursList, g)
+		}
+	}
+	if *hoursOnly || *landOnly { // v5: the hours / landing tables over run files, no UI
+		hoursList = append(hoursList, fs.Args()...)
+		if len(hoursList) == 0 {
+			die("--hours / --landing: give run files (dip_ams_rN.jsonl ...)")
+		}
+		mr, err := core.MultiOfFiles(hoursList)
+		if err != nil {
+			die("%v", err)
+		}
+		fmt.Print(core.MultiText(mr, *hoursOnly, *landOnly))
+		return
+	}
 	if *view {
 		os.Exit(runDipview(*dir, opts0(), usd, *noUSD, *listOnly, *screen, *screensColor, nowF))
 	}
@@ -268,6 +297,30 @@ func main() {
 		ctx.FixedNow = nowF.v
 	}
 	ctx.GcrSeed = *gcrSeed
+	if *calibF == "none" {
+		ctx.NoCalib = true
+	} else if *calibF != "" {
+		c, err := core.LoadCalib(*calibF)
+		if err != nil {
+			die("--calib %s: %v", *calibF, err)
+		}
+		ctx.Calib = c
+	}
+	ctx.V5All = *v5All
+	if *probeTape != "" {
+		t, err := core.LoadProbeTape(*probeTape)
+		if err != nil {
+			die("--probe-tape %s: %v", *probeTape, err)
+		}
+		ctx.ProbeTape = t
+	}
+	if len(hoursList) > 0 {
+		mr, err := core.MultiOfFiles(hoursList)
+		if err != nil {
+			die("--runs-files: %v", err)
+		}
+		ctx.Multi = mr
+	}
 	if !src.Exists() {
 		die("%s not found", src.JSONL)
 	}

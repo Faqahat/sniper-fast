@@ -1,0 +1,30 @@
+    ams · run 80 · dip43d            ○ ENDED  ·  2:40:53 AM PKT  ·  SOL $187.42
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 Ovw   2 Eng   3 Reg   4 Trd   5 Hlth   6 Log   7 Cfg   8 Flt
+FILTERS ────────────────────────────────────────────── LIVE live · LOG log only
+paper is ~2× optimistic; decide on cal · cal = each blocked window's paper mapp…
+     filter         verdict    net saved src   prec │ blocked    W    L    paper
+LIVE create-slot    KEEP          +0.064 cal   100% │      30    0    2   +0.149
+LIVE QUIET          KEEP          +0.056 cal   100% │      10    0    2   +0.060
+LIVE age-1 skip     KEEP          +0.000 pap      – │       3    0    0   +0.000
+LIVE 10-sec skip    KEEP          +0.000 pap      – │       1    0    0   +0.000
+LIVE holder loss    LIVE new      +0.000 pap      – │       1    0    0   +0.000
+LIVE bot depth      –             -0.059 cal    33% │      11    2    1   -0.215
+LOG  HYBRID-2 (log) LOG new       +0.473 real  100% │       4    0    4
+LOG  QUIET3-A (log) LOG           +0.407 real  100% │       2    0    2
+LOG  G-A holder fl… LOG new       +0.220 real  100% │       2    0    2
+LOG  guards top-5 … LOG new       +0.220 real  100% │       2    0    2
+LOG  skip2 (log)    LOG new       +0.180 real  100% │       1    0    1
+LOG  whale other r… LOG new       +0.180 real  100% │       1    0    1
+LOG  whale (log mo… LOG           +0.180 real  100% │       1    0    1
+LOG  group risk     LOG           +0.055 real  100% │       1    0    1
+LOG  fam            LOG new       +0.045 real   50% │       2    1    1
+LOG  equal group    LOG           -0.165 real    0% │       1    1    0
+SKIPPED / BLOCKED ─────────────────────────────────────────────────────────────
+all  (6)  +56 shadow (v)                                           1W 5L  -0.489
+        ▼time type filter           kind mint     result      SOL
+▸  2:30:48 AM LOG  skip2 (log) +2   RA   89GTMqUP LOSE    -0.1800
+   2:30:27 AM LOG  QUIET3-A +1      T2   6qSqHRFx LOSE    -0.1974
+ ▲ KILL SWITCH fired (run P&L -0.5047)  +1
+ ↑/k up · f filter · d dismissed filters …                       1/6  ♪ all  1s

@@ -36,6 +36,8 @@ func fltShort(key, name string) string {
 		return "10-sec skip"
 	case "deeper":
 		return "deeper limit"
+	case "botdepth_live":
+		return "bot depth"
 	case "gcr":
 		if strings.Contains(name, "run only") {
 			return "bad creator*"
@@ -93,6 +95,10 @@ func fltShort(key, name string) string {
 		return "holder (log mode)"
 	case "m2_unseen":
 		return "M2 unseen"
+	case "mint_ledger":
+		return "mint ledger live"
+	case "fanout_live":
+		return "fan-out live"
 	case "h2":
 		return "HYBRID-2 (log)"
 	}
@@ -140,6 +146,9 @@ func fltCode(key string) string {
 		return "WL"
 	case "hl_logmode":
 		return "HL"
+	}
+	if x := core.LogRuleOf(key); x != nil && x.Code != "" {
+		return x.Code
 	}
 	return key
 }
@@ -256,18 +265,51 @@ func (m *Model) fltItems2() ([]core.FiltItem, int, int) {
 // tagLive / tagLog: the LIVE / LOG badges.
 func (m *Model) fltTag(live bool, short bool) string {
 	t := m.th
-	if live {
-		s := "LIVE"
-		if short {
-			s = "LV"
-		}
-		return t.AccB.Render(s)
+	if live { // v5.2 (owner 11-12): a green circle = LIVE (it blocks trades), a violet one = LOG (it only marks what it would block)
+		return t.Good.Render(m.g("\u25cf", "*"))
 	}
-	s := "LOG"
-	if short {
-		s = "LG"
+	if t.Mono {
+		return m.g("\u25cb", "o")
 	}
-	return t.Warn.Render(s)
+	return lipgloss.NewStyle().Foreground(t.Violet).Render(m.g("\u25cf", "o"))
+}
+
+// fltClean: a row's name without the mode / build suffixes the circle already says ("(log)", "[live]", "(new)", "(dip48)", "would").
+func fltClean(name string) string {
+	for _, x := range []string{" (log)", " (live)", " (new)", " (dip48)", " (approx)", " would"} {
+		name = strings.ReplaceAll(name, x, "")
+	}
+	if i := strings.Index(name, " ["); i > 0 { // the mode history tags: " [live]", " [log]", " [live→log]"
+		name = name[:i]
+	}
+	return strings.TrimSpace(name)
+}
+
+// fltWhats: what each filter does, in plain words (the table's last column).
+var fltWhats = map[string]string{
+	"create_slot": "whale bought in the token's first slot", "quiet": "quiet token: no bot follow-up on the whale's past dumps",
+	"young_age": "token only 1 slot old", "lone_whale": "lone whale, token older than 10 s", "breaker": "pause after 2 losses in 30 min",
+	"cr_loss": "creator cost us twice before", "cr_unfollowed": "creator's tokens get no followers", "quiet3_a": "dead token + new whale",
+	"fpnb_live": "no follower bot expected (model)", "fpnb": "no follower bot expected (model)", "blocklist": "a listed attacker wallet holds",
+	"wh_loss": "this whale cost us before", "rearm_wh_loss": "this dumper cost us before", "holder_loss": "a holder who cost us before is in",
+	"skip2_live": "per-try loss model", "skip2": "per-try loss model", "m2_unseen": "no scored dump before the trigger",
+	"grp_t2": "fast-selling holders in at arm", "grp": "fast-selling holders in at our landing", "mint_ledger": "we already lost on this token",
+	"fanout_live": "whale spread over many wallets", "fresh_holders": "too many brand-new holders", "fresh": "too many brand-new holders",
+	"rgate_live": "no rivals bidding / young dev wallet", "rearm_cap": "re-arm fills per token capped", "pause_window": "night pause window",
+	"rfleet_live": "re-arm: wait for the bot fleet", "botdepth_live": "fewer than 3 known bots traded it", "deeper": "deeper limit while a 6% holder stays",
+	"q3a": "dead token + new whale", "eqgrp": "several equal-size holders", "fam": "launch bundle family holds", "h2": "HYBRID-2 arm rule",
+	"st": "safe sell timer", "hc": "holder clock", "guard": "landing guard", "ctx85": "context score", "gcr": "bad creator (run only)",
+	"crlog": "creator ledger would-skip", "ga": "2+ top holders left before we landed", "gd": "a top-5 guard holder left before we landed",
+	"mintled": "we already lost on this token", "fanout": "whale spread over many wallets", "fpstrict": "stricter no-follower-bot model",
+	"grpsign": "fast-selling holders in when the try was signed", "rfleet": "re-arm: wait for the bot fleet", "fresh48": "too many brand-new holders",
+	"rgate": "no rivals bidding / young dev wallet", "farm": "farm floor", "grx": "fast rivals got in ahead of us (early-exit flag)", "wh_other": "whale ledger, other rule", "wh_logmode": "whale ledger in log mode", "hl_logmode": "holder ledger in log mode",
+}
+
+func fltWhat(key, fallback string) string {
+	if w, ok := fltWhats[key]; ok {
+		return w
+	}
+	return fallback
 }
 
 // solCell: a SOL amount in green / red (3 decimals, signed).
@@ -309,7 +351,7 @@ var fltVerdicts = map[string]fltVerdict{
 	"q3a":           {vgLog, "LOG", "weak on holdout"},
 	"fresh":         {vgLog, "LOG", "attack guard (G3)"},
 	"crlog":         {vgLog, "LOG", "ledger off: would-skips"},
-	"eqgrp":         {vgLog, "LOG", "mixed r51/r53"},
+	"eqgrp":         {vgDism, "DISMISSED", "mixed r51/r53"},
 	"fam":           {vgLog, "LOG new", "bundle rug (dip35)"},
 	"fpnb":          {vgLog, "LOG new", "no follower bot (dip36)"},
 	"skip2":         {vgLog, "LOG new", "per-send logit (dip36)"},
@@ -323,17 +365,28 @@ var fltVerdicts = map[string]fltVerdict{
 	"wh_logmode":    {vgLog, "LOG", "whale ledger in log mode"},
 	"hl_logmode":    {vgLog, "LOG", "holder ledger in log mode"},
 	"m2_unseen":     {vgLive, "LIVE new", "no M2 dump before (dip37)"},
-	"h2":            {vgLog, "LOG new", "HYBRID-2 arm rule (dip37)"},
+	"h2":            {vgDism, "DISMISSED", "HYBRID-2 arm rule (dip37)"},
 	"st":            {vgDism, "DISMISSED", "within group risk"},
 	"hc":            {vgDism, "DISMISSED", "dup of group risk"},
 	"guard":         {vgDism, "DISMISSED", "flagged did better"},
 	"ctx85":         {vgDism, "DISMISSED", "attack-only gain"},
+	"grp_t2":        {vgLive, "LIVE new", "group at signing (dip47)"},
+	"mint_ledger":   {vgLive, "LIVE new", "mint ledger live (dip43)"},
+	"fanout_live":   {vgLive, "LIVE new", "fan-out live (dip43)"},
+	"fresh_holders": {vgLive, "LIVE new", "fresh holders (dip48)"},
+	"rgate_live":    {vgLive, "LIVE new", "rival gate T2 (dip49)"},
+	"rearm_cap":     {vgLive, "LIVE new", "re-arm fills per mint (dip47)"},
+	"pause_window":  {vgLive, "LIVE new", "PKT pause window (dip47)"},
+	"rfleet_live":   {vgLive, "LIVE new", "re-arm fleet rule (dip47)"},
 }
 
 // fltVerdictOf: the row's verdict; a filter the study did not judge (the deeper limit) keeps its type's group, "—".
 func fltVerdictOf(r core.FiltRow) fltVerdict {
 	if v, ok := fltVerdicts[r.Key]; ok {
 		return v
+	}
+	if x := core.LogRuleOf(r.Key); x != nil { // v4: the LOG rule registry (dip43+)
+		return fltVerdict{vgLog, x.Verdict, x.Why}
 	}
 	if r.Type == "LIVE" {
 		return fltVerdict{vgLive, core.G.Dash, "no 11-03 verdict"}
@@ -405,7 +458,7 @@ func fltSortedRows(rows []core.FiltRow) []core.FiltRow {
 		if a.NA != b.NA {
 			return !a.NA
 		}
-		return lamOf(a.Net()) > lamOf(b.Net())
+		return lamOf(a.ShownNet()) > lamOf(b.ShownNet())
 	})
 	return out
 }
@@ -425,19 +478,37 @@ func (m *Model) fltTableLines(w int) []string {
 	case w >= 76:
 		mode = 1
 	}
+	// v4 (11-11) CALIBRATED: with a calibration the LIVE paper-scored rows lead with the calibrated numbers (net, prec, W / L), a
+	// src marker after the net (cal / real / paper; phones: one cell, c = cal) and the raw paper net in a dim column of its own
+	calOn := R.Calib != nil
+	srcW, papW := 0, 0 // the marker's and the paper column's cells (0 = not shown)
+	if calOn {
+		switch mode {
+		case 0:
+			srcW, papW = 5, 12 // " " + 4; " | " + 9
+		case 1:
+			srcW, papW = 5, 9 // " " + 4; " " + 8
+		default:
+			srcW = 1
+		}
+	}
 	var nameW, tagW, vdW, netW, precW int
+	_ = vdW
 	showBlk, showWL := true, true
 	switch mode {
 	case 0:
-		tagW, vdW, netW, precW = 5, 10, 9, 5
-		nameW = min(24, w-74)
+		papW = 0
+		tagW, vdW, netW, precW = 3, 0, 9, 0
+		nameW = max(8, min(26, w-55-srcW))
 	case 1:
-		tagW, vdW, netW, precW = 5, 10, 9, 5
-		nameW = min(24, w-52)
+		papW = 0
+		tagW, vdW, netW, precW = 3, 0, 9, 0
+		nameW = max(8, min(26, w-33-srcW))
 	default:
-		tagW, vdW, netW, precW = 3, 4, 8, 4
-		nameW = 13
-		fixed := tagW + nameW + 1 + vdW + 1 + netW + 1 + precW // 35
+		papW = 0
+		tagW, vdW, netW, precW = 2, 0, 8, 0
+		nameW = 16
+		fixed := tagW + nameW + 1 + netW + srcW
 		if fixed+6+8 > w {
 			showWL = false
 		}
@@ -450,14 +521,42 @@ func (m *Model) fltTableLines(w int) []string {
 	}
 	whyW := 0
 	if mode == 0 {
-		whyW = w - (74 + nameW) - 3
-		if whyW < 12 {
+		whyW = w - (55 + srcW + nameW) - 3
+		if whyW < 24 { // too narrow to say what the filter does: drop the column
 			whyW = 0
 		}
 	}
+	srcCell := func(src string) string { // "cal" / "real" / "pap" ("" = blank)
+		if srcW == 0 {
+			return ""
+		}
+		if srcW == 1 {
+			if src == "cal" {
+				return t.Acc.Render("c")
+			}
+			return " "
+		}
+		st := t.Dim
+		if src == "cal" {
+			st = t.Acc
+		}
+		return " " + st.Render(padRight(src, 4))
+	}
+	papCell := func(p string) string { // the raw paper net, dim ("" = blank)
+		if papW == 0 {
+			return ""
+		}
+		if mode == 0 {
+			return sep + t.Dim.Render(padLeft(p, 9))
+		}
+		return " " + t.Dim.Render(padLeft(p, papW-1))
+	}
 	// the numbers after the name + verdict (net, prec, blocked, W / L), shared by the rows, the totals and the folded line
-	nums := func(net string, winN, loseN, blocked int, winSol, loseSol float64, bold bool) string {
-		s := " " + padLeft(net, netW) + " " + m.precCell(winN, loseN, precW)
+	nums := func(net, src string, winN, loseN, blocked int, winSol, loseSol float64, paper string, bold bool) string {
+		s := " " + padLeft(net, netW) + srcCell(src)
+		if precW > 0 {
+			s += " " + m.precCell(winN, loseN, precW)
+		}
 		blk := core.IC(int64(blocked))
 		st := t.Val
 		if bold {
@@ -477,33 +576,48 @@ func (m *Model) fltTableLines(w int) []string {
 				s += " " + t.Neg.Render(padLeft(fmt.Sprint(winN), 3)) + " " + t.Pos.Render(padLeft(fmt.Sprint(loseN), 3))
 			}
 		}
-		return s
+		return s + papCell(paper)
 	}
 	hdr := func() string {
-		s := padRight("", tagW) + padRight("filter", nameW) + " " + padRight("verdict", vdW) + " " + padLeft("net saved", netW) + " " + padLeft("prec", precW)
+		srcH, papH := "", ""
+		if srcW > 1 {
+			srcH = " " + padRight("src", 4)
+		} else if srcW == 1 {
+			srcH = " "
+		}
+		if papW > 0 {
+			if mode == 0 {
+				papH = bar + padLeft("paper net", 9)
+			} else {
+				papH = " " + padLeft("paper", papW-1)
+			}
+		}
+		s := padRight("", tagW) + padRight("filter", nameW) + " " + padLeft("saved", netW) + srcH
 		switch mode {
 		case 0:
-			s += bar + padLeft("blocked", 7) + bar + padLeft("would win", 13) + bar + padLeft("would lose", 13)
+			s += bar + padLeft("blocked", 7) + bar + padLeft("would win", 13) + bar + padLeft("would lose", 13) + papH
 			if whyW > 0 {
-				s += "   why"
+				s += "   what"
 			}
 		case 1:
-			s += bar + padLeft("blocked", 7) + " " + padLeft("W", 4) + " " + padLeft("L", 4)
+			s += bar + padLeft("blocked", 7) + " " + padLeft("W", 4) + " " + padLeft("L", 4) + papH
 		default:
-			s = padRight("", tagW) + padRight("filter", nameW) + " " + padRight("vrdt", vdW) + " " + padLeft("net", netW) + " " + padLeft("prec", precW)
+			s = padRight("", tagW) + padRight("filter", nameW) + " " + padLeft("saved", netW) + srcH
 			if showBlk {
 				s += " " + padLeft("blkd", 5)
 			}
 			if showWL {
 				s += " " + padLeft("W", 3) + " " + padLeft("L", 3)
 			}
+			s += papH
 		}
 		return t.Lbl.Render(s)
 	}
+	rowSel := false // the row being rendered is the selected one
 	row := func(r core.FiltRow) string {
-		name := r.Name
+		name := fltClean(r.Name)
 		if ansi.StringWidth(name) > nameW {
-			name = fltShort(r.Key, r.Name)
+			name = fltShort(r.Key, name)
 		}
 		name = cut(name, nameW)
 		vd := fltVerdictOf(r)
@@ -512,16 +626,50 @@ func (m *Model) fltTableLines(w int) []string {
 		if mode == 2 {
 			lbl = fltVerdictShort(lbl)
 		}
-		s := tag + strings.Repeat(" ", max(0, tagW-ansi.StringWidth(tag))) + t.Val.Render(padRight(name, nameW)) + " " + m.verdictStyle(vd).Render(padRight(cut(lbl, vdW), vdW))
+		_ = lbl
+		pad, nst := strings.Repeat(" ", max(0, tagW-ansi.StringWidth(tag))), t.Val
+		if rowSel && len(pad) > 0 { // the cursor: a marker after the circle, the name highlighted
+			pad = pad[:len(pad)-1] + t.Acc.Render(m.g("\u25b8", ">"))
+			if len(pad) > 1 && tagW == 3 {
+				pad = " " + t.Acc.Render(m.g("\u25b8", ">"))
+			}
+			nst = t.B.Background(t.SelBg)
+			if t.Mono {
+				nst = t.B.Reverse(true)
+			}
+		}
+		s := tag + pad + nst.Render(padRight(name, nameW))
 		if r.NA { // a rule this run does not log (the landing guard before dip30)
 			if mode == 2 {
 				return s + " " + t.Dim.Render(padLeft("n/a", netW)+" dip30+")
 			}
 			return s + " " + t.Dim.Render(padLeft("n/a", netW)) + "  " + t.Dim.Render("(dip30+: not logged by this run)")
 		}
-		s += nums(m.solCell(r.Net(), r.WinN+r.LoseN, true), r.WinN, r.LoseN, r.Blocked, r.WinSol, r.LoseSol, false)
+		switch {
+		case r.Cal: // calibrated: the cal numbers lead, the raw paper net in its dim column
+			s += nums(m.solCell(r.CalNet(), r.CalWinN+r.CalLoseN, true), "cal", r.CalWinN, r.CalLoseN, r.Blocked, r.CalWinSol, r.CalLoseSol, core.FS(r.Net(), 3), false)
+		case r.Type == "LIVE":
+			cell := m.solCell(r.Net(), r.WinN+r.LoseN, true)
+			if r.WinN+r.LoseN == 0 && r.Blocked > 0 { // v5.1: a zero is either "no dip" (nothing would have filled) or "n/a" (no way to price it)
+				if nd, unk := m.fltDip(r.Key); nd+unk > 0 {
+					txt := "no dip"
+					switch {
+					case nd == 0:
+						txt = "n/a"
+					case unk > 0:
+						txt = "no dip*"
+					}
+					cell = t.Dim.Render(txt)
+					s += nums(cell, "", r.WinN, r.LoseN, r.Blocked, r.WinSol, r.LoseSol, core.FS(r.Net(), 3), false)
+					break
+				}
+			}
+			s += nums(cell, "pap", r.WinN, r.LoseN, r.Blocked, r.WinSol, r.LoseSol, core.FS(r.Net(), 3), false)
+		default:
+			s += nums(m.solCell(r.Net(), r.WinN+r.LoseN, true), "real", r.WinN, r.LoseN, r.Blocked, r.WinSol, r.LoseSol, "", false)
+		}
 		if whyW > 0 {
-			why := vd.why
+			why := fltWhat(r.Key, vd.why)
 			if r.Key == "gcr" && R.Seed == "" {
 				why = "no seed: this run only; " + why
 			}
@@ -529,12 +677,22 @@ func (m *Model) fltTableLines(w int) []string {
 		}
 		return s
 	}
-	lead := tagW + nameW + 1 + vdW // the label span of a total / the folded line
-	total := func(label string, x core.FiltTotal) string {
-		return t.Lbl.Render(padRight(cut(label, lead), lead)) + nums(m.solCell(x.Net, 1, true), x.WinN, x.LoseN, x.Blocked, x.WinSol, x.LoseSol, true)
+	lead := tagW + nameW // the label span of a total / the folded line
+	total := func(label, src string, x core.FiltTotal, paper string) string {
+		return t.Lbl.Render(padRight(cut(label, lead), lead)) + nums(m.solCell(x.Net, 1, true), src, x.WinN, x.LoseN, x.Blocked, x.WinSol, x.LoseSol, paper, true)
 	}
 	deepLine := func() string { // the deeper limit's deep fills (bought >= 15% down): their real P&L vs the shadow's, the NET
 		ind := strings.Repeat(" ", tagW)
+		if calOn { // v4 (11-11): against the calibrated paper (the row's cal blocks + real - cal(paper))
+			d := t.Dim.Render(ind+m.g("└ ", "` ")) + t.Lbl.Render(fmt.Sprintf("%d deep fills: real ", R.DeepRealN)) + m.solCell(R.DeepReal, 1, false) +
+				t.Lbl.Render(" vs cal paper ") + m.solCell(R.DeepReal-R.DeepGainCal, 1, false) + t.Lbl.Render(" = gain ") + m.solCell(R.DeepGainCal, 1, false) + t.Lbl.Render("  NET ") + m.solCell(R.DeepNetCal, 1, true) + t.Acc.Render(" cal") +
+				t.Dim.Render("  (paper gain "+core.FS(R.DeepGain, 3)+", NET "+core.FS(R.DeepNet, 3)+")")
+			if w < 84 {
+				d = t.Dim.Render(ind+m.g("└ ", "` ")) + t.Lbl.Render(fmt.Sprintf("%d deep fills gain ", R.DeepRealN)) + m.solCell(R.DeepGainCal, 1, false) +
+					t.Lbl.Render("  NET ") + m.solCell(R.DeepNetCal, 1, true) + t.Acc.Render(" c")
+			}
+			return cut(d, w)
+		}
 		d := t.Dim.Render(ind+m.g("└ ", "` ")) + t.Lbl.Render(fmt.Sprintf("%d deep fills: real ", R.DeepRealN)) + m.solCell(R.DeepReal, 1, false) +
 			t.Lbl.Render(" vs 0.88x paper ") + m.solCell(R.DeepPaper, 1, false) + t.Lbl.Render(" = gain ") + m.solCell(R.DeepGain, 1, false) +
 			t.Lbl.Render("  NET ") + m.solCell(R.DeepNet, 1, true)
@@ -548,29 +706,63 @@ func (m *Model) fltTableLines(w int) []string {
 		return d
 	}
 	out := []string{hdr()}
+	m.fltTblKeys, m.fltTblLine = m.fltTblKeys[:0], m.fltTblLine[:0]
+	sel := func(r core.FiltRow) string { // v5.3: the table's rows are selectable (enter opens the filter's page)
+		i := len(m.fltTblKeys)
+		m.fltTblKeys, m.fltTblLine = append(m.fltTblKeys, r.Key), append(m.fltTblLine, len(out))
+		rowSel = m.fltTblFocus && i == m.fltCur && m.fltOpen == ""
+		l := row(r)
+		rowSel = false
+		return l
+	}
 	var dism []core.FiltRow
+	var idle []string // dipmon 3.3: the rows with no blocks yet, folded into one line by name
 	for _, r := range fltSortedRows(R.Rows) {
 		if fltVerdictOf(r).group == vgDism {
 			dism = append(dism, r)
 			continue
 		}
-		out = append(out, row(r))
+		if r.Blocked == 0 && !r.NA {
+			idle = append(idle, fltClean(r.Name))
+			continue
+		}
+		out = append(out, sel(r))
 		if r.Key == "deeper" && R.Deep {
 			out = append(out, deepLine())
 		}
 	}
+	if len(idle) > 0 {
+		out = append(out, t.Dim.Render(cut(fmt.Sprintf("%d with no blocks yet: %s", len(idle), strings.Join(idle, ", ")), w)))
+	}
 	if len(dism) > 0 { // the DISMISSED filters: one line (count, the rows' net summed), d expands them under it
-		var net float64
+		var net, pnet float64
 		var names []string
 		var winN, loseN, blocked int
 		var winSol, loseSol float64
+		anyCal, anyLive := false, false
 		for _, r := range dism {
-			names = append(names, fltShort(r.Key, r.Name))
+			names = append(names, fltClean(fltShort(r.Key, r.Name)))
 			if !r.NA {
-				net += r.Net()
-				winN, loseN, blocked = winN+r.WinN, loseN+r.LoseN, blocked+r.Blocked
-				winSol, loseSol = winSol+r.WinSol, loseSol+r.LoseSol
+				net += r.ShownNet()
+				pnet += r.Net()
+				blocked += r.Blocked
+				if r.Cal {
+					anyCal = true
+					winN, loseN = winN+r.CalWinN, loseN+r.CalLoseN
+					winSol, loseSol = winSol+r.CalWinSol, loseSol+r.CalLoseSol
+				} else {
+					winN, loseN = winN+r.WinN, loseN+r.LoseN
+					winSol, loseSol = winSol+r.WinSol, loseSol+r.LoseSol
+				}
+				anyLive = anyLive || r.Type == "LIVE"
 			}
+		}
+		dsrc, dpap := "real", ""
+		if anyCal {
+			dsrc = "cal"
+		}
+		if anyLive {
+			dpap = core.FS(pnet, 3)
 		}
 		arrow, act := m.g("▸", ">"), "show"
 		if m.fltDism {
@@ -580,14 +772,14 @@ func (m *Model) fltTableLines(w int) []string {
 		if mode == 2 {
 			label = fmt.Sprintf("%s %d dismissed (d)", arrow, len(dism))
 		}
-		l := t.Dim.Render(padRight(cut(label, lead), lead)) + nums(m.solCell(net, winN+loseN, true), winN, loseN, blocked, winSol, loseSol, false)
+		l := t.Dim.Render(padRight(cut(label, lead), lead)) + nums(m.solCell(net, winN+loseN, true), dsrc, winN, loseN, blocked, winSol, loseSol, dpap, false)
 		if whyW > 0 {
 			l += "   " + t.Dim.Render(cut(strings.Join(names, ", "), whyW))
 		}
 		out = append(out, l)
 		if m.fltDism {
 			for _, r := range dism {
-				out = append(out, row(r))
+				out = append(out, sel(r))
 			}
 		}
 	}
@@ -595,7 +787,10 @@ func (m *Model) fltTableLines(w int) []string {
 	if ansi.StringWidth(lvLabel) > lead {
 		lvLabel, lgLabel = "LIVE unique", "LOG unique"
 	}
-	lv := total(lvLabel, R.LiveU)
+	lv := total(lvLabel, "pap", R.LiveU, core.FS(R.LiveU.Net, 3))
+	if calOn {
+		lv = total(lvLabel, "cal", R.LiveUCal, core.FS(R.LiveU.Net, 3))
+	}
 	tail := func(s string) string { // a total's dim note in the reason column (wide only)
 		if whyW > 0 {
 			return "   " + t.Dim.Render(cut(s, whyW))
@@ -609,13 +804,24 @@ func (m *Model) fltTableLines(w int) []string {
 		return line
 	}
 	if R.Deep && whyW > 0 { // the deeper limit's deep fills earned apart from its blocks
-		lv = addIf(lv, t.Dim.Render("   incl. deep ")+m.solCell(R.LiveU.Net+R.DeepGain, 1, true))
+		inc := R.LiveU.Net + R.DeepGain
+		if calOn {
+			inc = R.LiveUCal.Net + R.DeepGainCal
+		}
+		lv = addIf(lv, t.Dim.Render("   incl. deep ")+m.solCell(inc, 1, true))
 	} else if R.LiveDup > 0 {
 		lv += tail(fmt.Sprintf("%d triggers in 2+ rows", R.LiveDup))
 	}
 	out = append(out, lv)
-	out = append(out, total(lgLabel, R.LogU)+tail(fmt.Sprintf("%d fills in 2+ rules", R.LogMulti)))
-	out = append(out, total(allLabel, R.All)+tail("LIVE paper+LOG real"))
+	out = append(out, total(lgLabel, "real", R.LogU, "")+tail(fmt.Sprintf("%d fills in 2+ rules", R.LogMulti)))
+	if calOn {
+		out = append(out, total(allLabel, "cal", R.AllCal, core.FS(R.All.Net, 3))+tail("LIVE cal+LOG real"))
+	} else {
+		out = append(out, total(allLabel, "pap", R.All, core.FS(R.All.Net, 3))+tail("LIVE paper+LOG real"))
+	}
+	for _, l := range m.view.Added { // dip41 / dip42: the log-only windows' rows (the snapshot's ADDED WINDOWS lines)
+		out = append(out, t.Val.Render(cut(l, w)))
+	}
 	return out
 }
 
@@ -628,36 +834,37 @@ func (m *Model) scrFilters(w, bh int) string {
 		m.fltRowY = 0
 		return m.rule("FILTERS", "", w) + "\n" + t.Lbl.Render("no filter records in this run (pre-send skips, deeper-limit tries, annotations)")
 	}
+	if m.fltOpen != "" {
+		return m.scrFilterPage(w, bh)
+	}
 	sep := t.Dim.Render(" " + m.g("·", "|") + " ")
 	var out []string
-	right := m.fltTag(true, false) + t.Lbl.Render(" changed what the engine did (paper)") + sep + m.fltTag(false, false) + t.Lbl.Render(" log only, would-have (real fills)")
+	livePap := " live: blocks trades (paper)"
+	if R.Calib != nil {
+		livePap = " live: blocks trades (cal)"
+	}
+	right := m.fltTag(true, false) + t.Lbl.Render(livePap) + sep + m.fltTag(false, false) + t.Lbl.Render(" log only, would-have (real fills)")
 	if w < 100 {
 		right = m.fltTag(true, false) + t.Lbl.Render(" live") + sep + m.fltTag(false, false) + t.Lbl.Render(" log only")
 	}
 	out = append(out, m.rule("FILTERS", right, w))
-	out = append(out, m.fltTableLines(w)...)
-	// the legend: what net saved / prec / verdict mean (one line), then (wide) how LIVE and LOG rows are scored
-	foot := t.Dim.Render("net saved = "+m.g("−", "-")+"(what the blocked would have made): ") + t.Pos.Render("green saved") + t.Dim.Render(", ") + t.Neg.Render("red cost") + sep +
-		t.Dim.Render("prec = losers / marked") + sep + t.Dim.Render("verdict: FILTERS-3 11-03")
-	if w < 120 {
-		foot = t.Dim.Render("net saved: ") + t.Pos.Render("green saved") + t.Dim.Render(", ") + t.Neg.Render("red cost") + sep + t.Dim.Render("prec = losers / marked") + sep +
-			t.Dim.Render("verdict 11-03")
+	if R.Calib != nil { // v4 (11-11): the one-line warning: decide on the calibrated numbers
+		note := t.Dim.Render("saved = what its blocks would have lost · cal = expected live value · real = real fills · no dip = nothing would have filled · n/a = cannot be priced")
+		if m.ascii {
+			note = t.Dim.Render("saved = what its blocks would have lost | cal = expected live value | real = real fills | no dip = nothing would have filled | n/a = cannot be priced")
+		}
+		out = append(out, cut(note, w))
 	}
+	m.fltTblY = m.bodyY + len(out)
+	out = append(out, m.fltTableLines(w)...)
+	m.fltCur = max(0, min(m.fltCur, len(m.fltTblKeys)-1))
+	// the legend: what net saved / prec / verdict mean (one line), then (wide) how LIVE and LOG rows are scored
+	foot := t.Pos.Render("green") + t.Dim.Render(" = the filter saved money, ") + t.Neg.Render("red") + t.Dim.Render(" = it cost money") + sep + t.Dim.Render("blocked = triggers / windows it stopped; would win / lose = the ones that would have filled")
 	out = append(out, cut(foot, w))
 	if w >= 120 {
-		leg := "LIVE rows: paper; blocked = triggers skipped, W/L = the ones that would have filled · LOG rows: real fills"
-		seed := "bad creator: no ledger seed (this run's fills only)"
-		if R.Seed != "" {
-			seed = fmt.Sprintf("bad creator ledger: %d creators seeded", R.SeedN)
+		if R.RearmSkips > 0 { // v5.2: one short line only when it says something
+			out = append(out, t.Dim.Render(cut(fmt.Sprintf("re-arm skips %s have no value yet (no shadow window or probes for re-arm)", core.IC(R.RearmSkips)), w)))
 		}
-		leg += " · " + seed
-		if R.RearmSkips > 0 {
-			leg += fmt.Sprintf("; re-arm skips %s not scored (no shadow)", core.IC(R.RearmSkips))
-		}
-		if m.ascii {
-			leg = strings.ReplaceAll(leg, "·", "|")
-		}
-		out = append(out, t.Dim.Render(cut(leg, w)))
 	}
 	// the skip list
 	items, hidden, shadowHid := m.fltItems2()
@@ -704,6 +911,9 @@ func (m *Model) scrFilters(w, bh int) string {
 	if w >= 110 {
 		rt += t.Dim.Render("   f filter  n no-dip  v shadow  o sort  O order  c copy")
 	}
+	if w >= 100 && !m.fltTblFocus {
+		left += t.Dim.Render("   " + m.g("\u2191", "up") + " from the first row: back to the filters")
+	}
 	out = append(out, m.rule("SKIPPED / BLOCKED", "", w))
 	out = append(out, lr(left, rt, w))
 	rowsAvail := bh - len(out)
@@ -736,7 +946,11 @@ func (m *Model) scrFilters(w, bh int) string {
 	}
 	m.fltRowY = m.bodyY + len(out) + 1
 	vis := items[m.fltTop:min(n, m.fltTop+rowsAvail)]
-	out = append(out, m.fltList(w, vis, m.fltSel-m.fltTop))
+	lsel := m.fltSel - m.fltTop
+	if m.fltTblFocus { // the cursor is in the table: no marker in the list
+		lsel = -1
+	}
+	out = append(out, m.fltList(w, vis, lsel))
 	if n > rowsAvail {
 		m.moreHint = fmt.Sprintf("%d/%d", m.fltSel+1, n)
 	}
@@ -877,8 +1091,13 @@ func (m *Model) fltList(w int, rows []core.FiltItem, sel int) string {
 				if it.Live {
 					st = t.AccB
 				}
+				// v5.2: the same circles as the table (green = live, violet = log)
+				s, st = m.g("\u25cf", "*"), t.Good
+				if !it.Live {
+					s, st = m.g("\u25cf", "o"), lipgloss.NewStyle().Foreground(t.Violet)
+				}
 			case "filter": // a LOG fill: every rule that would have blocked it
-				s = it.Name
+				s = fltClean(it.Name)
 				if ansi.StringWidth(s) > c.w {
 					sh := make([]string, len(it.Rules))
 					for j, r := range it.Rules {
@@ -982,4 +1201,156 @@ func (m *Model) fltTrade(it core.FiltItem) *core.Trade {
 		}
 	}
 	return nil
+}
+
+// fltDip: for a LIVE row with no scored skip: how many of its skips are "no dip" (probes / the shadow window say the price never
+// reached our limit) and how many cannot be priced (re-arm windows without probes). From the Trades tab's skip rows (skips.go).
+func (m *Model) fltDip(key string) (nodip, unknown int) {
+	if m.view == nil {
+		return 0, 0
+	}
+	for i := range m.view.Skips {
+		r := &m.view.Skips[i]
+		if r.Why != key && strings.TrimPrefix(r.Why, "rearm_") != key {
+			continue
+		}
+		switch {
+		case r.NoDip():
+			nodip++
+		case !r.HasPaper && !r.HasProbePnl:
+			unknown++
+		}
+	}
+	return nodip, unknown
+}
+
+// ------------------------------------------------------------------------------------------------- a filter's page (v5.3)
+
+// fltPageRows: everything the filter blocked, as Trades-table rows: a LIVE filter's skipped triggers / withheld windows (the
+// Trades tab's skip rows), a LOG rule's real fills it would have blocked (the real trades), newest first.
+func (m *Model) fltPageRows(key string) []*core.Trade {
+	var out []*core.Trade
+	if m.view == nil || m.view.Filt == nil {
+		return nil
+	}
+	for _, tr := range m.view.SkipTrades {
+		if r := tr.Skip; r.Why == key || strings.TrimPrefix(r.Why, "rearm_") == key {
+			out = append(out, tr)
+		}
+	}
+	seen := map[*core.Trade]bool{}
+	for _, it := range m.view.Filt.Items {
+		if it.Live {
+			continue
+		}
+		hit := false
+		for _, r := range it.Rules {
+			if r == key {
+				hit = true
+			}
+		}
+		if !hit {
+			continue
+		}
+		if tr := m.fltTrade(it); tr != nil && !seen[tr] {
+			seen[tr] = true
+			out = append(out, tr)
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].T > out[j].T })
+	return out
+}
+
+// scrFilterPage: one filter: what it is, its numbers, then every trigger / fill it blocked in the Trades table (enter on a real
+// trade opens its details, c copies the mint, esc goes back).
+func (m *Model) scrFilterPage(w, bh int) string {
+	t := m.th
+	R := m.view.Filt
+	row, ok := R.Row(m.fltOpen)
+	if !ok {
+		m.fltOpen = ""
+		return m.scrFilters(w, bh)
+	}
+	live := row.Type == "LIVE"
+	mode := "log: it only marks what it would block"
+	if live {
+		mode = "live: it blocks trades"
+	}
+	out := []string{m.rule("FILTER", t.Dim.Render("esc back   enter trade details   c copy mint"), w)}
+	out = append(out, m.fltTag(live, false)+" "+t.B.Render(fltClean(row.Name))+t.Lbl.Render("   "+mode))
+	if what := fltWhat(row.Key, fltVerdictOf(row).why); what != "" {
+		out = append(out, t.Lbl.Render("  what    ")+t.Val.Render(cut(what, max(10, w-10))))
+	}
+	rows := m.fltPageRows(m.fltOpen)
+	m.fltOpenRows = rows
+	var sk []core.SkipRow
+	nReal, realW := 0, 0
+	var realSum int64
+	for _, x := range rows {
+		if x.Skip != nil {
+			sk = append(sk, *x.Skip)
+		} else if x.HasPnl {
+			nReal++
+			realSum += x.Pnl
+			if x.Pnl > 0 {
+				realW++
+			}
+		}
+	}
+	saved, src := row.ShownNet(), "paper"
+	if row.Cal {
+		src = "calibrated"
+	} else if !live {
+		src = "real fills"
+	}
+	num := t.Lbl.Render("  saved   ") + m.solCell(saved, row.WinN+row.LoseN+row.CalWinN+row.CalLoseN, true) + t.Lbl.Render(" ("+src+")   blocked ") + t.Val.Render(core.IC(int64(row.Blocked)))
+	wn, ln, ws, ls := row.WinN, row.LoseN, row.WinSol, row.LoseSol
+	if row.Cal {
+		wn, ln, ws, ls = row.CalWinN, row.CalLoseN, row.CalWinSol, row.CalLoseSol
+	}
+	num += t.Lbl.Render("   would win ") + t.Neg.Render(fmt.Sprint(wn)) + " " + m.invCell(ws, wn, false) + t.Lbl.Render("   would lose ") + t.Pos.Render(fmt.Sprint(ln)) + " " + m.invCell(ls, ln, false)
+	out = append(out, cut(num, w))
+	if len(sk) > 0 {
+		st := core.SumSkips(sk)
+		l := t.Lbl.Render(fmt.Sprintf("  skips   %d", st.N)) + t.Dim.Render(fmt.Sprintf("   no dip %d   paper %dW/%dL %s", st.NoFill, st.WinN, st.LoseN, core.FS(st.Paper, 3)))
+		if st.CalN > 0 {
+			l += t.Dim.Render("   cal " + core.FS(st.Cal, 3))
+		}
+		if st.ProbeN > 0 {
+			l += t.Dim.Render(fmt.Sprintf("   probes %d %s", st.ProbeN, core.FS(st.Probe, 3)))
+		}
+		if un := st.N - st.NoFill - st.Scored - st.ProbeN; un > 0 {
+			l += t.Dim.Render(fmt.Sprintf("   n/a %d", un))
+		}
+		out = append(out, cut(l, w))
+	}
+	if nReal > 0 {
+		out = append(out, t.Lbl.Render(fmt.Sprintf("  fills   %d real fills it would have blocked: %dW/%dL ", nReal, realW, nReal-realW))+t.Money(realSum, true, false).Render(core.SolS(realSum)))
+	}
+	n := len(rows)
+	if n == 0 {
+		out = append(out, "", t.Lbl.Render("nothing blocked yet in this run"))
+		m.fltOpenSel, m.fltOpenTop = 0, 0
+		return strings.Join(out, "\n")
+	}
+	m.fltOpenSel = max(0, min(m.fltOpenSel, n-1))
+	var why []string
+	if cur := rows[m.fltOpenSel]; cur.Skip != nil {
+		why = m.skipLines(cur.Skip, w)
+	}
+	rowsAvail := max(1, bh-len(out)-1-len(why))
+	if m.fltOpenSel < m.fltOpenTop {
+		m.fltOpenTop = m.fltOpenSel
+	}
+	if m.fltOpenSel >= m.fltOpenTop+rowsAvail {
+		m.fltOpenTop = m.fltOpenSel - rowsAvail + 1
+	}
+	m.fltOpenTop = max(0, min(m.fltOpenTop, max(0, n-rowsAvail)))
+	vis := rows[m.fltOpenTop:min(n, m.fltOpenTop+rowsAvail)]
+	out = append(out, m.tradeTable(w, vis, m.fltOpenSel-m.fltOpenTop))
+	out = append(out, why...)
+	if n > rowsAvail {
+		m.moreHint = fmt.Sprintf("%d/%d", m.fltOpenSel+1, n)
+	}
+	return strings.Join(out, "\n")
 }

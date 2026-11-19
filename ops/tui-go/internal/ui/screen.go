@@ -44,6 +44,13 @@ func plain(s string, keepANSI bool) string {
 func RenderScreen(ctx *core.Ctx, o Options, w, h, tab int, page string, keepANSI bool) string {
 	m := screenModel(ctx, o, w, h)
 	m.tab = max(0, min(len(tabNames)-1, tab))
+	if strings.HasPrefix(page, "find:") { // v5.1: the Trades table filtered by a mint search ("find:%abc%"; add ",skips" for the skip rows)
+		q := strings.TrimPrefix(page, "find:")
+		if strings.HasSuffix(q, ",skips") {
+			q, m.skipsMode = strings.TrimSuffix(q, ",skips"), 2
+		}
+		m.tab, m.query = 3, q
+	}
 	switch page {
 	case "help":
 		m.showHelp = true
@@ -53,6 +60,16 @@ func RenderScreen(ctx *core.Ctx, o Options, w, h, tab int, page string, keepANSI
 	case "splash":
 		m.loading = true
 		m.loadTotal = max(1, ctx.Src.DoneBytes()*100/43)
+	case "filterpage": // v5.3: the first filter's own page; "filtersel": the Filters tab with the cursor on the table's first row
+		m.tab = 7
+		m.render(w, h)
+		if len(m.fltTblKeys) > 0 {
+			m.fltOpen = m.fltTblKeys[0]
+		}
+	case "filtersel":
+		m.tab, m.fltTblFocus, m.fltCur = 7, true, 1
+	case "skips", "skipsall": // v5.1: the Trades table with the skipped tokens switch on (filter skips / every skip)
+		m.tab, m.skipsMode = 3, map[string]int{"skips": 1, "skipsall": 2}[page]
 	case "today":
 		m.todayOn = true
 		m.today = screenToday(ctx, m.view.NowNS())
@@ -109,7 +126,7 @@ func DumpScreens(ctx *core.Ctx, o Options, dir string, sizes [][2]int, tag strin
 	}
 	pages := []pg{{"01-overview", 0, ""}, {"02-presend", 1, ""}, {"03-regular", 2, ""}, {"04-trades", 3, ""}, {"05-health", 4, ""},
 		{"06-log", 5, ""}, {"07-config", 6, ""}, {"08-help", 0, "help"}, {"09-detail", 3, "detail"}, {"10-splash", 0, "splash"},
-		{"11-today", 0, "today"}, {"12-filters", 7, ""}}
+		{"11-today", 0, "today"}, {"12-filters", 7, ""}, {"13-stats", 8, ""}}
 	ext := ".txt"
 	if keepANSI {
 		ext = ".ans"

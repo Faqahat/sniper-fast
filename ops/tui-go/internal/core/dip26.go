@@ -706,6 +706,9 @@ func splitPS(sessions []*Sess, ps AggPS, running bool, cur *Sess) (AggPS, AggRA)
 		ra.Ends.Update(r.Ends)
 		ra.DeferWhy.Update(r.DeferWhy)
 		for _, tr := range S.PSList {
+			if tr.PSKind != "" && !tr.Rearm { // dip52: another arm kind's position (its own rows: kindsOf)
+				continue
+			}
 			A := &t2
 			ex, best, worst := &t2.Exits, &t2.Best, &t2.Worst
 			openPos, closed := &t2.OpenPos, &t2.Closed
@@ -1074,6 +1077,7 @@ func PathCode(p string) string {
 // d26View: the re-arm, T2 and the A/B for the view.
 func (v *View) d26View(sel []*Sess) {
 	v.T2, v.RA = splitPS(sel, v.PS, v.Running, v.S)
+	v.Kinds = kindsOf(sel, &v.T2, v.RA.On, v.Running, v.S) // dip52: the other arm kinds (PD7, ...): out of T2's figures
 	v.AB = abQuick(sel)
 	v.FAB = FeeABOf(sel) // dip37
 }

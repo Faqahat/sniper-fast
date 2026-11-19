@@ -273,6 +273,9 @@ func SnapshotJSON(v *View, ctx *Ctx, extra *JObj) string {
 	d24JSON(v, d)     // dip24 runs only
 	d26JSON(v, d)     // dip26 runs only
 	filtersJSON(v, d) // dip24+ runs only
+	d43JSON(v, d)     // v4: dip43 runs only
+	v5JSON(v, ctx, d) // v5: dip46 / dip47 runs (all runs with --v5)
+	d52JSON(v, d)     // dip52: by kind, paper kinds, lanes, control
 	if extra != nil {
 		for i, k := range extra.Keys {
 			d.Set(k, extra.Vals[i])
@@ -338,6 +341,12 @@ func SnapshotText(v *View, ctx *Ctx, width int) string {
 		end = " (" + v.HowEnded + ")"
 	}
 	out = append(out, "dipmon snapshot  "+region+"  ("+v.Build+")  "+v.Status+end)
+	if v.TradeState != "" { // v5: the real trading state (breaker / pause / fee budget / stop / idle)
+		out = append(out, "trading   "+v.TradeState)
+	}
+	for _, b := range v.Blocks {
+		out = append(out, "          "+b.Text)
+	}
 	out = append(out, "files     "+ctx.Src.JSONL+" (+ .log)  "+F(float64(ctx.Src.TJ.Size)/1e6, 1)+" MB + "+F(float64(ctx.Src.TL.Size)/1e6, 1)+" MB")
 	plan := ""
 	if v.Planned.Truthy() {
@@ -387,6 +396,7 @@ func SnapshotText(v *View, ctx *Ctx, width int) string {
 			out = append(out, "pre-send  "+PadRight(m(ps.Net), 32)+"  "+Itoa(ps.Fills)+" fills, "+Itoa(ps.Wins)+" wins | realized "+SolS(ps.Real)+
 				", rent back "+SolS(ps.Rent)+", failed tries "+SolS(-ps.Fees)+" ("+IC(ps.FeeN)+" x "+IC(v.PSFailEach)+")")
 		}
+		out = append(out, kindTopLines(v, m)...) // dip52: PD7 / any later arm kind (nothing on older runs)
 		if ps.AllStopped && ps.FeesEng != 0 {
 			dd := ps.FeesEng - ps.FeesCnt
 			tail := "(match)"
@@ -429,6 +439,9 @@ func SnapshotText(v *View, ctx *Ctx, width int) string {
 	out = append(out, d24Text(v)...)
 	out = append(out, d26Text(v, ctx)...)
 	out = append(out, filtersText(v, ctx)...)
+	out = append(out, d43Text(v)...)
+	out = append(out, v5Text(v, ctx)...)
+	out = append(out, d52Text(v)...) // dip52: P&L by arm kind, the paper kinds (PD7), lanes, control state
 	if ps.Active {
 		capS := "?"
 		if c := v.PSCfg["max_fills"]; truthyAny(c) {
@@ -452,7 +465,16 @@ func SnapshotText(v *View, ctx *Ctx, width int) string {
 		}
 		line += ", windows armed now " + Itoa(v.PSOpenNow)
 		out = append(out, line)
-		if ps.Paper {
+		if P := v.Paper; ps.Paper && P.Any { // v4: the shadow split by what live did with each trigger
+			vs := "vs live " + Itoa(ps.Fills) + " fills, net " + Sol(ps.Net, true, 3, true)
+			if v.RA.On {
+				vs = "vs live T2 " + Itoa(v.T2.Fills) + " fills, net " + Sol(v.T2.Net, true, 3, true)
+			}
+			out = append(out, "paper     engine estimate (shadow row c, net incl. its tries) on the same T2 triggers: live armed + sent "+Itoa(int64(P.SentN+P.OtherN))+
+				" fills, net "+FS(P.SentNet+P.OtherNet, 3)+" | live skipped/withheld "+Itoa(int64(P.SkipN+P.NoneN))+" fills, net "+FS(P.SkipNet+P.NoneNet, 3)+
+				" (skipped "+Itoa(int64(P.SkipN))+", armed nothing sent "+Itoa(int64(P.NoneN))+") | "+vs+" | all triggers "+Itoa(int64(P.SentN+P.OtherN+P.SkipN+P.NoneN))+" fills, net "+
+				FS(P.SentNet+P.OtherNet+P.SkipNet+P.NoneNet, 3)+" (not comparable)")
+		} else if ps.Paper {
 			if v.RA.On { // the shadow's rows are the T2 windows' paper
 				out = append(out, "paper     row c "+Itoa(ps.PaperFills)+" fills, gross "+FS(ps.PaperGross, 3)+", net "+FS(ps.PaperNet, 3)+" SOL  vs live T2 "+Itoa(v.T2.Fills)+" fills, net "+Sol(v.T2.Net, true, 3, true))
 			} else {
@@ -512,10 +534,7 @@ func SnapshotText(v *View, ctx *Ctx, width int) string {
 		sp := tr.Spend.Int()
 		kind := "REG"
 		if tr.Kind == "PS" {
-			kind = "T2 "
-			if tr.Rearm {
-				kind = "RA "
-			}
+			kind = PadRight(KindTag(tr), 3) // T2 / RA / PD7 / a later kind
 		}
 		pS := "-"
 		uS := ""

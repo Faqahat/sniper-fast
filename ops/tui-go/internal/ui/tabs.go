@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"sort"
 	"strings"
@@ -72,6 +73,64 @@ func (m *Model) kvTable(headers []string, rows [][]string, right map[int]bool, c
 // ------------------------------------------------------------------------------------------------- 2 pre-send
 
 func (m *Model) scrPresend(w, bh int) string {
+	if top := m.d43Panels(w); top != "" { // v4: the dip43 sections first (the guard A/B, the CURVE band, ...), then the tab as before
+		return top + "\n" + m.scrPresend0(w, bh)
+	}
+	return m.scrPresend0(w, bh)
+}
+
+// d43Panels: the dip43 report's sections as panels (two columns on wide terminals), "" when the run has none.
+func (m *Model) d43Panels(w int) string {
+	R := m.view.D43
+	if R == nil || len(R.Sections) == 0 {
+		return ""
+	}
+	t := m.th
+	panel := func(s *core.D43Section, pw int) string {
+		inner := pw
+		if pw >= 70 {
+			inner = pw - 4
+		}
+		var ls []string
+		for _, l := range s.Lines {
+			sub := strings.HasPrefix(l, "  ") // a sub-line: indented 2, its continuation 4
+			ind, ww := 2, max(10, inner-1)
+			if sub {
+				l, ind, ww = strings.TrimLeft(l, " "), 2, max(10, inner-3)
+			}
+			for i, x := range core.WrapText(l, ww, ind) {
+				st := t.Val
+				if sub {
+					x = "  " + x
+					if i == 0 {
+						st = t.Lbl
+					}
+				}
+				ls = append(ls, st.Render(x))
+			}
+		}
+		return m.section(s.Title, "", ls, pw)
+	}
+	if w < 120 {
+		var out []string
+		for _, s := range R.Sections {
+			out = append(out, panel(s, w))
+		}
+		return strings.Join(out, "\n")
+	}
+	cw := m.colW(w)
+	var left, right []string
+	for i, s := range R.Sections {
+		if i%2 == 0 {
+			left = append(left, panel(s, cw))
+		} else {
+			right = append(right, panel(s, w-cw-1))
+		}
+	}
+	return m.twoCols(w, left, right)
+}
+
+func (m *Model) scrPresend0(w, bh int) string {
 	t := m.th
 	v := m.view
 	ps, pc, S := v.PS, v.PSCfg, v.S
@@ -304,17 +363,35 @@ func (m *Model) scrPresend(w, bh int) string {
 	}
 	// paper vs live
 	var P []string
-	if ps.Paper {
+	liveL := "live"
+	if v.RA.On {
+		liveL = "live T2"
+	}
+	if pp := v.Paper; ps.Paper && pp.Any { // v4: the shadow split by what live did with each trigger (the snapshot's "paper" line)
+		inner := max(10, m.lastW(w, cw)-5) // the note's wrap width (dipmon 3.3: the panel's inner width - 1, also as a rule)
+		money := func(x float64) string {
+			return t.Money(int64(math.Round(x*core.LAM)), true, false).Render(core.FS(x, 3))
+		}
+		P = append(P, m.kv("paper, live sent", 21, t.Val.Render(fmt.Sprintf("%4d fills", pp.SentN+pp.OtherN))+t.Lbl.Render("  net ")+money(pp.SentNet+pp.OtherNet)))
+		P = append(P, m.kv("paper, skip/withheld", 21, t.Val.Render(fmt.Sprintf("%4d fills", pp.SkipN+pp.NoneN))+t.Lbl.Render("  net ")+money(pp.SkipNet+pp.NoneNet)))
+		fills, net := ps.Fills, ps.Net
+		if v.RA.On {
+			fills, net = v.T2.Fills, v.T2.Net
+		}
+		P = append(P, m.kv(liveL, 21, t.Val.Render(fmt.Sprintf("%4d fills", fills))+t.Lbl.Render("  net ")+t.Money(net, true, false).Render(core.Sol(net, true, 3, true))))
+		note := fmt.Sprintf("paper = the engine's estimate (shadow row c at %.2f SOL, net incl. its tries) on the same T2 triggers; skip/withheld = %d skipped + %d armed, "+
+			"nothing sent (what the filters avoided); engine paper all triggers %d fills net %s (not comparable)", pp.Size, pp.SkipN, pp.NoneN,
+			pp.SentN+pp.OtherN+pp.SkipN+pp.NoneN, core.FS(pp.SentNet+pp.OtherNet+pp.SkipNet+pp.NoneNet, 3))
+		P = append(P, m.wrapKV("", 0, note, inner, t.Dim)...)
+	} else if ps.Paper {
 		P = append(P, m.kv("paper (c)", 11, t.Val.Render(fmt.Sprintf("%4d fills", ps.PaperFills))+t.Lbl.Render("  gross "+core.FS(ps.PaperGross, 3)+"  net ")+
 			t.Money(int64(ps.PaperNet*core.LAM), true, false).Render(core.FS(ps.PaperNet, 3))))
 	} else {
 		P = append(P, m.kv("paper (c)", 11, t.Lbl.Render("no shadow numbers yet")))
 	}
-	liveL := "live"
-	if v.RA.On {
-		liveL = "live T2"
+	if !(ps.Paper && v.Paper.Any) {
+		P = append(P, m.kv(liveL, 11, t.Val.Render(fmt.Sprintf("%4d fills", ps.Fills))+t.Lbl.Render("  net ")+t.Money(ps.Net, true, false).Render(core.Sol(ps.Net, true, 3, true))))
 	}
-	P = append(P, m.kv(liveL, 11, t.Val.Render(fmt.Sprintf("%4d fills", ps.Fills))+t.Lbl.Render("  net ")+t.Money(ps.Net, true, false).Render(core.Sol(ps.Net, true, 3, true))))
 	// windows
 	var Wn []string
 	for _, x := range []struct {
@@ -636,6 +713,9 @@ func (m *Model) scrHealth(w, bh int) string {
 			why += " (it was running)"
 		}
 		E = append(E, m.kv("process", 10, st.Render(why)))
+	}
+	if l := m.tradingKV(); l != "" { // v5: the real trading state (the header's)
+		E = append(E, l)
 	}
 	stall := v.Running && v.HasWrite && v.WriteAge > 30
 	ageS := func(a float64, ok bool) string {
@@ -1012,6 +1092,21 @@ func (m *Model) scrConfig(w, bh int) string {
 	}
 	legend := t.StateDot("on", m.ascii) + t.Lbl.Render(" on   ") + t.StateDot("part", m.ascii) + t.Lbl.Render(" warming up / partial / stopped   ") + t.StateDot("off", m.ascii) + t.Lbl.Render(" off")
 	parts := []string{m.section("CONFIG", right, out, w)}
+	if R := v.D43; R != nil { // v4: the dip43 start banners (the guard, B1-B6 send / exits, A1-A12 shadows), as the engine printed them
+		var B []string
+		for _, l := range R.Banners() {
+			for i, x := range core.WrapText(l, max(10, inner-1), 4) {
+				st := t.Val
+				if i > 0 {
+					st = t.Lbl
+				}
+				B = append(B, st.Render(x))
+			}
+		}
+		if len(B) > 0 {
+			parts = append(parts, m.section("DIP43 (start banners)", "", B, w))
+		}
+	}
 	if len(W) > 0 {
 		parts = append(parts, m.section("WALLET", "", W, w))
 	}
@@ -1101,6 +1196,28 @@ func (m *Model) scrDetail(w, bh int, tr *core.Trade) string {
 		out = append(out, m.kv("P&L", lw, p))
 	} else {
 		out = append(out, m.kv("P&L", lw, t.Lbl.Render("not realized yet")))
+	}
+	if f := m.d43Of(tr); f != nil { // v4: the dip43 view of the fill (guard arm, floors, band, landing depth, CASCADE, A/Bs)
+		for i, l := range core.WrapText(f.Brief(), max(10, w-lw-4), 0) {
+			lab := ""
+			if i == 0 {
+				lab = "dip43"
+			}
+			out = append(out, m.kv(lab, lw, t.Val.Render(l)))
+		}
+	}
+	if f := m.v5Of(tr); f != nil && f.Brief() != "" { // v5: fv, GRPSIGN, re-arm fleet, funder cluster, A/B arm
+		for i, l := range core.WrapText(f.Brief(), max(10, w-lw-4), 0) {
+			lab := ""
+			if i == 0 {
+				lab = "dip46/47"
+			}
+			st := t.Val
+			if f.Fund != nil && f.Fund.Pct >= core.FunderRed {
+				st = t.Neg
+			}
+			out = append(out, m.kv(lab, lw, st.Render(l)))
+		}
 	}
 	if it, ok := m.flag(tr); ok { // the Filters tab's LOG rules that would have blocked it
 		for i, l := range core.WrapText(it.Info(), max(10, w-lw-4), 0) {
@@ -1321,6 +1438,8 @@ func (m *Model) scrDetail(w, bh int, tr *core.Trade) string {
 		title = "PRE-SEND FILL"
 		if tr.Rearm { // dip26
 			title = "RE-ARM FILL"
+		} else if tr.PSKind != "" { // dip52: PD7 / a later arm kind
+			title = core.KindName(tr.PSKind) + " FILL"
 		}
 	}
 	title += "  " + core.T12Date(float64(tr.T), true) + " PKT"

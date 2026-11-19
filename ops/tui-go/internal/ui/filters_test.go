@@ -57,7 +57,7 @@ func TestGoldenFilters(t *testing.T) {
 				t.Errorf("%s line %d: %d cells", name, i+1, w)
 			}
 		}
-		if !strings.Contains(got, "FILTERS") || !strings.Contains(got, "SKIPPED / BLOCKED") || !strings.Contains(got, "+1.277") {
+		if !strings.Contains(got, "FILTERS") || !strings.Contains(got, "SKIPPED / BLOCKED") || !strings.Contains(got, "+2.196") { // the calibrated net (v5.2: the raw paper column is gone)
 			t.Errorf("%s: the table is missing:\n%s", name, got)
 		}
 		fp := filepath.Join("testdata", "golden", name)
@@ -265,8 +265,8 @@ func TestFiltersShadowToggle(t *testing.T) {
 	m.Init()
 	drive(m, tea.WindowSizeMsg{Width: 160, Height: 50})
 	out := drive(m, keyMsg("8"))
-	table := func(s string) string { // the lines of the overview table (up to the skip list)
-		return strings.Split(s, "SKIPPED / BLOCKED")[0]
+	table := func(s string) string { // the lines of the overview table (up to the skip list); v5.3: without the row cursor
+		return strings.ReplaceAll(ansi.Strip(strings.Split(s, "SKIPPED / BLOCKED")[0]), "\u25b8", " ")
 	}
 	t0 := table(out)
 	if len(m.fltRows) != 3 { // default: only the 3 LOG items... (2 flagged fills + none else) -> M1, M2 only
@@ -338,12 +338,12 @@ func TestFiltersVerdicts(t *testing.T) {
 			t.Errorf("%s shown while folded", s)
 		}
 	}
-	if strings.Contains(table, "LOG  safe sell timer") {
+	if strings.Contains(table, "\u25cf  safe sell timer") {
 		t.Errorf("dismissed rows shown by default:\n%s", table)
 	}
 	out = ansi.Strip(drive(m, keyMsg("d")))
 	table = strings.Split(out, "SKIPPED / BLOCKED")[0]
-	if !strings.Contains(table, "LOG  safe sell timer") || !strings.Contains(table, "DISMISSED  d hide") || !strings.Contains(table, "within group risk") {
+	if !strings.Contains(table, "\u25cf  safe sell timer") || !strings.Contains(table, "DISMISSED  d hide") || !strings.Contains(table, "\u25cf  holder clock") {
 		t.Errorf("d: the dismissed rows are not shown:\n%s", table)
 	}
 	for _, sz := range [][2]int{{200, 45}, {120, 40}, {100, 30}, {99, 30}, {80, 30}, {76, 24}, {75, 24}, {50, 30}, {49, 20}, {40, 20}, {36, 12}} {
@@ -360,7 +360,9 @@ func TestFiltersVerdicts(t *testing.T) {
 	known := map[string]bool{"quiet": true, "create_slot": true, "young_age": true, "lone_whale": true, "breaker": true, "cr_loss": true,
 		"cr_unfollowed": true, "gcr": true, "st": true, "ctx85": true, "grp": true, "hc": true, "guard": true, "q3a": true, "fresh": true, "quiet3_a": true, "crlog": true, "eqgrp": true, "fam": true, "fpnb": true, "blocklist": true, "skip2": true, "fpnb_live": true,
 		// dip37
-		"wh_loss": true, "rearm_wh_loss": true, "holder_loss": true, "m2_unseen": true, "wh_other": true, "wh_logmode": true, "hl_logmode": true, "h2": true, "skip2_live": true}
+		"wh_loss": true, "rearm_wh_loss": true, "holder_loss": true, "m2_unseen": true, "wh_other": true, "wh_logmode": true, "hl_logmode": true, "h2": true, "skip2_live": true,
+		// v5 (dip47)
+		"grp_t2": true, "rearm_cap": true, "pause_window": true, "rfleet_live": true, "mint_ledger": true, "fanout_live": true, "fresh_holders": true, "rgate_live": true}
 	for k, v := range fltVerdicts {
 		if !known[k] || v.label == "" || v.why == "" || len(v.label) > 10 {
 			t.Errorf("verdict %q: %+v", k, v)
@@ -440,7 +442,7 @@ func TestFiltersNoDipMove(t *testing.T) {
 	if strings.Contains(list(out), " move") { // LOG rows only: no move column
 		t.Errorf("move column without LIVE rows:\n%s", list(out))
 	}
-	if !strings.Contains(out, "QUIET3-A (log)") {
+	if _, ok := m.view.Filt.Row("q3a"); !ok || !strings.Contains(out, "QUIET3-A") { // v5.2: names carry no "(log)"; the row's key says it
 		t.Errorf("QUIET3-A not live: the log row is missing:\n%s", out)
 	}
 	out = ansi.Strip(drive(m, keyMsg("v")))
@@ -488,10 +490,66 @@ func TestFiltersNoDipMove(t *testing.T) {
 	m.Init()
 	drive(m, tea.WindowSizeMsg{Width: 160, Height: 50})
 	out = ansi.Strip(drive(m, keyMsg("8")))
-	if strings.Contains(out, "QUIET3-A (log)") || !strings.Contains(out, "fresh holders") {
+	if _, ok := m.view.Filt.Row("q3a"); ok || !strings.Contains(out, "fresh holders") {
 		t.Errorf("QUIET3-A live: the log row is still shown:\n%s", out)
 	}
 	if m.uiErrs != 0 {
 		t.Fatalf("UI errors: %s", m.uiErr)
+	}
+}
+
+// TestFilterPage (v5.3): the cursor starts on the table, down moves it, enter opens the filter's page (its info and the
+// Trades-style table of what it blocked), esc returns; at many sizes no panic and no line wider than the screen.
+func TestFilterPage(t *testing.T) {
+	ctx := r40fCtx(t, r40fSeed)
+	o := Options{Sound: "all", Version: "test", Golden: true, Interval: 1, LoadDuty: 1, Strict: true}
+	for _, sz := range [][2]int{{200, 45}, {120, 40}, {100, 30}, {80, 30}, {60, 24}, {40, 20}} {
+		m := New(ctx, o)
+		m.Init()
+		drive(m, tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		out := ansi.Strip(drive(m, keyMsg("8")))
+		if !m.fltTblFocus || len(m.fltTblKeys) == 0 || !strings.Contains(out, "\u25b8") {
+			t.Fatalf("%v: no cursor on the table", sz)
+		}
+		drive(m, keyMsg("down"))
+		if m.fltCur != 1 {
+			t.Fatalf("%v: down: cursor %d", sz, m.fltCur)
+		}
+		drive(m, keyMsg("up"))
+		key := m.fltTblKeys[0]
+		out = ansi.Strip(drive(m, keyMsg("enter")))
+		if m.fltOpen != key || !strings.Contains(out, "FILTER") || strings.Contains(out, "SKIPPED / BLOCKED") {
+			t.Fatalf("%v: enter did not open the filter page (%q)", sz, m.fltOpen)
+		}
+		if len(m.fltOpenRows) == 0 {
+			t.Fatalf("%v: %s: no rows on its page", sz, key)
+		}
+		for i, l := range strings.Split(out, "\n") {
+			if w := ansi.StringWidth(l); w > sz[0] {
+				t.Errorf("%v line %d: %d cells", sz, i+1, w)
+			}
+		}
+		drive(m, keyMsg("down"))
+		drive(m, keyMsg("end"))
+		drive(m, keyMsg("home"))
+		out = ansi.Strip(drive(m, keyMsg("esc")))
+		if m.fltOpen != "" || !strings.Contains(out, "FILTERS") {
+			t.Fatalf("%v: esc did not return", sz)
+		}
+		for i := 0; i < len(m.fltTblKeys)+3; i++ { // down past the table: into the list, then up back
+			drive(m, keyMsg("down"))
+		}
+		if m.fltTblFocus && len(m.fltRows) > 0 {
+			t.Errorf("%v: the cursor never reached the list", sz)
+		}
+		for i := 0; i < 50 && !m.fltTblFocus; i++ {
+			drive(m, keyMsg("up"))
+		}
+		if !m.fltTblFocus {
+			t.Errorf("%v: up from the list's first row did not return to the table", sz)
+		}
+		if m.uiErrs != 0 {
+			t.Errorf("%v: %d UI errors", sz, m.uiErrs)
+		}
 	}
 }

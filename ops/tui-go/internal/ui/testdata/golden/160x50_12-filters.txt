@@ -1,0 +1,50 @@
+    ams · run 27 · dip20                                                                                             ○ ENDED  ·  5:36:57 PM PKT  ·  SOL $187.42
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 Overview   2 Engine   3 Regular   4 Trades   5 Health   6 Log   7 Config   8 Filters
+FILTERS ──────────────────────────────────────────────────────────────────────── LIVE changed what the engine did (cal) · LOG log only, would-have (real fills)
+paper is ~2× optimistic; decide on cal · cal = each blocked window's paper mapped to expected live P&L (gatecheck 11-11); paper net = raw
+     filter                   verdict    net saved src   prec │ blocked │     would win │    would lose │ paper net   why
+LIVE create-slot skip         KEEP          +0.324 cal    86% │     187 │    4   +0.060 │   25   -0.384 │    +0.664   strongest, + always
+LIVE QUIET                    KEEP          +0.026 cal    86% │      36 │    1   +0.018 │    6   -0.044 │    +0.001   small + everywhere
+4 with no blocks yet: age-1 skip, 10-sec skip, bad creator (run only), group risk (new)
+▸ 4 DISMISSED  d show                       +0.000 real     – │       0 │    0   +0.000 │    0   +0.000 │             safe timer, ctx85, holder clock, landing …
+LIVE total (unique triggers)                +0.350 cal    86% │     223 │    5   +0.078 │   31   -0.428 │    +0.665
+LOG total (unique fills)                    -0.000 real     – │       0 │    0   +0.000 │    0   +0.000 │             0 fills in 2+ rules
+ALL total                                   +0.350 cal    86% │     223 │    5   +0.078 │   31   -0.428 │    +0.665   LIVE cal+LOG real
+net saved = −(what the blocked would have made): green saved, red cost · prec = losers / marked · verdict: FILTERS-3 11-03
+LIVE rows: cal (src cal); blocked = triggers skipped, W/L = filled-on-paper windows by calibrated sign · LOG rows: real fills · bad creator: no ledger seed (th…
+SKIPPED / BLOCKED ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+all  (0)  +223 shadow (v)                                                                  0W 0L  +0.000   f filter  n no-dip  v shadow  o sort  O order  c copy
+nothing blocked here
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ▲ falcon refused 4/10m   ◆ RUN ENDED 5:36 PM (time limit / max trades) +0.5877 SOL · END CHECK 49 read: 0 sold, 0 closed, 0 held ✓
+ ↑/k up · f filter · d dismissed filters · n no-dip rows · v shadow rows · o sort column · O flip order · c copy mint · ? help · q quit               ♪ all  1s

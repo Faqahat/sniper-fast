@@ -1,4 +1,162 @@
-# REWIND: dipmon v3.1 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
+# REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
+
+## v5 (11-11)
+
+The engine's **dip46** (probes, filter A/B) and **dip47** (a85abd28: filter state, hot keys, GRPSIGN, re-arm cap, pause window,
+re-arm fleet rule, funder clusters) records, plus three run-wide panels. Code: `internal/core/v5.go` (one `V5Acc`, sections like
+v4's dip43 ones), `internal/ui/v5.go`; tests `internal/core/v5_test.go`. Each section is absent when its records are (older runs:
+every v4 screen, `--snapshot` and `--json` byte-identical to v4 on r82; only the version string `5.0` differs).
+
+- **Tab 9 Stats** (key `9`; in the tab bar on dip46 / dip47 runs or while open), in order:
+  - **PROBES** (dip46): sent / landed / unseen, probe windows, fees, ends by why; per filter: probes, windows probed, would-fill
+    windows (each window's FIRST landing where the real try would have filled), win / lose / net / net at 1 SOL priced like
+    `sniper-dip46 ops/probe46/probe_check.py` (r82 exit: 2350 ms timer, TP / SL 20%, exact curve, sell cost, the probe's fee +
+    tip). The pricing needs the collector's chain tape, which the node does not have: `python3 tests/probe_tape.py RUN.jsonl
+    TAPE.jsonl` exports it (read-only, via harness/hlib), `dipmon --probe-tape TAPE.jsonl` prices with it (equal to
+    probe_check.py on r83, every row; `TestV5ProbeR83`). Without it: the engine's own `would_fill`, net "–".
+  - **FILTER A/B** (dip46): configured / now (`presend_live_dip46`, the `dip46.ab46` control key), per A/B'd filter the live,
+    bypass and bypass-would arms: windows, filled, real P&L (realized joined on w), `presend_live_filter_ab` counts.
+  - **FILTER STATE** (dip47): fv / fh, the full key table grouped (ledgers, arm gates, re-arm, send, exits, pause / shadows,
+    other), the change timeline (time PKT, fv, key old → new, src), control-file errors; each trade carries its fv (Trades column
+    `fv` from 110 columns, `*` = fv_fill ≠ fv; the details' `dip46/47` line).
+  - **PAUSE**: ACTIVE (red) / INACTIVE banner from the last `pause_window` on / off record, the window with its 12-hour times,
+    the next start → end (or the end of the current one), `pause_now`, each pause period with its skipped arms (the off record),
+    the total (the status line's / run_end's `pause_window` skips). While active and running: an alert.
+  - **RE-ARM CAP**: the cap, blocks (`presend_live_skip` why `rearm_cap`), tokens (time, blocks, fills / cap, GMGN link).
+  - **RE-ARM FLEET RULE**: mode / spec; re-arm windows all sent / withheld (live) / would-withhold (log) / fail-open, tries;
+    real P&L of re-arm fills with vs without fleet (`rearm_fleet.would_withhold`, fail-open excluded); would have saved = the
+    fills sent in log mode without fleet.
+  - **GROUP AT SIGNING** (GRPSIGN, `grp_t2`): mode, threshold, whale in / out; windows signed (first_try), T2 would-skips, live
+    skips; T2 fills it would have skipped and their real P&L.
+  - **FUNDER CLUSTERS**: per fill the largest cluster %, wallets and funder prefix (red at >= 25%), flagged trades and their P&L.
+  - **P&L BY HOUR** (PKT, 12-hour): fills, wins, win %, 20%+ wins (count, ◎), 20%+ losses, net = `~/sniper-data/fix8283/hours.py`
+    + its hours_winloss columns (20% of `spend`, else `sol_in`; reproduced exactly on all local runs). `--runs-files A,B,glob`
+    adds the table across those files; `dipmon --hours FILE...` prints it.
+  - **BIG TRADES** (|P&L| >= 14% of the size): time, kind, P&L ◎ and %, exit, the GMGN link, flags (mint_ledger, grp, cascade,
+    fam from the Filters LOG rules; grp_sign, funder >= 25%, rearm_fleet from the fill).
+  - **LANDING BY LEADER CLIENT**: `presend_attempt_land.ms_send_to_first_rx` p10 / p25 / p50 / p75 / p90 (0.1 ms buckets) and the
+    share <= 35 / 50 / 65 / 80 ms, ALL, per client, per path; `--runs-files` adds the multi-run table, `dipmon --landing FILE...`
+    prints it (r82 + r83: ALL p50 73.8, <= 50 ms 30%, FireBAM 50.3, JitoLabs 94.0).
+  Phones (< 70 columns): compact hours / landing tables.
+- **Filters**: LIVE rows `group at signing (T2)` (grp_t2 skips: paper -> **calibrated**), `re-arm cap`, `pause window`, `re-arm
+  fleet (live)` (counted, no value: re-arm windows have no shadow; the pause has no record per trigger); LOG rows (registry)
+  `group at signing (log)` and `re-arm fleet (log)` (**measured** on the real fills). Shown only once they acted / a fill carries
+  the field.
+- **dip48 / dip49 (11-12)** (`internal/core/d48.go`): FRESH-HOLDERS SKIP (mode, spec T2:RA, the re-arm f1 / f3 definition; live
+  skips by lane with each window's fresh %; fills it would skip and their real P&L; Filters LIVE `fresh holders (dip48)` calibrated
+  on T2, LOG `fresh holders (log)` measured), FOLLOWER FLOW (`presend_live_flow`: per fill outside buy / sell SOL through +1 / +2,
+  +1 buys by class; trade column `b+1`; the realized fills by +1 buy tercile with avg P&L), RIVAL GATE (mode, spec, T2 windows sent /
+  withheld / would, rivals min and dev age per window, verdicts on fills; Filters LIVE `rival gate (T2)` on withheld windows that never
+  filled, calibrated, LOG `rival gate (log)` measured; trade column `riv` = rivals / dev age). The keys are in the filter-state
+  timeline; the rival gate is per try, never a PAUSED state.
+- **The real trading state (11-12, after r85)** (`internal/core/trading.go`): while the run is RUNNING the header (and the RUN
+  panel, Health's `trading` line, the snapshot's `trading` line) shows what the engine really does, in colour: `PAUSED: breaker
+  until 6:35 AM` (presend_live_breaker: trip at the record's arrival, + pause_min; ends early at the control key's `breaker`
+  live -> log: "breaker → log at 6:23 AM"), `PAUSED: pause window` / `PAUSED: manual` (dip47), `PAUSED: fee budget`,
+  `STOPPING: profit lock / kill switch / run_stopping` (log lines or presend_live_stop), `IDLE (no arms in N min)` (dip43+ runs,
+  nothing armed for >= 15 min). A line under the header lists every blocking state with its time left. Ended runs: as v4.
+- **Filters rows follow each filter's mode (fix, r84)**: the run's live / log history per switchable filter (run_start
+  `presend_live.dip43` `*_live`, `presend_live_dip43`, `presend_live_ledger_mode` `dip43` / `dip47` keys, the dip47 filter state,
+  `presend_live_fpnb_strict.live`). A LIVE mint ledger / fan-out is a LIVE row (`mint ledger [live]`: its T2 skips, calibrated);
+  the LOG row of a filter that ran live is `… would [live]` (fills it did not gate) or hidden when it flagged none; the A9 gates'
+  LIVE rows get ` [log]` / ` [live→log]` once a control key put them in log mode. Log-only runs keep the v4 names. A ledger-mode
+  record without whale / holder keys (dip46 / dip47 / pause records) no longer flips the whale / holder rows to live.
+- **Snapshot / JSON**: the dip46 / dip47 sections as `v5 ...` lines and a `"v5": {...}` object whenever the run has them;
+  `--v5` adds hours, big trades and landing (and every fill's v5 fields).
+- **Test data**: `~/sniper-data/dipmon5/dip47test/make_dip47_log.py` (r83 with every dip47 record type added in the a85abd28
+  shapes; synthetic values), `v5_check.py` (recomputes every dip47 panel in Python and compares with `--snapshot --json --v5`).
+- `make_screens_v5.sh BIN OUTDIR TAG RUN.jsonl` writes the new panels' text screens and `--snapshot --v5` dumps.
+
+
+## v4 (11-11)
+
+**Why:** the 11-09 drive loss took the newest dipmon source (dip39-dip42, "dipmon 3.3"); every tag dip38..dip43d had the
+dip37-era code. Only the binary survived (`/home/it/sniper-data/tui/oracle/dipmon-go.dip42`). v4 rebuilds that source against
+the binary (the oracle) and adds what the engine got on 11-10/11 (dip43 .. dip43d, and dip43e's dump exit).
+
+**Recovered (parity with the dip42 binary, checked on every local run: AMS r9-r80, 65 runs, `--snapshot`, `--snapshot --json
+--extra`, all tabs at 200x60 and 5 tabs x 3 pages at 160/120/80/50 columns on r24 r40 r56 r63 r64 r72 r79 r80; dipview `--list`):**
+
+- the engine build from the log's `ENGINE BUILD: snipe_engine_dip43c sha256 ...` line (dip39+); runs before it are inferred from
+  their records: `dip27+` (lone-whale), `dip30+` (wide shadow / landing guard), `dip32+` (creator ledger), `dip35+` (fam),
+  `dip36+` (FP-NOBOT / blocklist), `dip37+` (ledgers), `dip37c+` (SKIP-2 live);
+- Filters: the **bot depth (live)** row (dip39: windows whose sends the gate withheld, scored on the shadow's paper; the ones
+  that filled later in the note) and **bot depth (log)** (fills the gate in log mode would have withheld); the **no-bot filter**
+  row scored on paper; the **blocklist** per-send windows (`presend_live_blocklist_withheld`) in its row; every LIVE row says
+  `paper-scored N/M (no value: A re-arm = no shadow, B T2 shadow never filled)`; the unique LIVE total dedupes by trigger sig
+  (`N triggers in 2+ rows`); the Filters tab folds the rows with no blocks into one line (`7 with no blocks yet: ...`);
+- **ADDED WINDOWS** (dip41/42, log only; snapshot and the Filters tab): wide dumper and QF2 scored on the wide shadow's row c
+  at the logged size, QF2's flag on the real T2 positions, Q1 (paper at its +4 / +9 horizons), the 2NUM family present /
+  absent on the real positions;
+- the **paper line** / the Engine tab's PAPER vs LIVE: the shadow's net (incl. its tries) split by what live did with each T2
+  trigger: armed + sent, skipped, armed with nothing sent (each shadow exit / disarm bound to the latest arm of its window
+  id: an engine restart reuses them);
+- the lost test fixtures rebuilt (`internal/core/testdata/dip26_r38_slice.jsonl` by `make_slice38.py`, the r40f filters
+  fixture cut at the 335th realized record) and **force-added to git** with the goldens (they were gitignored: that is how
+  they were lost).
+
+Mismatches left: none on the outputs above. Not recoverable: the r36 / r38 golden screens and `TestDip26R38` were rendered
+from frozen partial copies of those runs (lost); they fail on the full run files with the old source too and skip by
+default (no `/home/moiz/...` data).
+
+**Added (dip43 .. dip43e; only on runs with a dip43 record or banner, older runs' output unchanged):**
+
+- **Engine tab, on top** (two columns from 120 wide; the same text in `--snapshot` as `dip43 ...` lines and in the JSON as
+  `"dip43": {...}`):
+  - **GUARD (snipe-guard A/B)**: mode / holders spec / A/B from the `GUARD (dip43 snipe-guard)` banner; per arm (G snipe-guard,
+    L Lighthouse; by the try's `guard.arm`): tries, fills, fills per 1k tries, realized (positions, wins), deadline %,
+    unseen %, guard_abort %, failed fees; guard aborts by kind (`guard_abort.kind`: floors, curve_deep, deadline, auth, ...)
+    with the holders-below count and gap buckets; floors carried per G try (`guard.n_floors`), tries signed without floors by
+    reason (no_snapshot / stale / few_holders), snapshot age p50 / p90;
+  - **CURVE BAND (dip43d)**: LIVE / LOG now (the banner's start state, then every `curve_deep` hot switch in
+    `presend_live_ledger_mode`), D, tries carrying `guard.curve_hi` vs the log-only `curve_would_hi`, curve_deep aborts
+    (count, windows, mints, fees), each fill's price just before our buy vs its try's signing price against the band;
+  - **TRUE BALANCES (A3)**: `presend_live_tbal_snap` (snapshots, errors, ms p50 / p90, holders), the fam reads (errors, lag,
+    read slot - arm slot), the CASCADE G-A verdict over the fills (would abort / pass, their realized P&L);
+  - **FEE TIER / SEND (B1 B2 B5 A8)**: the B1 / B2 / B5 banner lines (cap, per lane, re-route, single token, skip clients;
+    the tier), tries at the tier price vs their own, per CU-price class: tries, landed, fills, failed fees; re-routed tries;
+    the send accounting (`not_sent` on `presend_live_disarm`: due, sent, by reason); the unseen tries' fee estimate
+    (`presend_live_unseen_fee`; shown apart: **not** added to the run P&L, which stays the dip42 accounting);
+  - **EXIT A/B (B3 B4 B6)**: per A/B (cheap timer sells, two-lot exit, exit timer) and arm: exits, realized, wins; lot 2 exits;
+  - **DIP43 SHADOWS**: FEED-STALL episodes, dead-man / blind would-records, mint ledger entries and would-blocks (arm / skip /
+    fill), fan-out flags and the fam read's acts, FP strict would-blocks, the fills' FP would-hold / big-holder short / T2
+    arm-slot, exit shadow and stop shadow records, react-watch records, dip43e's dump exit (would-fires, those positions' P&L).
+- **Filters, CALIBRATED (11-11)**: the LIVE paper-scored rows lead with **calibrated** numbers (`src cal`; phones: a `c`
+  after the net): each blocked window's shadow paper P&L goes through the gatecheck calibration (model P&L bucket -> mean
+  LIVE P&L per window, by kind; `~/sniper-studies/gatecheck/calib.py`, report2 / gatecheck2 report3: the paper made +157
+  where live made +13 on the same windows) and net / prec / W / L are the calibrated ones; the raw paper net stays in a dim
+  `paper net` column. A one-line note on top: "paper is ~2x optimistic; decide on cal". LOG rows (real fills, `src real`)
+  are unchanged; re-arm rows without a shadow stay "no value". The table is embedded (`internal/core/calib.json`, exported
+  from `~/sniper-data/gatecheck/calib.pkl` by `~/sniper-data/dipmon-calib/export_calib.py`); `--calib FILE` reads another,
+  `--calib none` shows the raw paper only; `DIPMON_V3=1` leaves it out. `--snapshot` adds a CALIBRATED block and the
+  calibrated LIVE / ALL totals; `--json` adds `cal_*` per LIVE row, `cal_sol` per item, `calib`, `live_total_cal`,
+  `all_total_cal`. Tests: `TestCalibEmbedded` / `TestCalibApply` / `TestCalibRow` (a synthetic row).
+- **Filters**: a LOG rule registry (`internal/core/logrules.go`): **G-A holder floors (log)** (CASCADE G-A abort on the fill),
+  **guards top-5 (log)**, **mint ledger (log)**, **fan-out (log)**, **FP strict (log)**: LOG rows scored on the real fills
+  (verdict "LOG new"), in each flagged fill's item (the Trades dot, `x`, the details' "blocked by"). One entry adds a rule:
+  the dip44 farm floor (`presend_live_farm`) goes in there (the comment at the top shows the shape); the Engine sections are
+  `core.D43Sections` (one func per section).
+- **Trades**: an `arm` column (G / L, the filling try's arm; from 110 columns, dip43 runs only); the details and the `x`
+  panel carry each fill's dip43 line: arm, floors carried, band on / log, landing depth, CASCADE G-A (below / of), mint
+  ledger / fan-out / FP-hold flags, the exit A/B arms, its P&L.
+- **Config**: a DIP43 panel with the start banners as printed (GUARD, DIP43-B B1-B6, DIP43 A1-A12, DIP43E).
+- `DIPMON_V3=1` turns every v4 addition off (the oracle parity check); `dipmon --version` = 4.0.
+
+**Tests (v4):** `go test ./...` (with `DIPMON_DATA=/home/it/sniper-data/runs` for the run-file tests): `TestD43Report` /
+`TestD43Registry` (a synthetic dip43d run), `TestD43Golden` (r76-r80 snapshot text + JSON, `internal/core/testdata/golden43`,
+`-update43`), `TestGoldenDip43` (r80: Engine, Trades, details, Config, Filters at 200x60 / 120x40 / 80x30), and
+`tests/parity_oracle.sh` (every local run against the dip42 binary, in `DIPMON_V3=1`).
+
+**Install (AMS; the orchestrator does it):** every file goes in as `X.new`, then `mv` over `X` (never overwrite a running
+binary in place):
+
+```sh
+scp -P 1996 /home/it/sniper-data/tui/v4/dipmon-go it@cyberams:/tmp/dipmon-go.new      # check its .sha256 first
+ssh -p 1996 it@cyberams 'cd /tmp && sha256sum dipmon-go.new && sudo install -m 755 dipmon-go.new /usr/local/bin/dipmon-go.new && sudo mv /usr/local/bin/dipmon-go.new /usr/local/bin/dipmon-go && dipmon-go --version'
+```
+
+The wrapper (`/usr/local/bin/dipmon`) and `dipview` are unchanged. A running dipmon keeps the old binary until it is restarted.
+
 
 **11-03 (owner):** tab 2 is now **Engine** (short `Eng`; it was "Pre-send"); the pre-send fill kind is shown as **T2**
 everywhere it used to say `PS` (Trades / overview tables, the type sort, the split / landing lines, the config short form,
@@ -51,6 +209,7 @@ own priority at start (nice 19 and the idle I/O class, every thread), so `sudo i
 | `dipmon --file X.jsonl` | any run file (finished runs, local copies); the `.log` next to it is read too (`--log` to override) |
 | `dipmon --dir DIR` | another runs directory (e.g. `--dir ~/sniper-data/runs/ams/runs --run 27`) |
 | `dipmon --screen 200x35` | render the UI once as plain text (`--tab 1-8`, `--page help\|detail\|splash\|today`), then exit |
+| `dipmon --calib FILE` | the Filters tab's calibration table (default: the embedded gatecheck 11-11 table; `none` = raw paper only) |
 | `dipmon --gcr-seed FILE` | the Filters tab's bad-creator ledger seed (default `/root/dip/gcr_seed.json` if it exists; `none` = this run's fills only, the row says so) |
 | `dipmon --screens DIR` | text screenshots of every tab at `--sizes 200x35,160x50,...` into DIR |
 | `sudo dipview` | the run explorer: every run in `/root/prod/runs` (`dipmon-go --view`; `--dir DIR` for another) |
@@ -607,3 +766,77 @@ images of a few for a phone: DejaVu Sans Mono on a dark background, roughly what
   values are exercised by the pty tests, not by the goldens.
 - The big digits and the wordmark use half / full blocks (▀▄█): phone fonts with poor block glyphs look rough; `--ascii`
   switches to plain digits and a plain "REWIND".
+
+## v5.1 (11-12): skipped tokens in the Trades table
+
+- **Switch `t` on the Trades tab** (off by default): off → **filter skips** → **every skip** (also "busy": another window / position /
+  ATA in the way, and "n/a": not a setup, e.g. re-arm with no 6% holder left or the token too old) → off. The skips merge into the
+  trades table by time as rows typed `S·T2` / `S·RA`; exit column `skip` (an arm-time skip), `held` (a window that armed but every
+  try was withheld: rival gate, bot depth, FP-NOBOT, re-arm fleet, SKIP-2, blocklist per send), `busy`, `n/a`; the path column = the
+  filter's name + the shadow window's price move (max / min %). P&L / % = the trigger's shadow window (row c) at the live size,
+  calibrated (`~`) when the calibration table is loaded; "–" = no value (re-arm windows have no shadow window; a T2 shadow that never
+  filled). The selected skip row always shows a SKIP panel under the table: filter, paper / calibrated value, move, and the record's
+  numbers (whale / dump, holders, the ledger / blocklisted wallet, fresh %, mint ledger, creator). Enter does nothing on a skip row.
+  The header adds `+ filter skips N  paper W/L sum cal sum`. Trades' own counts / totals stay trades-only.
+- **Mint search** (`/`): `%abc%`, `abc%` and `abc` all mean "mint contains abc", on trades and skips alike.
+- Code: `internal/core/skips.go` (SkipAcc: every presend_live_skip; Rows joins the Filters accumulator's shadow paper and the
+  Filters report's withheld windows), `internal/ui/trades.go` (skipRows, skipCells, skipLines, mintQuery). `--screen WxH --page
+  skips | skipsall | find:%MINT%[,skips]` renders it headless. Snapshot / JSON unchanged (r82, r89 identical to v5).
+- **Probes on skip rows (11-12, owner: "why don't we get the P&L of the missing ones, didn't we set up probes?")**: each skip row is
+  joined to the dip46 probes of its window (same mint, the skip's filter, landed within the window). P&L column: the shadow paper /
+  calibrated value when the shadow filled; `no fill` when real probes landed and none would have filled (the trade would not have
+  happened: nothing saved or lost); `fill?` when a probe would have filled but there is no priced shadow; `–` only when there is
+  neither (re-arm windows, legacy-create tokens, more windows than the probe rate covers). The SKIP panel shows "probes: N landed,
+  K would have filled"; the header counts `no fill N`.
+
+## v5.2 (11-12): the Filters table, decluttered (owner: "too much information")
+
+- A **green circle = live** (the filter blocks trades), a **violet circle = log** (it only marks what it would block): no LIVE / LOG
+  words, no "(log)" / "[live]" / "(new)" / "(dip48)" suffixes on names (the item list below uses the same circles).
+- Gone: the verdict column, "new", the precision column, the raw-paper column, the two legend lines. One legend line on top
+  (saved / cal / real / no dip / n/a) and one below (green = saved, red = cost).
+- Last column "what" = what the filter does in plain words (`fltWhats`), dropped below ~120 columns.
+- A LIVE row with no scored skip says `no dip` (nothing would have filled) or `n/a` (re-arm: cannot be priced) instead of +0.000.
+- Dismissed (folded behind `d`): + equal-size group, HYBRID-2.
+
+## v5.3 (11-12): selectable filters, a page per filter
+
+- The Filters table's rows are selectable: the cursor (▸ after the circle) starts on the table; ↑ / ↓ move it, past the last row it
+  enters the SKIPPED / BLOCKED list (↑ from the list's first row returns; the list keys f / n / v / o also move it to the list). A
+  click selects a row, a second click opens it.
+- **Enter opens the filter's page**: its circle, name, mode, what it does, saved (cal / paper / real), blocked, would win / lose, a
+  skips line (no dip / paper / cal / probes / n/a) and, for a LOG rule, the real fills it would have blocked; then **everything it
+  blocked in the Trades table** (skip rows `S·T2` / `S·RA` for a live filter, the real trades for a log rule), with the SKIP panel
+  under it for the selected row. Enter on a real trade opens its details, c copies the mint, esc goes back.
+- Code: `scrFilterPage`, `fltPageRows` (internal/ui/filters.go); `--screen WxH --page filterpage | filtersel`; `TestFilterPage`.
+
+## dip52 (11-19): `dipmon-go-52` — P&L by arm kind, PD7 paper, lanes, control state
+
+Additive on v5.3 (the deployed `dipmon-go` 62038759 = this source at 18960aa5). Code: `internal/core/d52.go` (one `D52Acc` + the
+per-session `KindRec`), tests `internal/core/d52_test.go` + `testdata/dip52/sample_predl7_records.ndjson` (2 h of real PD7 log
+records). The `RUN P&L` line, `--snapshot`, `--file` and every older line are unchanged; on r95 / r96 the text snapshot only
+gains the `dip52` lines (and the JSON a `dip52` object).
+
+- **Arm kinds are not hard-coded.** A pre-send window's records carry `"kind"`: absent = T2, `rearm` = RA, `predl7` = PD7
+  (dip52), and ANY other string is picked up as it comes (shown upper-cased until `kindNames` in d52.go gives it a name). A
+  tagged kind's arm / skip / disarm records are its own (never T2's counters, as in the engine); its fills, wins, realized,
+  rent back and failed tries are counted apart, and T2 = the pre-send total minus every tagged kind, so the rows add up to
+  the run's pre-send. A try's LANDING record has no kind for anything but the re-arm (engine, dip52): its kind is its
+  window's (`w`), learned from the window's tries / fill / end records.
+- **Snapshot**: one P&L line per extra kind under `re-arm` (`PD7       +0.0320 SOL ...`; none on older runs), the last-trades
+  tag (`PD7`), and four `dip52` sections after the `v5` ones:
+  - `P&L BY ARM KIND`: fills / wins / realized / rent back / failed tries (n) / net / tries sent per kind + total; per tagged
+    kind its landings by result (`predl7_holder`, `predl7_no_account`, ...) and window ends.
+  - `PD7 PAPER` (generic: any `presend_live_<kind>_start / _arm / _result`): would-arms, windows by result, hit rate, price
+    limit crossed, armed slots, would-send tries and their cost, PAPER gross per position row (5 / 10 / 20 / 40 / 80 / 150 /
+    next) at followers x1.0 / x0.8 / x0.6 for the run's size (and less the tries' cost), the other size in the records, the
+    "limit met with the holder above half" class (xcross) and its paper, live windows / why not armed live, the engine's own
+    run_end totals. PAPER: never in the run total.
+  - `LANES`: per send lane sent / unseen % / non-200 acks % / fills, the whole run and the last 15 min of the file
+    (`pathhealth96.py`'s numbers; `ALERT` lines by its rule: >= 50 tries with unseen or bad acks >= 20%).
+  - `CONTROL STATE`: the newest filter state's keys grouped LIVE / LOG / OFF (a new key shows up by itself), each paper
+    kind's mode (`predl7` off | log | live: the newest of filter state / control file / its records, with the changes and
+    refusals), the profit lock's peak / floor / distance, the kill switch's distance, the pause window.
+- **TUI**: the Trades table / detail title / event tag use the same kind names; tab 9 Stats shows the four sections on dip52
+  runs (a tagged kind, a paper record or a dip52 control key); older runs' screens are unchanged.
+- **JSON** (`--snapshot --json`): `dip52: {kinds, paper_<kind>, lanes, control}`.

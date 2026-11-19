@@ -451,6 +451,24 @@ type Ctx struct {
 	FixedNow      float64
 	AssumeRunning bool
 	GcrSeed       string // the Filters tab's bad-creator ledger seed: "" = the defaults (GcrSeedDefaults), "none" = no seed
+	// v4 (11-11): the Filters tab's calibration (calib.go): nil = the embedded table, unless NoCalib (--calib none)
+	Calib   *Calib
+	NoCalib bool
+	// v5: --v5 (the snapshot adds the hours / big trades / landing panels), --probe-tape, --runs-files
+	V5All     bool
+	ProbeTape *ProbeTape
+	Multi     *MultiRuns
+}
+
+// CalibTable: the calibration the Filters tab applies (nil = off).
+func (c *Ctx) CalibTable() *Calib {
+	if c.NoCalib {
+		return nil
+	}
+	if c.Calib != nil {
+		return c.Calib
+	}
+	return DefaultCalib
 }
 
 // GcrSeedPath is the seed file the Filters tab uses ("" = none).
@@ -574,6 +592,20 @@ type View struct {
 	FAB FeeABSum
 	// the Filters tab (filters.go): what each pre-send filter blocked and would have made
 	Filt *FiltReport
+	// v5.1: every skipped trigger / withheld window (skips.go) and the same as Trades rows (Kind "SKIP", negative IDs)
+	Skips      []SkipRow
+	SkipTrades []*Trade
+	// v4: the shadow's paper split by what live did with each trigger (the snapshot's "paper" line, the Engine tab)
+	Paper PaperSplit
+	Added []string   // v4: the ADDED WINDOWS lines (dip41 / dip42 log-only windows; nil when none)
+	D43   *D43Report // v4: the dip43 sections (nil when the run has no dip43 record)
+	V5    *V5Report  // v5: the dip46 / dip47 sections and the run-wide stats (nil only with DIPMON_V3)
+	// dip52: the arm kinds other than T2 / re-arm (empty on older runs), and the dip52 sections (by kind, paper, lanes, control)
+	Kinds []ArmKindAgg
+	D52   *D52Report
+	// v5 (11-12): the real trading state while running ("" = buying), its severity and every blocking state (trading.go)
+	TradeState, TradeSev string
+	Blocks               []Block
 }
 
 // NowNS is now_ns as a float.
@@ -602,12 +634,21 @@ func (v *View) ItemByKey(k string) *CfgItem {
 	return nil
 }
 
-// InferBuild: the engine's build (dip20 ...) from its process, else inferred from the records.
-func InferBuild(S *Sess, eng *Engine) (string, bool) {
+// InferBuild: the engine's build (dip20 ...) from its process, else the log's "ENGINE BUILD:" line (dip39+), else inferred from
+// the records (dip27+ .. dip37c+: the newest feature the run's records show).
+func InferBuild(M *Model, S *Sess, eng *Engine) (string, bool) {
 	if eng != nil {
 		e := eng.Snapshot()
 		if e.PID != 0 && e.Build != "" {
 			return e.Build, true
+		}
+	}
+	if M != nil {
+		if M.EngBuild != "" {
+			return M.EngBuild, false
+		}
+		if b := M.Filt.inferPlus(); b != "" {
+			return b, false
 		}
 	}
 	if inferD26(S) {
@@ -670,7 +711,7 @@ func BuildView(ctx *Ctx, scope int) *View {
 	}
 	v.Run, v.HasRun = ctx.Src.Run, ctx.Src.HasRun
 	eng := ctx.Engine
-	v.Build, v.BuildLive = InferBuild(v.Cur, eng)
+	v.Build, v.BuildLive = InferBuild(M, v.Cur, eng)
 	if ctx.Price != nil {
 		v.Price, v.PriceSrc, v.PriceAge, v.PriceAgeOK, _, _ = ctx.Price.Get()
 	}
@@ -942,10 +983,46 @@ func BuildView(ctx *Ctx, scope int) *View {
 	v.Quiet = quietState(S, M, v)
 	v.d24View(S)
 	v.d26View(sel)
+	v.D43 = M.D43.Report() // before the config items (the snipe-guard's)
 	v.CfgItems = configItems(v, S, eng)
 	v.Alerts = makeAlerts(v, ctx, M)
-	v.Filt = M.Filt.Report(ctx.GcrSeedPath()) // the whole file (every session), cached per records version
+	v.Filt = M.Filt.Report(ctx.GcrSeedPath(), ctx.CalibTable()) // the whole file (every session), cached per records version
+	v.Paper = M.Filt.Paper()
+	v.Skips = M.Skips.Rows(M.Filt, v.Filt, M.V5)
+	v.SkipTrades = make([]*Trade, len(v.Skips))
+	for i := range v.Skips {
+		r := &v.Skips[i]
+		v.SkipTrades[i] = &Trade{ID: -(i + 1), Kind: "SKIP", T: r.T, Mint: r.Mint, Rearm: r.Kind == "RA", Skip: r}
+	}
+	v.Added = M.Add.Lines()
+	M.V5.flagFn = func(w int64, mint string) []string { return filtFlags(v.Filt, w, mint) }
+	v.V5 = M.V5.Report(int64(ctx.Now()*1e9), ctx.ProbeTape, ctx.Multi)
+	v.TradeState, v.TradeSev, v.Blocks = TradingState(v, M, v.Cur, int64(ctx.Now()*1e9))
+	v.D52 = M.D52.Report(v, M)
 	return v
+}
+
+// filtFlags: the Filters report's LOG flags of a fill, in the big-trades panel's names.
+func filtFlags(R *FiltReport, w int64, mint string) []string {
+	if R == nil {
+		return nil
+	}
+	it, ok := R.Flag(w, mint)
+	if !ok {
+		return nil
+	}
+	names := map[string]string{"mintled": "mint_ledger", "grp": "grp", "ga": "cascade", "gd": "cascade", "fam": "fam", "grpsign": "", "rfleet": ""}
+	var out []string
+	seen := map[string]bool{}
+	for _, r := range it.Rules {
+		n, ok := names[r]
+		if !ok || n == "" || seen[n] {
+			continue
+		}
+		seen[n] = true
+		out = append(out, n)
+	}
+	return out
 }
 
 // BestVal / WorstVal: the series' high / low as lamports.
@@ -1118,7 +1195,7 @@ func configItems(v *View, S *Sess, eng *Engine) []CfgItem {
 	}
 	SL := map[string]string{"ps": "Pre-send", "qstop": "QUIET stop", "qskip": "QUIET skip", "quiet": "QUIET", "paper": "Paper",
 		"m2": "M2 gate", "dev": "Dev list", "reg": "Regular", "guard": "Guard", "routes": "Routes", "sellfan": "Sell fan",
-		"nonce": "Nonce", "near": "Near gate", "skipcl": "Skip cl.", "kill": "Kill sw.", "planned": "Planned", "build": "Engine"}
+		"nonce": "Nonce", "near": "Near gate", "skipcl": "Skip cl.", "kill": "Kill sw.", "planned": "Planned", "build": "Engine", "sguard": "S-guard"}
 	add := func(key, label, state, short, full string) {
 		sl, ok := SL[key]
 		if !ok {
@@ -1492,6 +1569,11 @@ func configItems(v *View, S *Sess, eng *Engine) []CfgItem {
 	}
 	if es.PID != 0 {
 		full += " " + sep + " pid " + strconv.Itoa(es.PID)
+	}
+	if R := v.D43; R != nil { // v4: the dip43 snipe-guard / CURVE band, one item (routes & sending)
+		if sh, fl := R.GuardItem(); sh != "" {
+			add("sguard", "Snipe-guard", "on", sh, fl)
+		}
 	}
 	add("build", "Engine", "na", b, full)
 	return items

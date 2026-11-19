@@ -28,9 +28,55 @@ BIN = os.environ.get("DIPMON_BIN", "/home/it/sniper-data/tui/dipmon-go")
 V3_KEYS = ("ath_sol", "ath_t", "low_sol", "low_t", "from_ath_sol")
 
 
+def d52_check(go):
+    """pop the dip52 object (dipmon-go-52: P&L by arm kind, paper kinds, lanes, control; not in the Python dipmon v1) from the
+    Go JSON; errors when its kind rows do not add up to the run's pre-send (the figures the oracle is compared on)"""
+    d = go.pop("dip52", None)
+    if d is None or "kinds" not in d:
+        return []
+    rows, tot, ps = d["kinds"]["rows"], d["kinds"]["total"], go.get("presend", {})
+    errs = []
+    for k, pk in (("fills", "fills"), ("wins", "wins"), ("realized", "realized"), ("rent", "rent"), ("fees", "fees"), ("net", "net"), ("sent", "sent")):
+        if sum(r[k] for r in rows) != tot[k] or tot[k] != ps.get(pk):
+            errs.append(f"dip52: kinds {k} rows {sum(r[k] for r in rows)} total {tot[k]} != presend.{pk} {ps.get(pk)}")
+    return errs
+
+
+def strip_d52_json(txt):
+    """the Go JSON text without its "dip52" object (and the comma it left)"""
+    lines = txt.split("\n")
+    i = next((i for i, l in enumerate(lines) if l.startswith(' "dip52": ')), None)
+    if i is None:
+        return txt
+    j = i
+    if not lines[i].rstrip(",").endswith("}"):  # a multi-line object: to its closing line at the same indent
+        j = next(k for k in range(i + 1, len(lines)) if lines[k] in (" }", " },"))
+    keep = lines[:i] + lines[j + 1:]
+    if not lines[j].endswith(",") and keep[i - 1].endswith(","):
+        keep[i - 1] = keep[i - 1][:-1]
+    return "\n".join(keep)
+
+
+def strip_d52_text(txt):
+    """the Go text snapshot without its "dip52     " sections (each: the title line and its indented lines)"""
+    out, skip = [], False
+    for l in txt.split("\n"):
+        if l.startswith("dip52     "):
+            skip = True
+            continue
+        if skip and l.startswith("          "):
+            continue
+        skip = False
+        out.append(l)
+    return "\n".join(out)
+
+
 def v3_check(go):
-    """pop the v3 ATH / low fields from the Go JSON; errors when they are not series_hi / series_lo"""
+    """pop the v3 ATH / low fields (and dip52's object, d52_check) from the Go JSON; errors when they are not series_hi / series_lo"""
+    d52 = d52_check(go)
     vals = {k: go.pop(k, "missing") for k in V3_KEYS}
+    if d52:
+        return d52
     hi, lo = go.get("series_hi"), go.get("series_lo")
     if "missing" in vals.values():
         return ["v3: an ath / low field is missing"]
@@ -47,8 +93,8 @@ def v3_check(go):
 
 
 def strip_v3_json(txt):
-    """the Go JSON text without the v3 key lines (and the comma they left), for the byte-identical check"""
-    lines = txt.split("\n")
+    """the Go JSON text without the v3 key lines (and the comma they left) and dip52's object, for the byte-identical check"""
+    lines = strip_d52_json(txt).split("\n")
     keep = [l for l in lines if not any(l.startswith(f' "{k}": ') for k in V3_KEYS)]
     if len(keep) != len(lines):
         i = next(i for i, l in enumerate(lines) if any(l.startswith(f' "{k}": ') for k in V3_KEYS))
@@ -59,7 +105,7 @@ def strip_v3_json(txt):
 
 def strip_v3_text(txt):
     """the Go text snapshot without its v3 "ATH ..." line and its "paper" line (strip_paper)"""
-    return strip_paper("\n".join(l for l in txt.split("\n") if not l.startswith("ATH       ")))
+    return strip_paper("\n".join(l for l in strip_d52_text(txt).split("\n") if not l.startswith("ATH       ")))
 
 
 def strip_paper(txt):

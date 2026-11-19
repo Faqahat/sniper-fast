@@ -31,7 +31,7 @@ func KindOf(client string) string {
 }
 
 // EXIT_SHORT: exit reasons in short form.
-var exitShort = map[string]string{"take-profit": "TP", "stop-loss": "SL", "time-limit": "time", "time": "time"}
+var exitShort = map[string]string{"take-profit": "TP", "stop-loss": "SL", "time-limit": "time", "time": "time", "grx": "rival"} // grx (dip50): the rival-ahead early exit
 
 // ExitShort is EXIT_SHORT.get(why, fallback).
 func ExitShort(why string, fallback string) string {
@@ -116,12 +116,16 @@ type Timing struct {
 type Trade struct {
 	ID   int
 	Kind string
+	// v5.1 (11-12): a skipped trigger shown in the Trades table (Kind "SKIP"; nil for real trades; never in View.Trades)
+	Skip *SkipRow
 	// dip26: a pre-send position of a re-arm window (its records say "kind":"rearm")
 	Rearm bool
-	S     int
-	T     int64
-	Mint  string
-	Spend Num
+	// dip52: the arm kind of a pre-send position when its records carry one ("rearm", "predl7", any later kind; "" = T2)
+	PSKind string
+	S      int
+	T      int64
+	Mint   string
+	Spend  Num
 
 	// regular
 	Dev        bool
@@ -431,6 +435,11 @@ type Sess struct {
 
 	// dip37: the fee A/B's failed tries per arm x leader group (feeab.go)
 	FAB FeeABRec
+
+	// dip52: the arm kinds other than T2 / re-arm, as their records name them (d52.go), and their windows' ids
+	KD      map[string]*KindRec
+	KDOrder []string
+	WinKind map[int64]string
 }
 
 // MinAmt is an amount booked in a unix minute.
@@ -622,6 +631,17 @@ type Model struct {
 	PathEdges map[string]*PathEdge
 	// the Filters tab: the records its table needs (whole file, every session; filters.go)
 	Filt *FiltAcc
+	// v5.1: every presend_live_skip record (the Trades table's skip rows; skips.go)
+	Skips *SkipAcc
+	// v4: the engine's build from the log's "ENGINE BUILD: snipe_engine_dip43c sha256 ..." line (dip39+; the latest start's)
+	EngBuild, EngSHA string
+	// v4: the ADDED WINDOWS (dip41 / dip42 log-only windows; added.go) and the dip43 records (dip43.go)
+	Add *AddAcc
+	D43 *D43Acc
+	// dip52: the lanes table, the arm kinds' paper records, the control modes (d52.go)
+	D52 *D52Acc
+	// v5: the dip46 / dip47 records, the hours / big trades / landing panels (v5.go)
+	V5 *V5Acc
 }
 
 type armRec struct {
@@ -637,7 +657,7 @@ func NewModel(failBuyFee int64, logKeep int) *Model {
 	M := &Model{jsess: -1, lsess: -1, LogKeep: logKeep, LogRing: NewRing(logKeep), LogImp: NewRing(max(200, logKeep/2)),
 		RPC: map[[2]string]*RPCStat{}, PollErr: map[int]int64{}, PathErr: map[string]map[int]int64{},
 		PathKind: map[string]string{}, PathTotal: map[string]int64{}, armInfo: map[[2]int64]armRec{},
-		EvCount: map[string]int{}, Filt: newFiltAcc()}
+		EvCount: map[string]int{}, Filt: newFiltAcc(), Add: newAddAcc(), D43: newD43Acc(), D52: newD52Acc(), V5: newV5Acc(), Skips: newSkipAcc()}
 	M.lpend = LogCfg{}
 	if failBuyFee > 0 {
 		M.FailBuyFee, M.FailBuyFeeSrc = failBuyFee, "cmdline"
@@ -728,7 +748,13 @@ func (M *Model) feedOne(line, ev []byte) {
 			M.Bad++
 		}
 	}()
-	M.Filt.feed(ev, line) // the Filters tab (its own presend_* records, before the model ignores the shadow's)
+	M.Skips.feed(ev, line) // v5.1: the Trades table's skip rows
+	M.Filt.feed(ev, line)  // the Filters tab (its own presend_* records, before the model ignores the shadow's)
+	M.Add.feed(ev, line)   // v4: the added windows (dip41 / dip42)
+	M.D43.feed(ev, line)   // v4: the dip43 records (guard, CURVE band, true balances, fee tier, exits, shadows)
+	M.V5.tr.curT = M.CurT
+	M.V5.feed(ev, line)  // v5: dip46 probes / A/B, dip47 filter state / pause / re-arm cap / fleet / GRPSIGN / funder; hours, landing
+	M.D52.feed(ev, line) // dip52: an arm kind's paper records (PD7), the control modes
 	switch string(ev) {
 	case "presend_live_sell_land": // v3 only: a landed pre-send sell (ignored by the Python v1)
 		M.jPSSellLand(line)
@@ -753,6 +779,9 @@ func (M *Model) feedOne(line, ev []byte) {
 			S.PSSent++
 		}
 		M.latAttempt(S, line, dry)
+		if !dry {
+			M.k52Attempt(S, line) // dip52: the lanes, a tagged kind's tries
+		}
 		return
 	case "presend_attempt_land":
 		M.jAttemptLand(line)
@@ -845,9 +874,12 @@ func (M *Model) jAttemptLand(line []byte) {
 	rearm := M.latLand(S, line, res)
 	t := tOf(line)
 	M.setTime(S, t)
+	fee52, counted52 := int64(0), false
+	defer func() { M.k52Land(S, line, res, fee52, counted52) }() // dip52: the lanes, a tagged kind's failed tries
 	if res != "ok" {
 		fee, ok := numAfter(line, `"fee":`)
 		if ok && fee != 0 {
+			fee52, counted52 = fee, true
 			S.PSFeeCnt += fee
 			S.PSFeeN++
 			S.PSFeeEach.Add(strconv.FormatInt(fee, 10), 1)
@@ -1357,6 +1389,9 @@ func (M *Model) ps(S *Sess, e string, o Obj) {
 	w := wkeyOf(o)
 	mint := StrOr(o, "mint", "")
 	key := psKey{w, mint}
+	if e == "presend_live_arm" {
+		M.D52.frontArm(o) // dip51: a window that paces dense in its first slots ("front": [slots, k])
+	}
 	// dip26: a re-arm window's records carry "kind":"rearm": its own records (arm, skip, defer, disarm) never count as
 	// T2's; its position(s) are tagged (trades table "RA") and their figures counted apart too
 	rearm := false
@@ -1368,8 +1403,28 @@ func (M *Model) ps(S *Sess, e string, o Obj) {
 		defer func() {
 			for _, x := range S.PSByKey[key] {
 				x.Rearm = true
+				x.PSKind = "rearm"
 			}
 		}()
+	}
+	// dip52: any other arm kind ("predl7", a later one): its window records are its own (never T2's), its positions are
+	// tagged and their figures counted apart (KindRec)
+	var other *KindRec
+	if !rearm {
+		if k := psKindOf(e, o); k != "" {
+			other = S.kindRec(k)
+			if w.Ok {
+				S.setWinKind(w.W, k)
+			}
+			if other.winRec(e, o, w) {
+				return
+			}
+			defer func() {
+				for _, x := range S.PSByKey[key] {
+					x.PSKind = k
+				}
+			}()
+		}
 	}
 	switch e {
 	case "presend_live_arm":
@@ -1402,6 +1457,10 @@ func (M *Model) ps(S *Sess, e string, o Obj) {
 		if rearm {
 			S.RA.Fills++
 		}
+		if other != nil {
+			other.Fills++
+		}
+		M.D52.laneEv(StrOr(o, "path", ""), NumKey(o, "t").Int(), 4)
 		if tr := S.PSPos[key]; tr != nil && tr.PClose == nil {
 			tr.NFills++ // a second attempt of the same window filled: merged into the position
 			if sig, ok := StrKey(o, "sig"); ok && sig != "" {
@@ -1553,6 +1612,15 @@ func (M *Model) ps(S *Sess, e string, o Obj) {
 			tr.Src = "tx"
 		}
 		S.PSNReal++
+		if other != nil {
+			other.NReal++
+			if pnl.Ok() {
+				other.Realized += pnl.Int()
+				if pnl.Int() > 0 {
+					other.Wins++
+				}
+			}
+		}
 		if rearm {
 			S.RA.NReal++
 			if pnl.Ok() {
@@ -1606,6 +1674,8 @@ func (M *Model) ps(S *Sess, e string, o Obj) {
 			tr.Rent, tr.HasRent = d, true
 			if tr.Rearm { // dip26: a re-arm position's account
 				S.RA.Rent += d
+			} else if tr.PSKind != "" { // dip52: a tagged kind's
+				S.kindRec(tr.PSKind).Rent += d
 			}
 			amt := d
 			if tr.HasPnl {

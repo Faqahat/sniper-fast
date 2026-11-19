@@ -166,6 +166,14 @@ type fRec struct {
 	RecvN  *float64 `json:"recv_n"`
 	CsPct  *float64 `json:"cs_pct"`
 	FamErr *string  `json:"err"`
+	// dip39 bot depth on a fill (the gate's verdict at the filling attempt; mode "log" = would have withheld when block)
+	Botdepth *struct {
+		Mode  *string  `json:"mode"`
+		Block *bool    `json:"block"`
+		N     *float64 `json:"n"`
+		Min   *float64 `json:"min"`
+		Slots *float64 `json:"slots"`
+	} `json:"botdepth"`
 }
 
 // fGateWin: a window the dip36 no-bot gate withheld sends of (presend_live_fpnb_window)
@@ -175,6 +183,23 @@ type fGateWin struct {
 	withheld int
 	filled   bool
 	t        int64
+}
+
+// fShArm: a shadow window (presend_arm), with its row c exit (net_cheap) and armed slots bound in record order (an engine
+// restart reuses the window ids: each exit / disarm belongs to the latest arm with its w)
+type fShArm struct {
+	sig      string
+	w        int64
+	exit     *float64
+	slots    int64
+	hasSlots bool
+}
+
+// fWithWin: a live window a per-send gate withheld sends of (bot depth, blocklist per-send): its first withheld record
+type fWithWin struct {
+	kind string // "T2" | "RA"
+	n    int
+	t    int64
 }
 
 // fLog35: the dip34/35 log-only verdicts of one live position (keyed like the arm)
@@ -194,6 +219,8 @@ type fLog35 struct {
 	whOther     bool // dip37: the whale ledger's OTHER rule (mean when sum is live, sum when mean is) would have skipped the arm
 	whWould     bool // dip37: the whale / holder ledger in "log" mode would have skipped the arm
 	hlWould     bool
+	bd          bool // dip39: bot depth in log mode would have withheld the filling attempt
+	bdWhy       string
 }
 
 // fF3: dip32's log-only arm fields: QUIET3-A (T2 quiet token + whale with <= 3 dumps) and the fresh holders (TAIL G3 at >= 35%).
@@ -293,16 +320,75 @@ type FiltAcc struct {
 	fpWin           []fGateWin       // dip36 live gate: windows with withheld sends
 	fpHeld          int              // dip36 live gate: presend_live_fpnb_withheld records (sends withheld)
 	moves           map[int64]*FMove // shadow w -> the window's price move (presend_disarm "move"; absent before 11-03)
-	q3Live          bool             // QUIET3-A runs live (run_start presend_live.quiet3a, or a "quiet3_a" skip)
-	cache           *FiltReport
-	cacheVer        int64
-	cacheSeed       string
+	// dip39 bot depth (LIVE gate): its withheld sends grouped by window (w, mint: first record's time, kind); the fills that ran it
+	// in log mode (botdepth.block on a fill = would have withheld it)
+	bdWin   map[FKey]*fWithWin
+	bdOrd   []FKey
+	bdHeld  int
+	anyBdLg bool
+	// dip36 blocklist per-send check (presend_live_blocklist_withheld): withheld sends by window
+	blWin  map[FKey]*fWithWin
+	blOrd  []FKey
+	blHeld int
+	// v4: the paper partition (snapshot "paper" line): shadow w -> row c armed slots, live T2 trigger sig -> w, attempts per w
+	shArms   []fShArm      // the shadow's windows in arm order
+	shCur    map[int64]int // shadow w -> its latest arm (index in shArms)
+	skipSig  map[string]bool
+	liveCur  map[int64]int  // live w -> its latest arm (index in liveSent)
+	liveSent []int          // per live arm: real (not dry) tries sent
+	liveSigA map[string]int // live T2 trigger sig -> its arm (index in liveSent)
+	shSize0  float64        // the first row c fill's size (SOL)
+	hasSh0   bool
+	q3Live   bool                    // QUIET3-A runs live (run_start presend_live.quiet3a, or a "quiet3_a" skip)
+	anyWide  bool                    // v4: a wide shadow record (dip30+)
+	rs       *RuleState              // v4: the LOG rule registry's own records (logrules.go)
+	fillObj  map[FKey]map[string]any // v4: each position's first fill record, decoded (the registry's verdicts)
+	plKeys   map[string]bool         // v4: the latest run_start's presend_live keys (the build inference of runs before "ENGINE BUILD:")
+	// v5 (dip47): the pause's skipped arms (no record per trigger: ledger_mode "off" records, run_end), the re-arm fleet rule's live
+	// withheld windows (presend_live_rearm_fleet), a dip47 filter-state record seen
+	pauseSkips, pauseEnd int64
+	pauseAny, d47        bool
+	rfWin                []fGateWin
+	// v5 fix (11-11, r84): each switchable filter's mode over the run (start flags, dip43 / dip47 control keys, the filter state),
+	// so a row's label says what the filter really did (a LIVE mint ledger is a LIVE row, not "mint ledger (log)")
+	modes map[string][]string // state key -> modes in order (consecutive duplicates folded)
+	rgWin []fGateWin          // v5 (dip49): T2 windows with rival-gate withheld tries
+
+	cache     *FiltReport
+	cacheVer  int64
+	cacheSeed string
+	cacheCal  *Calib
+}
+
+// inferPlus: the build of a run whose log has no "ENGINE BUILD:" line, from the newest feature its records show ("" = none of
+// these: the dip26 / dip24 / ... inference).
+func (F *FiltAcc) inferPlus() string {
+	k := F.plKeys
+	switch {
+	case k["skip2_live"]:
+		return "dip37c+"
+	case k["wh_loss"] || k["holder_loss"] || k["ledger_control"] || k["m2seen"]:
+		return "dip37+"
+	case k["fpnb_log"] || k["fpnb_live"] || k["blocklist"] || k["skip2_log"]:
+		return "dip36+"
+	case k["fam_log"]:
+		return "dip35+"
+	case k["cr_loss"] || k["creator_state"]:
+		return "dip32+"
+	case F.anyGuard || F.anyWide:
+		return "dip30+"
+	case k["lone_whale_slots"]:
+		return "dip27+"
+	}
+	return ""
 }
 
 func newFiltAcc() *FiltAcc {
 	return &FiltAcc{shW: map[string]int64{}, shExit: map[int64]*float64{}, shSize: map[int64]float64{}, liveSig: map[int64]string{},
 		liveArm: map[int64]fArm{}, kind: map[FKey]string{}, deepW: map[int64]bool{}, fills: map[int64]bool{},
-		fillAnn: map[FKey]*fFill{}, real: map[FKey]float64{}, armF3: map[FKey]*fF3{}, log35: map[FKey]*fLog35{}, moves: map[int64]*FMove{}}
+		fillAnn: map[FKey]*fFill{}, real: map[FKey]float64{}, armF3: map[FKey]*fF3{}, log35: map[FKey]*fLog35{}, moves: map[int64]*FMove{},
+		bdWin: map[FKey]*fWithWin{}, shCur: map[int64]int{}, blWin: map[FKey]*fWithWin{}, skipSig: map[string]bool{},
+		liveCur: map[int64]int{}, liveSigA: map[string]int{}, rs: newRuleState(), fillObj: map[FKey]map[string]any{}}
 }
 
 var (
@@ -311,12 +397,61 @@ var (
 	fEvPrefix = []byte("presend_")
 	fMoveKey  = []byte(`"move":`)
 	fQ3aKey   = []byte(`"quiet3a":`)
+	dryTrue   = []byte(`"dry":true`)
 )
 
 // feed takes one record (ev = its "ev"); only the presend_* records the table uses.
 func (F *FiltAcc) feed(ev, line []byte) {
+	if ix, ok := ruleEvs[string(ev)]; ok { // v4: a registry rule's own records
+		var o map[string]any
+		if json.Unmarshal(line, &o) == nil {
+			F.ver++
+			for _, i := range ix {
+				LogRules[i].Feed(F.rs, string(ev), o)
+			}
+			if string(ev) == "presend_live_fpnb_strict" { // v5: the strict verdict's mode on each record
+				if b, ok := o["live"].(bool); ok {
+					F.setMode("fpnb_strict", map[bool]string{true: "live", false: "log"}[b])
+				}
+			}
+		}
+		return
+	}
 	if !bytes.HasPrefix(ev, fEvPrefix) {
+		if string(ev) == "run_end" && bytes.Contains(line, []byte(`"pause_window"`)) { // v5 (dip47): the run's pause skips
+			var r struct {
+				PL *struct {
+					Skips map[string]int64 `json:"skips"`
+				} `json:"presend_live"`
+			}
+			if json.Unmarshal(line, &r) == nil && r.PL != nil {
+				if n, ok := r.PL.Skips["pause_window"]; ok {
+					F.pauseEnd, F.pauseAny = n, true
+					F.ver++
+				}
+			}
+		}
+		if string(ev) == "run_start" { // v5: the dip43 A4 / A6 / A10 modes at the start
+			var d struct {
+				PL *struct {
+					D43 map[string]any `json:"dip43"`
+				} `json:"presend_live"`
+			}
+			if json.Unmarshal(line, &d) == nil && d.PL != nil {
+				F.d43Modes(d.PL.D43)
+			}
+		}
 		if string(ev) == "run_start" { // dip37: the run's ledger / A/B / HYBRID-2 flags (its rows from the start)
+			var keys struct {
+				PL map[string]json.RawMessage `json:"presend_live"`
+			}
+			if json.Unmarshal(line, &keys) == nil && keys.PL != nil {
+				F.plKeys = map[string]bool{}
+				for k := range keys.PL {
+					F.plKeys[k] = true
+				}
+				F.ver++
+			}
 			var r struct {
 				PL *struct {
 					Wh  *string `json:"wh_loss"`
@@ -355,21 +490,131 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		return
 	}
 	switch string(ev) {
-	case "presend_disarm": // the shadow window's end: only its price move (11-03+), by substring first (one per window)
-		if !bytes.Contains(line, fMoveKey) {
-			return
+	case "presend_live_filter_state": // v5 (dip47): the modes of every switchable filter
+		if !F.d47 {
+			F.d47 = true
+			F.ver++
 		}
+		var r struct {
+			State map[string]any `json:"state"`
+		}
+		if json.Unmarshal(line, &r) == nil {
+			for k, v := range r.State {
+				if x, ok := v.(string); ok {
+					F.setMode(k, x)
+				}
+			}
+		}
+		return
+	case "presend_live_dip43": // v5: the dip43 config (A4 / A6 / A10 modes at the start)
+		var r struct {
+			Cfg map[string]any `json:"cfg"`
+		}
+		if json.Unmarshal(line, &r) == nil {
+			F.d43Modes(r.Cfg)
+		}
+		return
+	case "presend_live_rival_gate": // v5 (dip49): a T2 window's rival-gate summary; live withheld windows
+		var r struct {
+			W        int64           `json:"w"`
+			Mint     string          `json:"mint"`
+			Withheld int64           `json:"withheld"`
+			T        json.RawMessage `json:"t"`
+		}
+		if json.Unmarshal(line, &r) == nil && r.Withheld > 0 {
+			F.rgWin = append(F.rgWin, fGateWin{k: FKey{r.W, r.Mint}, kind: "T2", t: rawInt(r.T)})
+			F.ver++
+		}
+		return
+	case "presend_live_rearm_fleet": // v5 (dip47): a re-arm window's fleet summary; live withheld windows
+		var r struct {
+			W        int64           `json:"w"`
+			Mint     string          `json:"mint"`
+			Mode     string          `json:"mode"`
+			Withheld int64           `json:"withheld"`
+			T        json.RawMessage `json:"t"`
+		}
+		if json.Unmarshal(line, &r) == nil && r.Withheld > 0 {
+			F.rfWin = append(F.rfWin, fGateWin{k: FKey{r.W, r.Mint}, kind: "RA", t: rawInt(r.T)})
+			F.ver++
+		}
+		return
+	case "presend_disarm": // the shadow window's end: its price move (11-03+) and row c's armed slots (the paper partition's try cost)
 		var r struct {
 			W    *int64 `json:"w"`
 			Move *FMove `json:"move"`
+			Rows *struct {
+				C *struct {
+					Armed bool    `json:"armed"`
+					Slots float64 `json:"slots"`
+				} `json:"c"`
+			} `json:"rows"`
 		}
-		if json.Unmarshal(line, &r) != nil || r.W == nil || r.Move == nil {
+		if json.Unmarshal(line, &r) != nil || r.W == nil {
 			return
 		}
 		F.ver++
-		F.moves[*r.W] = r.Move
+		if r.Move != nil {
+			F.moves[*r.W] = r.Move
+		}
+		if r.Rows != nil && r.Rows.C != nil && r.Rows.C.Armed {
+			if i, ok := F.shCur[*r.W]; ok {
+				F.shArms[i].slots, F.shArms[i].hasSlots = int64(r.Rows.C.Slots), true
+			}
+		}
 		return
-	case "presend_attempt": // by substring (many): a T2 try at the deeper limit (drop > 0.125)
+	case "presend_wide_arm": // dip30+: the wide shadow (the build inference)
+		if !F.anyWide {
+			F.anyWide = true
+			F.ver++
+		}
+		return
+	case "presend_live_botdepth_withheld", "presend_live_blocklist_withheld": // dip39 / dip36: one withheld send, grouped by window
+		var r struct {
+			W    *int64          `json:"w"`
+			Mint string          `json:"mint"`
+			Kind string          `json:"kind"`
+			T    json.RawMessage `json:"t"`
+		}
+		if json.Unmarshal(line, &r) != nil {
+			return
+		}
+		F.ver++
+		w := noW
+		if r.W != nil {
+			w = *r.W
+		}
+		k := FKey{w, r.Mint}
+		win, ord, held := F.bdWin, &F.bdOrd, &F.bdHeld
+		if string(ev) == "presend_live_blocklist_withheld" {
+			win, ord, held = F.blWin, &F.blOrd, &F.blHeld
+		}
+		*held++
+		x := win[k]
+		if x == nil {
+			kd := "T2"
+			if r.Kind == "rearm" || r.Kind == "RA" {
+				kd = "RA"
+			}
+			x = &fWithWin{kind: kd, t: rawInt(r.T)}
+			win[k] = x
+			*ord = append(*ord, k)
+		}
+		x.n++
+		return
+	case "presend_attempt": // by substring (many): the tries per window (v4 paper partition); a T2 try at the deeper limit (drop > 0.125)
+		w := noW
+		if j := bytes.LastIndex(line, fWKey); j >= 0 {
+			if x, ok := numAfter(line[j:], `"w":`); ok {
+				w = x
+			}
+		}
+		F.ver++
+		if !bytes.Contains(line, dryTrue) {
+			if i, ok := F.liveCur[w]; ok { // the latest live arm with this w (window ids restart with the engine)
+				F.liveSent[i]++
+			}
+		}
 		i := bytes.Index(line, fDropKey)
 		if i < 0 || bytes.Contains(line, kindRearm) {
 			return
@@ -378,13 +623,6 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		if !ok || !(d > 0.125) {
 			return
 		}
-		w := noW
-		if j := bytes.Index(line, fWKey); j >= 0 {
-			if x, ok := numAfter(line[j:], `"w":`); ok {
-				w = x
-			}
-		}
-		F.ver++
 		if !F.deepW[w] {
 			F.deepW[w] = true
 			F.deepOrd = append(F.deepOrd, w)
@@ -400,16 +638,49 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		}
 		return
 	case "presend_live_ledger_mode": // dip37: the control file's modes (a good read only); dip37b: the SKIP-2 gate's
+		if bytes.Contains(line, []byte(`"pause_window":"o`)) { // v5 (dip47): the pause window's off record counts the arms it skipped
+			var p struct {
+				PW      string `json:"pause_window"`
+				Skipped *int64 `json:"skipped"`
+			}
+			if json.Unmarshal(line, &p) == nil && (p.PW == "on" || p.PW == "off") {
+				F.pauseAny = true
+				if p.Skipped != nil {
+					F.pauseSkips += *p.Skipped
+				}
+				F.ver++
+			}
+		}
 		var r struct {
-			Ok bool    `json:"ok"`
-			Wh string  `json:"whale"`
-			Hl string  `json:"holder"`
-			S2 *string `json:"skip2"`
+			Ok  bool           `json:"ok"`
+			Wh  *string        `json:"whale"`
+			Hl  *string        `json:"holder"`
+			S2  *string        `json:"skip2"`
+			D43 map[string]any `json:"dip43"`
+			D47 map[string]any `json:"dip47"`
 		}
 		if json.Unmarshal(line, &r) == nil && r.Ok {
-			F.modeWh, F.modeHl = r.Wh != "log", r.Hl != "log"
+			// v5 fix: only the keys the record has (a dip46 / dip47 / pause record has no whale / holder key: it changes neither)
+			if r.Wh != nil {
+				F.modeWh = *r.Wh != "log"
+				F.setMode("whale", *r.Wh)
+			}
+			if r.Hl != nil {
+				F.modeHl = *r.Hl != "log"
+				F.setMode("holder", *r.Hl)
+			}
 			if r.S2 != nil {
 				F.s2Live = *r.S2 != "off"
+			}
+			for k, v := range r.D43 {
+				if x, ok := v.(string); ok {
+					F.setMode(k, x)
+				}
+			}
+			for k, v := range r.D47 {
+				if x, ok := v.(string); ok {
+					F.setMode(k, x)
+				}
 			}
 			F.ver++
 		}
@@ -436,6 +707,8 @@ func (F *FiltAcc) feed(ev, line []byte) {
 	w := r.w()
 	switch r.Ev {
 	case "presend_arm":
+		F.shCur[w] = len(F.shArms)
+		F.shArms = append(F.shArms, fShArm{sig: r.Sig, w: w})
 		F.shW[r.Sig] = w
 	case "presend_exit":
 		if r.Row != nil && *r.Row == "c" {
@@ -451,6 +724,9 @@ func (F *FiltAcc) feed(ev, line []byte) {
 				p = &z
 			}
 			F.shExit[w] = p
+			if i, ok := F.shCur[w]; ok {
+				F.shArms[i].exit = p
+			}
 		}
 	case "presend_fill":
 		if (r.Row == nil || *r.Row == "c") && r.Entry != nil {
@@ -460,6 +736,9 @@ func (F *FiltAcc) feed(ev, line []byte) {
 					s = *r.Entry.SolIn / 1e9
 				}
 				F.shSize[w] = s
+				if !F.hasSh0 {
+					F.shSize0, F.hasSh0 = s, true
+				}
 			}
 		}
 	case "presend_live_skip":
@@ -482,6 +761,22 @@ func (F *FiltAcc) feed(ev, line []byte) {
 				if r.Why != nil && *r.Why == "rearm_m2_unseen" && r.Dump != nil {
 					F.skips = append(F.skips, fSkip{why: "m2_unseen", sig: "", mint: r.Mint, t: rawInt(r.Dump.T), ra: true})
 				}
+				// v5 (dip48): the re-arm lane of the fresh-holders skip (counted; no shadow window)
+				if r.Why != nil && *r.Why == "fresh_holders" {
+					var t int64
+					if r.Dump != nil {
+						t = rawInt(r.Dump.T)
+					}
+					F.skips = append(F.skips, fSkip{why: "fresh_holders", sig: "", mint: r.Mint, t: t, ra: true})
+				}
+				// v5 (dip47): the re-arm cap per mint (counted; a re-arm has no shadow window)
+				if r.Why != nil && *r.Why == "rearm_cap" {
+					var t int64
+					if r.Dump != nil {
+						t = rawInt(r.Dump.T)
+					}
+					F.skips = append(F.skips, fSkip{why: "rearm_cap", sig: "", mint: r.Mint, t: t, ra: true})
+				}
 			}
 			return
 		}
@@ -489,7 +784,11 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		if r.Why != nil && *r.Why != "" {
 			why = *r.Why
 		}
+		if why == "fanout" { // v5: the LIVE fan-out row (the registry's LOG row has the key "fanout")
+			why = "fanout_live"
+		}
 		F.skips = append(F.skips, fSkip{why: why, sig: r.Trig.Sig, mint: r.Trig.Mint, t: rawInt(r.Trig.T)})
+		F.skipSig[r.Trig.Sig] = true
 		if why == "quiet3_a" {
 			F.q3Live = true
 		}
@@ -504,6 +803,11 @@ func (F *FiltAcc) feed(ev, line []byte) {
 			kd = *r.Kind
 		}
 		F.kind[k] = kd
+		F.liveCur[w] = len(F.liveSent)
+		F.liveSent = append(F.liveSent, 0)
+		if kd == "t2" && r.Trig != nil {
+			F.liveSigA[r.Trig.Sig] = F.liveCur[w]
+		}
 		if r.F3 != nil {
 			F.armF3[k] = r.F3
 		}
@@ -620,6 +924,16 @@ func (F *FiltAcc) feed(ev, line []byte) {
 			}
 			F.fillAnn[k] = &fFill{k: k, ann: a, deep: fTruthy(r.Deep), t: rawInt(r.T)}
 			F.fillOrd = append(F.fillOrd, k)
+			var fo map[string]any
+			if json.Unmarshal(line, &fo) == nil {
+				F.fillObj[k] = fo
+			}
+			if b := r.Botdepth; b != nil && b.Mode != nil && *b.Mode == "log" { // dip39: the gate in log mode at the filling attempt
+				F.anyBdLg = true
+				x := F.l35(k)
+				x.bd = b.Block != nil && *b.Block
+				x.bdWhy = fmt.Sprintf("bot depth %.0f listed bots in %.0f slots (min %.0f)", fz(b.N), fz(b.Slots), fz(b.Min))
+			}
 		}
 	case "presend_live_realized":
 		k := FKey{w, r.Mint}
@@ -747,6 +1061,27 @@ type FiltRow struct {
 	NA                    bool   // the run does not log this rule (the landing guard before dip30): n/a, not 0
 	Blocked, WinN, LoseN  int
 	WinSol, LoseSol       float64
+	// v4 (11-11) CALIBRATED: a LIVE paper-scored row's windows through the gatecheck calibration (calib.go): expected live
+	// P&L per window; W / L by the calibrated sign (Cal = the row has calibrated values; LOG rows are real fills: never)
+	Cal                   bool
+	CalWinN, CalLoseN     int
+	CalWinSol, CalLoseSol float64
+}
+
+// CalNet: what the filter saved by the calibrated values (Net's sign convention).
+func (r FiltRow) CalNet() float64 {
+	if r.CalWinN+r.CalLoseN == 0 {
+		return 0
+	}
+	return -(r.CalWinSol + r.CalLoseSol)
+}
+
+// ShownNet: the net the table leads with: calibrated for a calibrated LIVE row, else the row's own (paper / real).
+func (r FiltRow) ShownNet() float64 {
+	if r.Cal {
+		return r.CalNet()
+	}
+	return r.Net()
 }
 
 // Net is what the filter saved (> 0) or cost (< 0): minus what its blocks would have made.
@@ -775,6 +1110,8 @@ type FiltItem struct {
 	Sig      string   // LIVE: the trigger's key for the unique totals (its sig; "w<N>" for a window with no logged trigger)
 	Why      []string // LOG: each rule's reason numbers, parallel to Rules ("holder 5ThrZRSQ 7.5%, hz3 0.91")
 	Move     *FMove   // LIVE: the shadow window's price move (nil = no shadow window or the record has no "move")
+	Cal      bool     // v4: a scored LIVE item with a calibrated value
+	CalSol   float64  // its expected live P&L (calib.go)
 }
 
 // Info is the flagged-by line: every rule that would have blocked the fill with its reason numbers, e.g. "safe sell
@@ -825,14 +1162,19 @@ type FiltReport struct {
 	// the unique totals (owner 10-31): LiveU = each skipped / refused trigger once (by trigger sig), LogU = each real
 	// fill once (any LOG rule), All = both (disjoint: a skipped trigger never became a fill)
 	LiveU, LogU, All FiltTotal
-	LiveDup, LogDup  int // row entries the unique totals folded away (sum of the rows - unique)
-	LogMulti         int // real fills flagged by 2+ LOG rules
-	Items            []FiltItem
-	byFill           map[FKey]int
-	LiveSize         float64
-	HasLiveSize      bool
-	HasGuard         bool // the run logs the landing guard (dip30+)
-	Q3Live           bool // QUIET3-A ran live: its LOG row (q3a) is left out when it marked nothing
+	// v4 (11-11): the calibration used (nil = off: DIPMON_V3, --calib none) and the unique totals with the LIVE side calibrated
+	Calib                   *Calib
+	LiveUCal, AllCal        FiltTotal
+	DeepGainCal, DeepNetCal float64   // the deeper limit's gain / NET against the calibrated paper (real - cal(paper)); cal blocks
+	deepPapers              []float64 // the realized deep T2 fills' shadow paper (the ones with a shadow fill)
+	LiveDup, LogDup         int       // row entries the unique totals folded away (sum of the rows - unique)
+	LogMulti                int       // real fills flagged by 2+ LOG rules
+	Items                   []FiltItem
+	byFill                  map[FKey]int
+	LiveSize                float64
+	HasLiveSize             bool
+	HasGuard                bool // the run logs the landing guard (dip30+)
+	Q3Live                  bool // QUIET3-A ran live: its LOG row (q3a) is left out when it marked nothing
 }
 
 // LogRuleName: a LOG rule's name in the skip list (no "(new)" / "(approx)").
@@ -866,6 +1208,11 @@ func LogRuleName(key string) string {
 		return "whale loss (log)"
 	case "hl_logmode":
 		return "holder loss (log)"
+	case "botdepth":
+		return "bot depth"
+	}
+	if r := LogRuleOf(key); r != nil {
+		return r.Short
 	}
 	return key
 }
@@ -952,14 +1299,167 @@ var optLiveFilters = []struct{ why, name string }{{"breaker", "circuit breaker"}
 var d37LiveFilters = []struct{ why, name string }{{"wh_loss", "whale loss (T2)"}, {"rearm_wh_loss", "whale loss (re-arm)"}, {"holder_loss", "holder loss (T2 / re-arm)"},
 	{"m2_unseen", "M2 unseen"}}
 
+// modeKeys: the switchable filters whose mode the rows follow (filter-state / control-key names).
+var modeKeys = map[string]bool{"mint_ledger": true, "fanout": true, "fpnb_strict": true, "quiet": true, "quiet3a": true, "create_slot": true,
+	"young_age": true, "lone_whale": true, "cr_loss": true, "blocklist_arm": true, "breaker": true, "rearm_fleet": true, "grp_t2": true,
+	"whale": true, "holder": true, "skip2": true, "fresh_skip": true, "rival_gate": true}
+
+// setMode notes key's mode now ("live" / "log"; anything else is ignored).
+func (F *FiltAcc) setMode(key, m string) {
+	if !modeKeys[key] || (m != "live" && m != "log") {
+		return
+	}
+	if F.modes == nil {
+		F.modes = map[string][]string{}
+	}
+	h := F.modes[key]
+	if len(h) == 0 || h[len(h)-1] != m {
+		F.modes[key] = append(h, m)
+		F.ver++
+	}
+}
+
+// modeSeen: whether the filter ran in mode m at some point of the run.
+func (F *FiltAcc) modeSeen(key, m string) bool {
+	for _, x := range F.modes[key] {
+		if x == m {
+			return true
+		}
+	}
+	return false
+}
+
+// modeTag: " [live]", " [log]", " [log→live]", ... from the run's modes ("" = never recorded).
+func (F *FiltAcc) modeTag(key string) string {
+	h := F.modes[key]
+	if len(h) == 0 {
+		return ""
+	}
+	if len(h) > 3 {
+		h = []string{h[0], G.Ell, h[len(h)-1]}
+	}
+	return " [" + strings.Join(h, G.Arrow) + "]"
+}
+
+// logName: a LOG rule's row name: as v4 ("... (log)") when the filter only ever ran in log mode (or no mode is recorded); with
+// the run's modes when it ran live ("mint ledger (log) [log→live]" = the would-blocks on fills while it was in log mode).
+func (F *FiltAcc) logName(name, key string) string {
+	if key == "" || !F.modeSeen(key, "live") {
+		return name
+	}
+	return strings.TrimSuffix(name, " (log)") + " would" + F.modeTag(key)
+}
+
+// logNote: a LOG rule's note, with what its fills mean once the filter ran live.
+func (F *FiltAcc) logNote(note, key string) string {
+	if key == "" || !F.modeSeen(key, "live") {
+		return note
+	}
+	return note + "; the filter ran" + F.modeTag(key) + ": while live it gates T2 only, so these are fills it did not gate (re-arm) or let through"
+}
+
+// liveName: a LIVE row's name: as v4 while the filter only ran live; " [log]" / " [live→log]" ... once it ran in log mode.
+func (F *FiltAcc) liveName(name, key string) string {
+	if key == "" || !F.modeSeen(key, "log") {
+		return name
+	}
+	return name + F.modeTag(key)
+}
+
+// liveModeKey: the control key of a LIVE row's skip reason.
+var liveModeKey = map[string]string{"quiet": "quiet", "create_slot": "create_slot", "young_age": "young_age", "lone_whale": "lone_whale",
+	"breaker": "breaker", "cr_loss": "cr_loss", "cr_unfollowed": "cr_loss", "quiet3_a": "quiet3a", "blocklist": "blocklist_arm",
+	"mint_ledger": "mint_ledger", "fanout_live": "fanout", "grp_t2": "grp_t2", "fresh_holders": "fresh_skip", "rgate_live": "rival_gate"}
+
+// d43LiveFilters: dip43's LIVE arm-time skips (A6 mint ledger, A4 fan-out), shown once one fired or the filter ran live.
+var d43LiveFilters = []struct{ why, name, key string }{{"mint_ledger", "mint ledger", "mint_ledger"}, {"fanout_live", "fan-out", "fanout"}}
+
+// d47LiveFilters: dip47's LIVE skips (v5), shown once one fired: GRPSIGN's T2 skip at the arm (calibrated paper) and the re-arm cap
+var d47LiveFilters = []struct{ why, name string }{{"grp_t2", "group at signing (T2)"}, {"rearm_cap", "re-arm cap"}, {"fresh_holders", "fresh holders (dip48)"}}
+
 // Report computes the table (cached while no record came and the seed is the same).
-func (F *FiltAcc) Report(seedPath string) *FiltReport {
-	if F.cache != nil && F.cacheVer == F.ver && F.cacheSeed == seedPath {
+func (F *FiltAcc) Report(seedPath string, cal *Calib) *FiltReport {
+	if F.cache != nil && F.cacheVer == F.ver && F.cacheSeed == seedPath && F.cacheCal == cal {
 		return F.cache
 	}
 	R := F.compute(seedPath)
-	F.cache, F.cacheVer, F.cacheSeed = R, F.ver, seedPath
+	if cal != nil && !NoV4 {
+		R.calibrate(cal, F.liveSize)
+	}
+	F.cache, F.cacheVer, F.cacheSeed, F.cacheCal = R, F.ver, seedPath, cal
 	return R
+}
+
+// calibrate: every scored LIVE item's paper through the calibration (at the live size), the LIVE rows' cal W / L, the
+// calibrated unique totals (each trigger once, like LiveU; ALL = that + the LOG side's real fills).
+func (R *FiltReport) calibrate(cal *Calib, size float64) {
+	R.Calib = cal
+	idx := map[string]int{}
+	for i := range R.Rows {
+		idx[R.Rows[i].Key] = i
+	}
+	for i := range R.Items {
+		it := &R.Items[i]
+		if !it.Live || !it.Scored {
+			continue
+		}
+		v, ok := cal.Apply(it.Sol, it.Kind, size)
+		if !ok {
+			continue
+		}
+		it.Cal, it.CalSol = true, v
+		j, has := idx[it.Filter]
+		if !has {
+			continue
+		}
+		row := &R.Rows[j]
+		row.Cal = true
+		if v > 0 {
+			row.CalWinN++
+			row.CalWinSol += v
+		} else {
+			row.CalLoseN++
+			row.CalLoseSol += v
+		}
+	}
+	seen := map[string]bool{}
+	var t FiltTotal
+	for _, it := range R.Items { // the newest first; a trigger counted once (its first calibrated item)
+		if !it.Live || !it.Cal {
+			continue
+		}
+		key := it.Sig
+		if key == "" {
+			key = "item:" + it.Filter + ":" + it.Mint + ":" + strconv.FormatInt(it.T, 10)
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if it.CalSol > 0 {
+			t.WinN++
+			t.WinSol += it.CalSol
+		} else {
+			t.LoseN++
+			t.LoseSol += it.CalSol
+		}
+	}
+	t.Blocked = R.LiveU.Blocked
+	t.Net = -(t.WinSol + t.LoseSol)
+	R.LiveUCal = t
+	R.AllCal = FiltTotal{Blocked: t.Blocked + R.LogU.Blocked, WinN: t.WinN + R.LogU.WinN, LoseN: t.LoseN + R.LogU.LoseN,
+		WinSol: t.WinSol + R.LogU.WinSol, LoseSol: t.LoseSol + R.LogU.LoseSol}
+	R.AllCal.Net = -(R.AllCal.WinSol + R.AllCal.LoseSol)
+	if R.Deep { // the deep fills' gain vs the calibrated paper (a shadow that never filled is 0 either way)
+		cp := 0.0
+		for _, p := range R.deepPapers {
+			v, _ := cal.Apply(p, "T2", size)
+			cp += v
+		}
+		R.DeepGainCal = R.DeepReal - cp
+		r, _ := R.Row("deeper")
+		R.DeepNetCal = r.CalNet() + R.DeepGainCal
+	}
 }
 
 func (F *FiltAcc) paper(w int64, ok bool) (float64, bool) {
@@ -976,6 +1476,25 @@ func (F *FiltAcc) paper(w int64, ok bool) (float64, bool) {
 		}
 	}
 	return *p, true
+}
+
+// winPaper: a live window's paper value (a T2 window: its trigger's shadow row c at the live size; a re-arm window: none), the
+// trigger's key for the unique totals (its sig; "w<N>" without one) and the shadow window's price move.
+func (F *FiltAcc) winPaper(w int64, kind string) (float64, bool, string, *FMove) {
+	sig, has := F.liveSig[w]
+	tsig := sig
+	if !has {
+		tsig = fmt.Sprintf("w%d", w)
+	}
+	if kind != "T2" || !has {
+		return 0, false, tsig, nil
+	}
+	sw, inSh := F.shW[sig]
+	if !inSh {
+		return 0, false, tsig, nil
+	}
+	v, ok := F.paper(sw, true)
+	return v, ok, tsig, F.moves[sw]
 }
 
 func (F *FiltAcc) compute(seedPath string) *FiltReport {
@@ -1046,6 +1565,20 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		}
 		return "mode LOG (skips nothing now); "
 	}
+	for _, f := range d43LiveFilters { // v5: A6 / A4 in live mode skip triggers
+		byWhy[f.why] = &FiltRow{Key: f.why, Name: f.name + F.modeTag(f.key), Type: "LIVE",
+			Note: "calibrated (paper -> cal); blocked = T2 triggers skipped at the arm, W/L = the ones whose shadow filled"}
+	}
+	for _, f := range d47LiveFilters { // v5 (dip47)
+		note := "calibrated (paper -> cal); blocked = T2 triggers skipped at the arm, W/L = the ones whose shadow filled"
+		if f.why == "rearm_cap" {
+			note = "counted; a re-arm has no shadow window (no value)"
+		}
+		if f.why == "fresh_holders" {
+			note = "calibrated (paper -> cal) on the T2 lane; re-arm lane skips counted (no shadow window)"
+		}
+		byWhy[f.why] = &FiltRow{Key: f.why, Name: f.name, Type: "LIVE", Note: note}
+	}
 	for _, f := range d37LiveFilters {
 		note := "paper; blocked = triggers skipped, W/L = the ones that would have filled"
 		switch f.why {
@@ -1086,11 +1619,45 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				Mint: s.mint, W: noW, Scored: vok, Sol: v, Sig: s.sig, Move: mv})
 		}
 	}
+	// dip36 blocklist per-send (presend_live_blocklist_withheld): its windows join the LIVE blocklist row
+	if len(F.blOrd) > 0 {
+		if row := byWhy["blocklist"]; row != nil {
+			armSkips := row.Blocked
+			later, laterSol, never := 0, 0.0, 0
+			for _, k := range F.blOrd {
+				g := F.blWin[k]
+				if F.fills[k.W] {
+					later++
+					laterSol += F.real[k]
+					continue
+				}
+				never++
+				row.Blocked++
+				v, vok, tsig, mv := F.winPaper(k.W, g.kind)
+				if vok {
+					tally(row, v)
+				}
+				R.Items = append(R.Items, FiltItem{T: g.t, Live: true, Filter: "blocklist", Name: row.Name, Rules: []string{"blocklist"}, Names: []string{row.Name},
+					Kind: g.kind, Mint: k.Mint, W: k.W, Scored: vok, Sol: v, Sig: tsig, Move: mv})
+			}
+			row.Note = fmt.Sprintf("paper; %d arm skips + per-send: %d sends withheld, %d windows never filled, %d filled later (real P&L %s)", armSkips, F.blHeld, never, later,
+				fmtSigned(laterSol, 3))
+		}
+	}
 	for _, f := range liveFilters {
-		R.Rows = append(R.Rows, *byWhy[f.why])
+		row := *byWhy[f.why]
+		row.Name = F.liveName(row.Name, liveModeKey[f.why]) // v5: " [log]" once the control key put it in log mode
+		R.Rows = append(R.Rows, row)
 	}
 	for _, f := range optLiveFilters {
 		if byWhy[f.why].Blocked > 0 || F.d37 {
+			row := *byWhy[f.why]
+			row.Name = F.liveName(row.Name, liveModeKey[f.why])
+			R.Rows = append(R.Rows, row)
+		}
+	}
+	for _, f := range d43LiveFilters { // v5: the mint ledger / fan-out LIVE (r84: "mint_ledger_live": true)
+		if byWhy[f.why].Blocked > 0 || F.modeSeen(f.key, "live") {
 			R.Rows = append(R.Rows, *byWhy[f.why])
 		}
 	}
@@ -1107,6 +1674,56 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 			R.Rows = append(R.Rows, *byWhy[f.why])
 		}
 	}
+	// v5 (dip47): GRPSIGN's T2 skip, the re-arm cap, the pause window, the re-arm fleet rule live (each once it acted, or on a dip47 run)
+	for _, f := range d47LiveFilters {
+		if byWhy[f.why].Blocked > 0 {
+			row := *byWhy[f.why]
+			row.Name = F.liveName(row.Name, liveModeKey[f.why])
+			R.Rows = append(R.Rows, row)
+		}
+	}
+	if F.pauseAny {
+		n := max(F.pauseSkips, F.pauseEnd)
+		R.Rows = append(R.Rows, FiltRow{Key: "pause_window", Name: "pause window", Type: "LIVE", Blocked: int(n),
+			Note: fmt.Sprintf("counted; arms skipped inside the pause (no record per trigger: no value); %d in ended pauses", F.pauseSkips)})
+	}
+	if len(F.rfWin) > 0 {
+		row := FiltRow{Key: "rfleet_live", Name: "re-arm fleet (live)", Type: "LIVE"}
+		later, laterSol := 0, 0.0
+		for _, g := range F.rfWin {
+			if F.fills[g.k.W] {
+				later++
+				laterSol += F.real[g.k]
+				continue
+			}
+			row.Blocked++
+			R.Items = append(R.Items, FiltItem{T: g.t, Live: true, Filter: "rfleet_live", Name: row.Name, Rules: []string{"rfleet_live"}, Names: []string{row.Name},
+				Kind: "RA", Mint: g.k.Mint, W: g.k.W, Sig: fmt.Sprintf("w%d", g.k.W)})
+		}
+		row.Note = fmt.Sprintf("counted; re-arm windows with withheld tries: %d never filled (no shadow: no value), %d filled later (real P&L %s)", row.Blocked, later, fmtSigned(laterSol, 3))
+		R.Rows = append(R.Rows, row)
+	}
+	// v5 (dip49) the rival gate live: T2 windows whose tries it withheld (blocked = never filled: the shadow's paper, calibrated)
+	if len(F.rgWin) > 0 {
+		row := FiltRow{Key: "rgate_live", Name: F.liveName("rival gate (T2)", "rival_gate"), Type: "LIVE"}
+		later, laterSol := 0, 0.0
+		for _, g := range F.rgWin {
+			if F.fills[g.k.W] {
+				later++
+				laterSol += F.real[g.k]
+				continue
+			}
+			row.Blocked++
+			v, vok, tsig, mv := F.winPaper(g.k.W, g.kind)
+			if vok {
+				tally(&row, v)
+			}
+			R.Items = append(R.Items, FiltItem{T: g.t, Live: true, Filter: "rgate_live", Name: row.Name, Rules: []string{"rgate_live"}, Names: []string{row.Name},
+				Kind: g.kind, Mint: g.k.Mint, W: g.k.W, Scored: vok, Sol: v, Sig: tsig, Move: mv})
+		}
+		row.Note = fmt.Sprintf("calibrated (paper -> cal); T2 windows with withheld tries: %d never filled, %d filled later (real P&L %s)", row.Blocked, later, fmtSigned(laterSol, 3))
+		R.Rows = append(R.Rows, row)
+	}
 	// dip36 LIVE no-bot gate: windows whose sends it withheld (blocked = never filled; the ones that filled later in the note)
 	if len(F.fpWin) > 0 || F.fpHeld > 0 || F.d37 {
 		row := FiltRow{Key: "fpnb_live", Name: "no-bot filter", Type: "LIVE"}
@@ -1118,10 +1735,14 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				continue
 			}
 			row.Blocked++
+			v, vok, tsig, mv := F.winPaper(g.k.W, g.kind)
+			if vok {
+				tally(&row, v)
+			}
 			R.Items = append(R.Items, FiltItem{T: g.t, Live: true, Filter: "fpnb_live", Name: row.Name, Rules: []string{"fpnb_live"}, Names: []string{row.Name},
-				Kind: g.kind, Mint: g.k.Mint, W: g.k.W, Sig: fmt.Sprintf("w%d", g.k.W)})
+				Kind: g.kind, Mint: g.k.Mint, W: g.k.W, Scored: vok, Sol: v, Sig: tsig, Move: mv})
 		}
-		row.Note = fmt.Sprintf("%d sends withheld; %d windows never filled, %d filled later (real P&L %s)", F.fpHeld, row.Blocked, later, fmtSigned(laterSol, 3))
+		row.Note = fmt.Sprintf("paper; %d sends withheld; %d windows never filled, %d filled later (real P&L %s)", F.fpHeld, row.Blocked, later, fmtSigned(laterSol, 3))
 		if F.d37 { // dip37: the stale hold's share of the withheld sends
 			row.Note += fmt.Sprintf("; stale-hold withheld %d", F.fpStale)
 		}
@@ -1154,6 +1775,29 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		}
 		row.Note = fmt.Sprintf("%d sends withheld (stale-hold %d); %d windows never filled (paper where the shadow has one), %d filled later (real P&L %s)",
 			F.s2Held, F.s2Stale, row.Blocked, later, fmtSigned(laterSol, 3))
+		R.Rows = append(R.Rows, row)
+	}
+	// dip39 LIVE bot depth gate: windows whose sends it withheld (blocked = never filled, with the shadow's paper where a T2 window
+	// has one; the ones that filled later in the note with their real P&L)
+	if len(F.bdOrd) > 0 {
+		row := FiltRow{Key: "botdepth_live", Name: "bot depth (live)", Type: "LIVE"}
+		later, laterSol := 0, 0.0
+		for _, k := range F.bdOrd {
+			g := F.bdWin[k]
+			if F.fills[k.W] {
+				later++
+				laterSol += F.real[k]
+				continue
+			}
+			row.Blocked++
+			v, vok, tsig, mv := F.winPaper(k.W, g.kind)
+			if vok {
+				tally(&row, v)
+			}
+			R.Items = append(R.Items, FiltItem{T: g.t, Live: true, Filter: "botdepth_live", Name: row.Name, Rules: []string{"botdepth_live"}, Names: []string{row.Name},
+				Kind: g.kind, Mint: k.Mint, W: k.W, Scored: vok, Sol: v, Sig: tsig, Move: mv})
+		}
+		row.Note = fmt.Sprintf("paper; %d sends withheld; %d windows never filled, %d filled later (real P&L %s)", F.bdHeld, row.Blocked, later, fmtSigned(laterSol, 3))
 		R.Rows = append(R.Rows, row)
 	}
 	// LIVE deeper limit
@@ -1211,12 +1855,35 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 			if pok {
 				R.DeepPaperN++
 				R.DeepPaper += p
+				R.deepPapers = append(R.deepPapers, p)
 			}
 			R.DeepGain += r - p
 		}
 		row.Note = fmt.Sprintf("paper estimate, T2; %d windows ran deep, %d still filled deeper (real P&L %s)", len(F.deepW), R.DeepFills, fmtSigned(dreal, 3))
 		R.DeepNet = row.Net() + R.DeepGain
 		R.Rows = append(R.Rows, row)
+	}
+	// v4 (dip38+ dipmon): every LIVE row that blocked says how much of it the paper could score
+	for i := range R.Rows {
+		row := &R.Rows[i]
+		if row.Type != "LIVE" || row.Blocked == 0 {
+			continue
+		}
+		sc, ra, nf := 0, 0, 0
+		for _, it := range R.Items {
+			if !it.Live || it.Filter != row.Key {
+				continue
+			}
+			switch {
+			case it.Scored:
+				sc++
+			case it.Kind == "RA":
+				ra++
+			default:
+				nf++
+			}
+		}
+		row.Note += fmt.Sprintf("; paper-scored %d/%d (no value: %d re-arm = no shadow, %d T2 shadow never filled)", sc, row.Blocked, ra, nf)
 	}
 	// LOG rules on the real fills: one row per rule; one list item per fill with every rule that caught it
 	logItem := map[FKey]int{}
@@ -1237,7 +1904,13 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				return x.fpnbWhy
 			case "skip2":
 				return x.skip2Why
+			case "botdepth":
+				return x.bdWhy
 			}
+		}
+		if r := LogRuleOf(key); r != nil {
+			_, why := r.Flag(F.rs, F.fillObj[k])
+			return why
 		}
 		x := F.armF3[k]
 		if x == nil {
@@ -1379,6 +2052,36 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 	if F.anyH2 || F.d37 {
 		logrule("h2", "HYBRID-2 gate (log)", pick35(func(x *fLog35) bool { return x.h2 }), "real fills; h2_keep false: no M2-scored dump before the trigger, or T2 age < 30")
 	}
+	// dip39 bot depth in log mode (the control file): the fills whose filling attempt it would have withheld
+	if F.anyBdLg {
+		logrule("botdepth", "bot depth (log)", pick35(func(x *fLog35) bool { return x.bd }), "real fills; too few bots trading the token at the filling attempt (would have withheld it)")
+	}
+	// v4: the LOG rule registry (dip43+ verdicts on the fill records; logrules.go), each once a fill carries its field
+	if !NoV4 {
+		for i := range LogRules {
+			r := &LogRules[i]
+			present := false
+			var ks []FKey
+			for _, k := range F.fillOrd {
+				fo := F.fillObj[k]
+				if fo == nil {
+					continue
+				}
+				if r.Present(F.rs, fo) {
+					present = true
+				}
+				if ok, _ := r.Flag(F.rs, fo); ok {
+					ks = append(ks, k)
+				}
+			}
+			if r.ModeKey != "" && F.modeSeen(r.ModeKey, "live") && !F.modeSeen(r.ModeKey, "log") && len(ks) == 0 {
+				present = false // v5: it ran live the whole run and flagged no fill: its LIVE row says what it did
+			}
+			if present {
+				logrule(r.Key, F.logName(r.Name, r.ModeKey), ks, F.logNote(r.Note, r.ModeKey))
+			}
+		}
+	}
 	// dip30 LANDING GUARD (log only): the wallets chosen at signing still hold >= the guard's % at our landing
 	if F.anyGuard {
 		logrule("guard", "landing guard (new)", pick((*fAnn).LandingGuard), "real fills; the signing-time set still holding at landing")
@@ -1509,7 +2212,7 @@ func logWhy(key string, f *fFill, gcrWhy string) string {
 	if key == "gcr" {
 		return gcrWhy
 	}
-	if key == "q3a" || key == "fresh" || key == "fpnb" || key == "skip2" { // dip32: preformatted from the arm's "f3" (passed in gcrWhy's place); dip36 fpnb
+	if key == "q3a" || key == "fresh" || key == "fpnb" || key == "skip2" || key == "botdepth" || LogRuleOf(key) != nil { // dip32: preformatted from the arm's "f3" (passed in gcrWhy's place); dip36 fpnb
 		return gcrWhy
 	}
 	if f == nil || f.ann == nil {
@@ -1647,11 +2350,30 @@ func filtersText(v *View, ctx *Ctx) []string {
 		return strconv.Itoa(t.Blocked) + " blocked, would win " + strconv.Itoa(t.WinN) + " " + fmtSigned(t.WinSol, 3) + ", would lose " + strconv.Itoa(t.LoseN) + " " +
 			fmtSigned(t.LoseSol, 3) + ", net saved " + fmtSigned(t.Net, 3)
 	}
+	if R.Calib != nil { // v4 (11-11): the LIVE paper-scored rows calibrated (calib.go)
+		out = append(out, "          CALIBRATED (gatecheck 11-11): paper is ~2x optimistic; decide on cal. LIVE rows' windows -> expected live P&L:")
+		for _, r := range R.Rows {
+			if !r.Cal {
+				continue
+			}
+			out = append(out, fmt.Sprintf("            %-26s cal W %4d %10s | L %4d %10s | net saved %9s (cal)   paper %s", r.Name, r.CalWinN, fmtSigned(r.CalWinSol, 3),
+				r.CalLoseN, fmtSigned(r.CalLoseSol, 3), fmtSigned(r.CalNet(), 3), fmtSigned(r.Net(), 3)))
+		}
+	}
 	out = append(out, "          LIVE total (unique triggers): "+tl(R.LiveU)+dupNote(R.LiveDup, "a trigger under 2+ LIVE rows"))
+	if R.Calib != nil {
+		out = append(out, "          LIVE total calibrated:        "+tl(R.LiveUCal)+" (cal)")
+	}
 	out = append(out, "          LOG total (unique fills):     "+tl(R.LogU)+dupNote(R.LogDup, "a fill flagged by 2+ rules; "+strconv.Itoa(R.LogMulti)+" fills"))
 	out = append(out, "          ALL total:                    "+tl(R.All)+" (LIVE is paper, LOG is real fills; the sets are disjoint; estimate)")
+	if R.Calib != nil {
+		out = append(out, "          ALL total calibrated:         "+tl(R.AllCal)+" (LIVE cal + LOG real)")
+	}
 	if R.RearmSkips > 0 {
 		out = append(out, "          re-arm skips: "+IC(R.RearmSkips)+" (no shadow window: not scored)")
+	}
+	for _, l := range v.Added {
+		out = append(out, "          "+l)
 	}
 	// the latest LOG blocks: a real fill and every log rule that would have blocked it
 	n := 0
@@ -1715,6 +2437,13 @@ func filtersJSON(v *View, d *JObj) {
 		}
 		x.Set("note", r.Note)
 		x.Set("na", r.NA)
+		if R.Calib != nil && r.Cal { // v4 (11-11): the calibrated LIVE row
+			x.Set("cal_win_n", int64(r.CalWinN))
+			x.Set("cal_win_sol", PyFloat(r.CalWinSol))
+			x.Set("cal_lose_n", int64(r.CalLoseN))
+			x.Set("cal_lose_sol", PyFloat(r.CalLoseSol))
+			x.Set("cal_net_saved_sol", PyFloat(r.CalNet()))
+		}
 		rows = append(rows, x)
 	}
 	o.Set("rows", rows)
@@ -1766,6 +2495,9 @@ func filtersJSON(v *View, d *JObj) {
 			x.Set("w", nil)
 		}
 		x.Set("sol", PyFloat(it.Sol))
+		if R.Calib != nil && it.Cal {
+			x.Set("cal_sol", PyFloat(it.CalSol))
+		}
 		items = append(items, x)
 	}
 	o.Set("items", items)
@@ -1778,5 +2510,29 @@ func filtersJSON(v *View, d *JObj) {
 	o.Set("live_dup", int64(R.LiveDup))
 	o.Set("log_dup", int64(R.LogDup))
 	o.Set("rearm_skips", R.RearmSkips)
+	if R.Calib != nil {
+		c := &JObj{}
+		c.Set("source", R.Calib.Source)
+		c.Set("made", R.Calib.Made)
+		c.Set("path", optStr(R.Calib.Path))
+		o.Set("calib", c)
+		o.Set("live_total_cal", tot(R.LiveUCal))
+		o.Set("all_total_cal", tot(R.AllCal))
+	}
 	d.Set("filters", o)
+}
+
+// d43Modes: the A4 fan-out / A6 mint ledger / A10 FP strict modes from a dip43 config (run_start presend_live.dip43,
+// presend_live_dip43 cfg): {"mint_ledger": 0.1, "mint_ledger_live": true, "fanout": 10, "fanout_live": false, "fpnb_strict": 0.3}.
+func (F *FiltAcc) d43Modes(c map[string]any) {
+	for _, k := range []string{"mint_ledger", "fanout", "fpnb_strict"} {
+		if v, ok := c[k]; !ok || v == nil {
+			continue
+		}
+		m := "log"
+		if b, _ := c[k+"_live"].(bool); b {
+			m = "live"
+		}
+		F.setMode(k, m)
+	}
 }
