@@ -840,3 +840,21 @@ gains the `dip52` lines (and the JSON a `dip52` object).
 - **TUI**: the Trades table / detail title / event tag use the same kind names; tab 9 Stats shows the four sections on dip52
   runs (a tagged kind, a paper record or a dip52 control key); older runs' screens are unchanged.
 - **JSON** (`--snapshot --json`): `dip52: {kinds, paper_<kind>, lanes, control}`.
+
+## dip53 (11-19): `dipmon-go-53` — MH1 PAPER (the Mayhem pre-send, arm kind `mh1`)
+
+Additive on `dipmon-go-52`; on every run without MH1 records the output is byte-identical to it. Code: `internal/core/d53.go`
+(fed from `D52Acc.feed`), tests `internal/core/d53_test.go` + `testdata/dip53/sample_mh1_records.ndjson` (the real hour
+record of a 3 h engine replay + 155 of its crossed-window records).
+
+- `mh1` → **MH1** in the kind-name map. The engine's MH1 is LOG only (nothing is sent), so MH1 has no row in P&L BY ARM KIND
+  unless a later engine tags live records with `"kind":"mh1"` (then the generic kind split picks it up).
+- **MH1 PAPER** section (snapshot after the PD7 paper; tab 9; JSON `dip52.paper_mh1`), PAPER and never in the run total:
+  windows by end, the qualifying-sell hit rate (crossed / windows), armed slots; the paper net per position row (5 / 10 / 20 /
+  40 / 80 / slot end) with BOTH own-impact conventions side by side (`pnl` | `pnl_c`, never one alone) and the fills per row;
+  the would-send tries at 3 and 5 per armed slot, their bill at both fee levels, and the paper net of the tries for each
+  convention; the send budget (could-have-served share at 3 / 5, free tries/s, armed window-slots); the lead (crossing sells
+  seen before execution, average ms); trades fed / dropped (run_end). It sums the `presend_live_mh1_hour` records; without
+  one it falls back to the crossed windows' own records and says so (no window total, no hit rate, no send budget).
+- **CONTROL STATE**: `MH1 (key "mh1"): LOG | OFF` with the changes and refusals (`presend_live_ledger_mode` `dip53`), and
+  `mh1` in the LIVE / LOG / OFF lists from the filter state.

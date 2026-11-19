@@ -31,7 +31,7 @@ import (
 // ------------------------------------------------------------------------------------------------- kinds
 
 // kindNames: the arm kinds' display names; any other kind shows as its raw string upper-cased.
-var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7"}
+var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1"}
 
 // KindName is an arm kind's display name ("" = T2).
 func KindName(k string) string {
@@ -522,6 +522,7 @@ type D52Acc struct {
 	lastT    int64
 	paper    map[string]*d52Paper
 	paperOrd []string
+	mh1      *d53MH1           // dip53: the MH1 paper (nil: no MH1 record)
 	ctl      map[string]d52Ctl // dipNN ledger-mode keys: the newest value
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
 	front    *OCounter         // dip51 DENSE FRONT: armed windows by kind and "slots:k"
@@ -589,7 +590,7 @@ var (
 	d52SufArm   = []byte("_arm")
 	d52SufStart = []byte("_start")
 	// presend_live_<x>_arm / _start records that are NOT an arm kind's paper
-	d52NotKind = map[string]bool{"probe": true, "b43": true, "wide": true, "rearm": true, "t2": true}
+	d52NotKind = map[string]bool{"probe": true, "b43": true, "wide": true, "rearm": true, "t2": true, "mh1": true}
 )
 
 // paperEv: "presend_live_<kind>_<suffix>" -> (kind, suffix); kind "" = not such a record.
@@ -673,6 +674,15 @@ func (D *D52Acc) feed(ev, line []byte) {
 	switch string(ev) {
 	case "presend_live_ledger_mode":
 		D.ledgerMode(line)
+		return
+	case "presend_live_mh1_start": // dip53: MH1 has its own records (d53.go)
+		D.mh1Feed("start", line)
+		return
+	case "presend_live_mh1":
+		D.mh1Feed("", line)
+		return
+	case "presend_live_mh1_hour":
+		D.mh1Feed("hour", line)
 		return
 	}
 	k, suf := paperEv(ev)
@@ -858,6 +868,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	if pl, ok := o["presend_live"].(map[string]any); ok {
 		look(pl)
 	}
+	D.mh1End(o) // dip53
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1276,11 +1287,19 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 			keys = append(keys, k)
 		}
 	}
-	if A != nil && A.fsAny {
-		if _, ok := A.fsCur["predl7"]; ok && D.paper["predl7"] == nil {
-			if _, ok := D.ctl["predl7"]; !ok {
-				keys = append(keys, "predl7")
-			}
+	for _, fk := range []string{"predl7", "mh1"} { // a kind known only from the filter state or its own (non-generic) records
+		if D.paper[fk] != nil {
+			continue
+		}
+		if _, ok := D.ctl[fk]; ok {
+			continue
+		}
+		inFs := false
+		if A != nil && A.fsAny {
+			_, inFs = A.fsCur[fk]
+		}
+		if inFs || (fk == "mh1" && D.mh1 != nil) {
+			keys = append(keys, fk)
 		}
 	}
 	sort.Strings(keys[len(D.paperOrd):])
@@ -1289,6 +1308,9 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 		mode, src, t := "", "", int64(0)
 		if p := D.paper[k]; p != nil && p.lastMode != "" {
 			mode, src, t = p.lastMode, "its records", p.lastT
+		}
+		if k == "mh1" && D.mh1 != nil && D.mh1.lastMode != "" {
+			mode, src, t = D.mh1.lastMode, "its records", D.mh1.lastT
 		}
 		if c, ok := D.ctl[k]; ok && c.T >= t {
 			mode, src, t = c.Val, "control file", c.T
@@ -1376,7 +1398,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1392,6 +1414,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	for _, k := range D.paperOrd {
 		add(D.secPaper(D.paper[k]))
 	}
+	add(D.secMH1()) // dip53
 	add(D.secLanes())
 	add(D.secControl(v, M))
 	return R
