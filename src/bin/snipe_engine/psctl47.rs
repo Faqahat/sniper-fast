@@ -490,7 +490,8 @@ impl PsLive {
             // dip52: with --presend-live-predl7 on the line names its key too (without the flag: dip51b's line)
             self.line(format!("DIP47 CONTROL KEYS ({p}): {}{} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", "),
                 format!("{}{}", if self.pd7.is_some() { ", predl7 (dip52: off | log | live; absent = log)" } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" }) + if self.ss55.as_ref().is_some_and(|x| x.cfg.tip.is_some()) { ", sell_tip (dip55: off | ab | on; absent = the start mode)" } else { "" }
-                + if self.wf1.is_some() { ", wf1 (dip56: off | log; absent = log; live refused)" } else { "" }));
+                + if self.wf1.is_some() { ", wf1 (dip56: off | log; absent = log; live refused)" } else { "" }
+                + if self.bt.is_some() { ", bt1, bt2 (dip57: off | log | live; absent = log; live needs --presend-live-bt-live-allow on), bt_size, bt_k, bt_exit_slots, bt_cut, bt_max_windows, bt_max_positions, bt_tps, bt_max_fills, bt_fee_budget, bt_loss_cap, bt_minutes, bt_night (absent = the start value)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -644,6 +645,8 @@ impl PsLive {
         }
         // dip56: only with --presend-live-wf1 on (without it: dip55's state, its hash unchanged)
         if let Some(d) = self.wf1.as_ref() { put(ps56_wf1::KEY, d.mode.s().into()); }
+        // dip57: only with --presend-live-bt1 / -bt2 on (without them: dip56's state, its hash unchanged)
+        if let Some(j) = self.bt_fs() { put("bt", j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

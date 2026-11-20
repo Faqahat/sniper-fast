@@ -523,7 +523,8 @@ impl PsLive {
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
         // one window per token: T2 / re-arm / wide keep theirs
-        if self.armed.contains_key(mint) { return Some("blocked_armed"); }
+        // dip57: an armed BT window never blocks a PD7 arm (it gives the token up when PD7 arms: pd7_arm_live)
+        if self.armed.get(mint).is_some_and(|id| !self.bt_w(*id)) { return Some("blocked_armed"); }
         if self.pos.contains_key(mint) || self.free_at.get(mint).is_some_and(|f| Instant::now() < *f) { return Some("blocked_position"); }
         if self.atas.contains_key(mint) { return Some("blocked_ata_open"); }
         if self.quiet.get(mint).is_some_and(|&q| q >= self.sh.cur_slot()) { return Some("blocked_inflight"); }
@@ -586,6 +587,8 @@ impl PsLive {
 
     /// ARM a live predl7 window now (as the re-arm's: at once, no +50 ms): the sender's window with the rule's reference, the probe's window
     fn pd7_arm_live(&mut self, mint: Pk, holder: Pk, a: &p7::ArmInfo, cur: (u64, u64, f64, (u64, u32, i32), u64), launch: Launch) -> u64 {
+        // dip57: an armed BT window on the token ends "superseded" (nothing without its flags)
+        self.bt_take_over(&mint);
         self.wid += 1;
         let id = self.wid;
         let (vsol, vtok, fr, pos, _) = cur;
@@ -605,7 +608,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold }), mh1: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold }), mh1: None, bt: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));

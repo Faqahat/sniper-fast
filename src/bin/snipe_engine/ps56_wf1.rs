@@ -78,7 +78,7 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Option<Mode>, String> {
 pub struct Loaded { pub list: Option<Vec<Pk>>, pub json: serde_json::Value, pub line: String }
 
 /// a unix time in PKT (UTC+5): (month, day, hour 0..23, minute)
-fn pkt_parts(unix: u64) -> (i64, i64, u64, u64) {
+pub(super) fn pkt_parts(unix: u64) -> (i64, i64, u64, u64) {
     let s = unix + 5 * 3600;
     let (d, h, mi) = (s / 86_400, (s % 86_400) / 3600, (s % 3600) / 60);
     let z = d as i64 + 719_468;

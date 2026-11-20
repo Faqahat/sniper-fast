@@ -1,0 +1,1376 @@
+// =====================================================================================================================
+// dip57 BT1 / BT2 ("busy token" dip pre-send; src/bt.rs = the rule, equal to the study's btref.py on the golden vectors;
+// SPEC: ~/sniper-studies/sniper-w3qvu2/bt/SPEC.md). Arm kinds "bt1" (four counters) and "bt2" (tree-model score >= cut): the
+// same try, the same window, the same exit. OFF unless --presend-live-bt1 on / --presend-live-bt2 on: without them `bt` is
+// None, no hook does anything and every record, line, try and filter-state hash is dip56's (dip57_tests `dip57_off_is_dip56`).
+//
+// LOG MODE (the start mode of both kinds). The token state, both rules, the windows and the paper run on the thread "bt" (inline
+// in the tests), fed by the main loop with a bounded queue that is never waited on (full = dropped and counted): per executed
+// pump tx one set lookup per trade and, for tokens seen created (<= 7,200 slots old), one try_send. NOTHING IS SENT. Records
+// (written by the thread through the probe's writer, never through rec(): in no filter's input, in none of the other kinds'
+// counts): presend_live_bt_start, presend_live_bt_win (one per armed state), presend_live_bt_paper (one per dump: the cells
+// +10 / +20 / +40 / next slot x 0.35 / 0.5 SOL, standard and stress), presend_live_bt_hour, run_end "bt". Log mode records
+// through the nightly pause window too.
+//
+// LIVE MODE needs the interlock --presend-live-bt-live-allow on AND the hot key "bt1" / "bt2": "live" written DURING the run
+// (a "live" in the control file at the start is held at LOG, loudly; without the interlock "live" is refused with a record
+// and a line). A live window is the engine's existing dip pre-send window (sender thread, routes, rate caps, deadline guard,
+// own-account guard = the non-idempotent ATA create, fill -> position -> sell path) with:
+//   the arm        the bt thread judges a token's close when the EXECUTED feed enters the next slot (so every trade of the
+//                  slot is in the state) and tells the main loop (a Plan: armed slots s+1, s+2 and the reference = the pool
+//                  after the slot's last trade). One live window per token is kept across consecutive armed states (updated
+//                  in place: new reference, new slots); it ends one slot after its last armed slot ("expired"), on a fill,
+//                  when another kind takes the token ("superseded"), or on a stop
+//   the try        only in an armed slot; min tokens out = pl::limit_min_out(reference, size, fr, 0.0784) (curve <= 0.96 x the
+//                  close); slot deadline = that slot; bt_k tries per slot, the first at once, the rest evenly
+//   STALE-REFERENCE GUARD: a try for slot n is signed only when the executed feed has entered slot n (every trade of n-1 was
+//                  processed: a trade of the token in an armed slot cut the window on the main loop before that). Else the
+//                  due try is NOT sent and counted ("bt_ref_wait")
+//   the size       bt_size (0.35 SOL)
+//   the exit       slot timer bt_exit_slots (6) with its own wall-clock backstop (ps43 wall_ms of that timer); no TP, no SL,
+//                  no price exit; the plain sell round, its retries, UNSOLD / orphan handling and the run's end check
+//   one position   per token across ALL kinds: a window, position, open account or try in flight of any kind keeps the token
+//                  (live_skip says which); a T2 / wide trigger, a re-arm check or a PD7 arm ends an armed BT window
+//
+// BT NEVER STARVES THE OTHER KINDS: its due tries go after T2 / re-arm / PD7 and before MH1 in a sender pass; a try needs
+// room ABOVE half of the lane's and the global bucket and a token of its own tries-per-second cap (bt_tps); its positions do
+// not set the one-position pause; its fills do not count to --presend-live-max-fills; its failed-try fees are in its own
+// budget; nothing of it enters FP-NOBOT's / skip2's history or the whale / creator / holder ledgers; no TP / SL; never the
+// exact-exit wake-up. The kill switch, the profit lock and the breaker see its results as any kind's.
+//
+// BUDGETS PER KIND (max fills, failed-try fees, realized loss, optional minutes): reached -> THAT kind goes back to LOG by
+// itself (presend_live_bt_budget + presend_live_ledger_mode records, a line, an alert); open positions finish their exit.
+// It stays at log until its key is written "log" (or "off") and then "live" again.
+//
+// FLAGS: --presend-live-bt1 on|off  --presend-live-bt2 on|off  --presend-live-bt-preload PATH  --presend-live-bt-live-allow on|off
+//   --presend-live-bt-size-sol 0.35  -bt-k 5  -bt-exit-slots 6        (the paper uses them too)
+//   with the interlock: -bt-max-windows 3  -bt-max-positions 1  -bt-max-per-sec 25  -bt-max-fills 100  -bt-fee-budget-sol 0.5
+//   -bt-loss-cap-sol 0.5  -bt-minutes 0  -bt-night on|off (off = respect the run's pause window)
+//   -bt-cu-limit / -bt-cu-price-micro / -bt-tip-lamports / -bt-lanes a,b / -bt-sell-cu-price-micro   (default: the run's)
+// HOT KEYS: "bt1", "bt2": off | log | live (absent = log); "bt_size", "bt_k", "bt_exit_slots", "bt_cut", "bt_max_windows",
+//   "bt_max_positions", "bt_tps", "bt_max_fills", "bt_fee_budget", "bt_loss_cap", "bt_minutes", "bt_night" (absent = the
+//   start value; a bad value is refused and the old one stays; every change = a presend_live_ledger_mode record and a line)
+// =====================================================================================================================
+use super::*;
+use super::ps55_mh1::{Kv, M3};
+use arbx::bt as b1;
+
+pub const KEY: [&str; 2] = ["bt1", "bt2"];
+/// the numeric hot keys, in the order of `Vals::get`
+pub const KEYS: [&str; 10] = ["bt_size", "bt_k", "bt_exit_slots", "bt_max_windows", "bt_max_positions", "bt_tps", "bt_max_fills", "bt_fee_budget", "bt_loss_cap", "bt_minutes"];
+pub const KEY_CUT: &str = "bt_cut";
+pub const KEY_NIGHT: &str = "bt_night";
+/// the queue to the bt thread
+const QUEUE: usize = 131_072;
+/// live window ids kept (their stories)
+const IDS: usize = 8192;
+/// BT2 live is refused with a model built longer ago than this (hours)
+pub const MODEL_MAX_AGE_H: f64 = 72.0;
+pub const SIZE_MIN: u64 = 10_000_000;
+pub const SIZE_MAX: u64 = 2_000_000_000;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Vals { pub size: u64, pub k: u64, pub exit_slots: u64, pub max_windows: u64, pub max_positions: u64, pub tps: u64, pub max_fills: u64, pub fee_budget: u64, pub loss_cap: u64, pub minutes: u64 }
+impl Vals {
+    /// SPEC 2 / 14: the first live step's values
+    pub const FIRST: Vals = Vals { size: 350_000_000, k: 5, exit_slots: 6, max_windows: 3, max_positions: 1, tps: 25, max_fills: 100, fee_budget: 500_000_000, loss_cap: 500_000_000, minutes: 0 };
+    pub fn get(&self, i: usize) -> u64 { [self.size, self.k, self.exit_slots, self.max_windows, self.max_positions, self.tps, self.max_fills, self.fee_budget, self.loss_cap, self.minutes][i] }
+    fn set(&mut self, i: usize, v: u64) { *[&mut self.size, &mut self.k, &mut self.exit_slots, &mut self.max_windows, &mut self.max_positions, &mut self.tps, &mut self.max_fills, &mut self.fee_budget, &mut self.loss_cap, &mut self.minutes][i] = v; }
+    pub fn show(i: usize, v: u64) -> serde_json::Value { if sol_key(i) { serde_json::json!(v as f64 / 1e9) } else { v.into() } }
+    pub fn json(&self) -> serde_json::Value { serde_json::Value::Object(KEYS.iter().enumerate().map(|(i, k)| (k.to_string(), Vals::show(i, self.get(i)))).collect()) }
+}
+fn sol_key(i: usize) -> bool { matches!(i, 0 | 7 | 8) }
+/// the keys that only matter with the interlock
+fn live_key(i: usize) -> bool { i >= 3 }
+
+/// one numeric key's value against its range (`cap` = --max-sol when the run sends, `gcap` = --presend-live-max-per-sec)
+pub fn check_val(i: usize, x: &serde_json::Value, cap: u64, gcap: u64) -> std::result::Result<u64, String> {
+    let k = KEYS[i];
+    if sol_key(i) {
+        let f = x.as_f64().filter(|f| f.is_finite()).ok_or_else(|| format!("\"{k}\": {x} (a number, SOL)"))?;
+        let l = (f * 1e9).round();
+        let (lo, hi) = if i == 0 { (SIZE_MIN as f64, SIZE_MAX.min(cap.max(SIZE_MIN)) as f64) } else { (1.0, 5e9) };
+        if !(l >= lo && l <= hi) { return Err(format!("\"{k}\": {x} (SOL, {} .. {})", lo / 1e9, hi / 1e9)); }
+        return Ok(l as u64);
+    }
+    let (lo, hi) = match i { 1 => (1, 20), 2 => (1, 40), 3 => (1, 16), 4 => (1, 16), 5 => (1, gcap.max(1)), 6 => (1, 100_000), _ => (0, 10_080) };
+    x.as_u64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| format!("\"{k}\": {x} (an integer {lo}..{hi})"))
+}
+fn check_cut(x: &serde_json::Value) -> std::result::Result<f64, String> { x.as_f64().filter(|f| f.is_finite() && f.abs() <= 1.0).ok_or_else(|| format!("\"{KEY_CUT}\": {x} (a score, -1 .. 1)")) }
+fn check_night(x: &serde_json::Value) -> std::result::Result<bool, String> {
+    match (x.as_bool(), x.as_str()) { (Some(b), _) => Ok(b), (_, Some("on")) => Ok(true), (_, Some("off")) => Ok(false), _ => Err(format!("\"{KEY_NIGHT}\": {x} (on | off)")) }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BtCfg {
+    /// --presend-live-bt1 / -bt2 on
+    pub on: [bool; 2],
+    pub preload: Option<String>,
+    /// the interlock (--presend-live-bt-live-allow on): without it nothing is ever sent for BT
+    pub allow: bool,
+    pub v: Vals,
+    /// --presend-live-bt-night on: live BT does not respect the run's pause window (default off: it does, as every kind)
+    pub night: bool,
+    pub cu_limit: Option<u32>, pub cu_price: Option<u64>, pub tip: Option<u64>, pub lanes: Option<Vec<String>>, pub sell_cu_price: Option<u64>,
+    /// --max-sol (the hot size's ceiling when the run sends) and --presend-live-max-per-sec
+    pub cap: u64, pub gcap: u64,
+}
+
+impl BtCfg {
+    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0 } }
+    pub fn any(&self) -> bool { self.on[0] || self.on[1] }
+
+    /// `flags` = pslive's D57FLAGS (the names live there for the start-up flag check). `cap` = --max-sol, `live` = the run sends,
+    /// `gcap` = --presend-live-max-per-sec
+    pub fn from_argv(argv: &[String], flags: &[&str; 20], cap: u64, live: bool, gcap: u64) -> Result<BtCfg> {
+        let has = |f: &str| argv.iter().skip(1).any(|x| x == f);
+        let arg = |f: &str| argv.iter().position(|x| x == f).and_then(|i| argv.get(i + 1)).cloned();
+        for f in flags.iter() { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
+        let onoff = |f: &str| -> Result<bool> { match arg(f).as_deref() { None | Some("off") => Ok(false), Some("on") => Ok(true), Some(x) => bail!("{f} {x}: on | off") } };
+        let [f1, f2, f_pre, f_allow, f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min, f_night, f_cul, f_cup, f_tip, f_lanes, f_scup] = *flags;
+        let on = [onoff(f1)?, onoff(f2)?];
+        let allow = onoff(f_allow)?;
+        if !(on[0] || on[1]) {
+            if let Some(f) = flags[2..].iter().find(|f| has(f)) { bail!("{f} needs {f1} on or {f2} on"); }
+            return Ok(BtCfg::off());
+        }
+        if !allow { if let Some(f) = flags[7..].iter().find(|f| has(f)) { bail!("{f} needs {f_allow} on"); } }
+        let cap_l = if live { cap } else { SIZE_MAX };
+        let mut v = Vals::FIRST;
+        v.tps = v.tps.min(gcap.max(1));
+        for (i, f) in [f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min].iter().enumerate() {
+            let Some(s) = arg(f) else { continue };
+            let x: serde_json::Value = serde_json::from_str(&s).map_err(|_| anyhow::anyhow!("{f} {s}: not a number"))?;
+            v.set(i, check_val(i, &x, cap_l, gcap).map_err(|e| anyhow::anyhow!("{f} {s}: refused ({e})"))?);
+        }
+        if live && allow && v.size > cap { bail!("REFUSED: {f_size} {:.3} exceeds --max-sol (the per-buy cap)", v.size as f64 / 1e9); }
+        let num = |f: &str, lo: u64, hi: u64| -> Result<Option<u64>> { match arg(f) { None => Ok(None), Some(s) => Ok(Some(s.parse::<u64>().ok().filter(|n| (lo..=hi).contains(n)).with_context(|| format!("{f} {s}: an integer {lo}..{hi}"))?)) } };
+        let cu_limit = num(f_cul, 100_000, 400_000)?.map(|n| n as u32);
+        let cu_price = num(f_cup, 0, 3_000_000)?;
+        let sell_cu_price = num(f_scup, 0, 10_000_000)?;
+        let tip = num(f_tip, 1_000, 5_000_000)?;
+        let lanes = match arg(f_lanes) { None => None, Some(s) => { let l: Vec<String> = s.split([',', '+']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(); if l.is_empty() { bail!("{f_lanes} needs a lane name"); } Some(l) } };
+        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap })
+    }
+
+    /// the start's check against the run's routes: `lanes` = (name, Some(its kind's minimum tip) for a tipped lane) of every route path
+    pub fn check_routes(&self, lanes: &[(String, Option<u64>)]) -> Result<()> {
+        if !self.allow { return Ok(()); }
+        if let Some(ls) = &self.lanes { for l in ls { if !lanes.iter().any(|x| x.0 == *l) { bail!("--presend-live-bt-lanes: {l} is not a lane of --presend-live-routes"); } } }
+        if let Some(t) = self.tip {
+            for (name, min) in lanes.iter().filter(|x| self.lanes.as_ref().is_none_or(|ls| ls.contains(&x.0))) {
+                if let Some(m) = min { if t < *m { bail!("--presend-live-bt-tip-lamports {t}: below lane {name}'s minimum tip {m} (name the lanes BT may use with --presend-live-bt-lanes)"); } }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"bt1": self.on[0], "bt2": self.on[1], "preload": self.preload, "allow": self.allow, "start": self.v.json(), "night": self.night, "cu_limit": self.cu_limit, "cu_price": self.cu_price, "tip": self.tip,
+            "lanes": self.lanes, "sell_cu_price": self.sell_cu_price, "drop_price": b1::DROP_PRICE, "max_age": b1::MAX_AGE})
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Ctl { pub mode: [Kv<M3>; 2], pub kv: [Kv<u64>; 10], pub cut: Kv<f64>, pub night: Kv<bool>, pub errs: Vec<(&'static str, String)> }
+
+/// the control file's BT keys (pure: unit-tested). Err: not a JSON object (nothing changes)
+pub fn ctl_parse(b: &[u8], cap: u64, gcap: u64) -> std::result::Result<Ctl, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    let o = v.as_object().ok_or("not an object")?;
+    let mut c = Ctl { mode: [Kv::Absent; 2], kv: [Kv::Absent; 10], cut: Kv::Absent, night: Kv::Absent, errs: Vec::new() };
+    let present = |k: &str| o.get(k).filter(|x| !x.is_null());
+    for q in 0..2 {
+        if let Some(x) = present(KEY[q]) {
+            match x.as_str().and_then(M3::parse) { Some(m) => c.mode[q] = Kv::Val(m), None => { c.mode[q] = Kv::Bad; c.errs.push((KEY[q], format!("\"{}\": {x} (off | log | live)", KEY[q]))); } }
+        }
+    }
+    for (i, k) in KEYS.iter().enumerate() {
+        if let Some(x) = present(k) { match check_val(i, x, cap, gcap) { Ok(n) => c.kv[i] = Kv::Val(n), Err(e) => { c.kv[i] = Kv::Bad; c.errs.push((k, e)); } } }
+    }
+    if let Some(x) = present(KEY_CUT) { match check_cut(x) { Ok(f) => c.cut = Kv::Val(f), Err(e) => { c.cut = Kv::Bad; c.errs.push((KEY_CUT, e)); } } }
+    if let Some(x) = present(KEY_NIGHT) { match check_night(x) { Ok(f) => c.night = Kv::Val(f), Err(e) => { c.night = Kv::Bad; c.errs.push((KEY_NIGHT, e)); } } }
+    Ok(c)
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the sender's side
+
+/// what the sender and the main loop share for BT (the sender only reads / counts)
+pub struct BtSh {
+    /// the kind is live now
+    pub live: [AtomicBool; 2],
+    /// the newest slot the EXECUTED feed entered on the main loop (every trade of an earlier slot was processed)
+    pub exec_slot: AtomicU64,
+    pub open_pos: AtomicU64, pub max_pos: AtomicU64,
+    /// BT's own tries-per-second cap (inside the global cap)
+    pub tps: Mutex<send::TokenBucket>,
+    pub sent: [AtomicU64; 2], pub dry: [AtomicU64; 2],
+    pub skips: Mutex<FxHashMap<&'static str, u64>>,
+    /// the per-send blocklist withheld a BT try (BT's own count)
+    pub cu_limit: Option<u32>, pub cu_price: Option<u64>, pub tip: Option<u64>, pub lanes: Option<Vec<String>>,
+}
+impl BtSh {
+    pub fn new(c: &BtCfg) -> BtSh {
+        BtSh { live: [AtomicBool::new(false), AtomicBool::new(false)], exec_slot: AtomicU64::new(0), open_pos: AtomicU64::new(0), max_pos: AtomicU64::new(c.v.max_positions), tps: Mutex::new(ps55_mh1::bucket(c.v.tps)),
+            sent: [AtomicU64::new(0), AtomicU64::new(0)], dry: [AtomicU64::new(0), AtomicU64::new(0)], skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone() }
+    }
+    pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap().entry(why).or_default() += 1; }
+    pub fn lane_ok(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) }
+    /// a try's (CU limit, CU price, tip): BT's own values over the run's pre-send recipe (the lane's tip account always)
+    pub fn fee(&self, cu_limit: u32, cu_price: u64, run_tip: Option<u64>, path_tip: Option<(Pk, u64)>) -> (u32, u64, Option<(Pk, u64)>) {
+        (self.cu_limit.unwrap_or(cu_limit), self.cu_price.unwrap_or(cu_price), path_tip.map(|(a, l)| (a, self.tip.unwrap_or(run_tip.unwrap_or(l)))))
+    }
+}
+
+/// a live BT window as the SENDER sees it (in its SWin; kept by the main loop under the windows' lock)
+#[derive(Clone)]
+pub struct BtW {
+    /// 0 = accounted as bt1, 1 = as bt2
+    pub kind: u8,
+    /// the state's slot and the armed slots lo ..= hi (hi is cut when the token trades in an armed slot; 0 = silenced)
+    pub s: u64, pub lo: u64, pub hi: u64,
+    /// the reference: the pool (virtual SOL, virtual tokens) after the last trade of slot s
+    pub rf: (u64, u64),
+    pub size: u64,
+    /// the order among BT windows due in one pass: BT2-armed first, then the higher score
+    pub prio: (bool, i64),
+    pub sh: Arc<BtSh>,
+}
+
+/// THE SENDER'S DECISION for a due BT try at the sender's slot `slot` (pure but for the shared loads; `now` mono ns):
+/// Ok((spend, min tokens out, the limit price, the limit state's virtual SOL)); Err = not sent, why (BT's own not-sent counts)
+pub fn att_plan(b: &BtW, slot: u64, fr: f64, now: u64) -> std::result::Result<(u64, u64, f64, u64), &'static str> {
+    if !b.sh.live[(b.kind & 1) as usize].load(Ordering::Relaxed) { return Err("bt_not_live"); }
+    if slot < b.lo || slot > b.hi { return Err("window_over"); }
+    // THE STALE-REFERENCE GUARD: the executed feed must have entered this slot (the previous slot is complete on the main loop)
+    if b.sh.exec_slot.load(Ordering::Relaxed) < slot { return Err("bt_ref_wait"); }
+    if b.sh.open_pos.load(Ordering::Relaxed) >= b.sh.max_pos.load(Ordering::Relaxed) { return Err("bt_cap_positions"); }
+    let Some((min_out, lim, vl)) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, fr, b1::DROP_PRICE) else { return Err("untradeable") };
+    if !b.sh.tps.lock().unwrap().peek(now) { return Err("bt_cap_tps"); }
+    Ok((b.size, min_out, lim, vl))
+}
+
+/// THE RATE RULE of a BT try (as MH1's): room ABOVE the reserve (half the burst) in its lane's bucket and in the global one
+pub fn rate_ok(global: &send::TokenBucket, lane: &send::TokenBucket, now: u64) -> std::result::Result<(), &'static str> {
+    if !lane.peek_n(now, 1 + ps55_mh1::reserve(lane.burst())) { return Err("bt_reserve_lane"); }
+    if !global.peek_n(now, 1 + ps55_mh1::reserve(global.burst())) { return Err("bt_reserve_global"); }
+    Ok(())
+}
+
+/// the lane of a BT try: the planned one, else the class's next lanes in route order; the global cap's refusal ends the search
+pub fn pick(n: usize, ri0: usize, mut take: impl FnMut(usize) -> std::result::Result<(), &'static str>) -> std::result::Result<usize, &'static str> {
+    let mut last = "no_route";
+    for k in 0..n {
+        let j = (ri0 + k) % n;
+        match take(j) { Ok(()) => return Ok(j), Err(e) if e == "rate_global" || e == "bt_reserve_global" => return Err(e), Err(e) => last = e }
+    }
+    Err(last)
+}
+
+/// THE ORDER of a sender pass's due tries with a BT window among them: T2 / re-arm / PD7 first in their order (rank 0), then
+/// BT (rank 1: BT2-armed first, the higher score, the fewer tries so far), then MH1 (rank 2: its own order)
+pub fn order_due<T>(due: &mut [T], key: impl Fn(&T) -> (u8, u64, u64)) { due.sort_by_key(|w| key(w)); }
+/// a BT window's order key
+pub fn due_key(b: &BtW, n: u32) -> (u8, u64, u64) { (1, ((!b.prio.0) as u64) << 62 | (i64::MAX - b.prio.1) as u64 >> 2, n as u64) }
+
+// ---------------------------------------------------------------------------------------------------------------- the bt thread
+
+pub enum Msg {
+    /// the executed feed entered `slot`
+    Clock { slot: u64, t_ns: u64, wait_ms: f32 },
+    Create { mint: Pk, slot: u64 },
+    Trade(b1::Tr),
+    Note(Box<(Pk, u64, b1::Note)>),
+    OurFill { mint: Pk, slot: u64, kind: &'static str },
+    Set(b1::P),
+    Model(Box<(Option<b1::Model>, b1::Bt1, f64)>),
+    Stop(crossbeam_channel::Sender<serde_json::Value>),
+}
+
+/// what the status line reads of the thread's state (copied by the thread once per slot)
+#[derive(Clone, Default)]
+pub struct Snap { pub cnt: b1::Cnt, pub tokens: usize, pub wins: usize, pub papers: usize, pub recs: u64 }
+
+/// THE WORK (the bt thread; inline in the tests)
+pub struct Work {
+    pub core: b1::Core,
+    out: crossbeam_channel::Sender<Out>,
+    up: crossbeam_channel::Sender<b1::Up>,
+    hour: (String, serde_json::Value),
+    snap: Arc<Mutex<Snap>>,
+    pub recs: u64,
+    built: f64,
+}
+
+/// the hourly record's key "MM-DD HH" (PKT, 24 h)
+fn pkt_hour(ns: u64) -> String { let (mon, day, h, _) = ps56_wf1::pkt_parts(ns / 1_000_000_000); format!("{mon:02}-{day:02} {h:02}") }
+fn unix_now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
+fn r6(x: f64) -> f64 { (x * 1e6).round() / 1e6 }
+
+pub const SEQ: [&str; 3] = ["bt1", "bt2", "either"];
+
+/// the counters as a record's body
+pub fn cnt_json(c: &b1::Cnt, p: &b1::P) -> serde_json::Value {
+    let mut j = serde_json::json!({"trades": c.trades, "states": c.states, "armed_states": c.armed_states, "slots": c.slots, "slots_armed": c.slots_armed,
+        "at_once": {"max": c.at_once_max, "cap": p.max_windows, "over_cap_slots": c.over_cap_slots, "over_cap_token_slots": c.over_cap_token_slots},
+        "late": c.late, "late_old": c.late_old, "nonstd": c.nonstd, "untradeable": c.untradeable, "win_recs": c.win_recs, "paper_recs": c.paper_recs, "plans": c.plans, "cancels": c.cancels,
+        "k": p.k, "try_fee": p.fail_fee, "trip_fee": b1::TRIP_FEE, "size": p.size, "exit_slots": p.exit_slots});
+    for (q, name) in SEQ.iter().enumerate() {
+        let s = &c.seq[q];
+        let rows: Vec<serde_json::Value> = b1::ROWS.iter().enumerate().map(|(r, row)| serde_json::json!({"row": if *row < 0 { serde_json::json!("next") } else { serde_json::json!(row) },
+            "fills_035": s.fills[r][0], "sum_035": r6(s.pnl[r][0]), "stress_035": r6(s.stress[r][0]), "net_035": r6(s.net(r, 0, p.fail_fee)),
+            "fills_05": s.fills[r][1], "sum_05": r6(s.pnl[r][1]), "stress_05": r6(s.stress[r][1]), "net_05": r6(s.net(r, 1, p.fail_fee))})).collect();
+        j[*name] = serde_json::json!({"windows": s.windows, "armed_slots": s.armed_slots, "tries": s.tries, "bill": r6(s.tries as f64 * p.fail_fee as f64 / 1e9), "dumps": s.dumps, "blocked_pos": s.blocked_pos,
+            "ends": serde_json::Value::Object(b1::ENDS.iter().enumerate().map(|(i, e)| (e.to_string(), s.ends[i].into())).collect()), "gap": {"first": s.gap[0], "second": s.gap[1]},
+            "other": s.other, "other_fills": s.other_fills, "other_pnl": r6(s.other_pnl), "rows": rows});
+    }
+    j
+}
+
+/// now - was, number by number (an hour's share of the run's counters); "max" / "cap" / settings keep the newer value
+fn jdiff(now: &serde_json::Value, was: &serde_json::Value) -> serde_json::Value {
+    match (now, was) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => serde_json::Value::Object(a.iter().map(|(k, v)| {
+            let keep = matches!(k.as_str(), "max" | "cap" | "k" | "try_fee" | "trip_fee" | "size" | "exit_slots" | "row");
+            (k.clone(), if keep { v.clone() } else { jdiff(v, b.get(k).unwrap_or(&serde_json::Value::Null)) })
+        }).collect()),
+        (serde_json::Value::Array(a), serde_json::Value::Array(b)) => serde_json::Value::Array(a.iter().enumerate().map(|(i, v)| jdiff(v, b.get(i).unwrap_or(&serde_json::Value::Null))).collect()),
+        (serde_json::Value::Number(a), serde_json::Value::Number(b)) => match (a.as_u64(), b.as_u64()) { (Some(x), Some(y)) => x.saturating_sub(y).into(), _ => serde_json::json!(r6(a.as_f64().unwrap_or(0.0) - b.as_f64().unwrap_or(0.0))) },
+        _ => now.clone(),
+    }
+}
+
+impl Work {
+    pub fn new(core: b1::Core, out: crossbeam_channel::Sender<Out>, up: crossbeam_channel::Sender<b1::Up>, snap: Arc<Mutex<Snap>>, built: f64) -> Work {
+        Work { core, out, up, hour: (String::new(), serde_json::Value::Null), snap, recs: 0, built }
+    }
+
+    pub fn handle(&mut self, m: Msg) -> bool {
+        match m {
+            Msg::Clock { slot, t_ns, wait_ms } => {
+                self.roll(arbx::feeds::clock::now_ns());
+                self.core.clock(slot, t_ns, wait_ms as f64);
+                self.flush();
+                if let Ok(mut s) = self.snap.lock() { *s = Snap { cnt: self.core.cnt.clone(), tokens: self.core.tokens(), wins: self.core.windows_open(), papers: self.core.papers_open(), recs: self.recs }; }
+            }
+            Msg::Create { mint, slot } => self.core.create(mint, slot),
+            Msg::Trade(tr) => { self.core.trade(&tr); if !self.core.ups.is_empty() || !self.core.out.is_empty() { self.flush(); } }
+            Msg::Note(b) => { let (mint, s, n) = *b; self.core.note(&mint, s, n); }
+            Msg::OurFill { mint, slot, kind } => self.core.our_fill(&mint, slot, kind),
+            Msg::Set(p) => { self.core.set(p); self.flush(); }
+            Msg::Model(b) => { let (m, bt1, built) = *b; self.core.set_model(m, bt1); self.built = built; }
+            Msg::Stop(ack) => {
+                self.core.finish();
+                self.flush();
+                self.hour_rec();
+                let _ = ack.send(self.totals());
+                return false;
+            }
+        }
+        true
+    }
+
+    fn roll(&mut self, now: u64) {
+        let hk = pkt_hour(now);
+        if self.hour.0 == hk { return; }
+        if self.hour.0.is_empty() { self.hour = (hk, cnt_json(&self.core.cnt, &self.core.p)); return; }
+        self.hour_rec();
+        self.hour = (hk, cnt_json(&self.core.cnt, &self.core.p));
+    }
+
+    fn flush(&mut self) {
+        for u in self.core.take_ups() { let _ = self.up.send(u); }
+        if self.core.out.is_empty() { return; }
+        let now = arbx::feeds::clock::now_ns();
+        for mut j in self.core.take() {
+            j["t"] = now.into();
+            self.recs += 1;
+            let _ = self.out.send(Out::Rec(j));
+        }
+    }
+
+    fn model_age_h(&self) -> Option<f64> { (self.built > 0.0).then(|| ((unix_now() as f64 - self.built) / 3600.0 * 100.0).round() / 100.0) }
+
+    fn hour_rec(&mut self) {
+        if self.hour.0.is_empty() { return; }
+        let now = cnt_json(&self.core.cnt, &self.core.p);
+        let mut j = jdiff(&now, &self.hour.1);
+        if j["slots"] == 0 && j["trades"] == 0 { return; }
+        j["ev"] = "presend_live_bt_hour".into(); j["kind"] = "bt".into(); j["hour_pkt"] = self.hour.0.clone().into(); j["t"] = arbx::feeds::clock::now_ns().into();
+        j["tokens"] = self.core.tokens().into(); j["on"] = serde_json::json!({"bt1": self.core.p.on[0], "bt2": self.core.p.on[1]}); j["cut"] = self.core.p.cut.into(); j["model_age_h"] = self.model_age_h().into();
+        self.hour.1 = now;
+        let _ = self.out.send(Out::Rec(j));
+    }
+    pub fn totals(&self) -> serde_json::Value {
+        let mut j = cnt_json(&self.core.cnt, &self.core.p);
+        j["tokens"] = self.core.tokens().into(); j["records"] = self.recs.into(); j["model_age_h"] = self.model_age_h().into();
+        j["tracker"] = serde_json::json!({"trades": self.core.track.n_trades, "past_age": self.core.track.n_old, "tokens_dropped": self.core.track.n_dropped});
+        j
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the preload
+
+/// the preload at the start / after a change of its file
+pub struct Loaded { pub bt1: b1::Bt1, pub model: Option<b1::Model>, pub cut: f64, pub built: f64, pub json: serde_json::Value, pub lines: Vec<String>,
+    /// why BT2 cannot run (None: it can)
+    pub no_model: Option<&'static str> }
+
+/// read and judge the preload at `now_unix` (pure but for the file read: unit-tested on files)
+pub fn load_preload(path: Option<&str>, now_unix: u64) -> Loaded {
+    let none = |why: String, code: &'static str| Loaded { bt1: b1::Bt1::V1, model: None, cut: 0.01, built: 0.0, json: serde_json::json!({"preload": path, "ok": false, "err": why, "bt2": code, "bt1": b1::Bt1::V1}),
+        lines: vec![format!("BT PRELOAD REFUSED ({why}): BT2 does NOT run in this run ({code}); BT1 runs on the built-in numbers (bs15 >= 4, ss5 >= 0.75, nb2 >= 6, nb150 <= 180); the other kinds are not affected")], no_model: Some(code) };
+    let Some(p) = path else { return none("no --presend-live-bt-preload".into(), "bt2_no_model") };
+    let txt = match std::fs::read_to_string(p) { Ok(t) => t, Err(e) => return none(format!("{p}: {e}"), "bt2_no_model") };
+    let pre = match b1::preload_json(&txt) { Ok(x) => x, Err(e) => return none(format!("{p}: {e}"), "bt2_bad_preload") };
+    let age_h = (now_unix as f64 - pre.built) / 3600.0;
+    let bt1 = pre.bt1.unwrap_or(b1::Bt1::V1);
+    let body = format!("built {} ({:.1} h ago) | last slot {} | fit days {} ({}..{}), {} rows | {} trees, {} inputs, cut {} | BT1 numbers {}: bs15 >= {}, ss5 >= {}, nb2 >= {}, nb150 <= {}",
+        pre.built_pkt, age_h, pre.last_slot, pre.fit_days.len(), pre.fit_days.first().map_or("?", |s| s.as_str()), pre.fit_days.last().map_or("?", |s| s.as_str()), pre.rows, pre.trees, pre.features.len(), pre.cut,
+        if pre.bt1.is_some() { "from the preload" } else { "BUILT-IN (the preload's are missing / unusable)" }, bt1.bs15_min, bt1.ss5_min, bt1.nb2_min, bt1.nb150_max);
+    let mut json = serde_json::json!({"preload": p, "ok": pre.model.is_some(), "built": pre.built, "built_pkt": pre.built_pkt, "age_h": (age_h * 100.0).round() / 100.0, "last_slot": pre.last_slot, "fit_days": pre.fit_days, "rows": pre.rows,
+        "features": pre.features, "trees": pre.trees, "cut": pre.cut, "bt1": bt1, "bt1_from_preload": pre.bt1.is_some(), "selftest": {"rows": pre.selftest_n, "max_diff": pre.selftest_max}});
+    let mut lines = Vec::new();
+    let no_model = match (&pre.model, &pre.model_err) {
+        (Some(_), _) => {
+            lines.push(format!("BT PRELOAD OK | {body} | self-test {} rows, largest difference {:.1e}", pre.selftest_n, pre.selftest_max));
+            if age_h > MODEL_MAX_AGE_H { lines.push(format!("BT PRELOAD WARNING: the model is {age_h:.1} h old (> {MODEL_MAX_AGE_H} h): BT2 runs in LOG only; \"bt2\": \"live\" is refused until a fresh preload is in place")); }
+            None
+        }
+        (None, Some((code, why))) => {
+            json["bt2"] = (*code).into(); json["err"] = why.clone().into();
+            lines.push(format!("BT PRELOAD: THE BT2 MODEL IS REFUSED ({code}: {why}): BT2 stays OFF in this run; BT1 is not affected | {body}"));
+            Some(*code)
+        }
+        (None, None) => Some("bt2_bad_preload"),
+    };
+    Loaded { bt1, cut: pre.cut, built: pre.built, model: pre.model, json, lines, no_model }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the main loop's side
+
+/// an armed live window (the main loop's): the state it stands on now
+struct LiveW { mint: Pk, kind: usize, s: u64, idx: u32, lo: u64, hi: u64, hi_max: u64, rf: (u64, u64), lim: f64 }
+
+/// a crossed state of a live window (its comparison record)
+struct Unit { s: u64, arm: [bool; 2], score: Option<f64>, rf: (u64, u64), cross: Option<(u64, u32, Pk, u64)>, lands: Vec<serde_json::Value>, paper: Option<serde_json::Value>, at: Instant, fill: bool }
+
+/// a live window's story
+struct Story {
+    mint: Pk, kind: usize, t_arm: u64, size: u64, k: u64, exit_slots: u64, states: u32, sent: u32, results: std::collections::BTreeMap<String, u32>,
+    cur: (u64, [bool; 2], Option<f64>, (u64, u64)),
+    units: Vec<Unit>,
+    end: Option<&'static str>, ended: Option<Instant>,
+    fill: Option<serde_json::Value>, exit: Option<serde_json::Value>, close: Option<serde_json::Value>, closed: Option<Instant>, realized: Option<i64>,
+}
+
+#[derive(Default)]
+struct Stats {
+    plans: u64, armed: u64, updates: u64, skips: FxHashMap<&'static str, u64>, ends: FxHashMap<&'static str, u64>, crossed: u64,
+    landed: std::collections::BTreeMap<String, u64>, per_path: std::collections::BTreeMap<String, [u64; 3]>,
+    fills: u64, late_fills: u64, fee_failed: u64, fee_fills: u64, tips: u64, exits: FxHashMap<&'static str, u64>, closed: u64, unsold: u64,
+    realized: i64, realized_n: u64, est: i64, wins: u64, cmp: u64, trips: u64,
+    /// live fills in the dump's slot / later; their tx-index distance behind the dump
+    same_slot: u64, later_slot: u64, pos_sum: u64, pos_n: u64,
+    /// paper row-20 cells of the windows that crossed while live (fills, P&L): the catch-rate denominator
+    paper_fills: u64, paper_pnl: f64,
+}
+
+/// the probe's BT state (None without --presend-live-bt1 / -bt2 on)
+pub struct Bt {
+    pub cfg: BtCfg,
+    pub v: Vals,
+    pub cut_key: Option<f64>,
+    pub night: bool,
+    /// per kind: its flag is on; its mode; a "live" held at log (the start's / a budget's / the model's age)
+    pub mode: [M3; 2],
+    pub latch: [Option<&'static str>; 2],
+    live_since: [Option<Instant>; 2],
+    /// tests: minutes of live time added (the time limit without waiting)
+    pub test_live_min: u64,
+    /// BT2 cannot run (no usable model): the code
+    pub no_model: Option<&'static str>,
+    pub built: f64,
+    pre_cut: f64,
+    loaded: serde_json::Value, loaded_lines: Vec<String>,
+    pre_ctl: Option<(Option<std::time::SystemTime>, Instant)>,
+    /// the tokens followed: seen created, <= MAX_AGE slots old (their launch accounts as the engine had them at the create)
+    young: FxHashMap<Pk, (u64, Option<Launch>)>, young_q: VecDeque<(u64, Pk)>,
+    tx: Option<crossbeam_channel::Sender<Msg>>,
+    /// the tests' inline worker (no thread)
+    pub inline: Option<Work>,
+    snap: Arc<Mutex<Snap>>,
+    up_rx: crossbeam_channel::Receiver<b1::Up>,
+    /// the executed feed's newest slot; when our own slot clock entered the newest slots (slot, mono ns)
+    exec_clock: u64, slot_now: u64, slot_t: VecDeque<(u64, u64)>,
+    pub fed: u64, pub dropped: u64,
+    ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
+    ctl_errors: u64, ctl_changes: u64,
+    // ---- live
+    pub sh: Arc<BtSh>,
+    wins: FxHashMap<u64, LiveW>, by_mint: FxHashMap<Pk, u64>,
+    ids: FxHashMap<u64, Story>, ids_q: VecDeque<u64>, pend: VecDeque<u64>,
+    own_atas: FxHashSet<Pk>,
+    rz_tx: crossbeam_channel::Sender<(u64, i64)>, rz_rx: crossbeam_channel::Receiver<(u64, i64)>,
+    st: [Stats; 2],
+    notes: u64,
+    started: bool,
+}
+
+impl Bt {
+    pub fn open(cfg: &BtCfg, out: &crossbeam_channel::Sender<Out>, thread: bool) -> Bt { Bt::open_at(cfg, out, thread, unix_now()) }
+    pub fn open_at(cfg: &BtCfg, out: &crossbeam_channel::Sender<Out>, thread: bool, now_unix: u64) -> Bt {
+        let l = load_preload(cfg.preload.as_deref(), now_unix);
+        let p = b1::P { on: [cfg.on[0], cfg.on[1] && l.no_model.is_none()], cut: l.cut, k: cfg.v.k, size: cfg.v.size, exit_slots: cfg.v.exit_slots, max_windows: cfg.v.max_windows, fail_fee: b1::FAIL_FEE };
+        let core = b1::Core::new(p, l.bt1, l.model);
+        let snap = Arc::new(Mutex::new(Snap::default()));
+        let (utx, up_rx) = crossbeam_channel::unbounded::<b1::Up>();
+        let work = Work::new(core, out.clone(), utx, snap.clone(), l.built);
+        let (tx, inline) = if thread {
+            let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
+            let mut w = work;
+            std::thread::Builder::new().name("bt".into()).spawn(move || poll_loop(rx, move |m| w.handle(m))).expect("bt thread");
+            (Some(tx), None)
+        } else { (None, Some(work)) };
+        let (rz_tx, rz_rx) = crossbeam_channel::unbounded();
+        let m = |q: usize| if cfg.on[q] && (q == 0 || l.no_model.is_none()) { M3::Log } else { M3::Off };
+        Bt { cfg: cfg.clone(), v: cfg.v, cut_key: None, night: cfg.night, mode: [m(0), m(1)], latch: [None; 2], live_since: [None; 2], test_live_min: 0, no_model: l.no_model, built: l.built, pre_cut: l.cut, loaded: l.json,
+            loaded_lines: l.lines, pre_ctl: None, young: FxHashMap::default(), young_q: VecDeque::new(), tx, inline, snap, up_rx, exec_clock: 0, slot_now: 0, slot_t: VecDeque::new(), fed: 0, dropped: 0, ctl: None, ctl_errors: 0,
+            ctl_changes: 0, sh: Arc::new(BtSh::new(cfg)), wins: FxHashMap::default(), by_mint: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), pend: VecDeque::new(), own_atas: FxHashSet::default(), rz_tx, rz_rx,
+            st: [Stats::default(), Stats::default()], notes: 0, started: false }
+    }
+    /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
+    #[cfg(test)]
+    pub fn test_stuck_queue(&mut self, cap: usize) -> crossbeam_channel::Receiver<Msg> {
+        let (tx, rx) = crossbeam_channel::bounded::<Msg>(cap);
+        self.tx = Some(tx); self.inline = None;
+        rx
+    }
+    pub fn tokens(&self) -> usize { self.young.len() }
+    pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
+    /// a live window's accounting kind ("bt1" / "bt2"); None: not a BT window
+    pub fn kind_of(&self, w: u64) -> Option<&'static str> { self.ids.get(&w).map(|s| KEY[s.kind]) }
+    pub fn armed_now(&self) -> usize { self.wins.len() }
+    pub fn st_armed(&self, q: usize) -> u64 { self.st[q].armed }
+    pub fn st_updates(&self, q: usize) -> u64 { self.st[q].updates }
+    pub fn pend_len(&self) -> usize { self.pend.len() }
+    pub fn fills(&self, q: usize) -> u64 { self.st[q].fills }
+    pub fn fee_failed(&self, q: usize) -> u64 { self.st[q].fee_failed }
+    pub fn realized(&self, q: usize) -> (i64, i64, u64) { (self.st[q].realized, self.st[q].est, self.st[q].realized_n) }
+    pub fn trips(&self, q: usize) -> u64 { self.st[q].trips }
+    pub fn skips(&self, q: usize) -> &FxHashMap<&'static str, u64> { &self.st[q].skips }
+    pub fn ends(&self, q: usize) -> &FxHashMap<&'static str, u64> { &self.st[q].ends }
+    pub fn model_age_h(&self) -> Option<f64> { (self.built > 0.0).then(|| (unix_now() as f64 - self.built) / 3600.0) }
+    /// the cut in force
+    pub fn cut(&self) -> f64 { self.cut_key.unwrap_or(self.pre_cut) }
+    fn p(&self) -> b1::P {
+        b1::P { on: [self.mode[0] != M3::Off, self.mode[1] != M3::Off && self.no_model.is_none()], cut: self.cut(), k: self.v.k, size: self.v.size, exit_slots: self.v.exit_slots, max_windows: self.v.max_windows, fail_fee: b1::FAIL_FEE }
+    }
+    #[inline]
+    fn send(&mut self, m: Msg) {
+        match (&self.tx, self.inline.as_mut()) {
+            (Some(tx), _) => { if tx.try_send(m).is_err() { self.dropped += 1; } }
+            (None, Some(w)) => { w.handle(m); }
+            _ => {}
+        }
+    }
+    /// the budget of kind `q` reached now, if any
+    pub fn budget_hit(&self, q: usize) -> Option<(&'static str, String)> {
+        let (v, s) = (&self.v, &self.st[q]);
+        if s.fills >= v.max_fills { return Some(("max_fills", format!("{} fills >= {}", s.fills, v.max_fills))); }
+        if s.fee_failed >= v.fee_budget { return Some(("fee_budget", format!("failed-try fees {:.6} SOL >= {:.6}", s.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9))); }
+        let loss = -(s.realized.min(s.est));
+        if loss >= v.loss_cap as i64 { return Some(("loss_cap", format!("realized {:+.6} SOL (estimate {:+.6}) <= -{:.6}", s.realized as f64 / 1e9, s.est as f64 / 1e9, v.loss_cap as f64 / 1e9))); }
+        if v.minutes > 0 { if let Some(t) = self.live_since[q] { let m = t.elapsed().as_secs() / 60 + self.test_live_min; if m >= v.minutes { return Some(("time_limit", format!("{m} min live >= {}", v.minutes))); } } }
+        if q == 1 && self.model_age_h().is_some_and(|h| h > MODEL_MAX_AGE_H) { return Some(("model_age", format!("the model is {:.1} h old (> {MODEL_MAX_AGE_H} h)", self.model_age_h().unwrap_or(0.0)))); }
+        None
+    }
+}
+
+/// the bt thread's loop: it POLLS the queue (see ps56_wf1::poll_loop: a parked receiver would cost every send a wake-up)
+pub fn poll_loop(rx: crossbeam_channel::Receiver<Msg>, mut f: impl FnMut(Msg) -> bool) {
+    loop {
+        match rx.try_recv() {
+            Ok(m) => { if !f(m) { break; } }
+            Err(crossbeam_channel::TryRecvError::Empty) => std::thread::sleep(Duration::from_micros(250)),
+            Err(crossbeam_channel::TryRecvError::Disconnected) => break,
+        }
+    }
+}
+
+fn sorted(m: &FxHashMap<&'static str, u64>) -> String {
+    let mut v: Vec<(&&str, &u64)> = m.iter().collect();
+    v.sort();
+    v.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")
+}
+fn map_json(m: &FxHashMap<&'static str, u64>) -> serde_json::Value { serde_json::Value::Object(m.iter().map(|(k, v)| (k.to_string(), serde_json::json!(v))).collect()) }
+
+impl PsLive {
+    /// window `w` is a live BT window (armed, ended, or its position open)
+    #[inline]
+    pub(super) fn bt_w(&self, w: u64) -> bool { self.bt.as_ref().is_some_and(|d| d.is_win(w)) }
+    /// its accounting kind ("bt1" / "bt2")
+    pub(super) fn bt_kind(&self, w: u64) -> Option<&'static str> { self.bt.as_ref().and_then(|d| d.ids.get(&w)).map(|s| KEY[s.kind]) }
+    pub(super) fn bt_spend(&self, w: u64) -> Option<u64> { self.bt.as_ref().and_then(|d| d.ids.get(&w)).map(|s| s.size) }
+    /// a BT position's exit: (its slot timer, no ms timer) and its wall-clock backstop (ms); None: not a BT window
+    pub(super) fn bt_exit(&self, w: u64) -> Option<(u64, u64)> { self.bt.as_ref().and_then(|d| d.ids.get(&w)).map(|s| (s.exit_slots, 0)) }
+    pub(super) fn bt_wall(&self, w: u64) -> Option<u64> { self.bt.as_ref().and_then(|d| d.ids.get(&w)).map(|s| ps43::st::wall_ms(s.exit_slots, self.d43.deadman_live)) }
+    /// a BT position's sell options: its own CU price when --presend-live-bt-sell-cu-price-micro is given (None: the run's sell)
+    pub(super) fn bt_sell_x(&self) -> Option<SellX> { self.bt.as_ref().and_then(|d| d.cfg.sell_cu_price).map(|p| SellX { keep: 0, cu_price: Some(p), lot: 0 }) }
+    /// the realized record's tag of a BT window: (kind, the record's field, its value)
+    pub(super) fn bt_tag(&self, w: u64) -> Option<(&'static str, &'static str, serde_json::Value)> {
+        let s = self.bt.as_ref()?.ids.get(&w)?;
+        Some((KEY[s.kind], "bt", serde_json::json!({"slot": s.cur.0, "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "states": s.states})))
+    }
+    pub(super) fn bt_rz(&self, w: u64) -> Option<crossbeam_channel::Sender<(u64, i64)>> { self.bt.as_ref().filter(|d| d.is_win(w)).map(|d| d.rz_tx.clone()) }
+    /// the last armed slot a try of live window `w` can have been signed for (disarm: its quiet slot)
+    pub(super) fn bt_hi(&self, w: u64) -> Option<u64> { self.bt.as_ref().and_then(|d| d.wins.get(&w)).map(|x| x.hi_max) }
+    /// which of our kinds has a window armed or a position on `mint` now, BT's own aside
+    pub(super) fn bt_other(&self, mint: &Pk) -> (Option<&'static str>, bool) {
+        let kind = |w: u64| if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        let armed = self.armed.get(mint).filter(|w| !self.bt_w(**w)).map(|w| kind(*w));
+        let pos = match self.pos.get(mint) { Some(p) => !self.bt_w(p.w), None => self.atas.contains_key(mint) && !self.bt.as_ref().is_some_and(|d| d.own_atas.contains(mint)) };
+        (armed, pos)
+    }
+    /// what one failed BT try costs when the feed does not show its fee (5,000 + CU limit x CU price)
+    pub(super) fn bt_fail_fee(&self) -> u64 {
+        let (cl, cp) = self.bt.as_ref().map_or((None, None), |d| (d.cfg.cu_limit, d.cfg.cu_price));
+        psfeeab::fail_fee(cl.unwrap_or(self.cfg.cu_limit), cp.unwrap_or(self.cfg.cu_price))
+    }
+
+    /// the start record and lines, the modes from the control file (nothing without the flags)
+    pub(super) fn bt_start(&mut self) {
+        let fail = self.bt_fail_fee();
+        let (run_cu, run_price, run_tip, dry) = (self.cfg.cu_limit, self.cfg.cu_price, self.cfg.tip, self.cfg.dry);
+        let ctl = self.cfg.ledger_ctl.clone();
+        let Some(d) = self.bt.as_mut() else { return };
+        if d.started { return; }
+        d.started = true;
+        d.ctl = ctl.map(|p| (p, None, Instant::now()));
+        d.pre_ctl = d.cfg.preload.as_ref().map(|p| (std::fs::metadata(p).and_then(|m| m.modified()).ok(), Instant::now()));
+        let r = serde_json::json!({"ev": "presend_live_bt_start", "kind": "bt", "cfg": d.cfg.json(), "mode": {"bt1": d.mode[0].s(), "bt2": d.mode[1].s()}, "values": d.v.json(), "cut": d.cut(), "night": d.night,
+            "loaded": d.loaded, "fail_fee": fail, "paper_try_fee": b1::FAIL_FEE, "run": {"cu_limit": run_cu, "cu_price": run_price, "tip": run_tip, "dry": dry}, "queue": QUEUE, "t": arbx::feeds::clock::now_ns()});
+        let l = format!("DIP57 BT1 / BT2 (busy-token dip pre-send): BT1 {} | BT2 {} | armed = a token <= {} slots old whose close passes the rule, for the next 2 slots; try: {} per armed slot, {:.2} SOL, fills at curve <= 0.96 x the close (price drop {}), slot deadline = the armed slot; exit: {} slots by timer | paper: +10 / +20 / +40 / next slot x 0.35 / 0.5 SOL, standard and stress, bill {} lamports a try | own thread, queue {QUEUE}, drop-and-count | control keys \"bt1\", \"bt2\": off | log{}",
+            if d.cfg.on[0] { "LOG" } else { "off (no flag)" }, match (d.cfg.on[1], d.no_model) { (false, _) => "off (no flag)".to_string(), (true, Some(c)) => format!("OFF ({c})"), (true, None) => format!("LOG (cut {})", d.cut()) },
+            b1::MAX_AGE, d.v.k, d.v.size as f64 / 1e9, b1::DROP_PRICE, d.v.exit_slots, b1::FAIL_FEE, if d.cfg.allow { " | live (interlock ON)" } else { " (live refused: no --presend-live-bt-live-allow on)" });
+        let lines = d.loaded_lines.clone();
+        let live_line = d.cfg.allow.then(|| format!("DIP57 BT LIVE is ALLOWED for this run (--presend-live-bt-live-allow on) and STARTS AT LOG: write \"bt2\": \"live\" (or \"bt1\") to the control file to send | windows <= {}, positions <= {}, tries <= {}/s | budgets PER KIND: {} fills, failed-try fees {:.3} SOL, loss {:.3} SOL, {} | pause window: {} | fees: CU limit {}, CU price {}, tip {}, lanes {}, sell CU price {} | failed try ~{fail} lamports",
+            d.v.max_windows, d.v.max_positions, d.v.tps, d.v.max_fills, d.v.fee_budget as f64 / 1e9, d.v.loss_cap as f64 / 1e9, if d.v.minutes > 0 { format!("{} min", d.v.minutes) } else { "no time limit".into() },
+            if d.night { "NOT respected (bt_night on)" } else { "respected (bt_night off)" }, d.cfg.cu_limit.map_or(format!("{run_cu} (the run's)"), |x| x.to_string()), d.cfg.cu_price.map_or(format!("{run_price} (the run's)"), |x| x.to_string()),
+            d.cfg.tip.map_or("the lane's (the run's)".to_string(), |x| format!("{x} lamports")), d.cfg.lanes.as_ref().map_or("all of the run's routes".to_string(), |x| x.join("+")), d.cfg.sell_cu_price.map_or("the run's".to_string(), |x| x.to_string())));
+        self.rec(r);
+        self.line(l);
+        for x in lines { self.line(x); }
+        if let Some(x) = live_line { self.line(x); }
+        self.bt_ctl_check(true);
+    }
+
+    // ---- the control keys ----------------------------------------------------------------------------------------------
+
+    pub(super) fn bt_ctl_check(&mut self, force: bool) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some((path, mt0, at)) = d.ctl.clone() else { return };
+        if !force && at.elapsed() < Duration::from_secs(10) { return; }
+        let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some(c) = d.ctl.as_mut() { c.2 = Instant::now(); }
+        if !force && mt == mt0 { return; }
+        if let Some(c) = d.ctl.as_mut() { c.1 = mt; }
+        let (cap, gcap) = (d.cfg.cap, d.cfg.gcap);
+        let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, cap, gcap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", cap, gcap), Err(e) => Err(e.to_string()) };
+        self.bt_ctl_apply(got, &path, force);
+    }
+
+    /// apply the parsed control keys (`first` = the start's read; the tests call it directly)
+    pub(super) fn bt_ctl_apply(&mut self, got: std::result::Result<Ctl, String>, path: &str, first: bool) {
+        let now = arbx::feeds::clock::now_ns();
+        let c = match got {
+            Err(e) => {
+                if let Some(d) = self.bt.as_mut() { d.ctl_errors += 1; }
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": "bt", "err": e, "path": path, "dip57": true, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip57: the control file REFUSED ({e}): nothing changes"));
+                return;
+            }
+            Ok(c) => c,
+        };
+        for (k, e) in &c.errs {
+            if let Some(d) = self.bt.as_mut() { d.ctl_errors += 1; }
+            self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip57": true, "t": now}));
+            self.line(format!("  PRESEND LIVE LEDGER MODES dip57: \"{k}\" REFUSED ({e}): the old value stays"));
+        }
+        let mut changed = false;
+        // the values (absent = the start flag's value; bad = the old value)
+        for (i, k) in KEYS.iter().enumerate() {
+            let Some(d) = self.bt.as_mut() else { return };
+            let (was, want) = (d.v.get(i), match c.kv[i] { Kv::Absent => d.cfg.v.get(i), Kv::Bad => d.v.get(i), Kv::Val(n) => n });
+            if want == was { continue; }
+            d.v.set(i, want); d.ctl_changes += 1; changed = true;
+            match i { 4 => d.sh.max_pos.store(want, Ordering::Relaxed), 5 => *d.sh.tps.lock().unwrap() = ps55_mh1::bucket(want), _ => {} }
+            let note = if live_key(i) && !d.cfg.allow { " (no effect without --presend-live-bt-live-allow on)" } else { "" };
+            self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip57": {*k: Vals::show(i, want)}, "was": {"dip57": {*k: Vals::show(i, was)}}, "path": path, "t": now}));
+            self.line(format!("  PRESEND LIVE LEDGER MODES dip57: {k} {} -> {} ({path}){note}", Vals::show(i, was), Vals::show(i, want)));
+        }
+        // the BT2 cut (absent = the preload's) and the pause-window exemption (absent = the start flag's)
+        if let Some(d) = self.bt.as_mut() {
+            let (was, want) = (d.cut_key, match c.cut { Kv::Absent => None, Kv::Bad => d.cut_key, Kv::Val(f) => Some(f) });
+            if want != was {
+                let (a, b) = (d.cut(), want.unwrap_or(d.pre_cut));
+                d.cut_key = want; d.ctl_changes += 1; changed = true;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip57": {KEY_CUT: b}, "was": {"dip57": {KEY_CUT: a}}, "from_key": want.is_some(), "path": path, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip57: {KEY_CUT} {a} -> {b} ({}; {path})", if want.is_some() { "the key" } else { "the preload's" }));
+            }
+        }
+        if let Some(d) = self.bt.as_mut() {
+            let (was, want) = (d.night, match c.night { Kv::Absent => d.cfg.night, Kv::Bad => d.night, Kv::Val(b) => b });
+            if want != was {
+                d.night = want; d.ctl_changes += 1;
+                let onoff = |b: bool| if b { "on" } else { "off" };
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip57": {KEY_NIGHT: onoff(want)}, "was": {"dip57": {KEY_NIGHT: onoff(was)}}, "path": path, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip57: {KEY_NIGHT} {} -> {} ({path}): live BT {} the run's pause window", onoff(was), onoff(want), if want { "does NOT respect" } else { "respects" }));
+            }
+        }
+        // the modes, per kind
+        for q in 0..2 {
+            let Some(d) = self.bt.as_ref() else { return };
+            let was = d.mode[q];
+            let asked = match c.mode[q] { Kv::Absent => M3::Log, Kv::Bad => continue, Kv::Val(m) => m };
+            // a kind without its start flag / BT2 without a model cannot be switched on
+            let cannot: Option<String> = if !d.cfg.on[q] { Some(format!("--presend-live-{} on was not given at the start", KEY[q])) } else if q == 1 && d.no_model.is_some() { Some(format!("no usable model ({})", d.no_model.unwrap_or("?"))) } else { None };
+            if let Some(why) = cannot {
+                // absent = nothing asked: silent. An explicit off is what it is
+                if matches!(c.mode[q], Kv::Val(m) if m != M3::Off) {
+                    if let Some(d) = self.bt.as_mut() { d.ctl_errors += 1; }
+                    self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": KEY[q], "err": why, "kept": was.s(), "path": path, "dip57": true, "t": now}));
+                    self.line(format!("  PRESEND LIVE LEDGER MODES dip57: \"{}\": \"{}\" REFUSED ({why}): stays {}", KEY[q], asked.s(), was.s()));
+                }
+                continue;
+            }
+            let mut want = asked;
+            let mut held: Option<String> = None;
+            if asked == M3::Live {
+                if !d.cfg.allow { held = Some("REFUSED: live needs --presend-live-bt-live-allow on at the start".into()); }
+                else if first { held = Some("HELD: it was in the control file when the run started".into()); }
+                else if let Some(why) = d.latch[q] { held = Some(format!("HELD: the {why} budget tripped")); }
+                else if q == 1 && d.model_age_h().is_some_and(|h| h > MODEL_MAX_AGE_H) { held = Some(format!("REFUSED: the model is {:.1} h old (> {MODEL_MAX_AGE_H} h); log continues", d.model_age_h().unwrap_or(0.0))); }
+                if held.is_some() { want = if was == M3::Live { M3::Log } else if was == M3::Off { M3::Log } else { was }; }
+            }
+            let allow = d.cfg.allow;
+            if let Some(d) = self.bt.as_mut() { if asked != M3::Live { d.latch[q] = None; } else if first && allow { d.latch[q] = Some("start"); } }
+            if let Some(why) = &held {
+                // said once per change of the file (the latch keeps it held; the line is not repeated while nothing changes)
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": KEY[q], "err": format!("live {why}"), "kept": want.s(), "path": path, "dip57": true, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip57: \"{}\": \"live\" is {why}: stays {}{}", KEY[q], want.s(), if allow { " (write \"log\", then \"live\" again to go live)" } else { "" }));
+                if let Some(d) = self.bt.as_mut() { d.ctl_errors += 1; }
+            }
+            if want == was { continue; }
+            self.bt_set_mode(q, want, was, path, None);
+            changed = true;
+            if want == M3::Live { self.bt_budget_check(); }
+        }
+        if changed { self.bt_push_p(); }
+    }
+
+    /// the worker's values after a change
+    fn bt_push_p(&mut self) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let p = d.p();
+        d.send(Msg::Set(p));
+    }
+
+    /// kind `q`'s mode now (`by`: a budget's name when it switched itself back)
+    fn bt_set_mode(&mut self, q: usize, want: M3, was: M3, path: &str, by: Option<&'static str>) {
+        let now = arbx::feeds::clock::now_ns();
+        let Some(d) = self.bt.as_mut() else { return };
+        d.mode[q] = want;
+        let live = want == M3::Live;
+        d.live_since[q] = live.then(Instant::now);
+        d.sh.live[q].store(live, Ordering::SeqCst);
+        d.ctl_changes += 1;
+        // leaving live: this kind's armed windows end (tries in flight resolve as any; open positions exit as usual)
+        let ids: Vec<u64> = if live { Vec::new() } else { d.wins.iter().filter(|(_, w)| w.kind == q).map(|(k, _)| *k).collect() };
+        let mut r = serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip57": {KEY[q]: want.s()}, "was": {"dip57": {KEY[q]: was.s()}}, "path": path, "t": now});
+        if let Some(b) = by { r["by"] = "budget".into(); r["budget"] = b.into(); }
+        self.rec(r);
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip57: {} {} -> {} ({}){}", KEY[q], was.s(), want.s(), by.map_or(path.to_string(), |b| format!("by itself: the {b} budget")),
+            if live { format!(" | LIVE: real {} tries are sent now", KEY[q].to_uppercase()) } else if was == M3::Live { format!(" | nothing more is sent for {}; its open positions finish their exit", KEY[q].to_uppercase()) } else { String::new() }));
+        for id in ids { self.disarm(id, "bt_mode"); }
+        if by.is_some() { self.bt_push_p(); }
+    }
+
+    /// the budgets, per kind (tick, after a fill / a failed try / a realized result): reached -> that kind back to LOG by itself
+    pub(super) fn bt_budget_check(&mut self) {
+        for q in 0..2 {
+            let Some(d) = self.bt.as_ref() else { return };
+            if d.mode[q] != M3::Live { continue; }
+            let Some((why, what)) = d.budget_hit(q) else { continue };
+            let v = d.v;
+            let s = &d.st[q];
+            let (fills, fee, rz, est) = (s.fills, s.fee_failed, s.realized, s.est);
+            if let Some(d) = self.bt.as_mut() { d.latch[q] = Some(why); d.st[q].trips += 1; }
+            let name = KEY[q].to_uppercase();
+            self.rec(serde_json::json!({"ev": "presend_live_bt_budget", "kind": KEY[q], "budget": why, "what": what, "fills": fills, "fee_failed": fee, "realized": rz, "realized_est": est, "limits": v.json(),
+                "t": arbx::feeds::clock::now_ns()}));
+            self.line(format!("  PRESEND LIVE {name} BUDGET REACHED ({why}: {what}): {name} goes back to LOG by itself; its open positions finish their exit. To continue: raise that budget's key, write \"{}\": \"log\", then \"live\"", KEY[q]));
+            self.bt_set_mode(q, M3::Log, M3::Live, "budget", Some(why));
+            self.alert(arbx::alerts::Level::Warning, "dip_bt_budget", KEY[q], "⏸️", &format!("{name} back to LOG: a budget was reached"), arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what)
+                .kv("fills", fills.to_string()).kv("failed-try fees", format!("{:.4} SOL", fee as f64 / 1e9)).kv("realized", format!("{:+.4} SOL", rz as f64 / 1e9)));
+        }
+    }
+
+    /// the preload file changed: a usable one replaces the model and BT1's numbers; a refused one changes nothing
+    fn bt_preload_check(&mut self) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(path) = d.cfg.preload.clone() else { return };
+        let Some((mt0, at)) = d.pre_ctl else { return };
+        if at.elapsed() < Duration::from_secs(10) { return; }
+        let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        d.pre_ctl = Some((mt, Instant::now()));
+        if mt == mt0 || mt.is_none() { return; }
+        let l = load_preload(Some(&path), unix_now());
+        let now = arbx::feeds::clock::now_ns();
+        if l.no_model.is_some() && d.no_model.is_none() {
+            let line = format!("  DIP57 BT PRELOAD CHANGED on disk and is NOT usable ({}): the model in use stays", l.json["err"].as_str().unwrap_or("?"));
+            self.rec(serde_json::json!({"ev": "presend_live_bt_preload", "kind": "bt", "ok": false, "loaded": l.json, "kept": true, "t": now}));
+            self.line(line);
+            return;
+        }
+        let was_none = d.no_model.is_some();
+        d.no_model = l.no_model; d.built = l.built; d.pre_cut = l.cut; d.loaded = l.json.clone();
+        // BT2 gets its model for the first time: its mode follows the control key again (log unless it says otherwise)
+        if was_none && l.no_model.is_none() && d.cfg.on[1] { d.mode[1] = M3::Log; }
+        let (m, bt1, built) = (l.model, l.bt1, l.built);
+        d.send(Msg::Model(Box::new((m, bt1, built))));
+        self.rec(serde_json::json!({"ev": "presend_live_bt_preload", "kind": "bt", "ok": true, "loaded": l.json, "t": now}));
+        for x in l.lines { self.line(format!("  DIP57 BT PRELOAD RELOADED: {x}")); }
+        self.bt_push_p();
+    }
+
+    // ---- the feed ------------------------------------------------------------------------------------------------------
+
+    /// EVERY ARRIVAL (on_arrival): our own slot clock's changes; the executed feed entering a new slot = the bt thread's clock
+    #[inline]
+    pub(super) fn bt_arrival(&mut self, a: &arbx::feeds::Arrival, slot_now: u64) {
+        let Some(d) = self.bt.as_mut() else { return };
+        if slot_now > d.slot_now {
+            d.slot_now = slot_now;
+            d.slot_t.push_back((slot_now, arbx::fast::mono_ns()));
+            if d.slot_t.len() > 8 { d.slot_t.pop_front(); }
+        }
+        if a.executed.is_none() || a.slot <= d.exec_clock { return; }
+        d.exec_clock = a.slot;
+        d.sh.exec_slot.store(a.slot, Ordering::Relaxed);
+        // how long after the slot started on our own clock the executed feed got here (0: the executed feed was first)
+        let now = arbx::fast::mono_ns();
+        let wait = d.slot_t.iter().find(|x| x.0 >= a.slot).map_or(0.0, |x| now.saturating_sub(x.1) as f64 / 1e6);
+        d.send(Msg::Clock { slot: a.slot, t_ns: a.t_rx, wait_ms: wait as f32 });
+        // the tokens past the age leave the set
+        while d.young_q.front().is_some_and(|q| q.0 + b1::MAX_AGE < a.slot) { if let Some((s, m)) = d.young_q.pop_front() { if d.young.get(&m).is_some_and(|x| x.0 == s) { d.young.remove(&m); } } }
+    }
+
+    /// ONE EXECUTED TX (on_exec): the creates, the followed tokens' trades (queued for the bt thread, never a wait); a live window's
+    /// cut / cross; the thread's plans
+    #[inline]
+    pub(super) fn bt_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        let Some(d) = self.bt.as_mut() else { return };
+        if x.ok {
+            for c in &x.creates {
+                if d.young.contains_key(&c.mint) { continue; }
+                d.young.insert(c.mint, (a.slot, launch_of(&c.mint))); d.young_q.push_back((a.slot, c.mint));
+                d.send(Msg::Create { mint: c.mint, slot: a.slot });
+            }
+            if !x.trades.is_empty() {
+                let bt = if a.t_rx > 1_000_000_000_000_000_000 { a.t_rx / 1_000_000_000 } else { unix_now() };
+                for k in 0..x.trades.len() {
+                    let e = &x.trades[k];
+                    let Some(d) = self.bt.as_mut() else { return };
+                    if e.vsol == 0 || !d.young.contains_key(&e.mint) { continue; }
+                    d.fed += 1;
+                    d.send(Msg::Trade(b1::Tr { slot: a.slot, idx: x.index as u32, k: k as u16, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, bt, fr: b1::fee_rate(e.fbps, e.cbps), t_ns: a.t_rx }));
+                    if !d.by_mint.is_empty() { self.bt_live_trade(a.slot, x.index as u32, e); }
+                }
+            }
+        }
+        let Some(d) = self.bt.as_ref() else { return };
+        if !d.up_rx.is_empty() { self.bt_ups(Some(launch_of), reactive_open); }
+    }
+
+    /// a trade of a token with a live window: in an armed slot -> the window ends with that slot (and the cross is noted); of the
+    /// state's own slot or older (a late delivery) -> the reference is stale: no try until the thread's new plan
+    fn bt_live_trade(&mut self, slot: u64, idx: u32, e: &arbx::dip::TradeEvent) {
+        if e.user == self.user { return; }
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(&id) = d.by_mint.get(&e.mint) else { return };
+        let Some(w) = d.wins.get_mut(&id) else { return };
+        let mut set_hi: Option<u64> = None;
+        if slot <= w.s {
+            if w.hi != 0 { w.hi = 0; set_hi = Some(0); }
+        } else if slot >= w.lo && slot <= w.hi {
+            if (e.vsol as f64) <= w.lim {
+                if let Some(s) = d.ids.get_mut(&id) {
+                    if !s.units.iter().any(|u| u.s == w.s) && s.units.len() < 16 {
+                        s.units.push(Unit { s: w.s, arm: s.cur.1, score: s.cur.2, rf: w.rf, cross: Some((slot, idx, e.user, e.vsol)), lands: Vec::new(), paper: None, at: Instant::now(), fill: false });
+                        d.st[w.kind].crossed += 1;
+                        if !d.pend.contains(&id) { d.pend.push_back(id); }
+                    }
+                }
+            }
+            if w.hi > slot { w.hi = slot; set_hi = Some(slot); }
+        }
+        if let Some(h) = set_hi {
+            if let Some(b) = self.sh.wins.lock().unwrap().iter_mut().find(|s| s.id == id).and_then(|s| s.bt.as_mut()) { b.hi = h; }
+        }
+    }
+
+    /// the bt thread's messages: plans (the record's live half; a live arm / update when a rule that armed the state is live and
+    /// nothing blocks it), cancels, paper records of our live windows
+    pub(super) fn bt_ups(&mut self, launch_of: Option<&dyn Fn(&Pk) -> Option<Launch>>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        loop {
+            let Some(d) = self.bt.as_mut() else { return };
+            let Ok(u) = d.up_rx.try_recv() else { return };
+            match u {
+                b1::Up::Plan(p) => self.bt_plan(p, launch_of, reactive_open),
+                b1::Up::Cancel { mint, s, .. } => {
+                    let Some(&id) = d.by_mint.get(&mint) else { continue };
+                    let Some(w) = d.wins.get_mut(&id).filter(|w| w.s == s) else { continue };
+                    w.hi = 0;
+                    *d.st[w.kind].skips.entry("late_state").or_default() += 1;
+                    if let Some(b) = self.sh.wins.lock().unwrap().iter_mut().find(|x| x.id == id).and_then(|x| x.bt.as_mut()) { b.hi = 0; }
+                }
+                b1::Up::Paper { s, w, rec, .. } => { if let Some(u) = d.ids.get_mut(&w).and_then(|st| st.units.iter_mut().find(|u| u.s == s)) { u.paper = Some(*rec); } }
+            }
+        }
+    }
+
+    /// ONE ARMED STATE from the bt thread: what the main loop knows about the token (the record's `armed_other`, `other_pos`,
+    /// `launch`, `bl`), and the live window when a live rule armed it
+    fn bt_plan(&mut self, p: b1::Plan, launch_of: Option<&dyn Fn(&Pk) -> Option<Launch>>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        let (kind, own, mut launch, modes) = {
+            let Some(d) = self.bt.as_mut() else { return };
+            d.notes += 1;
+            let m = d.mode;
+            let kind = if p.arm[1] && m[1] == M3::Live { Some(1usize) } else if p.arm[0] && m[0] == M3::Live { Some(0) } else { None };
+            (kind, d.by_mint.get(&p.mint).copied(), d.young.get(&p.mint).and_then(|x| x.1.clone()), m)
+        };
+        if launch.is_none() {
+            if let Some(f) = launch_of {
+                launch = f(&p.mint);
+                if let (Some(l), Some(y)) = (launch.as_ref(), self.bt.as_mut().and_then(|d| d.young.get_mut(&p.mint))) { y.1 = Some(l.clone()); }
+            }
+        }
+        // an account of ours that BT opened and that is gone again is no longer "ours"
+        if !self.atas.contains_key(&p.mint) && !self.pos.contains_key(&p.mint) { if let Some(d) = self.bt.as_mut() { d.own_atas.remove(&p.mint); } }
+        let (armed_other, other_pos) = self.bt_other(&p.mint);
+        let lwhy = psrearm::launch_refusal(launch.as_ref(), self.allow_holder);
+        let blh = if self.bl.is_some() { self.bl_hit(&p.mint, &self.user, "bt", Some(0)) } else { None };
+        let bl = blh.as_ref().map(|h| format!("{}:{}", h.1, &b58(&h.0)[..8]));
+        let mut live_skip: Option<&'static str> = None;
+        let mut w_id: Option<u64> = None;
+        match kind {
+            Some(k) => {
+                if let Some(d) = self.bt.as_mut() { d.st[k].plans += 1; }
+                match self.bt_block(&p, own, lwhy, blh.is_some(), reactive_open) {
+                    Some(why) => {
+                        live_skip = Some(why);
+                        if let Some(d) = self.bt.as_mut() { *d.st[k].skips.entry(why).or_default() += 1; }
+                        // the live window standing on the token's earlier state ends with what blocks the new one
+                        if let Some(id) = own { self.disarm(id, why); }
+                    }
+                    None => w_id = Some(match own { Some(id) => { self.bt_update(id, &p, k); id } None => self.bt_arm(&p, k, launch.clone().expect("checked: a launch refusal otherwise")) }),
+                }
+            }
+            // no live rule arms this state (any more): a live window on the token's earlier state ends
+            None => { if let Some(id) = own { self.disarm(id, "bt_mode"); } }
+        }
+        let note = b1::Note { armed_other, other_pos, launch: lwhy, bl, live_skip, w: w_id, mode: [modes[0].s(), modes[1].s()] };
+        if let Some(d) = self.bt.as_mut() { d.send(Msg::Note(Box::new((p.mint, p.s, note)))); }
+    }
+
+    /// what keeps an armed state from a live window now (None: it arms / its window is updated)
+    fn bt_block(&mut self, p: &b1::Plan, own: Option<u64>, lwhy: Option<&'static str>, bl: bool, reactive_open: &dyn Fn(&Pk) -> bool) -> Option<&'static str> {
+        let d = self.bt.as_ref()?;
+        let (night, v) = (d.night, d.v);
+        let (n_wins, open_pos) = (d.wins.len() as u64, d.sh.open_pos.load(Ordering::Relaxed));
+        if self.sh.cur_slot() > p.hi { return Some("bt_late"); }
+        if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
+        if breaker_paused(&self.sh) { return Some("breaker"); }
+        // the run's pause window, as every kind (unless bt_night is on); asked without counting into the T2 skips
+        if !night && self.paused47_peek() { return Some("pause_window"); }
+        let mint = &p.mint;
+        // one position per token across all kinds: the kind that is there keeps it
+        if self.armed.get(mint).is_some_and(|id| Some(*id) != own) { return Some("blocked_armed"); }
+        if self.pos.contains_key(mint) || self.free_at.get(mint).is_some_and(|f| Instant::now() < *f) { return Some("blocked_position"); }
+        if self.atas.contains_key(mint) { return Some("blocked_ata_open"); }
+        // a try of another window of this token can still land at or after this window's first armed slot (a BT try's deadline is
+        // its own armed slot: an earlier BT window never reaches the next one)
+        if own.is_none() && self.quiet.get(mint).is_some_and(|&q| q >= p.lo) { return Some("blocked_inflight"); }
+        if reactive_open(mint) { return Some("reactive_position"); }
+        if let Some(w) = lwhy { return Some(w); }
+        if bl && self.d43.g.blocklist_arm { return Some("blocklist"); }
+        // BT's own caps last (the token's own reasons above say more)
+        if own.is_none() && n_wins >= v.max_windows { return Some("bt_cap_windows"); }
+        if open_pos >= v.max_positions { return Some("bt_cap_positions"); }
+        None
+    }
+
+    fn bt_w_of(&self, p: &b1::Plan, k: usize) -> Option<BtW> {
+        let d = self.bt.as_ref()?;
+        Some(BtW { kind: k as u8, s: p.s, lo: p.lo, hi: p.hi, rf: (p.ref_vsol, p.ref_vtok), size: d.v.size, prio: (p.arm[1], (p.score.unwrap_or(-1.0) * 1e12) as i64), sh: d.sh.clone() })
+    }
+
+    /// ARM a live BT window now: the sender's window, the probe's window, its record
+    fn bt_arm(&mut self, p: &b1::Plan, k: usize, launch: Launch) -> u64 {
+        self.wid += 1;
+        let id = self.wid;
+        let st_ns = arbx::fast::mono_ns();
+        let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
+        let now = arbx::feeds::clock::now_ns();
+        let slot = self.sh.cur_slot();
+        let blk = self.bl_send_hit(&p.mint);
+        let Some(bw) = self.bt_w_of(p, k) else { return id };
+        let open: FxHashSet<u64> = self.pos.values().map(|x| x.w).collect();
+        let Some(d) = self.bt.as_mut() else { return id };
+        let v = d.v;
+        d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * 0.96 });
+        d.by_mint.insert(p.mint, id);
+        d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), units: Vec::new(),
+            end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None });
+        d.ids_q.push_back(id);
+        // old stories go; never one that is armed, waits for its comparison record or holds a position
+        let mut tries = 0;
+        while d.ids_q.len() > IDS && tries < 64 {
+            tries += 1;
+            let Some(o) = d.ids_q.pop_front() else { break };
+            if d.wins.contains_key(&o) || d.pend.contains(&o) || open.contains(&o) { d.ids_q.push_back(o); continue; }
+            d.ids.remove(&o);
+        }
+        d.st[k].armed += 1;
+        self.launches.insert(p.mint, launch.clone());
+        // no T2 / re-arm filter state on this window: no FP-NOBOT cell, no fee arm, no bot depth copy, no holder floors, no fleet /
+        // rival snapshot. The global rules stay (send_gate, the caps, the deadline, the ATA guard, the per-send blocklist)
+        self.sh.wins.lock().unwrap().push(SWin { id, mint: p.mint, launch, st_ns, stop_ns: u64::MAX, en_slot: p.hi + 1, vsol: p.ref_vsol, vtok: p.ref_vtok, fr: p.fr, pos: (p.s, p.idx, 0), pace: pl::Pace::new(st_ns, v.k, slot_ns), n: 0,
+            done: false, spend: v.size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: Some(bw) });
+        self.armed.insert(p.mint, id);
+        self.f47_arm(id);
+        self.tapes.entry(p.mint).or_insert_with(|| (VecDeque::new(), 0));
+        let user = self.user;
+        self.wins.insert(id, Win { id, mint: p.mint, whale: user, trig_slot: p.s, en_slot: p.hi + 1, armed_at: Instant::now(), stop_at: None, sent: 0, resolved: 0, unseen: 0,
+            last_deadline: 0, disarmed: None, filled: false, checked: false, quiet: 0, qj: None, qkey: None, q_others: None, dl: None, excl: Vec::new() });
+        self.rec(serde_json::json!({"ev": "presend_live_bt_arm", "kind": KEY[k], "w": id, "mint": b58(&p.mint), "state": p.s, "idx": p.idx, "arm": {"bt1": p.arm[0], "bt2": p.arm[1]}, "score": p.score, "armed": [p.lo, p.hi], "slot": slot,
+            "ref": {"vsol": p.ref_vsol, "vtok": p.ref_vtok}, "size": v.size, "k": v.k, "exit_slots": v.exit_slots, "fr": p.fr, "upd": p.upd, "t": now}));
+        id
+    }
+
+    /// the token's next armed state while its live window is still up: the window moves on in place (new reference, new slots; the
+    /// first try of the new slot goes at once)
+    fn bt_update(&mut self, id: u64, p: &b1::Plan, k: usize) {
+        let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
+        let blk = self.bl_send_hit(&p.mint);
+        let Some(bw) = self.bt_w_of(p, k) else { return };
+        let Some(d) = self.bt.as_mut() else { return };
+        let v = d.v;
+        if let Some(w) = d.wins.get_mut(&id) { w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * 0.96; }
+        if let Some(s) = d.ids.get_mut(&id) { s.kind = k; s.states += 1; s.size = v.size; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)); }
+        d.st[k].updates += 1;
+        if let Some(s) = self.sh.wins.lock().unwrap().iter_mut().find(|s| s.id == id) {
+            s.vsol = p.ref_vsol; s.vtok = p.ref_vtok; s.fr = p.fr; s.pos = (p.s, p.idx, 0); s.en_slot = p.hi + 1; s.spend = v.size; s.blk = blk;
+            s.pace = pl::Pace::new(arbx::fast::mono_ns(), v.k, slot_ns);
+            s.bt = Some(bw);
+        }
+        if let Some(w) = self.wins.get_mut(&id) { w.en_slot = p.hi + 1; w.trig_slot = p.s; }
+    }
+
+    /// a T2 / wide trigger arms on `mint`, a re-arm check runs on it, or PD7 arms it: an armed BT window gives the token up
+    pub(super) fn bt_take_over(&mut self, mint: &Pk) {
+        let Some(d) = self.bt.as_ref() else { return };
+        if let Some(&id) = d.by_mint.get(mint) { if self.armed.get(mint) == Some(&id) { self.disarm(id, "superseded"); } }
+    }
+
+    /// disarm(): a BT window ended: its record's part (None: not one)
+    pub(super) fn bt_end(&mut self, id: u64, why: &'static str) -> Option<(&'static str, serde_json::Value)> {
+        let d = self.bt.as_mut()?;
+        let w = d.wins.remove(&id)?;
+        if d.by_mint.get(&w.mint) == Some(&id) { d.by_mint.remove(&w.mint); }
+        let s = d.ids.get_mut(&id)?;
+        s.end = Some(why); s.ended = Some(Instant::now());
+        *d.st[s.kind].ends.entry(why).or_default() += 1;
+        if !s.units.is_empty() && !d.pend.contains(&id) { d.pend.push_back(id); }
+        Some((KEY[s.kind], serde_json::json!({"state": w.s, "armed": [w.lo, w.hi], "states": s.states, "end": why, "crosses": s.units.len()})))
+    }
+
+    // ---- the tries -----------------------------------------------------------------------------------------------------
+
+    /// drain_atts: a registered BT try (its own counts; the T2 per-path / per-client counts never see it)
+    pub(super) fn bt_att(&mut self, a: &Att) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(s) = d.ids.get_mut(&a.w) else { return };
+        s.sent += 1;
+        d.st[s.kind].per_path.entry(a.path.clone()).or_default()[0] += 1;
+    }
+
+    /// resolve(): a BT try's result (its own counts)
+    pub(super) fn bt_resolved(&mut self, att: &Att, res: &str) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(s) = d.ids.get_mut(&att.w) else { return };
+        *s.results.entry(res.to_string()).or_default() += 1;
+        let st = &mut d.st[s.kind];
+        *st.landed.entry(res.to_string()).or_default() += 1;
+        let c = st.per_path.entry(att.path.clone()).or_default();
+        if res == "ok" { c[1] += 1; } else if res != "unseen" { c[2] += 1; }
+    }
+
+    /// on_arrival: a landed FAILED BT try's fee (its kind's own budget; never the run's 24 h fee budget)
+    pub(super) fn bt_failed(&mut self, w: u64, fee: u64) {
+        if let Some(d) = self.bt.as_mut() { if let Some(k) = d.ids.get(&w).map(|s| s.kind) { d.st[k].fee_failed += fee; } }
+        self.bt_budget_check();
+    }
+
+    /// who traded the token between the crossing trade and our tx (the tape): the record's "behind"
+    fn bt_behind(&self, mint: &Pk, cross: (u64, u32), ours: (u64, u32)) -> serde_json::Value {
+        let Some((tp, _)) = self.tapes.get(mint) else { return serde_json::Value::Null };
+        let (mut buys, mut sells, mut first): (u32, u32, Vec<serde_json::Value>) = (0, 0, Vec::new());
+        let mut seen: FxHashSet<(u64, u32, i32)> = FxHashSet::default();
+        let mut v: Vec<&pl::Trade> = tp.iter().filter(|t| (t.s, t.i) > cross && (t.s, t.i) < ours && t.user != self.user).collect();
+        v.sort_by_key(|t| t.pos());
+        for t in v {
+            if !seen.insert(t.pos()) { continue; }
+            if t.buy { buys += 1; } else { sells += 1; }
+            if first.len() < 6 { first.push(serde_json::json!({"slot": t.s, "idx": t.i, "user": b58(&t.user)[..8].to_string(), "buy": t.buy, "sol": t.sol})); }
+        }
+        serde_json::json!({"n": buys + sells, "buys": buys, "sells": sells, "first": first})
+    }
+
+    /// tick: a BT try's landing record: its kind, the armed slot it was signed for, where it landed against the crossing sell
+    pub(super) fn bt_land_rec(&mut self, r: &mut serde_json::Value, l: &Land) {
+        let Some(kind) = self.bt_kind(l.att.w) else { return };
+        r["kind"] = kind.into();
+        let mut j = serde_json::json!({"armed_slot": l.att.deadline, "spend": l.att.x46.spend, "ref_vsol": l.att.x46.sv, "ref_vtok": l.att.x46.st});
+        let cross = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == l.att.deadline))).and_then(|u| u.cross);
+        if let (Some(c), Some(idx), true) = (cross, l.idx, l.res != "unseen") {
+            j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
+            j["slots_after_cross"] = (l.slot as i64 - c.0 as i64).into();
+            if l.slot == c.0 { j["pos_after_cross"] = (idx as i64 - c.1 as i64).into(); }
+            if (l.slot, idx as u32) > (c.0, c.1) { j["behind"] = self.bt_behind(&l.att.mint, (c.0, c.1), (l.slot, idx as u32)); }
+        }
+        r["bt"] = j.clone();
+        let (n, res, slot, idx, path, dl) = (l.att.n, l.res.clone(), l.slot, l.idx, l.att.path.clone(), l.att.deadline);
+        if let Some(u) = self.bt.as_mut().and_then(|d| d.ids.get_mut(&l.att.w)).and_then(|s| s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == dl))) {
+            if u.lands.len() < 12 { j["n"] = n.into(); j["res"] = res.into(); j["slot"] = slot.into(); j["idx"] = idx.into(); j["path"] = path.into(); u.lands.push(j); }
+        }
+    }
+
+    // ---- the position --------------------------------------------------------------------------------------------------
+
+    /// fill_inner: a BT try filled (its kind's own counts; the story's fill)
+    pub(super) fn bt_fill(&mut self, att: &Att, t: &pl::Trade, fee: u64, window_open: bool) -> Option<(&'static str, serde_json::Value)> {
+        if !self.bt_w(att.w) { return None; }
+        let cross = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline))).and_then(|u| u.cross);
+        let behind = cross.filter(|c| (t.s, t.i) > (c.0, c.1)).map(|c| self.bt_behind(&t.mint, (c.0, c.1), (t.s, t.i)));
+        let d = self.bt.as_mut()?;
+        d.own_atas.insert(t.mint);
+        let s = d.ids.get_mut(&att.w)?;
+        let st = &mut d.st[s.kind];
+        st.fills += 1; st.fee_fills += fee; st.tips += att.tip;
+        if !window_open { st.late_fills += 1; }
+        let entry = t.sol as f64 / (t.tok as f64).max(1.0);
+        let mut j = serde_json::json!({"state": s.cur.0, "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "armed_slot": att.deadline, "slot": t.s, "idx": t.i, "tokens": t.tok, "sol_in": t.sol, "p_entry": entry,
+            "vsol_pre": if t.buy { t.vsol.saturating_sub(t.sol) } else { t.vsol }, "ref_vsol": att.x46.sv, "min_out": att.min_out, "limit_p": att.lim, "exit_slots": s.exit_slots, "path": att.path, "tip": att.tip, "fee": fee});
+        match cross {
+            Some(c) => {
+                j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
+                j["slots_after_cross"] = (t.s as i64 - c.0 as i64).into();
+                if t.s == c.0 { j["pos_after_cross"] = (t.i as i64 - c.1 as i64).into(); st.same_slot += 1; st.pos_sum += (t.i as u64).saturating_sub(c.1 as u64); st.pos_n += 1; } else { st.later_slot += 1; }
+            }
+            // the crossing trade was not seen before our fill (it can still arrive): the fill gets its own unit
+            None => { if t.s > att.deadline { st.later_slot += 1; } else { st.same_slot += 1; } }
+        }
+        if let Some(b) = behind { j["behind"] = b; }
+        s.fill = Some(j.clone());
+        let state = att.x46.sv;
+        match s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline) || u.rf.0 == state) {
+            Some(u) => u.fill = true,
+            None => s.units.push(Unit { s: s.cur.0, arm: s.cur.1, score: s.cur.2, rf: (att.x46.sv, att.x46.st), cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true }),
+        }
+        let kind = KEY[s.kind];
+        if !d.pend.contains(&att.w) { d.pend.push_back(att.w); }
+        Some((kind, j))
+    }
+
+    /// the cap's count for the sender (after a fill / a close)
+    pub(super) fn bt_pos_sync(&mut self) {
+        let Some(d) = self.bt.as_ref() else { return };
+        let n = self.pos.values().filter(|p| d.is_win(p.w)).count() as u64;
+        d.sh.open_pos.store(n, Ordering::Relaxed);
+    }
+
+    /// exit(): a BT position's exit decision
+    pub(super) fn bt_exit_note(&mut self, w: u64, why: &'static str, slot: u64, val: f64, held: i64) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(s) = d.ids.get_mut(&w) else { return };
+        *d.st[s.kind].exits.entry(why).or_default() += 1;
+        if s.exit.is_none() { s.exit = Some(serde_json::json!({"why": why, "slot": slot, "slots_held": held, "value": if val.is_nan() { serde_json::Value::Null } else { serde_json::json!(val) }})); }
+    }
+
+    /// close_pos: a BT position is done: its kind's counts, the fast loss estimate (the feed's curve P&L less the buys' fees and tips)
+    pub(super) fn bt_close(&mut self, p: &PPos, sold: bool) {
+        if !self.bt_w(p.w) { return; }
+        let est = p.curve_pnl().map(|c| c - p.fees() as i64 - p.tips() as i64);
+        let j = serde_json::json!({"result": if sold { "sold" } else { "UNSOLD" }, "curve_pnl": p.curve_pnl(), "sol_in": p.sol_in(), "sol_out": (!p.sell_lands.is_empty()).then(|| p.sol_out()), "sell_land": p.sell_lands.last(),
+            "sell_slot": p.sell_lands.last().map(|x| x.0), "sell_slots_after_fill": p.sell_lands.last().map(|x| x.0 as i64 - p.land.0 as i64), "rounds": p.round, "sells": p.sells.len(), "held_s": p.opened.elapsed().as_secs_f64(),
+            "fees": p.fees(), "tips": p.tips()});
+        if let Some(d) = self.bt.as_mut() {
+            if let Some(s) = d.ids.get_mut(&p.w) {
+                let st = &mut d.st[s.kind];
+                st.closed += 1;
+                if !sold { st.unsold += 1; }
+                // an UNSOLD position counts at its whole cost until its realized result is in
+                st.est += est.unwrap_or(-(p.sol_in() as i64));
+                s.close = Some(j); s.closed = Some(Instant::now());
+            }
+        }
+        self.bt_pos_sync();
+        self.bt_budget_check();
+    }
+
+    /// a real fill of ANOTHER kind on a followed token (the paper record's `other_fill`)
+    pub(super) fn bt_our_fill(&mut self, mint: &Pk, slot: u64, w: u64) {
+        if self.bt.is_none() || self.bt_w(w) { return; }
+        let kind = if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        let Some(d) = self.bt.as_mut() else { return };
+        if d.young.contains_key(mint) { d.send(Msg::OurFill { mint: *mint, slot, kind }); }
+    }
+
+    // ---- tick / status / finish ----------------------------------------------------------------------------------------
+
+    /// tick: the control keys, the preload's file, the thread's messages, the realized results, the budgets, the comparison records
+    pub(super) fn bt_tick(&mut self) {
+        if self.bt.is_none() { return; }
+        self.bt_ctl_check(false);
+        self.bt_preload_check();
+        if self.bt.as_ref().is_some_and(|d| !d.up_rx.is_empty()) { self.bt_ups(None, &|_| false); }
+        if let Some(d) = self.bt.as_mut() {
+            while let Ok((w, pnl)) = d.rz_rx.try_recv() {
+                let Some(s) = d.ids.get_mut(&w) else { continue };
+                let st = &mut d.st[s.kind];
+                st.realized += pnl; st.realized_n += 1;
+                if pnl > 0 { st.wins += 1; }
+                s.realized = Some(s.realized.unwrap_or(0) + pnl);
+            }
+        }
+        self.bt_pos_sync();
+        self.bt_budget_check();
+        self.bt_cmp(false);
+    }
+
+    /// the comparison records of the crossed / filled states whose story is complete (`all`: the run's end)
+    fn bt_cmp(&mut self, all: bool) {
+        let mut out: Vec<serde_json::Value> = Vec::new();
+        if let Some(d) = self.bt.as_mut() {
+            let mut keep = VecDeque::new();
+            while let Some(id) = d.pend.pop_front() {
+                let Some(s) = d.ids.get_mut(&id) else { continue };
+                let old = |t: Option<Instant>, secs: u64| t.is_some_and(|t| t.elapsed() >= Duration::from_secs(secs));
+                let (realized, closed, kind, size) = (s.realized, s.closed, s.kind, s.size);
+                let sz = if size >= 425_000_000 { "0.50" } else { "0.35" };
+                let mut left = Vec::new();
+                for u in std::mem::take(&mut s.units) {
+                    let ready = all || if u.fill { (realized.is_some() && u.paper.is_some()) || old(closed, 60) } else { u.paper.is_some() || u.at.elapsed() >= Duration::from_secs(30) };
+                    if !ready { left.push(u); continue; }
+                    let fill = if u.fill { s.fill.clone() } else { None };
+                    let cells = u.paper.as_ref().map(|p| p["cells"].clone());
+                    // the paper cell our fill is nearest to: the first row at least as far behind the dump as we landed (a later slot: "next")
+                    let near_row = fill.as_ref().map(|f| match f["pos_after_cross"].as_i64() { Some(p) if p >= 0 => b1::ROWS.iter().find(|r| **r >= 0 && **r as i64 >= p).copied().unwrap_or(40), _ => -1 });
+                    let c20 = cells.as_ref().map(|c| c[format!("20|{sz}")].clone());
+                    let near = match (near_row, cells.as_ref()) { (Some(r), Some(c)) => { let mut x = c[format!("{r}|{sz}")].clone(); x["row"] = r.into(); Some(x) } _ => None };
+                    let st = &mut d.st[kind];
+                    if let Some(c) = c20.as_ref().filter(|c| c["fill"] == true) { st.paper_fills += 1; st.paper_pnl += c["pnl"].as_f64().unwrap_or(0.0); }
+                    let vs = match (&fill, &near) {
+                        (Some(f), Some(n)) if n["fill"] == true => Some(serde_json::json!({"tokens_ratio": f["tokens"].as_f64().unwrap_or(0.0) / n["tokens"].as_f64().unwrap_or(1.0).max(1.0),
+                            "vsol_at_fill_live": f["vsol_pre"].as_f64().map(|v| v / 1e9), "vsol_at_fill_paper": n["vsol"], "realized_sol": realized.map(|x| x as f64 / 1e9), "paper_pnl": n["pnl"],
+                            "paper_net": n["pnl"].as_f64().map(|x| x - b1::TRIP_FEE as f64 / 1e9), "paper_exit_slot": n["exit_slot"]})),
+                        _ => None,
+                    };
+                    out.push(serde_json::json!({"ev": "presend_live_bt_cmp", "kind": KEY[kind], "w": id, "mint": b58(&s.mint), "slot": u.s, "arm": {"bt1": u.arm[0], "bt2": u.arm[1]}, "score": u.score, "ref_vsol": u.rf.0,
+                        "lim_vsol": (u.rf.0 as f64 * 0.96) as u64, "size": size, "k": s.k, "exit_slots": s.exit_slots, "t_arm": s.t_arm, "end": s.end,
+                        "cross": u.cross.map(|c| serde_json::json!({"slot": c.0, "idx": c.1, "user": b58(&c.2), "vsol": c.3})), "tries": {"sent_window": s.sent, "results_window": s.results, "lands": u.lands},
+                        "filled": u.fill, "fill": fill, "exit": if u.fill { s.exit.clone() } else { None }, "close": if u.fill { s.close.clone() } else { None }, "realized": if u.fill { realized } else { None },
+                        "realized_sol": if u.fill { realized.map(|x| x as f64 / 1e9) } else { None }, "paper": u.paper.as_ref().map(|p| serde_json::json!({"cells": p["cells"], "paper_pos": p["paper_pos"], "gap": p["gap"], "dump": p["dump"]})),
+                        "paper_20": c20, "paper_near": near, "vs_paper": vs, "t": arbx::feeds::clock::now_ns()}));
+                    st.cmp += 1;
+                }
+                s.units = left;
+                if !s.units.is_empty() { keep.push_back(id); }
+            }
+            d.pend = keep;
+        }
+        for r in out { self.rec(r); }
+    }
+
+    /// the 60 s status line's part ("" without the flags)
+    pub(super) fn bt_status(&self) -> String {
+        let Some(d) = self.bt.as_ref() else { return String::new() };
+        let s = match d.inline.as_ref() { Some(w) => Snap { cnt: w.core.cnt.clone(), tokens: w.core.tokens(), wins: w.core.windows_open(), papers: w.core.papers_open(), recs: w.recs }, None => d.snap.lock().map(|s| s.clone()).unwrap_or_default() };
+        let c = &s.cnt;
+        let si = if d.v.size >= 425_000_000 { 1 } else { 0 };
+        let mut o = String::new();
+        for q in 0..2 {
+            let name = KEY[q].to_uppercase();
+            if !d.cfg.on[q] { continue; }
+            let x = &c.seq[q];
+            o += &format!(" | {name} {}{}{}: paper windows {} (armed slots {}, tries {} = {:.4} SOL) dumps {} | +20 {} SOL: {} fills {:+.4} net {:+.4} (stress {:+.4}); +40 net {:+.4}; next slot net {:+.4}",
+                d.mode[q].s().to_uppercase(), d.latch[q].map(|w| format!(" (held: {w})")).unwrap_or_default(), if q == 1 { d.no_model.map(|c| format!(" ({c})")).unwrap_or_default() } else { String::new() },
+                x.windows, x.armed_slots, x.tries, x.tries as f64 * b1::FAIL_FEE as f64 / 1e9, x.dumps, if si == 1 { "0.5" } else { "0.35" }, x.fills[b1::ROW20][si], x.pnl[b1::ROW20][si], x.net(b1::ROW20, si, b1::FAIL_FEE),
+                x.stress[b1::ROW20][si], x.net(2, si, b1::FAIL_FEE), x.net(3, si, b1::FAIL_FEE));
+            if d.cfg.allow {
+                let (t, v) = (&d.st[q], &d.v);
+                o += &format!(" | {name} LIVE: plans {} armed {} (+{} moved on) not-armed {{{}}} ends {{{}}} crossed {} | tries sent {} dry {} results {:?} | fills {}/{} (same slot {}, later {}, mean {} behind) exits {{{}}} closed {} unsold {} | failed-try fees {:.6}/{:.6} SOL, fill fees {:.6}, tips {:.6} | realized {:+.6} SOL over {} ({} wins; estimate {:+.6}), loss cap {:.3}{} | paper +20 of the crossed live windows: {} fills {:+.4} | budget trips {}",
+                    t.plans, t.armed, t.updates, sorted(&t.skips), sorted(&t.ends), t.crossed, d.sh.sent[q].load(Ordering::Relaxed), d.sh.dry[q].load(Ordering::Relaxed), t.landed, t.fills, v.max_fills, t.same_slot, t.later_slot,
+                    if t.pos_n > 0 { format!("{:.0}", t.pos_sum as f64 / t.pos_n as f64) } else { "?".into() }, sorted(&t.exits), t.closed, t.unsold, t.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9, t.fee_fills as f64 / 1e9, t.tips as f64 / 1e9,
+                    t.realized as f64 / 1e9, t.realized_n, t.wins, t.est as f64 / 1e9, v.loss_cap as f64 / 1e9, if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, t.paper_fills, t.paper_pnl, t.trips);
+            }
+        }
+        let e = &c.seq[2];
+        o += &format!(" | BT either rule: windows {} dumps {} fills {} net {:+.4} | on a token another kind had: windows {} fills {} ({:+.4}) | armed at once max {} (over {}: {} slots) | states {} tokens {} open {} papers {} | fed {} dropped {} late {} | size {:.2} k {} exit {} cut {} model {} | records {}{}",
+            e.windows, e.dumps, e.fills[b1::ROW20][si], e.net(b1::ROW20, si, b1::FAIL_FEE), e.other, e.other_fills, e.other_pnl, c.at_once_max, d.v.max_windows, c.over_cap_slots, c.states, s.tokens, s.wins, s.papers, d.fed, d.dropped, c.late,
+            d.v.size as f64 / 1e9, d.v.k, d.v.exit_slots, d.cut(), d.model_age_h().map_or("none".to_string(), |h| format!("{h:.1} h old")), s.recs, if d.ctl_errors > 0 { format!(" (control errors {})", d.ctl_errors) } else { String::new() });
+        if d.cfg.allow {
+            o += &format!(" | BT LIVE now: windows {}/{} positions {}/{} | not-sent {{{}}} | pause window {}", d.wins.len(), d.v.max_windows, d.sh.open_pos.load(Ordering::Relaxed), d.v.max_positions, sorted(&d.sh.skips.lock().unwrap()),
+                if d.night { "not respected" } else { "respected" });
+        }
+        o
+    }
+
+    /// run_end's BT totals: the open windows / papers written, the comparison records, the thread's totals (None without the flags)
+    pub(super) fn bt_finish(&mut self) -> Option<serde_json::Value> {
+        self.bt.as_ref()?;
+        self.bt_tick();
+        self.bt_cmp(true);
+        let d = self.bt.as_mut()?;
+        let tot = match (d.tx.take(), d.inline.as_mut()) {
+            (Some(tx), _) => {
+                let (atx, arx) = crossbeam_channel::bounded(1);
+                let _ = tx.send_timeout(Msg::Stop(atx), Duration::from_secs(3));
+                arx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| serde_json::json!({"err": "the bt thread did not answer"}))
+            }
+            (None, Some(w)) => { let (atx, arx) = crossbeam_channel::bounded(1); w.handle(Msg::Stop(atx)); arx.try_recv().unwrap_or_default() }
+            _ => serde_json::Value::Null,
+        };
+        let live = |q: usize| {
+            let (s, v) = (&d.st[q], &d.v);
+            serde_json::json!({"mode": d.mode[q].s(), "held": d.latch[q], "plans": s.plans, "armed": s.armed, "updates": s.updates, "not_armed": map_json(&s.skips), "ends": map_json(&s.ends), "crossed": s.crossed,
+                "tries": {"sent": d.sh.sent[q].load(Ordering::Relaxed), "dry": d.sh.dry[q].load(Ordering::Relaxed), "results": s.landed, "per_path_sent_ok_failed": s.per_path}, "fills": s.fills, "late_fills": s.late_fills,
+                "landing": {"same_slot": s.same_slot, "later_slot": s.later_slot, "pos_mean": (s.pos_n > 0).then(|| s.pos_sum as f64 / s.pos_n as f64), "pos_n": s.pos_n}, "exits": map_json(&s.exits), "closed": s.closed, "unsold": s.unsold,
+                "fee_failed": s.fee_failed, "fee_fills": s.fee_fills, "tips": s.tips, "realized": s.realized, "realized_sol": s.realized as f64 / 1e9, "realized_n": s.realized_n, "wins": s.wins, "realized_est": s.est,
+                "paper_20": {"fills": s.paper_fills, "pnl": r6(s.paper_pnl)}, "cmp_records": s.cmp, "budget_trips": s.trips, "limits": {"max_fills": v.max_fills, "fee_budget": v.fee_budget, "loss_cap": v.loss_cap, "minutes": v.minutes}})
+        };
+        Some(serde_json::json!({"kind": "bt", "cfg": d.cfg.json(), "mode": {"bt1": d.mode[0].s(), "bt2": d.mode[1].s()}, "values": d.v.json(), "cut": d.cut(), "night": d.night, "no_model": d.no_model, "loaded": d.loaded,
+            "model_age_h": d.model_age_h(), "fed": d.fed, "dropped": d.dropped, "plans_noted": d.notes, "ctl_changes": d.ctl_changes, "ctl_errors": d.ctl_errors, "totals": tot,
+            "live": d.cfg.allow.then(|| serde_json::json!({"bt1": live(0), "bt2": live(1), "not_sent": map_json(&d.sh.skips.lock().unwrap())}))}))
+    }
+
+    /// the filter state's BT part (only with the flags)
+    pub(super) fn bt_fs(&self) -> Option<serde_json::Value> {
+        let d = self.bt.as_ref()?;
+        let mut j = serde_json::json!({"bt1": d.mode[0].s(), "bt2": d.mode[1].s(), "cut": d.cut(), "size": d.v.size, "k": d.v.k, "exit_slots": d.v.exit_slots});
+        if d.cfg.allow { j["live"] = d.v.json(); j["night"] = d.night.into(); }
+        Some(j)
+    }
+}

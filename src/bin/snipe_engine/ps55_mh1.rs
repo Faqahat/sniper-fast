@@ -424,7 +424,8 @@ impl PsLive {
     /// the realized task's handle for window `w` (None: not an MH1 window)
     pub(super) fn mh1_rz(&self, w: u64) -> Option<crossbeam_channel::Sender<(u64, i64)>> { self.lv().filter(|l| l.is_win(w)).map(|l| l.rz()) }
     /// positions open that are NOT MH1's (the one-position pause's count)
-    pub(super) fn mh1_other_pos_open(&self) -> bool { match self.lv() { None => !self.pos.is_empty(), Some(l) => self.pos.values().any(|p| !l.is_win(p.w)) } }
+    /// dip57: nor BT's (with neither kind live: any open position, dip54)
+    pub(super) fn mh1_other_pos_open(&self) -> bool { match (self.lv(), self.bt.as_ref()) { (None, None) => !self.pos.is_empty(), (l, b) => self.pos.values().any(|p| !l.is_some_and(|l| l.is_win(p.w)) && !b.is_some_and(|b| b.is_win(p.w))) } }
     /// MH1's tries sent so far (the log mode's free-budget sample counts them)
     pub(super) fn mh1_sent(&self) -> u64 { self.lv().map_or(0, |l| l.sh.sent.load(Ordering::Relaxed)) }
 
@@ -709,7 +710,7 @@ impl PsLive {
         // no T2 / re-arm filter state on this window: no FP-NOBOT cell, no fee arm, no blocklist cell, no bot depth copy, no holder
         // floors, no fleet / rival snapshot. The global rules stay (send_gate, the caps, the deadline, the ATA guard)
         self.sh.wins.lock().unwrap().push(SWin { id, mint: p.mint, launch, st_ns, stop_ns: u64::MAX, en_slot: p.hi, vsol: rf.0, vtok: rf.1, fr, pos: (p.ag_slot, p.ag_idx, 0), pace: pl::Pace::new(st_ns, v.k, slot_ns), n: 0, done: false,
-            spend: v.size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: None, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: Some(w) });
+            spend: v.size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: None, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: Some(w), bt: None });
         self.armed.insert(p.mint, id);
         self.f47_arm(id);
         self.tapes.entry(p.mint).or_insert_with(|| (VecDeque::new(), 0));
