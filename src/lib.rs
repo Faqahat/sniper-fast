@@ -49,6 +49,8 @@ pub mod presend_quiet;
 pub mod predl7;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
+// dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
+pub mod mh1_ix;
 // dip43 A3: the true token-balance book (off unless --presend-live-tbal on)
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)
