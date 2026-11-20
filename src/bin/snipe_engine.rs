@@ -64,6 +64,9 @@ static ALL_PATHS: std::sync::OnceLock<Arc<send::Paths>> = std::sync::OnceLock::n
 /// C2 --sell-fallback-path: a second sell path, used (together with the sell path, one signature) on every sell RETRY.
 /// A path that requires a tip gets its minimum tip in the retry tx (one transfer; paid only if the sell lands).
 static SELL_FALLBACK: std::sync::OnceLock<Arc<send::Path>> = std::sync::OnceLock::new();
+/// dip55 --sell-tip-lamports N (unset: off): the low tip a pre-send sell round's FIRST send may carry instead of the lanes' own
+/// (which rounds: pslive's sell_tip mode / arm; ps55_sell.rs). Checked against the sell lanes at the start (sell_tip_check)
+static SELL_TIP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
 /// H1: the background loops the EXIT still needs (blockhash refresher, slot poller, leader book, send-path keep-alives)
 /// stop on this flag, set only when run() returns. `stop` (no new fires) is set by the kill switch / lock / a signal /
 /// the run's end, and the open positions keep selling with fresh blockhashes while they drain.
@@ -1983,6 +1986,17 @@ async fn run(probe: &Probe, key: SigningKey, user: Pk, rpc: Arc<rpc::Rpc>, warm_
             a fan-out path over its rate is left out of that sell, never waited for){}", v.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" + "),
             tips.iter().map(|t| t.1.to_string()).collect::<Vec<_>>().join(" + "), SELL_FALLBACK.get().map(|f| format!(" | + the --sell-fallback-path {}", f.name)).unwrap_or_default());
         let _ = SELL_FANOUT.set(v);
+    }
+    // dip55 SELL TIP (off unless given; giving it changes no sell by itself: pslive's sell_tip mode starts "off")
+    if let Some(v) = arg("--sell-tip-lamports") {
+        let n: u64 = v.parse().ok().filter(|n| (5_000..=1_000_000).contains(n)).with_context(|| format!("--sell-tip-lamports {v}: lamports, 5000..1000000"))?;
+        let mut ps: Vec<Arc<send::Path>> = vec![SELL_PATH.get().unwrap_or(&path).clone()];
+        ps.extend(SELL_FANOUT.get().into_iter().flatten().cloned());
+        if let Some(f) = SELL_FALLBACK.get() { ps.push(f.clone()); }
+        let desc = sell_tip_check(n, &ps.iter().map(|p| (p.name.clone(), p.kind, p.tip(0).map(|t| t.1), p.url_has("swqos_only=true"))).collect::<Vec<_>>())?;
+        eprintln!("snipe_engine: SELL TIP (dip55) --sell-tip-lamports {n}: a pre-send sell round in the low-tip arm carries on its FIRST send: {desc} (retries and every other sell: the lanes' own tips). \
+            Nothing changes until the sell_tip mode says ab / on (start: --sell-tip-mode, hot key \"sell_tip\")");
+        let _ = SELL_TIP.set(n);
     }
     if let Some(fname) = arg("--fallback-path") {
         match paths.index(&fname) {
@@ -5468,6 +5482,14 @@ fn sell_next_qty(h: u64, keep: u64) -> u64 { h.saturating_sub(keep) }
 #[allow(clippy::too_many_arguments)]
 async fn sell_until_zero_x(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, launch: &Launch, ata: &Pk, known: Option<u64>, guess: u64, land_slot: u64, opts: SellOpts,
                            x: Option<SellX>) -> SellOut {
+    sell_until_zero_t(key, user, rpc, path, launch, ata, known, guess, land_slot, opts, x, None).await
+}
+
+/// dip55: `sell_until_zero_x` with a LOW TIP for this loop's FIRST send (`low` None: sell_until_zero_x byte for byte). Every later send
+/// of the loop (a retry, the remainder after a landed sell) carries the lanes' own tips
+#[allow(clippy::too_many_arguments)]
+async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, launch: &Launch, ata: &Pk, known: Option<u64>, guess: u64, land_slot: u64, opts: SellOpts,
+                           x: Option<SellX>, low: Option<u64>) -> SellOut {
     let mut cu = sell_cu_limit();
     // dip43 B4: an exit's own CU price (cheap timer sells, lot 2); None: the run's sell price
     let price = match x.and_then(|x| x.cu_price) { Some(p) => p, None => arg_u64("--sell-cu-price-micro", arg_u64("--cu-price-micro", 3_000_000)) }; // sells: own (low) fee
@@ -5526,7 +5548,7 @@ async fn sell_until_zero_x(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
             else { vec![build::cu_limit_ix(cu), build::cu_price_ix(price), snipe_build::sell_ix(user, launch, qty.0, 0)] };
         out.attempts += 1;
         let watch = if qty.1 { Watch::SellAta(*ata, qty.0 + keep, need_slot) } else { Watch::None };
-        match send_sell(key, user, rpc, path, fb, &ixs, wait, watch).await {
+        match send_sell_t(key, user, rpc, path, fb, &ixs, wait, watch, low.filter(|_| out.attempts == 1)).await {
             Ok(l) => {
                 eprintln!("  SELL{}{} #{} qty={}{} cu_limit={cu} sig={} {} via={}{}", if opts.bg { "[bg]" } else { "" }, match x.map_or(0, |x| x.lot) { 0 => String::new(), l => format!("[lot {l}]") }, out.attempts, qty.0,
                     if !qty.1 { " (guess, no close)" } else if opts.keep_ata { " (pre-send: the token account kept open)" } else { "" }, l.sig,
@@ -5611,6 +5633,33 @@ fn parse_sell_fanout(list: &str, paths: &send::Paths, sell_path: &str) -> Result
     Ok(v)
 }
 
+/// dip55: a tipped lane's tip under a low tip `low` (pure): min(its own, max(low, the lane kind's minimum)): never raised, never
+/// under what the lane accepts
+pub fn sell_tip_of(own: u64, low: u64, kind_min: u64) -> u64 { own.min(low.max(kind_min)) }
+
+/// dip55 --sell-tip-lamports at the start (pure: unit-tested): `lanes` = (name, kind, its own tip, its URL carries swqos_only=true)
+/// of the sell path, the --sell-fanout paths and the fallback. Refused: no tipped lane's tip would get lower; a Helius Sender lane
+/// whose tip would get lower without ?swqos_only=true in its URL (Helius docs 11-20: "Add ?swqos_only=true to any endpoint URL",
+/// minimum tip 0.000005 SOL there; every other Sender route wants 0.001 SOL). -> what each lane's tip becomes
+pub fn sell_tip_check(low: u64, lanes: &[(String, arbx::config::SendKind, Option<u64>, bool)]) -> Result<String> {
+    let mut out = Vec::new();
+    let mut lower = false;
+    for (name, kind, tip, swqos) in lanes {
+        let Some(own) = tip.filter(|t| *t > 0) else { out.push(format!("{name} no tip")); continue };
+        let new = sell_tip_of(own, low, kind.min_tip());
+        if new < own {
+            if *kind == arbx::config::SendKind::Helius && !swqos {
+                bail!("--sell-tip-lamports {low}: sell lane {name} is a Helius Sender path WITHOUT ?swqos_only=true in its URL. Helius takes a tip under 0.001 SOL (down to 0.000005) only on its SWQoS-only route: \
+                    add ?swqos_only=true to that [[send]] entry's url (the helius-swqos path has it), or leave the lane out of the sells");
+            }
+            lower = true;
+            out.push(format!("{name} {own} -> {new} lamports"));
+        } else { out.push(format!("{name} {own} lamports (unchanged: {})", if low >= own { "not above the low tip" } else { "its lane minimum" })); }
+    }
+    if !lower { bail!("--sell-tip-lamports {low}: no sell lane's tip would get lower ({}): nothing to test", out.join(", ")); }
+    Ok(out.join(", "))
+}
+
 /// a built and signed sell, ready for the send paths
 struct SellTx { raw: Vec<u8>, sig: String, sig_bytes: [u8; 64], fan: Vec<Arc<send::Path>>, meta: lat::Meta, last_valid: u64, send_slot: u64 }
 
@@ -5620,17 +5669,27 @@ struct SellTx { raw: Vec<u8>, sig: String, sig_bytes: [u8; 64], fan: Vec<Arc<sen
 fn sell_presend(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration) -> std::result::Result<SellTx, Option<anyhow::Error>> {
     sell_presend_fan(key, user, path, SELL_FANOUT.get().map(|v| &v[..]).unwrap_or(&[]), fb, ixs, max_age)
 }
+/// dip55: `sell_presend` with this send's low tip (None: sell_presend exactly)
+fn sell_presend_t(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>) -> std::result::Result<SellTx, Option<anyhow::Error>> {
+    sell_presend_fan_t(key, user, path, SELL_FANOUT.get().map(|v| &v[..]).unwrap_or(&[]), fb, ixs, max_age, low)
+}
 
 /// `sell_presend` with the --sell-fanout paths given (unit-tested): the sell path first, then each fan-out path once when its rate
 /// budget has room now (else this sell goes without it and without its tip), then the fallback path unless already there
 #[allow(clippy::too_many_arguments)]
 fn sell_presend_fan(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout: &[Arc<send::Path>], fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration)
     -> std::result::Result<SellTx, Option<anyhow::Error>> {
+    sell_presend_fan_t(key, user, path, fanout, fb, ixs, max_age, None)
+}
+/// dip55: `sell_presend_fan` with a low tip for the tipped lanes of this send (None: sell_presend_fan exactly)
+#[allow(clippy::too_many_arguments)]
+fn sell_presend_fan_t(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout: &[Arc<send::Path>], fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>)
+    -> std::result::Result<SellTx, Option<anyhow::Error>> {
     let (bh, last_valid) = cached_blockhash(max_age).ok_or(None)?;
     let mut fan = vec![sp(path).clone()];
     for f in fanout { if !fan.iter().any(|x| x.name == f.name) && f.budget_free() { fan.push(f.clone()); } }
     if let Some(f) = fb { if !fan.iter().any(|x| x.name == f.name) { fan.push(f.clone()); } }
-    let (raw, tips) = lat::build_tx(key, user, ixs, &mut fan, bh).map_err(Some)?;
+    let (raw, tips) = lat::build_tx_t(key, user, ixs, &mut fan, bh, low).map_err(Some)?;
     let sig = send::first_signature(&raw).context("signed tx has no signature").map_err(Some)?;
     let mut sig_bytes = [0u8; 64];
     sig_bytes.copy_from_slice(&raw[1..65]);
@@ -5640,11 +5699,16 @@ fn sell_presend_fan(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout: 
 }
 
 async fn send_sell(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], wait: Duration, watch: Watch) -> Result<Landed> {
-    let pre = match sell_presend(key, user, path, fb, ixs, Duration::from_secs(20)) {
+    send_sell_t(key, user, rpc, path, fb, ixs, wait, watch, None).await
+}
+/// dip55: `send_sell` with this send's low tip (None: send_sell exactly)
+#[allow(clippy::too_many_arguments)]
+async fn send_sell_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], wait: Duration, watch: Watch, low: Option<u64>) -> Result<Landed> {
+    let pre = match sell_presend_t(key, user, path, fb, ixs, Duration::from_secs(20), low) {
         Ok(p) => p,
         Err(Some(e)) => return Err(e),
         // the cache is > 20 s old (refresher failing on both RPCs): one inline parallel refresh (300 ms), then <= 25 s
-        Err(None) => { sell_blockhash(rpc).await?; sell_presend(key, user, path, fb, ixs, Duration::from_secs(25)).map_err(|e| e.unwrap_or_else(|| anyhow::anyhow!("no usable blockhash")))? }
+        Err(None) => { sell_blockhash(rpc).await?; sell_presend_t(key, user, path, fb, ixs, Duration::from_secs(25), low).map_err(|e| e.unwrap_or_else(|| anyhow::anyhow!("no usable blockhash")))? }
     };
     let SellTx { raw, sig, sig_bytes, fan, meta, last_valid, send_slot } = pre;
     feed_watch(&sig_bytes, true);
@@ -6110,6 +6174,21 @@ mod lat {
         tips
     }
 
+    /// dip55: `tips_for` with a LOW tip `low` (None: tips_for exactly): each tipped path's tip becomes min(its own, max(low, its
+    /// kind's minimum)): never raised, never under what the lane accepts
+    pub fn tips_for_t(paths: &[Arc<send::Path>], low: Option<u64>) -> Vec<(Pk, u64)> {
+        let Some(low) = low else { return tips_for(paths) };
+        let mut tips: Vec<(Pk, u64)> = Vec::new();
+        for p in paths {
+            let Some((t, l)) = p.tip(0) else { continue };
+            if l == 0 { continue; }
+            let l = super::sell_tip_of(l, low, p.kind.min_tip());
+            let accts = p.tip_accounts();
+            match tips.iter_mut().find(|e| accts.contains(&e.0)) { Some(e) => e.1 = e.1.max(l), None => tips.push((t, l)) }
+        }
+        tips
+    }
+
     /// raise the SetComputeUnitLimit ix by `extra` units (each System tip transfer costs ~150 CU)
     pub fn bump_cu_limit(ixs: &mut [build::Ix], extra: u32) {
         for ix in ixs.iter_mut() {
@@ -6124,8 +6203,12 @@ mod lat {
     /// The fan-out tx: one tip per tip family for every path in `fan`, the CU limit raised for the extra transfers; a tx
     /// over the 1232-byte packet limit drops paths from the end (their tips with them) until it fits. (raw, tips)
     pub fn build_tx(key: &SigningKey, user: Pk, ixs: &[build::Ix], fan: &mut Vec<Arc<send::Path>>, blockhash: [u8; 32]) -> Result<(Vec<u8>, Vec<(Pk, u64)>)> {
+        build_tx_t(key, user, ixs, fan, blockhash, None)
+    }
+    /// dip55: `build_tx` with a low tip (None: build_tx exactly)
+    pub fn build_tx_t(key: &SigningKey, user: Pk, ixs: &[build::Ix], fan: &mut Vec<Arc<send::Path>>, blockhash: [u8; 32], low: Option<u64>) -> Result<(Vec<u8>, Vec<(Pk, u64)>)> {
         loop {
-            let tips = tips_for(fan);
+            let tips = tips_for_t(fan, low);
             let mut v: Vec<build::Ix> = Vec::with_capacity(ixs.len() + tips.len());
             for (t, l) in &tips { v.push(build::transfer_ix(user, *t, *l)); }
             v.extend_from_slice(ixs);
@@ -8004,8 +8087,8 @@ mod fix2 {
 #[cfg(test)]
 mod audit_tests {
     use super::*;
-    /// tests that touch BLOCKHASH_CACHE / SLOT / BH_STATE run one at a time
-    static BH_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// tests that touch BLOCKHASH_CACHE / SLOT / BH_STATE run one at a time (pub(crate): dip55's sender-loop test sets the cache too)
+    pub(crate) static BH_GLOBALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     const SOL: i64 = 1_000_000_000;
 
     /// C1/M7: the audit's kill-switch scenarios (ops/run1/killswitch_model.py) on the engine's own decision function.
@@ -8399,6 +8482,55 @@ mod audit_tests {
         assert_eq!(names(&full), vec!["staked-rpc", "nozomi"]);
         let (txf, _) = arbx::tx::parse_wire(&full.raw).unwrap();
         assert_eq!(send::tip_paid(&txf, &helius_tips), 0, "no Helius tip when Helius is not sent to");
+        *BLOCKHASH_CACHE.lock().unwrap() = None;
+    }
+
+    /// dip55 SELL TIP: a low tip lowers each tipped sell lane's tip to max(low, the lane kind's minimum), never raises one; the sell
+    /// itself is the same instructions; without it the build is sell_presend_fan's; the start check refuses a Helius Sender lane
+    /// without ?swqos_only=true, and a low tip that lowers nothing
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sell_tip_low_tip_layout_and_start_check() {
+        let _g = BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let key = SigningKey::from_bytes(&[7u8; 32]);
+        let user = key.verifying_key().to_bytes();
+        let cfgs: Vec<config::SendPath> = [("staked-rpc", "rpc", 0u64, "http://127.0.0.1:1/x"), ("nozomi", "nozomi", 1_000_000, "http://127.0.0.1:1/x"), ("helius-swqos", "helius", 200_000, "http://127.0.0.1:1/fast?swqos_only=true"),
+            ("helius", "helius", 1_000_000, "http://127.0.0.1:1/fast")].iter()
+            .map(|(name, kind, tip, url)| toml::from_str(&format!("name = \"{name}\"\nkind = \"{kind}\"\nurl = \"{url}\"\ntip_lamports = {tip}\n")).unwrap()).collect();
+        let (paths, _) = send::Paths::new(&cfgs, send::PathsOpts::default(), arbx::rec::Rec::off(), false).await.unwrap();
+        let (staked, noz, hel, hel_max) = (paths.list[0].clone(), paths.list[1].clone(), paths.list[2].clone(), paths.list[3].clone());
+        assert!(hel.url_has("swqos_only=true") && !hel_max.url_has("swqos_only=true"));
+        // the tip rule
+        assert_eq!((sell_tip_of(200_000, 10_000, 5_000), sell_tip_of(200_000, 1_000, 5_000), sell_tip_of(1_000_000, 10_000, 1_000_000), sell_tip_of(5_000, 10_000, 5_000)), (10_000, 5_000, 1_000_000, 5_000));
+        // the start check
+        let lane = |p: &Arc<send::Path>| (p.name.clone(), p.kind, p.tip(0).map(|t| t.1), p.url_has("swqos_only=true"));
+        let d = sell_tip_check(10_000, &[lane(&staked), lane(&hel), lane(&noz)]).unwrap();
+        assert!(d.contains("helius-swqos 200000 -> 10000") && d.contains("staked-rpc no tip") && d.contains("nozomi 1000000 lamports (unchanged"), "{d}");
+        let e = sell_tip_check(10_000, &[lane(&staked), lane(&hel_max)]).err().unwrap().to_string();
+        assert!(e.contains("WITHOUT ?swqos_only=true"), "{e}");
+        assert!(sell_tip_check(10_000, &[lane(&staked), lane(&noz)]).err().unwrap().to_string().contains("no sell lane's tip would get lower"));
+        assert!(sell_tip_check(300_000, &[lane(&staked), lane(&hel)]).is_err(), "a 'low' tip above the lane's own lowers nothing");
+        *BLOCKHASH_CACHE.lock().unwrap() = Some(([3u8; 32], Instant::now(), 1_000));
+        let launch = snipe_build::launch_from_target([0x5Au8; 32], [0x6Bu8; 32]);
+        let ixs = snipe_build::sell_message_ixs(user, &launch, 123_456, 0, 120_000, 5_000_000, false);
+        let helius_tips: Vec<Pk> = send::known_tip_accounts(config::SendKind::Helius).iter().map(|a| pk(a)).collect();
+        let noz_tips: Vec<Pk> = send::known_tip_accounts(config::SendKind::Nozomi).iter().map(|a| pk(a)).collect();
+        let body = |raw: &[u8]| { let t = arbx::tx::parse_wire(raw).unwrap().0; t.ixs.iter().filter(|ix| t.keys[ix.program as usize] != [0u8; 32]).map(|ix| (t.keys[ix.program as usize], ix.data.clone())).collect::<Vec<_>>() };
+        // no low tip: sell_presend_fan's build (the same instructions and tips)
+        let base = sell_presend_fan(&key, user, &staked, &[hel.clone()], Some(&noz), &ixs, Duration::from_secs(20)).ok().unwrap();
+        let none = sell_presend_fan_t(&key, user, &staked, &[hel.clone()], Some(&noz), &ixs, Duration::from_secs(20), None).ok().unwrap();
+        assert_eq!((base.meta.tips, none.meta.tips, base.raw.len()), (1_200_000, 1_200_000, none.raw.len()));
+        assert_eq!(body(&base.raw), body(&none.raw));
+        // the low tip: Helius 10,000 (the SWQoS-only tier takes it), nozomi's 1,000,000 stays (its minimum); one signature; the same sell
+        let low = sell_presend_fan_t(&key, user, &staked, &[hel.clone()], Some(&noz), &ixs, Duration::from_secs(20), Some(10_000)).ok().unwrap();
+        let (tx, used) = arbx::tx::parse_wire(&low.raw).unwrap();
+        assert_eq!((used, tx.num_signers), (low.raw.len(), 1));
+        assert_eq!((send::tip_paid(&tx, &helius_tips), send::tip_paid(&tx, &noz_tips), low.meta.tips), (10_000, 1_000_000, 1_010_000));
+        assert_eq!(body(&low.raw), body(&base.raw), "but for the tip the same transaction");
+        assert_eq!(low.fan.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), vec!["staked-rpc", "helius-swqos", "nozomi"]);
+        for p in &low.fan { assert!(p.check(&low.raw).is_ok(), "{} accepts the copy", p.name); }
+        // under the lane's minimum: held at it (Helius 5,000)
+        let floor = sell_presend_fan_t(&key, user, &staked, &[hel.clone()], None, &ixs, Duration::from_secs(20), Some(1_000)).ok().unwrap();
+        assert_eq!(send::tip_paid(&arbx::tx::parse_wire(&floor.raw).unwrap().0, &helius_tips), 5_000);
         *BLOCKHASH_CACHE.lock().unwrap() = None;
     }
 

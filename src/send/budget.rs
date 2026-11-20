@@ -54,6 +54,11 @@ impl TokenBucket {
     /// would `try_take(now_ns)` succeed? (takes nothing: WP-00 review F5, the token is used only once the attempt goes)
     pub fn peek(&self, now_ns: u64) -> bool { self.units_at(now_ns) >= TOKEN }
 
+    /// dip55: would `n` takes succeed now? (takes nothing; a lower-priority sender leaves a reserve with it)
+    pub fn peek_n(&self, now_ns: u64, n: u32) -> bool { self.units_at(now_ns) >= n as u128 * TOKEN }
+    /// dip55: the burst (whole tokens the bucket holds when full)
+    pub fn burst(&self) -> u32 { (self.cap / TOKEN) as u32 }
+
     /// take one token at `now_ns` if there is one
     pub fn try_take(&mut self, now_ns: u64) -> bool {
         self.units = self.units_at(now_ns);

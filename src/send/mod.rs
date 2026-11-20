@@ -954,6 +954,8 @@ impl Path {
     pub fn fast_ping(&self) -> Option<(bool, String)> {
         match &self.ping { Ping::Get(u) => Some((true, u.clone())), Ping::Health => Some((false, self.url.clone())), _ => None }
     }
+    /// dip55: does the endpoint URL carry `needle` (e.g. "swqos_only=true")? Only the answer leaves: the URL may hold a key
+    pub fn url_has(&self, needle: &str) -> bool { self.url.contains(needle) }
     /// FAST: take a rate slot now (no queue), as `send` does with a zero queue; true when the path has no limit
     pub fn fast_budget(&self) -> bool { self.budget.as_ref().map_or(true, |b| b.try_now()) }
     /// --sell-fanout: a rate slot is free now (nothing taken); true when the path has no limit

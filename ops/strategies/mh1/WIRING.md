@@ -118,3 +118,48 @@ A day's paper result = sum of one row's `pnl` over the windows minus one `try_bi
 - The exit on the trade event (agent buy, price >= 1.3x entry) with no RPC in between; 23-slot timer.
 - A send budget that ranks windows, cheaper fees for this arm (the bots pay 0.56-0.76 mSOL per trip, we pay ~1.27), per-lane caps.
 - Stop-sending on the shred: a Buy or a Sell with b > 7000 seen for an armed token ends that slot's tries.
+
+## 10. LIVE (dip55, branch `dip55-mh1live`): what was built, and how it differs from sections 8-9
+
+Everything of section 9 is built in `src/bin/snipe_engine/ps55_mh1.rs` (the header of that file is the reference) + `src/mh1_ix.rs`
+(the instructions). Nothing of it runs without `--presend-live-mh1 on --presend-live-mh1-live-allow on`; with both the run still
+STARTS AT LOG and goes live only on the hot key `"mh1": "live"` written during the run. Run sheet: `LIVE_CHECKLIST.md`.
+
+Section 9, item by item, as the engine really works (MEASURED = on landed transactions / a read-only simulation, 11-20):
+
+- **Instructions.** Section 9 expected a Mayhem fee account. MEASURED on 20 landed pump trades of FMN9nz2f, 8qtTJ6UP and four ordinary
+  wallets on Mayhem tokens (`testdata/mh1/live_txs`, test `mh1_ix::builders_match_landed_mayhem_trades`): a Mayhem token is traded with the
+  SAME `buy_exact_quote_in_v3` / `sell_v3` instructions and the same 17 accounts the engine already builds. Account 13 is one of pump's
+  fee / buyback pool accounts (8 different ones seen; the engine's default A7hAgC... is one of them). The only sender-chosen account
+  besides it is 9, the trader's token account: the bots pass a seed-created account of their own, the engine its associated account (as
+  wallet FAuZXU does: identical to the engine's bytes in all 17 accounts). Nothing of the Mayhem program is passed.
+- **Launch accounts.** No creator account is in either instruction, so the accounts come from the mint alone (`mh1_ix::launch_of`): no
+  create record, no background read, no RPC anywhere between the agent trade and the send, nor before the sell.
+- **The try.** `pl::limit_min_out` on the reserves after the last trade BEFORE the armed slot (kept per armed slot by the main loop, read
+  by the sender), limit 0.70, size `mh1_size` capped at 0.6 x the limit pool with the 0.01 SOL floor, the slot deadline = the armed slot
+  itself (plain Lighthouse; no snipe-guard floors, no curve band: a holder floor on the agent would fail exactly the buy we want). The
+  ATA create is the non-idempotent one: a second fill on a held token fails at it.
+  Behind an AGENT sell the pool is slightly shallower than the constant product says (the agent rule moves the offset), so the on-chain
+  min-out asks a little more than the paper's "price <= limit": the try fills from ~0.69x down, not 0.70x (safe side; test
+  `dip55_limit_and_size_maths`).
+- **Exit.** In the main loop on the executed feed: an agent BUY in a later slot than the fill with price >= tp x (SOL in / tokens)
+  starts the engine's own sell round at once ("mh1-tp": exact tokens, the accounts kept from the arm, no read first); else the slot
+  timer (the engine's "time-limit") at `Params.timer` with its own wall-clock backstop (timer x 400 + 3000 ms; the run's own backstop,
+  exit slots x 400 + 3000, would cut a 23-slot hold). `--presend-live-mh1-params alt` = Params::ALT (1.5x / 40) for the paper AND the
+  live exits. A sell that does not land goes to the engine's UNSOLD background retry; the token account, the orphan read and the
+  run's end list treat the mint as any other.
+- **Stop-on-shred.** `mh1_shred`: the agent instruction is parsed on its first sighting (any feed); a Buy, or a Sell with b > 7000,
+  sets the window's stop slot = that shred's slot; the sender sends nothing for a slot <= it. Its execution then ends the window.
+- **Send budget.** MH1's due tries are handled last in each sender pass, need room above half of the lane's and of the global burst,
+  and a token of their own tries-per-second cap. Ranking when short: the window with the fewest tries so far, then the deeper pool
+  (a choice, not a measured ranking).
+- **Fees.** Default = the run's pre-send recipe (CU limit, CU price, each lane's tip). Own values by flag. MEASURED on the fixture: the
+  bots are REACTIVE (one try behind the sell) and pay for it: 8qt 155,000 lamports priority + 322k-928k tip per buy, FMN 191k + 263k;
+  their sells 25k + 100k tip (8qt), ~70k (FMN, no tip). A blind pre-send at 3 tries per slot cannot pay that per failed try (a failed try
+  costs base 5,000 + CU limit x CU price): our tries will normally stand BEHIND theirs in the block. The paper rows (5 .. 80 positions,
+  end of slot) and the comparison record `presend_live_mh1_cmp` are there to settle what that is worth.
+
+What the LIVE records answer of section 8: 1 (`presend_attempt_land.mh1`: slots / positions behind the cross, who bought in between),
+3 (realized next to both paper conventions in `presend_live_mh1_cmp`), 4 (the same record over time), 5 (MH1's own failed-try fee
+total), 6 (MEASURED by simulation: accepted). 2 (send capacity) is bounded by `mh1_max_windows` and `mh1_tps`.
+

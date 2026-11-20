@@ -523,6 +523,8 @@ type D52Acc struct {
 	paper    map[string]*d52Paper
 	paperOrd []string
 	mh1      *d53MH1           // dip53: the MH1 paper (nil: no MH1 record)
+	mh1L     *d55MH1           // dip55: MH1 LIVE (nil: the run has no MH1 live record)
+	sell     *d55Sell          // dip55: the sell arms (nil: no sell stat record)
 	ctl      map[string]d52Ctl // dipNN ledger-mode keys: the newest value
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
 	front    *OCounter         // dip51 DENSE FRONT: armed windows by kind and "slots:k"
@@ -684,6 +686,11 @@ func (D *D52Acc) feed(ev, line []byte) {
 	case "presend_live_mh1_hour":
 		D.mh1Feed("hour", line)
 		return
+	case "presend_live_mh1_live_start", "presend_live_mh1_arm", "presend_live_mh1_budget", "presend_live_mh1_cmp", "presend_live_sell_tip_start",
+		"presend_live_sell_stat", "presend_live_realized": // dip55: MH1 LIVE and the sell arms (d55.go)
+		if D.d55Feed(string(ev), line) {
+			return
+		}
 	}
 	k, suf := paperEv(ev)
 	if k == "" {
@@ -869,6 +876,7 @@ func (D *D52Acc) runEnd(line []byte) {
 		look(pl)
 	}
 	D.mh1End(o) // dip53
+	D.d55End(o) // dip55
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1398,7 +1406,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1414,7 +1422,9 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	for _, k := range D.paperOrd {
 		add(D.secPaper(D.paper[k]))
 	}
-	add(D.secMH1()) // dip53
+	add(D.secMH1())      // dip53
+	add(D.secMH1Live(v)) // dip55
+	add(D.secSell())     // dip55
 	add(D.secLanes())
 	add(D.secControl(v, M))
 	return R

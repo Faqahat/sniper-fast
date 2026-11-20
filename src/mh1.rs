@@ -256,6 +256,12 @@ impl Core {
     pub fn open_windows(&self) -> usize { self.wins.len() }
     /// dip53 wiring: the windows in an armed slot now (the ones a pre-send would be sending tries for)
     pub fn armed_windows(&self) -> usize { self.wins.values().filter(|w| matches!(w.st, St::Armed(_))).count() }
+    /// dip55 (read only): the window the agent trade at (slot, idx) just opened on `mint`: (its first, its last armed slot, the
+    /// book's reserves after that trade). None: that trade opened none (too few agent trades / too young / a window already open)
+    pub fn window_of(&self, mint: &Pk, slot: u64, idx: u32) -> Option<(u64, u64, Res)> {
+        let w = self.wins.get(mint).filter(|w| w.rec.ag_slot == slot && w.rec.ag_idx == idx && w.st == St::Waiting)?;
+        Some((w.next, w.hi, self.books.get(mint)?.res))
+    }
     /// a token's state known before the first trade seen (the preload; a create: Res { v: 30e9, k: 1.073e15, r: 0 })
     pub fn preload(&mut self, mint: Pk, b: Book) { self.books.insert(mint, b); }
     /// "would this agent instruction cross an armed window's limit?" for a tx seen before execution: (predicted price / limit, predicted

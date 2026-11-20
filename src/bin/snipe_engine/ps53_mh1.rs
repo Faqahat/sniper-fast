@@ -104,6 +104,8 @@ pub struct Work {
     hour: Hour, tot: Hour,
     slot_s: f64,
     pub recs: u64,
+    /// dip55 (None without the live interlock: nothing is sent): the main loop's plans (while live) and every window's paper record
+    pub up: Option<(Arc<ps55_mh1::Mh1Sh>, crossbeam_channel::Sender<ps55_mh1::Up>)>,
 }
 
 fn pkt_hour(ns: u64) -> String {
@@ -124,7 +126,7 @@ fn pkt_hour(ns: u64) -> String {
 impl Work {
     pub fn new(core: m1::Core, out: crossbeam_channel::Sender<Out>) -> Work {
         Work { core, out, metas: FxHashMap::default(), free: VecDeque::new(), hour: Hour::default(), tot: Hour::default(),
-            slot_s: arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) as f64 / 1e6, recs: 0 }
+            slot_s: arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) as f64 / 1e6, recs: 0, up: None }
     }
     fn free_at(&self, slot: u64) -> Option<(f32, u32)> { self.free.iter().rev().find(|x| x.0 <= slot).map(|x| (x.1, x.2)) }
 
@@ -159,6 +161,14 @@ impl Work {
                     if self.metas.len() > 20_000 { let books = &self.core.books; self.metas.retain(|k, _| books.contains_key(k)); }
                 }
                 self.core.trade(&tr);
+                // dip55: while live, the window this agent trade opened goes to the main loop as a plan (nothing without the interlock)
+                if let (true, Some((sh, tx))) = (tr.agent, &self.up) {
+                    if sh.live.load(Ordering::Relaxed) {
+                        if let Some((lo, hi, res)) = self.core.window_of(&tr.mint, tr.slot, tr.idx) {
+                            let _ = tx.send(ps55_mh1::Up::Plan(ps55_mh1::Plan { mint: tr.mint, ag_slot: tr.slot, ag_idx: tr.idx, ag_buy: tr.buy, lo, hi, v: res.v, k: res.k }));
+                        }
+                    }
+                }
                 self.flush();
             }
             Msg::Stop(ack) => {
@@ -193,6 +203,8 @@ impl Work {
                 for (j, row) in r.rows.iter().enumerate() { if row.fill { h.row_n[j] += 1; h.pnl[j] += row.pnl; h.pnl_c[j] += row.pnl_c; } }
                 if let Some(l) = seen.as_ref().and_then(|s| s["lead_ms"].as_f64()) { h.crosses_seen_first += 1; h.lead_ms_sum += l; }
             }
+            // dip55: the paper record to the main loop (it keeps those of its live windows; nothing without the interlock)
+            if let Some((_, tx)) = &self.up { let _ = tx.send(ps55_mh1::Up::Paper(Box::new(r.clone()))); }
             if !crossed { continue; }
             let Ok(mut j) = serde_json::to_value(&r) else { continue };
             j["ev"] = "presend_live_mh1".into();
@@ -250,11 +262,15 @@ pub struct Mh1 {
     ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     ctl_errors: u64,
     loaded: serde_json::Value,
+    /// dip55 MH1 LIVE (None without --presend-live-mh1-live-allow on: nothing of it runs)
+    pub lv: Option<ps55_mh1::Live>,
 }
 
 impl Mh1 {
-    pub fn open(cfg: &Mh1Cfg, out: &crossbeam_channel::Sender<Out>, thread: bool) -> Mh1 {
-        let mut core = m1::Core::new(m1::Params::V1);
+    pub fn open(cfg: &Mh1Cfg, out: &crossbeam_channel::Sender<Out>, thread: bool) -> Mh1 { Mh1::open55(cfg, &ps55_mh1::LiveCfg::off(), out, thread) }
+    /// dip55: `open` with the live configuration (off = dip53's open exactly: the rule's V1, no plan channel)
+    pub fn open55(cfg: &Mh1Cfg, lcfg: &ps55_mh1::LiveCfg, out: &crossbeam_channel::Sender<Out>, thread: bool) -> Mh1 {
+        let mut core = m1::Core::new(lcfg.params());
         let loaded = match &cfg.preload {
             None => serde_json::json!({"preload": null}),
             Some(p) => match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|t| m1::preload_json(&mut core, &t)) {
@@ -263,7 +279,8 @@ impl Mh1 {
             },
         };
         let mints: FxHashSet<Pk> = core.books.keys().copied().collect();
-        let work = Work::new(core, out.clone());
+        let mut work = Work::new(core, out.clone());
+        let lv = lcfg.allow.then(|| { let (l, utx) = ps55_mh1::Live::new(lcfg); work.up = Some((l.sh.clone(), utx)); l });
         let (tx, inline) = if thread {
             let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
             let mut w = work;
@@ -272,8 +289,11 @@ impl Mh1 {
         } else { (None, Some(work)) };
         let k = |s: &str| m1::pk(s).expect("a constant key");
         Mh1 { cfg: cfg.clone(), mode: Mode::Log, mints, agent_user: k(m1::AGENT_USER), agent_signer: k(m1::AGENT_SIGNER), program: k(m1::MAYHEM_PROGRAM), tx, inline,
-            seen: FxHashMap::default(), seen_q: VecDeque::new(), clock: 0, slot_first: (0, 0), sent: VecDeque::new(), last_free: 0.0, fed: 0, dropped: 0, shreds: 0, ctl: None, ctl_errors: 0, loaded }
+            seen: FxHashMap::default(), seen_q: VecDeque::new(), clock: 0, slot_first: (0, 0), sent: VecDeque::new(), last_free: 0.0, fed: 0, dropped: 0, shreds: 0, ctl: None, ctl_errors: 0, loaded, lv }
     }
+    /// dip55: the agent's signer; is `mint` a Mayhem token the thread is fed
+    pub(super) fn agent_signer(&self) -> Pk { self.agent_signer }
+    pub(super) fn is_mayhem(&self, mint: &Pk) -> bool { self.mints.contains(mint) }
     /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
     #[cfg(test)]
     pub fn test_stuck_queue(&mut self, cap: usize) -> crossbeam_channel::Receiver<Msg> {
@@ -315,6 +335,8 @@ impl PsLive {
             m1::Params::V1.lo, m1::Params::V1.hi, m1::Params::V1.limit, m1::Params::V1.size, m1::Params::V1.tp, m1::Params::V1.timer, d.mints.len(), d.cfg.preload.as_deref().unwrap_or("no preload"));
         self.rec(r);
         self.line(l);
+        // dip55: the live part's record and line (nothing without the interlock)
+        self.mh1_live_start();
         self.mh1_ctl_check(true);
     }
 
@@ -326,6 +348,12 @@ impl PsLive {
         if let Some(c) = d.ctl.as_mut() { c.2 = Instant::now(); }
         if !force && mt == mt0 { return; }
         if let Some(c) = d.ctl.as_mut() { c.1 = mt; }
+        // dip55: with the live interlock the keys are ps55's (the mode off | log | live, the sizes / caps / budgets)
+        if let Some(l) = d.lv.as_ref() {
+            let (cap, gcap) = (l.cfg.cap, l.cfg.gcap);
+            let got = match std::fs::read(&path) { Ok(b) => ps55_mh1::ctl_parse(&b, cap, gcap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ps55_mh1::ctl_parse(b"{}", cap, gcap), Err(e) => Err(e.to_string()) };
+            return self.mh1_ctl55(got, &path, force);
+        }
         let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };
         self.mh1_ctl_apply(got, &path);
     }
@@ -359,22 +387,32 @@ impl PsLive {
         if d.seen.contains_key(&a.tx.sig) { return; }
         d.shreds += 1;
         // the Mayhem instruction's b (the third instruction of the agent's tx; any instruction of the program is taken)
-        let b = a.tx.ixs.iter().filter(|ix| a.tx.keys.get(ix.program as usize) == Some(&d.program)).find_map(|ix| {
+        let ag = a.tx.ixs.iter().filter(|ix| a.tx.keys.get(ix.program as usize) == Some(&d.program)).find_map(|ix| {
             let accs: Vec<Pk> = ix.accounts.iter().filter_map(|i| a.tx.keys.get(*i as usize).copied()).collect();
-            m1::parse_agent_ix(&ix.data, &accs).map(|x| x.b)
+            m1::parse_agent_ix(&ix.data, &accs)
         });
+        let b = ag.map(|x| x.b);
         let phase = if d.slot_first.0 == a.slot { (a.t_rx.saturating_sub(d.slot_first.1)) as f32 / 1e6 } else { 0.0 };
         d.seen.insert(a.tx.sig, (a.t_rx, a.feed, phase, b));
         d.seen_q.push_back(a.tx.sig);
         while d.seen_q.len() > SEEN_MAX { if let Some(k) = d.seen_q.pop_front() { d.seen.remove(&k); } }
+        // dip55: stop-on-shred for an armed live window (nothing without the interlock)
+        if let (Some(x), true) = (ag, d.lv.is_some()) { self.mh1_shred(a.slot, &x); }
     }
 
     /// ONE EXECUTED TX (on_exec): the slot clock with the free send budget, a Mayhem create, the Mayhem tokens' trades: queued for the
     /// mh1 thread (never a wait)
     #[inline]
-    pub(super) fn mh1_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
+    pub(super) fn mh1_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, reactive_open: &dyn Fn(&Pk) -> bool) {
+        self.mh1_feed(a, x);
+        // dip55: the live windows (nothing without the interlock)
+        if self.mh1_lv() { self.mh1_live_exec(a, x, reactive_open); }
+    }
+
+    #[inline]
+    fn mh1_feed(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
         let cap = self.cfg.max_per_sec;
-        let sent = self.sh.sent.load(Ordering::Relaxed) + self.sh.p46.sent.load(Ordering::Relaxed);
+        let sent = self.sh.sent.load(Ordering::Relaxed) + self.sh.p46.sent.load(Ordering::Relaxed) + self.mh1_sent();
         let Some(d) = self.mh1.as_mut() else { return };
         if d.mode == Mode::Off || !x.ok { return; }
         if a.slot > d.clock {
@@ -402,16 +440,18 @@ impl PsLive {
         }
     }
 
-    pub(super) fn mh1_tick(&mut self) { if self.mh1.is_some() { self.mh1_ctl_check(false); } }
+    pub(super) fn mh1_tick(&mut self) { if self.mh1.is_some() { self.mh1_ctl_check(false); self.mh1_live_tick(); } }
 
     pub(super) fn mh1_status(&self) -> String {
         let Some(d) = self.mh1.as_ref() else { return String::new() };
         format!(" | MH1 {} (paper only): Mayhem tokens {} | trades fed {} dropped {} | agent txs seen before execution {}{}", d.mode.s().to_uppercase(), d.mints.len(), d.fed, d.dropped, d.shreds,
-            d.inline.as_ref().map(|w| format!(" | windows {} records {}", w.core.n_windows, w.recs)).unwrap_or_default())
+            d.inline.as_ref().map(|w| format!(" | windows {} records {}", w.core.n_windows, w.recs)).unwrap_or_default()) + &self.mh1_live_status()
     }
 
     /// run_end's totals: the open windows closed, the last hour written (None without the flag)
     pub(super) fn mh1_finish(&mut self) -> Option<serde_json::Value> {
+        // dip55: the live totals first (the open stories' comparison records; None without the interlock)
+        let live = self.mh1_live_finish();
         let d = self.mh1.as_mut()?;
         let tot = match (d.tx.take(), d.inline.as_mut()) {
             (Some(tx), _) => {
@@ -423,7 +463,9 @@ impl PsLive {
             (None, Some(w)) => { let (atx, arx) = crossbeam_channel::bounded(1); w.handle(Msg::Stop(atx)); arx.try_recv().unwrap_or_default() }
             _ => serde_json::Value::Null,
         };
-        Some(serde_json::json!({"cfg": d.cfg.json(), "mode": d.mode.s(), "mayhem_tokens": d.mints.len(), "fed": d.fed, "dropped": d.dropped, "agent_txs_seen_before_exec": d.shreds,
-            "ctl_errors": d.ctl_errors, "totals": tot}))
+        let mut j = serde_json::json!({"cfg": d.cfg.json(), "mode": d.mode.s(), "mayhem_tokens": d.mints.len(), "fed": d.fed, "dropped": d.dropped, "agent_txs_seen_before_exec": d.shreds,
+            "ctl_errors": d.ctl_errors, "totals": tot});
+        if let Some(l) = live { j["live"] = l; }
+        Some(j)
     }
 }
