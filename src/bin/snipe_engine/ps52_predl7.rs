@@ -147,6 +147,9 @@ pub struct Pd7W {
     pub hold: Option<(Pk, u64)>,
 }
 
+/// dip56: a predl7 position's wall-clock backstop (pure): max(the run's, its own hold's)
+pub fn pd7_wall_ms(run_wall: u64, hold_slots: u64, deadman_live: bool) -> u64 { run_wall.max(ps43::st::wall_ms(hold_slots, deadman_live)) }
+
 /// a human-facing line of a position / window of arm kind `kind` ends with " [kind]" (as a re-arm's " [rearm]"); None (T2): unchanged
 pub fn kind_line(line: String, kind: Option<&str>) -> String { match kind { Some(k) => format!("{line} [{k}]"), None => line } }
 
@@ -310,6 +313,20 @@ impl PsLive {
     pub(super) fn pd7_spend(&self, w: u64) -> Option<u64> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| d.cfg.size) }
     /// a predl7 position's exit: (slot timer, ms timer) = (dip54: `exit_live`, the rule's 1 slot unless the flag / hot key says more; none); None: not a predl7 window
     pub(super) fn pd7_exit(&self, w: u64) -> Option<(u64, u64)> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| (d.exit_live, 0)) }
+    /// dip56: a live predl7 position's wall-clock backstop (ms): the run's own (dip55), and never under what its OWN hold needs (hold
+    /// slots x 400 + 3000 ms; x 215 + 600 while the dead-man is live), so a hold longer than the run's exit slots is not sold early
+    /// by the clock. A hold not longer than the run's exit slots: exactly dip55's limit. None: not a predl7 window
+    pub(super) fn pd7_wall(&self, w: u64) -> Option<u64> {
+        let d = self.pd7.as_ref().filter(|d| d.is_win(w))?;
+        Some(pd7_wall_ms(self.wall43(), d.exit_live, self.d43.deadman_live))
+    }
+    /// dip56: the line that names a live PD7 position's exits as they are now (the start; a change of the hold)
+    pub(super) fn pd7_exit_line(&self) {
+        let Some(d) = self.pd7.as_ref() else { return };
+        let (run, eff) = (self.wall43(), pd7_wall_ms(self.wall43(), d.exit_live, self.d43.deadman_live));
+        self.line(format!("DIP56 PD7 exits (a LIVE position): slot timer {} slot(s) after the fill | wall-clock backstop {eff} ms ({}) | the run's ms timer ({} ms) and the exact-exit wake-up do not apply to it",
+            d.exit_live, if eff > run { format!("its own hold's: the run's {run} ms would sell a {}-slot hold early", d.exit_live) } else { "the run's own".to_string() }, self.cfg.exit_ms));
+    }
     /// an armed predl7 window's 30 ms stop reason
     pub(super) fn pd7_stop_why(&self, id: u64) -> Option<&'static str> { self.pd7.as_ref().and_then(|d| d.wins.get(&id)).and_then(|w| w.stop) }
     /// the fill / realized records' tag of a predl7 window
@@ -334,6 +351,8 @@ impl PsLive {
         self.line(l);
         if wallets == 0 { self.line("DIP52 PD7: the wallet list is EMPTY (no state, no preload): nothing can arm until wallets build a history (>= 2 closed buys each)".into()); }
         self.pd7_ctl_check(true);
+        // dip56: the effective exit limits, after the control file's hold was read
+        self.pd7_exit_line();
     }
 
     /// the control file's "predl7" (every ~10 s from tick, on its mtime; `force`: now)
@@ -370,6 +389,7 @@ impl PsLive {
                 let rule = d.core.p.exit;
                 self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip54": {KEY_EXIT: n}, "was": {"dip54": {KEY_EXIT: was}}, "path": path, "t": arbx::feeds::clock::now_ns()}));
                 self.line(format!("  PRESEND LIVE LEDGER MODES dip54: {KEY_EXIT} {was} -> {n} slots ({path}) | a LIVE PD7 position now sells {n} slot(s) after its fill (paper records keep the rule's {rule} slot)"));
+                self.pd7_exit_line();
             }
         }
     }

@@ -4523,7 +4523,8 @@ impl PsLive {
         if !self.cfg.exact_exit || (self.cfg.exit_ms == 0 && self.cfg.b43.exit_ab.is_none()) { return None; }
         // dip55: an MH1 position has no ms timer (its exits: the agent's buy, the slot timer): it never shortens the feed wait (held past
         // the run's exit ms it would otherwise turn the wait into a zero-wait spin for the rest of its 23 slots)
-        self.pos.values().filter(|p| p.exit.is_none() && self.mh1_exit(p.w).is_none()).filter_map(|p| { let ms = self.b43_exit_ms(p.pid); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
+        // dip56: nor a PD7 position (its exit is its slot timer: with a hold longer than the run's exit ms the wait became a zero-wait spin)
+        self.pos.values().filter(|p| p.exit.is_none() && self.mh1_exit(p.w).is_none() && self.pd7_exit(p.w).is_none()).filter_map(|p| { let ms = self.b43_exit_ms(p.pid); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
     }
 
     /// the clock: windows end, positions' time exits, attempts never seen, landing records whose tape is complete. `first`: the
@@ -4569,7 +4570,7 @@ impl PsLive {
             // dip52: a PRE-DL7 position's own slot timer (1 slot, no ms timer); every other position: the run's (dip51b)
             // dip55: an MH1 position's own slot timer (the rule's 23 / 40 slots, no ms timer) and its own wall-clock backstop
             let (xs, xms) = self.pd7_exit(p.w).or_else(|| self.mh1_exit(p.w)).unwrap_or_else(|| (self.cfg.exit_slots, self.b43_exit_ms(p.pid)));
-            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).unwrap_or(wall)).map(|w| (p.mint, w))
+            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).or_else(|| self.pd7_wall(p.w)).unwrap_or(wall)).map(|w| (p.mint, w))
         }).collect();
         for (m, why) in due { self.exit(&m, why, slot_now, f64::NAN, arbx::feeds::clock::now_ns()); }
         if self.d43.blind.is_some() { self.deadman43(slot_now); }

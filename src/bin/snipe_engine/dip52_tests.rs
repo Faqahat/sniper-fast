@@ -1412,3 +1412,50 @@ fn dip54_default_is_the_rules_one_slot() {
     c.p.pd7_exit_apply(Ok(None), "test"); c.pump();
     assert!(c.ev("presend_live_ledger_mode").iter().all(|r| r.get("dip54").is_none()), "no change, no record");
 }
+
+/// dip56 (the two dip54 defects): (a) a PD7 position never shortens the engine loop's feed wait (held past the run's exit ms it turned
+/// the wait into a zero-wait spin until its slot timer); (b) the wall-clock backstop respects the PD7 hold: a hold longer than the
+/// run's exit slots is no longer sold early by the clock, a hold not longer keeps exactly the run's limit; the start names the limits
+#[test]
+fn dip56_pd7_hold_wall_and_feed_wait() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    // (b) the limit, pure: the run's (exit slots 5: 5,000 ms) for a hold <= 5 slots; the hold's own above it; the dead-man's short form too
+    let run = ps43::st::wall_ms(5, false);
+    assert_eq!((run, pd7_wall_ms(run, 1, false), pd7_wall_ms(run, 3, false), pd7_wall_ms(run, 5, false), pd7_wall_ms(run, 6, false), pd7_wall_ms(run, 40, false)), (5_000, 5_000, 5_000, 5_000, 5_400, 19_000));
+    let run_dm = ps43::st::wall_ms(5, true);
+    assert_eq!((run_dm, pd7_wall_ms(run_dm, 3, true), pd7_wall_ms(run_dm, 40, true)), (1_675, 1_675, 9_200));
+    let h = w(0x81);
+    // the run: exit slots 2 (wall 3,800 ms), ms timer 300 ms, exact exit on; PD7 holds 30 slots
+    let mut c = Ctx::with(cfg_p(&["--presend-live-predl7", "on", "--presend-live-predl7-unguarded", "on", "--presend-live-predl7-size-sol", "0.5", "--presend-live-predl7-exit-slots", "30",
+        "--presend-live-exit-ms", "300", "--presend-live-exact-exit", "on"], arbx::presend::Params { whale_pct: 12.0, exit_slots: 2, ..Default::default() }).unwrap().unwrap());
+    assert!(c.lines.iter().any(|l| l.starts_with("DIP56 PD7 exits") && l.contains("slot timer 30 slot(s)") && l.contains("wall-clock backstop 15000 ms (its own hold's: the run's 3800 ms would sell a 30-slot hold early)")), "{:?}", c.lines.iter().filter(|l| l.contains("DIP56")).collect::<Vec<_>>());
+    c.list(h);
+    c.mode(Mode::Live);
+    let (mut tk, tok) = c.token(1, h, 33 * S / 10, 10);
+    let id = c.ev("presend_live_predl7_arm")[0]["w"].as_u64().expect("armed live");
+    assert_eq!((c.p.pd7_exit(id), c.p.pd7_wall(id), c.p.wall43()), (Some((30, 0)), Some(15_000), 3_800));
+    c.clock(1012);
+    let e = tk.sell_tok(h, tok * 3 / 10); c.tx(1012, 5, vec![e], vec![]);
+    let sg = c.att(id, tk.mint, 1012);
+    c.clock(1013);
+    let e = tk.buy(USER, 493_827_160);
+    c.tx_as(1013, 40, sg, Some(USER), vec![e], vec![]);
+    assert_eq!(c.ev("presend_live_fill").len(), 1);
+    // (a) the run's 300 ms timer is not PD7's: no wake-up is asked for it, before or after the 300 ms
+    assert!(c.p.cfg.exact_exit && c.p.cfg.exit_ms == 300 && c.p.next_exit_in().is_none());
+    // (b) the position as if opened 4 s ago (past the run's 3,800 ms): dip55 sold it here "time-limit-wall"; now it holds
+    c.p.pos.get_mut(&tk.mint).unwrap().opened = Instant::now() - Duration::from_millis(4_000);
+    assert!(c.p.next_exit_in().is_none(), "no zero-wait spin for the rest of the hold");
+    c.clock(1020);
+    assert!(c.ev("presend_live_exit").is_empty(), "held past the run's wall clock: {:?}", c.ev("presend_live_exit"));
+    // ... until its own backstop (15 s), when the slot clock has not reached fill + 30
+    c.p.pos.get_mut(&tk.mint).unwrap().opened = Instant::now() - Duration::from_millis(15_001);
+    c.clock(1021);
+    let x = c.ev("presend_live_exit");
+    assert_eq!((x.len(), x[0]["why"].as_str(), x[0]["kind"].as_str()), (1, Some("time-limit-wall"), Some("predl7")));
+    // a T2 position's wake-up is as before (the same run: the ms timer applies to it)
+    // the hold changed by the hot key: the line names the new limits; a hold within the run's exit slots = the run's limit exactly
+    c.p.pd7_exit_apply(ctl_parse_exit(br#"{"predl7_exit_slots": 2}"#), "test"); c.pump();
+    assert_eq!(c.p.pd7_wall(id), Some(3_800));
+    assert!(c.lines.iter().any(|l| l.starts_with("DIP56 PD7 exits") && l.contains("slot timer 2 slot(s)") && l.contains("wall-clock backstop 3800 ms (the run's own)")));
+}
