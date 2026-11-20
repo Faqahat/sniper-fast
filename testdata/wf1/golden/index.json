@@ -1,0 +1,199 @@
+{
+ "run": "run_20261119_1740",
+ "list_day": "11-20",
+ "arm_rule": {
+  "age_lo": 3,
+  "age_hi": 130,
+  "vs_lo": 35000000000.0,
+  "vs_hi": 65000000000.0,
+  "buy100": 10000000000.0,
+  "dt": 3,
+  "sb15": 30
+ },
+ "vectors": [
+  {
+   "file": "A_Hp4b9w7w.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 36,
+   "armed_slots": 23,
+   "candidates": 5,
+   "triggers": 2,
+   "fillable_15": 2
+  },
+  {
+   "file": "A_FHd32jKm.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 351,
+   "armed_slots": 95,
+   "candidates": 56,
+   "triggers": 1,
+   "fillable_15": 1
+  },
+  {
+   "file": "A_FmBMgfqd.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 119,
+   "armed_slots": 99,
+   "candidates": 14,
+   "triggers": 3,
+   "fillable_15": 3
+  },
+  {
+   "file": "A_G9FFfstB.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 452,
+   "armed_slots": 112,
+   "candidates": 43,
+   "triggers": 2,
+   "fillable_15": 1
+  },
+  {
+   "file": "A_GFpGrQBk.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 363,
+   "armed_slots": 41,
+   "candidates": 32,
+   "triggers": 9,
+   "fillable_15": 7
+  },
+  {
+   "file": "A_GQ2dUyQc.json",
+   "case": "A listed trigger on an armed token, fillable at +15",
+   "trades": 192,
+   "armed_slots": 67,
+   "candidates": 13,
+   "triggers": 4,
+   "fillable_15": 4
+  },
+  {
+   "file": "B_J8hmoGWs.json",
+   "case": "B listed trigger, curve above the cap at +15",
+   "trades": 443,
+   "armed_slots": 70,
+   "candidates": 19,
+   "triggers": 1,
+   "fillable_15": 0
+  },
+  {
+   "file": "B_Fr1vgYmd.json",
+   "case": "B listed trigger, curve above the cap at +15",
+   "trades": 458,
+   "armed_slots": 118,
+   "candidates": 36,
+   "triggers": 2,
+   "fillable_15": 0
+  },
+  {
+   "file": "B_Gb3J1XVn.json",
+   "case": "B listed trigger, curve above the cap at +15",
+   "trades": 417,
+   "armed_slots": 66,
+   "candidates": 44,
+   "triggers": 2,
+   "fillable_15": 1
+  },
+  {
+   "file": "B_Hz7uWdwp.json",
+   "case": "B listed trigger, curve below the floor at +15",
+   "trades": 495,
+   "armed_slots": 51,
+   "candidates": 38,
+   "triggers": 2,
+   "fillable_15": 1
+  },
+  {
+   "file": "B_128RMNqU.json",
+   "case": "B listed trigger, curve below the floor at +15",
+   "trades": 249,
+   "armed_slots": 87,
+   "candidates": 22,
+   "triggers": 2,
+   "fillable_15": 1
+  },
+  {
+   "file": "C_HkJECxYM.json",
+   "case": "C candidate buy by the token's creator (the creator is put on the test list)",
+   "trades": 21,
+   "armed_slots": 19,
+   "candidates": 7,
+   "triggers": 0,
+   "fillable_15": 0
+  },
+  {
+   "file": "C_HTEG7p3X.json",
+   "case": "C candidate buy by the token's creator (the creator is put on the test list)",
+   "trades": 60,
+   "armed_slots": 4,
+   "candidates": 3,
+   "triggers": 0,
+   "fillable_15": 0
+  },
+  {
+   "file": "D_GzVD9AqT.json",
+   "case": "D listed wallet re-buys while already holding >= T",
+   "trades": 305,
+   "armed_slots": 89,
+   "candidates": 42,
+   "triggers": 5,
+   "fillable_15": 5
+  },
+  {
+   "file": "D_25UPE1DK.json",
+   "case": "D listed wallet re-buys while already holding >= T",
+   "trades": 30,
+   "armed_slots": 7,
+   "candidates": 3,
+   "triggers": 1,
+   "fillable_15": 1
+  },
+  {
+   "file": "F_Hj8RKw5B.json",
+   "case": "F listed trigger on a token that is not armed in that slot",
+   "trades": 445,
+   "armed_slots": 3,
+   "candidates": 41,
+   "triggers": 1,
+   "fillable_15": 1
+  },
+  {
+   "file": "F_HrJJPXty.json",
+   "case": "F listed trigger on a token that is not armed in that slot",
+   "trades": 186,
+   "armed_slots": 25,
+   "candidates": 16,
+   "triggers": 2,
+   "fillable_15": 2
+  },
+  {
+   "file": "E_HxPWkULx.json",
+   "case": "E armed token, no listed buy",
+   "trades": 80,
+   "armed_slots": 11,
+   "candidates": 5,
+   "triggers": 0,
+   "fillable_15": 0
+  },
+  {
+   "file": "E_HvFMRYJ1.json",
+   "case": "E armed token, no listed buy",
+   "trades": 443,
+   "armed_slots": 28,
+   "candidates": 43,
+   "triggers": 0,
+   "fillable_15": 0
+  },
+  {
+   "file": "E_Hv66uVvJ.json",
+   "case": "E armed token, no listed buy",
+   "trades": 87,
+   "armed_slots": 26,
+   "candidates": 1,
+   "triggers": 0,
+   "fillable_15": 0
+  }
+ ],
+ "crosscheck": {
+  "comparisons": 274,
+  "max_abs_diff_sol": 1.2612230648745282e-08
+ }
+}

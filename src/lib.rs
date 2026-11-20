@@ -51,6 +51,10 @@ pub mod predl7;
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
 pub mod mh1_ix;
+/// dip56: per-token rolling counters for arm rules (WF1 first)
+pub mod toktrack;
+/// dip56: WF1 (wallet follow), the rule (log / paper only)
+pub mod wf1;
 // dip43 A3: the true token-balance book (off unless --presend-live-tbal on)
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)
