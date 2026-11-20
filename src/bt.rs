@@ -485,10 +485,11 @@ impl Core {
                 }
                 if late { rejudge = true; }
             } else {
-                // a late trade of the state's own slot (or an older one): the state this window stands on changed
+                // a late trade of the state's own slot (or an older one): the state this window stands on changed. A window that a
+                // later slot's trade has ended already only counts it (the clock judges the token's newest close as always)
                 w.late_n += 1;
                 w.late_ms = (tr.t_ns.saturating_sub(self.clock_t)) as f64 / 1e6;
-                rejudge = true;
+                rejudge = w.t_slot.is_none();
             }
         } else if late { rejudge = true; }
         if rejudge { self.late_judge(tr); return; }
@@ -1036,6 +1037,20 @@ mod tests {
         let w = recs.iter().rev().find(|r| r["ev"] == "presend_live_bt_win").expect("recorded");
         assert_eq!((w["slot"].as_u64(), w["end"].as_str(), w["armed_slots"].as_u64()), (Some(1030), Some("expired"), Some(2)));
         assert_eq!(c.windows_open(), 0);
+        // a late trade of a state's slot AFTER the token traded in the armed slot: the window is over with that slot already; nothing
+        // is re-armed on the old state (only the count); the clock settles it and judges the newest close
+        let _ = (c.take_ups(), c.take());
+        for u in 30..=35 { tr(&mut c, 1050, true, S / 2, u, 0); }
+        tr(&mut c, 1050, false, 2 * S, 30, 0);
+        c.clock(1051, 200_000_000, 0.0);
+        assert!(matches!(c.take_ups()[..], [Up::Plan(Plan { s: 1050, upd: false, .. })]));
+        tr(&mut c, 1051, true, S / 10, 36, 0);
+        let n_ups = { tr(&mut c, 1050, true, S / 10, 37, 201_000_000); c.take_ups().len() };
+        assert_eq!((n_ups, c.windows_open()), (0, 1), "no plan, no cancel: the window ended with slot 1051's trade");
+        c.clock(1052, 0, 0.0);
+        let recs = c.take();
+        let w = recs.iter().find(|r| r["ev"] == "presend_live_bt_win" && r["slot"] == 1050).expect("settled by the clock");
+        assert_eq!((w["end"].as_str(), w["armed_slots"].as_u64(), w["late"]["n"].as_u64()), (Some("traded"), Some(1), Some(1)));
         // a non-standard curve is never followed; an unknown token neither
         let m2 = [8u8; 32];
         c.create(m2, 1040);
