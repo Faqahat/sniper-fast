@@ -302,6 +302,11 @@ pub const D52FLAGS: [&str; 7] = ["--presend-live-predl7", "--presend-live-predl7
 pub mod ps53_mh1;
 /// dip53 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D53FLAGS: [&str; 2] = ["--presend-live-mh1", "--presend-live-mh1-preload"];
+// dip56 WF1 (wallet follow): a LOG-ONLY arm kind "wf1" on its own thread (off unless --presend-live-wf1 on; no live path in this build)
+#[path = "ps56_wf1.rs"]
+pub mod ps56_wf1;
+/// dip56 flags (here: check_flags reads every "--flag" literal of this file's source)
+pub const D56FLAGS: [&str; 2] = ["--presend-live-wf1", "--presend-live-wf1-preload"];
 // dip55 SELL TIP A/B + sell landing stats (off unless --sell-tip-lamports N / --sell-land-stats on)
 #[path = "ps55_sell.rs"]
 pub mod ps55_sell;
@@ -623,6 +628,8 @@ pub struct Cfg {
     pub mh1x: ps55_mh1::LiveCfg,
     /// dip55 SELL TIP A/B + sell landing stats (off: SellCfg::off())
     pub sell55: ps55_sell::SellCfg,
+    /// dip56 WF1 log (off: Wf1Cfg::off(); nothing of it runs)
+    pub wf1: ps56_wf1::Wf1Cfg,
     /// dip43 C2 snipe-guard (None = off, the default: the Lighthouse deadline as dip42)
     pub g43: Option<ps43_guard::G43>,
     /// dip46 probe tries + filter A/B (psprobe46.rs; Default = off = dip43g)
@@ -705,7 +712,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -847,6 +854,8 @@ impl Cfg {
             pd7: ps52_predl7::Pd7Cfg::from_argv(argv, &D52FLAGS, spend, cap, live)?,
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
+            // dip56 (off unless --presend-live-wf1 on)
+            wf1: ps56_wf1::Wf1Cfg::from_argv(argv, &D56FLAGS)?,
             // dip55 (off unless --sell-tip-lamports N / --sell-land-stats on)
             sell55: ps55_sell::SellCfg::from_argv(argv, &D55SFLAGS)?,
             // dip55 (off unless --presend-live-mh1-live-allow on)
@@ -1138,6 +1147,7 @@ impl Cfg {
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
+        if self.wf1.on { j["wf1"] = self.wf1.json(); }                // dip56: only when on
         // dip20: only when a QUIET flag is on (flags off: dip19's record)
         if self.quiet.on() { j["quiet"] = self.quiet.json(); }
         // dip23: only with the v2 log flag
@@ -2719,6 +2729,8 @@ pub struct PsLive {
     mh1: Option<ps53_mh1::Mh1>,
     /// dip55 SELL TIP A/B + sell landing stats (None = off, the default; ps55_sell.rs)
     ss55: Option<ps55_sell::Ss>,
+    /// dip56 WF1 log (None = off, the default; ps56_wf1.rs)
+    wf1: Option<ps56_wf1::Wf1>,
 }
 
 impl PsLive {
@@ -2968,11 +2980,13 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None };
+            pd7: None, mh1: None, ss55: None, wf1: None };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, true)); }
+        // dip56: WF1 log on its own thread (the preload is read and judged here)
+        if p.cfg.wf1.on { p.wf1 = Some(ps56_wf1::Wf1::open(&p.cfg.wf1, &p.out, true)); }
         if let Some(r) = qrec { p.rec(r); }
         // dip37: the ledgers' control file decides the start modes (nothing without it)
         p.ledger_ctl_open();
@@ -2991,6 +3005,7 @@ impl PsLive {
         // dip52: the rule's start record, its mode from the control file (nothing without the flag; before the filter state fv 0)
         p.pd7_start();
         p.mh1_start();
+        p.wf1_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3468,6 +3483,8 @@ impl PsLive {
         if self.pd7.is_some() { self.pd7_exec(a, x, &launch_of, reactive_open); }
         // dip53 MH1 (log only): this tx's Mayhem trades queued for the mh1 thread (a set lookup per trade; nothing without the flag)
         if self.mh1.is_some() { self.mh1_exec(a, x, reactive_open); }
+        // dip56 WF1 (log only): the creates and the followed tokens' trades queued for the wf1 thread (nothing without the flag)
+        if self.wf1.is_some() { self.wf1_exec(a, x); }
         self.tick(slot_now, first);
         self.st.us.add((t0.elapsed().as_secs_f64() * 1e6) as f32);
     }
@@ -4647,6 +4664,7 @@ impl PsLive {
         self.pd7_tick(slot_now);
         self.mh1_tick();
         self.ss55_tick();
+        self.wf1_tick();
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5014,7 +5032,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.mh1_status() + &self.ss55_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5215,6 +5233,8 @@ impl PsLive {
         if let Some(j) = self.mh1_finish() { fin["mh1"] = j; }
         // dip55: only with a sell flag (the sell arms' landing shares, ms and realized P&L)
         if let Some(j) = self.ss55_finish() { fin["sell_stats"] = j; }
+        // dip56: only with the flag (the wf1 thread's last hour and totals)
+        if let Some(j) = self.wf1_finish() { fin["wf1"] = j; }
         fin
     }
 
@@ -5397,15 +5417,18 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip53: MH1 inline (no thread)
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, false)); }
+        // dip56: WF1 inline (no thread)
+        if p.cfg.wf1.on { p.wf1 = Some(ps56_wf1::Wf1::open(&p.cfg.wf1, &p.out, false)); }
         // dip46: its modes (nothing with its flags off)
         p.p46_start();
         p.pd7_start();
         p.mh1_start();
+        p.wf1_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -5570,6 +5593,9 @@ mod dip53_tests;
 #[cfg(test)]
 #[path = "dip55_tests.rs"]
 mod dip55_tests;
+#[cfg(test)]
+#[path = "dip56_tests.rs"]
+mod dip56_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

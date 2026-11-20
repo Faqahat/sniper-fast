@@ -1,5 +1,15 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip56 (11-20): dipmon-go-56
+
+`internal/core/d56.go` (+ `d56_test.go`, `testdata/dip56/`): the **WF1 LOG** block (the engine's log-only arm kind `wf1`, wallet
+follow; PAPER, never part of the run total; absent without its records, `RUN P&L` unchanged): mode and the preload's verdict, armed
+token-slots, would-send tries and their bill, listed buys seen, triggers on armed / capped / not-armed tokens and the arm rule's
+catch share, the curve at +15 against the band, per row (+5 / +15 / +30 / +60 / next) the paper fills, sums and net at 0.35 and
+0.5 SOL (the gate row +15 highlighted), coverage (first 3 / 5 / 10), other-kind overlap and `ata_ok`, the engine's run_end totals.
+Sums come from `presend_live_wf1_hour`; the trigger records after the newest hour record are counted on top.
+Build: `OUT=ops/tui-go/dipmon-go-56 sh ops/tui-go/build.sh`.
+
 ## dip55 (11-20): dipmon-go-55
 
 `internal/core/d55.go` (+ `d55_test.go`, `testdata/dip55/`): two blocks on the Stats tab / in `--snapshot`, absent on runs without
