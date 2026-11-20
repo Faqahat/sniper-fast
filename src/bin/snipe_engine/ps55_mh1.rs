@@ -28,7 +28,15 @@
 //     and a token of its own tries-per-second cap (mh1_tps); it never takes a lane's last tokens
 //   * its positions do not set the one-position pause; its fills do not count to --presend-live-max-fills; its failed-try
 //     fees do not enter the run's 24 h fee budget (they have their own budget below)
+//   * its fills, closes and window ends never enter FP-NOBOT's / skip2's own-result history or the holder ledger
 //   * what it does share is listed in ops/strategies/mh1/LIVE_CHECKLIST.md
+//
+// FLAGS (all need --presend-live-mh1-live-allow on; defaults = the first controlled run):
+//   --presend-live-mh1-size-sol 0.057   -k 3   -max-windows 2   -max-positions 1   -max-per-sec 8
+//   --presend-live-mh1-max-fills 100    -fee-budget-sol 0.3     -loss-cap-sol 0.5  -minutes 0 (none)
+//   --presend-live-mh1-cu-limit / -cu-price-micro / -tip-lamports / -lanes a,b     the try's own fee values (default: the run's recipe)
+//   --presend-live-mh1-sell-cu-price-micro N                                       its sells' CU price (default: the run's)
+//   --presend-live-mh1-params v1|alt                                               the rule's exit set (1.3x / 23 or 1.5x / 40)
 //
 // CONTROLS (the ledger control file; every change = a presend_live_ledger_mode record + a line; a bad value is refused and
 // the old value stays):
@@ -436,8 +444,11 @@ impl PsLive {
             if l.v.minutes > 0 { format!("{} min", l.v.minutes) } else { "no time limit".into() }, l.cfg.cu_limit.map_or(format!("{run_cu} (the run's)"), |x| x.to_string()), l.cfg.cu_price.map_or(format!("{run_price} (the run's)"), |x| x.to_string()),
             l.cfg.tip.map_or("the lane's (the run's)".to_string(), |x| format!("{x} lamports")), l.cfg.lanes.as_ref().map_or("all of the run's routes".to_string(), |x| x.join("+")),
             l.cfg.sell_cu_price.map_or("the run's".to_string(), |x| x.to_string()));
+        let eff_cu = l.cfg.cu_limit.unwrap_or(run_cu);
         self.rec(r);
         self.line(line);
+        // MEASURED 11-20 (mh1_sim.py, three live Mayhem curves): the try used 83,689 .. 95,996 CU before the tip transfer
+        if eff_cu < 105_000 { self.line(format!("DIP55 MH1 LIVE WARNING: the try's CU limit is {eff_cu}; a Mayhem buy try was measured at up to 95,996 CU (+ the tip transfer): give --presend-live-mh1-cu-limit 120000")); }
     }
 
     /// what one failed MH1 try costs when the feed does not show its fee (5,000 + CU limit x CU price)
@@ -654,7 +665,7 @@ impl PsLive {
         if l.wins.len() as u64 >= l.v.max_windows { return Some("mh1_cap_windows"); }
         if l.sh.open_pos.load(Ordering::Relaxed) >= l.v.max_positions { return Some("mh1_cap_positions"); }
         if self.sh.cur_slot() > p.hi { return Some("mh1_late"); }
-        if self.paused47() { return Some("pause_window"); }
+        if self.paused47_peek() { return Some("pause_window"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
         let mint = &p.mint;

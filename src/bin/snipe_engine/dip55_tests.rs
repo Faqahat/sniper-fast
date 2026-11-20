@@ -453,10 +453,16 @@ fn dip55_live_window_arm_refs_and_ends() {
     assert_eq!(c.l().skips()["blocked_ata_open"], 1);
     c.p.atas.remove(&m3);
     for s in 1097..1102 { c.clock(s); }
-    c.p.stop("test");
+    // the pause window (the hot key pause_now): no MH1 arm, and NOT one count in the T2 skips / the pause period's skipped arms
+    c.p.ctl47_apply(&psctl47::ctl47_parse(br#"{"pause_now": "on"}"#).unwrap(), "test");
     c.agent(m3, 1102, 3, true, V0, K0);
+    assert_eq!((c.l().skips()["pause_window"], c.p.st.skips.get("pause_window"), c.p.f47.pause_skips, c.p.armed.len()), (1, None, 0, 0));
+    c.p.ctl47_apply(&psctl47::ctl47_parse(b"{}").unwrap(), "test");
+    for s in 1103..1108 { c.clock(s); }
+    c.p.stop("test");
+    c.agent(m3, 1108, 3, true, V0, K0);
     assert_eq!(c.l().skips()["stopped"], 1);
-    assert!(c.p.status().contains("MH1 LIVE LIVE") && c.p.status().contains("not-armed {blocked_armed 1, blocked_ata_open 1, mh1_cap_windows 1, stopped 1}"), "{}", c.p.status());
+    assert!(c.p.status().contains("MH1 LIVE LIVE") && c.p.status().contains("not-armed {blocked_armed 1, blocked_ata_open 1, mh1_cap_windows 1, pause_window 1, stopped 1}"), "{}", c.p.status());
 }
 
 /// STOP ON THE SHRED: an agent Buy, or a Sell with b > 7000, seen before execution for an armed token ends that slot's tries; a Sell
@@ -617,9 +623,11 @@ fn dip55_fill_take_profit_and_accounting() {
 #[test]
 fn dip55_timer_exit_and_unsold() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut c = Ctx::new(&LIVE);
+    let mut c = Ctx::new(&with(&["--presend-live-exit-ms", "2000", "--presend-live-exact-exit", "on"]));
     let (m, id, tok) = c.open(1, 14);
     assert_eq!(c.p.pos[&m].land.0, 1065);
+    // the run's ms timer (2 s here) is not MH1's: the engine loop's feed wait is never shortened by an MH1 position
+    assert!(c.p.cfg.exact_exit && c.p.cfg.exit_ms == 2000 && c.p.next_exit_in().is_none());
     // the run's timer is 3 slots: an MH1 position is still open 22 slots in
     for s in [1066, 1068, 1069, 1075, 1087] { c.clock(s); }
     assert!(c.ev("presend_live_exit").is_empty(), "{:?}", c.ev("presend_live_exit"));

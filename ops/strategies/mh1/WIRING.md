@@ -122,7 +122,9 @@ A day's paper result = sum of one row's `pnl` over the windows minus one `try_bi
 ## 10. LIVE (dip55, branch `dip55-mh1live`): what was built, and how it differs from sections 8-9
 
 Everything of section 9 is built in `src/bin/snipe_engine/ps55_mh1.rs` (the header of that file is the reference) + `src/mh1_ix.rs`
-(the instructions). Nothing of it runs without `--presend-live-mh1 on --presend-live-mh1-live-allow on`; with both the run still
+(the instructions). Tests: `src/bin/snipe_engine/dip55_tests.rs` (13) + `mh1_ix` (2). Tools: `ops/strategies/mh1/mh1_fetch_txs.py`
+(the landed transactions of the fixture), `mh1_sim.py` + `src/bin/mh1_sim.rs` (the read-only simulation; result kept in
+`testdata/mh1/mh1_sim_result.json`). `src/mh1.rs` got one read-only accessor (`Core::window_of`); the rule is untouched. Nothing of it runs without `--presend-live-mh1 on --presend-live-mh1-live-allow on`; with both the run still
 STARTS AT LOG and goes live only on the hot key `"mh1": "live"` written during the run. Run sheet: `LIVE_CHECKLIST.md`.
 
 Section 9, item by item, as the engine really works (MEASURED = on landed transactions / a read-only simulation, 11-20):

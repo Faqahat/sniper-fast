@@ -26,6 +26,7 @@ the start is held at LOG (write `"log"`, then `"live"`).
 | The sender thread itself | `dip55_sender_loop_dry`: the real sender loop, dry: silent before the armed slot, first try at once, 3 per slot, each signed for its armed slot on that slot's reference with the lane's tip, stop on shred / cap / mode | - | the same with real sends (lane acks, landing) |
 | Budgets back to LOG by themselves | `dip55_budgets_back_to_log` (fills, failed-try fees, loss cap by estimate and by realized, minutes; latch; raise + log + live) | - | - |
 | Interlock, hot keys, bad values | `dip55_flags_and_interlock`, `dip55_hot_key_parse`, `dip55_mode_and_interlock_on_the_probe` | - | - |
+| Separate accounting | `dip55_fill_take_profit_and_accounting` (T2 fills / fees / 24 h budget / tables / one-position pause untouched), the pause window's counters in `dip55_live_window_arm_refs_and_ends` | - | FP-NOBOT / skip2 / holder-ledger exclusion is by code only (no test runs those with MH1) |
 | Without the interlock = dip54 | `dip55_off_is_dip54` + every dip52 / dip53 / dip54 test unchanged | - | - |
 | CU: the try used 83,689 .. 95,996 CU, the sell 44,878 .. 55,399 | - | MEASURED on 3 live Mayhem curves | the run's CU limit must stay >= 110,000 for the try (default 120,000; the sell's 120,000) |
 | Where we land behind the agent's sell, who is in front, what it pays | records only (`presend_attempt_land.mh1`, `presend_live_mh1_cmp`) | - | everything about the edge itself |
@@ -99,8 +100,13 @@ NOT hot (start flags only): the fee values (try and sell), the lanes, the exit s
   <= ~1.3 / s at 2 windows. Raise `mh1_max_windows` with that in mind.
 - The run log: every try is a `presend_attempt` + a `presend_attempt_land` record (at 8 tries / s: ~1.4 M records a day).
 - The blockhash cache, the executed feed, the main loop (per executed tx: one channel poll; per Mayhem trade: two map lookups).
-- NOT shared: `--presend-live-max-fills`, the run's 24 h failed-try fee budget, the T2 per-path / per-client tables, the fee A/B,
-  the fee tier, the filters (FP-NOBOT, blocklist per send, bot depth, rival gate, holder floors, curve band).
+- The blind-feed dead-man (when it is live): it sells every open position, MH1's too.
+- NOT shared: `--presend-live-max-fills`, the run's 24 h failed-try fee budget, the T2 trigger / skip / disarm / per-path /
+  per-client counts, the pause window's skipped-arms count (MH1 honours the pause without being counted in it), the fee A/B, the fee
+  tier, the lots / cheap-timer exits, the run's take-profit / stop-loss / ms timer, the filters (FP-NOBOT, blocklist per send, bot
+  depth, rival gate, holder floors, curve band) and their inputs: MH1's fills, closes and window ends never enter FP-NOBOT's /
+  skip2's own-result history or the holder ledger. The one-position rule (the sender's pause, the reactive bot's block) does not
+  count MH1 positions; the engine loop's exact-exit wake-up ignores them.
 
 ## 5. Known limits (read before the first run)
 

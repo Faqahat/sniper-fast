@@ -1,5 +1,22 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip55 (11-20): dipmon-go-55
+
+`internal/core/d55.go` (+ `d55_test.go`, `testdata/dip55/`): two blocks on the Stats tab / in `--snapshot`, absent on runs without
+their records (every older screen and the `RUN P&L` line unchanged):
+
+- **MH1 LIVE** (`presend_live_mh1_live_start` / `_arm` / `_budget` / `_cmp`, the dip55 ledger-mode keys): the mode, the values now,
+  the budgets used / limit (fills, failed tries' fees, realized vs the loss cap, minutes), every budget trip, windows armed /
+  compared / filled, our fills' positions behind the crossing trade, exits, LIVE realized next to the PAPER's nearest row on the same
+  windows, the engine's run_end totals. MH1's real money is the `MH1` row of P&L BY ARM KIND and its trades (type MH1), as for any
+  arm kind; this block never adds to the run total.
+- **SELL ARMS** (`presend_live_sell_tip_start`, `presend_live_sell_stat`, `presend_live_realized` joined on pid): per arm
+  (`sell_tip:low` / `base`, `timer_sell:cheap` / `base`): sells, the share landed in the decision slot / +1 / later / not seen,
+  ms p50 / p90 from the exit decision to the first landing, retries, realized.
+
+dipmon-go-53 on a dip55 run: the MH1 P&L row and trades are right, but the new records show up as bogus "MH1_LIVE PAPER" /
+"SELL_TIP PAPER" blocks. Build: `OUT=ops/tui-go/dipmon-go-55 sh ops/tui-go/build.sh` (never the installed binary).
+
 ## v5 (11-11)
 
 The engine's **dip46** (probes, filter A/B) and **dip47** (a85abd28: filter state, hot keys, GRPSIGN, re-arm cap, pause window,

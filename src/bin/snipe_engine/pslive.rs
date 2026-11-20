@@ -3063,7 +3063,8 @@ impl PsLive {
     /// attempts armed or in flight on it): the reason
     pub fn blocks_reactive(&self, mint: &Pk) -> Option<&'static str> {
         if self.pos.contains_key(mint) { return Some("presend_position"); }
-        if self.cfg.one_position && !self.pos.is_empty() { return Some("presend_position_open"); }
+        // dip55: an MH1 position is not in the one-position rule (without the interlock: any open position, dip54)
+        if self.cfg.one_position && self.mh1_other_pos_open() { return Some("presend_position_open"); }
         if self.armed.contains_key(mint) || self.last_deadline.get(mint).is_some_and(|&d| d >= self.sh.slot.load(Ordering::Relaxed)) { return Some("presend_armed"); }
         None
     }
@@ -4520,7 +4521,9 @@ impl PsLive {
     pub fn next_exit_in(&self) -> Option<Duration> {
         // dip43 B6: a position's own ms timer (off: cfg.exit_ms for every position, dip42)
         if !self.cfg.exact_exit || (self.cfg.exit_ms == 0 && self.cfg.b43.exit_ab.is_none()) { return None; }
-        self.pos.values().filter(|p| p.exit.is_none()).filter_map(|p| { let ms = self.b43_exit_ms(p.pid); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
+        // dip55: an MH1 position has no ms timer (its exits: the agent's buy, the slot timer): it never shortens the feed wait (held past
+        // the run's exit ms it would otherwise turn the wait into a zero-wait spin for the rest of its 23 slots)
+        self.pos.values().filter(|p| p.exit.is_none() && self.mh1_exit(p.w).is_none()).filter_map(|p| { let ms = self.b43_exit_ms(p.pid); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
     }
 
     /// the clock: windows end, positions' time exits, attempts never seen, landing records whose tape is complete. `first`: the

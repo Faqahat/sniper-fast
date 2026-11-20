@@ -452,6 +452,13 @@ impl PsLive {
         true
     }
 
+    /// dip55: the pause is on now, asked WITHOUT counting (an MH1 plan never enters the T2 skip counts / the pause period's skipped arms)
+    pub(super) fn paused47_peek(&mut self) -> bool {
+        if self.f47.cur.is_none_or(|v| v.pause_n == 0 && !v.pause_now) { return false; }
+        self.pause47_tick();
+        self.f47.pause_on.is_some()
+    }
+
     /// dip48 the fresh-holders verdict of a lane (`rearm`) at its arm: None = the flag off / the lane off; .3 = skip now (live and >= thr)
     pub(super) fn fresh48(&mut self, rearm: bool, pct: f64, n: usize) -> Option<Fr> {
         let v = self.f47.cur?;
@@ -482,7 +489,7 @@ impl PsLive {
         if let Some(p) = self.cfg.ledger_ctl.clone() {
             // dip52: with --presend-live-predl7 on the line names its key too (without the flag: dip51b's line)
             self.line(format!("DIP47 CONTROL KEYS ({p}): {}{} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", "),
-                format!("{}{}", if self.pd7.is_some() { ", predl7 (dip52: off | log | live; absent = log)" } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" })));
+                format!("{}{}", if self.pd7.is_some() { ", predl7 (dip52: off | log | live; absent = log)" } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" }) + if self.ss55.as_ref().is_some_and(|x| x.cfg.tip.is_some()) { ", sell_tip (dip55: off | ab | on; absent = the start mode)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
