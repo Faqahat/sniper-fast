@@ -1,0 +1,255 @@
+{
+ "preload": "bt_preload_r102_sample.json",
+ "files": [
+  {
+   "file": "01_filled_bt1_bt2_RPfgUVXD.json",
+   "scenario": "filled_bt1_bt2",
+   "mint": "RPfgUVXDFTBAMCG17gCyLvfRQfWo2uN4CLBNw6upump",
+   "events": 63,
+   "active_slots": 9,
+   "armed_slots": 6,
+   "fills": 2,
+   "bytes": 20977
+  },
+  {
+   "file": "02_filled_bt1_bt2_5hGumDtD.json",
+   "scenario": "filled_bt1_bt2",
+   "mint": "5hGumDtDvQTjntkDkSNa3TqFg2H1T8zMUCr5A5yjpump",
+   "events": 69,
+   "active_slots": 15,
+   "armed_slots": 7,
+   "fills": 2,
+   "bytes": 24948
+  },
+  {
+   "file": "03_filled_bt1_bt2_DDEk1jSS.json",
+   "scenario": "filled_bt1_bt2",
+   "mint": "DDEk1jSSoGCnJ5w6ucNA1zFw9PChQ5Qm5AaTG5rPpump",
+   "events": 113,
+   "active_slots": 29,
+   "armed_slots": 7,
+   "fills": 2,
+   "bytes": 40446
+  },
+  {
+   "file": "04_filled_bt2_only_HL7EDhxS.json",
+   "scenario": "filled_bt2_only",
+   "mint": "HL7EDhxSHJJzy5XJ9pYcXS127gniyqNnAQMNbhftpump",
+   "events": 162,
+   "active_slots": 24,
+   "armed_slots": 13,
+   "fills": 1,
+   "bytes": 46173
+  },
+  {
+   "file": "05_filled_bt2_only_4xYTdiYD.json",
+   "scenario": "filled_bt2_only",
+   "mint": "4xYTdiYDiw9b4AFV2YpEDTQDRHNbpRpQFkE3pE8Spump",
+   "events": 41,
+   "active_slots": 10,
+   "armed_slots": 3,
+   "fills": 1,
+   "bytes": 15282
+  },
+  {
+   "file": "06_filled_bt2_only_FHdjdh84.json",
+   "scenario": "filled_bt2_only",
+   "mint": "FHdjdh84g6RNACLxYN2bcWju2LAqKyriGfBfFJW3pump",
+   "events": 126,
+   "active_slots": 29,
+   "armed_slots": 8,
+   "fills": 1,
+   "bytes": 40337
+  },
+  {
+   "file": "07_filled_bt1_only_CsZ6tyBD.json",
+   "scenario": "filled_bt1_only",
+   "mint": "CsZ6tyBDRr9oyftNVtzRCoC9z9ZcdJDYDNgagoRdpump",
+   "events": 105,
+   "active_slots": 28,
+   "armed_slots": 9,
+   "fills": 1,
+   "bytes": 36809
+  },
+  {
+   "file": "08_filled_bt1_only_CSTnN7yb.json",
+   "scenario": "filled_bt1_only",
+   "mint": "CSTnN7ybTpj6MT8izw6uW8zUW95EaQo4YWATb9rJpump",
+   "events": 78,
+   "active_slots": 3,
+   "armed_slots": 2,
+   "fills": 1,
+   "bytes": 17141
+  },
+  {
+   "file": "09_armed_no_dump_quiet_CiLy28yi.json",
+   "scenario": "armed_no_dump_quiet",
+   "mint": "CiLy28yiSKhMfjH4CDKeNppZ7zyMRDT1nn1FUWZRpump",
+   "events": 22,
+   "active_slots": 3,
+   "armed_slots": 2,
+   "fills": 0,
+   "bytes": 5881
+  },
+  {
+   "file": "10_armed_no_dump_quiet_Fo2crEi2.json",
+   "scenario": "armed_no_dump_quiet",
+   "mint": "Fo2crEi2vecXZMnGk4tKDtEYRkw71eesaUMsfi8Jpump",
+   "events": 71,
+   "active_slots": 24,
+   "armed_slots": 3,
+   "fills": 0,
+   "bytes": 26037
+  },
+  {
+   "file": "11_armed_trade_no_dump_Hu5vQ2nc.json",
+   "scenario": "armed_trade_no_dump",
+   "mint": "Hu5vQ2ncXA5vWiXNbX5rNLBJtHqVPs2SmgUgiiu6pump",
+   "events": 128,
+   "active_slots": 53,
+   "armed_slots": 6,
+   "fills": 0,
+   "bytes": 51944
+  },
+  {
+   "file": "12_armed_trade_no_dump_ocHNA4DE.json",
+   "scenario": "armed_trade_no_dump",
+   "mint": "ocHNA4DEa42ivDBPu8j5aEccB4SHW9ddq9ij5sPpump",
+   "events": 184,
+   "active_slots": 21,
+   "armed_slots": 18,
+   "fills": 3,
+   "bytes": 52314
+  },
+  {
+   "file": "13_dump_recovered_before_landing_AWvGFyWk.json",
+   "scenario": "dump_recovered_before_landing",
+   "mint": "AWvGFyWk5c4XiQDMaby7ApQC4tPQ3HFUZ9cLWdU4pump",
+   "events": 35,
+   "active_slots": 6,
+   "armed_slots": 3,
+   "fills": 1,
+   "bytes": 13560
+  },
+  {
+   "file": "14_dump_recovered_before_landing_EopZnUdi.json",
+   "scenario": "dump_recovered_before_landing",
+   "mint": "EopZnUdiSaNcwEhDaJisDHdkJhTTuwKDc1fhgziFpump",
+   "events": 88,
+   "active_slots": 7,
+   "armed_slots": 2,
+   "fills": 0,
+   "bytes": 20118
+  },
+  {
+   "file": "15_dump_recovered_before_landing_4LUXpCWL.json",
+   "scenario": "dump_recovered_before_landing",
+   "mint": "4LUXpCWLJx1EiZcP1zM6fCrnWmnzAQx5qP5ggphiKBu4",
+   "events": 100,
+   "active_slots": 12,
+   "armed_slots": 5,
+   "fills": 1,
+   "bytes": 28726
+  },
+  {
+   "file": "16_rearm_then_filled_4dGwNa6Z.json",
+   "scenario": "rearm_then_filled",
+   "mint": "4dGwNa6ZtaN5AE1FMUmvF7cYJpiMhkm3iquZoU6Bpump",
+   "events": 44,
+   "active_slots": 11,
+   "armed_slots": 3,
+   "fills": 1,
+   "bytes": 16546
+  },
+  {
+   "file": "17_rearm_then_filled_3jjTPNw1.json",
+   "scenario": "rearm_then_filled",
+   "mint": "3jjTPNw1CAP83BRfrvjkbuto9Pe5VdkngCZkAW1mpump",
+   "events": 67,
+   "active_slots": 7,
+   "armed_slots": 3,
+   "fills": 1,
+   "bytes": 17917
+  },
+  {
+   "file": "18_rearm_then_filled_EJdE5Vcg.json",
+   "scenario": "rearm_then_filled",
+   "mint": "EJdE5VcgxugDjWiKAQCwsmnMKdqEWGHpV7RxReRKpump",
+   "events": 68,
+   "active_slots": 20,
+   "armed_slots": 5,
+   "fills": 1,
+   "bytes": 25730
+  },
+  {
+   "file": "19_overlap_with_our_real_fill_w2vh6izQ.json",
+   "scenario": "overlap_with_our_real_fill",
+   "mint": "w2vh6izQTPFoQTtrYS1stVkLJ9L6LFwWAFaRW1jpump",
+   "events": 58,
+   "active_slots": 9,
+   "armed_slots": 1,
+   "fills": 0,
+   "bytes": 15002
+  },
+  {
+   "file": "20_overlap_with_our_real_fill_E7p14cbT.json",
+   "scenario": "overlap_with_our_real_fill",
+   "mint": "E7p14cbTNoxqMLGj2CpqLGw21SYZKFiQb9aa8y3Npump",
+   "events": 80,
+   "active_slots": 12,
+   "armed_slots": 9,
+   "fills": 1,
+   "bytes": 25106
+  },
+  {
+   "file": "21_not_armed_dump_2tg5Qceo.json",
+   "scenario": "not_armed_dump",
+   "mint": "2tg5QceoAnxKBumYyc2ENK6gasFSGoqssHCkqXjwpump",
+   "events": 43,
+   "active_slots": 16,
+   "armed_slots": 2,
+   "fills": 0,
+   "bytes": 16874
+  },
+  {
+   "file": "22_not_armed_dump_CNwjzZ58.json",
+   "scenario": "not_armed_dump",
+   "mint": "CNwjzZ582rpELH33esPLBZauqQDhKgey7ZvQ4FDSpump",
+   "events": 78,
+   "active_slots": 18,
+   "armed_slots": 9,
+   "fills": 0,
+   "bytes": 24001
+  },
+  {
+   "file": "23_second_fill_after_our_exit_GAx5ix5T.json",
+   "scenario": "second_fill_after_our_exit",
+   "mint": "GAx5ix5TXR9aU1ULhdn5xj2ycBhNigPGUaEeTVJrpump",
+   "events": 107,
+   "active_slots": 28,
+   "armed_slots": 11,
+   "fills": 2,
+   "bytes": 39693
+  },
+  {
+   "file": "24_second_fill_after_our_exit_BsmqZvdp.json",
+   "scenario": "second_fill_after_our_exit",
+   "mint": "BsmqZvdpNBxRq6VZPN8jtDCbF2GFKfweRrgR9z21pump",
+   "events": 129,
+   "active_slots": 36,
+   "armed_slots": 21,
+   "fills": 2,
+   "bytes": 52315
+  }
+ ],
+ "cross_check": {
+  "states_checked": 430,
+  "input_values_checked": 6020,
+  "input_values_equal_as_f32": 6020,
+  "max_relative_input_diff": 0.0,
+  "states_with_score_diff_over_1e9": 0,
+  "position_sequence_states_checked": 158,
+  "max_score_diff": 0.0,
+  "max_paper_pnl_diff_sol": 0.0
+ }
+}

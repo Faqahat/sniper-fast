@@ -55,6 +55,8 @@ pub mod mh1_ix;
 pub mod toktrack;
 /// dip56: WF1 (wallet follow), the rule (log / paper only)
 pub mod wf1;
+/// dip57: BT1 / BT2 ("busy token" dip pre-send), the rule and its paper
+pub mod bt;
 // dip43 A3: the true token-balance book (off unless --presend-live-tbal on)
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)

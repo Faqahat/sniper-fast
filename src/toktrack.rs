@@ -86,6 +86,8 @@ impl Tok {
         self.before(s).take_while(|b| b.slot >= lo).fold(None, |a: Option<(u64, u64)>, b| Some(match a { None => (b.v_hi, b.v_lo), Some((h, l)) => (h.max(b.v_hi), l.min(b.v_lo)) }))
     }
     pub fn buckets(&self) -> usize { self.ring.len() }
+    /// dip57: the per-slot buckets, NEWEST FIRST (a rule that needs several windows at once walks them in one pass)
+    pub fn ring_rev(&self) -> impl Iterator<Item = &Bucket> { self.ring.iter().rev() }
 }
 
 pub struct Tracker {
@@ -127,6 +129,29 @@ impl Tracker {
         if buy && sol >= cfg.big_buy && t.big[0] != slot { t.big = [slot, t.big[0]]; }
         t.v = vsol; t.k = vtok;
         true
+    }
+
+    /// dip57: as `trade`, for a feed that can hand over a trade of an OLDER slot than the token's newest (a late delivery): that trade
+    /// goes into its own slot's bucket (made in place when the slot had none and is still inside the window); the curve "after the last
+    /// trade" and the newest slot do not move. In-order trades take `trade` unchanged. -> (followed, it was a late one)
+    #[inline]
+    pub fn trade_any(&mut self, mint: &Pk, slot: u64, buy: bool, sol: u64, vsol: u64, vtok: u64) -> (bool, bool) {
+        let cfg = self.cfg;
+        let late = self.toks.get(mint).is_some_and(|t| t.ring.back().is_some_and(|b| b.slot > slot));
+        if !late { return (self.trade(mint, slot, buy, sol, vsol, vtok), false); }
+        let Some(t) = self.toks.get_mut(mint) else { return (false, true) };
+        if slot.saturating_sub(t.s0) > cfg.max_age { self.n_old += 1; return (false, true); }
+        self.n_trades += 1;
+        t.n_trades += 1;
+        let newest = t.ring.back().map_or(slot, |b| b.slot);
+        // older than the window: counted, nothing to add to
+        if slot + cfg.win < newest { return (true, true); }
+        let i = t.ring.partition_point(|b| b.slot < slot);
+        if t.ring.get(i).is_none_or(|b| b.slot != slot) { t.ring.insert(i, Bucket { slot, v_hi: vsol, v_lo: vsol, v_end: vsol, ..Default::default() }); }
+        let b = &mut t.ring[i];
+        if buy { b.buy_sol += sol; b.n_buy += 1; } else { b.sell_sol += sol; b.n_sell += 1; }
+        b.v_hi = b.v_hi.max(vsol); b.v_lo = b.v_lo.min(vsol);
+        (true, true)
     }
 
     /// the tokens with a trade in slots s - n ..= s - 1 (n <= cfg.recent), each once
@@ -227,5 +252,32 @@ mod tests {
         assert_eq!(tr.sweep(1414, |m| gone.push(*m)), 2);
         assert_eq!((tr.toks.len(), tr.toks.contains_key(&c)), (1, true));
         assert_eq!(tr.sweep(1420, |_| {}), 0, "every 64 slots");
+    }
+
+    /// dip57 trade_any: in-order trades are `trade` exactly; a late one lands in its own slot's bucket and moves neither the newest
+    /// slot nor the curve after the last trade
+    #[test]
+    fn late_trades_land_in_their_slot() {
+        let (mut a, mut b) = (Tracker::new(cfg()), Tracker::new(cfg()));
+        let m = [7u8; 32];
+        a.create(m, 1000, [1; 32]); b.create(m, 1000, [1; 32]);
+        for (s, buy, sol, v) in [(1001u64, true, S, 31 * S), (1003, false, S / 2, 30 * S + S / 2), (1003, true, 2 * S, 32 * S + S / 2), (1007, true, S, 33 * S)] {
+            assert!(a.trade(&m, s, buy, sol, v, 9));
+            assert_eq!(b.trade_any(&m, s, buy, sol, v, 9), (true, false));
+        }
+        let (ta, tb) = (&a.toks[&m], &b.toks[&m]);
+        assert_eq!(ta.ring_rev().copied().collect::<Vec<_>>(), tb.ring_rev().copied().collect::<Vec<_>>(), "in order: the same buckets");
+        assert_eq!(ta.ring_rev().map(|x| x.slot).collect::<Vec<_>>(), vec![1007, 1003, 1001], "newest first");
+        // a late sell of slot 1003 (bucket there) and a late buy of slot 1005 (no bucket yet)
+        assert_eq!(b.trade_any(&m, 1003, false, S / 4, 29 * S, 9), (true, true));
+        assert_eq!(b.trade_any(&m, 1005, true, S / 8, 34 * S, 9), (true, true));
+        let t = &b.toks[&m];
+        assert_eq!((t.newest(), t.v, t.curve_start(1008)), (1007, 33 * S, 33 * S), "the newest slot and the last curve stay");
+        assert_eq!(t.ring_rev().map(|x| x.slot).collect::<Vec<_>>(), vec![1007, 1005, 1003, 1001]);
+        assert_eq!((t.sold(1008, 5), t.n_sells(1008, 5), t.bought(1008, 3), t.hi_lo(1004, 1)), (S / 2 + S / 4, 2, S + S / 8, Some((32 * S + S / 2, 29 * S))));
+        // past the window / past max_age: counted, not added
+        assert!(b.trade(&m, 1200, true, S, 35 * S, 9));
+        assert_eq!(b.trade_any(&m, 1050, true, S, 35 * S, 9), (true, true));
+        assert_eq!(b.toks[&m].bought(1201, 100), S, "older than the window: no bucket");
     }
 }
