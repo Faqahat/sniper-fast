@@ -43,6 +43,9 @@ use arbx::predl7 as p7;
 
 /// the control key
 pub const KEY: &str = "predl7";
+/// dip54 hot key: a LIVE predl7 position's slot timer (1..=40 slots; absent = the start value: --presend-live-predl7-exit-slots, else the rule's 1)
+pub const KEY_EXIT: &str = "predl7_exit_slots";
+pub const EXIT_MAX: u64 = 40;
 /// the state is written every this many slots (~10 min)
 const SAVE_SLOTS: u64 = 1500;
 /// window ids kept for a late fill / an open position
@@ -57,17 +60,19 @@ pub struct Pd7Cfg {
     pub state: Option<String>,
     pub preload: Option<String>,
     pub unguarded: bool,
+    /// dip54: a live predl7 position's slot timer at the start (None: the rule's 1 slot). Paper records keep the rule's exit.
+    pub exit_slots: Option<u64>,
 }
 
 impl Pd7Cfg {
-    pub fn off() -> Pd7Cfg { Pd7Cfg { on: false, size: 0, k: 11, state: None, preload: None, unguarded: false } }
+    pub fn off() -> Pd7Cfg { Pd7Cfg { on: false, size: 0, k: 11, state: None, preload: None, unguarded: false, exit_slots: None } }
 
     /// the flags (`flags` = pslive's D52FLAGS: the names live there for the start-up flag check). `spend` = --presend-live-size-sol,
     /// `cap` = --max-sol, `live` = the run sends
-    pub fn from_argv(argv: &[String], flags: &[&str; 6], spend: u64, cap: u64, live: bool) -> Result<Pd7Cfg> {
+    pub fn from_argv(argv: &[String], flags: &[&str; 7], spend: u64, cap: u64, live: bool) -> Result<Pd7Cfg> {
         let has = |f: &str| argv.iter().skip(1).any(|x| x == f);
         let arg = |f: &str| argv.iter().position(|x| x == f).and_then(|i| argv.get(i + 1)).cloned();
-        let [f_on, f_size, f_state, f_preload, f_k, f_ung] = *flags;
+        let [f_on, f_size, f_state, f_preload, f_k, f_ung, f_exit] = *flags;
         for f in flags.iter() { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
         let on = match arg(f_on).as_deref() { None | Some("off") => false, Some("on") => true, Some(x) => bail!("{f_on} {x}: on | off") };
         if !on {
@@ -82,11 +87,14 @@ impl Pd7Cfg {
         if live && size > cap { bail!("REFUSED: {f_size} {:.3} exceeds --max-sol (the per-buy cap)", size as f64 / 1e9); }
         let k = match arg(f_k) { None => 11, Some(v) => v.parse::<u64>().ok().filter(|k| (1..=50).contains(k)).with_context(|| format!("{f_k} {v}: tries per armed slot, 1..50"))? };
         let unguarded = match arg(f_ung).as_deref() { None | Some("off") => false, Some("on") => true, Some(x) => bail!("{f_ung} {x}: on | off") };
-        Ok(Pd7Cfg { on, size, k, state: arg(f_state), preload: arg(f_preload), unguarded })
+        let exit_slots = match arg(f_exit) { None => None, Some(v) => Some(v.parse::<u64>().ok().filter(|n| (1..=EXIT_MAX).contains(n)).with_context(|| format!("{f_exit} {v}: slots, 1..{EXIT_MAX}"))?) };
+        Ok(Pd7Cfg { on, size, k, state: arg(f_state), preload: arg(f_preload), unguarded, exit_slots })
     }
 
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"size": self.size, "k": self.k, "state": self.state, "preload": self.preload, "unguarded": self.unguarded, "rule": p7::Params::V1.json()})
+        let mut j = serde_json::json!({"size": self.size, "k": self.k, "state": self.state, "preload": self.preload, "unguarded": self.unguarded, "rule": p7::Params::V1.json()});
+        if let Some(n) = self.exit_slots { j["exit_slots"] = n.into(); }      // dip54: only with the flag (without it: dip53's record)
+        j
     }
 }
 
@@ -104,6 +112,16 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Option<Mode>, String> {
     match o.get(KEY) {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(x) => x.as_str().and_then(Mode::parse).map(Some).ok_or_else(|| format!("\"{KEY}\": {x} (off | log | live)")),
+    }
+}
+
+/// dip54: the control file's "predl7_exit_slots": Ok(None) absent, Ok(Some(n)) an integer 1..=EXIT_MAX, Err(why) (pure: unit-tested)
+pub fn ctl_parse_exit(b: &[u8]) -> std::result::Result<Option<u64>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    let o = v.as_object().ok_or("not an object")?;
+    match o.get(KEY_EXIT) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(x) => x.as_u64().filter(|n| (1..=EXIT_MAX).contains(n)).map(Some).ok_or_else(|| format!("\"{KEY_EXIT}\": {x} (an integer 1..{EXIT_MAX})")),
     }
 }
 
@@ -203,6 +221,8 @@ pub struct Pd7 {
     saved: u64,
     saver: Option<crossbeam_channel::Sender<SaveMsg>>,
     st: Stats,
+    /// dip54: a live predl7 position's slot timer now (the hot key, else the start flag, else the rule's 1)
+    pub exit_live: u64,
     /// the start's load (state / preload: wallets, records added, last slot / the error)
     loaded: Vec<serde_json::Value>,
     hist_last: u64,
@@ -248,7 +268,7 @@ impl Pd7 {
             _ => None,
         };
         Pd7 { cfg: cfg.clone(), mode: Mode::Log, core, wins: FxHashMap::default(), by_key: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), notes: FxHashMap::default(),
-            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), loaded, hist_last }
+            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), loaded, hist_last }
     }
 
     fn save(&mut self, slot: u64) {
@@ -288,8 +308,8 @@ impl PsLive {
     pub(super) fn pd7_w(&self, w: u64) -> bool { self.pd7.as_ref().is_some_and(|d| d.is_win(w)) }
     /// what a try of window `w` spends, if it is a predl7 window
     pub(super) fn pd7_spend(&self, w: u64) -> Option<u64> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| d.cfg.size) }
-    /// a predl7 position's exit: (slot timer, ms timer) = (the rule's 1 slot, none); None: not a predl7 window
-    pub(super) fn pd7_exit(&self, w: u64) -> Option<(u64, u64)> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| (d.core.p.exit, 0)) }
+    /// a predl7 position's exit: (slot timer, ms timer) = (dip54: `exit_live`, the rule's 1 slot unless the flag / hot key says more; none); None: not a predl7 window
+    pub(super) fn pd7_exit(&self, w: u64) -> Option<(u64, u64)> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| (d.exit_live, 0)) }
     /// an armed predl7 window's 30 ms stop reason
     pub(super) fn pd7_stop_why(&self, id: u64) -> Option<&'static str> { self.pd7.as_ref().and_then(|d| d.wins.get(&id)).and_then(|w| w.stop) }
     /// the fill / realized records' tag of a predl7 window
@@ -306,7 +326,7 @@ impl PsLive {
         let r = serde_json::json!({"ev": "presend_live_predl7_start", "cfg": d.cfg.json(), "mode": d.mode.s(), "fail_fee": self.cfg.fail_fee(), "loaded": d.loaded, "wallets": wallets, "records": recs,
             "listed": listed, "list_last_slot": d.hist_last, "t": arbx::feeds::clock::now_ns()});
         let l = format!("DIP52 PD7 (PRE-DL7 v1, frozen rule 8c3fd1f0): holder-dump arm kind \"predl7\" | size {:.3} SOL, {} tries per armed slot, window {} slots after the arm / {} after the position stops qualifying, buy at holder <= {:.0}% and price <= floor + {:.1} x (reference - floor), exit {} slot, cap {} | list: {wallets} wallets, {recs} buys, {listed} listed now (state {}, preload {}) | control key \"{KEY}\": off | log | live (start: log){}",
-            d.cfg.size as f64 / 1e9, d.cfg.k, d.core.p.wmax, d.core.p.grace, d.core.p.r * 100.0, d.core.p.f, d.core.p.exit, d.core.p.cap, d.cfg.state.as_deref().unwrap_or("none"), d.cfg.preload.as_deref().unwrap_or("none"),
+            d.cfg.size as f64 / 1e9, d.cfg.k, d.core.p.wmax, d.core.p.grace, d.core.p.r * 100.0, d.core.p.f, d.exit_live, d.core.p.cap, d.cfg.state.as_deref().unwrap_or("none"), d.cfg.preload.as_deref().unwrap_or("none"),
             if d.cfg.unguarded { " | UNGUARDED: live tries carry the price limit only, NO on-chain holder check (--presend-live-predl7-unguarded on)" }
             else if self.cfg.c43.tbal { " | live tries carry the holder check (Lighthouse: amount <= half / account closed, alternating) on the holder's real token account" }
             else { " | live tries need the holder's real token account: --presend-live-tbal is OFF, so NO live window can arm (log is unaffected)" });
@@ -326,8 +346,32 @@ impl PsLive {
         if !force && mt == mt0 { return; }
         if let Some(c) = d.ctl.as_mut() { c.1 = mt; }
         // a missing file: every reader's default (log)
-        let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };
+        let bytes = std::fs::read(&path);
+        let got = match &bytes { Ok(b) => ctl_parse(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };
+        let gx = match &bytes { Ok(b) => ctl_parse_exit(b), Err(_) => Ok(None) };
         self.pd7_ctl_apply(got, &path);
+        self.pd7_exit_apply(gx, &path);
+    }
+
+    /// dip54: apply the control file's "predl7_exit_slots" (absent: back to the start value). Open positions follow at the next tick.
+    pub(super) fn pd7_exit_apply(&mut self, got: std::result::Result<Option<u64>, String>, path: &str) {
+        let Some(d) = self.pd7.as_mut() else { return };
+        let was = d.exit_live;
+        match got {
+            Err(e) => {
+                d.st.ctl_errors += 1;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": KEY_EXIT, "err": e, "kept": was, "path": path, "dip54": true, "t": arbx::feeds::clock::now_ns()}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip54: \"{KEY_EXIT}\" REFUSED ({e}): stays {was}"));
+            }
+            Ok(n) => {
+                let n = n.or(d.cfg.exit_slots).unwrap_or(d.core.p.exit);
+                if n == was { return; }
+                d.exit_live = n; d.st.ctl_changes += 1;
+                let rule = d.core.p.exit;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip54": {KEY_EXIT: n}, "was": {"dip54": {KEY_EXIT: was}}, "path": path, "t": arbx::feeds::clock::now_ns()}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip54: {KEY_EXIT} {was} -> {n} slots ({path}) | a LIVE PD7 position now sells {n} slot(s) after its fill (paper records keep the rule's {rule} slot)"));
+            }
+        }
     }
 
     /// apply a parsed control value (the tests call it directly)

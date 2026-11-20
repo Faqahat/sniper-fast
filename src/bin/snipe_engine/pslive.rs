@@ -295,8 +295,8 @@ pub const D51FLAGS: [&str; 2] = ["--presend-live-front", "--presend-live-front-k
 #[path = "ps52_predl7.rs"]
 pub mod ps52_predl7;
 /// dip52 flags (here, not in ps52_predl7.rs: check_flags reads every "--flag" literal of this file's source)
-pub const D52FLAGS: [&str; 6] = ["--presend-live-predl7", "--presend-live-predl7-size-sol", "--presend-live-predl7-state", "--presend-live-predl7-preload", "--presend-live-predl7-k",
-    "--presend-live-predl7-unguarded"];
+pub const D52FLAGS: [&str; 7] = ["--presend-live-predl7", "--presend-live-predl7-size-sol", "--presend-live-predl7-state", "--presend-live-predl7-preload", "--presend-live-predl7-k",
+    "--presend-live-predl7-unguarded", "--presend-live-predl7-exit-slots"];      // dip54: -exit-slots N (a live PD7 position's slot timer, 1..40; hot key "predl7_exit_slots")
 // dip53 MH1: the Mayhem pre-send rule as a LOG-ONLY arm kind "mh1" on its own thread (off unless --presend-live-mh1 on)
 #[path = "ps53_mh1.rs"]
 pub mod ps53_mh1;

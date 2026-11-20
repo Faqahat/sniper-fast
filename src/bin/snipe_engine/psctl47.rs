@@ -625,7 +625,10 @@ impl PsLive {
         // dip48: only when on (off: dip47's state, its hash unchanged)
         if self.cfg.flow_log { put("flow_log", true.into()); }
         // dip52: only with the flag (without it: dip51b's state, its hash unchanged)
-        if let Some(d) = self.pd7.as_ref() { put(ps52_predl7::KEY, d.mode.s().into()); }
+        if let Some(d) = self.pd7.as_ref() {
+            put(ps52_predl7::KEY, d.mode.s().into());
+            if d.exit_live != d.core.p.exit { put(ps52_predl7::KEY_EXIT, d.exit_live.into()); }      // dip54: only when it differs from the rule's (else dip53's state, its hash unchanged)
+        }
         // dip53: only with the flag
         if let Some(d) = self.mh1.as_ref() { put(ps53_mh1::KEY, d.mode.s().into()); }
         // start-only settings that decide

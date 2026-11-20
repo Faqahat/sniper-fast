@@ -448,10 +448,10 @@ fn dip52_flags() {
     assert_eq!(c.pd7, Pd7Cfg::off());
     assert!(c.json().get("predl7").is_none(), "no flag: the run_start record has no predl7 part");
     let c = cfg(&ON).unwrap().unwrap();
-    assert_eq!(c.pd7, Pd7Cfg { on: true, size: 350_000_000, k: 11, state: None, preload: None, unguarded: false }, "size = --presend-live-size-sol, k = 11 (the rule's cost model)");
+    assert_eq!(c.pd7, Pd7Cfg { on: true, size: 350_000_000, k: 11, state: None, preload: None, unguarded: false, exit_slots: None }, "size = --presend-live-size-sol, k = 11 (the rule's cost model)");
     assert_eq!(c.json()["predl7"]["rule"]["wmax"], 20);
     let c = cfg(&["--presend-live-predl7", "on", "--presend-live-predl7-size-sol", "0.69", "--presend-live-predl7-k", "15", "--presend-live-predl7-state", "/x/s.json", "--presend-live-predl7-preload", "/x/p.json"]).unwrap().unwrap();
-    assert_eq!(c.pd7, Pd7Cfg { on: true, size: 690_000_000, k: 15, state: Some("/x/s.json".into()), preload: Some("/x/p.json".into()), unguarded: false });
+    assert_eq!(c.pd7, Pd7Cfg { on: true, size: 690_000_000, k: 15, state: Some("/x/s.json".into()), preload: Some("/x/p.json".into()), unguarded: false, exit_slots: None });
     assert_eq!(cfg(&["--presend-live-predl7", "off"]).unwrap().unwrap().pd7, Pd7Cfg::off());
     for bad in [vec!["--presend-live-predl7", "yes"], vec!["--presend-live-predl7"], vec!["--presend-live-predl7-k", "11"], vec!["--presend-live-predl7-size-sol", "0.5"],
         vec!["--presend-live-predl7", "off", "--presend-live-predl7-state", "/x"], vec!["--presend-live-predl7", "on", "--presend-live-predl7-k", "0"],
@@ -1335,4 +1335,80 @@ fn dip52_holder_check_on_live_tries() {
     // the REALIZED line's tag comes from the kind
     assert_eq!(kind_line("  PRESEND LIVE REALIZED x +0.010000 SOL (tx: 1/1 buy tx(s), 1/1 sell tx(s))".into(), Some("predl7")), "  PRESEND LIVE REALIZED x +0.010000 SOL (tx: 1/1 buy tx(s), 1/1 sell tx(s)) [predl7]");
     assert_eq!(kind_line("  PRESEND LIVE REALIZED x".into(), None), "  PRESEND LIVE REALIZED x");
+}
+
+// ===================================================================================================================
+// dip54 (11-20, owner: "should we increase hold time for pd7?" -> build it): a LIVE PD7 position's slot timer is a setting:
+// --presend-live-predl7-exit-slots N (1..40, default the rule's 1) and the hot control key "predl7_exit_slots". Paper records keep the
+// rule's 1-slot exit; without the flag and the key every record, line and state hash is dip53's.
+// ===================================================================================================================
+#[test]
+fn dip54_exit_key_parse_and_flag() {
+    assert_eq!(ctl_parse_exit(br#"{"predl7": "live"}"#), Ok(None));
+    assert_eq!(ctl_parse_exit(br#"{"predl7_exit_slots": null}"#), Ok(None));
+    assert_eq!(ctl_parse_exit(br#"{"predl7_exit_slots": 3, "whale": "live"}"#), Ok(Some(3)));
+    assert_eq!(ctl_parse_exit(br#"{"predl7_exit_slots": 40}"#), Ok(Some(40)));
+    for bad in [&br#"{"predl7_exit_slots": 0}"#[..], br#"{"predl7_exit_slots": 41}"#, br#"{"predl7_exit_slots": "3"}"#, br#"{"predl7_exit_slots": 2.5}"#, br#"{"predl7_exit_slots": -1}"#, b"{not json"] {
+        assert!(ctl_parse_exit(bad).is_err(), "{}", String::from_utf8_lossy(bad));
+    }
+    // the other readers of the same control file take the new key without an error
+    assert!(psctl47::ctl47_parse(br#"{"predl7_exit_slots": 3, "predl7": "live", "rearm_fleet": "log"}"#).is_ok());
+    assert!(ps43::ctl43_parse(br#"{"predl7_exit_slots": 3, "predl7": "live", "breaker": "log"}"#).is_ok());
+    assert!(ctl_parse(br#"{"predl7_exit_slots": 3, "predl7": "live"}"#) == Ok(Some(Mode::Live)));
+    // the flag: known, 1..40, needs the rule on; absent = None (the rule's 1 slot)
+    assert_eq!(cfg(&["--presend-live-predl7", "on"]).unwrap().unwrap().pd7.exit_slots, None);
+    let c = cfg(&["--presend-live-predl7", "on", "--presend-live-predl7-exit-slots", "3"]).unwrap().unwrap();
+    assert_eq!((c.pd7.exit_slots, c.pd7.json()["exit_slots"].as_u64()), (Some(3), Some(3)));
+    assert!(cfg(&["--presend-live-predl7", "on"]).unwrap().unwrap().pd7.json().get("exit_slots").is_none(), "no flag: dip53's start record");
+    for bad in ["0", "41", "x", "2.5"] { assert!(cfg(&["--presend-live-predl7", "on", "--presend-live-predl7-exit-slots", bad]).is_err(), "{bad}"); }
+    assert!(cfg(&["--presend-live-predl7-exit-slots", "3"]).unwrap_err().to_string().contains("needs --presend-live-predl7 on"));
+}
+
+#[test]
+fn dip54_live_hold_follows_flag_and_hot_key() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let h = w(0x81);
+    // the run's own timer is 6 slots: a predl7 position must leave at ITS 3
+    let mut c = Ctx::with(cfg_p(&["--presend-live-predl7", "on", "--presend-live-predl7-unguarded", "on", "--presend-live-predl7-size-sol", "0.5", "--presend-live-predl7-k", "9",
+        "--presend-live-predl7-exit-slots", "3"], arbx::presend::Params { whale_pct: 12.0, exit_slots: 6, tp: 0.10, sl: 0.20, ..Default::default() }).unwrap().unwrap());
+    c.list(h);
+    c.mode(Mode::Live);
+    let (mut tk, tok) = c.token(1, h, 33 * S / 10, 10);
+    let a = c.ev("presend_live_predl7_arm");
+    let id = a[0]["w"].as_u64().expect("armed live");
+    assert_eq!(c.p.pd7_exit(id), Some((3, 0)), "the start flag");
+    assert_eq!(c.p.fs_map().get("predl7_exit_slots").and_then(|v| v.as_u64()), Some(3), "the filter state names a non-rule hold");
+    // the hot key: 2 -> the window's positions follow; a bad value is refused and keeps it; absent -> back to the start flag
+    c.p.pd7_exit_apply(ctl_parse_exit(br#"{"predl7_exit_slots": 2}"#), "test"); c.pump();
+    assert_eq!(c.p.pd7_exit(id), Some((2, 0)));
+    let m = c.ev("presend_live_ledger_mode");
+    assert!(m.iter().any(|r| r["ok"] == true && r["dip54"]["predl7_exit_slots"] == 2 && r["was"]["dip54"]["predl7_exit_slots"] == 3), "{m:?}");
+    c.p.pd7_exit_apply(ctl_parse_exit(br#"{"predl7_exit_slots": 99}"#), "test"); c.pump();
+    assert_eq!(c.p.pd7_exit(id), Some((2, 0)));
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "predl7_exit_slots" && r["kept"] == 2));
+    c.p.pd7_exit_apply(ctl_parse_exit(br#"{"predl7": "live"}"#), "test"); c.pump();
+    assert_eq!(c.p.pd7_exit(id), Some((3, 0)), "key removed: the start value");
+    // fill at 1013; nothing at +1 and +2; the exit at the first tick of slot 1016 = fill slot + 3
+    c.clock(1012);
+    let e = tk.sell_tok(h, tok * 3 / 10); c.tx(1012, 5, vec![e], vec![]);
+    let sg = c.att(id, tk.mint, 1012);
+    c.clock(1013);
+    let e = tk.buy(USER, 493_827_160);
+    c.tx_as(1013, 40, sg, Some(USER), vec![e], vec![]);
+    assert_eq!(c.ev("presend_live_fill").len(), 1);
+    c.clock(1014); c.clock(1015);
+    assert!(c.ev("presend_live_exit").is_empty(), "still held at +1 and +2");
+    c.clock(1016);
+    let x = c.ev("presend_live_exit");
+    assert_eq!((x.len(), x[0]["why"].as_str(), x[0]["slots_held"].as_i64(), x[0]["w"].as_u64()), (1, Some("time-limit"), Some(3), Some(id)), "{:?}", x);
+}
+
+#[test]
+fn dip54_default_is_the_rules_one_slot() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = Ctx::new(&["--presend-live-predl7", "on", "--presend-live-predl7-unguarded", "on"]);
+    assert_eq!(c.pd().exit_live, 1);
+    assert!(!c.p.fs_map().contains_key("predl7_exit_slots"), "the rule's hold: dip53's filter state (its hash unchanged)");
+    c.p.pd7_exit_apply(Ok(None), "test"); c.pump();
+    assert!(c.ev("presend_live_ledger_mode").iter().all(|r| r.get("dip54").is_none()), "no change, no record");
 }
