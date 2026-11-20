@@ -1,5 +1,23 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip57 (11-20): dipmon-go-57
+
+`internal/core/d57.go` (+ `d57_test.go`, `testdata/dip57/`): two blocks for the engine's arm kinds `bt1` / `bt2` (busy-token dip
+pre-send, ps57_bt.rs).
+
+- **BT LOG** (`paper_bt`): PAPER, never part of the run total. Summed from the window and paper records themselves, per sequence
+  (BT1 alone, BT2 alone, both together with one position per token): windows, armed slots, would-send tries and their bill, dumps,
+  fills / sum / NET at +20 for 0.35 SOL, the stress NET, NET at +10 / +40 / next slot; the overlap with our other kinds; arm timing
+  (late trades, how long after our clock the executed feed entered the armed slot); capacity from the hour records; the engine's
+  run_end next to it. NET = the cells' sum - 0.0036 SOL per paper fill - 5,110 lamports per would-send try.
+- **BT LIVE** (`bt_live`, only when the run was started with the interlock): each kind's mode, its budgets used / limit (from the
+  kind's row of P&L BY ARM KIND), windows armed, why armed states got no live window, and from the comparison records: the catch
+  rate against the paper +20 fills of the same states, the LANDING ROW (in the dump's slot? positions behind it p50 / p75 / p90),
+  the sell's slot against fill + timer, realized against the paper cell at the row we really landed on, the PRICE CHECK, budget trips.
+
+The money of live BT fills is in the generic places (rows `bt1` / `bt2` of P&L BY ARM KIND, the Trades table, RUN P&L): unchanged code.
+No BT record is ever taken for a generic paper kind. Build: `OUT=$PWD/dipmon-go-57 sh build.sh` (the vendor directory as for dip56).
+
 ## dip56 (11-20): dipmon-go-56
 
 `internal/core/d56.go` (+ `d56_test.go`, `testdata/dip56/`): the **WF1 LOG** block (the engine's log-only arm kind `wf1`, wallet

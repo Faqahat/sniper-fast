@@ -236,7 +236,10 @@ pub fn paper_fill(ev: &[Ev], g: usize, close_vsol: u64, spend: f64, row: Row, ti
 #[derive(Clone, Copy, Debug)]
 pub struct Tr { pub slot: u64, pub idx: u32, pub k: u16, pub mint: Pk, pub user: Pk, pub buy: bool, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64,
     /// block time (unix s; the engine: the receive time), the token's fee rate, the receive time (ns)
-    pub bt: u64, pub fr: f64, pub t_ns: u64 }
+    pub bt: u64, pub fr: f64, pub t_ns: u64,
+    /// OUR OWN trade (a live fill / its sell): in the token's state as any trade, never in a paper tape (it is not a dump and not a
+    /// follower of a paper fill)
+    pub own: bool }
 
 /// pump's fee rate of a trade from its event's bps (95 / 30 when the event does not carry them), in 64-bit: 0.0125 exactly as the
 /// reference has it (the engine's presend::fee_rate rounds to 32-bit: a min-out 2e-10 apart)
@@ -272,8 +275,9 @@ pub struct PWin {
     /// the first slot after s the token traded in (the window ends with it)
     pub t_slot: Option<u64>,
     pub dump: Option<Dump>,
-    /// the token's trades from the dump on (the paper's tape)
+    /// the token's trades from the dump on (the paper's tape); our own trades left out of it
     evs: Vec<Ev>,
+    pub own_n: u32,
     pub late_n: u32, pub late_ms: f64, pub ref_wait_ms: f64,
     /// a paper position was open at this state: [BT1's sequence, BT2's, either rule's]
     pub pp: [bool; 3],
@@ -465,7 +469,7 @@ impl Core {
         let newest = e.last.is_none_or(|l| pos >= (l.slot, l.idx, l.k));
         if newest { e.last = Some(Last { slot: tr.slot, idx: tr.idx, k: tr.k, buy: tr.buy, sol: tr.sol, vsol: tr.vsol, vtok: tr.vtok, bt: tr.bt, had }); }
         let ev = Ev { slot: tr.slot, idx: tr.idx, k: tr.k, buy: tr.buy, sol: tr.sol, tok: tr.tok, vsol: tr.vsol };
-        for p in e.pends.iter_mut() { push_ev(&mut p.w.evs, ev); }
+        for p in e.pends.iter_mut() { if tr.own { p.w.own_n += 1; } else { push_ev(&mut p.w.evs, ev); } }
         let late = tr.slot < self.clock;
         if late { self.cnt.late += 1; }
         let mut rejudge = false;
@@ -474,10 +478,10 @@ impl Core {
                 // a trade in an armed slot (or past the window: `settle` ends it as expired first)
                 if tr.slot <= w.s + 2 || w.t_slot.is_some() {
                     if w.t_slot.is_none() { w.t_slot = Some(tr.slot); }
-                    if w.t_slot == Some(tr.slot) && w.dump.is_none() && (tr.vsol as f64) <= w.ref_vsol as f64 * 0.96 {
+                    if w.t_slot == Some(tr.slot) && w.dump.is_none() && !tr.own && (tr.vsol as f64) <= w.ref_vsol as f64 * 0.96 {
                         w.dump = Some(Dump { slot: tr.slot, idx: tr.idx, user: tr.user, sol: tr.sol, vsol: tr.vsol });
                     }
-                    if w.dump.is_some() { push_ev(&mut w.evs, ev); }
+                    if w.dump.is_some() { if tr.own { w.own_n += 1; } else { push_ev(&mut w.evs, ev); } }
                 }
                 if late { rejudge = true; }
             } else {
@@ -590,7 +594,7 @@ impl Core {
         if !upd { self.cnt.armed_states += 1; }
         let xm = self.model.as_ref().map_or_else(|| x[..14].iter().map(|v| f32r(*v)).collect(), |m| m.inputs(&x));
         let pp = [s < e.pos_until[0], s < e.pos_until[1], s < e.pos_until[2]];
-        let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None, evs: Vec::new(),
+        let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None, evs: Vec::new(), own_n: 0,
             late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None };
         self.cnt.plans += 1;
         self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n }));
@@ -663,7 +667,7 @@ impl Core {
             let rec = serde_json::json!({"ev": "presend_live_bt_paper", "kind": kind_of(&p.w.arm), "mint": b58(&p.mint), "slot": p.w.s, "arm": {"bt1": p.w.arm[0], "bt2": p.w.arm[1]}, "score": p.w.score,
                 "armed_other": nt.and_then(|n| n.armed_other), "other_pos": nt.is_some_and(|n| n.other_pos), "paper_pos": p.w.pp[2], "paper_pos_k": {"bt1": p.w.pp[0], "bt2": p.w.pp[1]}, "w": nt.and_then(|n| n.w),
                 "gap": d.slot - p.w.s, "armed_slots": p.armed_slots, "dump": {"slot": d.slot, "idx": d.idx, "user": b58(&d.user), "sol": d.sol, "vsol": d.vsol}, "ref_vsol": p.w.ref_vsol, "lim_vsol": p.w.lim_vsol,
-                "cells": cells, "opens_pos": p.opens[2], "opens_pos_k": {"bt1": p.opens[0], "bt2": p.opens[1]}, "exit_slots": timer, "size": p.w.spend,
+                "cells": cells, "own_trades": p.w.own_n, "opens_pos": p.opens[2], "opens_pos_k": {"bt1": p.opens[0], "bt2": p.opens[1]}, "exit_slots": timer, "size": p.w.spend,
                 "other_fill": other_fill.map(|f| serde_json::json!({"kind": f.1, "slot": f.0}))});
             self.cnt.paper_recs += 1;
             if let Some(w) = nt.and_then(|n| n.w) { self.ups.push(Up::Paper { mint: p.mint, s: p.w.s, w, rec: Box::new(rec.clone()) }); }
@@ -826,7 +830,7 @@ mod tests {
             let slot = e["slot"].as_u64().unwrap();
             if slot > clock { if every { for n in clock + 1..=slot { c.clock(n, 0, 0.0); } } else { c.clock(slot, 0, 0.0); } clock = slot; }
             c.trade(&Tr { slot, idx: e["idx"].as_u64().unwrap() as u32, k: e["k"].as_u64().unwrap() as u16, mint, user: wallet(e["user"].as_str().unwrap()), buy: e["is_buy"].as_bool().unwrap(), sol: e["sol"].as_u64().unwrap(),
-                tok: e["tok"].as_u64().unwrap(), vsol: e["vsol"].as_u64().unwrap(), vtok: e["vtok"].as_u64().unwrap(), bt: e["bt"].as_u64().unwrap(), fr: FEE, t_ns: 0 });
+                tok: e["tok"].as_u64().unwrap(), vsol: e["vsol"].as_u64().unwrap(), vtok: e["vtok"].as_u64().unwrap(), bt: e["bt"].as_u64().unwrap(), fr: FEE, t_ns: 0, own: false });
             if ev.get(i + 1).is_some_and(|n| n["slot"].as_u64().unwrap() == slot) { continue; }
             let Some(w) = want.get(&slot) else { assert!(slot > scen, "{path}: no expected state for slot {slot}"); continue };
             // the state right after the slot's last trade: the 16 inputs, BT1, the score, the limit
@@ -954,7 +958,7 @@ mod tests {
             v = if buy { v + sol } else { v - sol };
             idx += 1;
             let vt = (K_STD / v as f64) as u64;
-            c.trade(&Tr { slot, idx, k: 0, mint, user: [user; 32], buy, sol, tok: sol * 30_000, vsol: v, vtok: vt, bt: 1_795_000_000, fr: FEE, t_ns });
+            c.trade(&Tr { slot, idx, k: 0, mint, user: [user; 32], buy, sol, tok: sol * 30_000, vsol: v, vtok: vt, bt: 1_795_000_000, fr: FEE, t_ns, own: false });
         };
         // slot 1001: 6 buys of 1 SOL and a 1 SOL sell: bs15 6, ss5 1, nb2 6, nb150 6 -> BT1 passes; nb2 6 <= 7.5 -> BT2 passes
         c.clock(1001, 0, 0.0);
@@ -1035,8 +1039,8 @@ mod tests {
         // a non-standard curve is never followed; an unknown token neither
         let m2 = [8u8; 32];
         c.create(m2, 1040);
-        c.trade(&Tr { slot: 1041, idx: 1, k: 0, mint: m2, user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 500_000_000_000_000, bt: 0, fr: 0.0, t_ns: 0 });
-        c.trade(&Tr { slot: 1041, idx: 2, k: 0, mint: [7u8; 32], user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 1_038_387_096_774_193, bt: 0, fr: 0.0, t_ns: 0 });
+        c.trade(&Tr { slot: 1041, idx: 1, k: 0, mint: m2, user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 500_000_000_000_000, bt: 0, fr: 0.0, t_ns: 0, own: false });
+        c.trade(&Tr { slot: 1041, idx: 2, k: 0, mint: [7u8; 32], user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 1_038_387_096_774_193, bt: 0, fr: 0.0, t_ns: 0, own: false });
         assert_eq!((c.cnt.nonstd, c.state(&m2).is_none(), c.state(&[7u8; 32]).is_none()), (1, true, true));
     }
 }

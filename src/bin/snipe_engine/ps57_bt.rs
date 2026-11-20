@@ -35,8 +35,11 @@
 // BT NEVER STARVES THE OTHER KINDS: its due tries go after T2 / re-arm / PD7 and before MH1 in a sender pass; a try needs
 // room ABOVE half of the lane's and the global bucket and a token of its own tries-per-second cap (bt_tps); its positions do
 // not set the one-position pause; its fills do not count to --presend-live-max-fills; its failed-try fees are in its own
-// budget; nothing of it enters FP-NOBOT's / skip2's history or the whale / creator / holder ledgers; no TP / SL; never the
-// exact-exit wake-up. The kill switch, the profit lock and the breaker see its results as any kind's.
+// budget; nothing of it enters FP-NOBOT's / skip2's history, the whale / creator / holder / mint ledgers, the anti-bait
+// ledgers, the fee arms, the shadows or the T2 annotations and their counters; its tries carry no fee tier, no curve band,
+// no holder floors and never the T2 rival gate; no TP / SL / dump exit; never the exact-exit wake-up. The kill switch, the
+// profit lock and the breaker see its results as any kind's.
+// OUR OWN TRADES (a live fill, its sell) are in the token's state as any trade and never in a paper tape.
 //
 // BUDGETS PER KIND (max fills, failed-try fees, realized loss, optional minutes): reached -> THAT kind goes back to LOG by
 // itself (presend_live_bt_budget + presend_live_ledger_mode records, a line, an alert); open positions finish their exit.
@@ -229,8 +232,10 @@ pub struct BtW {
     pub kind: u8,
     /// the state's slot and the armed slots lo ..= hi (hi is cut when the token trades in an armed slot; 0 = silenced)
     pub s: u64, pub lo: u64, pub hi: u64,
-    /// the reference: the pool (virtual SOL, virtual tokens) after the last trade of slot s
+    /// the reference: the pool (virtual SOL, virtual tokens) after the last trade of slot s; the token's fee rate (64-bit, as the
+    /// rule has it: the window's own `fr` is overwritten by every trade of an armed token)
     pub rf: (u64, u64),
+    pub fr: f64,
     pub size: u64,
     /// the order among BT windows due in one pass: BT2-armed first, then the higher score
     pub prio: (bool, i64),
@@ -239,13 +244,13 @@ pub struct BtW {
 
 /// THE SENDER'S DECISION for a due BT try at the sender's slot `slot` (pure but for the shared loads; `now` mono ns):
 /// Ok((spend, min tokens out, the limit price, the limit state's virtual SOL)); Err = not sent, why (BT's own not-sent counts)
-pub fn att_plan(b: &BtW, slot: u64, fr: f64, now: u64) -> std::result::Result<(u64, u64, f64, u64), &'static str> {
+pub fn att_plan(b: &BtW, slot: u64, now: u64) -> std::result::Result<(u64, u64, f64, u64), &'static str> {
     if !b.sh.live[(b.kind & 1) as usize].load(Ordering::Relaxed) { return Err("bt_not_live"); }
     if slot < b.lo || slot > b.hi { return Err("window_over"); }
     // THE STALE-REFERENCE GUARD: the executed feed must have entered this slot (the previous slot is complete on the main loop)
     if b.sh.exec_slot.load(Ordering::Relaxed) < slot { return Err("bt_ref_wait"); }
     if b.sh.open_pos.load(Ordering::Relaxed) >= b.sh.max_pos.load(Ordering::Relaxed) { return Err("bt_cap_positions"); }
-    let Some((min_out, lim, vl)) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, fr, b1::DROP_PRICE) else { return Err("untradeable") };
+    let Some((min_out, lim, vl)) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, b.fr, b1::DROP_PRICE) else { return Err("untradeable") };
     if !b.sh.tps.lock().unwrap().peek(now) { return Err("bt_cap_tps"); }
     Ok((b.size, min_out, lim, vl))
 }
@@ -459,9 +464,16 @@ struct Unit { s: u64, arm: [bool; 2], score: Option<f64>, rf: (u64, u64), cross:
 struct Story {
     mint: Pk, kind: usize, t_arm: u64, size: u64, k: u64, exit_slots: u64, states: u32, sent: u32, results: std::collections::BTreeMap<String, u32>,
     cur: (u64, [bool; 2], Option<f64>, (u64, u64)),
+    /// the last states this window stood on: (state slot, reference)
+    refs: VecDeque<(u64, (u64, u64))>,
     units: Vec<Unit>,
     end: Option<&'static str>, ended: Option<Instant>,
     fill: Option<serde_json::Value>, exit: Option<serde_json::Value>, close: Option<serde_json::Value>, closed: Option<Instant>, realized: Option<i64>,
+}
+
+impl Story {
+    /// the state (its slot, its reference) an armed slot `d` belongs to: the newest one before `d`, at most 2 slots back
+    fn ref_of(&self, d: u64) -> Option<(u64, (u64, u64))> { self.refs.iter().rev().find(|x| x.0 < d && d <= x.0 + 2).copied() }
 }
 
 #[derive(Default)]
@@ -546,6 +558,16 @@ impl Bt {
         self.tx = Some(tx); self.inline = None;
         rx
     }
+    /// tests: the next tick re-reads the preload file whatever its time stamp
+    #[cfg(test)]
+    pub fn test_force_preload_check(&mut self) { self.pre_ctl = Some((None, Instant::now() - Duration::from_secs(11))); }
+    /// tests: a message straight to the bt thread / the thread's next message for the main loop
+    #[cfg(test)]
+    pub fn test_send(&mut self, m: Msg) { self.send(m) }
+    #[cfg(test)]
+    pub fn test_up(&self, wait: Duration) -> Option<b1::Up> { self.up_rx.recv_timeout(wait).ok() }
+    #[cfg(test)]
+    pub fn test_snap(&self) -> Snap { self.snap.lock().map(|s| s.clone()).unwrap_or_default() }
     pub fn tokens(&self) -> usize { self.young.len() }
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
     /// a live window's accounting kind ("bt1" / "bt2"); None: not a BT window
@@ -870,6 +892,7 @@ impl PsLive {
     /// cut / cross; the thread's plans
     #[inline]
     pub(super) fn bt_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        let user = self.user;
         let Some(d) = self.bt.as_mut() else { return };
         if x.ok {
             for c in &x.creates {
@@ -884,7 +907,7 @@ impl PsLive {
                     let Some(d) = self.bt.as_mut() else { return };
                     if e.vsol == 0 || !d.young.contains_key(&e.mint) { continue; }
                     d.fed += 1;
-                    d.send(Msg::Trade(b1::Tr { slot: a.slot, idx: x.index as u32, k: k as u16, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, bt, fr: b1::fee_rate(e.fbps, e.cbps), t_ns: a.t_rx }));
+                    d.send(Msg::Trade(b1::Tr { slot: a.slot, idx: x.index as u32, k: k as u16, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, bt, fr: b1::fee_rate(e.fbps, e.cbps), t_ns: a.t_rx, own: e.user == user }));
                     if !d.by_mint.is_empty() { self.bt_live_trade(a.slot, x.index as u32, e); }
                 }
             }
@@ -1013,7 +1036,7 @@ impl PsLive {
 
     fn bt_w_of(&self, p: &b1::Plan, k: usize) -> Option<BtW> {
         let d = self.bt.as_ref()?;
-        Some(BtW { kind: k as u8, s: p.s, lo: p.lo, hi: p.hi, rf: (p.ref_vsol, p.ref_vtok), size: d.v.size, prio: (p.arm[1], (p.score.unwrap_or(-1.0) * 1e12) as i64), sh: d.sh.clone() })
+        Some(BtW { kind: k as u8, s: p.s, lo: p.lo, hi: p.hi, rf: (p.ref_vsol, p.ref_vtok), fr: p.fr, size: d.v.size, prio: (p.arm[1], (p.score.unwrap_or(-1.0) * 1e12) as i64), sh: d.sh.clone() })
     }
 
     /// ARM a live BT window now: the sender's window, the probe's window, its record
@@ -1031,8 +1054,8 @@ impl PsLive {
         let v = d.v;
         d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * 0.96 });
         d.by_mint.insert(p.mint, id);
-        d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), units: Vec::new(),
-            end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None });
+        d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), refs: VecDeque::from([(p.s, (p.ref_vsol, p.ref_vtok))]),
+            units: Vec::new(), end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None });
         d.ids_q.push_back(id);
         // old stories go; never one that is armed, waits for its comparison record or holds a position
         let mut tries = 0;
@@ -1068,7 +1091,11 @@ impl PsLive {
         let Some(d) = self.bt.as_mut() else { return };
         let v = d.v;
         if let Some(w) = d.wins.get_mut(&id) { w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * 0.96; }
-        if let Some(s) = d.ids.get_mut(&id) { s.kind = k; s.states += 1; s.size = v.size; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)); }
+        if let Some(s) = d.ids.get_mut(&id) {
+            s.kind = k; s.size = v.size; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok));
+            // (a late trade's update replaces the same state's reference)
+            match s.refs.back_mut() { Some(x) if x.0 == p.s => x.1 = (p.ref_vsol, p.ref_vtok), _ => { s.states += 1; s.refs.push_back((p.s, (p.ref_vsol, p.ref_vtok))); if s.refs.len() > 8 { s.refs.pop_front(); } } }
+        }
         d.st[k].updates += 1;
         if let Some(s) = self.sh.wins.lock().unwrap().iter_mut().find(|s| s.id == id) {
             s.vsol = p.ref_vsol; s.vtok = p.ref_vtok; s.fr = p.fr; s.pos = (p.s, p.idx, 0); s.en_slot = p.hi + 1; s.spend = v.size; s.blk = blk;
@@ -1142,7 +1169,9 @@ impl PsLive {
     pub(super) fn bt_land_rec(&mut self, r: &mut serde_json::Value, l: &Land) {
         let Some(kind) = self.bt_kind(l.att.w) else { return };
         r["kind"] = kind.into();
-        let mut j = serde_json::json!({"armed_slot": l.att.deadline, "spend": l.att.x46.spend, "ref_vsol": l.att.x46.sv, "ref_vtok": l.att.x46.st});
+        // the reference of the armed slot it was signed for (the state of the last slot before it, at most 2 back); the curve at its signing
+        let rf = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.ref_of(l.att.deadline));
+        let mut j = serde_json::json!({"armed_slot": l.att.deadline, "spend": l.att.x46.spend, "state": rf.map(|x| x.0), "ref_vsol": rf.map(|x| x.1.0), "ref_vtok": rf.map(|x| x.1.1), "sign_vsol": l.att.x46.sv, "min_out": l.att.min_out});
         let cross = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == l.att.deadline))).and_then(|u| u.cross);
         if let (Some(c), Some(idx), true) = (cross, l.idx, l.res != "unseen") {
             j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
@@ -1171,8 +1200,13 @@ impl PsLive {
         st.fills += 1; st.fee_fills += fee; st.tips += att.tip;
         if !window_open { st.late_fills += 1; }
         let entry = t.sol as f64 / (t.tok as f64).max(1.0);
-        let mut j = serde_json::json!({"state": s.cur.0, "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "armed_slot": att.deadline, "slot": t.s, "idx": t.i, "tokens": t.tok, "sol_in": t.sol, "p_entry": entry,
-            "vsol_pre": if t.buy { t.vsol.saturating_sub(t.sol) } else { t.vsol }, "ref_vsol": att.x46.sv, "min_out": att.min_out, "limit_p": att.lim, "exit_slots": s.exit_slots, "path": att.path, "tip": att.tip, "fee": fee});
+        let rf = s.ref_of(att.deadline);
+        // THE PRICE CHECK: the tokens the paper's own formula gives for this SOL at the level we really landed on (standard curve)
+        let v_pre = t.vsol.saturating_sub(t.sol) as f64;
+        let tokens_curve = if v_pre > 0.0 { ((b1::K_STD / v_pre) * t.sol as f64 / (v_pre + t.sol as f64)).floor() as u64 } else { 0 };
+        let mut j = serde_json::json!({"state": rf.map_or(s.cur.0, |x| x.0), "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "armed_slot": att.deadline, "slot": t.s, "idx": t.i, "tokens": t.tok, "sol_in": t.sol, "p_entry": entry,
+            "vsol_pre": if t.buy { t.vsol.saturating_sub(t.sol) } else { t.vsol },
+            "tokens_curve": tokens_curve, "ref_vsol": rf.map(|x| x.1.0), "sign_vsol": att.x46.sv, "min_out": att.min_out, "limit_p": att.lim, "exit_slots": s.exit_slots, "path": att.path, "tip": att.tip, "fee": fee});
         match cross {
             Some(c) => {
                 j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
@@ -1184,10 +1218,10 @@ impl PsLive {
         }
         if let Some(b) = behind { j["behind"] = b; }
         s.fill = Some(j.clone());
-        let state = att.x46.sv;
-        match s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline) || u.rf.0 == state) {
+        let (us, urf) = rf.unwrap_or((s.cur.0, s.cur.3));
+        match s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline) || u.s == us) {
             Some(u) => u.fill = true,
-            None => s.units.push(Unit { s: s.cur.0, arm: s.cur.1, score: s.cur.2, rf: (att.x46.sv, att.x46.st), cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true }),
+            None => s.units.push(Unit { s: us, arm: s.cur.1, score: s.cur.2, rf: urf, cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true }),
         }
         let kind = KEY[s.kind];
         if !d.pend.contains(&att.w) { d.pend.push_back(att.w); }
@@ -1284,6 +1318,7 @@ impl PsLive {
                     if let Some(c) = c20.as_ref().filter(|c| c["fill"] == true) { st.paper_fills += 1; st.paper_pnl += c["pnl"].as_f64().unwrap_or(0.0); }
                     let vs = match (&fill, &near) {
                         (Some(f), Some(n)) if n["fill"] == true => Some(serde_json::json!({"tokens_ratio": f["tokens"].as_f64().unwrap_or(0.0) / n["tokens"].as_f64().unwrap_or(1.0).max(1.0),
+                            "price_check": f["tokens"].as_f64().unwrap_or(0.0) / f["tokens_curve"].as_f64().unwrap_or(1.0).max(1.0), "own_trades_in_paper_tape": u.paper.as_ref().map(|p| p["own_trades"].clone()),
                             "vsol_at_fill_live": f["vsol_pre"].as_f64().map(|v| v / 1e9), "vsol_at_fill_paper": n["vsol"], "realized_sol": realized.map(|x| x as f64 / 1e9), "paper_pnl": n["pnl"],
                             "paper_net": n["pnl"].as_f64().map(|x| x - b1::TRIP_FEE as f64 / 1e9), "paper_exit_slot": n["exit_slot"]})),
                         _ => None,

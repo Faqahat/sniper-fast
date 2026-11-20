@@ -12,6 +12,7 @@
 use super::*;
 use super::ps55_mh1::{Kv, M3};
 use super::ps57_bt::*;
+use super::ps57_bt::Msg;
 use arbx::bt as b1;
 use arbx::dip::{CreateEvent, TradeEvent};
 
@@ -117,11 +118,11 @@ impl Ctx {
     fn att(&mut self, id: u64, m: Pk, slot: u64, n: u32) -> [u8; 64] {
         let sw = self.swin(id).expect("armed");
         let b = sw.bt.clone().expect("a BT window");
-        let (min_out, lim, _) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, sw.fr, b1::DROP_PRICE).unwrap();
+        let (min_out, lim, _) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, b.fr, b1::DROP_PRICE).unwrap();
         let mut sg = self.sig(); sg[9] = 0xA7;
         self.atx.send(Att { w: id, n, mint: m, sig: sg, tag: pl::PS_TAG | 0x57, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot, lim, min_out,
             p_sign: b.rf.0 as f64 / b.rf.1 as f64, sign_pos: sw.pos, t_send: self.t0 + slot * 400_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: None }, tip: 0, wst: "written",
-            ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: b.size, fr: sw.fr, sv: b.rf.0, st: b.rf.1, min: min_out, ..Default::default() }, rf: None, rg: None }).unwrap();
+            ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: b.size, fr: sw.fr, sv: sw.vsol, st: sw.vtok, min: min_out, ..Default::default() }, rf: None, rg: None }).unwrap();
         self.p.drain_atts();
         self.pump();
         sg
@@ -292,6 +293,90 @@ fn dip57_preload_cases() {
     assert!(c.lines.iter().any(|l| l.contains("\"bt2\": \"live\" is REFUSED: the model is 73.0 h old")));
 }
 
+/// THE PRELOAD FILE CHANGES DURING A RUN: a usable one replaces the model (and its cut) without a restart; one whose model is
+/// refused changes nothing (the model in use stays); a run that started without a usable model gets BT2 when a good file appears
+#[test]
+fn dip57_preload_reload_during_the_run() {
+    let f = toy("reload");
+    let mut c = Ctx::new(&leak(vec!["--presend-live-bt1".into(), "on".into(), "--presend-live-bt2".into(), "on".into(), "--presend-live-bt-preload".into(), f.clone()]));
+    assert_eq!((c.d().mode, c.core().p.cut, c.core().model.as_ref().map(|m| m.trees())), ([M3::Log, M3::Log], 0.01, Some(1)));
+    // a file whose self-test does not reproduce: refused, the model in use stays
+    let bad = preload_file("reload_bad", 60, &toy_model(), true);
+    std::fs::copy(&bad, &f).unwrap();
+    c.d().test_force_preload_check();
+    c.p.bt_tick(); c.pump();
+    let r = c.ev("presend_live_bt_preload");
+    assert_eq!((r.len(), r[0]["ok"].as_bool(), r[0]["kept"].as_bool(), r[0]["loaded"]["bt2"].as_str(), c.d().no_model, c.core().model.is_some(), c.d().mode[1]), (1, Some(false), Some(true), Some("bt2_selftest"), None, true, M3::Log));
+    assert!(c.lines.iter().any(|l| l.contains("BT PRELOAD CHANGED on disk and is NOT usable") && l.contains("the model in use stays")));
+    // a good file with two trees and another cut: in use from the next tick
+    let mut m2 = toy_model();
+    let t0 = m2["trees"][0].clone();
+    m2["trees"].as_array_mut().unwrap().push(t0);
+    let good = preload_file("reload_good", 120, &m2, false);
+    let mut j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&good).unwrap()).unwrap();
+    j["cut"] = 0.03.into();
+    std::fs::write(&f, j.to_string()).unwrap();
+    c.d().test_force_preload_check();
+    c.p.bt_tick(); c.pump();
+    let r = c.ev("presend_live_bt_preload");
+    assert_eq!((r.len(), r[1]["ok"].as_bool(), r[1]["loaded"]["trees"].as_u64(), c.core().model.as_ref().map(|m| m.trees()), c.core().p.cut, c.d().cut()), (2, Some(true), Some(2), Some(2), 0.03, 0.03));
+    assert!(c.lines.iter().any(|l| l.contains("DIP57 BT PRELOAD RELOADED: BT PRELOAD OK")));
+    // the cut key still wins over the preload's
+    c.key(br#"{"bt_cut": 0.015}"#);
+    assert_eq!((c.d().cut(), c.core().p.cut), (0.015, 0.015));
+    // A RUN THAT STARTED WITHOUT A USABLE MODEL: BT2 off; a good file later: BT2 logs
+    let f2 = tmp("reload_late");
+    std::fs::copy(&bad, &f2).unwrap();
+    let mut c = Ctx::new(&leak(vec!["--presend-live-bt1".into(), "on".into(), "--presend-live-bt2".into(), "on".into(), "--presend-live-bt-preload".into(), f2.clone()]));
+    assert_eq!((c.d().mode, c.core().p.on, c.d().no_model), ([M3::Log, M3::Off], [true, false], Some("bt2_selftest")));
+    std::fs::copy(&good, &f2).unwrap();
+    c.d().test_force_preload_check();
+    c.p.bt_tick(); c.pump();
+    assert_eq!((c.d().mode, c.core().p.on, c.d().no_model, c.core().model.is_some()), ([M3::Log, M3::Log], [true, true], None, true));
+}
+
+/// THE REAL THREAD: the bt thread polls its queue, judges the close when the clock message comes, sends the plan to the main loop,
+/// takes the main loop's note, writes the window and paper records through the probe's writer, answers the stop with its totals
+#[test]
+fn dip57_bt_thread_round_trip() {
+    let c0 = cfg(&log_flags("thread", &[])).unwrap().unwrap();
+    let (otx, orx) = crossbeam_channel::unbounded::<Out>();
+    let mut b = Bt::open(&c0.bt, &otx, true);
+    assert!(b.inline.is_none(), "a thread, not the inline worker");
+    let mut tk = Tk::new(1);
+    b.test_send(Msg::Clock { slot: 1000, t_ns: 0, wait_ms: 0.0 });
+    b.test_send(Msg::Create { mint: tk.mint, slot: 1000 });
+    let mut idx = 10u32;
+    let mut feed = |b: &mut Bt, slot: u64, e: TradeEvent| { idx += 1; b.test_send(Msg::Trade(b1::Tr { slot, idx, k: 0, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, bt: 1_795_000_000, fr: 0.0125, t_ns: 0, own: false })); };
+    let first = tk.wal();
+    for i in 0..6 { let u = if i == 0 { first } else { tk.wal() }; let e = tk.buy(u, S); feed(&mut b, 1001, e); }
+    let e = tk.sell(first, S); feed(&mut b, 1001, e);
+    let t0 = Instant::now();
+    b.test_send(Msg::Clock { slot: 1002, t_ns: 0, wait_ms: 12.5 });
+    let b1::Up::Plan(p) = b.test_up(Duration::from_secs(5)).expect("the plan") else { panic!("not a plan") };
+    assert!(t0.elapsed() < Duration::from_millis(500), "the plan within a few ms of the clock: {:?}", t0.elapsed());
+    assert_eq!((p.mint, p.s, p.lo, p.hi, p.ref_vsol, p.arm, p.score, p.n), (tk.mint, 1001, 1002, 1003, 35 * S, [true, true], Some(0.02), 1002));
+    b.test_send(Msg::Note(Box::new((tk.mint, 1001, b1::Note { armed_other: None, other_pos: false, launch: None, bl: None, live_skip: None, w: Some(77), mode: ["log", "live"] }))));
+    let d = tk.wal(); let e = tk.sell(d, 2 * S); feed(&mut b, 1002, e);
+    b.test_send(Msg::Clock { slot: 1003, t_ns: 0, wait_ms: 0.0 });
+    b.test_send(Msg::Clock { slot: 1010, t_ns: 0, wait_ms: 0.0 });
+    // the paper record of a window the main loop armed comes back to it too
+    let mut paper_up = false;
+    for _ in 0..4 { match b.test_up(Duration::from_secs(5)) { Some(b1::Up::Paper { s: 1001, w: 77, .. }) => { paper_up = true; break; } Some(_) => {} None => break } }
+    assert!(paper_up, "the paper record of live window 77 for the main loop");
+    let (atx, arx) = crossbeam_channel::bounded(1);
+    b.test_send(Msg::Stop(atx));
+    let tot = arx.recv_timeout(Duration::from_secs(5)).expect("the thread's totals");
+    assert_eq!((tot["either"]["windows"].as_u64(), tot["either"]["dumps"].as_u64(), tot["either"]["rows"][1]["fills_035"].as_u64(), tot["trades"].as_u64(), tot["win_recs"].as_u64(), tot["paper_recs"].as_u64()), (Some(1), Some(1), Some(1), Some(8), Some(2), Some(1)));
+    let recs: Vec<serde_json::Value> = orx.try_iter().filter_map(|o| o.rec()).collect();
+    let w = recs.iter().find(|r| r["ev"] == "presend_live_bt_win" && r["slot"] == 1001).expect("the window record");
+    assert_eq!((w["end"].as_str(), w["w"].as_u64(), w["mode"]["bt2"].as_str(), w["ref_wait_ms"].as_f64(), w["noted"].as_bool()), (Some("dump"), Some(77), Some("live"), Some(12.5), Some(true)));
+    assert!(recs.iter().any(|r| r["ev"] == "presend_live_bt_paper" && r["slot"] == 1001 && r["w"] == 77) && recs.iter().all(|r| r["t"].as_u64().is_some()));
+    let s = b.test_snap();
+    assert!(s.cnt.armed_states >= 1 && s.tokens == 1, "the status snapshot follows the thread");
+    assert_eq!(b.dropped, 0);
+}
+
 /// THE MODES ON THE PROBE: log at the start; without the interlock "live" is refused with a record and a line; with it a "live" in
 /// the control file at the start is HELD at log and going live needs a key change during the run; a bad value is refused and the old
 /// one stays; a kind without its flag cannot be switched on; the value keys reach the bt thread; the filter state and the key line
@@ -399,7 +484,7 @@ fn dip57_engine_path_equals_the_rule_on_golden() {
             let slot = e["slot"].as_u64().unwrap();
             if slot > clock { for n in clock + 1..=slot { core.clock(n, 0, 0.0); } clock = slot; }
             let t = tr(e);
-            core.trade(&b1::Tr { slot, idx: e["idx"].as_u64().unwrap() as u32, k: e["k"].as_u64().unwrap() as u16, mint, user: t.user, buy: t.buy, sol: t.sol, tok: t.tok, vsol: t.vsol, vtok: t.vtok, bt: e["bt"].as_u64().unwrap(), fr: b1::FEE, t_ns: 0 });
+            core.trade(&b1::Tr { slot, idx: e["idx"].as_u64().unwrap() as u32, k: e["k"].as_u64().unwrap() as u16, mint, user: t.user, buy: t.buy, sol: t.sol, tok: t.tok, vsol: t.vsol, vtok: t.vtok, bt: e["bt"].as_u64().unwrap(), fr: b1::FEE, t_ns: 0, own: false });
         }
         let end = ev.last().unwrap()["slot"].as_u64().unwrap();
         core.clock(end + 40, 0, 0.0);
@@ -557,24 +642,24 @@ fn dip57_live_window_arm_move_on_and_ends() {
         (1, Some("bt2"), Some(id), Some(1001), Some(1002), Some(1003), Some(true), Some(350_000_000), Some(5), Some(6)));
     assert!(c.p.bt_w(id) && c.p.bt_kind(id) == Some("bt2") && c.p.bt_exit(id) == Some((6, 0)) && c.p.bt_wall(id) == Some(5_400) && c.p.w_spend(id) == 350_000_000);
     // THE SENDER'S DECISION: in an armed slot with the executed feed there: the limit of the reference, the size; outside / before: not sent
-    let want = pl::limit_min_out(rf.0, rf.1, 350_000_000, sw.fr, b1::DROP_PRICE).unwrap();
-    assert_eq!(att_plan(&b, 1002, sw.fr, 0), Ok((350_000_000, want.0, want.1, want.2)));
-    assert_eq!((want.2, sw.fr), (33_600_000_000, 0.0125), "curve <= 0.96 x the close");
-    assert_eq!((att_plan(&b, 1001, sw.fr, 0), att_plan(&b, 1004, sw.fr, 0)), (Err("window_over"), Err("window_over")));
+    let want = pl::limit_min_out(rf.0, rf.1, 350_000_000, 0.0125, b1::DROP_PRICE).unwrap();
+    assert_eq!(att_plan(&b, 1002, 0), Ok((350_000_000, want.0, want.1, want.2)));
+    assert_eq!((want.2, sw.fr, b.fr), (33_600_000_000, 0.0125, 0.0125), "curve <= 0.96 x the close");
+    assert_eq!((att_plan(&b, 1001, 0), att_plan(&b, 1004, 0)), (Err("window_over"), Err("window_over")));
     // THE STALE-REFERENCE GUARD: our slot clock is in 1003, the executed feed still in 1002: no try for 1003
     c.shred(1003);
-    assert_eq!((c.p.sh.cur_slot(), c.d().sh.exec_slot.load(Ordering::Relaxed), att_plan(&b, 1003, sw.fr, 0)), (1003, 1002, Err("bt_ref_wait")));
+    assert_eq!((c.p.sh.cur_slot(), c.d().sh.exec_slot.load(Ordering::Relaxed), att_plan(&b, 1003, 0)), (1003, 1002, Err("bt_ref_wait")));
     // the caps and the mode in the decision
     c.d().sh.open_pos.store(1, Ordering::Relaxed);
-    assert_eq!(att_plan(&b, 1002, sw.fr, 0), Err("bt_cap_positions"));
+    assert_eq!(att_plan(&b, 1002, 0), Err("bt_cap_positions"));
     c.d().sh.open_pos.store(0, Ordering::Relaxed);
     c.d().sh.live[1].store(false, Ordering::Relaxed);
-    assert_eq!(att_plan(&b, 1002, sw.fr, 0), Err("bt_not_live"));
+    assert_eq!(att_plan(&b, 1002, 0), Err("bt_not_live"));
     c.d().sh.live[1].store(true, Ordering::Relaxed);
     // the window record of this state says which live window it is
     // A TRADE IN THE ARMED SLOT 1002 without a dump: the window ends with that slot (hi cut on the sender at once) ...
     let u = tk.wal(); let e = tk.buy(u, S / 10); c.tx(1002, 30, e);
-    assert_eq!((c.swin(id).unwrap().bt.unwrap().hi, att_plan(&c.swin(id).unwrap().bt.unwrap(), 1003, 0.0125, 0)), (1002, Err("window_over")));
+    assert_eq!((c.swin(id).unwrap().bt.unwrap().hi, att_plan(&c.swin(id).unwrap().bt.unwrap(), 1003, 0)), (1002, Err("window_over")));
     // ... and the token's next armed state (close of 1002: 7 buys in 3 slots, both rules) MOVES THE SAME WINDOW ON when the executed
     // feed enters 1003: new reference, slots 1003..1004, the first try of the new slot at once
     c.clock(1003);
@@ -582,18 +667,18 @@ fn dip57_live_window_arm_move_on_and_ends() {
     let sw = c.swin(id).unwrap();
     let b = sw.bt.clone().unwrap();
     assert_eq!((b.s, b.lo, b.hi, b.rf, sw.vsol, sw.en_slot, sw.pos.0), (1002, 1003, 1004, (35 * S + S / 10, tk.t), 35 * S + S / 10, 1005, 1002));
-    assert!(att_plan(&b, 1003, sw.fr, 0).is_ok());
+    assert!(att_plan(&b, 1003, 0).is_ok());
     assert_eq!((c.ev("presend_live_bt_arm").len(), c.ev("presend_live_disarm").len()), (1, 0), "moved on in place: no second arm record, no disarm");
     let wr = c.ev("presend_live_bt_win");
     assert_eq!((wr.len(), wr[0]["slot"].as_u64(), wr[0]["end"].as_str(), wr[0]["w"].as_u64(), wr[0]["live_skip"].is_null(), wr[0]["mode"]["bt2"].as_str(), wr[0]["mode"]["bt1"].as_str()), (1, Some(1001), Some("traded"), Some(id), true, Some("live"), Some("log")));
     // no trade in 1003: the window stays for 1004 on the same reference (the guard passes once the executed feed is in 1004)
     c.shred(1004);
-    assert_eq!(att_plan(&b, 1004, sw.fr, 0), Err("bt_ref_wait"));
+    assert_eq!(att_plan(&b, 1004, 0), Err("bt_ref_wait"));
     c.clock(1004);
-    assert!(att_plan(&c.swin(id).unwrap().bt.unwrap(), 1004, sw.fr, 0).is_ok());
+    assert!(att_plan(&c.swin(id).unwrap().bt.unwrap(), 1004, 0).is_ok());
     // nothing more: silent in 1005 (one slot of grace), over when our clock passes it
     c.clock(1005);
-    assert!(c.p.armed.contains_key(&tk.mint) && att_plan(&c.swin(id).unwrap().bt.unwrap(), 1005, sw.fr, 0) == Err("window_over"));
+    assert!(c.p.armed.contains_key(&tk.mint) && att_plan(&c.swin(id).unwrap().bt.unwrap(), 1005, 0) == Err("window_over"));
     c.clock(1006); c.tick(1006);
     let d = c.ev("presend_live_disarm");
     assert_eq!((d.len(), d[0]["w"].as_u64(), d[0]["why"].as_str(), d[0]["kind"].as_str(), d[0]["bt"]["states"].as_u64(), d[0]["bt"]["end"].as_str()), (1, Some(id), Some("expired"), Some("bt2"), Some(2), Some("expired")));
@@ -621,7 +706,7 @@ fn dip57_live_window_arm_move_on_and_ends() {
     let sg = c.sig();
     c.tx_sig(1011, 41, u, vec![e], vec![], sg);
     assert_eq!(c.swin(id2).unwrap().bt.unwrap().hi, 0, "silenced");
-    assert_eq!((att_plan(&c.swin(id2).unwrap().bt.unwrap(), 1012, 0.0125, 0), c.skip(1, "late_state")), (Err("window_over"), 1));
+    assert_eq!((att_plan(&c.swin(id2).unwrap().bt.unwrap(), 1012, 0), c.skip(1, "late_state")), (Err("window_over"), 1));
     let lr = c.ev("presend_live_bt_win").into_iter().find(|r| r["mint"] == b58(&tk2.mint)).expect("the late state's record");
     assert_eq!((lr["end"].as_str(), lr["late"]["n"].as_u64(), lr["w"].as_u64()), (Some("late_state"), Some(2), Some(id2)));
     c.key(br#"{"bt2": "live"}"#);
@@ -692,7 +777,9 @@ fn dip57_live_window_arm_move_on_and_ends() {
 #[test]
 fn dip57_fill_timer_exit_and_accounting() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut c = Ctx::new(&live_flags("fill", &["--presend-live-exit-ms", "2000", "--presend-live-exact-exit", "on"]));
+    // (the run's ledgers and logs that learn from T2 / re-arm results are ON: none of them may see a BT fill)
+    let mut c = Ctx::new(&live_flags("fill", &["--presend-live-exit-ms", "2000", "--presend-live-exact-exit", "on", "--presend-live-cr-loss", "2:0.0345", "--presend-live-wh-loss", "2:0.05", "--presend-live-holder-loss", "2:0.069:0.0345",
+        "--presend-live-mint-ledger", "0.069", "--presend-live-ann", "on", "--presend-live-fam-log", "--presend-live-cascade", "on", "--presend-live-shadow-exit", "on", "--presend-live-shadows43", "on", "--presend-live-q4-log", "--presend-live-eqgrp-log"]));
     c.p.cfg.tp = 0.2; c.p.cfg.sl = 0.3;
     c.key(br#"{"bt1": "live", "bt2": "live"}"#);
     let mut tk = Tk::new(1);
@@ -700,7 +787,7 @@ fn dip57_fill_timer_exit_and_accounting() {
     c.busy(&mut tk, 1001, 10, 6);
     c.clock(1002);
     let id = c.wid(&tk.mint);
-    let (s1, s2, s3) = (c.att(id, tk.mint, 1002, 1), c.att(id, tk.mint, 1002, 2), c.att(id, tk.mint, 1002, 3));
+    let (s1, s2) = (c.att(id, tk.mint, 1002, 1), c.att(id, tk.mint, 1002, 2));
     // try 1 lands BEFORE the dump: the limit fails (6042 at the buy): BT2's fee, BT2's result
     c.failed(1002, 4, s1, 5, 6042, 5_110);
     // the dump at idx 10 (35 -> 33 SOL), two other wallets behind it, then try 2 fills at idx 14
@@ -711,6 +798,11 @@ fn dip57_fill_timer_exit_and_accounting() {
     let e = tk.sell(u2, S / 20); c.tx(1002, 12, e);
     assert_eq!(c.swin(id).unwrap().bt.unwrap().hi, 1002, "the window ends with the slot the token traded in");
     let v_pre = tk.v;
+    // try 3 is signed AFTER the dump (the window's curve copy has moved on; its limit is still the state's reference)
+    let sw = c.swin(id).unwrap();
+    assert_eq!((sw.vsol, sw.bt.as_ref().unwrap().rf.0, sw.bt.as_ref().unwrap().fr), (v_pre, 35 * S, 0.0125));
+    assert_eq!(att_plan(sw.bt.as_ref().unwrap(), 1002, 0).unwrap().1, pl::limit_min_out(35 * S, sw.bt.as_ref().unwrap().rf.1, 350_000_000, 0.0125, b1::DROP_PRICE).unwrap().0);
+    let s3 = c.att(id, tk.mint, 1002, 3);
     let tok = c.fill(&mut tk, 1002, 14, 350_000_000, s2);
     let f = c.ev("presend_live_fill");
     assert_eq!((f.len(), f[0]["kind"].as_str(), f[0]["spend"].as_u64(), f[0]["w"].as_u64(), f[0]["n"].as_u64(), f[0]["tokens"].as_u64()), (1, Some("bt2"), Some(350_000_000), Some(id), Some(2), Some(tok)), "{f:?}");
@@ -764,8 +856,14 @@ fn dip57_fill_timer_exit_and_accounting() {
     let cl = c.ev("presend_live_close");
     assert_eq!((cl.len(), cl[0]["kind"].as_str(), cl[0]["result"].as_str(), cl[0]["exit_why"].as_str()), (1, Some("bt2"), Some("sold"), Some("time-limit")));
     assert!(c.p.pos.is_empty() && c.d().sh.open_pos.load(Ordering::Relaxed) == 0 && c.p.st.closed == 0 && c.p.st.exits == 1);
-    let rz = c.cmds.iter().find_map(|x| match x { Cmd::Realized { wd, w, .. } => Some((*w, wd.as_ref().map(|k| (k.0, k.1)))), _ => None }).expect("the realized lookup");
-    assert_eq!(rz, (id, Some(("bt2", "bt"))), "its realized record is tagged kind bt2");
+    let rz = c.cmds.iter().find_map(|x| match x { Cmd::Realized { wd, w, cr, ab, wh, hl, l38, .. } => Some((*w, wd.as_ref().map(|k| (k.0, k.1)), cr.is_none(), ab.is_none(), wh.is_none(), hl.is_empty(), l38.is_none())), _ => None }).expect("the realized lookup");
+    assert_eq!(rz, (id, Some(("bt2", "bt")), true, true, true, true, true), "its realized record is tagged kind bt2; no creator / whale / holder ledger key, no fee arm, no anti-bait view rides on it");
+    // THE T2 FILTERS' INPUTS never saw it: the mint ledger, the shadows' and annotations' counts, the exit shadow, the cascade
+    assert_eq!((c.p.ml_view43(&tk.mint), c.p.d43.ml.len(), c.ev("presend_live_mint_ledger").len()), (Some((0, 0, false)), 0, 0), "the mint ledger is on and has nothing of this token");
+    assert_eq!((c.p.d43.shx.len(), c.p.d43.casc_fills, c.p.st.ann_st, c.p.st.ann_grp, c.p.st.ann_guard, c.p.d43.bh_fills, c.p.d43.armslot_fills), (0, 0, 0, 0, 0, 0, 0));
+    let fr = &c.ev("presend_live_fill")[0];
+    assert!(fr.get("ann").is_none() && fr.get("cascade").is_none() && fr.get("mint_ledger").is_none() && fr.get("eqgrp").is_none() && fr.get("fam2").is_none(), "{fr}");
+    assert!(c.ev("presend_live_shadow_exit").is_empty());
     // the realized result (as the realized task sends it): BT2's own total
     c.p.bt_rz(id).unwrap().send((id, -12_345_678)).unwrap();
     c.p.bt_tick(); c.pump();
@@ -777,11 +875,11 @@ fn dip57_fill_timer_exit_and_accounting() {
     for s in 1009..1013 { c.clock(s); c.tick(s); }
     let lands: Vec<serde_json::Value> = c.ev("presend_attempt_land").into_iter().filter(|r| r["w"] == id).collect();
     assert_eq!(lands.len(), 3);
-    assert!(lands.iter().all(|r| r["kind"] == "bt2" && r["bt"]["armed_slot"] == 1002 && r["bt"]["ref_vsol"] == 35 * S));
+    assert!(lands.iter().all(|r| r["kind"] == "bt2" && r["bt"]["armed_slot"] == 1002 && r["bt"]["state"] == 1001 && r["bt"]["ref_vsol"] == 35 * S), "{lands:?}");
     let l1 = lands.iter().find(|r| r["res"] == "6042").unwrap();
     assert_eq!((l1["bt"]["slots_after_cross"].as_i64(), l1["bt"]["pos_after_cross"].as_i64(), l1["bt"].get("behind").is_none()), (Some(0), Some(-6), true), "before the dump");
     let l3 = lands.iter().find(|r| r["res"] == "ata_exists").unwrap();
-    assert_eq!((l3["bt"]["pos_after_cross"].as_i64(), l3["bt"]["behind"]["n"].as_u64()), (Some(10), Some(2)));
+    assert_eq!((l3["bt"]["pos_after_cross"].as_i64(), l3["bt"]["behind"]["n"].as_u64(), l3["bt"]["sign_vsol"].as_u64(), l1["bt"]["sign_vsol"].as_u64()), (Some(10), Some(2), Some(v_pre), Some(35 * S)), "signed after / before the dump");
     // THE COMPARISON RECORD: the live fill next to the paper cells of the same state (written once the paper exit is on the tape)
     let cm = c.ev("presend_live_bt_cmp");
     assert_eq!(cm.len(), 1, "{:?}", c.d().pend_len());
@@ -790,15 +888,41 @@ fn dip57_fill_timer_exit_and_accounting() {
         (Some("bt2"), Some(id), Some(1001), Some(true), Some(10), Some(4), Some("time-limit"), Some(6), Some(-12_345_678)));
     assert_eq!((r["close"]["sell_slots_after_fill"].as_i64(), r["tries"]["lands"].as_array().map(|a| a.len()), r["paper_near"]["row"].as_i64(), r["paper_near"]["fill"].as_bool(), r["paper_20"]["fill"].as_bool(), r["paper"]["gap"].as_u64()),
         (Some(6), Some(3), Some(10), Some(true), Some(true), Some(1)), "landed 4 positions behind: the +10 row is the nearest");
-    assert!(r["vs_paper"]["tokens_ratio"].as_f64().unwrap() > 0.9 && r["vs_paper"]["paper_exit_slot"] == 1008 && r["vs_paper"]["realized_sol"].as_f64() == Some(-0.012345678), "{}", r["vs_paper"]);
+    assert!(r["vs_paper"]["paper_exit_slot"] == 1008 && r["vs_paper"]["realized_sol"].as_f64() == Some(-0.012345678), "{}", r["vs_paper"]);
+    // our own buy and sell are NOT in the paper's tape (2 trades left out; the paper cell is the dump's own followers), and the price
+    // check: the tokens we got = the paper's formula at the level we landed on (to a rounding)
+    assert_eq!((r["paper"]["dump"]["idx"].as_u64(), r["vs_paper"]["own_trades_in_paper_tape"].as_u64()), (Some(10), Some(2)));
+    assert!((r["vs_paper"]["price_check"].as_f64().unwrap() - 1.0).abs() < 1e-6 && (r["vs_paper"]["tokens_ratio"].as_f64().unwrap() - 1.0).abs() < 0.01, "{}", r["vs_paper"]);
+    assert_eq!(r["paper_near"]["vsol"].as_f64(), Some(v_pre as f64 / 1e9), "the +10 cell lands where we did: behind the two wallets that followed the dump");
     let st = c.p.status();
     assert!(st.contains("BT2 LIVE: plans") && st.contains("fills 1/100 (same slot 1, later 0, mean 4 behind) exits {time-limit 1} closed 1 unsold 0") && st.contains("realized -0.012346 SOL over 1 (0 wins")
         && st.contains("paper +20 of the crossed live windows: 1 fills"), "{st}");
+    // the fills budget lowered to 1 during the run: BT2 (1 fill) goes back to LOG at the next tick, BT1 stays live
+    c.key(br#"{"bt1": "live", "bt2": "live", "bt_max_fills": 1}"#);
+    c.p.bt_tick(); c.pump();
+    assert_eq!((c.d().mode, c.ev("presend_live_bt_budget").len()), ([M3::Live, M3::Log], 1));
     // run_end's live totals per kind
     let fin = c.p.bt_finish().unwrap();
+    c.pump();
     let l2 = &fin["live"]["bt2"];
     assert_eq!((l2["fills"].as_u64(), l2["fee_failed"].as_u64(), l2["realized"].as_i64(), l2["landing"]["same_slot"].as_u64(), l2["landing"]["pos_mean"].as_f64(), l2["tries"]["results"]["ok"].as_u64(), l2["cmp_records"].as_u64(), fin["live"]["bt1"]["fills"].as_u64()),
         (Some(1), Some(10_220), Some(-12_345_678), Some(1), Some(4.0), Some(1), Some(1), Some(0)));
+    // the dipmon sample (ops/tui-go/internal/core/testdata/dip57): DIP57_DUMP=path writes this run's records, with what only a real run
+    // writes added by hand: the sender's presend_attempt records and the realized task's record
+    if let Ok(p) = std::env::var("DIP57_DUMP") {
+        let mut out = String::new();
+        let f = &c.ev("presend_live_fill")[0];
+        for n in 1..=3 {
+            out.push_str(&serde_json::json!({"ev": "presend_attempt", "w": f["w"], "n": n, "mint": f["mint"], "sig": if n == 2 { f["sig"].clone() } else { format!("try{n}").into() }, "path": "helius-ps", "client": "JitoLabs", "slot": 1002,
+                "deadline": 1002, "spend": 350_000_000, "tip": 0, "kind": "bt2", "dry": false, "bt": {"state": 1001, "armed": [1002, 1003], "armed_slot": 1002, "ref_vsol": 35 * S, "size": 350_000_000, "exec_slot": 1002}, "t": f["t"]}).to_string());
+            out.push('\n');
+        }
+        for r in &c.recs { out.push_str(&r.to_string()); out.push('\n'); }
+        out.push_str(&serde_json::json!({"ev": "presend_live_realized", "w": f["w"], "pid": 1, "mint": f["mint"], "pnl": -12_345_678, "src": "tx", "buys_found": 1, "sells_found": 1, "sells": 1, "kind": "bt2",
+            "bt": {"slot": 1001, "arm": {"bt1": true, "bt2": true}, "score": 0.02, "states": 1}, "t": f["t"]}).to_string()); out.push('\n');
+        out.push_str(&serde_json::json!({"ev": "run_end", "presend_live": {"bt": fin}}).to_string()); out.push('\n');
+        std::fs::write(p, out).unwrap();
+    }
 }
 
 /// EVERY BUDGET SWITCHES ITS KIND BACK TO LOG BY ITSELF (a record, a line, an alert; open positions keep their exit) and holds it
@@ -939,7 +1063,7 @@ fn dip57_one_position_per_token_across_kinds() {
 #[test]
 fn dip57_priority_and_rate_reserve() {
     let sh = Arc::new(BtSh::new(&BtCfg { on: [true, true], allow: true, ..BtCfg::off() }));
-    let bw = |bt2: bool, score: f64| BtW { kind: bt2 as u8, s: 10, lo: 11, hi: 12, rf: (35 * S, 900_000_000_000_000), size: 350_000_000, prio: (bt2, (score * 1e12) as i64), sh: sh.clone() };
+    let bw = |bt2: bool, score: f64| BtW { kind: bt2 as u8, s: 10, lo: 11, hi: 12, rf: (35 * S, 900_000_000_000_000), fr: 0.0125, size: 350_000_000, prio: (bt2, (score * 1e12) as i64), sh: sh.clone() };
     // (name, kind 0 = T2-like / 1 = BT / 2 = MH1, tries so far, the BT window)
     let mut due: Vec<(&str, u8, u32, Option<BtW>)> = vec![("mh1-a", 2, 1, None), ("bt1-only", 1, 1, Some(bw(false, 0.5))), ("t2-a", 0, 9, None), ("bt2-low", 1, 1, Some(bw(true, 0.011))), ("pd7", 0, 1, None),
         ("bt2-high-3", 1, 3, Some(bw(true, 0.04))), ("mh1-b", 2, 0, None), ("bt2-high-1", 1, 1, Some(bw(true, 0.04))), ("rearm", 0, 4, None)];
@@ -963,10 +1087,10 @@ fn dip57_priority_and_rate_reserve() {
     sh.live[1].store(true, Ordering::Relaxed);
     sh.exec_slot.store(11, Ordering::Relaxed);
     *sh.tps.lock().unwrap() = send::TokenBucket::new(4.0, 1);
-    assert!(att_plan(&b, 11, 0.0125, 0).is_ok());
+    assert!(att_plan(&b, 11, 0).is_ok());
     sh.tps.lock().unwrap().try_take(0);
-    assert_eq!(att_plan(&b, 11, 0.0125, 0), Err("bt_cap_tps"));
-    assert!(att_plan(&b, 11, 0.0125, 300_000_000).is_ok(), "a token a quarter second later");
+    assert_eq!(att_plan(&b, 11, 0), Err("bt_cap_tps"));
+    assert!(att_plan(&b, 11, 300_000_000).is_ok(), "a token a quarter second later");
 }
 
 /// THE SENDER THREAD ITSELF, DRY (every try built, signed and logged, nothing sent): a live BT window armed through the real path
@@ -1042,6 +1166,26 @@ async fn dip57_sender_loop_dry() {
     wait(&mut c, "a try in the second armed slot", &|c| !tries(c, id, B + 13).is_empty());
     let r = &tries(&c, id, B + 13)[0];
     assert_eq!((r["deadline"].as_u64(), r["bt"]["ref_vsol"].as_u64(), r["min_out"].as_u64(), r["bt"]["exec_slot"].as_u64()), (Some(B + 13), Some(rf.0), Some(want.0), Some(B + 13)));
+    // A TRADE OF THE TOKEN IN THE ARMED SLOT B + 13 (the window's curve copy moves on): the slot's later tries stay on the state's
+    // reference (the same limit, to the token), still signed for B + 13
+    let n13 = tries(&c, id, B + 13).len();
+    let u = tk.wal(); let e = tk.buy(u, S / 10); c.tx(B + 13, 30, e);
+    wait(&mut c, "a try after the trade", &|c| tries(c, id, B + 13).len() > n13 + 1);
+    let r = tries(&c, id, B + 13).last().cloned().unwrap();
+    assert_eq!((r["deadline"].as_u64(), r["bt"]["ref_vsol"].as_u64(), r["min_out"].as_u64(), r["vsol"].as_u64(), r["bt"]["armed"][1].as_u64()), (Some(B + 13), Some(rf.0), Some(want.0), Some(35 * S + S / 10), Some(B + 13)), "{r}");
+    // our clock enters B + 14: the window is over with B + 13 (silent: no try, not one more guard count) until the token's next armed
+    // state (the close of B + 13: 7 buys in 3 slots) moves it on when the executed feed enters B + 14: its new reference
+    let g0 = bsh.skips.lock().unwrap().get("bt_ref_wait").copied().unwrap_or(0);
+    c.shred(B + 14);
+    std::thread::sleep(Duration::from_millis(250));
+    c.pump();
+    assert!(tries(&c, id, B + 14).is_empty() && bsh.skips.lock().unwrap().get("bt_ref_wait").copied().unwrap_or(0) == g0);
+    c.clock(B + 14);
+    assert_eq!(c.wid(&tk.mint), id);
+    wait(&mut c, "a try on the next state", &|c| !tries(c, id, B + 14).is_empty());
+    let r = &tries(&c, id, B + 14)[0];
+    let want2 = pl::limit_min_out(35 * S + S / 10, tk.t, 350_000_000, 0.0125, b1::DROP_PRICE).unwrap();
+    assert_eq!((r["deadline"].as_u64(), r["bt"]["state"].as_u64(), r["bt"]["ref_vsol"].as_u64(), r["min_out"].as_u64()), (Some(B + 14), Some(B + 13), Some(35 * S + S / 10), Some(want2.0)));
     // THE POSITION CAP and THE MODE stop the tries at once (each counted as its own not-sent reason)
     bsh.open_pos.store(1, Ordering::Relaxed);
     wait(&mut c, "the cap", &|_| bsh.skips.lock().unwrap().get("bt_cap_positions").copied().unwrap_or(0) >= 1);
