@@ -345,7 +345,7 @@ fn dip57_bt_thread_round_trip() {
     assert!(b.inline.is_none(), "a thread, not the inline worker");
     let mut tk = Tk::new(1);
     b.test_send(Msg::Clock { slot: 1000, t_ns: 0, wait_ms: 0.0 });
-    b.test_send(Msg::Create { mint: tk.mint, slot: 1000 });
+    b.test_send(Msg::Create { mint: tk.mint, slot: 1000, creator: None });
     let mut idx = 10u32;
     let mut feed = |b: &mut Bt, slot: u64, e: TradeEvent| { idx += 1; b.test_send(Msg::Trade(b1::Tr { slot, idx, k: 0, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, bt: 1_795_000_000, fr: 0.0125, t_ns: 0, own: false })); };
     let first = tk.wal();
@@ -478,7 +478,8 @@ fn dip57_engine_path_equals_the_rule_on_golden() {
             vtok: e["vtok"].as_u64().unwrap(), fbps: 95, cbps: 30 };
         // the rule, directly
         let mut core = b1::Core::new(b1::P::V1, b1::Bt1::V1, Some(b1::Model::from_parts(&gm["features"], &model).unwrap()));
-        core.create(mint, cs);
+        // dip60: the engine's create names the creator (the records' hold.dev); the rule fed directly gets it too
+        core.create_by(mint, cs, Some(CREATOR));
         let mut clock = cs;
         for e in ev {
             let slot = e["slot"].as_u64().unwrap();
@@ -1303,3 +1304,7 @@ fn dip57_main_loop_cost() {
 // dip59 (the BT entry limit per kind): its own file, a child of this one (it uses these helpers)
 #[path = "dip59_tests.rs"]
 mod dip59;
+
+// dip60 (the BT holder skip per kind): its own file, a child of this one (it uses these helpers)
+#[path = "dip60_tests.rs"]
+mod dip60;

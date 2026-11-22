@@ -71,6 +71,14 @@
 //   the position; its wall-clock backstop from the cap). SHADOW (every live BT position, either mode): one
 //   presend_live_bt_exit_shadow record with what BOTH exits do (the timer's slot, the quiet rule's slot or its cap, the curve at
 //   each) and the real exit. While no exit flag / key was ever set, nothing else of this is written
+//
+// dip60 THE HOLDER SKIP PER KIND (src/bt.rs `Hold` / `HCfg`): --presend-live-bt1-max-holder-pct X / -bt1-max-bundle-pct Y /
+//   -bt1-min-age-slots M (and bt2-), hot keys "bt1_max_holder_pct", "bt1_max_bundle_pct", "bt1_min_age_slots" (and bt2_...); 0 = off
+//   (default: all off = dip59). The bt thread computes the holders at every arm (top1 / top3 / bund / dev % of the supply, age) and
+//   the skip per kind; the main loop does not arm a kind whose skip fired (BT2 first, then BT1, as the live kind is chosen); when
+//   every live kind that armed the state is skipped, live_skip = the key ("bt_holder" | "bt_bundle" | "bt_age"). The paper keeps
+//   every window (marked "skip" once a value is or was set) and each sequence counts the skipped ones ("hskip"). Every window /
+//   paper / arm / fill record carries "hold" {top1, top3, bund, dev, age} and "would_skip" (the study's values: BT1 20 / 30, BT2 off)
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
@@ -85,6 +93,46 @@ pub const KEY_NIGHT: &str = "bt_night";
 pub const KEY_LIM: [&str; 2] = ["bt1_limit", "bt2_limit"];
 /// dip59: the exit's hot keys, per kind: [mode (timer | quiet), quiet slots, minimum hold, cap]
 pub const KEY_X: [[&str; 4]; 2] = [["bt1_exit", "bt1_quiet_slots", "bt1_min_hold", "bt1_exit_cap"], ["bt2_exit", "bt2_quiet_slots", "bt2_min_hold", "bt2_exit_cap"]];
+/// dip60: the holder skip's hot keys, per kind: [max holder %, max bundle %, min age slots]
+/// (btfilt2: + the minimum of FP-NOBOT cohort bots in the window)
+pub const KEY_H: [[&str; 4]; 2] = [["bt1_max_holder_pct", "bt1_max_bundle_pct", "bt1_min_age_slots", "bt1_min_fpnb_bots"], ["bt2_max_holder_pct", "bt2_max_bundle_pct", "bt2_min_age_slots", "bt2_min_fpnb_bots"]];
+/// dip60 (btfilt2): the creator ledger's keys per kind ("N:SOL" | 0) and the bot-depth window's key (slots)
+pub const KEY_CR: [&str; 2] = ["bt1_cr_loss", "bt2_cr_loss"];
+pub const KEY_FPS: &str = "bt_fpnb_slots";
+/// dip60: one holder value (j: 0 holder %, 1 bundle %, 2 min age, 3 min cohort bots): % in 0 ..= 100, slots in 0 ..= MAX_AGE, bots
+/// 0 ..= 1000; 0 = off
+pub fn check_h(j: usize, k: &str, x: &serde_json::Value) -> std::result::Result<f64, String> {
+    if j == 2 { return x.as_u64().filter(|n| *n <= b1::MAX_AGE).map(|n| n as f64).ok_or_else(|| format!("\"{k}\": {x} (an integer 0..{}, 0 = off)", b1::MAX_AGE)); }
+    if j == 3 { return x.as_u64().filter(|n| *n <= 1000).map(|n| n as f64).ok_or_else(|| format!("\"{k}\": {x} (an integer 0..1000 bots, 0 = off)")); }
+    x.as_f64().filter(|f| f.is_finite() && (0.0..=100.0).contains(f)).ok_or_else(|| format!("\"{k}\": {x} (a % of the supply 0..100, 0 = off)"))
+}
+pub fn check_fps(x: &serde_json::Value) -> std::result::Result<u64, String> { x.as_u64().filter(|n| (1..=b1::KEEP).contains(n)).ok_or_else(|| format!("\"{KEY_FPS}\": {x} (an integer 1..{} slots)", b1::KEEP)) }
+pub fn h_get(h: &b1::HCfg, j: usize) -> f64 { [h.holder, h.bundle, h.min_age as f64, h.min_fpnb as f64][j] }
+pub fn h_set(h: &mut b1::HCfg, j: usize, v: f64) { match j { 0 => h.holder = v, 1 => h.bundle = v, 2 => h.min_age = v as u64, _ => h.min_fpnb = v as u64 } }
+/// dip60: the BT creator ledger's state file: {"bt_creator_ledger": 1, "creators": {b58: {"n": N, "net": lamports}}}
+pub fn led_parse(b: &[u8]) -> std::result::Result<FxHashMap<Pk, (u64, i64)>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    let c = v.get("creators").and_then(|x| x.as_object()).ok_or("no \"creators\" object")?;
+    let mut m = FxHashMap::default();
+    for (k, x) in c {
+        let pk: Pk = bs58::decode(k).into_vec().ok().and_then(|v| v.try_into().ok()).ok_or(format!("bad creator {k}"))?;
+        let (n, net) = (x["n"].as_u64().ok_or(format!("{k}: no n"))?, x["net"].as_i64().ok_or(format!("{k}: no net"))?);
+        m.insert(pk, (n, net));
+    }
+    Ok(m)
+}
+pub fn led_json(m: &FxHashMap<Pk, (u64, i64)>) -> serde_json::Value {
+    let mut c: Vec<(&Pk, &(u64, i64))> = m.iter().collect();
+    c.sort();
+    serde_json::json!({"bt_creator_ledger": 1, "creators": serde_json::Value::Object(c.into_iter().map(|(k, v)| (b58(k), serde_json::json!({"n": v.0, "net": v.1}))).collect())})
+}
+/// dip60: the FP-NOBOT cohort list for BT (fpnb's parser: cohort + named, our wallets out)
+pub fn bots_load(path: &str) -> std::result::Result<(FxHashSet<Pk>, serde_json::Value), String> {
+    let b = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let l = arbx::fpnb::BotList::parse(&b, &arbx::fpnb::ours()).map_err(|e| format!("{path}: {e}"))?;
+    let m = l.meta();
+    Ok((l.set, m))
+}
 /// the exit values' ranges (quiet slots, minimum hold, cap)
 const X_RANGE: [(u64, u64); 3] = [(1, 10), (1, 40), (2, 150)];
 
@@ -168,10 +216,16 @@ pub struct BtCfg {
     pub lim: [f64; 2],
     /// dip59: the exit per kind (default: the timer = dip58)
     pub x: [XCfg; 2],
+    /// dip60: the holder skip per kind (default: off = dip59)
+    pub h: [b1::HCfg; 2],
+    /// dip60 (btfilt2): the bot-depth window (slots), the FP-NOBOT list (--presend-fpnb-bots), the BT creator ledger's state file
+    pub fp_slots: u64, pub bots: Option<String>, pub cr_state: Option<String>,
 }
 
 impl BtCfg {
-    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2] } }
+    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2], h: [b1::HCfg::OFF; 2], fp_slots: b1::FP_SLOTS, bots: None, cr_state: None } }
+    /// dip60: a holder value is set (the records name the skip)
+    pub fn h_set(&self) -> bool { self.h != [b1::HCfg::OFF; 2] }
     /// dip59: an exit value is not the default (the records name the exits)
     pub fn x_set(&self) -> bool { self.x != [XCfg::DEF; 2] }
     /// dip59: a limit is not 0.96 (the records name the limits)
@@ -188,9 +242,9 @@ impl BtCfg {
         let [f1, f2, f_pre, f_allow, f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min, f_night, f_cul, f_cup, f_tip, f_lanes, f_scup] = *flags;
         let on = [onoff(f1)?, onoff(f2)?];
         let allow = onoff(f_allow)?;
-        for f in D59FLAGS.iter() { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
+        for f in D59FLAGS.iter().chain(D60FLAGS.iter()) { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
         if !(on[0] || on[1]) {
-            if let Some(f) = flags[2..].iter().chain(D59FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs {f1} on or {f2} on"); }
+            if let Some(f) = flags[2..].iter().chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs {f1} on or {f2} on"); }
             return Ok(BtCfg::off());
         }
         let mut lim = [b1::LIM_REF; 2];
@@ -204,6 +258,28 @@ impl BtCfg {
         for (q, f) in D59FLAGS.iter().enumerate().take(2) {
             let Some(s) = arg(f) else { continue };
             lim[q] = s.parse::<f64>().ok().filter(|x| b1::lim_ok(*x)).with_context(|| format!("{f} {s}: a curve fraction of the close, {} .. {}", b1::LIM_MIN, b1::LIM_MAX))?;
+        }
+        let mut hc = [b1::HCfg::OFF; 2];
+        for (i, f) in D60FLAGS.iter().enumerate().take(8) {
+            let Some(s) = arg(f) else { continue };
+            let (q, j) = if i < 6 { (i / 3, i % 3) } else { (i - 6, 3) };
+            let v: serde_json::Value = if j >= 2 { s.parse::<u64>().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null) } else { s.parse::<f64>().ok().and_then(serde_json::Number::from_f64).map(serde_json::Value::Number).unwrap_or(serde_json::Value::Null) };
+            h_set(&mut hc[q], j, check_h(j, f, &v).map_err(|e| anyhow::anyhow!("{f} {s}: refused ({e})"))?);
+        }
+        // dip60 (btfilt2): the window, the creator ledger per kind, its state file; the bot gate needs the FP-NOBOT list
+        let fp_slots = match arg(D60FLAGS[8]) { None => b1::FP_SLOTS, Some(s) => check_fps(&s.parse::<u64>().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null)).map_err(|e| anyhow::anyhow!("{} {s}: refused ({e})", D60FLAGS[8]))? };
+        for q in 0..2 {
+            let f = D60FLAGS[9 + q];
+            let Some(s) = arg(f) else { continue };
+            let v = if s == "0" { serde_json::Value::from(0) } else { serde_json::Value::String(s.clone()) };
+            let (n, sol) = b1::cr_parse(&v).map_err(|e| anyhow::anyhow!("{f} {s}: refused ({e})"))?;
+            hc[q].cr_n = n; hc[q].cr_sol = sol;
+        }
+        let cr_state = arg(D60FLAGS[11]);
+        let bots = arg("--presend-fpnb-bots").filter(|p| !p.starts_with("--"));
+        if hc.iter().any(|h| h.min_fpnb > 0) {
+            let Some(p) = bots.as_ref() else { bail!("--presend-live-bt1-min-fpnb-bots / -bt2-min-fpnb-bots need --presend-fpnb-bots FILE (the FP-NOBOT cohort list)") };
+            bots_load(p).map_err(|e| anyhow::anyhow!("--presend-fpnb-bots: {e}"))?;
         }
         if !allow { if let Some(f) = flags[7..].iter().find(|f| has(f)) { bail!("{f} needs {f_allow} on"); } }
         let cap_l = if live { cap } else { SIZE_MAX };
@@ -221,7 +297,7 @@ impl BtCfg {
         let sell_cu_price = num(f_scup, 0, 10_000_000)?;
         let tip = num(f_tip, 1_000, 5_000_000)?;
         let lanes = match arg(f_lanes) { None => None, Some(s) => { let l: Vec<String> = s.split([',', '+']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(); if l.is_empty() { bail!("{f_lanes} needs a lane name"); } Some(l) } };
-        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc })
+        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc, h: hc, fp_slots, bots, cr_state })
     }
 
     /// the start's check against the run's routes: `lanes` = (name, Some(its kind's minimum tip) for a tipped lane) of every route path
@@ -241,6 +317,8 @@ impl BtCfg {
             "lanes": self.lanes, "sell_cu_price": self.sell_cu_price, "drop_price": b1::DROP_PRICE, "max_age": b1::MAX_AGE});
         if self.x_set() { j["exits"] = serde_json::json!({"bt1": self.x[0].json(), "bt2": self.x[1].json()}); }
         if self.lim_set() { j["limits"] = serde_json::json!({"bt1": self.lim[0], "bt2": self.lim[1], "drop_price_bt1": b1::drop_of(self.lim[0]), "drop_price_bt2": b1::drop_of(self.lim[1])}); }
+        if self.h_set() { j["hold"] = serde_json::json!({"bt1": self.h[0].json(), "bt2": self.h[1].json(), "fpnb_slots": self.fp_slots}); }
+        if self.cr_state.is_some() { j["bt_creator_state"] = self.cr_state.clone().into(); }
         j
     }
 }
@@ -250,13 +328,15 @@ pub struct Ctl { pub mode: [Kv<M3>; 2], pub kv: [Kv<u64>; 10], pub cut: Kv<f64>,
     /// dip59: "bt1_limit" / "bt2_limit"
     pub lim: [Kv<f64>; 2],
     /// dip59: the exit keys per kind (KEY_X order; the mode as 0 timer / 1 quiet)
-    pub x: [[Kv<u64>; 4]; 2] }
+    pub x: [[Kv<u64>; 4]; 2],
+    /// dip60: the holder keys per kind (KEY_H order); the creator ledger per kind (N, SOL); the bot-depth window
+    pub h: [[Kv<f64>; 4]; 2], pub cr: [Kv<(u64, f64)>; 2], pub fps: Kv<u64> }
 
 /// the control file's BT keys (pure: unit-tested). Err: not a JSON object (nothing changes)
 pub fn ctl_parse(b: &[u8], cap: u64, gcap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
-    let mut c = Ctl { mode: [Kv::Absent; 2], kv: [Kv::Absent; 10], cut: Kv::Absent, night: Kv::Absent, errs: Vec::new(), lim: [Kv::Absent; 2], x: [[Kv::Absent; 4]; 2] };
+    let mut c = Ctl { mode: [Kv::Absent; 2], kv: [Kv::Absent; 10], cut: Kv::Absent, night: Kv::Absent, errs: Vec::new(), lim: [Kv::Absent; 2], x: [[Kv::Absent; 4]; 2], h: [[Kv::Absent; 4]; 2], cr: [Kv::Absent; 2], fps: Kv::Absent };
     let present = |k: &str| o.get(k).filter(|x| !x.is_null());
     for q in 0..2 {
         if let Some(x) = present(KEY[q]) {
@@ -269,6 +349,9 @@ pub fn ctl_parse(b: &[u8], cap: u64, gcap: u64) -> std::result::Result<Ctl, Stri
     if let Some(x) = present(KEY_CUT) { match check_cut(x) { Ok(f) => c.cut = Kv::Val(f), Err(e) => { c.cut = Kv::Bad; c.errs.push((KEY_CUT, e)); } } }
     if let Some(x) = present(KEY_NIGHT) { match check_night(x) { Ok(f) => c.night = Kv::Val(f), Err(e) => { c.night = Kv::Bad; c.errs.push((KEY_NIGHT, e)); } } }
     for q in 0..2 { for j in 0..4 { let k = KEY_X[q][j]; if let Some(x) = present(k) { match check_x(j, k, x) { Ok(v) => c.x[q][j] = Kv::Val(v), Err(e) => { c.x[q][j] = Kv::Bad; c.errs.push((k, e)); } } } } }
+    for q in 0..2 { if let Some(x) = present(KEY_CR[q]) { match b1::cr_parse(x) { Ok(v) => c.cr[q] = Kv::Val(v), Err(e) => { c.cr[q] = Kv::Bad; c.errs.push((KEY_CR[q], format!("\"{}\": {e}", KEY_CR[q]))); } } } }
+    if let Some(x) = present(KEY_FPS) { match check_fps(x) { Ok(v) => c.fps = Kv::Val(v), Err(e) => { c.fps = Kv::Bad; c.errs.push((KEY_FPS, e)); } } }
+    for q in 0..2 { for j in 0..4 { let k = KEY_H[q][j]; if let Some(x) = present(k) { match check_h(j, k, x) { Ok(v) => c.h[q][j] = Kv::Val(v), Err(e) => { c.h[q][j] = Kv::Bad; c.errs.push((k, e)); } } } } }
     for q in 0..2 { if let Some(x) = present(KEY_LIM[q]) { match check_lim(KEY_LIM[q], x) { Ok(f) => c.lim[q] = Kv::Val(f), Err(e) => { c.lim[q] = Kv::Bad; c.errs.push((KEY_LIM[q], e)); } } } }
     Ok(c)
 }
@@ -362,7 +445,8 @@ pub fn due_key(b: &BtW, n: u32) -> (u8, u64, u64) { (1, ((!b.prio.0) as u64) << 
 pub enum Msg {
     /// the executed feed entered `slot`
     Clock { slot: u64, t_ns: u64, wait_ms: f32 },
-    Create { mint: Pk, slot: u64 },
+    /// dip60: with the creator the create named (None: unknown)
+    Create { mint: Pk, slot: u64, creator: Option<Pk> },
     Trade(b1::Tr),
     Note(Box<(Pk, u64, b1::Note)>),
     OurFill { mint: Pk, slot: u64, kind: &'static str },
@@ -370,6 +454,11 @@ pub enum Msg {
     Model(Box<(Option<b1::Model>, b1::Bt1, f64)>),
     /// dip59: the entry limits per kind (and: the records name them)
     Lim([f64; 2], bool),
+    /// dip60: the holder skip per kind, the bot-depth window (and: the records name it)
+    Hold([b1::HCfg; 2], u64, bool),
+    /// dip60: the FP-NOBOT cohort (a reload); one creator's BT ledger now
+    Bots(FxHashSet<Pk>),
+    Led(Pk, (u64, i64)),
     Stop(crossbeam_channel::Sender<serde_json::Value>),
 }
 
@@ -418,6 +507,12 @@ pub fn cnt_json_at(c: &b1::Cnt, p: &b1::P, lim: Option<[f64; 2]>) -> serde_json:
                 "fills_05": x.fills[r][1], "sum_05": r6(x.pnl[r][1]), "stress_05": r6(x.stress[r][1]), "net_05": r6(x.net(r, 1, s.tries, p.fail_fee))})).collect();
             j[*name]["at_096"] = serde_json::json!({"dumps": x.dumps, "rows": rows});
         }
+        // dip60: the holder skip's windows and their +20 cells at the run's size (only once one was skipped)
+        if !s.hskip.zero() {
+            let h = &s.hskip;
+            j[*name]["hskip"] = serde_json::json!({"windows": {"bt_holder": h.windows[0], "bt_bundle": h.windows[1], "bt_age": h.windows[2], "bt_fpnb": h.windows[3], "bt_cr_loss": h.windows[4]}, "dumps": h.dumps, "fills_20": h.fills, "sum_20": r6(h.pnl), "stress_20": r6(h.stress),
+                "net_20": r6(h.pnl - h.fills as f64 * b1::TRIP_FEE as f64 / 1e9)});
+        }
     }
     if let Some(l) = lim { j["limits"] = serde_json::json!({"bt1": l[0], "bt2": l[1]}); }
     j
@@ -449,13 +544,16 @@ impl Work {
                 self.flush();
                 if let Ok(mut s) = self.snap.lock() { *s = Snap { cnt: self.core.cnt.clone(), tokens: self.core.tokens(), wins: self.core.windows_open(), papers: self.core.papers_open(), recs: self.recs }; }
             }
-            Msg::Create { mint, slot } => self.core.create(mint, slot),
+            Msg::Create { mint, slot, creator } => self.core.create_by(mint, slot, creator),
             Msg::Trade(tr) => { self.core.trade(&tr); if !self.core.ups.is_empty() || !self.core.out.is_empty() { self.flush(); } }
             Msg::Note(b) => { let (mint, s, n) = *b; self.core.note(&mint, s, n); }
             Msg::OurFill { mint, slot, kind } => self.core.our_fill(&mint, slot, kind),
             Msg::Set(p) => { self.core.set(p); self.flush(); }
             Msg::Model(b) => { let (m, bt1, built) = *b; self.core.set_model(m, bt1); self.built = built; }
             Msg::Lim(l, show) => self.core.set_lim(l, show),
+            Msg::Hold(h, fps, show) => { self.core.set_hold(h, show); self.core.set_fp_slots(fps); }
+            Msg::Bots(b) => self.core.set_bots(b),
+            Msg::Led(c, v) => self.core.set_led(c, v),
             Msg::Stop(ack) => {
                 self.core.finish();
                 self.flush();
@@ -556,7 +654,9 @@ struct LiveW { mint: Pk, kind: usize, s: u64, idx: u32, lo: u64, hi: u64, hi_max
 /// a crossed state of a live window (its comparison record)
 struct Unit { s: u64, arm: [bool; 2], score: Option<f64>, rf: (u64, u64), cross: Option<(u64, u32, Pk, u64)>, lands: Vec<serde_json::Value>, paper: Option<serde_json::Value>, at: Instant, fill: bool,
     /// dip59: the limit (curve fraction) of the state
-    lim: f64 }
+    lim: f64,
+    /// dip60: the crossing trade's SOL and tokens (the fill record's log-only `cross_sell`)
+    xs: Option<(u64, u64)> }
 
 /// a live window's story
 struct Story {
@@ -564,6 +664,8 @@ struct Story {
     /// dip59: the limit (curve fraction) of the state it stands on now; the exit of its kind (at the arm / the last update)
     lim: f64, x: XCfg,
     cur: (u64, [bool; 2], Option<f64>, (u64, u64)),
+    /// dip60: the holders at the state it stands on now; its realized result is in the creator ledger
+    h: b1::Hold, led: bool,
     /// the last states this window stood on: (state slot, reference)
     refs: VecDeque<(u64, (u64, u64))>,
     units: Vec<Unit>,
@@ -634,6 +736,14 @@ pub struct Bt {
     /// dip59: the exit per kind now; `show_x`: one is or was not the default; the open / just closed positions' exit tracks
     pub x: [XCfg; 2],
     pub show_x: bool,
+    /// dip60: the holder skip per kind now (the start flags, then the hot keys); `show_h`: one is or was set
+    pub h: [b1::HCfg; 2],
+    pub show_h: bool,
+    /// dip60 (btfilt2): the bot-depth window now; the FP-NOBOT list (size, meta, file time, last check); the BT creator ledger (dirty,
+    /// unusable file = never written, the last save)
+    pub fp_slots: u64,
+    pub bots_n: usize, bots_meta: serde_json::Value, bots_ctl: Option<(Option<std::time::SystemTime>, Instant)>,
+    pub led: FxHashMap<Pk, (u64, i64)>, led_dirty: bool, led_bad: Option<String>, led_saved: Option<Instant>, pub led_saves: u64,
     xq: Vec<Xq>,
     pub x_quiet_sells: [u64; 2], pub x_shadows: u64,
 }
@@ -662,6 +772,23 @@ impl Bt {
         let p = b1::P { on: [cfg.on[0], cfg.on[1] && l.no_model.is_none()], cut: l.cut, k: cfg.v.k, size: cfg.v.size, exit_slots: cfg.v.exit_slots, max_windows: cfg.v.max_windows, fail_fee: b1::FAIL_FEE };
         let mut core = b1::Core::new(p, l.bt1, l.model);
         core.set_lim(cfg.lim, false);
+        core.set_hold(cfg.h, false);
+        core.set_fp_slots(cfg.fp_slots);
+        // dip60 (btfilt2): the FP-NOBOT cohort (nfp100 on every arm; the bot gate) and the BT creator ledger (its state file; missing = empty)
+        let (mut bots_n, mut bots_meta, mut bots_ctl) = (0usize, serde_json::Value::Null, None);
+        if let Some(p) = cfg.bots.as_ref() {
+            bots_ctl = Some((std::fs::metadata(p).and_then(|m| m.modified()).ok(), Instant::now()));
+            match bots_load(p) { Ok((set, m)) => { bots_n = set.len(); bots_meta = m; core.set_bots(set); } Err(e) => bots_meta = serde_json::json!({"err": e}) }
+        }
+        let (mut led, mut led_bad) = (FxHashMap::default(), None);
+        if let Some(p) = cfg.cr_state.as_ref() {
+            match std::fs::read(p) {
+                Ok(b) => match led_parse(&b) { Ok(m) => led = m, Err(e) => led_bad = Some(format!("{p}: {e}")) },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => led_bad = Some(format!("{p}: {e}")),
+            }
+        }
+        for (c, v) in led.iter() { core.set_led(*c, *v); }
         let snap = Arc::new(Mutex::new(Snap::default()));
         let (utx, up_rx) = crossbeam_channel::unbounded::<b1::Up>();
         let work = Work::new(core, out.clone(), utx, snap.clone(), l.built);
@@ -676,7 +803,7 @@ impl Bt {
         Bt { cfg: cfg.clone(), v: cfg.v, cut_key: None, night: cfg.night, mode: [m(0), m(1)], latch: [None; 2], live_since: [None; 2], test_live_min: 0, no_model: l.no_model, built: l.built, pre_cut: l.cut, loaded: l.json,
             loaded_lines: l.lines, pre_ctl: None, young: FxHashMap::default(), young_q: VecDeque::new(), tx, inline, snap, up_rx, exec_clock: 0, slot_now: 0, slot_t: VecDeque::new(), fed: 0, dropped: 0, ctl: None, ctl_errors: 0,
             ctl_changes: 0, sh: Arc::new(BtSh::new(cfg)), wins: FxHashMap::default(), by_mint: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), pend: VecDeque::new(), own_atas: FxHashSet::default(), rz_tx, rz_rx,
-            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0 }
+            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), h: cfg.h, show_h: cfg.h_set(), fp_slots: cfg.fp_slots, bots_n, bots_meta, bots_ctl, led, led_dirty: false, led_bad, led_saved: None, led_saves: 0, xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0 }
     }
     /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
     #[cfg(test)]
@@ -804,7 +931,17 @@ impl PsLive {
         let l = format!("DIP57 BT1 / BT2 (busy-token dip pre-send): BT1 {} | BT2 {} | armed = a token <= {} slots old whose close passes the rule, for the next 2 slots; try: {} per armed slot, {:.2} SOL, fills at curve <= {limtxt}, slot deadline = the armed slot; exit: {} slots by timer | paper: +10 / +20 / +40 / next slot x 0.35 / 0.5 SOL, standard and stress, bill {} lamports a try | own thread, queue {QUEUE}, drop-and-count | control keys \"bt1\", \"bt2\": off | log{}",
             if d.cfg.on[0] { "LOG" } else { "off (no flag)" }, match (d.cfg.on[1], d.no_model) { (false, _) => "off (no flag)".to_string(), (true, Some(c)) => format!("OFF ({c})"), (true, None) => format!("LOG (cut {})", d.cut()) },
             b1::MAX_AGE, d.v.k, d.v.size as f64 / 1e9, d.v.exit_slots, b1::FAIL_FEE, if d.cfg.allow { " | live (interlock ON)" } else { " (live refused: no --presend-live-bt-live-allow on)" });
-        let lines = d.loaded_lines.clone();
+        let mut lines = d.loaded_lines.clone();
+        if d.cfg.h_set() {
+            lines.push(format!("DIP60 BT HOLDER SKIP: BT1 skips an arm at top1 >= {} % / create-slot bundle >= {} % / age < {} slots; BT2 at {} % / {} % / {} slots (0 = off; % of the supply from the curve trades seen, ours left out) | the paper keeps every window (\"skip\" marks it) | hot keys bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt2_...",
+                d.h[0].holder, d.h[0].bundle, d.h[0].min_age, d.h[1].holder, d.h[1].bundle, d.h[1].min_age));
+        }
+        if d.cfg.h.iter().any(|h| h.min_fpnb > 0 || h.cr_n > 0) || d.cfg.cr_state.is_some() {
+            lines.push(format!("DIP60 BT BOT GATE + CREATOR LEDGER: BT1 >= {} / BT2 >= {} FP-NOBOT cohort bots in the last {} slots (list: {} bots); creator ledger BT1 {} / BT2 {} (N:SOL, 0 = off); ledger {} creator(s) from {}",
+                d.h[0].min_fpnb, d.h[1].min_fpnb, d.fp_slots, d.bots_n, d.h[0].cr_txt(), d.h[1].cr_txt(), d.led.len(), d.cfg.cr_state.as_deref().unwrap_or("(no state file: this run only)")));
+        }
+        if let Some(e) = d.led_bad.clone() { lines.push(format!("DIP60 BT CREATOR LEDGER STATE FILE UNREADABLE ({e}): the ledger starts EMPTY and the file is NOT written in this run")); }
+        if d.cfg.bots.is_some() && d.bots_n == 0 { lines.push(format!("DIP60 BT: the FP-NOBOT list did not load ({}): nfp100 is not counted", d.bots_meta)); }
         let live_line = d.cfg.allow.then(|| format!("DIP57 BT LIVE is ALLOWED for this run (--presend-live-bt-live-allow on) and STARTS AT LOG: write \"bt2\": \"live\" (or \"bt1\") to the control file to send | windows <= {}, positions <= {}, tries <= {}/s | budgets PER KIND: {} fills, failed-try fees {:.3} SOL, loss {:.3} SOL, {} | pause window: {} | fees: CU limit {}, CU price {}, tip {}, lanes {}, sell CU price {} | failed try ~{fail} lamports",
             d.v.max_windows, d.v.max_positions, d.v.tps, d.v.max_fills, d.v.fee_budget as f64 / 1e9, d.v.loss_cap as f64 / 1e9, if d.v.minutes > 0 { format!("{} min", d.v.minutes) } else { "no time limit".into() },
             if d.night { "NOT respected (bt_night on)" } else { "respected (bt_night off)" }, d.cfg.cu_limit.map_or(format!("{run_cu} (the run's)"), |x| x.to_string()), d.cfg.cu_price.map_or(format!("{run_price} (the run's)"), |x| x.to_string()),
@@ -908,6 +1045,53 @@ impl PsLive {
                     txt(was), txt(want), KEY[q].to_uppercase(), xs.mode(), xs.q, xs.min_hold, xs.cap));
             }
         }
+        // dip60: the holder skip per kind (absent = the start flag's; bad = the old value). Windows armed from now on take it
+        let mut h_changed = false;
+        for q in 0..2 {
+            for j in 0..4 {
+                let Some(d) = self.bt.as_mut() else { return };
+                let (was, want) = (h_get(&d.h[q], j), match c.h[q][j] { Kv::Absent => h_get(&d.cfg.h[q], j), Kv::Bad => h_get(&d.h[q], j), Kv::Val(v) => v });
+                if want == was { continue; }
+                // the bot gate without a bot list cannot work: refused, the old value stays
+                if j == 3 && want > 0.0 && d.bots_n == 0 {
+                    d.ctl_errors += 1;
+                    let k = KEY_H[q][j];
+                    self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": "no FP-NOBOT list (--presend-fpnb-bots FILE at the start)", "kept": was, "path": path, "dip60": true, "t": now}));
+                    self.line(format!("  PRESEND LIVE LEDGER MODES dip60: \"{k}\": {want} REFUSED (no FP-NOBOT list: --presend-fpnb-bots FILE at the start): stays {was}"));
+                    continue;
+                }
+                h_set(&mut d.h[q], j, want); d.ctl_changes += 1; h_changed = true;
+                if d.h != [b1::HCfg::OFF; 2] { d.show_h = true; }
+                let k = KEY_H[q][j];
+                let hs = d.h[q];
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip60": {k: want}, "was": {"dip60": {k: was}}, "hold": hs.json(), "path": path, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip60: {k} {was} -> {want} ({path}): {} skips an arm at top1 >= {} % / create-slot bundle >= {} % / age < {} slots (0 = off); windows armed from now on",
+                    KEY[q].to_uppercase(), hs.holder, hs.bundle, hs.min_age));
+            }
+        }
+        // dip60 (btfilt2): the creator ledger per kind ("N:SOL" | 0) and the bot-depth window
+        for q in 0..2 {
+            let Some(d) = self.bt.as_mut() else { return };
+            let was = (d.h[q].cr_n, d.h[q].cr_sol);
+            let want = match c.cr[q] { Kv::Absent => (d.cfg.h[q].cr_n, d.cfg.h[q].cr_sol), Kv::Bad => was, Kv::Val(v) => v };
+            if want == was { continue; }
+            d.h[q].cr_n = want.0; d.h[q].cr_sol = want.1; d.ctl_changes += 1; h_changed = true;
+            if d.h != [b1::HCfg::OFF; 2] { d.show_h = true; }
+            let (k, hs, persist) = (KEY_CR[q], d.h[q], d.cfg.cr_state.is_some());
+            let wt = b1::HCfg { cr_n: was.0, cr_sol: was.1, ..b1::HCfg::OFF }.cr_txt();
+            self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip60": {k: hs.cr_txt()}, "was": {"dip60": {k: wt}}, "hold": hs.json(), "path": path, "t": now}));
+            self.line(format!("  PRESEND LIVE LEDGER MODES dip60: {k} {wt} -> {} ({path}): {} skips an arm when our BT positions on its creator number >= N and sum <= -SOL (0 = off){}", hs.cr_txt(), KEY[q].to_uppercase(),
+                if persist { "" } else { " (no --presend-live-bt-creator-state: the ledger is this run's only)" }));
+        }
+        if let Some(d) = self.bt.as_mut() {
+            let (was, want) = (d.fp_slots, match c.fps { Kv::Absent => d.cfg.fp_slots, Kv::Bad => d.fp_slots, Kv::Val(v) => v });
+            if want != was {
+                d.fp_slots = want; d.ctl_changes += 1; h_changed = true;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip60": {KEY_FPS: want}, "was": {"dip60": {KEY_FPS: was}}, "path": path, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip60: {KEY_FPS} {was} -> {want} ({path}): the bot depth counts the cohort bots of the last {want} slots"));
+            }
+        }
+        if h_changed { if let Some(d) = self.bt.as_mut() { let (h, f, sh) = (d.h, d.fp_slots, d.show_h); d.send(Msg::Hold(h, f, sh)); } }
         // the modes, per kind
         for q in 0..2 {
             let Some(d) = self.bt.as_ref() else { return };
@@ -1059,7 +1243,7 @@ impl PsLive {
             for c in &x.creates {
                 if d.young.contains_key(&c.mint) { continue; }
                 d.young.insert(c.mint, (a.slot, launch_of(&c.mint))); d.young_q.push_back((a.slot, c.mint));
-                d.send(Msg::Create { mint: c.mint, slot: a.slot });
+                d.send(Msg::Create { mint: c.mint, slot: a.slot, creator: Some(c.creator) });
             }
             if !x.trades.is_empty() {
                 let bt = if a.t_rx > 1_000_000_000_000_000_000 { a.t_rx / 1_000_000_000 } else { unix_now() };
@@ -1093,7 +1277,7 @@ impl PsLive {
             if (e.vsol as f64) <= w.lim {
                 if let Some(s) = d.ids.get_mut(&id) {
                     if !s.units.iter().any(|u| u.s == w.s) && s.units.len() < 16 {
-                        s.units.push(Unit { s: w.s, arm: s.cur.1, score: s.cur.2, rf: w.rf, cross: Some((slot, idx, e.user, e.vsol)), lands: Vec::new(), paper: None, at: Instant::now(), fill: false, lim: w.frac });
+                        s.units.push(Unit { s: w.s, arm: s.cur.1, score: s.cur.2, rf: w.rf, cross: Some((slot, idx, e.user, e.vsol)), lands: Vec::new(), paper: None, at: Instant::now(), fill: false, lim: w.frac, xs: Some((e.sol, e.tok)) });
                         d.st[w.kind].crossed += 1;
                         if !d.pend.contains(&id) { d.pend.push_back(id); }
                     }
@@ -1133,9 +1317,12 @@ impl PsLive {
             let Some(d) = self.bt.as_mut() else { return };
             d.notes += 1;
             let m = d.mode;
-            let kind = if p.arm[1] && m[1] == M3::Live { Some(1usize) } else if p.arm[0] && m[0] == M3::Live { Some(0) } else { None };
+            // dip60: a kind whose holder skip fired does not arm (BT2 first, as before)
+            let kind = if p.arm[1] && m[1] == M3::Live && p.skip[1].is_none() { Some(1usize) } else if p.arm[0] && m[0] == M3::Live && p.skip[0].is_none() { Some(0) } else { None };
             (kind, d.by_mint.get(&p.mint).copied(), d.young.get(&p.mint).and_then(|x| x.1.clone()), m)
         };
+        // dip60: every live kind that armed the state was skipped by its holder rule: (the kind, the key)
+        let hskip = if kind.is_some() { None } else { [1usize, 0].into_iter().find(|k| p.arm[*k] && modes[*k] == M3::Live && p.skip[*k].is_some()).map(|k| (k, p.skip[k].unwrap_or("bt_holder"))) };
         if launch.is_none() {
             if let Some(f) = launch_of {
                 launch = f(&p.mint);
@@ -1162,6 +1349,13 @@ impl PsLive {
                     }
                     None => w_id = Some(match own { Some(id) => { self.bt_update(id, &p, k); id } None => self.bt_arm(&p, k, launch.clone().expect("checked: a launch refusal otherwise")) }),
                 }
+            }
+            // dip60: the holder skip (the token's live window on an earlier state ends with it)
+            None if hskip.is_some() => {
+                let (k, why) = hskip.unwrap_or((0, "bt_holder"));
+                live_skip = Some(why);
+                if let Some(d) = self.bt.as_mut() { d.st[k].plans += 1; *d.st[k].skips.entry(why).or_default() += 1; }
+                if let Some(id) = own { self.disarm(id, why); }
             }
             // no live rule arms this state (any more): a live window on the token's earlier state ends
             None => { if let Some(id) = own { self.disarm(id, "bt_mode"); } }
@@ -1215,10 +1409,10 @@ impl PsLive {
         let open: FxHashSet<u64> = self.pos.values().map(|x| x.w).collect();
         let Some(d) = self.bt.as_mut() else { return id };
         let v = d.v;
-        let (frac, show, xk, show_x) = (d.lim[k], d.show_lim, d.x[k], d.show_x);
+        let (frac, show, xk, show_x, show_h) = (d.lim[k], d.show_lim, d.x[k], d.show_x, d.show_h);
         d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * frac, frac });
         d.by_mint.insert(p.mint, id);
-        d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), lim: frac, x: xk, cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), refs: VecDeque::from([(p.s, (p.ref_vsol, p.ref_vtok))]),
+        d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), lim: frac, x: xk, cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), h: p.h, led: false, refs: VecDeque::from([(p.s, (p.ref_vsol, p.ref_vtok))]),
             units: Vec::new(), end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None });
         d.ids_q.push_back(id);
         // old stories go; never one that is armed, waits for its comparison record or holds a position
@@ -1245,6 +1439,9 @@ impl PsLive {
             "ref": {"vsol": p.ref_vsol, "vtok": p.ref_vtok}, "size": v.size, "k": v.k, "exit_slots": v.exit_slots, "fr": p.fr, "upd": p.upd, "t": now});
         if show { r["limit"] = frac.into(); r["drop_price"] = b1::drop_of(frac).into(); r["lim_vsol"] = ((p.ref_vsol as f64 * frac) as u64).into(); }
         if show_x { r["exit"] = xk.json(); }
+        // dip60: the holders at the arm (always); the skip per kind once a holder value is or was set
+        r["hold"] = p.h.json(); r["would_skip"] = b1::would_skip(&p.arm, &p.h).into();
+        if show_h { r["skip_k"] = serde_json::json!({"bt1": p.skip[0], "bt2": p.skip[1]}); }
         self.rec(r);
         id
     }
@@ -1260,7 +1457,7 @@ impl PsLive {
         let (frac, xk) = (d.lim[k], d.x[k]);
         if let Some(w) = d.wins.get_mut(&id) { w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * frac; w.frac = frac; }
         if let Some(s) = d.ids.get_mut(&id) {
-            s.kind = k; s.size = v.size; s.lim = frac; s.x = xk; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok));
+            s.kind = k; s.size = v.size; s.lim = frac; s.x = xk; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)); s.h = p.h;
             // (a late trade's update replaces the same state's reference)
             match s.refs.back_mut() { Some(x) if x.0 == p.s => x.1 = (p.ref_vsol, p.ref_vtok), _ => { s.states += 1; s.refs.push_back((p.s, (p.ref_vsol, p.ref_vtok))); if s.refs.len() > 8 { s.refs.pop_front(); } } }
         }
@@ -1362,7 +1559,8 @@ impl PsLive {
     /// fill_inner: a BT try filled (its kind's own counts; the story's fill)
     pub(super) fn bt_fill(&mut self, att: &Att, t: &pl::Trade, fee: u64, window_open: bool) -> Option<(&'static str, serde_json::Value)> {
         if !self.bt_w(att.w) { return None; }
-        let cross = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline))).and_then(|u| u.cross);
+        let cu = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline))).map(|u| (u.cross, u.xs));
+        let (cross, xs) = (cu.and_then(|x| x.0), cu.and_then(|x| x.1));
         let behind = cross.filter(|c| (t.s, t.i) > (c.0, c.1)).map(|c| self.bt_behind(&t.mint, (c.0, c.1), (t.s, t.i)));
         let d = self.bt.as_mut()?;
         d.own_atas.insert(t.mint);
@@ -1382,6 +1580,8 @@ impl PsLive {
         match cross {
             Some(c) => {
                 j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
+                // dip60: the crossing sell (log only, never a rule): its wallet, SOL and % of the supply
+                if let Some((sol, tok)) = xs { j["cross_sell"] = serde_json::json!({"user": b58(&c.2), "sol": sol as f64 / 1e9, "pct": tok as f64 / b1::SUPPLY * 100.0}); }
                 j["slots_after_cross"] = (t.s as i64 - c.0 as i64).into();
                 if t.s == c.0 { j["pos_after_cross"] = (t.i as i64 - c.1 as i64).into(); st.same_slot += 1; st.pos_sum += (t.i as u64).saturating_sub(c.1 as u64); st.pos_n += 1; } else { st.later_slot += 1; }
             }
@@ -1391,6 +1591,8 @@ impl PsLive {
         if let Some(b) = behind { j["behind"] = b; }
         if show { j["limit"] = s.lim.into(); j["drop_price"] = b1::drop_of(s.lim).into(); }
         if d.show_x { j["exit_cfg"] = s.x.json(); }
+        // dip60: the holders of the state the fill stands on (the window's newest state)
+        j["hold"] = s.h.json(); j["would_skip"] = b1::would_skip(&s.cur.1, &s.h).into();
         // dip59: the exit track of this position (both exits; one per window)
         if !d.xq.iter().any(|q| q.w == att.w) && d.xq.len() < 64 {
             d.xq.push(Xq { w: att.w, mint: t.mint, kind: s.kind, x: s.x, exit_slots: s.exit_slots, land: t.s, land_vsol: t.vsol, last_buy: t.s, vsol: t.vsol, timer: None, quiet: None, open: true, sold: None });
@@ -1399,7 +1601,7 @@ impl PsLive {
         let (us, urf) = rf.unwrap_or((s.cur.0, s.cur.3));
         match s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline) || u.s == us) {
             Some(u) => u.fill = true,
-            None => s.units.push(Unit { s: us, arm: s.cur.1, score: s.cur.2, rf: urf, cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true, lim: s.lim }),
+            None => s.units.push(Unit { s: us, arm: s.cur.1, score: s.cur.2, rf: urf, cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true, lim: s.lim, xs: None }),
         }
         let kind = KEY[s.kind];
         if !d.pend.contains(&att.w) { d.pend.push_back(att.w); }
@@ -1506,17 +1708,65 @@ impl PsLive {
         self.bt_preload_check();
         if self.bt.as_ref().is_some_and(|d| !d.up_rx.is_empty()) { self.bt_ups(None, &|_| false); }
         if let Some(d) = self.bt.as_mut() {
+            let mut led_up: Vec<(Pk, (u64, i64))> = Vec::new();
             while let Ok((w, pnl)) = d.rz_rx.try_recv() {
                 let Some(s) = d.ids.get_mut(&w) else { continue };
                 let st = &mut d.st[s.kind];
                 st.realized += pnl; st.realized_n += 1;
                 if pnl > 0 { st.wins += 1; }
                 s.realized = Some(s.realized.unwrap_or(0) + pnl);
+                // dip60: the BT creator ledger (one position per window; every realized part summed)
+                if let Some(cr) = s.h.creator {
+                    let e = d.led.entry(cr).or_insert((0, 0));
+                    if !s.led { e.0 += 1; s.led = true; }
+                    e.1 += pnl;
+                    led_up.push((cr, *e));
+                    d.led_dirty = true;
+                }
             }
+            for (cr, v) in led_up { d.send(Msg::Led(cr, v)); }
         }
+        self.bt_bots_check();
+        self.bt_led_save(false);
         self.bt_pos_sync();
         self.bt_budget_check();
         self.bt_cmp(false);
+    }
+
+    /// dip60: the FP-NOBOT list changed on disk (checked every 30 s): reloaded for BT; a bad read keeps the last good list
+    fn bt_bots_check(&mut self) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(path) = d.cfg.bots.clone() else { return };
+        let Some((mt0, at)) = d.bots_ctl else { return };
+        if at.elapsed() < Duration::from_secs(30) { return; }
+        let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        d.bots_ctl = Some((mt, Instant::now()));
+        if mt == mt0 || mt.is_none() { return; }
+        let now = arbx::feeds::clock::now_ns();
+        match bots_load(&path) {
+            Ok((set, m)) => {
+                let was = d.bots_n;
+                d.bots_n = set.len(); d.bots_meta = m.clone();
+                d.send(Msg::Bots(set));
+                self.rec(serde_json::json!({"ev": "presend_live_bt_bots", "ok": true, "path": path, "list": m, "was_n": was, "t": now}));
+            }
+            Err(e) => { let kept = d.bots_n; self.rec(serde_json::json!({"ev": "presend_live_bt_bots", "ok": false, "path": path, "err": e, "kept_n": kept, "t": now})); }
+        }
+    }
+
+    /// dip60: the BT creator ledger to its state file (every 60 s when it changed; `all`: now). Never over a file that did not read
+    fn bt_led_save(&mut self, all: bool) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let Some(path) = d.cfg.cr_state.clone() else { return };
+        if d.led_bad.is_some() || !d.led_dirty || (!all && d.led_saved.is_some_and(|t| t.elapsed() < Duration::from_secs(60))) { return; }
+        let tmp = format!("{path}.tmp");
+        let body = led_json(&d.led).to_string();
+        let ok = std::fs::write(&tmp, body).and_then(|_| std::fs::rename(&tmp, &path));
+        d.led_saved = Some(Instant::now());
+        match ok {
+            Ok(()) => { d.led_dirty = false; d.led_saves += 1; }
+            Err(e) => { let now = arbx::feeds::clock::now_ns(); let n = d.led.len(); self.rec(serde_json::json!({"ev": "presend_live_bt_ledger", "ok": false, "path": path, "err": e.to_string(), "creators": n, "t": now})); }
+        }
     }
 
     /// the comparison records of the crossed / filled states whose story is complete (`all`: the run's end)
@@ -1607,6 +1857,18 @@ impl PsLive {
             o += &format!(" | BT EXIT BT1 {} BT2 {} (quiet slots / min hold / cap: {}/{}/{}, {}/{}/{}) | quiet sells {} / {} | exit shadows {} (open {})", d.x[0].mode(), d.x[1].mode(), d.x[0].q, d.x[0].min_hold, d.x[0].cap,
                 d.x[1].q, d.x[1].min_hold, d.x[1].cap, d.x_quiet_sells[0], d.x_quiet_sells[1], d.x_shadows, d.xq.len());
         }
+        if d.show_h {
+            // dip60: the holder skip per kind: the values, the paper windows it took and their +20 cells (the paper is not filtered)
+            o += " | BT HOLD";
+            for q in 0..2 {
+                if !d.cfg.on[q] { continue; }
+                let (h, x) = (&d.h[q], &c.seq[q].hskip);
+                o += &format!(" {} top1>={} bund>={} age<{}: skipped holder {} bundle {} age {} (dumps {}) +20 fills {} net {:+.4} stress {:+.4};", KEY[q].to_uppercase(), h.holder, h.bundle, h.min_age, x.windows[0], x.windows[1], x.windows[2], x.dumps,
+                    x.fills, x.pnl - x.fills as f64 * b1::TRIP_FEE as f64 / 1e9, x.stress);
+                if h.min_fpnb > 0 || h.cr_n > 0 || x.windows[3] + x.windows[4] > 0 { o += &format!(" bots>={} in {} slots: skipped {}; creator {}: skipped {};", h.min_fpnb, d.fp_slots, x.windows[3], h.cr_txt(), x.windows[4]); }
+            }
+            o += &format!(" ledger {} creator(s){} | FP-NOBOT list {} bot(s);", d.led.len(), if d.led_bad.is_some() { " (STATE FILE UNREADABLE: not written)" } else { "" }, d.bots_n);
+        }
         if d.cfg.allow {
             o += &format!(" | BT LIVE now: windows {}/{} positions {}/{} | not-sent {{{}}} | pause window {}", d.wins.len(), d.v.max_windows, d.sh.open_pos.load(Ordering::Relaxed), d.v.max_positions, sorted(&d.sh.skips.lock().unwrap()),
                 if d.night { "not respected" } else { "respected" });
@@ -1643,6 +1905,14 @@ impl PsLive {
             "live": d.cfg.allow.then(|| serde_json::json!({"bt1": live(0), "bt2": live(1), "not_sent": map_json(&d.sh.skips.lock().unwrap())}))});
         if d.show_lim { j["limits"] = serde_json::json!({"bt1": d.lim[0], "bt2": d.lim[1], "start": {"bt1": d.cfg.lim[0], "bt2": d.cfg.lim[1]}}); }
         if d.show_x { j["exits"] = serde_json::json!({"bt1": d.x[0].json(), "bt2": d.x[1].json(), "quiet_sells": {"bt1": d.x_quiet_sells[0], "bt2": d.x_quiet_sells[1]}, "shadows": d.x_shadows}); }
+        if d.show_h { j["hold"] = serde_json::json!({"bt1": d.h[0].json(), "bt2": d.h[1].json(), "fpnb_slots": d.fp_slots, "start": {"bt1": d.cfg.h[0].json(), "bt2": d.cfg.h[1].json()}}); }
+        let (lp, ln, lbad, lsaves, bn) = (d.cfg.cr_state.clone(), d.led.len(), d.led_bad.clone(), d.led_saves, d.bots_n);
+        if lp.is_some() || d.show_h {
+            self.bt_led_save(true);
+            let saves = self.bt.as_ref().map_or(lsaves, |d| d.led_saves);
+            j["creator_ledger"] = serde_json::json!({"path": lp, "creators": ln, "bad": lbad, "saves": saves});
+            j["fpnb_bots"] = bn.into();
+        }
         Some(j)
     }
 
@@ -1653,6 +1923,7 @@ impl PsLive {
         if d.cfg.allow { j["live"] = d.v.json(); j["night"] = d.night.into(); }
         if d.show_lim { j["bt1_limit"] = d.lim[0].into(); j["bt2_limit"] = d.lim[1].into(); }
         if d.show_x { j["bt1_exit"] = d.x[0].json(); j["bt2_exit"] = d.x[1].json(); }
+        if d.show_h { j["bt1_hold"] = d.h[0].json(); j["bt2_hold"] = d.h[1].json(); j["bt_fpnb_slots"] = d.fp_slots.into(); }
         Some(j)
     }
 }

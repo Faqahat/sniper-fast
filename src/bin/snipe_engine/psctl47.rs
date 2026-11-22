@@ -493,7 +493,8 @@ impl PsLive {
                 + if self.wf1.is_some() { ", wf1 (dip56: off | log; absent = log; live refused)" } else { "" }
                 + if self.bt.is_some() { ", bt1, bt2 (dip57: off | log | live; absent = log; live needs --presend-live-bt-live-allow on), bt_size, bt_k, bt_exit_slots, bt_cut, bt_max_windows, bt_max_positions, bt_tps, bt_max_fills, bt_fee_budget, bt_loss_cap, bt_minutes, bt_night (absent = the start value)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_lim) { ", bt1_limit, bt2_limit (dip59: curve fraction of the close 0.85..0.99; absent = the start flag)" } else { "" }
-                + if self.bt.as_ref().is_some_and(|d| d.show_x) { ", bt1_exit, bt2_exit (dip59: timer | quiet), bt1_quiet_slots, bt2_quiet_slots, bt1_min_hold, bt2_min_hold, bt1_exit_cap, bt2_exit_cap (absent = the start flag)" } else { "" }));
+                + if self.bt.as_ref().is_some_and(|d| d.show_x) { ", bt1_exit, bt2_exit (dip59: timer | quiet), bt1_quiet_slots, bt2_quiet_slots, bt1_min_hold, bt2_min_hold, bt1_exit_cap, bt2_exit_cap (absent = the start flag)" } else { "" }
+                + if self.bt.as_ref().is_some_and(|d| d.show_h) { ", bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt1_min_fpnb_bots, bt1_cr_loss, bt2_max_holder_pct, bt2_max_bundle_pct, bt2_min_age_slots, bt2_min_fpnb_bots, bt2_cr_loss, bt_fpnb_slots (dip60: % of the supply / slots / bots / N:SOL, 0 = off; absent = the start flag)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }

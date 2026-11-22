@@ -17,6 +17,15 @@
 //   one position    per token, on paper: a row-20 fill of the run's size keeps the token until fill slot + 6. THREE
 //                   sequences are kept: BT1 alone, BT2 alone, either rule (the spec's `paper_pos` = the last one)
 //
+// dip60 HOLDERS AT THE ARM (`Hold`, `HCfg`): per token each wallet's net token balance from the curve trades seen (buys - sells,
+//   clamped >= 0 when read; our own wallet(s) left out; the curve account is never a trader) and its first-buy slot; the creator
+//   (when the create named one). At every arm: top1 / top3 = the largest / 3 largest balances, bund = the balances of the wallets
+//   whose first buy was in the create slot, dev = the creator's, as % of the 1e9-token supply (1e15 raw); age = state slot - create
+//   slot. The skip per kind (`HCfg::skip`: holder, bundle, age; 0 = off) goes with the plan to the main loop (the live arm is
+//   skipped, live_skip = the key); the paper is NOT filtered (it keeps every window, marked "skip"); each sequence also counts the
+//   skipped windows and their +20 cells ("hskip"). Every window / paper record carries "hold" and "would_skip" (at the study's
+//   values BT1 holder 20 / bundle 30, BT2 off) whatever the flags
+//
 // `Core` is the worker's brain (the thread "bt" of ps57_bt.rs; inline in the tests): trades in block order and one clock per
 // executed slot in; window / paper records, the plans for the live path and the counters out.
 // =====================================================================================================================
@@ -71,6 +80,68 @@ pub const SELFTEST_TOL: f64 = 1e-9;
 /// x rounded to the nearest 32-bit float
 #[inline]
 pub fn f32r(x: f64) -> f64 { x as f32 as f64 }
+
+/// dip60: the token supply in raw units (1e9 tokens x 1e6)
+pub const SUPPLY: f64 = 1e15;
+/// dip60: the holders of a token at an arm (% of the supply; `dev` None = creator unknown; age in slots). dip60 (btfilt2): `nfp` = the
+/// FP-NOBOT cohort wallets (ours out) that traded the token in slots [s - fpnb slots, s] (None: no bot list); the creator; its BT
+/// ledger (our closed BT positions on its tokens: count, realized net lamports); the curve (lamports) and the PKT hour of the state
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Hold { pub top1: f64, pub top3: f64, pub bund: f64, pub dev: Option<f64>, pub age: u64,
+    pub nfp: Option<u64>, pub creator: Option<Pk>, pub led: (u64, i64), pub vsol: u64, pub hour: u64 }
+fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
+impl Hold {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"top1": r4(self.top1), "top3": r4(self.top3), "bund": r4(self.bund), "dev": self.dev.map(r4), "age": self.age, "nfp100": self.nfp, "creator": self.creator.as_ref().map(b58),
+            "ledger": {"n": self.led.0, "net": self.led.1, "net_sol": self.led.1 as f64 / 1e9}, "vsol": self.vsol as f64 / 1e9, "hour": self.hour})
+    }
+}
+/// dip60: one kind's holder skip (0 = that part off; all 0 = off = dip59). btfilt2: the bot-depth gate (fewer than `min_fpnb` cohort
+/// bots traded the token in the window) and the creator ledger (>= `cr_n` of our BT positions on the creator summing to <= -`cr_sol` SOL)
+#[derive(Clone, Copy, Debug, PartialEq, Default, Serialize)]
+pub struct HCfg { pub holder: f64, pub bundle: f64, pub min_age: u64, pub min_fpnb: u64, pub cr_n: u64, pub cr_sol: f64 }
+/// dip60: the skip keys (live_skip / "skip")
+pub const H_KEYS: [&str; 5] = ["bt_holder", "bt_bundle", "bt_age", "bt_fpnb", "bt_cr_loss"];
+/// dip60: the bot-depth window's default (slots back from the state, the state's slot included)
+pub const FP_SLOTS: u64 = 100;
+impl HCfg {
+    pub const OFF: HCfg = HCfg { holder: 0.0, bundle: 0.0, min_age: 0, min_fpnb: 0, cr_n: 0, cr_sol: 0.0 };
+    /// the studies' values (sniper-btfilt + btfilt2 S3): BT1 holder 20 / bundle 30 / >= 2 cohort bots / creator 1:0.02; BT2 creator 1:0.02
+    pub const REC: [HCfg; 2] = [HCfg { holder: 20.0, bundle: 30.0, min_age: 0, min_fpnb: 2, cr_n: 1, cr_sol: 0.02 }, HCfg { holder: 0.0, bundle: 0.0, min_age: 0, min_fpnb: 0, cr_n: 1, cr_sol: 0.02 }];
+    pub fn on(&self) -> bool { *self != HCfg::OFF }
+    /// the key that skips this arm (holder, bundle, age, bot depth, creator ledger)
+    pub fn skip(&self, h: &Hold) -> Option<&'static str> {
+        if self.holder > 0.0 && h.top1 >= self.holder { return Some(H_KEYS[0]); }
+        if self.bundle > 0.0 && h.bund >= self.bundle { return Some(H_KEYS[1]); }
+        if h.age < self.min_age { return Some(H_KEYS[2]); }
+        if self.min_fpnb > 0 && h.nfp.is_some_and(|n| n < self.min_fpnb) { return Some(H_KEYS[3]); }
+        if self.cr_n > 0 && h.led.0 >= self.cr_n && (h.led.1 as f64) <= -(self.cr_sol * 1e9).round() { return Some(H_KEYS[4]); }
+        None
+    }
+    pub fn cr_txt(&self) -> String { if self.cr_n == 0 { "0".into() } else { format!("{}:{}", self.cr_n, self.cr_sol) } }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"max_holder_pct": self.holder, "max_bundle_pct": self.bundle, "min_age_slots": self.min_age, "min_fpnb_bots": self.min_fpnb, "cr_loss": self.cr_txt()})
+    }
+}
+/// dip60: a creator-ledger value "N:SOL" (N 1..20 positions, SOL in (0, 5]) or 0 / "0" (off) -> (N, SOL)
+pub fn cr_parse(x: &serde_json::Value) -> Result<(u64, f64), String> {
+    if x.as_f64() == Some(0.0) || x.as_str() == Some("0") || x.as_str() == Some("off") { return Ok((0, 0.0)); }
+    let bad = || format!("{x} (N:SOL, positions 1..20, realized sum SOL in (0, 5], e.g. \"1:0.02\"; 0 = off)");
+    let s = x.as_str().ok_or_else(bad)?;
+    let (n, v) = s.split_once(':').ok_or_else(bad)?;
+    let (n, v): (u64, f64) = (n.trim().parse().map_err(|_| bad())?, v.trim().parse().map_err(|_| bad())?);
+    if !(1..=20).contains(&n) || !(v > 0.0 && v <= 5.0) { return Err(bad()); }
+    Ok((n, v))
+}
+/// dip60: the per-kind skips of an arm (None for a kind that did not arm it)
+pub fn skips_of(hc: &[HCfg; 2], arm: &[bool; 2], h: &Hold) -> [Option<&'static str>; 2] { [0, 1].map(|k| if arm[k] { hc[k].skip(h) } else { None }) }
+/// dip60: a window is skipped for the "either" sequence / the live arm when every kind that armed it is skipped; the key: BT2's first
+pub fn skip_all(arm: &[bool; 2], sk: &[Option<&'static str>; 2]) -> Option<&'static str> {
+    if (arm[0] && sk[0].is_none()) || (arm[1] && sk[1].is_none()) || !(arm[0] || arm[1]) { return None; }
+    sk[1].or(sk[0])
+}
+/// dip60: what the study's values would skip (the record's `would_skip`)
+pub fn would_skip(arm: &[bool; 2], h: &Hold) -> Option<&'static str> { skip_all(arm, &skips_of(&HCfg::REC, arm, h)) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Bt1 { pub bs15_min: f64, pub ss5_min: f64, pub nb2_min: f64, pub nb150_max: f64 }
@@ -300,6 +371,18 @@ pub struct PWin {
     /// a paper position was open at this state: [BT1's sequence, BT2's, either rule's]
     pub pp: [bool; 3],
     pub note: Option<Note>,
+    /// dip60: the holders at the arm; the skip per kind under the values at the arm
+    pub h: Hold, pub skip: [Option<&'static str>; 2],
+}
+impl PWin {
+    /// dip60: the skip of sequence q (0 BT1, 1 BT2, 2 either)
+    fn skip_q(&self, q: usize) -> Option<&'static str> { if q < 2 { self.skip[q] } else { skip_all(&self.arm, &self.skip) } }
+    /// dip60: the record's holder fields (always) and the skip (once a holder value is or was set)
+    fn hold_into(&self, j: &mut serde_json::Value, show: bool) {
+        j["hold"] = self.h.json();
+        j["would_skip"] = would_skip(&self.arm, &self.h).into();
+        if show { j["skip"] = skip_all(&self.arm, &self.skip).into(); j["skip_k"] = serde_json::json!({"bt1": self.skip[0], "bt2": self.skip[1]}); }
+    }
 }
 
 impl PWin {
@@ -330,17 +413,52 @@ pub enum Up {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Plan { pub mint: Pk, pub s: u64, pub idx: u32, pub lo: u64, pub hi: u64, pub ref_vsol: u64, pub ref_vtok: u64, pub fr: f64, pub arm: [bool; 2], pub score: Option<f64>, pub upd: bool,
     /// the clock this plan was made at (the executed feed's slot)
-    pub n: u64 }
+    pub n: u64,
+    /// dip60: the holders at the arm; the holder skip per kind (None: not skipped / the kind did not arm it)
+    pub h: Hold, pub skip: [Option<&'static str>; 2] }
 
 /// a dump's paper fill waiting for its exit slot
 struct Pend { w: PWin, mint: Pk, armed_slots: u64, done_at: u64, opens: [bool; 3] }
+
+/// a wallet on a token: `b` = SPEC 4's balance (the holder count's: floor 0 per sell, out at <= 2%); dip60: `net` = buys - sells
+/// (the study's balance, clamped >= 0 when read) and the first buy's slot (u64::MAX: none yet)
+#[derive(Clone, Copy, Debug)]
+struct Bal { b: u64, net: i64, fb: u64 }
+impl Default for Bal { fn default() -> Bal { Bal { b: 0, net: 0, fb: u64::MAX } } }
+
+/// dip60: the holders of a token now (create slot `cs`, state slot `s`), the bot depth (window `fw` slots; None without a list), the
+/// creator's ledger
+fn hold_of(e: &Ext, cs: u64, s: u64, bots: bool, fw: u64, led: &FxHashMap<Pk, (u64, i64)>) -> Hold {
+    let (mut x1, mut x2, mut x3, mut bund, mut dev) = (0i64, 0i64, 0i64, 0i64, 0i64);
+    for (u, w) in e.bal.iter() {
+        let v = w.net;
+        if v <= 0 || e.own.contains(u) { continue; }
+        if w.fb == cs { bund += v; }
+        if e.creator.as_ref() == Some(u) { dev = v; }
+        if v > x1 { x3 = x2; x2 = x1; x1 = v; } else if v > x2 { x3 = x2; x2 = v; } else if v > x3 { x3 = v; }
+    }
+    let pc = |v: i64| v as f64 / SUPPLY * 100.0;
+    let nfp = bots.then(|| {
+        let lo = s.saturating_sub(fw);
+        let mut ws: Vec<&Pk> = e.fpt.iter().filter(|x| x.0 >= lo && x.0 <= s && !e.own.contains(&x.1)).map(|x| &x.1).collect();
+        ws.sort_unstable(); ws.dedup();
+        ws.len() as u64
+    });
+    let l = e.last;
+    Hold { top1: pc(x1), top3: pc(x1 + x2 + x3), bund: pc(bund), dev: e.creator.map(|_| pc(dev)), age: s.saturating_sub(cs), nfp, creator: e.creator,
+        led: e.creator.and_then(|c| led.get(&c).copied()).unwrap_or((0, 0)), vsol: l.map_or(0, |l| l.vsol), hour: l.map_or(0, |l| ((l.bt + 5 * 3600) / 3600) % 24) }
+}
 
 #[derive(Default)]
 struct Ext {
     /// the standard-curve test of the first trade (None: no trade yet)
     std: Option<bool>,
-    bal: FxHashMap<Pk, u64>,
+    bal: FxHashMap<Pk, Bal>,
     nhold: i64,
+    /// dip60: the creator (when the create named one); our own wallets seen trading the token
+    creator: Option<Pk>, own: Vec<Pk>,
+    /// dip60 (btfilt2): the trades of FP-NOBOT cohort wallets on the token (slot, wallet), the newest KEEP slots
+    fpt: Vec<(u64, Pk)>,
     last: Option<Last>,
     fr: f64,
     win: Option<Box<PWin>>,
@@ -365,7 +483,14 @@ pub struct Seq {
     pub gap: [u64; 2],
     /// dip59: the same windows judged at the reference limit 0.96 (= the cells above for a window whose limit is 0.96)
     pub r96: R96,
+    /// dip60: the windows the holder skip took (counted in the cells above as before; zero while the skip is off)
+    #[serde(skip_serializing_if = "HSk::zero")]
+    pub hskip: HSk,
 }
+/// dip60: a sequence's skipped windows per key (H_KEYS order) and their +20 cells at the run's size (fills, P&L, stress)
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct HSk { pub windows: [u64; 5], pub dumps: u64, pub fills: u64, pub pnl: f64, pub stress: f64 }
+impl HSk { pub fn zero(&self) -> bool { *self == HSk::default() } }
 /// dip59: a sequence's paper at the reference limit 0.96
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct R96 { pub dumps: u64, pub fills: [[u64; 2]; 4], pub pnl: [[f64; 2]; 4], pub stress: [[f64; 2]; 4] }
@@ -406,6 +531,11 @@ pub struct Core {
     /// the records carry the limits (false while every limit was always 0.96: then every record is dip58's)
     pub lim: [f64; 2],
     pub show: bool,
+    /// dip60: the holder skip per kind (taken at the arm) and `show_h`: one is or was set (the records carry the skip)
+    pub hc: [HCfg; 2],
+    pub show_h: bool,
+    /// dip60 (btfilt2): the FP-NOBOT cohort (ours out; empty = no list: nfp None), the bot-depth window, the BT creator ledger
+    pub bots: rustc_hash::FxHashSet<Pk>, pub fp_slots: u64, pub led: FxHashMap<Pk, (u64, i64)>,
 }
 
 fn b58(k: &Pk) -> String { bs58::encode(k).into_string() }
@@ -445,8 +575,15 @@ pub struct State { pub slot: u64, pub idx: u32, pub x: [f64; NF], pub bt1: bool,
 impl Core {
     pub fn new(p: P, bt1: Bt1, model: Option<Model>) -> Core {
         Core { p, bt1, model, track: Tracker::new(TrackCfg { win: KEEP, big_buy: u64::MAX, max_age: MAX_AGE, recent: 0 }), ext: FxHashMap::default(), clock: 0, clock_t: 0, clock_wait: 0.0, dirty: Vec::new(),
-            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default(), lim: [LIM_REF; 2], show: false }
+            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default(), lim: [LIM_REF; 2], show: false, hc: [HCfg::OFF; 2], show_h: false, bots: Default::default(), fp_slots: FP_SLOTS, led: FxHashMap::default() }
     }
+    /// dip60: the holder skip now (the open windows keep theirs); `show_h` stays on once set
+    pub fn set_hold(&mut self, hc: [HCfg; 2], show: bool) { self.hc = hc; self.show_h |= show || hc != [HCfg::OFF; 2]; }
+    /// dip60: the bot list (ours out by the caller; empty = none) and the window
+    pub fn set_bots(&mut self, bots: rustc_hash::FxHashSet<Pk>) { self.bots = bots; }
+    pub fn set_fp_slots(&mut self, n: u64) { self.fp_slots = n.clamp(1, KEEP); }
+    /// dip60: one creator's BT ledger now (count, realized net lamports)
+    pub fn set_led(&mut self, creator: Pk, v: (u64, i64)) { self.led.insert(creator, v); }
     /// dip59: the limits now (the open windows keep theirs); `show` stays on once set
     pub fn set_lim(&mut self, lim: [f64; 2], show: bool) { self.lim = lim; self.show |= show || lim != [LIM_REF; 2]; }
     pub fn tokens(&self) -> usize { self.track.toks.len() }
@@ -458,10 +595,17 @@ impl Core {
     pub fn size_ix(&self) -> usize { if self.p.size >= 425_000_000 { 1 } else { 0 } }
 
     /// a token's creation (the first one seen counts)
-    pub fn create(&mut self, mint: Pk, slot: u64) {
+    pub fn create(&mut self, mint: Pk, slot: u64) { self.create_by(mint, slot, None) }
+    /// dip60: with the creator (its balance = the record's `dev`)
+    pub fn create_by(&mut self, mint: Pk, slot: u64, creator: Option<Pk>) {
         if self.track.toks.contains_key(&mint) { return; }
         self.track.create(mint, slot, [0u8; 32]);
-        self.ext.insert(mint, Ext { fr: FEE, ..Default::default() });
+        self.ext.insert(mint, Ext { fr: FEE, creator: creator.filter(|c| *c != [0u8; 32]), ..Default::default() });
+    }
+    /// dip60: the holders of a token now (tests / the status probe)
+    pub fn hold(&self, mint: &Pk) -> Option<Hold> {
+        let (t, e) = (self.track.toks.get(mint)?, self.ext.get(mint)?);
+        Some(hold_of(e, t.s0, e.last.map_or(t.s0, |l| l.slot), !self.bots.is_empty(), self.fp_slots, &self.led))
     }
 
     /// a real fill of another kind on a token (the paper record's `other_fill`)
@@ -501,7 +645,8 @@ impl Core {
         self.cnt.trades += 1;
         if old { self.cnt.late_old += 1; }
         // the wallet's balance from the trades seen; the holder count
-        let had = e.bal.get(&tr.user).copied().unwrap_or(0);
+        let wb = e.bal.get(&tr.user).copied().unwrap_or_default();
+        let had = wb.b;
         let new = if tr.buy {
             if had == 0 { e.nhold += 1; }
             had + tr.tok
@@ -510,7 +655,16 @@ impl Core {
             // a wallet that sold down to 2% of what it held is out
             if had > 0 && (n as f64) <= 0.02 * had as f64 { e.nhold -= 1; 0 } else { n }
         };
-        e.bal.insert(tr.user, new);
+        // dip60: the study's balance and the first buy's slot; our own wallet is remembered (left out of the holders)
+        let net = if tr.buy { wb.net.saturating_add(tr.tok as i64) } else { wb.net.saturating_sub(tr.tok as i64) };
+        let fb = if tr.buy && wb.fb == u64::MAX { tr.slot } else { wb.fb };
+        e.bal.insert(tr.user, Bal { b: new, net, fb });
+        if tr.own && !e.own.contains(&tr.user) && e.own.len() < 8 { e.own.push(tr.user); }
+        // dip60 (btfilt2): a cohort bot's trade (buy or sell, any size)
+        if !tr.own && self.bots.contains(&tr.user) {
+            e.fpt.push((tr.slot, tr.user));
+            if e.fpt.len() > 512 { let lo = tr.slot.saturating_sub(KEEP); e.fpt.retain(|x| x.0 >= lo); if e.fpt.len() > 512 { e.fpt.drain(..e.fpt.len() - 512); } }
+        }
         if tr.fr > 0.0 && tr.fr < 0.5 { e.fr = tr.fr; }
         let pos = (tr.slot, tr.idx, tr.k);
         let newest = e.last.is_none_or(|l| pos >= (l.slot, l.idx, l.k));
@@ -648,11 +802,13 @@ impl Core {
         if !upd { self.cnt.armed_states += 1; }
         let xm = self.model.as_ref().map_or_else(|| x[..14].iter().map(|v| f32r(*v)).collect(), |m| m.inputs(&x));
         let pp = [s < e.pos_until[0], s < e.pos_until[1], s < e.pos_until[2]];
+        let h = hold_of(e, t.s0, s, !self.bots.is_empty(), self.fp_slots, &self.led);
+        let skip = skips_of(&self.hc, &[ok1, ok2], &h);
         let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None,
             lim, alt: (lim != LIM_REF).then_some(LIM_REF), dump2: None, dk: [0; 2], evs: Vec::new(), own_n: 0,
-            late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None };
+            late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None, h, skip };
         self.cnt.plans += 1;
-        self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n }));
+        self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n, h, skip }));
         if n > s + 2 { self.close(*mint, w, "expired"); return true; }
         e.win = Some(Box::new(w));
         if !self.open.contains(mint) { self.open.push(*mint); }
@@ -676,9 +832,13 @@ impl Core {
             if why == "dump" { c.dumps += 1; c.gap[(armed_slots - 1) as usize] += 1; }
             // dip59: the reference limit's dumps (a window at 0.96: its own)
             if matches!(why, "dump" | "traded") && w.d96().is_some() { c.r96.dumps += 1; }
+            // dip60: the holder skip's share (the cells stay as they were)
+            if let Some(k) = w.skip_q(q) { c.hskip.windows[H_KEYS.iter().position(|x| *x == k).unwrap_or(0)] += 1; if why == "dump" { c.hskip.dumps += 1; } }
         }
         self.cnt.win_recs += 1;
-        self.out.push(win_json(&mint, &w, why, armed_slots, self.p.fail_fee, self.model.as_ref(), self.show));
+        let mut wj = win_json(&mint, &w, why, armed_slots, self.p.fail_fee, self.model.as_ref(), self.show);
+        w.hold_into(&mut wj, self.show_h);
+        self.out.push(wj);
         // dip59: a window whose own limit was not reached but the reference's was: its reference paper only (no paper position)
         let alt_only = why == "traded" && w.dump2.is_some();
         if why != "dump" && !alt_only { return; }
@@ -722,6 +882,8 @@ impl Core {
                     let rec = serde_json::json!({"ev": "presend_live_bt_paper_alt", "kind": kind_of(&p.w.arm), "mint": b58(&p.mint), "slot": p.w.s, "arm": {"bt1": p.w.arm[0], "bt2": p.w.arm[1]}, "score": p.w.score,
                         "limit": p.w.lim, "paper_pos": p.w.pp[2], "paper_pos_k": {"bt1": p.w.pp[0], "bt2": p.w.pp[1]}, "w": nt.and_then(|n| n.w), "gap": d2.slot - p.w.s, "armed_slots": p.armed_slots, "ref_vsol": p.w.ref_vsol,
                         "own_trades": p.w.own_n, "exit_slots": timer, "size": p.w.spend, "alt": {"limit": LIM_REF, "dump": dump_json(&d2), "cells": alt_cells}});
+                    let mut rec = rec;
+                    p.w.hold_into(&mut rec, self.show_h);
                     self.out.push(rec);
                     continue;
                 }
@@ -740,6 +902,7 @@ impl Core {
                         let c = &mut self.cnt.seq[q];
                         c.fills[r][z] += 1; c.pnl[r][z] += a.pnl; c.stress[r][z] += b.pnl;
                         if r == ROW20 && z == si && other_fill.is_some() { c.other_fills += 1; c.other_pnl += a.pnl; }
+                        if r == ROW20 && z == si && p.w.skip_q(q).is_some() { c.hskip.fills += 1; c.hskip.pnl += a.pnl; c.hskip.stress += b.pnl; }
                         // a window at 0.96: the reference cells are its own
                         if p.w.alt.is_none() { let x = &mut c.r96; x.fills[r][z] += 1; x.pnl[r][z] += a.pnl; x.stress[r][z] += b.pnl; }
                     }
@@ -759,6 +922,7 @@ impl Core {
                 rec["limit"] = p.w.lim.into(); rec["drop_price"] = drop_of(p.w.lim).into();
                 if p.w.alt.is_some() { rec["alt"] = serde_json::json!({"limit": LIM_REF, "dump": p.w.dump2.as_ref().map(dump_json), "cells": alt_cells}); }
             }
+            p.w.hold_into(&mut rec, self.show_h);
             self.cnt.paper_recs += 1;
             if let Some(w) = nt.and_then(|n| n.w) { self.ups.push(Up::Paper { mint: p.mint, s: p.w.s, w, rec: Box::new(rec.clone()) }); }
             self.out.push(rec);

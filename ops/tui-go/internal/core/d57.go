@@ -88,12 +88,26 @@ type d57BT struct {
 	limSeen bool
 	lim     [2]float64
 	altOnly int64
+	// dip60: a record named the holder skip ("skip_k"); per sequence the skipped windows by key and their paper +20 cells at 0.35
+	// SOL (the paper is not filtered); the holders of the live fills (cmp records' fill.hold)
+	hSeen    bool
+	hWin     [3]*OCounter
+	hFills   [3]float64
+	hPnl     [3]float64
+	hStress  [3]float64
+	fTop1    []float64
+	fBund    []float64
+	fWould   int64
+	wouldWin [3]float64
 }
 
 func newD57BT() *d57BT {
 	b := &d57BT{}
 	for i := range b.seq {
 		b.seq[i].Ends = NewOCounter()
+	}
+	for i := range b.hWin {
+		b.hWin[i] = NewOCounter()
 	}
 	for i := range b.live {
 		b.live[i].Skips = NewOCounter()
@@ -133,6 +147,16 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 		arm, ppk := mapOf(o["arm"]), mapOf(o["paper_pos_k"])
 		return [3]bool{flag(arm, "bt1"), flag(arm, "bt2"), true}, [3]bool{flag(ppk, "bt1"), flag(ppk, "bt2"), flag(o, "paper_pos")}
 	}
+	// dip60: the holder skip of sequence q ("" = not skipped / not named): BT1's / BT2's key, either = the record's "skip"
+	hskip := func(q int) string {
+		var k string
+		if q < 2 {
+			k, _ = mapOf(o["skip_k"])[btSeq[q]].(string)
+		} else {
+			k, _ = o["skip"].(string)
+		}
+		return k
+	}
 	switch ev {
 	case "presend_live_bt_start":
 		b.hasStart = true
@@ -168,6 +192,12 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 				continue
 			}
 			s.Windows++
+			if k := hskip(q); k != "" {
+				b.hWin[q].Add(k, 1)
+			}
+			if w, _ := o["would_skip"].(string); w != "" {
+				b.wouldWin[q]++
+			}
 			s.ArmedSlots += as
 			s.Tries += tries
 			s.Cost += cost
@@ -181,6 +211,9 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 					s.Gap[int(as)-1]++
 				}
 			}
+		}
+		if mapOf(o["skip_k"]) != nil {
+			b.hSeen = true
 		}
 		late := n(mapOf(o["late"]), "n")
 		if late > 0 {
@@ -256,6 +289,11 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 						s.OtherFills++
 						s.OtherPnl += n(c, "pnl")
 					}
+					if r == 1 && z == 0 && hskip(q) != "" {
+						b.hFills[q]++
+						b.hPnl[q] += n(c, "pnl")
+						b.hStress[q] += n(c, "pnl_stress")
+					}
 				}
 			}
 		}
@@ -300,6 +338,13 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 			break
 		}
 		lv.CmpFill++
+		if h := mapOf(f["hold"]); h != nil && len(b.fTop1) < 8192 {
+			b.fTop1 = append(b.fTop1, n(h, "top1"))
+			b.fBund = append(b.fBund, n(h, "bund"))
+			if w, _ := f["would_skip"].(string); w != "" {
+				b.fWould++
+			}
+		}
 		if sa, ok := numOf(f["slots_after_cross"]); ok {
 			if sa == 0 {
 				lv.Same++
@@ -509,6 +554,29 @@ func (D *D52Acc) secBT() *D43Section {
 		}
 		s.Lines = append(s.Lines, l)
 		J.Set("limits", (&JObj{}).Set("bt1", PyFloat(b.lim[0])).Set("bt2", PyFloat(b.lim[1]))).Set("at_096", lj)
+	}
+	// dip60: the holder skip per sequence (only once a record names it): the skipped windows by key, their +20 cells (0.35 SOL)
+	if b.hSeen {
+		l := "dip60 HOLDER SKIP (the paper keeps every window; skipped ones at 0.35 SOL +20):"
+		hj := []any{}
+		for q := 0; q < 3; q++ {
+			nt := b.hPnl[q] - btTrip*b.hFills[q]
+			l += " " + names[q] + " " + counterKV(b.hWin[q]) + ", +20 " + icf(b.hFills[q]) + " fills NET " + FS(nt, 4) + " (stress " + FS(b.hStress[q], 4) + "); without them " + FS(b.seq[q].net(1, 0)-nt, 4)
+			if q < 2 {
+				l += sep
+			}
+			hj = append(hj, (&JObj{}).Set("seq", btSeq[q]).Set("fills_20_035", int64(b.hFills[q])).Set("net_20_035", PyFloat(round6(nt))).Set("stress_20_035", PyFloat(round6(b.hStress[q]))).
+				Set("net_20_035_kept", PyFloat(round6(b.seq[q].net(1, 0)-nt))))
+		}
+		s.Lines = append(s.Lines, l)
+		J.Set("hold_skip", hj)
+	}
+	if len(b.fTop1) > 0 || b.wouldWin[2] > 0 {
+		l := "dip60 holders: windows the study's rule (BT1 top1 >= 20 % or bundle >= 30 %) would skip: BT1 " + icf(b.wouldWin[0]) + ", both " + icf(b.wouldWin[2])
+		if len(b.fTop1) > 0 {
+			l += sep + "live fills " + IC(int64(len(b.fTop1))) + ": top1 p50 " + F(quant(b.fTop1, 0.5), 1) + " % max " + F(quant(b.fTop1, 1), 1) + " %, bundle p50 " + F(quant(b.fBund, 0.5), 1) + " % max " + F(quant(b.fBund, 1), 1) + " %, would skip " + IC(b.fWould)
+		}
+		s.Lines = append(s.Lines, l)
 	}
 	// the overlap with our other kinds
 	if e.Windows > 0 {

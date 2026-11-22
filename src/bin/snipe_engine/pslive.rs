@@ -321,6 +321,11 @@ pub mod ps57_bt;
 // dip59 exit (per kind): timer (today's, default) | quiet; the quiet rule's slots / minimum hold / cap
 pub const D59FLAGS: [&str; 10] = ["--presend-live-bt1-limit", "--presend-live-bt2-limit", "--presend-live-bt1-exit", "--presend-live-bt2-exit", "--presend-live-bt1-quiet-slots", "--presend-live-bt2-quiet-slots",
     "--presend-live-bt1-min-hold", "--presend-live-bt2-min-hold", "--presend-live-bt1-exit-cap", "--presend-live-bt2-exit-cap"];
+// dip60: the BT holder skip per kind (% of the supply, slots; 0 = off = dip59). Need --presend-live-bt1 / -bt2 on
+pub const D60FLAGS: [&str; 12] = ["--presend-live-bt1-max-holder-pct", "--presend-live-bt1-max-bundle-pct", "--presend-live-bt1-min-age-slots", "--presend-live-bt2-max-holder-pct", "--presend-live-bt2-max-bundle-pct",
+    "--presend-live-bt2-min-age-slots",
+    // dip60 (btfilt2): the BT bot-depth gate (FP-NOBOT cohort bots in the window; needs --presend-fpnb-bots), its window, the BT creator ledger per kind (N:SOL), its state file
+    "--presend-live-bt1-min-fpnb-bots", "--presend-live-bt2-min-fpnb-bots", "--presend-live-bt-fpnb-slots", "--presend-live-bt1-cr-loss", "--presend-live-bt2-cr-loss", "--presend-live-bt-creator-state"];
 /// dip57: its flags (the names live here for the start-up flag check; ps57_bt.rs parses them)
 pub const D57FLAGS: [&str; 20] = ["--presend-live-bt1", "--presend-live-bt2", "--presend-live-bt-preload", "--presend-live-bt-live-allow", "--presend-live-bt-size-sol", "--presend-live-bt-k", "--presend-live-bt-exit-slots",
     "--presend-live-bt-max-windows", "--presend-live-bt-max-positions", "--presend-live-bt-max-per-sec", "--presend-live-bt-max-fills", "--presend-live-bt-fee-budget-sol", "--presend-live-bt-loss-cap-sol", "--presend-live-bt-minutes",
@@ -734,7 +739,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
