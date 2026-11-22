@@ -145,6 +145,9 @@ pub struct Pd7W {
     /// the holder check: (the holder's real token account, the ceiling = floor(r x bp + 1) raw tokens); None = sent without it
     /// (--presend-live-predl7-unguarded on)
     pub hold: Option<(Pk, u64)>,
+    /// dip58: the PD7 group-risk gate withholds this window's tries now (set by the main loop at the arm and each armed slot; always
+    /// false with --presend-live-pd7-grp off / log)
+    pub grp: Arc<AtomicBool>,
 }
 
 /// dip56: a predl7 position's wall-clock backstop (pure): max(the run's, its own hold's)
@@ -185,6 +188,7 @@ pub fn holder_result(err: &str, roles: &pl::Roles) -> Option<&'static str> {
 #[inline]
 pub fn att_limit(w: &Pd7W, vsol: u64, vtok: u64, spend: u64, fr: f64) -> std::result::Result<(u64, f64, u64), &'static str> {
     if w.cap.load(Ordering::Relaxed) { return Err("predl7_cap"); }
+    if w.grp.load(Ordering::Relaxed) { return Err("pd7_grp_withheld"); }
     p7::try_limit(w.ref_vsol, vsol as f64 * vtok as f64, w.bal, spend, fr, &p7::Params::V1)
 }
 
@@ -229,6 +233,8 @@ pub struct Pd7 {
     /// the start's load (state / preload: wallets, records added, last slot / the error)
     loaded: Vec<serde_json::Value>,
     hist_last: u64,
+    /// dip58 the group-risk gate (None: --presend-live-pd7-grp off; set at the start)
+    pub grp: Option<super::ps58_pd7grp::G58>,
 }
 
 impl Pd7 {
@@ -271,7 +277,7 @@ impl Pd7 {
             _ => None,
         };
         Pd7 { cfg: cfg.clone(), mode: Mode::Log, core, wins: FxHashMap::default(), by_key: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), notes: FxHashMap::default(),
-            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), loaded, hist_last }
+            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), loaded, hist_last, grp: None }
     }
 
     fn save(&mut self, slot: u64) {
@@ -337,6 +343,9 @@ impl PsLive {
 
     /// the start: the mode (the control file's key, else log), the start record and lines (nothing without the flag)
     pub(super) fn pd7_start(&mut self) {
+        if self.pd7.is_none() { return; }
+        // dip58: the group-risk gate's state (nothing with its flag off) before the control file's first read
+        self.g58_start();
         let Some(d) = self.pd7.as_mut() else { return };
         d.ctl = self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now()));
         let (wallets, recs, listed) = (d.core.hist.wallets(), d.core.hist.recs(), d.core.hist.listed_now(&d.core.p));
@@ -370,6 +379,11 @@ impl PsLive {
         let gx = match &bytes { Ok(b) => ctl_parse_exit(b), Err(_) => Ok(None) };
         self.pd7_ctl_apply(got, &path);
         self.pd7_exit_apply(gx, &path);
+        // dip58: "pd7_grp" (only with its flag: g58_ctl_apply does nothing otherwise)
+        if self.pd7.as_ref().is_some_and(|d| d.grp.is_some()) {
+            let gg = match &bytes { Ok(b) => super::ps58_pd7grp::ctl_parse(b), Err(_) => Ok(None) };
+            self.g58_ctl_apply(gg, &path);
+        }
     }
 
     /// dip54: apply the control file's "predl7_exit_slots" (absent: back to the start value). Open positions follow at the next tick.
@@ -437,7 +451,8 @@ impl PsLive {
         if d.first_slot == 0 { d.first_slot = a.slot; }
         // a new slot on the executed feed: the live windows' reference (the curve and the holder's balance as the slot starts), then the
         // rule's own clock
-        if a.slot > d.clock {
+        let new_slot = a.slot > d.clock;
+        if new_slot {
             d.clock = a.slot;
             if !d.wins.is_empty() {
                 let mut g = self.sh.wins.lock().unwrap();
@@ -452,6 +467,9 @@ impl PsLive {
             }
         }
         d.core.clock(a.slot);
+        // dip58: a new slot: the group-risk gate's verdict of every armed live window again (nothing with its flag off)
+        if new_slot && d.grp.is_some() { self.g58_slot(a.slot); }
+        let Some(d) = self.pd7.as_mut() else { return };
         // a failed tx carries no pump event (the clock above is all it gives)
         if !x.ok { return self.pd7_flush(); }
         for c in &x.creates { d.core.create(c.mint, a.slot, c.creator); }
@@ -574,6 +592,8 @@ impl PsLive {
         if let Some(w) = live_w { r["w"] = w.into(); }
         if let Some(w) = live_skip { r["live_skip"] = w.into(); }
         self.rec(r);
+        // dip58: a paper arm's (log mode / not armed live) group-risk verdict (a live window's was recorded at its arm)
+        if live_w.is_none() { self.g58_arm(&mint, &holder, a.arm_s, None); }
         if let Some(d) = self.pd7.as_mut() {
             d.st.arms += 1;
             if let Some(w) = live_skip { *d.st.live_skips.entry(w).or_default() += 1; }
@@ -595,6 +615,8 @@ impl PsLive {
         let st_ns = arbx::fast::mono_ns();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let acct = self.pd7_acct(&mint, &holder, a.bal);
+        // dip58: the group-risk gate's verdict at the arm and the window's sender flag (false with the flag off / log)
+        let grp = self.g58_arm(&mint, &holder, a.arm_s, Some(id)).unwrap_or_default();
         let d = self.pd7.as_mut().expect("live arm with the rule on");
         let (k, spend, cap) = (d.cfg.k, d.cfg.size, d.cap.clone());
         let hold = if d.cfg.unguarded { None } else { acct.map(|x| (x, p7::holder_ceiling(a.bal, &d.core.p))) };
@@ -608,7 +630,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold }), mh1: None, bt: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp }), mh1: None, bt: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
@@ -682,6 +704,7 @@ impl PsLive {
             if s.ctl_errors > 0 { format!(" (control errors {})", s.ctl_errors) } else { String::new() })
     }
 
+
     /// run_end's totals; the windows still open get their records, the list its last save (None without the flag)
     pub(super) fn pd7_finish(&mut self) -> Option<serde_json::Value> {
         self.pd7.as_ref()?;
@@ -690,6 +713,8 @@ impl PsLive {
             self.pd7_flush();
         }
         let fail_fee = self.cfg.fail_fee();
+        // dip58: the group-risk gate's counters (None with its flag off: dip57's end record)
+        let g58 = self.g58_finish();
         let d = self.pd7.as_mut()?;
         let saved = match (d.cfg.state.clone(), d.saver.take()) {
             (Some(_), Some(tx)) => {
@@ -701,11 +726,13 @@ impl PsLive {
             _ => serde_json::Value::Null,
         };
         let s = &d.st;
-        Some(serde_json::json!({"cfg": d.cfg.json(), "mode": d.mode.s(), "wallets": d.core.hist.wallets(), "records": d.core.hist.recs(), "listed": d.core.hist.listed_now(&d.core.p),
+        let mut j = serde_json::json!({"cfg": d.cfg.json(), "mode": d.mode.s(), "wallets": d.core.hist.wallets(), "records": d.core.hist.recs(), "listed": d.core.hist.listed_now(&d.core.p),
             "list_last_slot_at_start": d.hist_last, "first_slot": d.first_slot, "trades": d.core.n_trades, "trades_unknown_launch": d.core.n_unknown, "refused": d.core.n_refused,
             "arms": s.arms, "results": map_json(&s.results), "tries": s.tries, "armed_slots": s.armed_slots, "try_fee": fail_fee, "try_cost": s.tries as f64 * fail_fee as f64 / 1e9,
             "paper": {"size": d.cfg.size, "row10": {"fills": s.paper_n[0], "x1.0": s.paper[0][0], "x0.8": s.paper[0][1]}, "row20": {"fills": s.paper_n[1], "x1.0": s.paper[1][0], "x0.8": s.paper[1][1]}},
             "xcross": {"windows": s.xcross, "row10_fills": s.x_n, "x1.0": s.x_paper[0], "x0.8": s.x_paper[1]}, "live": {"windows": s.live_windows, "fills": s.live_fills, "superseded": s.superseded, "skips": map_json(&s.live_skips), "ends": map_json(&s.live_ends)},
-            "saves": s.saves, "save_errors": s.save_errs, "saved": saved, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors}))
+            "saves": s.saves, "save_errors": s.save_errs, "saved": saved, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors});
+        if let Some(g) = g58 { j["pd7_grp"] = g; }
+        Some(j)
     }
 }

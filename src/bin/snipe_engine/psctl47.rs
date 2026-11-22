@@ -489,7 +489,7 @@ impl PsLive {
         if let Some(p) = self.cfg.ledger_ctl.clone() {
             // dip52: with --presend-live-predl7 on the line names its key too (without the flag: dip51b's line)
             self.line(format!("DIP47 CONTROL KEYS ({p}): {}{} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", "),
-                format!("{}{}", if self.pd7.is_some() { ", predl7 (dip52: off | log | live; absent = log)" } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" }) + if self.ss55.as_ref().is_some_and(|x| x.cfg.tip.is_some()) { ", sell_tip (dip55: off | ab | on; absent = the start mode)" } else { "" }
+                format!("{}{}", if self.pd7.is_some() { if self.g58_fs().is_some() { ", predl7 (dip52: off | log | live; absent = log), pd7_grp (dip58: log | live; absent = the start flag)" } else { ", predl7 (dip52: off | log | live; absent = log)" } } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" }) + if self.ss55.as_ref().is_some_and(|x| x.cfg.tip.is_some()) { ", sell_tip (dip55: off | ab | on; absent = the start mode)" } else { "" }
                 + if self.wf1.is_some() { ", wf1 (dip56: off | log; absent = log; live refused)" } else { "" }
                 + if self.bt.is_some() { ", bt1, bt2 (dip57: off | log | live; absent = log; live needs --presend-live-bt-live-allow on), bt_size, bt_k, bt_exit_slots, bt_cut, bt_max_windows, bt_max_positions, bt_tps, bt_max_fills, bt_fee_budget, bt_loss_cap, bt_minutes, bt_night (absent = the start value)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
@@ -638,6 +638,8 @@ impl PsLive {
             put(ps52_predl7::KEY, d.mode.s().into());
             if d.exit_live != d.core.p.exit { put(ps52_predl7::KEY_EXIT, d.exit_live.into()); }      // dip54: only when it differs from the rule's (else dip53's state, its hash unchanged)
         }
+        // dip58: only with --presend-live-pd7-grp log | live (without it: dip57's state, its hash unchanged)
+        if let Some(m) = self.g58_fs() { put(ps58_pd7grp::KEY, m.into()); }
         // dip53: only with the flag
         if let Some(d) = self.mh1.as_ref() {
             // dip55: with the live interlock the mode can be "live" and the state carries MH1's values (without it: dip54's state, its hash unchanged)

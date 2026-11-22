@@ -252,7 +252,7 @@ fn dip52_limit_maths() {
     assert_eq!(p7::try_limit(0.0, p7::K, bal, spend, fr, &p), Err("predl7_no_state"));
     // the sender's wrapper: the cap withholds the try
     let cap = Arc::new(AtomicBool::new(false));
-    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None };
+    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default() };
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr).unwrap().0, min_out);
     cap.store(true, Ordering::Relaxed);
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr), Err("predl7_cap"));
@@ -1458,4 +1458,295 @@ fn dip56_pd7_hold_wall_and_feed_wait() {
     c.p.pd7_exit_apply(ctl_parse_exit(br#"{"predl7_exit_slots": 2}"#), "test"); c.pump();
     assert_eq!(c.p.pd7_wall(id), Some(3_800));
     assert!(c.lines.iter().any(|l| l.starts_with("DIP56 PD7 exits") && l.contains("slot timer 2 slot(s)") && l.contains("wall-clock backstop 3800 ms (the run's own)")));
+}
+
+// ===================================================================================================================
+// dip58 (11-22, owner after r102): the PD7 GROUP RISK gate (ps58_pd7grp.rs). The dip30 group-risk test (holders >= 2% with >= 5 holds
+// at risk and 3-slot hazard >= 0.3, summed >= 6%) on the state BEFORE our buy, the trigger holder out: at the PD7 arm and every armed
+// slot; live withholds the window's tries (the sender's one atomic), log records only. Off (the default) = dip57.
+// ===================================================================================================================
+mod dip58 {
+    use super::*;
+    use super::super::ps58_pd7grp as g8;
+
+    fn hc(k: u8, pct: f64, risk: u32, hz3: f32) -> pl::HolderClock {
+        pl::HolderClock { w: w(k), bal: (pct / 100.0 * pl::SUPPLY) as i64, age: 5, n: 6, p25: 0, p50: 0, p75: 0, h3: None, risk, hz3 }
+    }
+    const GRP: [&str; 6] = ["--presend-live-predl7", "on", "--presend-live-predl7-unguarded", "on", "--presend-live-ann", "on"];
+    fn with_gate(mode: &str) -> Vec<&'static str> { let mut v = GRP.to_vec(); v.push("--presend-live-pd7-grp"); v.push(Box::leak(mode.to_string().into_boxed_str())); v }
+    /// holds that make a wallet bought at 1001 risky (>= 5 at risk, hazard >= 0.3) at hold ages 9..=12 (slots 1010..=1013), safe from 13 (1014)
+    const RISKY: [u32; 6] = [12, 12, 12, 13, 13, 13];
+
+    #[test]
+    fn dip58_rule_pure() {
+        let c = g8::GrpCfg { start: Some(g8::GMode::Live), ..g8::GrpCfg::off() };
+        let trig = w(0x01);
+        // three risky 2.9% holders: 8.7% -> block; the trigger itself risky and 10% is never counted
+        let v = g8::verdict(&[hc(0x01, 10.0, 9, 0.9), hc(0x02, 2.9, 5, 0.3), hc(0x03, 2.9, 6, 0.5), hc(0x04, 2.9, 16, 1.0)], &trig, &c);
+        assert!(v.block && (v.pct - 8.7).abs() < 1e-6 && v.members.len() == 3 && !v.members.iter().any(|m| m.0 == trig), "{v:?}");
+        // the annotation's sum would have blocked with the trigger in: the gate must not (2.9 + 2.9 = 5.8 < 6)
+        let v = g8::verdict(&[hc(0x01, 10.0, 9, 0.9), hc(0x02, 2.9, 5, 0.3), hc(0x03, 2.9, 6, 0.5)], &trig, &c);
+        assert!(!v.block && (v.pct - 5.8).abs() < 1e-6);
+        // each threshold: risk 4, hazard 0.29, a 1.9% holder are no members; exactly 6.0% blocks
+        let v = g8::verdict(&[hc(0x02, 3.0, 4, 0.9), hc(0x03, 3.0, 9, 0.29), hc(0x04, 1.9, 9, 0.9)], &trig, &c);
+        assert!(!v.block && v.members.is_empty() && v.pct == 0.0, "{v:?}");
+        let v = g8::verdict(&[hc(0x02, 3.0, 5, 0.3), hc(0x03, 3.0, 5, 0.3)], &trig, &c);
+        assert!(v.block && v.pct >= 6.0 - 1e-9, "{v:?}");
+        // the thresholds are settings
+        let c2 = g8::GrpCfg { sum_pct: 9.0, risk: 6, hz3: 0.5, min_pct: 2.95, ..c.clone() };
+        let v = g8::verdict(&[hc(0x02, 2.9, 9, 0.9), hc(0x03, 3.0, 6, 0.5), hc(0x04, 6.0, 5, 0.9), hc(0x05, 6.0, 6, 0.49)], &trig, &c2);
+        assert!(!v.block && v.members.len() == 1 && v.members[0].0 == w(0x03), "{v:?}");
+        // the sender's flag and the record's names
+        assert!(g8::withhold(g8::GMode::Live, true) && !g8::withhold(g8::GMode::Live, false) && !g8::withhold(g8::GMode::Log, true));
+        assert_eq!((g8::verdict_s(g8::GMode::Live, true, true), g8::verdict_s(g8::GMode::Log, true, true), g8::verdict_s(g8::GMode::Live, true, false), g8::verdict_s(g8::GMode::Live, false, true)),
+            ("withhold", "would_withhold", "would_withhold", "pass"));
+    }
+
+    #[test]
+    fn dip58_flags() {
+        let c = cfg(&GRP).unwrap().unwrap();
+        assert_eq!(c.g58, g8::GrpCfg::off());
+        assert!(c.json().get("pd7_grp").is_none(), "off: dip57's run_start record");
+        let c = cfg(&with_gate("log")).unwrap().unwrap();
+        assert_eq!(c.g58, g8::GrpCfg { start: Some(g8::GMode::Log), min_pct: 2.0, risk: 5, hz3: 0.3, sum_pct: 6.0 });
+        assert_eq!(c.json()["pd7_grp"]["mode"], "log");
+        let mut a = with_gate("live");
+        a.extend_from_slice(&["--presend-live-pd7-grp-min-pct", "3", "--presend-live-pd7-grp-risk", "6", "--presend-live-pd7-grp-hz3", "0.4", "--presend-live-pd7-grp-sum-pct", "8.5"]);
+        let c = cfg(&a).unwrap().unwrap();
+        assert_eq!(c.g58, g8::GrpCfg { start: Some(g8::GMode::Live), min_pct: 3.0, risk: 6, hz3: 0.4, sum_pct: 8.5 });
+        assert_eq!(cfg(&with_gate("off")).unwrap().unwrap().g58, g8::GrpCfg::off());
+        let bad: Vec<Vec<&str>> = vec![with_gate("on"), vec!["--presend-live-pd7-grp", "log", "--presend-live-ann", "on"], vec!["--presend-live-predl7", "on", "--presend-live-pd7-grp", "log"],
+            { let mut v = GRP.to_vec(); v.extend_from_slice(&["--presend-live-pd7-grp-sum-pct", "6"]); v }, { let mut v = with_gate("live"); v.extend_from_slice(&["--presend-live-pd7-grp-risk", "5.5"]); v },
+            { let mut v = with_gate("live"); v.extend_from_slice(&["--presend-live-pd7-grp-hz3", "0"]); v }, { let mut v = with_gate("live"); v.extend_from_slice(&["--presend-live-pd7-grp-sum-pct", "x"]); v },
+            { let mut v = with_gate("live"); v.push("--presend-live-pd7-grp-min-pct"); v }];
+        for b in bad { assert!(cfg(&b).is_err(), "{b:?} must be refused"); }
+        assert!(cfg(&["--presend-live-predl7", "on", "--presend-live-pd7-grp", "live"]).unwrap_err().to_string().contains("--presend-live-ann on"));
+        let no_live: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live-pd7-grp", "log"].iter().map(|s| s.to_string()).collect();
+        assert!(Cfg::from_argv(&no_live, &arbx::presend::Params::default(), true, S).unwrap_err().to_string().contains("needs --presend-live"));
+        let known = src_flags("\"");
+        for f in D58FLAGS { assert!(known.contains(f), "{f} unknown to check_flags"); }
+        let mut a = with_gate("live");
+        a.extend_from_slice(&["--presend-live-pd7-grp-sum-pct", "6.0"]);
+        assert!(check_flags(&args(&a)).is_ok());
+        assert!(check_flags(&args(&["--presend-live-pd7-group", "live"])).is_err());
+    }
+
+    #[test]
+    fn dip58_key_parse() {
+        assert_eq!(g8::ctl_parse(br#"{"predl7": "live"}"#), Ok(None));
+        assert_eq!(g8::ctl_parse(br#"{"pd7_grp": null}"#), Ok(None));
+        assert_eq!(g8::ctl_parse(br#"{"pd7_grp": "log"}"#), Ok(Some(g8::GMode::Log)));
+        assert_eq!(g8::ctl_parse(br#"{"pd7_grp": "live", "predl7": "live"}"#), Ok(Some(g8::GMode::Live)));
+        for bad in [&br#"{"pd7_grp": "off"}"#[..], br#"{"pd7_grp": "on"}"#, br#"{"pd7_grp": true}"#, b"{", b"[]"] { assert!(g8::ctl_parse(bad).is_err(), "{}", String::from_utf8_lossy(bad)); }
+        // the other readers of the same file take the new key without an error
+        assert!(psctl47::ctl47_parse(br#"{"pd7_grp": "live", "rearm_fleet": "log"}"#).is_ok());
+        assert!(ps43::ctl43_parse(br#"{"pd7_grp": "live", "breaker": "log"}"#).is_ok());
+        assert_eq!(ctl_parse(br#"{"pd7_grp": "live", "predl7": "live"}"#), Ok(Some(Mode::Live)));
+        assert_eq!(ctl_parse_exit(br#"{"pd7_grp": "live", "predl7_exit_slots": 2}"#), Ok(Some(2)));
+    }
+
+    /// a live PD7 window on token 1 (holder `h` buys 3.3 SOL at 1010): `risky` of the five 1-SOL buyers have risky clocks; the trigger too
+    fn live_window(gate: &str, risky: u8) -> (Ctx, u64, Tk, u64, Pk) {
+        let h = w(0x61);
+        let mut c = Ctx::with(cfg(&with_gate(gate)).unwrap().unwrap());
+        c.list(h);
+        c.mode(Mode::Live);
+        for i in 0..risky { c.p.det.clock_preload(w(0xE0 + i), pl::Holds::from_holds(&RISKY, 900)); }
+        c.p.det.clock_preload(h, pl::Holds::from_holds(&[1, 1, 1, 2, 2, 2], 900));
+        let (tk, tok) = c.token(1, h, 33 * S / 10, 10);
+        let a = c.ev("presend_live_predl7_arm");
+        let id = a[0]["w"].as_u64().expect("armed live");
+        (c, id, tk, tok, h)
+    }
+
+    #[test]
+    fn dip58_live_withholds_then_recheck_releases() {
+        let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut c, id, tk, _tok, h) = live_window("live", 3);
+        assert!(c.lines.iter().any(|l| l.starts_with("DIP58 PD7 GROUP RISK gate: live")), "{:?}", c.lines);
+        let g = c.ev("presend_live_pd7_grp");
+        assert_eq!(g.len(), 1, "one record at the arm");
+        let r = &g[0];
+        assert_eq!((r["at"].as_str(), r["verdict"].as_str(), r["mode"].as_str(), r["w"].as_u64(), r["slot"].as_u64(), r["holders"].as_array().map(|a| a.len())), (Some("arm"), Some("withhold"), Some("live"), Some(id), Some(1010), Some(3)), "{r}");
+        assert!(r["pct"].as_f64().unwrap() >= 6.0 && !r["holders"].as_array().unwrap().iter().any(|x| x["w"] == b58(&h)), "the trigger holder is out: {r}");
+        // the sender: one flag; att_limit refuses every try of this window before any other work
+        let sw = c.swin(id).unwrap();
+        let x = sw.pd7.as_ref().unwrap();
+        assert!(x.grp.load(Ordering::Relaxed));
+        assert_eq!(ps52_predl7::att_limit(x, sw.vsol, sw.vtok, sw.spend, sw.fr), Err("pd7_grp_withheld"));
+        // still blocked at 1011..1013 (no new record: no change), released at 1014 (the clocks' hold ages pass 12): a change record
+        for s in 1011..=1013 { c.clock(s); assert!(c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed), "slot {s}"); }
+        assert_eq!(c.ev("presend_live_pd7_grp").len(), 1);
+        c.clock(1014);
+        let g = c.ev("presend_live_pd7_grp");
+        assert_eq!(g.len(), 2);
+        assert_eq!((g[1]["at"].as_str(), g[1]["verdict"].as_str(), g[1]["was"].as_str(), g[1]["slot"].as_u64(), g[1]["w"].as_u64()), (Some("slot"), Some("pass"), Some("withhold"), Some(1014), Some(id)));
+        let sw = c.swin(id).unwrap();
+        assert!(!sw.pd7.as_ref().unwrap().grp.load(Ordering::Relaxed));
+        assert!(ps52_predl7::att_limit(sw.pd7.as_ref().unwrap(), sw.vsol, sw.vtok, sw.spend, sw.fr) != Err("pd7_grp_withheld"));
+        // the window's end: its disarm record carries the gate's summary; the end record the counters
+        c.p.disarm(id, "test_end"); c.pump();
+        let d = c.ev("presend_live_disarm");
+        let dg = &d.iter().find(|r| r["w"].as_u64() == Some(id)).expect("disarm record")["predl7"]["pd7_grp"];
+        assert_eq!((dg["checks"].as_u64(), dg["slots_block"].as_u64(), dg["last"].as_str()), (Some(5), Some(4), Some("pass")), "{dg}");
+        let f = c.p.pd7_finish().unwrap();
+        let fg = &f["pd7_grp"];
+        assert_eq!((fg["arms"].as_u64(), fg["arms_block"].as_u64(), fg["live_arms_block"].as_u64(), fg["windows_block_any"].as_u64(), fg["slots_block"].as_u64(), fg["flips"].as_u64(), fg["rechecks"].as_u64()),
+            (Some(1), Some(1), Some(1), Some(1), Some(4), Some(1), Some(4)), "{fg}");
+        assert!(c.p.g58_status().contains("PD7 GRP LIVE"));
+        let _ = tk;
+    }
+
+    #[test]
+    fn dip58_two_risky_holders_pass() {
+        let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (c, id, _tk, _tok, _h) = live_window("live", 1);
+        let g = c.ev("presend_live_pd7_grp");
+        assert_eq!((g[0]["verdict"].as_str(), g[0]["block"].as_bool()), (Some("pass"), Some(false)), "one 3.2% holder < 6%: {}", g[0]);
+        assert!(!c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed));
+        assert!(!c.lines.iter().any(|l| l.contains("PRESEND LIVE PD7 GROUP")), "no line for a pass");
+    }
+
+    #[test]
+    fn dip58_log_sends_and_marks_the_fill() {
+        let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut c, id, mut tk, tok, h) = live_window("log", 2);
+        let g = c.ev("presend_live_pd7_grp");
+        assert_eq!((g[0]["verdict"].as_str(), g[0]["mode"].as_str()), (Some("would_withhold"), Some("log")));
+        assert!(!c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed), "log: the sender is not told");
+        assert!(c.lines.iter().any(|l| l.contains("PRESEND LIVE PD7 GROUP w") && l.contains("WOULD_WITHHOLD (log)")));
+        // a fill at 1013 (blocked at every check so far): its record says so
+        c.clock(1012);
+        let e = tk.sell_tok(h, tok * 3 / 10); c.tx(1012, 5, vec![e], vec![]);
+        let sg = c.att(id, tk.mint, 1012);
+        c.clock(1013);
+        let e = tk.buy(USER, 493_827_160);
+        c.tx_as(1013, 40, sg, Some(USER), vec![e], vec![]);
+        let f = c.ev("presend_live_fill");
+        assert_eq!(f.len(), 1);
+        let fg = &f[0]["pd7_grp"];
+        assert_eq!((fg["verdict"].as_str(), fg["block"].as_bool(), fg["slots_block"].as_u64()), (Some("would_withhold"), Some(true), Some(3)), "{fg}");
+        assert_eq!(c.p.pd7_finish().unwrap()["pd7_grp"]["fills_block"].as_u64(), Some(1));
+    }
+
+    #[test]
+    fn dip58_hot_key() {
+        let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut c, id, _tk, _tok, _h) = live_window("log", 3);
+        assert_eq!(c.p.fs_map().get("pd7_grp").and_then(|v| v.as_str()), Some("log"));
+        let flag = || -> bool { false };
+        let _ = flag;
+        c.p.g58_ctl_apply(g8::ctl_parse(br#"{"pd7_grp": "live"}"#), "test"); c.pump();
+        assert!(c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed), "log -> live: the armed window is withheld at once");
+        assert_eq!(c.p.fs_map().get("pd7_grp").and_then(|v| v.as_str()), Some("live"));
+        let m = c.ev("presend_live_ledger_mode");
+        assert!(m.iter().any(|r| r["ok"] == true && r["dip58"]["pd7_grp"] == "live" && r["was"]["dip58"]["pd7_grp"] == "log"), "{m:?}");
+        c.p.g58_ctl_apply(g8::ctl_parse(br#"{"pd7_grp": "maybe"}"#), "test"); c.pump();
+        assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "pd7_grp" && r["kept"] == "live"));
+        assert!(c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed));
+        c.p.g58_ctl_apply(g8::ctl_parse(br#"{"predl7": "live"}"#), "test"); c.pump();
+        assert!(!c.swin(id).unwrap().pd7.unwrap().grp.load(Ordering::Relaxed), "the key removed: the start mode (log)");
+        // the control FILE: read with the predl7 key at the start and on its change
+        let f = std::env::temp_dir().join(format!("dip58-ctl-{}.json", std::process::id()));
+        std::fs::write(&f, br#"{"predl7": "live", "pd7_grp": "live"}"#).unwrap();
+        let fs = f.to_string_lossy().to_string();
+        let mut a = with_gate("log");
+        a.extend_from_slice(&["--presend-live-ledger-control", Box::leak(fs.clone().into_boxed_str()), "--presend-live-wh-loss", "2:0.2"]);
+        let mut c = Ctx::with(cfg(&a).unwrap().unwrap());
+        assert_eq!(c.p.g58_fs(), Some("live"), "the file's key at the start");
+        assert!(c.lines.iter().any(|l| l.starts_with("DIP47 CONTROL KEYS") && l.contains("pd7_grp (dip58")), "{:?}", c.lines);
+        std::fs::write(&f, br#"{"predl7": "live"}"#).unwrap();
+        c.p.pd7_ctl_check(true); c.pump();
+        assert_eq!(c.p.g58_fs(), Some("log"));
+        std::fs::remove_file(&f).unwrap();
+        // the flag off: the key is ignored (no state, no record, no filter-state key)
+        std::fs::write(&f, br#"{"predl7": "live", "pd7_grp": "live"}"#).unwrap();
+        let mut a = GRP.to_vec();
+        a.extend_from_slice(&["--presend-live-ledger-control", Box::leak(fs.clone().into_boxed_str()), "--presend-live-wh-loss", "2:0.2"]);
+        let mut c = Ctx::with(cfg(&a).unwrap().unwrap());
+        c.p.g58_ctl_apply(Ok(Some(g8::GMode::Live)), "test"); c.pump();
+        assert!(c.p.g58_fs().is_none() && !c.p.fs_map().contains_key("pd7_grp"));
+        assert!(c.ev("presend_live_ledger_mode").iter().all(|r| r.get("dip58").is_none() && r["key"] != "pd7_grp"));
+        assert!(!c.lines.iter().any(|l| l.contains("DIP58") || l.contains("pd7_grp")));
+        assert!(c.p.pd7_finish().unwrap().get("pd7_grp").is_none(), "off: dip57's end record");
+        std::fs::remove_file(&f).unwrap();
+    }
+
+    /// PD7 in log mode (paper arms): each arm gets its verdict record (no window, nothing to withhold)
+    #[test]
+    fn dip58_paper_arm_record() {
+        let h = w(0x61);
+        let mut c = Ctx::with(cfg(&with_gate("live")).unwrap().unwrap());
+        c.list(h);
+        for i in 0..3 { c.p.det.clock_preload(w(0xE0 + i), pl::Holds::from_holds(&RISKY, 900)); }
+        let _ = c.token(1, h, 33 * S / 10, 10);
+        let g = c.ev("presend_live_pd7_grp");
+        assert_eq!(g.len(), 1);
+        assert_eq!((g[0]["verdict"].as_str(), g[0]["pd7_mode"].as_str(), g[0].get("w").is_none()), (Some("would_withhold"), Some("log"), true));
+        assert!(c.p.sh.wins.lock().unwrap().is_empty());
+    }
+
+    /// the golden tapes with PD7 on in log mode: the gate in log adds only its own records / keys / lines (every other record identical)
+    #[test]
+    fn dip58_gate_log_changes_nothing_else() {
+        let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+        arbx::feeds::own_fail_watch(USER);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let _g = rt.enter();
+        let par = format!("{}/testdata/presend_parity.json", env!("CARGO_MANIFEST_DIR"));
+        let Ok(raw) = std::fs::read_to_string(&par) else { eprintln!("presend_parity.json missing: skipped"); return };
+        let par: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        let mut users = std::collections::BTreeSet::new();
+        fn walk(v: &serde_json::Value, out: &mut std::collections::BTreeSet<String>) {
+            match v {
+                serde_json::Value::String(s) if (32..=44).contains(&s.len()) && bs58::decode(s).into_vec().is_ok_and(|b| b.len() == 32) => { out.insert(s.clone()); }
+                serde_json::Value::Array(a) => a.iter().for_each(|x| walk(x, out)),
+                serde_json::Value::Object(o) => o.values().for_each(|x| walk(x, out)),
+                _ => {}
+            }
+        }
+        walk(&par, &mut users);
+        let mut ws = serde_json::Map::new();
+        for u in &users { ws.insert(u.clone(), serde_json::json!([[10, 2_500_000_000u64, 2, "0000000000000001"], [20, 2_500_000_000u64, 3, "0000000000000002"]])); }
+        let pre = std::env::temp_dir().join(format!("dip58-golden-pre-{}.json", std::process::id())).to_string_lossy().to_string();
+        std::fs::write(&pre, serde_json::json!({"predl7_hist": 1, "slot": 20, "wallets": ws}).to_string()).unwrap();
+        let pre_s: &'static str = Box::leak(pre.clone().into_boxed_str());
+        let strip = |l: &str| -> Option<String> {
+            if l.contains("DIP58") || l.contains("PD7 GROUP") { return None; }
+            // the status line's gate part
+            let cut;
+            let l = match l.find(" | PD7 GRP ") { Some(i) => { let j = l[i..].find(" (block ").and_then(|k| l[i + k..].find(')').map(|e| i + k + e + 1)).unwrap(); cut = format!("{}{}", &l[..i], &l[j..]); cut.as_str() } None => l };
+            let (tag, body) = l.split_at(2);
+            if tag != "R " && tag != "F " { return Some(l.to_string()); }
+            let Ok(mut v) = serde_json::from_str::<serde_json::Value>(body) else { return Some(l.to_string()) };
+            if v["ev"] == "presend_live_pd7_grp" { return None; }
+            fn deep(v: &mut serde_json::Value) {
+                match v {
+                    serde_json::Value::Object(o) => { o.remove("pd7_grp"); o.remove("fh"); o.remove("fv"); for x in o.values_mut() { deep(x); } }
+                    serde_json::Value::Array(a) => a.iter_mut().for_each(deep),
+                    _ => {}
+                }
+            }
+            deep(&mut v);
+            if v["ev"] == "presend_live_filter_state" { return None; }
+            Some(format!("{tag}{v}"))
+        };
+        let (mut n_grp, mut n_arm) = (0usize, 0usize);
+        for (tag, ps, fe) in [(1u8, arbx::presend::Params::default(), 7u64), (2, arbx::presend::Params { whale_pct: 6.0, tp: 0.20, ..Default::default() }, 5), (3, arbx::presend::Params::default(), 0)] {
+            let base: Vec<&'static str> = vec!["--presend-live-predl7", "on", "--presend-live-predl7-preload", pre_s, "--presend-live-ann", "on"];
+            let a = dip26_tests::golden_pass(tag, &base, ps.clone(), fe).unwrap();
+            let mut ex = base.clone(); ex.extend_from_slice(&["--presend-live-pd7-grp", "log"]);
+            let b = dip26_tests::golden_pass(tag, &ex, ps, fe).unwrap();
+            n_grp += b.iter().filter(|l| l.contains("\"presend_live_pd7_grp\"")).count();
+            n_arm += b.iter().filter(|l| l.contains("\"presend_live_predl7_arm\"")).count();
+            let (a, b): (Vec<String>, Vec<String>) = (a.iter().filter_map(|l| strip(l)).collect(), b.iter().filter_map(|l| strip(l)).collect());
+            assert_eq!(a.len(), b.len(), "pass {tag}");
+            for (x, y) in a.iter().zip(&b) { assert_eq!(x, y, "pass {tag}: a record / line differs with the gate in log"); }
+        }
+        let _ = std::fs::remove_file(&pre);
+        eprintln!("dip58 golden: {n_grp} presend_live_pd7_grp records; every other record identical");
+        // the parity tapes arm no PD7 window (0 arms with dip52's golden preload too): this pins "gate on, log = every other record and
+        // line identical"; the gate's own records are covered by the Ctx tests above
+        assert_eq!(n_grp, n_arm, "one gate record per PD7 arm");
+    }
 }

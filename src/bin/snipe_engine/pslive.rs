@@ -298,6 +298,12 @@ pub mod ps52_predl7;
 pub const D52FLAGS: [&str; 7] = ["--presend-live-predl7", "--presend-live-predl7-size-sol", "--presend-live-predl7-state", "--presend-live-predl7-preload", "--presend-live-predl7-k",
     "--presend-live-predl7-unguarded", "--presend-live-predl7-exit-slots"];      // dip54: -exit-slots N (a live PD7 position's slot timer, 1..40; hot key "predl7_exit_slots")
 // dip53 MH1: the Mayhem pre-send rule as a LOG-ONLY arm kind "mh1" on its own thread (off unless --presend-live-mh1 on)
+// dip58 PD7 GROUP RISK gate: the dip30 group-risk test BEFORE a PD7 buy (at the arm and every armed slot; off unless
+// --presend-live-pd7-grp log | live; hot key "pd7_grp")
+#[path = "ps58_pd7grp.rs"]
+pub mod ps58_pd7grp;
+/// dip58 flags (here: check_flags reads every "--flag" literal of this file's source)
+pub const D58FLAGS: [&str; 5] = ["--presend-live-pd7-grp", "--presend-live-pd7-grp-min-pct", "--presend-live-pd7-grp-risk", "--presend-live-pd7-grp-hz3", "--presend-live-pd7-grp-sum-pct"];
 #[path = "ps53_mh1.rs"]
 pub mod ps53_mh1;
 /// dip53 flags (here: check_flags reads every "--flag" literal of this file's source)
@@ -630,6 +636,8 @@ pub struct Cfg {
     pub d51: ps51::D51Cfg,
     /// dip52 PRE-DL7 (off: Pd7Cfg::off(); nothing of it runs)
     pub pd7: ps52_predl7::Pd7Cfg,
+    /// dip58 the PD7 group-risk gate (off = dip57)
+    pub g58: ps58_pd7grp::GrpCfg,
     /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
     pub mh1: ps53_mh1::Mh1Cfg,
     /// dip55 MH1 LIVE (off: LiveCfg::off(): the interlock flag was not given, nothing of it runs)
@@ -722,7 +730,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -862,6 +870,8 @@ impl Cfg {
             d51: ps51::D51Cfg::from_argv(argv, arg_u64("--presend-live-k", 4))?,
             // dip52 (off unless --presend-live-predl7 on)
             pd7: ps52_predl7::Pd7Cfg::from_argv(argv, &D52FLAGS, spend, cap, live)?,
+            // dip58 (off unless --presend-live-pd7-grp log | live; set below: it needs the PD7 and ann switches)
+            g58: ps58_pd7grp::GrpCfg::off(),
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
             // dip56 (off unless --presend-live-wf1 on)
@@ -908,6 +918,7 @@ impl Cfg {
         if has(psrfleet47::FLAG_MODE) && c.rearm_fleet.is_none() { bail!("{} needs {} N:SLOTS", psrfleet47::FLAG_MODE, psrfleet47::FLAG); }
         if !c.funder_log { if let Some(f) = ["--presend-live-funder-rpc", "--presend-live-funder-rps"].iter().find(|f| has(f)) { bail!("{f} needs --presend-live-funder-log on"); } }
         if has("--presend-live-funder-rpc") && c.funder_rpc.is_none() { bail!("--presend-live-funder-rpc needs a URL"); }
+        c.g58 = ps58_pd7grp::GrpCfg::from_argv(argv, &D58FLAGS, c.pd7.on, c.ann)?;
         if c.grpsign && !c.ann { bail!("{} on needs --presend-live-ann on (the hold clocks are kept only with it)", psgrp47::FLAG); }
         // dip43: the true balances and the fan-out come from dip35's fam read at the arm (verifier 11-10: the feeds carry no plain transfers)
         if (c.c43.tbal || c.c43.fanout.is_some()) && !c.fam_log { bail!("--presend-live-tbal / --presend-live-cascade / --presend-live-fanout need --presend-live-fam-log (its RPC read at the arm is their source)"); }
@@ -1156,6 +1167,7 @@ impl Cfg {
             "fail_fee": self.fail_fee(), "margin_ms": MARGIN_MS, "whale_sell_ms": WHALE_SELL_MS});
         if self.d51.front.is_some() { j["d51"] = self.d51.json(); }   // dip51: only when on (the no-flag records stay dip49c's)
         if self.pd7.on { j["predl7"] = self.pd7.json(); }             // dip52: only when on (the no-flag records stay dip51b's)
+        if self.g58.on() { j["pd7_grp"] = self.g58.json(); }          // dip58: only when on (the no-flag records stay dip57's)
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
@@ -3318,6 +3330,8 @@ impl PsLive {
         let re = self.rm.as_mut().and_then(|rm| rm.end(id, why));
         // dip52: a PRE-DL7 window's end goes to its own counters too (None without the flag / for every other window)
         let pd = self.pd7.as_mut().and_then(|d| d.end(id, why));
+        // dip58: the gate's summary of a live PD7 window (None with the flag off)
+        let pd = pd.map(|mut j| { if let Some(g) = self.g58_end(id) { j["pd7_grp"] = g; } j });
         // dip55: a live MH1 window's end goes to MH1's own counters (None without the interlock / for every other window)
         let mh = self.mh1_end(id, why);
         // dip57: a live BT window's end goes to its kind's own counters
@@ -3982,6 +3996,8 @@ impl PsLive {
         if let Some((k, v)) = self.wd_win(att.w) { rec["kind"] = k.key().into(); rec["spend"] = spend.into(); rec[k.field()] = v.json(k); }
         // dip52: a PRE-DL7 window's fill (its size, its holder)
         if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = "predl7".into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
+        // dip58: the PD7 group-risk gate's verdict at the window's last check (only with its flag)
+        if let Some(j) = self.g58_fill(att.w) { rec["pd7_grp"] = j; }
         // dip55: an MH1 window's fill (its size, its armed slot, where it stands behind the crossing trade, who bought in between)
         if let Some(j) = mh_fill { rec["kind"] = "mh1".into(); rec["spend"] = spend.into(); rec["mh1"] = j; }
         // dip57: a BT window's fill (its size, its state, where it stands behind the crossing sell)
@@ -5144,7 +5160,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.bt_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.bt_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
