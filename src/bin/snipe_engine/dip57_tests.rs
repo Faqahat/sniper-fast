@@ -1063,7 +1063,7 @@ fn dip57_one_position_per_token_across_kinds() {
 #[test]
 fn dip57_priority_and_rate_reserve() {
     let sh = Arc::new(BtSh::new(&BtCfg { on: [true, true], allow: true, ..BtCfg::off() }));
-    let bw = |bt2: bool, score: f64| BtW { kind: bt2 as u8, s: 10, lo: 11, hi: 12, rf: (35 * S, 900_000_000_000_000), fr: 0.0125, size: 350_000_000, prio: (bt2, (score * 1e12) as i64), sh: sh.clone() };
+    let bw = |bt2: bool, score: f64| BtW { kind: bt2 as u8, s: 10, lo: 11, hi: 12, rf: (35 * S, 900_000_000_000_000), fr: 0.0125, size: 350_000_000, drop: b1::DROP_PRICE, prio: (bt2, (score * 1e12) as i64), sh: sh.clone() };
     // (name, kind 0 = T2-like / 1 = BT / 2 = MH1, tries so far, the BT window)
     let mut due: Vec<(&str, u8, u32, Option<BtW>)> = vec![("mh1-a", 2, 1, None), ("bt1-only", 1, 1, Some(bw(false, 0.5))), ("t2-a", 0, 9, None), ("bt2-low", 1, 1, Some(bw(true, 0.011))), ("pd7", 0, 1, None),
         ("bt2-high-3", 1, 3, Some(bw(true, 0.04))), ("mh1-b", 2, 0, None), ("bt2-high-1", 1, 1, Some(bw(true, 0.04))), ("rearm", 0, 4, None)];
@@ -1299,3 +1299,7 @@ fn dip57_main_loop_cost() {
         best[0].0, best[1].0, best[1].0 - best[0].0, best[2].0, best[2].0 - best[0].0, best[0].1, best[0].2, best[1].1, best[1].2, best[2].1, best[2].2);
     assert!(best[1].0 - best[0].0 < 2_000.0 && best[2].0 - best[0].0 < 2_000.0, "BT adds {:.0} / {:.0} ns per executed tx to the main loop", best[1].0 - best[0].0, best[2].0 - best[0].0);
 }
+
+// dip59 (the BT entry limit per kind): its own file, a child of this one (it uses these helpers)
+#[path = "dip59_tests.rs"]
+mod dip59;

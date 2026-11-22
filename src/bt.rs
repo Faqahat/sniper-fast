@@ -32,6 +32,18 @@ pub const K_STD: f64 = 3.219e25;
 /// the try fills when the curve's virtual SOL <= close x (1 - 0.04) = a PRICE drop of 1 - 0.96^2
 pub const DROP_CURVE: f64 = 0.04;
 pub const DROP_PRICE: f64 = 0.0784;
+/// dip59: the entry limit as a CURVE FRACTION of the close (per kind; 0.96 = dip58 exactly) and its allowed range
+pub const LIM_REF: f64 = 0.96;
+pub const LIM_MIN: f64 = 0.85;
+pub const LIM_MAX: f64 = 0.99;
+/// the try's PRICE drop of a curve fraction (0.96 -> DROP_PRICE exactly, the dip58 constant)
+#[inline]
+pub fn drop_of(lim: f64) -> f64 { if lim == LIM_REF { DROP_PRICE } else { 1.0 - lim * lim } }
+/// the paper's curve fraction (0.96 -> 1 - DROP_CURVE exactly, as dip58 computes it)
+#[inline]
+pub fn curve_of(lim: f64) -> f64 { if lim == LIM_REF { 1.0 - DROP_CURVE } else { lim } }
+/// a usable limit (a curve fraction in LIM_MIN ..= LIM_MAX)
+pub fn lim_ok(x: f64) -> bool { x.is_finite() && (LIM_MIN..=LIM_MAX).contains(&x) }
 pub const UNTRADE_V: f64 = 100_000_000_000.0;
 /// slots since the token's create; older tokens are never armed
 pub const MAX_AGE: u64 = 7200;
@@ -206,10 +218,13 @@ pub struct Cell { pub fill: bool, pub fill_slot: u64, pub vsol: f64, pub tokens:
 
 /// btref.paper_fill: `ev` = the token's trades in block order, `g` = the dump (the trade that first took the curve to <= close x 0.96),
 /// engine buy (`spend` lamports in total), sold at the start of slot (fill slot + timer). pnl in SOL after both pump fees, before tx costs
-pub fn paper_fill(ev: &[Ev], g: usize, close_vsol: u64, spend: f64, row: Row, timer: u64, stress: bool) -> Cell {
+pub fn paper_fill(ev: &[Ev], g: usize, close_vsol: u64, spend: f64, row: Row, timer: u64, stress: bool) -> Cell { paper_fill_at(ev, g, close_vsol, spend, row, timer, stress, 1.0 - DROP_CURVE) }
+/// dip59: the same at curve fraction `frac` of the close (`g` = the dump at THAT limit)
+#[allow(clippy::too_many_arguments)]
+pub fn paper_fill_at(ev: &[Ev], g: usize, close_vsol: u64, spend: f64, row: Row, timer: u64, stress: bool, frac: f64) -> Cell {
     let e = &ev[g];
     let s = e.slot;
-    let lim = (close_vsol as f64 * (1.0 - DROP_CURVE)).min(UNTRADE_V - 1.0);
+    let lim = (close_vsol as f64 * frac).min(UNTRADE_V - 1.0);
     let mut p = g + 1;
     let eslot = match row {
         Row::Pos(n) => { while p < ev.len() && (ev[p].slot < s || (ev[p].slot == s && ev[p].idx <= e.idx + n)) { p += 1; } s }
@@ -275,7 +290,10 @@ pub struct PWin {
     /// the first slot after s the token traded in (the window ends with it)
     pub t_slot: Option<u64>,
     pub dump: Option<Dump>,
-    /// the token's trades from the dump on (the paper's tape); our own trades left out of it
+    /// dip59: the window's limit (curve fraction of the close, its kind's at the arm); the other reference (0.96) when it differs,
+    /// its dump; the dumps' tape positions [the active limit's, the reference's]
+    pub lim: f64, pub alt: Option<f64>, pub dump2: Option<Dump>, dk: [u16; 2],
+    /// the token's trades from the first dump on (the paper's tape; with `alt`: from the earlier of the two dumps); our own trades left out
     evs: Vec<Ev>,
     pub own_n: u32,
     pub late_n: u32, pub late_ms: f64, pub ref_wait_ms: f64,
@@ -283,6 +301,21 @@ pub struct PWin {
     pub pp: [bool; 3],
     pub note: Option<Note>,
 }
+
+impl PWin {
+    /// dip59: the dump at the reference limit 0.96 (the window's own when its limit is 0.96)
+    pub fn d96(&self) -> Option<Dump> { if self.alt.is_some() { self.dump2 } else { self.dump } }
+    /// the tape index of dump j (0 = the window's limit, 1 = the reference): 0 when the tape starts with it (always so at 0.96)
+    fn gi(&self, j: usize) -> usize {
+        let Some(d) = (if j == 0 { self.dump } else { self.dump2 }) else { return 0 };
+        self.evs.iter().position(|e| (e.slot, e.idx, e.k) == (d.slot, d.idx, self.dk[j])).unwrap_or(0)
+    }
+}
+fn cell_json(a: &Cell, b: &Cell) -> serde_json::Value {
+    if a.fill { serde_json::json!({"fill": true, "fill_slot": a.fill_slot, "vsol": a.vsol, "tokens": a.tokens, "exit_slot": a.exit_slot, "pnl": a.pnl, "pnl_stress": b.pnl}) }
+    else { serde_json::json!({"fill": false, "fill_slot": a.fill_slot, "vsol": a.vsol}) }
+}
+fn dump_json(d: &Dump) -> serde_json::Value { serde_json::json!({"slot": d.slot, "idx": d.idx, "user": b58(&d.user), "sol": d.sol, "vsol": d.vsol}) }
 
 /// the worker -> the main loop
 #[derive(Clone, Debug)]
@@ -330,6 +363,14 @@ pub struct Seq {
     pub other: u64, pub other_fills: u64, pub other_pnl: f64,
     /// windows of the first / second armed slot that ended on a dump
     pub gap: [u64; 2],
+    /// dip59: the same windows judged at the reference limit 0.96 (= the cells above for a window whose limit is 0.96)
+    pub r96: R96,
+}
+/// dip59: a sequence's paper at the reference limit 0.96
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct R96 { pub dumps: u64, pub fills: [[u64; 2]; 4], pub pnl: [[f64; 2]; 4], pub stress: [[f64; 2]; 4] }
+impl R96 {
+    pub fn net(&self, row: usize, si: usize, tries: u64, fail_fee: u64) -> f64 { self.pnl[row][si] - self.fills[row][si] as f64 * TRIP_FEE as f64 / 1e9 - tries as f64 * fail_fee as f64 / 1e9 }
 }
 pub const ENDS: [&str; 5] = ["dump", "traded", "expired", "late_state", "mode"];
 impl Seq {
@@ -361,6 +402,10 @@ pub struct Core {
     pub out: Vec<serde_json::Value>,
     pub ups: Vec<Up>,
     pub cnt: Cnt,
+    /// dip59: the entry limit per kind [bt1, bt2] (curve fraction of the close; a window takes its kind's at the arm) and `show`:
+    /// the records carry the limits (false while every limit was always 0.96: then every record is dip58's)
+    pub lim: [f64; 2],
+    pub show: bool,
 }
 
 fn b58(k: &Pk) -> String { bs58::encode(k).into_string() }
@@ -400,8 +445,10 @@ pub struct State { pub slot: u64, pub idx: u32, pub x: [f64; NF], pub bt1: bool,
 impl Core {
     pub fn new(p: P, bt1: Bt1, model: Option<Model>) -> Core {
         Core { p, bt1, model, track: Tracker::new(TrackCfg { win: KEEP, big_buy: u64::MAX, max_age: MAX_AGE, recent: 0 }), ext: FxHashMap::default(), clock: 0, clock_t: 0, clock_wait: 0.0, dirty: Vec::new(),
-            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default() }
+            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default(), lim: [LIM_REF; 2], show: false }
     }
+    /// dip59: the limits now (the open windows keep theirs); `show` stays on once set
+    pub fn set_lim(&mut self, lim: [f64; 2], show: bool) { self.lim = lim; self.show |= show || lim != [LIM_REF; 2]; }
     pub fn tokens(&self) -> usize { self.track.toks.len() }
     pub fn windows_open(&self) -> usize { self.open.len() }
     pub fn papers_open(&self) -> usize { self.pend_n }
@@ -478,10 +525,14 @@ impl Core {
                 // a trade in an armed slot (or past the window: `settle` ends it as expired first)
                 if tr.slot <= w.s + 2 || w.t_slot.is_some() {
                     if w.t_slot.is_none() { w.t_slot = Some(tr.slot); }
-                    if w.t_slot == Some(tr.slot) && w.dump.is_none() && !tr.own && (tr.vsol as f64) <= w.ref_vsol as f64 * 0.96 {
-                        w.dump = Some(Dump { slot: tr.slot, idx: tr.idx, user: tr.user, sol: tr.sol, vsol: tr.vsol });
+                    if w.t_slot == Some(tr.slot) && !tr.own {
+                        // the dump = the trade that first takes the curve to <= close x the window's limit (dip58: x 0.96)
+                        if w.dump.is_none() && (tr.vsol as f64) <= w.ref_vsol as f64 * w.lim {
+                            w.dump = Some(Dump { slot: tr.slot, idx: tr.idx, user: tr.user, sol: tr.sol, vsol: tr.vsol }); w.dk[0] = tr.k;
+                        }
+                        if let Some(a) = w.alt { if w.dump2.is_none() && (tr.vsol as f64) <= w.ref_vsol as f64 * a { w.dump2 = Some(Dump { slot: tr.slot, idx: tr.idx, user: tr.user, sol: tr.sol, vsol: tr.vsol }); w.dk[1] = tr.k; } }
                     }
-                    if w.dump.is_some() { if tr.own { w.own_n += 1; } else { push_ev(&mut w.evs, ev); } }
+                    if w.dump.is_some() || w.dump2.is_some() { if tr.own { w.own_n += 1; } else { push_ev(&mut w.evs, ev); } }
                 }
                 if late { rejudge = true; }
             } else {
@@ -591,11 +642,14 @@ impl Core {
         let score = self.model.as_ref().map(|m| m.score(&x));
         let ok2 = p.on[1] && score.is_some_and(|sc| sc >= p.cut);
         if !(ok1 || ok2) { return false; }
-        let Some((min_out, _, lim_vsol)) = pl::limit_min_out(l.vsol, l.vtok, p.size, e.fr, DROP_PRICE) else { self.cnt.untradeable += 1; return false };
+        // dip59: the window's limit = its kind's (kind_of: bt2 when BT2 armed it)
+        let lim = self.lim[ok2 as usize];
+        let Some((min_out, _, lim_vsol)) = pl::limit_min_out(l.vsol, l.vtok, p.size, e.fr, drop_of(lim)) else { self.cnt.untradeable += 1; return false };
         if !upd { self.cnt.armed_states += 1; }
         let xm = self.model.as_ref().map_or_else(|| x[..14].iter().map(|v| f32r(*v)).collect(), |m| m.inputs(&x));
         let pp = [s < e.pos_until[0], s < e.pos_until[1], s < e.pos_until[2]];
-        let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None, evs: Vec::new(), own_n: 0,
+        let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None,
+            lim, alt: (lim != LIM_REF).then_some(LIM_REF), dump2: None, dk: [0; 2], evs: Vec::new(), own_n: 0,
             late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None };
         self.cnt.plans += 1;
         self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n }));
@@ -620,16 +674,20 @@ impl Core {
             c.windows += 1; c.armed_slots += armed_slots; c.tries += w.k * armed_slots; c.ends[ei] += 1;
             if other { c.other += 1; }
             if why == "dump" { c.dumps += 1; c.gap[(armed_slots - 1) as usize] += 1; }
+            // dip59: the reference limit's dumps (a window at 0.96: its own)
+            if matches!(why, "dump" | "traded") && w.d96().is_some() { c.r96.dumps += 1; }
         }
         self.cnt.win_recs += 1;
-        self.out.push(win_json(&mint, &w, why, armed_slots, self.p.fail_fee, self.model.as_ref()));
-        if why != "dump" { return; }
-        let Some(d) = w.dump else { return };
+        self.out.push(win_json(&mint, &w, why, armed_slots, self.p.fail_fee, self.model.as_ref(), self.show));
+        // dip59: a window whose own limit was not reached but the reference's was: its reference paper only (no paper position)
+        let alt_only = why == "traded" && w.dump2.is_some();
+        if why != "dump" && !alt_only { return; }
+        let Some(d) = w.dump.or(w.dump2) else { return };
         // the paper position: the row-20 fill of the run's size, for every sequence this window is a member of and that is free
-        let c20 = paper_fill(&w.evs, 0, w.ref_vsol, SIZES[si] as f64, row_of(ROWS[ROW20]), timer, false);
+        let c20 = if alt_only { None } else { Some(paper_fill_at(&w.evs, w.gi(0), w.ref_vsol, SIZES[si] as f64, row_of(ROWS[ROW20]), timer, false, curve_of(w.lim))) };
         let mut opens = [false; 3];
         if let Some(e) = self.ext.get_mut(&mint) {
-            for q in 0..3 { if member[q] && !w.pp[q] && c20.fill { opens[q] = true; e.pos_until[q] = c20.exit_slot; } }
+            if let Some(c20) = c20 { for q in 0..3 { if member[q] && !w.pp[q] && c20.fill { opens[q] = true; e.pos_until[q] = c20.exit_slot; } } }
             w.evs.shrink_to_fit();
             e.pends.push(Pend { w, mint, armed_slots, done_at: d.slot + 1 + timer, opens });
             self.pend_n += 1;
@@ -645,19 +703,45 @@ impl Core {
         let fills = e.fills.clone();
         for p in due {
             self.pend_n = self.pend_n.saturating_sub(1);
-            let Some(d) = p.w.dump else { continue };
             let member = [p.w.arm[0], p.w.arm[1], true];
+            // dip59: the cells at the reference limit 0.96 of a window whose own limit differs (its 0.96 dump, if any)
+            let mut alt_cells = serde_json::Map::new();
+            if let (Some(_), Some(d2)) = (p.w.alt, p.w.dump2) {
+                let g2 = p.w.gi(1);
+                for (r, row) in ROWS.iter().enumerate() {
+                    for (z, size) in SIZES.iter().enumerate() {
+                        let a = paper_fill_at(&p.w.evs, g2, p.w.ref_vsol, *size as f64, row_of(*row), timer, false, curve_of(LIM_REF));
+                        let b = paper_fill_at(&p.w.evs, g2, p.w.ref_vsol, *size as f64, row_of(*row), timer, true, curve_of(LIM_REF));
+                        for q in 0..3 { if member[q] && !p.w.pp[q] && a.fill { let c = &mut self.cnt.seq[q].r96; c.fills[r][z] += 1; c.pnl[r][z] += a.pnl; c.stress[r][z] += b.pnl; } }
+                        alt_cells.insert(format!("{}|{:.2}", row, *size as f64 / 1e9), cell_json(&a, &b));
+                    }
+                }
+                if p.w.dump.is_none() {
+                    // the reference dumped, the window's own limit did not: its own record
+                    let nt = p.w.note.as_ref();
+                    let rec = serde_json::json!({"ev": "presend_live_bt_paper_alt", "kind": kind_of(&p.w.arm), "mint": b58(&p.mint), "slot": p.w.s, "arm": {"bt1": p.w.arm[0], "bt2": p.w.arm[1]}, "score": p.w.score,
+                        "limit": p.w.lim, "paper_pos": p.w.pp[2], "paper_pos_k": {"bt1": p.w.pp[0], "bt2": p.w.pp[1]}, "w": nt.and_then(|n| n.w), "gap": d2.slot - p.w.s, "armed_slots": p.armed_slots, "ref_vsol": p.w.ref_vsol,
+                        "own_trades": p.w.own_n, "exit_slots": timer, "size": p.w.spend, "alt": {"limit": LIM_REF, "dump": dump_json(&d2), "cells": alt_cells}});
+                    self.out.push(rec);
+                    continue;
+                }
+            }
+            let Some(d) = p.w.dump else { continue };
+            let g = p.w.gi(0);
+            let frac = curve_of(p.w.lim);
             let mut cells = serde_json::Map::new();
             let other_fill = fills.iter().find(|f| f.0.abs_diff(d.slot) <= 10).copied();
             for (r, row) in ROWS.iter().enumerate() {
                 for (z, size) in SIZES.iter().enumerate() {
-                    let a = paper_fill(&p.w.evs, 0, p.w.ref_vsol, *size as f64, row_of(*row), timer, false);
-                    let b = paper_fill(&p.w.evs, 0, p.w.ref_vsol, *size as f64, row_of(*row), timer, true);
+                    let a = paper_fill_at(&p.w.evs, g, p.w.ref_vsol, *size as f64, row_of(*row), timer, false, frac);
+                    let b = paper_fill_at(&p.w.evs, g, p.w.ref_vsol, *size as f64, row_of(*row), timer, true, frac);
                     for q in 0..3 {
                         if !member[q] || p.w.pp[q] || !a.fill { continue; }
                         let c = &mut self.cnt.seq[q];
                         c.fills[r][z] += 1; c.pnl[r][z] += a.pnl; c.stress[r][z] += b.pnl;
                         if r == ROW20 && z == si && other_fill.is_some() { c.other_fills += 1; c.other_pnl += a.pnl; }
+                        // a window at 0.96: the reference cells are its own
+                        if p.w.alt.is_none() { let x = &mut c.r96; x.fills[r][z] += 1; x.pnl[r][z] += a.pnl; x.stress[r][z] += b.pnl; }
                     }
                     let key = format!("{}|{:.2}", row, *size as f64 / 1e9);
                     cells.insert(key, if a.fill { serde_json::json!({"fill": true, "fill_slot": a.fill_slot, "vsol": a.vsol, "tokens": a.tokens, "exit_slot": a.exit_slot, "pnl": a.pnl, "pnl_stress": b.pnl}) }
@@ -665,11 +749,16 @@ impl Core {
                 }
             }
             let nt = p.w.note.as_ref();
-            let rec = serde_json::json!({"ev": "presend_live_bt_paper", "kind": kind_of(&p.w.arm), "mint": b58(&p.mint), "slot": p.w.s, "arm": {"bt1": p.w.arm[0], "bt2": p.w.arm[1]}, "score": p.w.score,
+            let mut rec = serde_json::json!({"ev": "presend_live_bt_paper", "kind": kind_of(&p.w.arm), "mint": b58(&p.mint), "slot": p.w.s, "arm": {"bt1": p.w.arm[0], "bt2": p.w.arm[1]}, "score": p.w.score,
                 "armed_other": nt.and_then(|n| n.armed_other), "other_pos": nt.is_some_and(|n| n.other_pos), "paper_pos": p.w.pp[2], "paper_pos_k": {"bt1": p.w.pp[0], "bt2": p.w.pp[1]}, "w": nt.and_then(|n| n.w),
                 "gap": d.slot - p.w.s, "armed_slots": p.armed_slots, "dump": {"slot": d.slot, "idx": d.idx, "user": b58(&d.user), "sol": d.sol, "vsol": d.vsol}, "ref_vsol": p.w.ref_vsol, "lim_vsol": p.w.lim_vsol,
                 "cells": cells, "own_trades": p.w.own_n, "opens_pos": p.opens[2], "opens_pos_k": {"bt1": p.opens[0], "bt2": p.opens[1]}, "exit_slots": timer, "size": p.w.spend,
                 "other_fill": other_fill.map(|f| serde_json::json!({"kind": f.1, "slot": f.0}))});
+            // dip59 (only once a limit is not 0.96): the limit used; the cells at the reference 0.96 when it differs
+            if self.show {
+                rec["limit"] = p.w.lim.into(); rec["drop_price"] = drop_of(p.w.lim).into();
+                if p.w.alt.is_some() { rec["alt"] = serde_json::json!({"limit": LIM_REF, "dump": p.w.dump2.as_ref().map(dump_json), "cells": alt_cells}); }
+            }
             self.cnt.paper_recs += 1;
             if let Some(w) = nt.and_then(|n| n.w) { self.ups.push(Up::Paper { mint: p.mint, s: p.w.s, w, rec: Box::new(rec.clone()) }); }
             self.out.push(rec);
@@ -716,16 +805,22 @@ fn push_ev(v: &mut Vec<Ev>, ev: Ev) {
 pub fn kind_of(arm: &[bool; 2]) -> &'static str { if arm[1] { "bt2" } else { "bt1" } }
 
 /// the window record (SPEC 10)
-fn win_json(mint: &Pk, w: &PWin, why: &'static str, armed_slots: u64, fail_fee: u64, model: Option<&Model>) -> serde_json::Value {
+fn win_json(mint: &Pk, w: &PWin, why: &'static str, armed_slots: u64, fail_fee: u64, model: Option<&Model>, show: bool) -> serde_json::Value {
     let nt = w.note.as_ref();
     let tries = w.k * armed_slots;
-    serde_json::json!({"ev": "presend_live_bt_win", "kind": kind_of(&w.arm), "mint": b58(mint), "slot": w.s, "idx": w.idx, "arm": {"bt1": w.arm[0], "bt2": w.arm[1]},
+    let mut j = serde_json::json!({"ev": "presend_live_bt_win", "kind": kind_of(&w.arm), "mint": b58(mint), "slot": w.s, "idx": w.idx, "arm": {"bt1": w.arm[0], "bt2": w.arm[1]},
         "mode": nt.map(|n| serde_json::json!({"bt1": n.mode[0], "bt2": n.mode[1]})), "score": w.score, "x": w.xm, "features": model.is_none().then(|| &NAMES[..14]), "ss5": w.x[I_SS5], "nb150": w.x[I_NB150],
         "ref_vsol": w.ref_vsol, "ref_vtok": w.ref_vtok, "lim_vsol": w.lim_vsol, "min_out": w.min_out, "spend": w.spend, "fr": w.fr, "first_slot": w.s + 1, "last_slot": w.s + 2, "armed_slots": armed_slots, "end": why,
         "tries": tries, "try_fee": fail_fee, "try_cost": tries as f64 * fail_fee as f64 / 1e9, "late": {"n": w.late_n, "ms": w.late_ms}, "ref_wait_ms": w.ref_wait_ms,
         "armed_other": nt.and_then(|n| n.armed_other), "other_pos": nt.is_some_and(|n| n.other_pos), "launch": nt.and_then(|n| n.launch), "bl": nt.and_then(|n| n.bl.clone()), "noted": nt.is_some(),
         "paper_pos": w.pp[2], "paper_pos_k": {"bt1": w.pp[0], "bt2": w.pp[1]}, "live_skip": nt.and_then(|n| n.live_skip), "w": nt.and_then(|n| n.w),
-        "dump": w.dump.map(|d| serde_json::json!({"slot": d.slot, "idx": d.idx, "vsol": d.vsol}))})
+        "dump": w.dump.map(|d| serde_json::json!({"slot": d.slot, "idx": d.idx, "vsol": d.vsol}))});
+    // dip59 (only once a limit is not 0.96): the limit this window used; the reference's dump when it differs
+    if show {
+        j["limit"] = w.lim.into(); j["drop_price"] = drop_of(w.lim).into();
+        if w.alt.is_some() { j["dump_096"] = w.dump2.map(|d| serde_json::json!({"slot": d.slot, "idx": d.idx, "vsol": d.vsol})).into(); }
+    }
+    j
 }
 
 #[cfg(test)]

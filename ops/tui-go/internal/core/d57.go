@@ -35,6 +35,9 @@ type d57Seq struct {
 	Other, OtherFills, OtherPnl                      float64
 	Ends                                             *OCounter
 	Gap                                              [2]float64
+	// dip59: the same windows' paper at the reference limit 0.96 (a window at 0.96: its own cells; else its "alt" cells)
+	R96Fills          [4][2]float64
+	R96Pnl, R96Stress [4][2]float64
 }
 
 type d57Live struct {
@@ -81,6 +84,10 @@ type d57BT struct {
 	reloads, noRel int64
 	end            map[string]any
 	lastT          int64
+	// dip59: a record named the entry limits (one is not 0.96); the newest limit per kind; reference-only paper records
+	limSeen bool
+	lim     [2]float64
+	altOnly int64
 }
 
 func newD57BT() *d57BT {
@@ -196,9 +203,39 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 		if _, ok := numOf(o["w"]); ok {
 			lv.LiveWins++
 		}
-	case "presend_live_bt_paper":
-		b.papers++
+	case "presend_live_bt_paper", "presend_live_bt_paper_alt":
 		mem, blk := members()
+		alt := mapOf(o["alt"])
+		if lv, ok := numOf(o["limit"]); ok {
+			b.limSeen = true
+			k, _ := o["kind"].(string)
+			b.lim[btKindIdx(k)] = lv
+		}
+		// dip59: the reference 0.96's cells: the "alt" ones, else the record's own
+		r96 := mapOf(o["cells"])
+		if alt != nil {
+			r96 = mapOf(alt["cells"])
+		}
+		for q := 0; q < 3; q++ {
+			if !mem[q] || blk[q] {
+				continue
+			}
+			s := &b.seq[q]
+			for r, row := range btRows {
+				for z, sz := range []string{"0.35", "0.50"} {
+					if c := mapOf(r96[row+"|"+sz]); c != nil && flag(c, "fill") {
+						s.R96Fills[r][z]++
+						s.R96Pnl[r][z] += n(c, "pnl")
+						s.R96Stress[r][z] += n(c, "pnl_stress")
+					}
+				}
+			}
+		}
+		if ev == "presend_live_bt_paper_alt" {
+			b.altOnly++
+			break
+		}
+		b.papers++
 		cells := mapOf(o["cells"])
 		_, otherFill := o["other_fill"].(map[string]any)
 		for q := 0; q < 3; q++ {
@@ -369,6 +406,10 @@ func (s *d57Seq) net(r, z int) float64 { return s.Pnl[r][z] - btTrip*s.Fills[r][
 func (s *d57Seq) netStress(r, z int) float64 {
 	return s.Stress[r][z] - btTrip*s.Fills[r][z] - s.Cost
 }
+func (s *d57Seq) net96(r, z int) float64 { return s.R96Pnl[r][z] - btTrip*s.R96Fills[r][z] - s.Cost }
+func (s *d57Seq) netStress96(r, z int) float64 {
+	return s.R96Stress[r][z] - btTrip*s.R96Fills[r][z] - s.Cost
+}
 
 // secBT: the BT LOG block (nil: the run has no BT record).
 func (D *D52Acc) secBT() *D43Section {
@@ -446,6 +487,29 @@ func (D *D52Acc) secBT() *D43Section {
 	e := &b.seq[2]
 	s.Lines = append(s.Lines, "NET = the cells' sum - 0.0036 SOL per paper fill - the tries' bill (every dump caught at that landing row; says nothing about the catch rate)"+sep+"0.5 SOL at +20: BT1 "+FS(b.seq[0].net(1, 1), 4)+
 		", BT2 "+FS(b.seq[1].net(1, 1), 4)+", both "+FS(e.net(1, 1), 4))
+	// dip59: the entry limit per kind against the reference 0.96 (only once a record names a limit)
+	if b.limSeen {
+		l := "dip59 ENTRY LIMIT (0.35 SOL, +20 NET / stress NET; +40 NET):"
+		lj := []any{}
+		for q := 0; q < 3; q++ {
+			x := &b.seq[q]
+			name := names[q]
+			if q < 2 && b.lim[q] != 0 {
+				name += " " + G0(b.lim[q])
+			}
+			l += " " + name + " " + FS(x.net(1, 0), 4) + " / " + FS(x.netStress(1, 0), 4) + "; " + FS(x.net(2, 0), 4) + " (" + icf(x.Fills[1][0]) + " fills) vs 0.96 " + FS(x.net96(1, 0), 4) + " / " + FS(x.netStress96(1, 0), 4) + "; " + FS(x.net96(2, 0), 4) + " (" + icf(x.R96Fills[1][0]) + ")"
+			if q < 2 {
+				l += sep
+			}
+			lj = append(lj, (&JObj{}).Set("seq", btSeq[q]).Set("net_20_035", PyFloat(round6(x.net(1, 0)))).Set("net_20_035_096", PyFloat(round6(x.net96(1, 0)))).Set("stress_net_20_035_096", PyFloat(round6(x.netStress96(1, 0)))).
+				Set("net_40_035_096", PyFloat(round6(x.net96(2, 0)))).Set("fills_20_035_096", int64(x.R96Fills[1][0])))
+		}
+		if b.altOnly > 0 {
+			l += sep + IC(b.altOnly) + " dump(s) reached 0.96 only"
+		}
+		s.Lines = append(s.Lines, l)
+		J.Set("limits", (&JObj{}).Set("bt1", PyFloat(b.lim[0])).Set("bt2", PyFloat(b.lim[1]))).Set("at_096", lj)
+	}
 	// the overlap with our other kinds
 	if e.Windows > 0 {
 		l := "overlap: another kind of ours on the token at the arm " + icf(e.Other) + " of " + icf(e.Windows) + " windows (" + share1(e.Other, e.Windows) + ")" + sep + "paper +20 fills with a REAL fill of another kind within 10 slots: " +
