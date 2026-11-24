@@ -2498,6 +2498,14 @@ struct Land { att: Att, res: String, err: String, fee: u64, slot: u64, idx: Opti
 /// dip19 (fix 2/3): one buy of a pre-send position: a fill on the feed, or the balance a confirmed read found (`sig` empty: its tx
 /// is not known; `cost` then the spend, an estimate). `round` = the sell round that covers it (0: none yet: the next round sells it).
 /// `cost` = what the kill switch values it at while held (spend + fee + tip + the ATA rent: every fill creates the account)
+/// dip62e: an orphan smaller than this many raw tokens per lamport of the window's spend is DUST. A pump curve's top price is
+/// ~4.1e-4 lamports per raw token (115 SOL / ~279M tokens at graduation), so a real buy gets >= ~2,440 raw tokens per lamport;
+/// the line is a tenth of 2,000 (a margin both ways). A spend under 0.05 SOL counts as 0.05.
+pub const DUST_PER_LAMPORT: u128 = 200;
+pub const DUST_MIN_SPEND: u64 = 50_000_000;
+pub fn dust_line(spend: u64) -> u64 { (spend.max(DUST_MIN_SPEND) as u128 * DUST_PER_LAMPORT).min(u64::MAX as u128) as u64 }
+pub fn is_dust(tokens: u64, spend: u64) -> bool { tokens < dust_line(spend) }
+
 #[derive(Clone, Debug)]
 struct Buy { sig: String, w: u64, slot: u64, idx: u64, t_rx: u64, tokens: u64, sol_in: u64, fee: u64, tip: u64, cost: u64, round: u32, via: &'static str }
 
@@ -2746,6 +2754,8 @@ struct Stats {
     /// dip19: fills on a position whose exit had started, its follow-up sell rounds, orphans found (sold), unreadable reads (retried),
     /// kept-open accounts closed / close reads / closes failed
     after_exit: u64, follow_ups: u64, orphans: u64, unreadable: u64, ata_closed: u64, ata_reads: u64, ata_close_fail: u64,
+    /// dip62e: orphans that were dust (someone else's tokens in our open account), booked at cost 0
+    dust: u64,
     /// dip23 (--presend-live-quiet-v2-log): arms / skips whose v2 candidate said skip (true) or keep (false)
     v2_arm: [u64; 2], v2_skip: [u64; 2],
     /// dip27 (--presend-live-ann on): fills the deeper-limit lead would have skipped (log-only)
@@ -4589,17 +4599,30 @@ impl PsLive {
             if w > 0 { format!(", window w{w}") } else { String::new() }));
         // dip26: a re-arm window's (its size, its records say so)
         let (rearm, spend) = (self.rearm_w(w), self.w_spend(w));
+        // dip62e (owner 11-24 "Yes, build the fix"; r112 55RwtHpo: 1,000 tokens sent into our open account were booked as a
+        // 0.198 SOL BT1 buy and a -0.20 SOL loss): far fewer tokens than any real buy of the window's spend = DUST, not our fill
+        let dust = is_dust(tokens, spend);
+        if dust { self.st.dust += 1; self.line(format!("  PRESEND LIVE DUST {}: {tokens} tokens are below any real buy of {:.3} SOL (< {}): someone else's \
+            tokens in our open account; sold to clear it, booked at cost 0", b58(&mint), spend as f64 / 1e9, dust_line(spend))); }
         let mut r = serde_json::json!({"ev": "presend_live_orphan", "w": w, "mint": b58(&mint), "tokens": tokens, "ctx_slot": ctx, "from": from, "launch": if derived { "derived" } else { "create" }});
         if rearm { r["kind"] = "rearm".into(); }
+        if dust { r["dust"] = true.into(); r["dust_line"] = dust_line(spend).into(); }
         self.rec(r);
-        self.alert(arbx::alerts::Level::Critical, "dip_presend_orphan", &b58(&mint), "🚨", "PRESEND LIVE ORPHAN: selling", arbx::alerts::format::Body::new()
-            .raw(format!("mint {}", tg::mint_link(&mint))).kv("tokens", tokens.to_string()).kv("found by", from).txt("a recovery position sells it now; by hand: --sell-held").code("mint", b58(&mint)));
+        if dust {
+            self.alert(arbx::alerts::Level::Warning, "dip_presend_dust", &b58(&mint), "🧹", "PRESEND LIVE DUST: someone else's tokens in our account, sold at cost 0", arbx::alerts::format::Body::new()
+                .raw(format!("mint {}", tg::mint_link(&mint))).kv("tokens", tokens.to_string()).kv("found by", from).code("mint", b58(&mint)));
+        } else {
+            self.alert(arbx::alerts::Level::Critical, "dip_presend_orphan", &b58(&mint), "🚨", "PRESEND LIVE ORPHAN: selling", arbx::alerts::format::Body::new()
+                .raw(format!("mint {}", tg::mint_link(&mint))).kv("tokens", tokens.to_string()).kv("found by", from).txt("a recovery position sells it now; by hand: --sell-held").code("mint", b58(&mint)));
+        }
         let e = self.ends.entry(mint).or_default(); *e = (*e).max(ctx);
         let now_ns = arbx::feeds::clock::now_ns();
         self.pid += 1;
-        // its buy's tx is not known: valued at the spend (dip18's held-check), replaced by the fill if the feed shows it later
+        // its buy's tx is not known: valued at the spend (dip18's held-check), replaced by the fill if the feed shows it later.
+        // dip62e: dust has no buy of ours: its buy costs 0 (the position keeps the window's spend only for its value ratios)
         let acct = PsAcct::open(mint, spend, ctx);
-        let buy = Buy { sig: String::new(), w, slot: ctx, idx: 0, t_rx: now_ns, tokens, sol_in: spend, fee: 0, tip: 0, cost: spend, round: 0, via: "rpc_read" };
+        let paid = if dust { 0 } else { spend };
+        let buy = Buy { sig: String::new(), w, slot: ctx, idx: 0, t_rx: now_ns, tokens, sol_in: paid, fee: 0, tip: 0, cost: paid, round: 0, via: if dust { "dust" } else { "rpc_read" } };
         self.pos.insert(mint, PPos { pid: self.pid, w, mint, launch, derived, buys: vec![buy], land: (ctx, 0, now_ns), tokens, spend, att: None, exit: None,
             sell_lands: Vec::new(), sells: Vec::new(), round: 0, selling: false, opened: Instant::now(), acct, merged: 0, late: 0, via: "rpc_read", rearm });
         self.f47_pos_open(self.pid);
@@ -5446,6 +5469,8 @@ impl PsLive {
             "shadow_only": self.st.parity_shadow_only}, "held_checks": self.st.held_checks, "held_found": self.st.held_found, "stopped": self.stopped,
             "dip19": {"after_exit": self.st.after_exit, "follow_ups": self.st.follow_ups, "orphans": self.st.orphans, "unreadable": self.st.unreadable, "ata_open": self.atas.len(),
                 "ata_closed": self.st.ata_closed, "ata_reads": self.st.ata_reads, "ata_close_fail": self.st.ata_close_fail}});
+        // dip62e: dust orphans, only when one was seen (the record is dip62d's otherwise)
+        if self.st.dust > 0 { fin["dip19"]["dust"] = self.st.dust.into(); }
         // dip20: only with QUIET (dip19's totals otherwise)
         // dip21: the journal's last records and stop marker; the writer drains and exits (up to 3 s: the run's end never waits longer)
         let jr = self.qt.as_mut().filter(|q| q.jtx.is_some()).map(|q| q.close_journal(Duration::from_secs(3)));

@@ -320,14 +320,14 @@ fn dip19_ata_close_only_after_quiet_and_on_confirmed_zero() {
     p.tick(N + 14, None);
     assert_eq!(take_close_reads(&mut p), 1);
     // A BALANCE: an ORPHAN (a fill that landed after the last confirmed 0 and the feed missed): a recovery sell, keep_ata, critical
-    p.on_msg(PsMsg::Read(mint, Why::Close, N + 10, 1, crate::Tok::Amount(5_000_000, N + 14)), &|_| false);
+    p.on_msg(PsMsg::Read(mint, Why::Close, N + 10, 1, crate::Tok::Amount(5_000_000_000_000, N + 14)), &|_| false);
     let c = p.take_cmds();
     assert!(c.iter().all(|c| !matches!(c, Cmd::Close { .. })), "never a close on a balance: {c:?}");
-    assert!(c.iter().any(|c| matches!(c, Cmd::Sell { known: Some(5_000_000), keep_ata: true, land_slot, .. } if *land_slot == N + 14)), "{c:?}");
+    assert!(c.iter().any(|c| matches!(c, Cmd::Sell { known: Some(5_000_000_000_000), keep_ata: true, land_slot, .. } if *land_slot == N + 14)), "{c:?}");
     assert!(c.iter().any(|c| matches!(c, Cmd::Alert { level: arbx::alerts::Level::Critical, title } if title.contains("ORPHAN"))), "{c:?}");
     assert_eq!((p.st.orphans, p.atas[&mint].st), (1, AtaSt::Held));
     let o = recs(&orx).into_iter().filter(|x| x["ev"] == "presend_live_orphan").collect::<Vec<_>>();
-    assert_eq!((o.len(), o[0]["tokens"].as_u64(), o[0]["from"].as_str()), (1, Some(5_000_000), Some("close_read")));
+    assert_eq!((o.len(), o[0]["tokens"].as_u64(), o[0]["from"].as_str()), (1, Some(5_000_000_000_000), Some("close_read")));
     // its sell done: Idle again; the read; a 0: the close; it fails CLOSE_TRIES times: left to the run's end
     let pid2 = p.pos[&mint].pid;
     p.on_msg(PsMsg::Sold(mint, pid2, 1, sold(Some(N + 16), &["S2"], 5_000_000)), &|_| false);
@@ -532,4 +532,38 @@ fn min_age_slots_skips_age1_trigger() {
     let mut bad: Vec<String> = base.iter().map(|s| s.to_string()).collect();
     bad.extend(["--presend-live-min-age-slots".to_string(), "x".to_string()]);
     assert!(check_flags(&bad).is_err());
+}
+
+/// dip62e (r112 55RwtHpo, 11-24): someone else's 1,000 tokens (raw 1e9) in our open account are DUST, not a fill the feed missed:
+/// sold to clear the account, a warning (not a critical alert), its buy booked at cost 0; a real-size balance is still an ORPHAN
+#[test]
+fn dip62e_dust_orphan_booked_at_zero_cost() {
+    // the line: a pump curve's top price gives >= ~2,440 raw tokens a lamport; dust is under 200 a lamport of the spend
+    assert!(is_dust(1_000_000_000, 198_000_000) && !is_dust(1_018_268_005_448, 198_000_000));
+    assert_eq!(dust_line(0), 50_000_000 * 200);
+    assert!(!is_dust(2_440 * 450_000_000, 450_000_000), "a curve-top buy of 0.45 SOL is not dust");
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, atx, orx) = PsLive::for_test(probe().cfg.clone(), USER);
+    let mint = pk32(MINT);
+    let launch = snipe_build::launch_from_target(mint, [0xC1u8; 32]);
+    arm_w51(&mut p, &atx, &launch);
+    trade(&mut p, N, 192, sig64(SIG_A), USER, true, 395_061_727, 9_803_077_983_112, 36_215_421_019, 888_847_874_680_162, 5_120, &launch);
+    trade(&mut p, N, 253, [0x05; 64], [0x99; 32], false, 1_426_077_186, 41_208_085_569_908, 32_671_076_456, 985_275_157_656_215, 5_000, &launch);
+    let pid = p.pos[&mint].pid;
+    let _ = p.take_cmds();
+    p.on_msg(PsMsg::Sold(mint, pid, 1, sold(Some(N), &[SIG_SELL1], 9_803_077_983_112)), &|_| false);
+    assert!(p.pos.is_empty());
+    p.tick(N + 5, None);
+    let _ = p.take_cmds();
+    while orx.try_recv().is_ok() {}
+    p.on_msg(PsMsg::Read(mint, Why::Window(1), N + 1, 1, crate::Tok::Amount(1_000_000_000, N + 6)), &|_| false);
+    let c = p.take_cmds();
+    assert!(c.iter().any(|c| matches!(c, Cmd::Sell { known: Some(1_000_000_000), keep_ata: true, .. })), "dust is sold to clear the account: {c:?}");
+    assert!(c.iter().any(|c| matches!(c, Cmd::Alert { level: arbx::alerts::Level::Warning, .. })), "{c:?}");
+    assert!(!c.iter().any(|c| matches!(c, Cmd::Alert { level: arbx::alerts::Level::Critical, .. })), "{c:?}");
+    assert_eq!((p.st.orphans, p.st.dust), (1, 1));
+    let b = &p.pos[&mint].buys;
+    assert_eq!((b.len(), b[0].cost, b[0].sol_in, b[0].via), (1, 0, 0, "dust"));
+    let lines: Vec<String> = std::iter::from_fn(|| orx.try_recv().ok()).filter_map(|o| match o { Out::Line(l) => Some(l), _ => None }).collect();
+    assert!(lines.iter().any(|l| l.contains("PRESEND LIVE DUST")), "{lines:?}");
 }
