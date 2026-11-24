@@ -129,6 +129,15 @@ impl Ctx {
         self.p.on_arrival(&a, slot_now);
         self.pump();
     }
+    /// one of our tries failed on chain with a TRANSACTION-level error (bincode TransactionError variant `v`, e.g. 32)
+    fn failed_tx(&mut self, slot: u64, idx: u64, sig: [u8; 64], v: u32, fee: u64) {
+        arbx::feeds::own_fail_watch(USER);
+        arbx::feeds::own_fail_note(&sig, Some(&USER[..]), slot, idx, fee, &v.to_le_bytes());
+        let a = self.arr(slot, idx, USER, Some(false), None, sig);
+        let slot_now = slot.max(self.p.sh.slot.load(Ordering::Relaxed));
+        self.p.on_arrival(&a, slot_now);
+        self.pump();
+    }
     /// OUR buy of `spend` landing at (slot, idx) with the signature of a registered try
     fn fill(&mut self, m: Pk, v: &mut u64, slot: u64, idx: u64, spend: u64, sg: [u8; 64]) -> u64 {
         let e = buy(m, USER, v, (spend as f64 / 1.0125) as u64);
@@ -188,13 +197,16 @@ fn dip62_flags_and_interlock() {
     // the other values and their ranges
     let x = all(&["--presend-live-wf1-k", "2", "--presend-live-wf1-exit-slots", "3", "--presend-live-wf1-max-windows", "4", "--presend-live-wf1-max-positions", "2", "--presend-live-wf1-max-per-sec", "9",
         "--presend-live-wf1-max-fills", "7", "--presend-live-wf1-fee-budget-sol", "0.25", "--presend-live-wf1-loss-cap-sol", "0.4", "--presend-live-wf1-minutes", "90", "--presend-live-wf1-max-tries", "1000",
-        "--presend-live-wf1-deadline-slots", "2", "--presend-live-wf1-format", "legacy", "--presend-live-wf1-cu-limit", "65000", "--presend-live-wf1-cu-price-micro", "1700", "--presend-live-wf1-tip-lamports", "1000000",
+        "--presend-live-wf1-deadline-slots", "2", "--presend-live-wf1-format", "legacy", "--presend-live-wf1-cu-limit", "110000", "--presend-live-wf1-cu-price-micro", "1700", "--presend-live-wf1-loaded-data-limit", "20000000", "--presend-live-wf1-tip-lamports", "1000000",
         "--presend-live-wf1-lanes", "helius-ps", "--presend-live-wf1-sell-cu-price-micro", "5000"]).unwrap().unwrap().wf1x;
-    assert_eq!(x.v, Vals { size: S, k: 2, exit_slots: 3, max_windows: 4, max_positions: 2, tps: 9, max_fills: 7, fee_budget: 250_000_000, loss_cap: 400_000_000, minutes: 90, max_tries: 1000, dl: 2, active: 0 });
-    assert_eq!((x.legacy, x.per(), x.cu_limit, x.cu_price, x.tip, x.lanes.clone(), x.sell_cu_price), (true, 9, Some(65_000), Some(1_700), Some(1_000_000), Some(vec!["helius-ps".to_string()]), Some(5_000)));
+    assert_eq!(x.v, Vals { size: S, k: 2, exit_slots: 3, max_windows: 4, max_positions: 2, tps: 9, max_fills: 7, fee_budget: 250_000_000, loss_cap: 400_000_000, minutes: 90, max_tries: 1000, dl: 2, active: 0, loaded: 20_000_000 });
+    assert_eq!((x.v.loaded_eff(), x.v.loaded_legacy()), (20_000_000, Some(20_000_000)));
+    assert_eq!((Vals::FIRST.loaded_eff(), Vals::FIRST.loaded_legacy()), (16 << 20, None), "default: 16 MiB on v1, nothing on legacy (no --loaded-data-limit in a test)");
+    assert_eq!((x.legacy, x.per(), x.cu_limit, x.cu_price, x.tip, x.lanes.clone(), x.sell_cu_price), (true, 9, Some(110_000), Some(1_700), Some(1_000_000), Some(vec!["helius-ps".to_string()]), Some(5_000)));
     for (fl, bad) in [("--presend-live-wf1-k", "0"), ("--presend-live-wf1-k", "13"), ("--presend-live-wf1-exit-slots", "0"), ("--presend-live-wf1-max-windows", "6"), ("--presend-live-wf1-max-positions", "6"),
         ("--presend-live-wf1-max-per-sec", "21"), ("--presend-live-wf1-max-fills", "0"), ("--presend-live-wf1-fee-budget-sol", "0"), ("--presend-live-wf1-loss-cap-sol", "25"), ("--presend-live-wf1-max-tries", "0"),
-        ("--presend-live-wf1-deadline-slots", "4"), ("--presend-live-wf1-format", "v2"), ("--presend-live-wf1-cu-limit", "1000"), ("--presend-live-wf1-lanes", ",")] {
+        ("--presend-live-wf1-deadline-slots", "4"), ("--presend-live-wf1-format", "v2"), ("--presend-live-wf1-cu-limit", "1000"), ("--presend-live-wf1-cu-limit", "65000"), ("--presend-live-wf1-lanes", ","),
+        ("--presend-live-wf1-loaded-data-limit", "1048576"), ("--presend-live-wf1-loaded-data-limit", "70000000"), ("--presend-live-wf1-loaded-data-limit", "x")] {
         assert!(all(&[fl, bad]).is_err(), "{fl} {bad}");
     }
     // the active-first try: on | off, off by default
@@ -254,7 +266,7 @@ fn dip62_lane_probe_is_explicit_and_cannot_fill() {
     let user: Pk = key.verifying_key().to_bytes();
     for legacy in [false, true] {
         let lc = LiveCfg { allow: true, guard: Some(guard_pk()), legacy, ..LiveCfg::off() };
-        let (raw, sig) = PsLive::wf1l_probe_tx(&lc, user, &key, 77, Some(([0x77; 32], 1_000_000)), 1_000, [3; 32]).unwrap();
+        let (raw, sig) = PsLive::wf1l_probe_tx(&lc, user, &key, 77, Some(([0x77; 32], 1_000_000)), 1_000, [3; 32], 16 << 20).unwrap();
         let (tx, used) = arbx::tx::parse_wire(&raw).unwrap();
         assert_eq!(used, raw.len());
         assert_eq!(tx.sig, sig);
@@ -267,9 +279,10 @@ fn dip62_lane_probe_is_explicit_and_cannot_fill() {
         assert_eq!(u64::from_le_bytes(g.data[9..17].try_into().unwrap()), u64::MAX);
         assert_eq!(u64::from_le_bytes(g.data[1..9].try_into().unwrap()), 0);
         assert_eq!(send::tip_paid(&tx, &[[0x77; 32]]), 1_000_000);
+        if !legacy { assert_eq!(arbx::wf1_live::v1_loaded_limit(&raw), Some(16 << 20), "the probe carries the try's loaded-data limit (r109: 1 MiB failed)"); }
         if legacy { assert!(raw.len() <= 1232); } else { assert!((2_050..=2_250).contains(&raw.len()), "{}", raw.len()); assert_eq!(tx.keys.len(), 60); assert_eq!(tx.ixs.len(), 2); }
     }
-    assert!(PsLive::wf1l_probe_tx(&LiveCfg::off(), user, &key, 1, None, 0, [0; 32]).is_err(), "no guard program: no probe transaction");
+    assert!(PsLive::wf1l_probe_tx(&LiveCfg::off(), user, &key, 1, None, 0, [0; 32], 16 << 20).is_err(), "no guard program: no probe transaction");
 }
 
 /// THE HOT KEYS: the mode (live only with the interlock, the guard program, and written DURING the run), every value key and its
@@ -278,9 +291,9 @@ fn dip62_lane_probe_is_explicit_and_cannot_fill() {
 fn dip62_hot_keys_and_modes() {
     // pure: the parser
     let c = p62::ctl_parse(br#"{"wf1": "live", "wf1_size": 0.5, "wf1_k": 2, "wf1_exit_slots": 3, "wf1_max_windows": 2, "wf1_max_positions": 2, "wf1_tps": 12, "wf1_max_fills": 9, "wf1_fee_budget": 0.2,
-        "wf1_loss_cap": 0.3, "wf1_minutes": 30, "wf1_max_tries": 5000, "wf1_deadline_slots": 2, "wf1_active_try": "on"}"#, S, 20).unwrap();
+        "wf1_loss_cap": 0.3, "wf1_minutes": 30, "wf1_max_tries": 5000, "wf1_deadline_slots": 2, "wf1_active_try": "on", "wf1_loaded_data_limit": 16777216}"#, S, 20).unwrap();
     assert_eq!(c.mode, Kv::Val(M3::Live));
-    assert_eq!(c.kv, [500_000_000, 2, 3, 2, 2, 12, 9, 200_000_000, 300_000_000, 30, 5000, 2, 1].map(Kv::Val));
+    assert_eq!(c.kv, [500_000_000, 2, 3, 2, 2, 12, 9, 200_000_000, 300_000_000, 30, 5000, 2, 1, 16_777_216].map(Kv::Val));
     assert!(c.errs.is_empty());
     let c = p62::ctl_parse(br#"{"wf1": "on", "wf1_size": 1.5, "wf1_k": 0, "wf1_tps": 21, "wf1_max_windows": 6, "wf1_deadline_slots": 9, "wf1_fee_budget": "x", "wf1_active_try": 1}"#, S, 20).unwrap();
     assert_eq!(c.mode, Kv::Bad);
@@ -999,6 +1012,31 @@ fn dip62_live_needs_a_seen_probe_and_watchdogs() {
     c.key(br#"{"wf1": "live"}"#);
     assert!(!c.l().live);
     assert!(c.lines.iter().any(|l| l.contains("the engine saw NO probe try land")));
+
+    // A PROBE TRY THAT ENDS OTHER THAN AT THE GUARD (r109: MaxLoadedAccountsDataSizeExceeded = tx32): a STOP line, that lane is not usable
+    let mut c = Ctx::new(&base);
+    let (s1, s2) = (c.sig(), c.sig());
+    c.l().test_probe_try(s1, "lane-a");
+    c.l().test_probe_try(s2, "lane-b");
+    c.failed_tx(1_000, 4, s1, 32, 5_005);
+    c.failed(1_000, 5, s2, 2, snipe_guard::client::wf1_code(1), 5_005);
+    let r = c.ev("presend_live_wf1_lane_probe");
+    assert!(r.iter().any(|x| x["lane"] == "lane-a" && x["res"] == "loaded_data_exceeded" && x["err"] == "tx32"), "{r:?}");
+    assert!(c.lines.iter().any(|l| l.contains("lane-a #1") && l.contains("MaxLoadedAccountsDataSizeExceeded") && l.contains("[STOP]")), "{:?}", c.lines);
+    c.tick(1_001);
+    let d = c.ev("presend_live_wf1_lane_probe_done");
+    assert_eq!((d[0]["stop"].as_bool(), d[0]["lanes_seen"].clone(), d[0]["other_results"][0]["res"].as_str(), d[0]["loaded_data_limit"].as_u64()), (Some(true), serde_json::json!(["lane-b"]), Some("loaded_data_exceeded"), Some(16 << 20)));
+    assert!(c.lines.iter().any(|l| l.contains("DIP62 WF1 LANE PROBE: STOP: 1 probe tries landed with ANOTHER result") && l.contains("raise wf1_loaded_data_limit")), "{:?}", c.lines);
+    c.key(br#"{"wf1": "log"}"#);
+    c.key(br#"{"wf1": "live"}"#);
+    assert!(c.l().live && c.l().sh.lane_ok("lane-b") && !c.l().sh.lane_ok("lane-a"));
+    // the hot key: the limit a try carries
+    c.key(br#"{"wf1": "live", "wf1_loaded_data_limit": 1048576}"#);
+    assert_eq!(c.l().v.loaded, 0, "a too-small limit is refused");
+    assert!(c.lines.iter().any(|l| l.contains("\"wf1_loaded_data_limit\" REFUSED")), "{:?}", c.lines.last());
+    c.key(br#"{"wf1": "live", "wf1_loaded_data_limit": 20971520}"#);
+    assert_eq!(c.l().v.loaded_eff(), 20_971_520);
+    assert!(c.lines.iter().any(|l| l.contains("wf1_loaded_data_limit 0 -> 20971520")), "{:?}", c.lines.last());
 
     // WATCHDOG 1: twelve ACKED tries in a row never seen -> LOG (a seen one in between starts the count again; a try that was not
     // acked does not count)

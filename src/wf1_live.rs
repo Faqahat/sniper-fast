@@ -45,6 +45,11 @@ pub const PER_V1: usize = 40;
 pub const PER_LEGACY: usize = 9;
 /// a v1 try's loaded-accounts data limit when the run has no --loaded-data-limit (our buy loads ~12.5 MB: speed16.rs)
 pub const V1_LOADED_DEFAULT: u32 = 16 * 1024 * 1024;
+/// the smallest loaded-accounts data limit a WF1 try or probe may carry (= speed16's LL_MIN, 13 MiB). Why: SIMD-0186 counts the
+/// programdata of EVERY upgradeable program a transaction NAMES, invoked or not: the pump program alone brings ~10.5 MB. r109 (11-24):
+/// the probe named pump (so the feeds deliver it) with a 1 MiB limit and every try failed MaxLoadedAccountsDataSizeExceeded
+pub const LOADED_MIN: u32 = 13 << 20;
+pub const LOADED_MAX: u32 = 64 << 20;
 
 /// the guard's 27 data bytes (SPEC 9.2) for the merged program
 pub fn guard_data(last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> { guard_data_l(Layout::Merged, last_slot, t, b, n, flags) }
@@ -169,6 +174,24 @@ pub fn probe_ixs(user: Pk, program: Pk, seed: u64, n_watched: usize, pad: usize,
     (v, r)
 }
 
+/// A v1 LANE PROBE message: `probe_ixs` (40 watched that do not exist, 16 padding with the pump program first, the tip) compiled as
+/// v1 with the given CU limit, total priority fee and LOADED-DATA LIMIT (the same limit as a real try: the probe tests it too)
+pub fn probe_v1(user: Pk, program: Pk, seed: u64, tip: Option<(Pk, u64)>, bh: [u8; 32], cu_limit: u32, priority_fee: u64, loaded: u32) -> Result<build::Message, String> {
+    let (ixs, _) = probe_ixs(user, program, seed, PER_V1, 16, tip);
+    build::compile_v1(user, &ixs, bh, cu_limit, priority_fee, loaded)
+}
+
+/// a v1 transaction's loaded-accounts data limit from its header (None: not v1, or the limit is not set)
+pub fn v1_loaded_limit(raw: &[u8]) -> Option<u32> {
+    if *raw.first()? != 0x81 { return None; }
+    let mask = u32::from_le_bytes(raw.get(4..8)?.try_into().ok()?);
+    if mask & 0b1000 == 0 { return None; }
+    let naddr = *raw.get(41)? as usize;
+    let words = 42 + 32 * naddr;
+    let i = (mask & 0b0111).count_ones() as usize;
+    Some(u32::from_le_bytes(raw.get(words + 4 * i..words + 4 * i + 4)?.try_into().ok()?))
+}
+
 /// the guard's error codes
 pub const E_HOLD: u32 = 1;
 pub const E_SLOT: u32 = 2;
@@ -177,7 +200,7 @@ pub const E_DATA: u32 = 4;
 pub const E_ACCOUNTS: u32 = 5;
 pub const E_FLOOR: u32 = 6;
 /// every result a landed WF1 try can have, in the order the tables print them
-pub const CLASSES: [&str; 12] = ["ok", "g1_no_holder", "g2_slot", "g3_own", "g4_data", "g5_accounts", "g6_floor", "g_other", "ata_exists", "6042", "buy_other", "other"];
+pub const CLASSES: [&str; 14] = ["ok", "g1_no_holder", "g2_slot", "g3_own", "g4_data", "g5_accounts", "g6_floor", "g_other", "ata_exists", "6042", "buy_other", "loaded_data_exceeded", "tx_other", "other"];
 
 /// A LANDED WF1 TRY'S RESULT from its transaction error (`rec::tx_error` text: "ix{N}:custom:0x{code}", "ix{N}:ie{k}", "tx{k}",
 /// "" = success): "ok"; at the guard "g1_no_holder" (no watched wallet holds T yet: the normal failed try), "g2_slot" (landed after
@@ -186,6 +209,10 @@ pub const CLASSES: [&str; 12] = ["ok", "g1_no_holder", "g2_slot", "g3_own", "g4_
 /// buys ahead of us); "buy_other"; "other"
 pub fn classify(err: &str, r: &pl::Roles) -> &'static str {
     if err.is_empty() { return "ok"; }
+    // a transaction-level error (rec::tx_error "txN", N = the TransactionError variant): 32 = MaxLoadedAccountsDataSizeExceeded (the
+    // loaded-data limit is too small: nothing of the try ran)
+    if err == "tx32" { return "loaded_data_exceeded"; }
+    if err.starts_with("tx") { return "tx_other"; }
     let Some(rest) = err.strip_prefix("ix") else { return "other" };
     let n: Option<u8> = rest.split(':').next().and_then(|x| x.parse().ok());
     let code = rest.split(":custom:0x").nth(1).and_then(|h| u32::from_str_radix(h, 16).ok());
@@ -364,7 +391,7 @@ mod tests {
         let r = pl::Roles { guard: Some(0), ata: Some(1), buy: Some(3), tip: Some(4) };
         for (e, want) in [("", "ok"), ("ix0:custom:0x1", "g1_no_holder"), ("ix0:custom:0x2", "g2_slot"), ("ix0:custom:0x3", "g3_own"), ("ix0:custom:0x4", "g4_data"), ("ix0:custom:0x5", "g5_accounts"),
             ("ix0:custom:0x6", "g6_floor"), ("ix0:custom:0x7", "g_other"), ("ix0:ie9", "g_other"), ("ix1:custom:0x0", "ata_exists"), ("ix1:ie3", "ata_exists"), ("ix3:custom:0x179a", "6042"), ("ix3:custom:0x1", "buy_other"),
-            ("ix2:custom:0x1", "other"), ("ix4:ie1", "other"), ("tx5", "other")] {
+            ("ix2:custom:0x1", "other"), ("ix4:ie1", "other"), ("tx5", "tx_other"), ("tx32", "loaded_data_exceeded"), ("?", "other")] {
             assert_eq!(classify(e, &r), want, "{e}");
             assert!(CLASSES.contains(&classify(e, &r)));
         }
@@ -393,6 +420,26 @@ mod tests {
         // a dearer failed try raises it in proportion
         assert!((break_even(1_000_000_000, 3, 10_220, true) / break_even(1_000_000_000, 3, 5_110, true) - 2.0).abs() < 1e-9);
         assert!((paper_gross(0.75, true) - (4.22 + 8.05) / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn probe_loaded_limit_and_tx_level_classes() {
+        // r109: the probe's limit was 1 MiB and every try failed MaxLoadedAccountsDataSizeExceeded (bincode TransactionError 32)
+        let k = key();
+        let user: Pk = k.verifying_key().to_bytes();
+        for ld in [LOADED_MIN, V1_LOADED_DEFAULT, 20_000_000] {
+            let raw = build::sign_v1(&probe_v1(user, [5; 32], 9, Some(([6; 32], 1_000)), [1; 32], 5_000, 5, ld).unwrap(), &k);
+            assert_eq!(v1_loaded_limit(&raw), Some(ld));
+            let (tx, _) = crate::tx::parse_wire(&raw).unwrap();
+            assert_eq!((tx.cu_limit, tx.keys.contains(&*crate::snipe::PUMP)), (Some(5_000), true));
+        }
+        let r = pl::Roles { guard: Some(0), ..Default::default() };
+        assert_eq!(crate::rec::tx_error(&32u32.to_le_bytes()), "tx32");
+        assert_eq!(classify("tx32", &r), "loaded_data_exceeded");
+        assert_eq!(classify("tx7", &r), "tx_other");
+        assert!(CLASSES.contains(&"loaded_data_exceeded") && CLASSES.contains(&"tx_other"));
+        // the simulated real shapes (sg_ops sim-wf1, mainnet 11-24): probe 10,512,370 B, full try 12,115,469 B: both under 13 MiB
+        assert!(LOADED_MIN as u64 > 12_115_469 && (1u64 << 20) < 10_512_370);
     }
 
     #[test]

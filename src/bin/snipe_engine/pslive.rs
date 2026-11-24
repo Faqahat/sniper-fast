@@ -316,10 +316,10 @@ pub const D56FLAGS: [&str; 2] = ["--presend-live-wf1", "--presend-live-wf1-prelo
 // dip62 WF1 LIVE: the wallet-follow rule with a real trade path behind an interlock (off unless --presend-live-wf1-live-allow on: dip61)
 #[path = "ps62_wf1.rs"]
 pub mod ps62_wf1;
-pub const D62FLAGS: [&str; 23] = ["--presend-live-wf1-live-allow", "--presend-live-wf1-guard-program", "--presend-live-wf1-size-sol", "--presend-live-wf1-k", "--presend-live-wf1-exit-slots", "--presend-live-wf1-max-windows",
+pub const D62FLAGS: [&str; 24] = ["--presend-live-wf1-live-allow", "--presend-live-wf1-guard-program", "--presend-live-wf1-size-sol", "--presend-live-wf1-k", "--presend-live-wf1-exit-slots", "--presend-live-wf1-max-windows",
     "--presend-live-wf1-max-positions", "--presend-live-wf1-max-per-sec", "--presend-live-wf1-max-fills", "--presend-live-wf1-fee-budget-sol", "--presend-live-wf1-loss-cap-sol", "--presend-live-wf1-minutes", "--presend-live-wf1-max-tries",
     "--presend-live-wf1-deadline-slots", "--presend-live-wf1-format", "--presend-live-wf1-cu-limit", "--presend-live-wf1-cu-price-micro", "--presend-live-wf1-tip-lamports", "--presend-live-wf1-lanes",
-    "--presend-live-wf1-sell-cu-price-micro", "--presend-live-wf1-lane-probe", "--presend-live-wf1-lane-probe-confirm", "--presend-live-wf1-active-try"];
+    "--presend-live-wf1-sell-cu-price-micro", "--presend-live-wf1-lane-probe", "--presend-live-wf1-lane-probe-confirm", "--presend-live-wf1-active-try", "--presend-live-wf1-loaded-data-limit"];
 // dip57 BT1 / BT2 (busy-token dip pre-send): arm kinds "bt1" / "bt2", log on their own thread; a live path behind
 // --presend-live-bt-live-allow on (off unless --presend-live-bt1 on / --presend-live-bt2 on)
 #[path = "ps57_bt.rs"]
@@ -1866,7 +1866,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip62: a WF1 try's own bytes: OUR guard first with this try's slice of the watched accounts, then the creation / buy / tip, as
             // a v1 transaction (or the legacy fallback). Every other window: the lines of dip61 in the else arm
             let (raw, roles, sig) = if let Some(x) = &w.wf1 {
-                match ps62_wf1::build_try(x, sc.user, &sc.key, &w.launch, slice62, w.spend, min_sig, cu_limit, cu_price, tip, bh, speed16::loaded_limit()) {
+                match ps62_wf1::build_try(x, sc.user, &sc.key, &w.launch, slice62, w.spend, min_sig, cu_limit, cu_price, tip, bh, x.loaded) {
                     Ok(v) => v, Err(e) => { skp(&sh, probe, "build_error"); warn_once(&out, &mut warned, "wf1_build", &e); continue; } }
             } else {
             let raw = match build::compile_v0(sc.user, ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skp(&sh, probe, "build_error"); warn_once(&out, &mut warned, "build", &e); continue; } };

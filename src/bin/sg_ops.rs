@@ -10,6 +10,8 @@
 //!   sg_ops verify   --cluster C --program-id ID [--so FILE] [--expect-authority PUBKEY]   on-chain bytes == the build
 //!   sg_ops smoke    --cluster C --program-id ID [--wallet PUBKEY] [--payer PUBKEY]        simulate pass + aborts, decoded
 //!   sg_ops smoke-wf1 --cluster C --program-id ID [--payer PUBKEY]                        dip62: simulate the WF1 instruction (v0.3): must abort "no_watched_holder"
+//!   sg_ops sim-wf1 --cluster C --program-id ID --mint MINT --holder-wallet W --payer P [--loaded BYTES]   dip62: simulate the engine's
+//!                  v1 SHAPES (the lane probe, a full try nobody holds, a full try a watched wallet holds): CU + loaded data per case
 //!   sg_ops allow-init   --cluster C --program-id ID --payer KP --authority KP --admin PUBKEY [--yes]
 //!   sg_ops allow-add | allow-remove --cluster C --program-id ID --admin KP --wallet PUBKEY [--yes]
 //!   sg_ops allow-admin  --cluster C --program-id ID --admin KP --new-admin PUBKEY [--yes]
@@ -277,6 +279,12 @@ fn run() -> Result<()> {
             let cx = cx()?;
             smoke_wf1(&cx, pk(&need("--program-id")?)?, pk(&arg("--payer").unwrap_or_else(|| AMS.into()))?)?;
         }
+        // dip62b: the engine's own v1 transactions, simulated (no key, nothing sent)
+        "sim-wf1" => {
+            let cx = cx()?;
+            let ld: u32 = arg("--loaded").map(|s| s.parse()).transpose()?.unwrap_or(arbx::wf1_live::V1_LOADED_DEFAULT);
+            sim_wf1(&cx, pk(&need("--program-id")?)?, pk(&need("--mint")?)?, pk(&need("--holder-wallet")?)?, pk(&need("--payer")?)?, ld)?;
+        }
         "allow-list" => {
             let cx = cx()?;
             let p = pk(&need("--program-id")?)?;
@@ -442,6 +450,72 @@ fn smoke_wf1(cx: &Cx, p: Pk, payer: Pk) -> Result<()> {
     }
     if bad > 0 { bail!("SMOKE-WF1 FAIL: {bad} case(s)"); }
     println!("SMOKE-WF1 PASS (WF1 codes: {})", (sgl::W_HOLD..=sgl::W_FLOOR).map(|i| format!("{i} = {:#010x}", sgc::wf1_code(i))).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
+/// dip62b SIM of the engine's own v1 transactions (simulateTransaction: sigVerify off, the blockhash replaced, NOTHING SENT, no key; the
+/// signature slot is zeros). The messages come from the engine's own builders: `wf1_live::probe_v1` (the lane probe) and
+/// `wf1_live::try_ixs_v1` + `build::compile_v1` (a try: guard, our token account, WSOL account, the v3 buy, the tip). Cases:
+///  P0 the probe at the r109 limit (1 MiB)             -> MaxLoadedAccountsDataSizeExceeded (reproduces r109)
+///  P  the probe at `loaded`                           -> guard error 1 (0x59c1c183)
+///  B  a full try, 40 watched accounts nobody has      -> guard error 1
+///  C  a full try, watched #1 = W's token account (T 1, B 0) -> PAST the guard (it fails in the buy: min out = u64::MAX)
+///  D  as C with min out 1                             -> the whole try succeeds (the CU a real fill needs)
+/// `payer` must hold SOL (it pays the tip / the buy in the simulation only); `mint` a live pump bonding-curve token (Token-2022)
+fn sim_wf1(cx: &Cx, p: Pk, mint: Pk, holder: Pk, payer: Pk, loaded: u32) -> Result<()> {
+    use arbx::wf1_live as wl;
+    let s = cx.slot()?;
+    let bh = cx.blockhash()?;
+    let tip = Some((pk("96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5")?, 1_000u64));
+    let l = arbx::snipe_build::launch_from_target(mint, mint);
+    let t22 = *arbx::pda::TOKEN_2022;
+    let hold_ata = arbx::pda::ata(&holder, &mint, &t22);
+    let own = arbx::pda::ata(&payer, &mint, &t22);
+    let bal = cx.call("getTokenAccountBalance", serde_json::json!([b58(&hold_ata), {"commitment": "confirmed"}])).ok().and_then(|v| v["value"]["amount"].as_str().map(String::from));
+    println!("SIM-WF1 {} on {} (simulation only, nothing sent; payer {}, slot {s}, loaded-data limit {loaded} B)", b58(&p), cx.cluster, b58(&payer));
+    println!("  mint {} curve {} | holder {} token account {} holds {}", b58(&mint), b58(&l.bonding_curve), b58(&holder), b58(&hold_ata), bal.as_deref().unwrap_or("? (no account)"));
+    let gone = |i: u8| -> Pk { arbx::pda::ata(&{ let mut k = [0u8; 32]; k[0] = 0x5d; k[1] = i; k[31] = 3; k }, &mint, &t22) };
+    let nobody: Vec<Pk> = (0..40u8).map(gone).collect();
+    let mut with = nobody.clone();
+    with[0] = hold_ata;
+    let cu = 120_000u32;
+    let pf = build::v1_priority_fee(cu, 1_000);
+    let wire = |m: build::Message| -> Vec<u8> { let mut v = m.bytes; v.extend([0u8; 64]); v };
+    let try_tx = |w: &[Pk], t: u64, b: u64, min_out: u64| -> Result<Vec<u8>> {
+        let g = wl::guard_ix(p, s + 150, t, b, w, Some(own), Some(l.bonding_curve)).context("guard")?;
+        let (ixs, _) = wl::try_ixs_v1(payer, &l, 1_000_000, min_out, g, tip);
+        Ok(wire(build::compile_v1(payer, &ixs, bh, cu, pf, loaded).map_err(|e| anyhow::anyhow!(e))?))
+    };
+    let probe = |ld: u32| -> Result<Vec<u8>> { Ok(wire(wl::probe_v1(payer, p, 7, tip, bh, 5_000, build::v1_priority_fee(5_000, 1_000), ld).map_err(|e| anyhow::anyhow!(e))?)) };
+    // (name, raw, what is wanted: Some(guard code) | None = past the guard (an error at an instruction after it) | "tx" = the size error)
+    enum Want { Code(u32), Past, Loaded, Fill }
+    let cases: Vec<(&str, Vec<u8>, Want)> = vec![
+        ("P0 lane probe, 1 MiB limit (as r109)", probe(1 << 20)?, Want::Loaded),
+        ("P  lane probe, this limit", probe(loaded)?, Want::Code(sgc::wf1_code(sgl::W_HOLD))),
+        ("B  full try, 40 watched nobody has", try_tx(&nobody, 1, 0, u64::MAX)?, Want::Code(sgc::wf1_code(sgl::W_HOLD))),
+        ("C  full try, watched #1 holds (T 1, B 0)", try_tx(&with, 1, 0, u64::MAX)?, Want::Past),
+        ("D  as C, min out 1: the buy FILLS (0.001 SOL)", try_tx(&with, 1, 0, 1)?, Want::Fill),
+    ];
+    let mut bad = 0;
+    for (name, raw, want) in cases {
+        let v = cx.simulate(&raw)?;
+        let err = &v["err"];
+        let ie = err.get("InstructionError");
+        let (ix, code) = (ie.and_then(|x| x.get(0)).and_then(|i| i.as_u64()), ie.and_then(|x| x.get(1)).and_then(|x| x.get("Custom")).and_then(|x| x.as_u64()).map(|c| c as u32));
+        let ok = match want {
+            Want::Code(c) => ix == Some(0) && code == Some(c),
+            Want::Past => !err.is_null() && ix.is_some_and(|i| i >= 1) || err.is_null(),
+            Want::Loaded => err.as_str() == Some("MaxLoadedAccountsDataSizeExceeded"),
+            Want::Fill => err.is_null(),
+        };
+        let what = match code.and_then(sgc::decode) { Some(f) if ix == Some(0) => reason(&f, code.unwrap_or(0)), _ => format!("{err}") };
+        println!("  {} {:<44} {} B | CU {} | loaded {} | {what}", if ok { "ok  " } else { "FAIL" }, name, raw.len(), v["unitsConsumed"], v["loadedAccountsDataSize"]);
+        let logs: Vec<String> = v["logs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+        for x in logs.iter().filter(|x| x.contains("failed") || x.contains("Error") || x.contains("consumed")).take(6) { println!("        {x}"); }
+        if !ok { bad += 1; }
+    }
+    if bad > 0 { bail!("SIM-WF1 FAIL: {bad} case(s)"); }
+    println!("SIM-WF1 PASS");
     Ok(())
 }
 

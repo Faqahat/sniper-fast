@@ -89,7 +89,7 @@ func TestD62LaneProbe(t *testing.T) {
 		`{"ev":"presend_live_wf1_lane_probe","kind":"wf1","what":"unseen","lane":"jito-ps","n":1,"format":"v1","t":5}`,
 		`{"ev":"presend_live_wf1_lane_probe","kind":"wf1","what":"sent","lane":"bolt-ps","n":1,"of":2,"format":"v1","t":5}`,
 		`{"ev":"presend_live_wf1_lane_probe","kind":"wf1","what":"unseen_but_on_chain","lane":"bolt-ps","n":1,"format":"v1","t":5}`,
-		`{"ev":"presend_live_wf1_lane_probe_done","kind":"wf1","format":"v1","tries_per_lane":1,"lanes":{"helius-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":1,"landed_other":0,"unseen":0,"fees":5005},"jito-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":0,"landed_other":0,"unseen":1,"fees":0},"bolt-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":0,"landed_other":0,"unseen":1,"on_chain_unseen":1,"fees":0}},"lanes_seen":["helius-ps"],"live_possible":true,"t":6}`,
+		`{"ev":"presend_live_wf1_lane_probe_done","kind":"wf1","format":"v1","tries_per_lane":1,"lanes":{"helius-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":1,"landed_other":0,"unseen":0,"fees":5005},"jito-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":0,"landed_other":0,"unseen":1,"fees":0},"bolt-ps":{"sent":1,"ack_ok":1,"refused":0,"landed_guard":0,"landed_other":0,"unseen":1,"on_chain_unseen":1,"fees":0}},"lanes_seen":["helius-ps"],"live_possible":true,"stop":true,"loaded_data_limit":16777216,"t":6}`,
 	}
 	var lines [][]byte
 	for _, r := range recs {
@@ -111,7 +111,7 @@ func TestD62LaneProbe(t *testing.T) {
 		t.Fatal("no WF1 LIVE section")
 	}
 	txt := strings.Join(sec.Lines, "\n")
-	for _, want := range []string{"mode LOG", "LANE PROBE DONE (format v1", "helius-ps", "LANDED 1", "fees 5,005 lamports", "jito-ps", "LANDED 0", "unseen 1 (ON CHAIN but not seen 0)", "unseen 1 (ON CHAIN but not seen 1)", "lanes the engine saw landing (WF1 live may use only these): helius-ps", "CATCH RATE at +30: filled 0 of 0 in-band triggers = n/a"} {
+	for _, want := range []string{"mode LOG", "LANE PROBE DONE (format v1", "helius-ps", "LANDED 1", "fees 5,005 lamports", "jito-ps", "LANDED 0", "unseen 1 (ON CHAIN but not seen 0)", "unseen 1 (ON CHAIN but not seen 1)", "lanes the engine saw landing (WF1 live may use only these): helius-ps", "STOP: probe tries landed with ANOTHER result than guard error 1 (see other result; loaded-data limit 16,777,216 B)", "CATCH RATE at +30: filled 0 of 0 in-band triggers = n/a"} {
 		if !strings.Contains(txt, want) {
 			t.Errorf("WF1 LIVE block lacks %q:\n%s", want, txt)
 		}

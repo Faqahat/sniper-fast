@@ -91,8 +91,8 @@ use arbx::wf1_live as wl;
 
 pub const KEY: &str = "wf1";
 /// the hot keys beside the mode, in the order of `Vals::get`
-pub const NK: usize = 13;
-pub const KEYS: [&str; NK] = ["wf1_size", "wf1_k", "wf1_exit_slots", "wf1_max_windows", "wf1_max_positions", "wf1_tps", "wf1_max_fills", "wf1_fee_budget", "wf1_loss_cap", "wf1_minutes", "wf1_max_tries", "wf1_deadline_slots", "wf1_active_try"];
+pub const NK: usize = 14;
+pub const KEYS: [&str; NK] = ["wf1_size", "wf1_k", "wf1_exit_slots", "wf1_max_windows", "wf1_max_positions", "wf1_tps", "wf1_max_fills", "wf1_fee_budget", "wf1_loss_cap", "wf1_minutes", "wf1_max_tries", "wf1_deadline_slots", "wf1_active_try", "wf1_loaded_data_limit"];
 pub const SIZE_MIN: u64 = 50_000_000;
 pub const SIZE_MAX: u64 = 1_000_000_000;
 /// live window stories kept
@@ -108,13 +108,19 @@ const PROBE_GAP: Duration = Duration::from_millis(1_500);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vals { pub size: u64, pub k: u64, pub exit_slots: u64, pub max_windows: u64, pub max_positions: u64, pub tps: u64, pub max_fills: u64, pub fee_budget: u64, pub loss_cap: u64, pub minutes: u64, pub max_tries: u64, pub dl: u64,
     /// 1 = one MORE try per armed token-slot with the 40 most active wallets (off by default: it adds nothing on paper)
-    pub active: u64 }
+    pub active: u64,
+    /// the loaded-accounts data limit every WF1 try AND probe carries (bytes; 0 = the run's --loaded-data-limit, else 16 MiB)
+    pub loaded: u64 }
 impl Vals {
     /// the first live step's values (SPEC 9.7: 1.0 SOL, 3 tries per armed token-slot, the paper's 2-slot exit)
-    pub const FIRST: Vals = Vals { size: 1_000_000_000, k: 3, exit_slots: 2, max_windows: 5, max_positions: 1, tps: 30, max_fills: 50, fee_budget: 500_000_000, loss_cap: 1_000_000_000, minutes: 0, max_tries: 450_000, dl: 1, active: 0 };
-    pub fn get(&self, i: usize) -> u64 { [self.size, self.k, self.exit_slots, self.max_windows, self.max_positions, self.tps, self.max_fills, self.fee_budget, self.loss_cap, self.minutes, self.max_tries, self.dl, self.active][i] }
-    fn set(&mut self, i: usize, v: u64) { *[&mut self.size, &mut self.k, &mut self.exit_slots, &mut self.max_windows, &mut self.max_positions, &mut self.tps, &mut self.max_fills, &mut self.fee_budget, &mut self.loss_cap, &mut self.minutes, &mut self.max_tries, &mut self.dl, &mut self.active][i] = v; }
+    pub const FIRST: Vals = Vals { size: 1_000_000_000, k: 3, exit_slots: 2, max_windows: 5, max_positions: 1, tps: 30, max_fills: 50, fee_budget: 500_000_000, loss_cap: 1_000_000_000, minutes: 0, max_tries: 450_000, dl: 1, active: 0, loaded: 0 };
+    pub fn get(&self, i: usize) -> u64 { [self.size, self.k, self.exit_slots, self.max_windows, self.max_positions, self.tps, self.max_fills, self.fee_budget, self.loss_cap, self.minutes, self.max_tries, self.dl, self.active, self.loaded][i] }
+    fn set(&mut self, i: usize, v: u64) { *[&mut self.size, &mut self.k, &mut self.exit_slots, &mut self.max_windows, &mut self.max_positions, &mut self.tps, &mut self.max_fills, &mut self.fee_budget, &mut self.loss_cap, &mut self.minutes, &mut self.max_tries, &mut self.dl, &mut self.active, &mut self.loaded][i] = v; }
     pub fn show(i: usize, v: u64) -> serde_json::Value { if sol_key(i) { serde_json::json!(v as f64 / 1e9) } else if i == 12 { (if v == 1 { "on" } else { "off" }).into() } else { v.into() } }
+    /// the limit a try / probe carries now: the key's value, else the run's --loaded-data-limit, else 16 MiB
+    pub fn loaded_eff(&self) -> u32 { if self.loaded > 0 { self.loaded as u32 } else { speed16::loaded_limit().unwrap_or(wl::V1_LOADED_DEFAULT) } }
+    /// ... for a legacy try (None: no limit instruction = the 64 MiB default, as dip61's tries)
+    pub fn loaded_legacy(&self) -> Option<u32> { if self.loaded > 0 { Some(self.loaded as u32) } else { speed16::loaded_limit() } }
     pub fn json(&self) -> serde_json::Value { serde_json::Value::Object(KEYS.iter().enumerate().map(|(i, k)| (k.to_string(), Vals::show(i, self.get(i)))).collect()) }
 }
 fn sol_key(i: usize) -> bool { matches!(i, 0 | 7 | 8) }
@@ -128,6 +134,10 @@ pub fn check_val(i: usize, x: &serde_json::Value, cap: u64, gcap: u64) -> std::r
         let (lo, hi) = if i == 0 { (SIZE_MIN as f64, SIZE_MAX.min(cap.max(SIZE_MIN)) as f64) } else { (1_000_000.0, 20e9) };
         if !(l >= lo && l <= hi) { return Err(format!("\"{k}\": {x} (SOL, {} .. {})", lo / 1e9, hi / 1e9)); }
         return Ok(l as u64);
+    }
+    if i == 13 {
+        return x.as_u64().filter(|n| *n == 0 || (wl::LOADED_MIN as u64..=wl::LOADED_MAX as u64).contains(n))
+            .ok_or_else(|| format!("\"{k}\": {x} (bytes {}..{}, or 0 = the run's): pump's programdata alone is ~10.5 MB, a smaller limit fails every try", wl::LOADED_MIN, wl::LOADED_MAX));
     }
     if i == 12 { return match x.as_str() { Some("on") => Ok(1), Some("off") => Ok(0), _ => Err(format!("\"{k}\": {x} (\"on\" | \"off\")")) }; }
     let (lo, hi) = match i { 1 => (1, 12), 2 => (1, 40), 3 => (1, w1::Params::V1.max_armed as u64), 4 => (1, 5), 5 => (1, gcap.max(1)), 6 => (1, 100_000), 9 => (0, 10_080), 10 => (1, 2_000_000), _ => (0, 3) };
@@ -160,11 +170,11 @@ impl LiveCfg {
     pub fn paper_tries(&self) -> u64 { self.v.k + self.v.active }
 
     /// `flags` = pslive's D62FLAGS. `wf1_on` = --presend-live-wf1 on, `cap` = --max-sol, `live` = the run sends, `gcap` = --presend-live-max-per-sec
-    pub fn from_argv(argv: &[String], flags: &[&str; 23], wf1_on: bool, cap: u64, live: bool, gcap: u64) -> Result<LiveCfg> {
+    pub fn from_argv(argv: &[String], flags: &[&str; 24], wf1_on: bool, cap: u64, live: bool, gcap: u64) -> Result<LiveCfg> {
         let has = |f: &str| argv.iter().skip(1).any(|x| x == f);
         let arg = |f: &str| argv.iter().position(|x| x == f).and_then(|i| argv.get(i + 1)).cloned();
         for f in flags.iter() { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
-        let [f_allow, f_guard, f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min, f_tries, f_dl, f_fmt, f_cul, f_cup, f_tip, f_lanes, f_scup, f_probe, f_pyes, f_act] = *flags;
+        let [f_allow, f_guard, f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min, f_tries, f_dl, f_fmt, f_cul, f_cup, f_tip, f_lanes, f_scup, f_probe, f_pyes, f_act, f_ld] = *flags;
         let allow = match arg(f_allow).as_deref() { None | Some("off") => false, Some("on") => true, Some(x) => bail!("{f_allow} {x}: on | off") };
         if !allow {
             if let Some(f) = flags[1..].iter().find(|f| has(f)) { bail!("{f} needs {f_allow} on"); }
@@ -181,13 +191,18 @@ impl LiveCfg {
             let x: serde_json::Value = serde_json::from_str(&s).map_err(|_| anyhow::anyhow!("{f} {s}: not a number"))?;
             v.set(i, check_val(i, &x, cap_l, gcap).map_err(|e| anyhow::anyhow!("{f} {s}: refused ({e})"))?);
         }
+        if let Some(sx) = arg(f_ld) {
+            let n: u64 = sx.parse().map_err(|_| anyhow::anyhow!("{f_ld} {sx}: an integer (bytes)"))?;
+            v.loaded = check_val(13, &serde_json::json!(n), cap_l, gcap).map_err(|e| anyhow::anyhow!("{f_ld} {sx}: refused ({e})"))?;
+        }
         v.active = match arg(f_act).as_deref() { None | Some("off") => 0, Some("on") => 1, Some(x) => bail!("{f_act} {x}: on | off") };
         // the default size is the SPEC's 1.0 SOL: a run whose per-buy cap is lower must name a size (never a silent smaller one)
         if live && v.size > cap { bail!("REFUSED: WF1 size {:.3} SOL exceeds --max-sol {:.3} (the per-buy cap): raise the cap or give {f_size}", v.size as f64 / 1e9, cap as f64 / 1e9); }
         let legacy = match arg(f_fmt).as_deref() { None | Some("v1") => false, Some("legacy") => true, Some(x) => bail!("{f_fmt} {x}: v1 | legacy") };
         let num = |f: &str, lo: u64, hi: u64| -> Result<Option<u64>> { match arg(f) { None => Ok(None), Some(s) => Ok(Some(s.parse::<u64>().ok().filter(|n| (lo..=hi).contains(n)).with_context(|| format!("{f} {s}: an integer {lo}..{hi}"))?)) } };
-        // Apz's fills used 52,160 .. 55,093 CU (limit 65,000); ours adds the WSOL account creation
-        let cu_limit = num(f_cul, 60_000, 400_000)?.map(|n| n as u32);
+        // MEASURED 11-24 (sg_ops sim-wf1, mainnet): a FILLING v1 try (guard + our token account + WSOL account + v3 buy + tip) used
+        // 93,012 CU; failing in the buy 76,681. Below 95,000 a fill could run out of CU
+        let cu_limit = num(f_cul, 95_000, 400_000)?.map(|n| n as u32);
         let cu_price = num(f_cup, 0, 3_000_000)?;
         let sell_cu_price = num(f_scup, 0, 10_000_000)?;
         let tip = num(f_tip, 1_000, 5_000_000)?;
@@ -292,6 +307,8 @@ pub struct Wf1W {
     /// the mint's watched token accounts in rank order; this slot's slices (rank indices) per try
     pub atas: Arc<Vec<Pk>>, pub slices: Arc<Vec<Vec<u8>>>,
     pub legacy: bool, pub guard: Pk,
+    /// the loaded-accounts data limit (v1: always written; legacy: None = no instruction)
+    pub loaded: Option<u32>,
     /// the last slice is the active-first try
     pub active: bool,
     pub sh: Arc<Wf1Sh>,
@@ -468,6 +485,8 @@ pub struct Probe {
     st_tx: crossbeam_channel::Sender<PSt>,
     st_rx: crossbeam_channel::Receiver<PSt>,
     pub finished: bool,
+    /// the probe tries that landed with ANOTHER result than guard error 1: (lane, class, err) -> a STOP line each and at the end
+    pub other: Vec<(String, &'static str, String)>,
     seed: u64,
 }
 
@@ -522,7 +541,7 @@ impl Live {
         if self.probe.is_none() {
             let (ack_tx, ack_rx) = crossbeam_channel::unbounded();
             let (st_tx, st_rx) = crossbeam_channel::unbounded();
-            self.probe = Some(Probe { n: 1, lanes: Vec::new(), next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed: 1 });
+            self.probe = Some(Probe { n: 1, lanes: Vec::new(), next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed: 1, other: Vec::new() });
         }
         let p = self.probe.as_mut().unwrap();
         p.per.entry(lane.to_string()).or_default()[0] += 1;
@@ -615,7 +634,7 @@ impl PsLive {
         l.started = true;
         let p = w1::Params::V1;
         let be = l.break_even((run_cu, run_price));
-        let r = serde_json::json!({"ev": "presend_live_wf1_live_start", "kind": "wf1", "cfg": l.cfg.json(), "mode": "log", "fail_fee": fail, "break_even_30": be, "split": l.split_json(), "paper": {"max_list": w1::LIVE_MAX_LIST, "tries": l.cfg.paper_tries()}, "run": {"cu_limit": run_cu, "cu_price": run_price, "tip": run_tip, "dry": dry},
+        let r = serde_json::json!({"ev": "presend_live_wf1_live_start", "kind": "wf1", "cfg": l.cfg.json(), "mode": "log", "fail_fee": fail, "break_even_30": be, "split": l.split_json(), "paper": {"max_list": w1::LIVE_MAX_LIST, "tries": l.cfg.paper_tries()}, "run": {"cu_limit": run_cu, "cu_price": run_price, "tip": run_tip, "dry": dry}, "loaded_data_limit": l.v.loaded_eff(),
             "band_cap": p.cap, "rise": p.rise, "t_sol": p.t_sol, "t": arbx::feeds::clock::now_ns()});
         let line = format!("DIP62 WF1 LIVE is ALLOWED for this run (--presend-live-wf1-live-allow on) and STARTS AT LOG: write \"{KEY}\": \"live\" to the control file to send | guard program {} | format {} ({} watched accounts per try) | size {:.3} SOL, {} rank blocks per armed token-slot, last valid slot +{}, buy limit B x {}, exit {} slots after the fill (the paper's) | windows <= {}, positions <= {}, tries <= {}/s | budgets: {} fills, failed-try fees {:.3} SOL, loss {:.3} SOL, {} tries, {} | fees: CU limit {}, CU price {}, tip {}, lanes {} | failed try ~{fail} lamports | break-even catch rate at +30 [PAPER]: {:.0}%",
             l.cfg.guard.map_or("NONE (live is refused)".to_string(), |g| b58(&g)), if l.cfg.legacy { "LEGACY fallback" } else { "v1" }, l.cfg.per(), l.v.size as f64 / 1e9, l.v.k, l.v.dl, p.cap, l.v.exit_slots, l.v.max_windows, l.v.max_positions, l.v.tps,
@@ -627,11 +646,16 @@ impl PsLive {
             if l.v.active == 1 { " + the active-first try" } else { " (no active-first try)" }, sp_t, sp_c,
             if sp_n > 0 { format!(" | NOT CARRIED: {sp_n} wallets (ranks {}..{}): raise wf1_k to {} to carry the list", sp_c + 1, l.n_list, l.n_list.div_ceil(l.cfg.per())) } else { String::new() });
         let warn = (sp_n > 0).then(|| split.clone());
+        let ld = l.v.loaded_eff();
+        let ldl = format!("DIP62 WF1 LOADED-DATA LIMIT: {ld} B ({:.2} MiB; {}) on every {} | the WF1 accounts load ~12.6 MB (pump's programdata ~10.5 MB, Token-2022 ~1.4 MB, the guard's ~26 KB, 40 watched ~9 KB) | hot key wf1_loaded_data_limit",
+            ld as f64 / 1048576.0, if l.v.loaded > 0 { "--presend-live-wf1-loaded-data-limit / wf1_loaded_data_limit" } else if speed16::loaded_limit().is_some() { "the run's --loaded-data-limit" } else { "the 16 MiB default" },
+            if l.cfg.legacy { "legacy try (as dip61's tries)" } else { "v1 try AND lane probe" });
         let probe = l.probe.as_ref().map(|p| format!("DIP62 WF1 LANE PROBE is ON: {} guard-only tries per lane on {} lanes ({}), 1.5 s apart, format {}; each can only FAIL (no buy instruction); cost = the fee of each landed one (~{} lamports)",
             p.n, p.lanes.len(), p.lanes.iter().map(|x| x.name.clone()).collect::<Vec<_>>().join(", "), if l.cfg.legacy { "legacy" } else { "v1" }, 5_000 + build::v1_priority_fee(PROBE_CU, l.cfg.cu_price.unwrap_or(run_price))));
         self.rec(r);
         self.line(line);
         self.line(if warn.is_some() { format!("{split} [WARNING]") } else { split });
+        self.line(ldl);
         if let Some(p) = probe { self.line(p); }
     }
 
@@ -809,7 +833,7 @@ impl PsLive {
         let b = wl::b_of(p.lp.vsol, par.rise);
         let slices = wl::slices(p.atas.len(), &p.lp.excl, &p.order, l.v.k as usize, l.cfg.per(), l.v.active == 1);
         Some(Wf1W { slot: p.lp.slot, rf: (p.lp.vsol, p.lp.vtok), fr: l.fr.get(&p.lp.mint).filter(|f| **f > 0.0).map_or(w1::FEE, |f| *f as f64), size: l.v.size, b, t: wl::t_of(b, par.t_sol), dl: l.v.dl, cap: par.cap, n0,
-            atas: p.atas.clone(), slices: Arc::new(slices), legacy: l.cfg.legacy, guard: l.cfg.guard?, active: l.v.active == 1, sh: l.sh.clone() })
+            atas: p.atas.clone(), slices: Arc::new(slices), legacy: l.cfg.legacy, guard: l.cfg.guard?, loaded: if l.cfg.legacy { l.v.loaded_legacy() } else { Some(l.v.loaded_eff()) }, active: l.v.active == 1, sh: l.sh.clone() })
     }
 
     /// the armed (token, slot)'s story for the catch records: the wallets its tries carry
@@ -1062,11 +1086,11 @@ impl PsLive {
         let (ack_tx, ack_rx) = crossbeam_channel::unbounded();
         let seed = arbx::feeds::clock::now_ns();
         let (st_tx, st_rx) = crossbeam_channel::unbounded();
-        l.probe = Some(Probe { n: l.cfg.probe, lanes, next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed });
+        l.probe = Some(Probe { n: l.cfg.probe, lanes, next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed, other: Vec::new() });
     }
 
     /// the probe try's bytes for lane `p` (pure but for the key: unit-tested): the guard that can only fail + the lane's tip
-    pub(super) fn wf1l_probe_tx(cfg: &LiveCfg, user: Pk, key: &SigningKey, seed: u64, tip: Option<(Pk, u64)>, cu_price: u64, bh: [u8; 32]) -> std::result::Result<(Vec<u8>, [u8; 64]), String> {
+    pub(super) fn wf1l_probe_tx(cfg: &LiveCfg, user: Pk, key: &SigningKey, seed: u64, tip: Option<(Pk, u64)>, cu_price: u64, bh: [u8; 32], loaded: u32) -> std::result::Result<(Vec<u8>, [u8; 64]), String> {
         let guard = cfg.guard.ok_or("no guard program")?;
         let mut sig = [0u8; 64];
         if cfg.legacy {
@@ -1078,8 +1102,8 @@ impl PsLive {
             sig.copy_from_slice(&raw[1..65]);
             Ok((raw, sig))
         } else {
-            let (ixs, _) = wl::probe_ixs(user, guard, seed, wl::PER_V1, 16, tip);
-            let raw = build::sign_v1(&build::compile_v1(user, &ixs, bh, PROBE_CU, build::v1_priority_fee(PROBE_CU, cu_price), 1_048_576)?, key);
+            // THE SAME LOADED-DATA LIMIT AS A TRY (r109: 1 MiB here failed every probe, MaxLoadedAccountsDataSizeExceeded)
+            let raw = build::sign_v1(&wl::probe_v1(user, guard, seed, tip, bh, PROBE_CU, build::v1_priority_fee(PROBE_CU, cu_price), loaded)?, key);
             sig.copy_from_slice(&raw[raw.len() - 64..]);
             Ok((raw, sig))
         }
@@ -1091,7 +1115,7 @@ impl PsLive {
         let rpc = self.rpc.clone();
         let slot = self.sh.cur_slot();
         let Some(l) = self.wf1l.as_mut() else { return };
-        let (cfg, handle) = (l.cfg.clone(), l.handle.clone());
+        let (cfg, handle, loaded) = (l.cfg.clone(), l.handle.clone(), l.v.loaded_eff());
         let Some(p) = l.probe.as_mut() else { return };
         if p.finished { return; }
         let mut recs: Vec<serde_json::Value> = Vec::new();
@@ -1114,7 +1138,7 @@ impl PsLive {
                     let c = p.per.entry(lane.name.clone()).or_default();
                     let mut r = serde_json::json!({"ev": "presend_live_wf1_lane_probe", "kind": "wf1", "what": "sent", "lane": lane.name, "n": j + 1, "of": p.n, "slot": slot, "format": if cfg.legacy { "legacy" } else { "v1" },
                         "tip": tip.map(|t| t.1), "cu_price": cu_price, "dry": dry, "t": arbx::feeds::clock::now_ns()});
-                    match Self::wf1l_probe_tx(&cfg, user, &key, p.seed, tip, cu_price, bh).and_then(|(raw, sig)| lane.check(&raw).map(|_| (raw, sig)).map_err(|e| format!("lane check: {e:#}"))) {
+                    match Self::wf1l_probe_tx(&cfg, user, &key, p.seed, tip, cu_price, bh, loaded).and_then(|(raw, sig)| lane.check(&raw).map(|_| (raw, sig)).map_err(|e| format!("lane check: {e:#}"))) {
                         Err(e) => { c[2] += 1; r["what"] = "not_sent".into(); r["err"] = e.into(); }
                         Ok((raw, sig)) => {
                             r["sig"] = bs58::encode(&sig).into_string().into(); r["bytes"] = raw.len().into();
@@ -1170,17 +1194,25 @@ impl PsLive {
         let mut seen_now: Option<FxHashSet<String>> = None;
         if (p.next.1 >= p.n || p.lanes.is_empty()) && p.tries.values().all(|t| t.done) {
             p.finished = true;
-            let seen: FxHashSet<String> = p.per.iter().filter(|(_, c)| c[3] >= 1).map(|(k, _)| k.clone()).collect();
+            // a lane is usable only when the engine saw a try land AT THE GUARD there and nothing else
+            let seen: FxHashSet<String> = p.per.iter().filter(|(_, c)| c[3] >= 1 && c[4] == 0).map(|(k, _)| k.clone()).collect();
             let blind: Vec<String> = p.per.iter().filter(|(_, c)| c[7] >= 1).map(|(k, c)| format!("{k} ({})", c[7])).collect();
             let per: serde_json::Value = serde_json::Value::Object(p.per.iter().map(|(k, c)| (k.clone(), serde_json::json!({"sent": c[0], "ack_ok": c[1], "refused": c[2], "landed_guard": c[3], "landed_other": c[4], "unseen": c[5], "fees": c[6],
                 "on_chain_unseen": c[7]}))).collect());
             let mut sv: Vec<String> = seen.iter().cloned().collect(); sv.sort();
             recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe_done", "kind": "wf1", "format": if cfg.legacy { "legacy" } else { "v1" }, "tries_per_lane": p.n, "lanes": per, "lanes_seen": sv, "live_possible": !sv.is_empty(),
-                "t": arbx::feeds::clock::now_ns()}));
+                "stop": !p.other.is_empty(), "other_results": p.other.iter().map(|(l, c, e)| serde_json::json!({"lane": l, "res": c, "err": e})).collect::<Vec<_>>(), "loaded_data_limit": loaded, "t": arbx::feeds::clock::now_ns()}));
             lines.push(format!("DIP62 WF1 LANE PROBE DONE ({}): {}", if cfg.legacy { "legacy" } else { "v1" }, p.per.iter().map(|(k, c)| format!("{k}: sent {} ack-ok {} refused {} LANDED+SEEN {} (other result {}) unseen {} (of them ON CHAIN per RPC {}) fees {} lamports", c[0], c[1], c[2], c[3], c[4], c[5], c[7], c[6]))
                 .collect::<Vec<_>>().join(" | ")));
             lines.push(if sv.is_empty() { format!("DIP62 WF1 LANE PROBE: THE ENGINE SAW NO PROBE TRY LAND: WF1 LIVE STAYS REFUSED in this run{}", if blind.is_empty() { String::new() } else { format!(" | ON CHAIN BUT NOT SEEN: {} = the engine is BLIND to its own transactions there", blind.join(", ")) }) }
                 else { format!("DIP62 WF1 LANE PROBE: lanes the engine SAW landing: {} (WF1 live may use these and only these){}", sv.join(", "), if blind.is_empty() { String::new() } else { format!(" | ON CHAIN BUT NOT SEEN on: {} [WARNING]", blind.join(", ")) }) });
+            if !p.other.is_empty() {
+                let mut by: std::collections::BTreeMap<&str, u64> = Default::default();
+                for (_, c, _) in &p.other { *by.entry(c).or_default() += 1; }
+                lines.push(format!("DIP62 WF1 LANE PROBE: STOP: {} probe tries landed with ANOTHER result than guard error 1 ({}){}: those lanes are NOT usable; do not go live, report [STOP]",
+                    p.other.len(), by.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "),
+                    if by.contains_key("loaded_data_exceeded") { format!(" | MaxLoadedAccountsDataSizeExceeded at a limit of {loaded} B: raise wf1_loaded_data_limit") } else { String::new() }));
+            }
             seen_now = Some(seen);
         }
         if let (Some(sn), Some(l)) = (seen_now, self.wf1l.as_ref()) { *l.sh.seen.lock().unwrap() = Some(sn); }
@@ -1199,11 +1231,16 @@ impl PsLive {
         let (idx, fee, err) = match &of { Some(f) => (Some(f.index), f.fee, f.err.clone()), None => (None, 0, "?".to_string()) };
         let class = if of.is_some() { wl::classify(&err, &roles) } else { "failed_unknown" };
         let c = p.per.entry(t.lane.clone()).or_default();
-        if class == "g1_no_holder" { c[3] += 1; } else { c[4] += 1; }
+        if class == "g1_no_holder" { c[3] += 1; } else { c[4] += 1; p.other.push((t.lane.clone(), class, err.clone())); }
         c[6] += fee;
+        let stop = class != "g1_no_holder";
         let r = serde_json::json!({"ev": "presend_live_wf1_lane_probe", "kind": "wf1", "what": "landed", "lane": t.lane, "n": t.j, "sig": bs58::encode(&a.tx.sig).into_string(), "bytes": t.bytes, "sent_slot": t.slot, "slot": a.slot, "idx": idx,
             "slots": a.slot as i64 - t.slot as i64, "ms": (a.t_rx as i64 - t.t_send as i64) as f64 / 1e6, "res": class, "err": err, "fee": fee, "ack": t.ack.as_ref().map(|x| serde_json::json!({"status": x.0, "ms": x.1, "reply": x.2})), "t": a.t_rx});
-        let line = format!("  WF1 LANE PROBE {} #{}: LANDED slot {} (+{} slots) {} fee {fee}", t.lane, t.j, a.slot, a.slot as i64 - t.slot as i64, class);
+        let mut line = format!("  WF1 LANE PROBE {} #{}: LANDED slot {} (+{} slots) {} fee {fee}", t.lane, t.j, a.slot, a.slot as i64 - t.slot as i64, class);
+        if stop {
+            line = format!("{line} (err {err}) | STOP: A PROBE TRY ENDED OTHER THAN AT THE GUARD (error 1 expected){}: WF1 must not go live, report this [STOP]",
+                if class == "loaded_data_exceeded" { " = MaxLoadedAccountsDataSizeExceeded: the loaded-data limit is too small, nothing of the try ran" } else { "" });
+        }
         self.rec(r);
         self.line(line);
         true

@@ -34,6 +34,20 @@ Do not write `"wf1": "live"` before `sg_ops smoke-wf1` passes: on the v0.2 progr
 
 Fix (engine after 653fb673): the probe now names the pump program as an ignored read-only account, so it travels the same feed path as a real try. A probe try not seen within 45 s is looked up on chain by RPC and reported as **on chain but not seen**.
 
+**r109 finding (11-24).** The fixed probe was seen, but all 19 landed tries failed `MaxLoadedAccountsDataSizeExceeded` (engine `tx32`). Cause [M, simulation]: the probe carried a 1 MiB loaded-data limit, and SIMD-0186 counts the programdata of every upgradeable program a transaction NAMES, so naming pump adds ~10.5 MB. Real tries were not affected (they carry the run's `--loaded-data-limit` or 16 MiB). Fix: the probe carries the SAME limit as a try (`--presend-live-wf1-loaded-data-limit` / hot key `wf1_loaded_data_limit`; default the run's, else 16 MiB; 13–64 MiB allowed; printed at start as `DIP62 WF1 LOADED-DATA LIMIT`). `tx32` is now its own class `loaded_data_exceeded`; any probe result other than guard error 1 prints a `[STOP]` line and makes that lane unusable.
+
+Mainnet simulation (`sg_ops sim-wf1`, nothing sent, 11-24) [M]:
+
+| case | result | CU | loaded data |
+|---|---|---|---|
+| probe at 1 MiB (as r109) | MaxLoadedAccountsDataSizeExceeded | 0 | over 1,048,576 |
+| probe at 16 MiB | guard error 1 (0x59c1c183) | 1,091 | 10,512,370 |
+| full try, 40 watched nobody holds | guard error 1 | 937 | 12,115,235 |
+| full try, watched #1 holds (T 1, B 0), min out max | past the guard, buy 6042 | 76,681 | 12,115,469 |
+| same, min out 1 | the try FILLS | 93,012 | 12,115,469 |
+
+So: 16 MiB leaves 4.6 MB headroom; a filling try needs ~93K CU (with both account creations), so `--presend-live-wf1-cu-limit` is now 95,000..400,000 and **110000 is suggested** (the run's 100,000 leaves 7 %).
+
 **Hard rule in the engine:** `"wf1": "live"` is REFUSED (stays LOG, one line + record `live held (...)`) unless a lane probe of THIS run ended with at least one try the ENGINE saw land. WF1 then uses only the lanes it saw landing (and of those only the ones in `--presend-live-wf1-lanes`, if given). So the two probe flags stay in every run that may go live.
 
 Add to the usual run command (dip62 launcher), with WF1 log flags as in r107:
@@ -57,7 +71,7 @@ Add to the usual run command (dip62 launcher), with WF1 log flags as in r107:
 
 Same flags WITH the two probe flags (live needs this run's probe), plus (suggested):
 ```
---presend-live-wf1-size-sol 1.0 --presend-live-wf1-k 3 --presend-live-wf1-active-try off --presend-live-wf1-exit-slots 2 \
+--presend-live-wf1-size-sol 1.0 --presend-live-wf1-k 3 --presend-live-wf1-active-try off --presend-live-wf1-exit-slots 2 --presend-live-wf1-cu-limit 110000 \
 --presend-live-wf1-max-positions 1 --presend-live-wf1-max-fills 20 \
 --presend-live-wf1-fee-budget-sol 0.3 --presend-live-wf1-loss-cap-sol 0.5 --presend-live-wf1-lanes <lanes that passed>
 ```

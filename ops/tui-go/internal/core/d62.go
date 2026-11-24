@@ -43,6 +43,8 @@ type d62WF1 struct {
 	probeDone                        bool
 	probeFmt                         string
 	probeSeen                        []string
+	probeStop                        bool
+	probeLoaded                      float64
 	end                              map[string]any
 }
 
@@ -167,6 +169,8 @@ func (D *D52Acc) d62Feed(ev string, line []byte) bool {
 			w.probe[name] = &d62Lane{sent: n(m, "sent"), ackOK: n(m, "ack_ok"), refused: n(m, "refused"), landed: n(m, "landed_guard"), other: n(m, "landed_other"), unseen: n(m, "unseen"), fees: n(m, "fees"), chainUnseen: n(m, "on_chain_unseen")}
 		}
 		w.probeSeen = nil
+		w.probeStop, _ = o["stop"].(bool)
+		w.probeLoaded = n(o, "loaded_data_limit")
 		if a, ok := o["lanes_seen"].([]any); ok {
 			for _, x := range a {
 				if z, ok := x.(string); ok {
@@ -351,6 +355,11 @@ func (D *D52Acc) secWF1Live() *D43Section {
 		}
 		if w.probeDone {
 			s.Pre = append(s.Pre, len(s.Lines))
+			if w.probeStop {
+				s.Tones[len(s.Lines)] = "neg"
+				s.Lines = append(s.Lines, "  STOP: probe tries landed with ANOTHER result than guard error 1 (see other result; loaded-data limit "+icf(w.probeLoaded)+" B): do not go live")
+				s.Pre = append(s.Pre, len(s.Lines))
+			}
 			if len(w.probeSeen) == 0 {
 				s.Tones[len(s.Lines)] = "neg"
 				s.Lines = append(s.Lines, "  THE ENGINE SAW NO PROBE TRY LAND: WF1 live is REFUSED in this run")
