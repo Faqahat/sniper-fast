@@ -69,6 +69,13 @@
 // THE CATCH RATE (SPEC 9.7) = fills on in-band +30 triggers / in-band +30 triggers on armed tokens while live; the status line
 // and run_end carry it next to the paper's break-even for the size, tries and failed-try fee in use.
 //
+// THE HARD SAFETIES (11-24, after the r108 probe: 20 of 20 tries landed, the engine saw none, because that probe named no account
+// the engine's feeds subscribe to): (1) "live" is REFUSED unless a lane probe of THIS run ended with a try the ENGINE saw land; WF1
+// uses only the lanes it saw landing; a probe try the engine did not see is looked up on chain (RPC) and reported as "on chain
+// but not seen". (2) Watchdogs take WF1 back to LOG: 12 acked tries in a row never seen (tries_unseen); an ended window whose
+// token-account check is not back in 120 s (window_unverified); a balance in our account no seen fill explains (unseen_fill; the
+// engine's orphan handling sells it). (3) The engine's confirmed read of our token account runs after EVERY window with a try sent.
+//
 // THE LANE PROBE (built, NOT run by any default): --presend-live-wf1-lane-probe N (1..20) with the second flag
 // --presend-live-wf1-lane-probe-confirm fees-only sends, once the run is up, N transactions through EACH pre-send lane, 1.5 s
 // apart, in the try's format and size class: our guard with 40 accounts that do not exist, T = u64::MAX and last valid slot 0
@@ -93,7 +100,9 @@ const IDS: usize = 8192;
 /// armed (token, slot) stories kept for the catch records (a trigger's record comes 3 slots after it)
 const SLOT_KEEP: u64 = 64;
 /// a probe try not seen landed after this is "unseen" (its blockhash is long gone)
-const PROBE_UNSEEN: Duration = Duration::from_secs(90);
+const PROBE_UNSEEN: Duration = Duration::from_secs(45);
+/// ... and the chain's answer about it is waited for this long
+const PROBE_RPC_WAIT: Duration = Duration::from_secs(30);
 const PROBE_GAP: Duration = Duration::from_millis(1_500);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -243,14 +252,23 @@ pub struct Wf1Sh {
     pub sent: AtomicU64, pub dry: AtomicU64,
     pub skips: Mutex<FxHashMap<&'static str, u64>>,
     pub cu_limit: Option<u32>, pub cu_price: Option<u64>, pub tip: Option<u64>, pub lanes: Option<Vec<String>>,
+    /// THE LANES THE ENGINE ITSELF SAW A PROBE TRY LAND ON in this run (None: no lane probe has ended: no lane may be used)
+    pub seen: Mutex<Option<FxHashSet<String>>>,
 }
 impl Wf1Sh {
     pub fn new(c: &LiveCfg) -> Wf1Sh {
         Wf1Sh { live: AtomicBool::new(false), open_pos: AtomicU64::new(0), max_pos: AtomicU64::new(c.v.max_positions), max_tries: AtomicU64::new(c.v.max_tries), tps: Mutex::new(bucket(c.v.tps)), sent: AtomicU64::new(0),
-            dry: AtomicU64::new(0), skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone() }
+            dry: AtomicU64::new(0), skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone(), seen: Mutex::new(None) }
     }
     pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap().entry(why).or_default() += 1; }
-    pub fn lane_ok(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) }
+    /// a lane WF1 may use: one of its own lanes (when named) AND one the engine saw a probe try land on in this run
+    pub fn lane_ok(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) && self.seen.lock().unwrap().as_ref().is_some_and(|s| s.contains(name)) }
+    /// the probe's own lanes: WF1's named lanes (the probe is what fills `seen`)
+    pub fn lane_named(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) }
+    pub fn seen_lanes(&self) -> Option<Vec<String>> { self.seen.lock().unwrap().as_ref().map(|s| { let mut v: Vec<String> = s.iter().cloned().collect(); v.sort(); v }) }
+    /// tests: as if a lane probe had ended with landings seen on `lanes`
+    #[cfg(test)]
+    pub fn test_seen(&self, lanes: &[&str]) { *self.seen.lock().unwrap() = Some(lanes.iter().map(|s| s.to_string()).collect()); }
     /// a try's (CU limit, CU price, tip): WF1's own values over the run's pre-send recipe (the lane's tip account always)
     pub fn fee(&self, cu_limit: u32, cu_price: u64, run_tip: Option<u64>, path_tip: Option<(Pk, u64)>) -> (u32, u64, Option<(Pk, u64)>) {
         (self.cu_limit.unwrap_or(cu_limit), self.cu_price.unwrap_or(cu_price), path_tip.map(|(a, l)| (a, self.tip.unwrap_or(run_tip.unwrap_or(l)))))
@@ -431,8 +449,11 @@ struct Stats {
     cmp_n: u64, cmp_live: i64, cmp_paper: i64,
 }
 
+type PSt = ([u8; 64], std::result::Result<Option<(u64, bool)>, String>);
 /// one lane probe try
-struct PTry { lane: String, j: u64, t_send: u64, at: Instant, slot: u64, bytes: usize, ack: Option<(Option<u16>, f64, String)>, done: bool }
+struct PTry { lane: String, j: u64, t_send: u64, at: Instant, slot: u64, bytes: usize, ack: Option<(Option<u16>, f64, String)>, done: bool,
+    /// not seen by the feed in time: the chain was asked for its status (when)
+    asked: Option<Instant> }
 /// the lane probe's state (None: no probe was asked for)
 pub struct Probe {
     pub n: u64,
@@ -440,8 +461,12 @@ pub struct Probe {
     next: (usize, u64), last: Option<Instant>,
     tries: FxHashMap<[u8; 64], PTry>,
     ack_tx: crossbeam_channel::Sender<([u8; 64], Option<u16>, f64, String)>, ack_rx: crossbeam_channel::Receiver<([u8; 64], Option<u16>, f64, String)>,
-    /// per lane: sent, acked 2xx, refused (before or by the endpoint), landed (failed at the guard as planned), landed otherwise, unseen, fees
-    pub per: std::collections::BTreeMap<String, [u64; 7]>,
+    /// per lane: sent, acked 2xx, refused (before or by the endpoint), LANDED AND SEEN BY THE ENGINE (failed at the guard as planned),
+    /// seen with another result, unseen (by the engine), fees, ON CHAIN per RPC but NOT seen by the engine
+    pub per: std::collections::BTreeMap<String, [u64; 8]>,
+    /// the chain's answer about a try the engine did not see: (signature, Some((slot, landed ok)) | None = not on chain | Err)
+    st_tx: crossbeam_channel::Sender<PSt>,
+    st_rx: crossbeam_channel::Receiver<PSt>,
     pub finished: bool,
     seed: u64,
 }
@@ -468,6 +493,12 @@ pub struct Live {
     rz_tx: crossbeam_channel::Sender<(u64, i64)>, rz_rx: crossbeam_channel::Receiver<(u64, i64)>,
     st: Stats,
     pub probe: Option<Probe>,
+    /// WATCHDOGS: acked tries in a row the engine never saw; ended windows whose token-account check has not come back; a balance a
+    /// check found that no seen fill explains (window, tokens)
+    pub unseen_run: u64, pending: FxHashMap<u64, Instant>, unseen_fill: Option<(u64, u64)>,
+    pub checks_ok: u64,
+    /// tests: seconds added to the pending checks' age
+    pub test_age_s: u64,
     handle: Option<tokio::runtime::Handle>,
     started: bool,
     /// the wallets on the list in use (set at the open)
@@ -481,10 +512,25 @@ impl Live {
         let (rz_tx, rz_rx) = crossbeam_channel::unbounded();
         let on = Arc::new(AtomicBool::new(false));
         (Live { cfg: cfg.clone(), v: cfg.v, live: false, latch: None, live_since: None, test_live_min: 0, sh: Arc::new(Wf1Sh::new(cfg)), on: on.clone(), rx, wins: FxHashMap::default(), by_mint: FxHashMap::default(),
-            ids: FxHashMap::default(), ids_q: VecDeque::new(), slots: FxHashMap::default(), slots_q: VecDeque::new(), stretches: Vec::new(), fr: FxHashMap::default(), rz_tx, rz_rx, st: Stats::default(), probe: None,
+            ids: FxHashMap::default(), ids_q: VecDeque::new(), slots: FxHashMap::default(), slots_q: VecDeque::new(), stretches: Vec::new(), fr: FxHashMap::default(), rz_tx, rz_rx, st: Stats::default(), probe: None, unseen_run: 0, pending: FxHashMap::default(), unseen_fill: None, checks_ok: 0, test_age_s: 0,
             handle: tokio::runtime::Handle::try_current().ok(), started: false, n_list: 0 }, on, tx)
     }
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
+    /// tests: a lane probe try as sent on `lane` (the probe's state is made when there is none)
+    #[cfg(test)]
+    pub fn test_probe_try(&mut self, sig: [u8; 64], lane: &str) {
+        if self.probe.is_none() {
+            let (ack_tx, ack_rx) = crossbeam_channel::unbounded();
+            let (st_tx, st_rx) = crossbeam_channel::unbounded();
+            self.probe = Some(Probe { n: 1, lanes: Vec::new(), next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed: 1 });
+        }
+        let p = self.probe.as_mut().unwrap();
+        p.per.entry(lane.to_string()).or_default()[0] += 1;
+        p.tries.insert(sig, PTry { lane: lane.to_string(), j: 1, t_send: 0, at: Instant::now(), slot: 1, bytes: 2_148, ack: Some((Some(200), 1.0, String::new())), done: false, asked: None });
+    }
+    /// tests: the probe tries still open are older by `secs`
+    #[cfg(test)]
+    pub fn test_probe_age(&mut self, secs: u64) { if let Some(p) = self.probe.as_mut() { for t in p.tries.values_mut() { t.at = Instant::now() - Duration::from_secs(secs); if let Some(a) = t.asked.as_mut() { *a = Instant::now() - Duration::from_secs(secs); } } } }
     /// tests: the realized task's end
     #[cfg(test)]
     pub fn rz_test(&self) -> crossbeam_channel::Sender<(u64, i64)> { self.rz_tx.clone() }
@@ -509,6 +555,10 @@ impl Live {
     /// the budget reached now, if any
     pub fn budget_hit(&self) -> Option<(&'static str, String)> {
         let v = &self.v;
+        // THE WATCHDOGS (11-24): the engine must SEE what its tries do
+        if self.unseen_run >= UNSEEN_RUN_MAX { return Some(("tries_unseen", format!("{} acked WF1 tries in a row were never seen landing or failing: the engine may be blind to its own tries", self.unseen_run))); }
+        if let Some(w) = self.pending.iter().find(|(_, t)| t.elapsed() + Duration::from_secs(self.test_age_s) >= WINDOW_CHECK_MAX).map(|(w, _)| *w) { return Some(("window_unverified", format!("window {w}: our token account was not confirmed empty {} s after the window ended", WINDOW_CHECK_MAX.as_secs()))); }
+        if let Some((w, n)) = self.unseen_fill { return Some(("unseen_fill", format!("window {w}: {n} tokens in our account that no fill the engine saw explains (it is sold as an orphan)"))); }
         if self.st.fills >= v.max_fills { return Some(("max_fills", format!("{} fills >= {}", self.st.fills, v.max_fills))); }
         if self.st.fee_failed >= v.fee_budget { return Some(("fee_budget", format!("failed-try fees {:.6} SOL >= {:.6}", self.st.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9))); }
         let loss = -(self.st.realized.min(self.st.est));
@@ -622,17 +672,23 @@ impl PsLive {
         let mut held: Option<&'static str> = None;
         if asked == M3::Live {
             if l.cfg.guard.is_none() { held = Some("no_guard_program"); }
+            // THE HARD SAFETY (11-24): a lane probe of THIS run must have ended with a landing SEEN BY THE ENGINE on at least one lane
+            else if l.sh.seen.lock().unwrap().is_none() { held = Some(if l.probe.is_some() { "lane_probe_running" } else { "no_lane_probe" }); }
+            else if l.sh.seen.lock().unwrap().as_ref().is_some_and(|s| s.is_empty()) { held = Some("lane_probe_saw_nothing"); }
             else if first { held = Some("start"); }
             else if let Some(why) = l.latch { held = Some(why); }
             if held.is_some() { want = if was == M3::Live { M3::Log } else { was }; }
         }
-        if let Some(l) = self.wf1l.as_mut() { if asked != M3::Live { l.latch = None; } else if first && l.cfg.guard.is_some() { l.latch = Some("start"); } }
+        if let Some(l) = self.wf1l.as_mut() { if asked != M3::Live { l.latch = None; } else if first && held == Some("start") { l.latch = Some("start"); } }
         if let Some(why) = held {
             // (said every time the file asks for it: the reader only comes here when the file changed)
             {
                 self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": KEY, "err": format!("live held ({why})"), "kept": want.s(), "path": path, "dip62": true, "t": now}));
-                self.line(format!("  PRESEND LIVE LEDGER MODES dip62: \"{KEY}\": \"live\" is {} at {} ({})", if why == "no_guard_program" { "REFUSED" } else { "HELD" }, want.s(), match why {
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip62: \"{KEY}\": \"live\" is {} at {} ({})", if matches!(why, "no_guard_program" | "no_lane_probe" | "lane_probe_running" | "lane_probe_saw_nothing") { "REFUSED" } else { "HELD" }, want.s(), match why {
                     "no_guard_program" => "no --presend-live-wf1-guard-program: WF1 cannot send without its guard".to_string(),
+                    "no_lane_probe" => "this run has no lane probe: WF1 goes live only after a probe of THIS run (--presend-live-wf1-lane-probe N --presend-live-wf1-lane-probe-confirm fees-only) ended with a try the ENGINE saw land".to_string(),
+                    "lane_probe_running" => "the lane probe has not ended yet: write \"log\", then \"live\" again after its DONE line".to_string(),
+                    "lane_probe_saw_nothing" => "the lane probe ended and the engine saw NO probe try land: it would not see its own WF1 tries either".to_string(),
                     "start" => "it was in the control file when the run started: write \"log\", then \"live\" again to go live".to_string(),
                     b => format!("the {b} budget tripped: raise that budget's key, write \"log\", then \"live\"") }));
             }
@@ -670,7 +726,7 @@ impl PsLive {
         let Some((why, what)) = l.budget_hit() else { return };
         let v = l.v;
         let (fills, fee, rz, est, sent) = (l.st.fills, l.st.fee_failed, l.st.realized, l.st.est, l.sh.sent.load(Ordering::Relaxed));
-        if let Some(l) = self.wf1l.as_mut() { l.latch = Some(why); l.st.trips += 1; }
+        if let Some(l) = self.wf1l.as_mut() { l.latch = Some(why); l.st.trips += 1; match why { "tries_unseen" => l.unseen_run = 0, "unseen_fill" => l.unseen_fill = None, "window_unverified" => l.pending.clear(), _ => {} } }
         self.rec(serde_json::json!({"ev": "presend_live_wf1_budget", "kind": "wf1", "budget": why, "what": what, "fills": fills, "fee_failed": fee, "realized": rz, "realized_est": est, "tries": sent, "limits": v.json(),
             "t": arbx::feeds::clock::now_ns()}));
         self.line(format!("  PRESEND LIVE WF1 BUDGET REACHED ({why}: {what}): WF1 goes back to LOG by itself; open WF1 positions finish their exit. To continue: raise that budget's key, write \"{KEY}\": \"log\", then \"live\""));
@@ -850,6 +906,8 @@ impl PsLive {
         let s = l.ids.get_mut(&id)?;
         s.end = Some(why);
         *l.st.ends.entry(why).or_default() += 1;
+        // (the engine reads our token account after EVERY window with a try sent: the watchdog waits for that answer)
+        if s.sent > 0 { l.pending.insert(id, Instant::now()); }
         Some(serde_json::json!({"armed": [s.first_slot, s.last_slot], "slots": s.slots, "end": why, "sent": s.sent}))
     }
 
@@ -865,12 +923,31 @@ impl PsLive {
 
     /// resolve(): a WF1 try's result (its own counts, by guard error class)
     pub(super) fn wf1l_resolved(&mut self, att: &Att, res: &str) {
+        // the watchdog's count: a try the lane ACKED that the engine never saw (any seen result ends the run of them)
+        self.wf1l_seen_note(res != "unseen", pl::ack_of(att.tag).is_some_and(|a| (200..300).contains(&a.0)));
         let Some(l) = self.wf1l.as_mut() else { return };
         *l.st.landed.entry(res.to_string()).or_default() += 1;
         let c = l.st.per_path.entry(att.path.clone()).or_default();
         if res == "ok" { c[1] += 1; } else if res != "unseen" { c[2] += 1; }
         if let Some(s) = l.ids.get_mut(&att.w) { *s.results.entry(res.to_string()).or_default() += 1; }
         if let Some(x) = l.slots.get_mut(&(att.mint, att.slot)) { *x.results.entry(res.to_string()).or_default() += 1; }
+    }
+
+    pub(super) fn wf1l_seen_note(&mut self, seen: bool, acked: bool) {
+        let Some(l) = self.wf1l.as_mut() else { return };
+        if seen { l.unseen_run = 0; } else if acked { l.unseen_run += 1; }
+        if l.unseen_run >= UNSEEN_RUN_MAX { self.wf1l_budget_check(); }
+    }
+
+    /// on_window_read: the confirmed read of our token account after window `w` ended (`tokens` there; `explained`: a position, the
+    /// reactive bot or an UNSOLD retry holds them). Zero / explained = verified; else an UNSEEN FILL: WF1 goes back to LOG (the
+    /// engine's orphan handling sells it)
+    pub(super) fn wf1l_window_read(&mut self, w: u64, tokens: u64, explained: bool) {
+        let Some(l) = self.wf1l.as_mut() else { return };
+        if l.pending.remove(&w).is_none() && !l.is_win(w) { return; }
+        if tokens == 0 || explained { l.checks_ok += 1; return; }
+        l.unseen_fill = Some((w, tokens));
+        self.wf1l_budget_check();
     }
 
     /// on_arrival: a landed FAILED WF1 try's fee (WF1's own budget; never the run's 24 h fee budget)
@@ -981,10 +1058,11 @@ impl PsLive {
         let Some(l) = self.wf1l.as_mut() else { return };
         if l.cfg.probe == 0 || l.cfg.guard.is_none() { return; }
         let mut seen: FxHashSet<String> = FxHashSet::default();
-        let lanes: Vec<Arc<send::Path>> = lanes.into_iter().filter(|p| l.sh.lane_ok(&p.name) && seen.insert(p.name.clone())).collect();
+        let lanes: Vec<Arc<send::Path>> = lanes.into_iter().filter(|p| l.sh.lane_named(&p.name) && seen.insert(p.name.clone())).collect();
         let (ack_tx, ack_rx) = crossbeam_channel::unbounded();
         let seed = arbx::feeds::clock::now_ns();
-        l.probe = Some(Probe { n: l.cfg.probe, lanes, next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), finished: false, seed });
+        let (st_tx, st_rx) = crossbeam_channel::unbounded();
+        l.probe = Some(Probe { n: l.cfg.probe, lanes, next: (0, 0), last: None, tries: FxHashMap::default(), ack_tx, ack_rx, per: Default::default(), st_tx, st_rx, finished: false, seed });
     }
 
     /// the probe try's bytes for lane `p` (pure but for the key: unit-tested): the guard that can only fail + the lane's tip
@@ -1010,6 +1088,7 @@ impl PsLive {
     /// tick: the next probe try when its time has come; the acks; the unseen ones; the summary when all are resolved
     fn wf1l_probe_tick(&mut self) {
         let (user, key, dry, run_price, run_tip) = (self.user, self.key.clone(), self.cfg.dry, self.cfg.cu_price, self.cfg.tip);
+        let rpc = self.rpc.clone();
         let slot = self.sh.cur_slot();
         let Some(l) = self.wf1l.as_mut() else { return };
         let (cfg, handle) = (l.cfg.clone(), l.handle.clone());
@@ -1041,7 +1120,7 @@ impl PsLive {
                             r["sig"] = bs58::encode(&sig).into_string().into(); r["bytes"] = raw.len().into();
                             if dry || handle.is_none() { r["what"] = "dry".into(); } else {
                                 c[0] += 1;
-                                p.tries.insert(sig, PTry { lane: lane.name.clone(), j: j + 1, t_send: arbx::feeds::clock::now_ns(), at: Instant::now(), slot, bytes: raw.len(), ack: None, done: false });
+                                p.tries.insert(sig, PTry { lane: lane.name.clone(), j: j + 1, t_send: arbx::feeds::clock::now_ns(), at: Instant::now(), slot, bytes: raw.len(), ack: None, done: false, asked: None });
                                 let (tx, lp) = (p.ack_tx.clone(), lane.clone());
                                 if let Some(h) = handle.as_ref() { h.spawn(async move {
                                     let t = Instant::now();
@@ -1056,20 +1135,55 @@ impl PsLive {
                 }
             }
         }
-        // the unseen ones
-        for (sig, t) in p.tries.iter_mut().filter(|(_, t)| !t.done && t.at.elapsed() >= PROBE_UNSEEN) {
-            t.done = true;
-            p.per.entry(t.lane.clone()).or_default()[5] += 1;
-            recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe", "kind": "wf1", "what": "unseen", "lane": t.lane, "n": t.j, "sig": bs58::encode(sig).into_string(), "bytes": t.bytes, "sent_slot": t.slot,
-                "ack": t.ack.as_ref().map(|a| serde_json::json!({"status": a.0, "ms": a.1, "reply": a.2})), "t": arbx::feeds::clock::now_ns()}));
+        // THE UNSEEN ONES: not seen by the engine's feeds in time -> THE CHAIN IS ASKED (getSignatureStatuses with history): a try that is
+        // on chain although the engine never saw it means the engine is BLIND to these transactions on that lane
+        let ask: Vec<[u8; 64]> = p.tries.iter().filter(|(_, t)| !t.done && t.asked.is_none() && t.at.elapsed() >= PROBE_UNSEEN).map(|(s, _)| *s).collect();
+        if !ask.is_empty() {
+            for s in &ask { if let Some(t) = p.tries.get_mut(s) { t.asked = Some(Instant::now()); } }
+            match handle.as_ref() {
+                Some(h) => { let tx = p.st_tx.clone(); let rpc = rpc.clone(); h.spawn(async move {
+                    let ss: Vec<String> = ask.iter().map(|s| bs58::encode(s).into_string()).collect();
+                    match rpc.call("getSignatureStatuses", serde_json::json!([ss, {"searchTransactionHistory": true}])).await {
+                        Ok(v) => { let a = v["value"].as_array().cloned().unwrap_or_default();
+                            for (i, s) in ask.iter().enumerate() { let x = a.get(i).filter(|x| !x.is_null()).map(|x| (x["slot"].as_u64().unwrap_or(0), x["err"].is_null())); let _ = tx.send((*s, Ok(x))); } }
+                        Err(e) => { for s in &ask { let _ = tx.send((*s, Err(format!("{e:#}").chars().take(120).collect()))); } }
+                    }
+                }); }
+                None => { for s in &ask { let _ = p.st_tx.send((*s, Err("no runtime".into()))); } }
+            }
         }
+        let mut done: Vec<PSt> = p.st_rx.try_iter().collect();
+        for (s, _) in p.tries.iter().filter(|(_, t)| !t.done && t.asked.is_some_and(|a| a.elapsed() >= PROBE_RPC_WAIT)) { if !done.iter().any(|d| d.0 == *s) { done.push((*s, Err("no answer from the RPC".into()))); } }
+        for (sig, st) in done {
+            let Some(t) = p.tries.get_mut(&sig) else { continue };
+            if t.done { continue; }
+            t.done = true;
+            let c = p.per.entry(t.lane.clone()).or_default();
+            c[5] += 1;
+            let on_chain = matches!(st, Ok(Some(_)));
+            if on_chain { c[7] += 1; }
+            recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe", "kind": "wf1", "what": if on_chain { "unseen_but_on_chain" } else { "unseen" }, "lane": t.lane, "n": t.j, "sig": bs58::encode(&sig).into_string(), "bytes": t.bytes,
+                "sent_slot": t.slot, "chain": match &st { Ok(Some((slot, ok))) => serde_json::json!({"slot": slot, "ok": ok}), Ok(None) => serde_json::json!("not on chain"), Err(e) => serde_json::json!({"err": e}) },
+                "ack": t.ack.as_ref().map(|a| serde_json::json!({"status": a.0, "ms": a.1, "reply": a.2})), "t": arbx::feeds::clock::now_ns()}));
+            if on_chain { lines.push(format!("  WF1 LANE PROBE {} #{}: ON CHAIN (slot {}) BUT NOT SEEN BY THE ENGINE: the engine's feeds are blind to this transaction", t.lane, t.j, st.ok().flatten().map_or(0, |x| x.0))); }
+        }
+        let mut seen_now: Option<FxHashSet<String>> = None;
         if (p.next.1 >= p.n || p.lanes.is_empty()) && p.tries.values().all(|t| t.done) {
             p.finished = true;
-            let per: serde_json::Value = serde_json::Value::Object(p.per.iter().map(|(k, c)| (k.clone(), serde_json::json!({"sent": c[0], "ack_ok": c[1], "refused": c[2], "landed_guard": c[3], "landed_other": c[4], "unseen": c[5], "fees": c[6]}))).collect());
-            recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe_done", "kind": "wf1", "format": if cfg.legacy { "legacy" } else { "v1" }, "tries_per_lane": p.n, "lanes": per, "t": arbx::feeds::clock::now_ns()}));
-            lines.push(format!("DIP62 WF1 LANE PROBE DONE ({}): {}", if cfg.legacy { "legacy" } else { "v1" }, p.per.iter().map(|(k, c)| format!("{k}: sent {} ack-ok {} refused {} LANDED {} (other result {}) unseen {} fees {} lamports", c[0], c[1], c[2], c[3], c[4], c[5], c[6]))
+            let seen: FxHashSet<String> = p.per.iter().filter(|(_, c)| c[3] >= 1).map(|(k, _)| k.clone()).collect();
+            let blind: Vec<String> = p.per.iter().filter(|(_, c)| c[7] >= 1).map(|(k, c)| format!("{k} ({})", c[7])).collect();
+            let per: serde_json::Value = serde_json::Value::Object(p.per.iter().map(|(k, c)| (k.clone(), serde_json::json!({"sent": c[0], "ack_ok": c[1], "refused": c[2], "landed_guard": c[3], "landed_other": c[4], "unseen": c[5], "fees": c[6],
+                "on_chain_unseen": c[7]}))).collect());
+            let mut sv: Vec<String> = seen.iter().cloned().collect(); sv.sort();
+            recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe_done", "kind": "wf1", "format": if cfg.legacy { "legacy" } else { "v1" }, "tries_per_lane": p.n, "lanes": per, "lanes_seen": sv, "live_possible": !sv.is_empty(),
+                "t": arbx::feeds::clock::now_ns()}));
+            lines.push(format!("DIP62 WF1 LANE PROBE DONE ({}): {}", if cfg.legacy { "legacy" } else { "v1" }, p.per.iter().map(|(k, c)| format!("{k}: sent {} ack-ok {} refused {} LANDED+SEEN {} (other result {}) unseen {} (of them ON CHAIN per RPC {}) fees {} lamports", c[0], c[1], c[2], c[3], c[4], c[5], c[7], c[6]))
                 .collect::<Vec<_>>().join(" | ")));
+            lines.push(if sv.is_empty() { format!("DIP62 WF1 LANE PROBE: THE ENGINE SAW NO PROBE TRY LAND: WF1 LIVE STAYS REFUSED in this run{}", if blind.is_empty() { String::new() } else { format!(" | ON CHAIN BUT NOT SEEN: {} = the engine is BLIND to its own transactions there", blind.join(", ")) }) }
+                else { format!("DIP62 WF1 LANE PROBE: lanes the engine SAW landing: {} (WF1 live may use these and only these){}", sv.join(", "), if blind.is_empty() { String::new() } else { format!(" | ON CHAIN BUT NOT SEEN on: {} [WARNING]", blind.join(", ")) }) });
+            seen_now = Some(seen);
         }
+        if let (Some(sn), Some(l)) = (seen_now, self.wf1l.as_ref()) { *l.sh.seen.lock().unwrap() = Some(sn); }
         for r in recs { self.rec(r); }
         for s in lines { self.line(s); }
     }
@@ -1137,11 +1251,11 @@ impl PsLive {
         let (Some(d), Some(l)) = (self.wf1.as_ref(), self.wf1l.as_ref()) else { return String::new() };
         let (s, v) = (&l.st, &l.v);
         let be = l.break_even((self.cfg.cu_limit, self.cfg.cu_price));
-        format!(" | WF1 LIVE {}{}: size {:.3} SOL k {}{} {} | plans {} armed {} moved-on {} (now {}/{}) not-armed {{{}}} ends {{{}}} | tries sent {}/{} dry {} not-sent {{{}}} results {:?} | fills {}/{} positions now {}/{} exits {{{}}} closed {} unsold {} | failed-try fees {:.6}/{:.6} SOL, fill fees {:.6}, tips {:.6} | realized {:+.6} SOL over {} ({} wins; estimate {:+.6}), loss cap {:.3}{} | CATCH RATE +30: {} of {} = {} (break-even {:.0}% PAPER, go-on line {:.0}%; needs 300 triggers) | covered {} carried {} | list {} wallets built {:.1} h ago | +15: {} of {} | live vs paper on {} filled triggers: {:+.4} vs {:+.4} SOL | budget trips {}{}{}",
+        format!(" | WF1 LIVE {}{}: size {:.3} SOL k {}{} {} | plans {} armed {} moved-on {} (now {}/{}) not-armed {{{}}} ends {{{}}} | tries sent {}/{} dry {} not-sent {{{}}} results {:?} | fills {}/{} positions now {}/{} exits {{{}}} closed {} unsold {} | failed-try fees {:.6}/{:.6} SOL, fill fees {:.6}, tips {:.6} | realized {:+.6} SOL over {} ({} wins; estimate {:+.6}), loss cap {:.3}{} | CATCH RATE +30: {} of {} = {} (break-even {:.0}% PAPER, go-on line {:.0}%; needs 300 triggers) | covered {} carried {} | list {} wallets built {:.1} h ago | lanes seen landing {} | windows verified empty {} (waiting {}) unseen run {} | +15: {} of {} | live vs paper on {} filled triggers: {:+.4} vs {:+.4} SOL | budget trips {}{}{}",
             l.mode(d.mode).s().to_uppercase(), l.latch.map(|w| format!(" (held: {w})")).unwrap_or_default(), v.size as f64 / 1e9, v.k, if v.active == 1 { "+active" } else { "" }, if l.cfg.legacy { "LEGACY" } else { "v1" }, s.plans, s.armed, s.updates, l.wins.len(), v.max_windows,
             sorted(&s.skips), sorted(&s.ends), l.sh.sent.load(Ordering::Relaxed), v.max_tries, l.sh.dry.load(Ordering::Relaxed), sorted(&l.sh.skips.lock().unwrap()), s.landed, s.fills, v.max_fills, l.sh.open_pos.load(Ordering::Relaxed),
             v.max_positions, sorted(&s.exits), s.closed, s.unsold, s.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9, s.fee_fills as f64 / 1e9, s.tips as f64 / 1e9, s.realized as f64 / 1e9, s.realized_n, s.wins, s.est as f64 / 1e9,
-            v.loss_cap as f64 / 1e9, if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, s.filled30, s.in30, pct_s(s.filled30, s.in30), be * 100.0, be * 100.0 + 10.0, s.cov30, s.carried30, l.n_list, d.list_age_h(), s.filled15, s.in15,
+            v.loss_cap as f64 / 1e9, if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, s.filled30, s.in30, pct_s(s.filled30, s.in30), be * 100.0, be * 100.0 + 10.0, s.cov30, s.carried30, l.n_list, d.list_age_h(), l.sh.seen_lanes().map_or("NONE (no probe ended)".to_string(), |v| if v.is_empty() { "NONE".to_string() } else { v.join("+") }), l.checks_ok, l.pending.len(), l.unseen_run, s.filled15, s.in15,
             s.cmp_n, s.cmp_live as f64 / 1e9, s.cmp_paper as f64 / 1e9, s.trips, if s.ctl_errors > 0 { format!(" (control errors {})", s.ctl_errors) } else { String::new() },
             l.probe.as_ref().map(|p| format!(" | lane probe {}: {} of {} per lane sent", if p.finished { "DONE" } else { "running" }, p.next.1.min(p.n), p.n)).unwrap_or_default())
     }
@@ -1163,7 +1277,7 @@ impl PsLive {
             "catch": {"triggers": s.trig, "in15": s.in15, "in30": s.in30, "covered30": s.cov30, "carried30": s.carried30, "filled30": s.filled30, "filled15": s.filled15, "filled_out_of_band": s.filled_out,
                 "catch_30_pct": pct(s.filled30, s.in30), "catch_15_pct": pct(s.filled15, s.in15), "break_even_30_pct": (be * 1e4).round() / 1e2, "go_on_pct": (be * 1e4).round() / 1e2 + 10.0, "gate_triggers": 300,
                 "gate": if s.in30 < 300 { "not enough triggers" } else if pct(s.filled30, s.in30).unwrap_or(0.0) >= be * 100.0 + 10.0 { "PASS" } else { "FAIL" }},
-            "live_vs_paper": {"n": s.cmp_n, "live": s.cmp_live, "paper_scaled": s.cmp_paper}, "budget_trips": s.trips, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors,
+            "live_vs_paper": {"n": s.cmp_n, "live": s.cmp_live, "paper_scaled": s.cmp_paper}, "lanes_seen": l.sh.seen_lanes(), "windows_verified": l.checks_ok, "windows_unverified": l.pending.len(), "budget_trips": s.trips, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors,
             "lane_probe": l.probe.as_ref().map(|p| serde_json::json!({"tries_per_lane": p.n, "finished": p.finished, "lanes": p.per.iter().map(|(k, c)| (k.clone(), serde_json::json!(c))).collect::<serde_json::Map<_, _>>()}))}))
     }
 
@@ -1175,6 +1289,10 @@ impl PsLive {
     }
 }
 
+/// watchdog: this many ACKED tries in a row never seen (landed or failed) by the engine -> WF1 back to LOG
+pub const UNSEEN_RUN_MAX: u64 = 12;
+/// watchdog: an ended window's token-account check (the engine's confirmed read) must be back within this
+pub const WINDOW_CHECK_MAX: Duration = Duration::from_secs(120);
 /// live arming stops when the list in use was built longer ago than this (SPEC 2: 30 hours)
 pub const LIST_MAX_AGE_H: f64 = 30.0;
 /// a probe try's CU limit (the guard uses ~900, the tip transfer 150)

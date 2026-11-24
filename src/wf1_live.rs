@@ -152,13 +152,17 @@ pub fn try_ixs_v1(user: Pk, l: &Launch, spend: u64, min_out: u64, guard: Ix, tip
 
 /// A LANE PROBE's instructions (never a fill: there is NO buy in it): the guard with `n_watched` accounts that do not exist + `pad`
 /// more read-only accounts, T = u64::MAX and last valid slot 0 (it fails with error 1; were error 1 ever passed it would fail with
-/// 2), then one tip transfer (reverted with the failed transaction). The keys are derived from `seed` (unique per probe try)
+/// 2), then one tip transfer (reverted with the failed transaction). The keys are derived from `seed` (unique per probe try).
+/// THE PUMP PROGRAM'S ADDRESS IS ONE OF THE PADDING ACCOUNTS (read-only, never invoked): the engine's executed / shred feeds deliver
+/// only transactions that NAME an account they subscribe to (the pump program), as every real try does. The first probe (r108, 11-24)
+/// had no such account: all 20 tries landed on chain and the engine saw none. With it the probe travels the same feed path as a try.
 pub fn probe_ixs(user: Pk, program: Pk, seed: u64, n_watched: usize, pad: usize, tip: Option<(Pk, u64)>) -> (Vec<Ix>, pl::Roles) {
     use sha2::Digest;
     let key = |i: usize| -> Pk { let mut h = sha2::Sha256::new(); h.update(b"wf1-lane-probe"); h.update(seed.to_le_bytes()); h.update((i as u64).to_le_bytes()); h.finalize().into() };
     let watched: Vec<Pk> = (0..n_watched.clamp(1, MAX_N)).map(key).collect();
     let mut g = guard_ix(program, 0, u64::MAX, u64::MAX, &watched, None, None).expect("1..=40 watched");
-    for i in 0..pad { g.accounts.push(Meta { key: key(1_000 + i), signer: false, writable: false }); }
+    g.accounts.push(Meta { key: *crate::snipe::PUMP, signer: false, writable: false });
+    for i in 1..pad { g.accounts.push(Meta { key: key(1_000 + i), signer: false, writable: false }); }
     let mut v = vec![g];
     let mut r = pl::Roles { guard: Some(0), ..Default::default() };
     if let Some((to, lamports)) = tip { r.tip = Some(1); v.push(build::transfer_ix(user, to, lamports)); }
@@ -403,7 +407,10 @@ mod tests {
         assert_eq!(ixs[0].accounts.len(), 56);
         // another seed: other keys (two probe tries never share a signature's message)
         assert_ne!(probe_ixs([1; 32], [9; 32], 8, 40, 16, None).0[0].accounts[0].key, ixs[0].accounts[0].key);
-        assert!(ixs.iter().all(|ix| ix.program != *crate::snipe::PUMP));
+        assert!(ixs.iter().all(|ix| ix.program != *crate::snipe::PUMP), "the pump program is never INVOKED");
+        // ... but its address is among the guard's ignored extra accounts: the feeds' account filter sees the probe as it sees a try
+        assert!(ixs[0].accounts[40].key == *crate::snipe::PUMP && !ixs[0].accounts[40].writable);
+        assert!(probe_ixs([1; 32], [9; 32], 7, PER_LEGACY, 0, None).0[0].accounts.iter().any(|m| m.key == *crate::snipe::PUMP), "the legacy probe too");
     }
 
     fn launch() -> Launch {
@@ -505,5 +512,101 @@ mod tests {
         assert!((2_050..=2_250).contains(&raw.len()), "{} bytes: the size class of the real try (2,201)", raw.len());
         let (tx, _) = crate::tx::parse_wire(&raw).unwrap();
         assert_eq!(tx.ixs.len(), 2);
+    }
+
+    // ---- REAL v1 TRANSACTIONS (testdata/wf1/v1_real: getTransaction base64 from public mainnet RPC, 11-24): three of OUR lane-probe
+    // tries of r108 (landed, failed with the WF1 code; the engine never saw them), one v1 buy of ApzDDest that FILLED, one that failed.
+    // The base64 is the transaction's WIRE bytes: exactly what the shred / entries feeds decode (tx::scan, tx::parse_wire). The gRPC
+    // feed delivers the same transaction as protobuf fields; the test rebuilds that message from the parsed wire bytes (the provider's
+    // own bytes cannot be fetched from public RPC: that half is a re-encoding) and reads it with the feed's tx_from_pb; the meta parts
+    // (error, fee, log messages) are the RPC's JSON of the same fields.
+    fn real(name: &str) -> (serde_json::Value, Vec<u8>, [u8; 64]) {
+        use base64::Engine as _;
+        let p = format!("{}/testdata/wf1/v1_real/{name}.json", env!("CARGO_MANIFEST_DIR"));
+        let j: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"))).unwrap();
+        let raw = base64::engine::general_purpose::STANDARD.decode(j["result"]["transaction"][0].as_str().unwrap()).unwrap();
+        let sig: [u8; 64] = bs58::decode(j["sig"].as_str().unwrap()).into_vec().unwrap().try_into().unwrap();
+        (j, raw, sig)
+    }
+    fn pb_of(tx: &crate::tx::Tx) -> crate::feeds::grpc::PbTransaction {
+        use crate::feeds::grpc::*;
+        PbTransaction { signatures: vec![tx.sig.to_vec()], message: Some(PbMessage { header: Some(PbHeader { num_required_signatures: tx.num_signers as u32, num_readonly_signed_accounts: tx.num_ro_signed as u32,
+            num_readonly_unsigned_accounts: tx.num_ro_unsigned as u32 }), account_keys: tx.keys.iter().map(|k| k.to_vec()).collect(), recent_blockhash: vec![0; 32],
+            instructions: tx.ixs.iter().map(|i| PbIx { program_id_index: i.program as u32, accounts: i.accounts.clone(), data: i.data.clone() }).collect(), versioned: true, address_table_lookups: vec![],
+            config: Some(PbTxConfig { priority_fee: tx.cu_price_micro, compute_unit_limit: tx.cu_limit, ..Default::default() }) }) }
+    }
+
+    #[test]
+    fn real_v1_probe_txs_decode_and_show_why_the_engine_was_blind() {
+        let prog = crate::tx::pk("CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ");
+        let pump = *crate::snipe::PUMP;
+        for name in ["probe_astralane", "probe_speedlanding", "probe_bolt"] {
+            let (j, raw, sig) = real(name);
+            assert_eq!(j["result"]["version"], 1);
+            // THE WIRE DECODER (shred / entries feeds): the whole transaction, OUR signature (v1 keeps it at the end), our wallet pays
+            let (tx, used) = crate::tx::parse_wire(&raw).expect("parse_wire reads a real v1 transaction");
+            assert_eq!(used, raw.len());
+            assert!(tx.v1 && tx.sig == sig && tx.num_signers == 1, "{name}");
+            let payer = tx.keys[0];
+            assert_eq!(crate::send::first_signature(&raw), j["sig"].as_str().map(String::from));
+            assert_eq!((tx.keys.len(), tx.ixs.len(), tx.cu_limit), (60, 2, Some(5_000)));
+            let g = &tx.ixs[0];
+            assert_eq!((tx.keys[g.program as usize], g.data[0], g.data[25], g.accounts.len()), (prog, OP, 40, 56), "the merged program's WF1 instruction");
+            // ROOT CAUSE: the first probe named NO account the feeds subscribe to. The feeds' own pre-filter (tx::scan with "is this the
+            // pump program?") says: not interesting -> never decoded, never delivered: the engine could not see it land
+            assert!(!tx.keys.contains(&pump), "{name}: no pump account in the first probe");
+            let sc = crate::tx::scan(&raw, &|k| *k == pump, &|_| false).expect("scan walks a real v1 transaction");
+            assert_eq!((sc.len, sc.hit, sc.is_vote), (raw.len(), false, false));
+            // ... while "is it our wallet's?" hits: the decoder itself is fine with v1
+            assert!(crate::tx::scan(&raw, &|k| *k == payer, &|_| false).unwrap().hit);
+            // THE gRPC DECODER on the same transaction: the same signature, payer, instructions
+            let t2 = crate::feeds::grpc::tx_from_pb(&sig, false, &pb_of(&tx), &[], &[]).expect("tx_from_pb");
+            assert!(t2.sig == sig && t2.keys == tx.keys && t2.ixs.len() == 2 && t2.ixs[0].data == g.data);
+            // THE FAILED-TRY SIDE CHANNEL and the result class, from the chain's own error and fee
+            let code = j["result"]["meta"]["err"]["InstructionError"][1]["Custom"].as_u64().unwrap() as u32;
+            assert_eq!((code, j["result"]["meta"]["err"]["InstructionError"][0].as_u64(), j["result"]["meta"]["fee"].as_u64()), (snipe_guard::client::wf1_code(1), Some(0), Some(5_005)));
+            let c = code.to_le_bytes();
+            let err = crate::rec::tx_error(&[8, 0, 0, 0, 0, 25, 0, 0, 0, c[0], c[1], c[2], c[3]]);
+            assert_eq!(classify(&err, &pl::Roles { guard: Some(0), ..Default::default() }), "g1_no_holder");
+        }
+        // THE FIXED PROBE names the pump program (as every real try does): the same pre-filter now says "interesting"
+        let k = key();
+        let user: Pk = k.verifying_key().to_bytes();
+        let (ixs, _) = probe_ixs(user, prog, 1, PER_V1, 16, Some(([0x77; 32], 1_000_000)));
+        let raw = build::sign_v1(&build::compile_v1(user, &ixs, [0x11; 32], 5_000, 5, 1_048_576).unwrap(), &k);
+        assert!(crate::tx::scan(&raw, &|x| *x == pump, &|_| false).unwrap().hit);
+        // ... and so does a real WF1 try
+        let (ixs, _, user) = full_try(40);
+        let raw = build::sign_v1(&build::compile_v1(user, &ixs, [0x11; 32], 65_000, 65, V1_LOADED_DEFAULT).unwrap(), &key());
+        assert!(crate::tx::scan(&raw, &|x| *x == pump, &|_| false).unwrap().hit);
+    }
+
+    /// A REAL v1 BUY THAT FILLED (ApzDDest, slot 473244672) and one that failed, through every decoder the engine's own fill uses
+    #[test]
+    fn real_v1_fill_is_seen_as_a_trade() {
+        let pump = *crate::snipe::PUMP;
+        let (j, raw, sig) = real("apz_fill_0");
+        assert_eq!((j["result"]["version"].as_u64(), j["result"]["meta"]["err"].is_null()), (Some(1), true));
+        let (tx, used) = crate::tx::parse_wire(&raw).unwrap();
+        assert!(used == raw.len() && tx.v1 && tx.sig == sig);
+        assert!(crate::tx::scan(&raw, &|k| *k == pump, &|_| false).unwrap().hit, "a v1 buy names the pump program: the feeds deliver it");
+        let t2 = crate::feeds::grpc::tx_from_pb(&sig, false, &pb_of(&tx), &[], &[]).unwrap();
+        assert!(t2.sig == sig && t2.keys == tx.keys && t2.keys[0] == tx.keys[0]);
+        // the engine's fill detection = the pump trade event in the log messages (dip::trade_events, the executed feed's own call):
+        // one BUY whose `user` is the transaction's fee payer; that is how our own fill is recognised (signature + user)
+        let logs: Vec<String> = j["result"]["meta"]["logMessages"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        let tr = crate::dip::trade_events(&logs);
+        assert_eq!(tr.len(), 1, "{tr:?}");
+        assert!(tr[0].buy && tr[0].user == tx.keys[0] && tr[0].tok > 0 && tr[0].sol > 0 && tr[0].vsol > 30_000_000_000);
+        assert!(tx.keys.contains(&tr[0].mint));
+        // its guard instruction is Apz's own program with our layout's fields (the layout the standalone decode was made from)
+        assert_eq!((tx.ixs[0].data[0], tx.ixs[0].data.len()), (1, 27));
+        // the failed one: v1, error 1 at instruction 0, no trade event
+        let (j, raw, sig) = real("apz_fail");
+        let (tx, _) = crate::tx::parse_wire(&raw).unwrap();
+        assert!(tx.v1 && tx.sig == sig);
+        assert_eq!(j["result"]["meta"]["err"]["InstructionError"][1]["Custom"], 1);
+        let logs: Vec<String> = j["result"]["meta"]["logMessages"].as_array().unwrap().iter().filter_map(|x| x.as_str().map(String::from)).collect();
+        assert!(crate::dip::trade_events(&logs).is_empty());
     }
 }

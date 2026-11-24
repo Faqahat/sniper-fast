@@ -64,7 +64,10 @@ impl Ctx {
         // (most tests run SPEC 9.4's three tries: 2 rank blocks of an 80-wallet list + the active-first try; the default is OFF)
         if !extra.contains(&"--presend-live-wf1-active-try") { a.extend_from_slice(&["--presend-live-wf1-active-try", "on"]); }
         a.extend_from_slice(extra);
-        Ctx::new(&a)
+        let mut c = Ctx::new(&a);
+        // (as if this run's lane probe had ended with a landing the engine saw on the test's lane: live needs that)
+        c.l().sh.test_seen(&["helius-ps"]);
+        c
     }
     /// ... and the mode live (the key written during the run)
     fn live(name: &str, extra: &[&str]) -> Ctx { let mut c = Ctx::allow(name, extra); c.key(br#"{"wf1": "live"}"#); assert!(c.l().live, "{:?}", c.lines); c }
@@ -256,7 +259,10 @@ fn dip62_lane_probe_is_explicit_and_cannot_fill() {
         assert_eq!(used, raw.len());
         assert_eq!(tx.sig, sig);
         assert_eq!(tx.v1, !legacy);
-        assert!(!tx.keys.contains(&arbx::snipe::PUMP) && !tx.keys.contains(&arbx::pda::TOKEN_2022), "no buy, no token program in a probe");
+        assert!(tx.ixs.iter().all(|ix| tx.keys[ix.program as usize] != *arbx::snipe::PUMP) && !tx.keys.contains(&arbx::pda::TOKEN_2022), "no buy instruction, no token program in a probe");
+        // the pump program is only NAMED (an ignored read-only account of the guard): the feeds deliver the probe as they deliver a try
+        assert!(tx.keys.contains(&arbx::snipe::PUMP));
+        assert!(arbx::tx::scan(&raw, &|k| *k == *arbx::snipe::PUMP, &|_| false).unwrap().hit);
         let g = tx.ixs.iter().find(|ix| tx.keys[ix.program as usize] == guard_pk()).expect("the guard");
         assert_eq!(u64::from_le_bytes(g.data[9..17].try_into().unwrap()), u64::MAX);
         assert_eq!(u64::from_le_bytes(g.data[1..9].try_into().unwrap()), 0);
@@ -484,6 +490,7 @@ fn dip62_split_setting_default_and_240_wallets() {
     let f = preload_file("big", &list_n(255));
     let big = ["--presend-live-wf1", "on", "--presend-live-wf1-preload", f.as_str(), "--presend-live-wf1-live-allow", "on", "--presend-live-wf1-guard-program", GUARD];
     let mut c = Ctx::new(&big);
+    c.l().sh.test_seen(&["helius-ps"]);
     assert_eq!((c.l().n_list, c.l().split()), (240, (3, 120, 120)));
     assert!(c.lines.iter().any(|l| l.contains("list 240 wallets | 3 rank block(s) of 40 per try (no active-first try) = 3 tries") && l.contains("NOT CARRIED: 120 wallets (ranks 121..240): raise wf1_k to 6") && l.contains("[WARNING]")), "{:?}", c.lines);
     assert!(c.lines.iter().any(|l| l.contains("WF1 PRELOAD") && l.contains("the first 240 are used")), "{:?}", c.lines);
@@ -932,6 +939,124 @@ fn dip62_list_reload() {
     assert_eq!((r.len(), r[0]["ok"].as_bool(), r[0]["wallets"].as_u64(), r[0]["new"].as_u64(), r[0]["dropped"].as_u64()), (1, Some(true), Some(80), Some(40), Some(40)));
     assert!(r[0]["split"].is_null());
     assert_eq!((c.p.wf1.as_ref().unwrap().listed_n(), c.core_list(&w(120)), c.core_list(&w(121))), (80, Some(80), None));
+}
+
+/// THE HARD SAFETY: "live" is refused unless a lane probe of THIS run ended with a try the ENGINE saw land; WF1 uses only the lanes
+/// it saw landing; a probe try the engine does not see ends as unseen. THE WATCHDOGS take WF1 back to LOG: acked tries never
+/// seen, a token account not confirmed empty after a window, a balance no seen fill explains
+#[test]
+fn dip62_live_needs_a_seen_probe_and_watchdogs() {
+    let f = preload_file("gate", &list80());
+    let base = ["--presend-live-wf1", "on", "--presend-live-wf1-preload", f.as_str(), "--presend-live-wf1-live-allow", "on", "--presend-live-wf1-guard-program", GUARD, "--presend-live-wf1-active-try", "on"];
+    // NO PROBE in this run: live is refused, whatever is written
+    let mut c = Ctx::new(&base);
+    c.key(br#"{"wf1": "log"}"#);
+    c.key(br#"{"wf1": "live"}"#);
+    assert!(!c.l().live && !c.l().on.load(Ordering::Relaxed));
+    assert!(c.lines.iter().any(|l| l.contains("\"wf1\": \"live\" is REFUSED at log") && l.contains("this run has no lane probe")), "{:?}", c.lines.last());
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["err"] == "live held (no_lane_probe)"));
+    assert!(!c.l().sh.lane_ok("helius-ps"), "no lane may be used before a probe ended");
+    // A PROBE UNDER WAY: refused until it has ended. Two tries: lane-a's is SEEN by the engine (our failed tx arrives on the feed with
+    // the WF1 code), lane-b's never is
+    let (sa, sb) = (c.sig(), c.sig());
+    c.l().test_probe_try(sa, "lane-a");
+    c.l().test_probe_try(sb, "lane-b");
+    c.key(br#"{"wf1": "log"}"#);
+    c.key(br#"{"wf1": "live"}"#);
+    assert!(!c.l().live);
+    assert!(c.lines.iter().any(|l| l.contains("REFUSED at log") && l.contains("the lane probe has not ended yet")));
+    // (the test feed's arrivals are legacy-shaped: there the guard is instruction 2)
+    c.failed(1_000, 7, sa, 2, snipe_guard::client::wf1_code(1), 5_005);
+    let r = c.ev("presend_live_wf1_lane_probe");
+    assert_eq!((r.len(), r[0]["what"].as_str(), r[0]["lane"].as_str(), r[0]["res"].as_str(), r[0]["fee"].as_u64()), (1, Some("landed"), Some("lane-a"), Some("g1_no_holder"), Some(5_005)), "{r:?}");
+    c.tick(1_000);
+    assert!(!c.l().probe.as_ref().unwrap().finished, "lane-b's try is still open");
+    // 45 s without seeing it: the chain is asked (no RPC in a test: no answer), then it ends as unseen
+    c.l().test_probe_age(46);
+    c.tick(1_001);
+    c.l().test_probe_age(31);
+    c.tick(1_002);
+    let d = c.ev("presend_live_wf1_lane_probe_done");
+    assert_eq!(d.len(), 1, "{:?}", c.ev("presend_live_wf1_lane_probe"));
+    assert_eq!((d[0]["lanes_seen"].clone(), d[0]["live_possible"].as_bool(), d[0]["lanes"]["lane-a"]["landed_guard"].as_u64(), d[0]["lanes"]["lane-b"]["unseen"].as_u64(), d[0]["lanes"]["lane-b"]["landed_guard"].as_u64()),
+        (serde_json::json!(["lane-a"]), Some(true), Some(1), Some(1), Some(0)));
+    assert!(c.lines.iter().any(|l| l.contains("lanes the engine SAW landing: lane-a (WF1 live may use these and only these)")), "{:?}", c.lines.last());
+    assert!(c.ev("presend_live_wf1_lane_probe").iter().any(|r| r["what"] == "unseen" && r["lane"] == "lane-b"));
+    // NOW live is possible, and ONLY on the lane the engine saw
+    c.key(br#"{"wf1": "log"}"#);
+    c.key(br#"{"wf1": "live"}"#);
+    assert!(c.l().live, "{:?}", c.lines.last());
+    assert!(c.l().sh.lane_ok("lane-a") && !c.l().sh.lane_ok("lane-b") && !c.l().sh.lane_ok("helius-ps"));
+    assert!(c.p.wf1l_status().contains("lanes seen landing lane-a"));
+    // A PROBE THAT SAW NOTHING: live stays refused for the whole run
+    let mut c = Ctx::new(&base);
+    let sx = c.sig();
+    c.l().test_probe_try(sx, "lane-a");
+    c.l().test_probe_age(46); c.tick(1_000);
+    c.l().test_probe_age(31); c.tick(1_001);
+    assert!(c.lines.iter().any(|l| l.contains("THE ENGINE SAW NO PROBE TRY LAND: WF1 LIVE STAYS REFUSED")), "{:?}", c.lines.last());
+    c.key(br#"{"wf1": "log"}"#);
+    c.key(br#"{"wf1": "live"}"#);
+    assert!(!c.l().live);
+    assert!(c.lines.iter().any(|l| l.contains("the engine saw NO probe try land")));
+
+    // WATCHDOG 1: twelve ACKED tries in a row never seen -> LOG (a seen one in between starts the count again; a try that was not
+    // acked does not count)
+    let mut c = Ctx::live("wd1", &[]);
+    for _ in 0..11 { c.p.wf1l_seen_note(false, true); }
+    c.p.wf1l_seen_note(true, true);
+    for _ in 0..11 { c.p.wf1l_seen_note(false, true); }
+    for _ in 0..50 { c.p.wf1l_seen_note(false, false); }
+    assert!(c.l().live && c.l().unseen_run == 11);
+    c.p.wf1l_seen_note(false, true);
+    c.pump();
+    assert!(!c.l().live && c.l().latch == Some("tries_unseen"));
+    assert!(c.ev("presend_live_wf1_budget").iter().any(|r| r["budget"] == "tries_unseen"));
+    // (after "log" then "live" it runs again: the count starts at 0)
+    c.key(br#"{"wf1": "log"}"#); c.key(br#"{"wf1": "live"}"#);
+    assert!(c.l().live && c.l().unseen_run == 0);
+
+    // WATCHDOG 2 + 3: a window with a try sent ends -> its token-account check is owed. Read as empty: verified. A balance nobody
+    // explains: an UNSEEN FILL -> LOG. No answer in 120 s: LOG
+    let m = [0x31u8; 32];
+    let mut c = Ctx::live("wd2", &[]);
+    c.token(m, CREATOR);
+    c.clock(1003);
+    let id = *c.p.armed.get(&m).expect("armed");
+    c.att(id, m, 1003, 1);
+    c.p.disarm(id, "expired");
+    c.pump();
+    assert!(c.p.wf1l_status().contains("windows verified empty 0 (waiting 1)"), "{}", c.p.wf1l_status());
+    c.p.wf1l_window_read(id, 0, false);
+    assert!(c.l().live && c.l().checks_ok == 1);
+    assert!(c.p.wf1l_status().contains("windows verified empty 1 (waiting 0)"));
+    // (a balance that a position of ours explains is verified too)
+    c.p.wf1l_window_read(id, 5_000, true);
+    assert!(c.l().live && c.l().checks_ok == 2);
+    c.p.wf1l_window_read(id, 5_000, false);
+    c.pump();
+    assert!(!c.l().live && c.l().latch == Some("unseen_fill"));
+    assert!(c.lines.iter().any(|l| l.contains("PRESEND LIVE WF1 BUDGET REACHED (unseen_fill") && l.contains("5000 tokens in our account that no fill the engine saw explains")));
+    let mut c = Ctx::live("wd3", &[]);
+    c.token(m, CREATOR);
+    c.clock(1003);
+    let id = *c.p.armed.get(&m).expect("armed");
+    c.att(id, m, 1003, 1);
+    c.p.disarm(id, "expired");
+    c.tick(1003);
+    assert!(c.l().live, "the check has 120 s");
+    c.l().test_age_s = 121;
+    c.tick(1004);
+    assert!(!c.l().live && c.l().latch == Some("window_unverified"));
+    // a window WITHOUT a try owes no check
+    let mut c = Ctx::live("wd4", &[]);
+    c.token(m, CREATOR);
+    c.clock(1003);
+    let id = *c.p.armed.get(&m).expect("armed");
+    c.p.disarm(id, "expired");
+    c.l().test_age_s = 500;
+    c.tick(1004);
+    assert!(c.l().live);
 }
 
 /// OFF = dip61: without the new flags the recorded passes have dip61's fingerprints; with WF1 on in LOG (no interlock) nothing of

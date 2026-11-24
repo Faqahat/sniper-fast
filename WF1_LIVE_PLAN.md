@@ -28,32 +28,40 @@ rollback: **`ops/guard/UPGRADE_WF1.md`**. The file is 1,744 bytes larger than th
 behaviour, +4 CU each. The engine flag is then `--presend-live-wf1-guard-program CYBERjpcr…` (dip62 builds the merged layout).
 Do not write `"wf1": "live"` before `sg_ops smoke-wf1` passes: on the v0.2 program every WF1 try fails (fees only).
 
-## Step 2 — lane probe (first dip62 run, WF1 at LOG)
+## Step 2 — lane probe (in EVERY run that may go live)
 
-Whether our lanes carry v1 transactions is untested (SPEC 9.6.2). The probe is the test.
+**r108 finding (11-24).** The first probe showed LANDED 0 / unseen 5 on all four lanes, but all 20 tries were on chain (guard error 1 = `0x59c1c183`). Cause [M on the real transactions, in `wf1_live` tests]: the probe transaction named no account our feeds subscribe to (no pump program), so the feeds never delivered it. The v1 decoders are correct (3 real probe txs, 1 real v1 fill, 1 real v1 fail pass through `parse_wire`, `scan`, the gRPC converter and the trade-event reader). A real WF1 try names the pump program and is delivered. Limit: the gRPC message is re-encoded from the wire bytes (the provider's own bytes cannot be had from public RPC); the AMS feed filter was not read, it is inferred from the repo configs.
+
+Fix (engine after 653fb673): the probe now names the pump program as an ignored read-only account, so it travels the same feed path as a real try. A probe try not seen within 45 s is looked up on chain by RPC and reported as **on chain but not seen**.
+
+**Hard rule in the engine:** `"wf1": "live"` is REFUSED (stays LOG, one line + record `live held (...)`) unless a lane probe of THIS run ended with at least one try the ENGINE saw land. WF1 then uses only the lanes it saw landing (and of those only the ones in `--presend-live-wf1-lanes`, if given). So the two probe flags stay in every run that may go live.
 
 Add to the usual run command (dip62 launcher), with WF1 log flags as in r107:
 ```
 --presend-live-wf1-live-allow on --presend-live-wf1-guard-program CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ \
 --presend-live-wf1-lane-probe 5 --presend-live-wf1-lane-probe-confirm fees-only
 ```
-- Sends 5 transactions per pre-send lane, 1.5 s apart: our guard with 40 made-up accounts, T = max, last valid slot 0, plus the lane's tip. No buy instruction: nothing can fill. Each landed one fails with guard error 1 (on chain: `0x59c1c183`).
+- Sends 5 transactions per pre-send lane, 1.5 s apart: our guard with 40 ignored accounts (the first is the pump program's address, never invoked), T = max, last valid slot 0, plus the lane's tip. No buy instruction: nothing can fill. Each landed one fails with guard error 1 (on chain: `0x59c1c183`).
 - Cost: **≈ 5,005 lamports per landed try** (tips revert). 5 tries × 4 lanes ≈ 0.0001 SOL.
-- Read `presend_live_wf1_lane_probe_done` or the dipmon WF1 LIVE block: per lane sent / ack / **LANDED** / unseen.
-  - LANDED ≥ 4 of 5: the lane carries v1. Name those lanes with `--presend-live-wf1-lanes a,b`.
-  - LANDED 0 on every lane: v1 is not usable. Fallback: `--presend-live-wf1-format legacy` (9 wallets per try [M]; 3 tries watch only the 27 most active wallets; watching all 80 needs 9 tries and a 65 % break-even [P] — not worth it). Decide before going on.
+- The probe ends about 80 s after its last send at the latest. Read the two engine lines `DIP62 WF1 LANE PROBE DONE` and the one after, the record `presend_live_wf1_lane_probe_done` (`lanes_seen`, `live_possible`, per lane `landed_guard`, `unseen`, `on_chain_unseen`), or the dipmon WF1 LIVE block.
+  - `lanes the engine SAW landing: a, b`: good. Live may be switched on; only a, b are used.
+  - `THE ENGINE SAW NO PROBE TRY LAND`: live stays refused for the whole run. If "on chain but not seen" > 0 the engine is blind again: stop and report. If nothing is on chain either, the lanes do not carry v1 (fallback `--presend-live-wf1-format legacy`, 9 wallets per try — decide before going on).
   - "other result" > 0: stop and report (the guard answered with something else than error 1).
-- WF1 stays at LOG in this run. Do not write `"wf1": "live"` yet.
+
+**Watchdogs while live** (each takes WF1 back to LOG with a `presend_live_wf1_budget` record; `"log"` then `"live"` starts it again):
+- `tries_unseen`: 12 acked WF1 tries in a row that the engine never saw land or fail.
+- `window_unverified`: after a WF1 window with a try sent, our token account for that mint was not confirmed by RPC within 120 s (the engine reads it after every window; unreadable is retried, never taken as empty).
+- `unseen_fill`: that read found tokens no seen fill explains. The engine's orphan path sells them; WF1 stops.
 
 ## Step 3 — first live step
 
-Same flags without the two probe flags, plus (suggested):
+Same flags WITH the two probe flags (live needs this run's probe), plus (suggested):
 ```
 --presend-live-wf1-size-sol 1.0 --presend-live-wf1-k 3 --presend-live-wf1-active-try off --presend-live-wf1-exit-slots 2 \
 --presend-live-wf1-max-positions 1 --presend-live-wf1-max-fills 20 \
 --presend-live-wf1-fee-budget-sol 0.3 --presend-live-wf1-loss-cap-sol 0.5 --presend-live-wf1-lanes <lanes that passed>
 ```
-Then, during the run, write `"wf1": "live"` into the ledger control file (a "live" already in the file at the start is held at LOG).
+Then, during the run and after the probe's DONE line, write `"wf1": "live"` into the ledger control file (a "live" already in the file at the start is held at LOG).
 
 What it does: on every armed token-slot (rule A1, unchanged) `wf1_k` tries, each with our guard first and one rank block of the list (ranks 1–40, 41–80, 81–120, …); buy limit = curve at B × 1.135; sell 2 slots after the fill (the paper's exit; paper row closest to it: +15 / +30, `hold = 2`).
 

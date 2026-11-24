@@ -4509,6 +4509,8 @@ impl PsLive {
     fn on_window_read(&mut self, mint: Pk, w: u64, t: crate::Tok, reactive_open: &dyn Fn(&Pk) -> bool) {
         self.st.held_checks += 1;
         let (tokens, ctx) = match t { crate::Tok::Amount(a, c) => (a, c), crate::Tok::Closed(c) => (0, c), crate::Tok::Unknown => return };
+        // dip62: a WF1 window's check is in (nothing without the interlock): a balance nobody explains = a fill the engine did not see
+        if self.wf1l.is_some() { let ex = self.pos.contains_key(&mint) || reactive_open(&mint) || self.atas.get(&mint).is_some_and(|a| a.st == AtaSt::Held); self.wf1l_window_read(w, tokens, ex); }
         if tokens == 0 {
             // an empty account of ours nobody tracks (one an earlier run's pre-send sell left open): closed as the others
             if matches!(t, crate::Tok::Amount(..)) && !self.atas.contains_key(&mint) && !self.pos.contains_key(&mint) && !reactive_open(&mint) {

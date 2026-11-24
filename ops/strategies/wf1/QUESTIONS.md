@@ -92,6 +92,8 @@ Readings taken in the live build (say if any should be the other way):
 
 Still open: v1 on each lane (the lane probe), `ata_ok` for our list, the real buy's CU in a v1 try, the try timing inside the slot.
 
+r108 probe (11-24): all 20 v1 probe tries LANDED on chain on all four lanes (astralane, bolt, flashblock, speedlanding) [M, chain], so the lanes carry v1. The engine saw none: the probe named no account the feeds subscribe to. Fixed (probe names the pump program; live needs a probe landing SEEN by the engine in the same run; watchdogs). See `WF1_LIVE_PLAN.md` step 2.
+
 ## The token tracker (src/toktrack.rs), for the next arm kinds
 
 One `Tracker` per rule, set by `TrackCfg { win, big_buy, max_age, recent }`: per token the creation slot and creator, the curve

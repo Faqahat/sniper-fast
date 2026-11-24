@@ -22,7 +22,7 @@ import (
 	"strings"
 )
 
-type d62Lane struct{ sent, ackOK, refused, landed, other, unseen, fees float64 }
+type d62Lane struct{ sent, ackOK, refused, landed, other, unseen, fees, chainUnseen float64 }
 
 type d62WF1 struct {
 	hasStart                         bool
@@ -42,6 +42,7 @@ type d62WF1 struct {
 	probe                            map[string]*d62Lane
 	probeDone                        bool
 	probeFmt                         string
+	probeSeen                        []string
 	end                              map[string]any
 }
 
@@ -154,12 +155,24 @@ func (D *D52Acc) d62Feed(ev string, line []byte) bool {
 			l.fees += n(o, "fee")
 		case "unseen":
 			l.unseen++
+		case "unseen_but_on_chain":
+			// the chain (RPC) has it, the engine's feeds never showed it: the engine is blind to its own transaction there
+			l.unseen++
+			l.chainUnseen++
 		}
 	case "presend_live_wf1_lane_probe_done":
 		w.probeDone = true
 		for name, v := range mapOf(o["lanes"]) {
 			m := mapOf(v)
-			w.probe[name] = &d62Lane{sent: n(m, "sent"), ackOK: n(m, "ack_ok"), refused: n(m, "refused"), landed: n(m, "landed_guard"), other: n(m, "landed_other"), unseen: n(m, "unseen"), fees: n(m, "fees")}
+			w.probe[name] = &d62Lane{sent: n(m, "sent"), ackOK: n(m, "ack_ok"), refused: n(m, "refused"), landed: n(m, "landed_guard"), other: n(m, "landed_other"), unseen: n(m, "unseen"), fees: n(m, "fees"), chainUnseen: n(m, "on_chain_unseen")}
+		}
+		w.probeSeen = nil
+		if a, ok := o["lanes_seen"].([]any); ok {
+			for _, x := range a {
+				if z, ok := x.(string); ok {
+					w.probeSeen = append(w.probeSeen, z)
+				}
+			}
 		}
 	}
 	return true
@@ -325,7 +338,7 @@ func (D *D52Acc) secWF1Live() *D43Section {
 		if w.probeDone {
 			st = "DONE"
 		}
-		s.Lines = append(s.Lines, "LANE PROBE "+st+" (format "+orQ(w.probeFmt)+"; guard-only tries that can only fail; LANDED = the lane carries this format):")
+		s.Lines = append(s.Lines, "LANE PROBE "+st+" (format "+orQ(w.probeFmt)+"; guard-only tries that can only fail; LANDED = the ENGINE saw it land; live needs LANDED >= 1 in this run and uses only those lanes):")
 		pj := &JObj{}
 		for _, k := range names {
 			p := w.probe[k]
@@ -333,8 +346,18 @@ func (D *D52Acc) secWF1Live() *D43Section {
 			if p.landed == 0 && w.probeDone {
 				s.Tones[len(s.Lines)] = "neg"
 			}
-			s.Lines = append(s.Lines, "  "+PadRight(k, 16)+"sent "+icf(p.sent)+sep+"ack ok "+icf(p.ackOK)+sep+"refused "+icf(p.refused)+sep+"LANDED "+icf(p.landed)+sep+"other result "+icf(p.other)+sep+"unseen "+icf(p.unseen)+sep+"fees "+icf(p.fees)+" lamports")
-			pj.Set(k, (&JObj{}).Set("sent", int64(p.sent)).Set("landed", int64(p.landed)).Set("unseen", int64(p.unseen)).Set("refused", int64(p.refused)))
+			s.Lines = append(s.Lines, "  "+PadRight(k, 16)+"sent "+icf(p.sent)+sep+"ack ok "+icf(p.ackOK)+sep+"refused "+icf(p.refused)+sep+"LANDED "+icf(p.landed)+sep+"other result "+icf(p.other)+sep+"unseen "+icf(p.unseen)+" (ON CHAIN but not seen "+icf(p.chainUnseen)+")"+sep+"fees "+icf(p.fees)+" lamports")
+			pj.Set(k, (&JObj{}).Set("sent", int64(p.sent)).Set("landed", int64(p.landed)).Set("unseen", int64(p.unseen)).Set("on_chain_unseen", int64(p.chainUnseen)).Set("refused", int64(p.refused)))
+		}
+		if w.probeDone {
+			s.Pre = append(s.Pre, len(s.Lines))
+			if len(w.probeSeen) == 0 {
+				s.Tones[len(s.Lines)] = "neg"
+				s.Lines = append(s.Lines, "  THE ENGINE SAW NO PROBE TRY LAND: WF1 live is REFUSED in this run")
+			} else {
+				s.Lines = append(s.Lines, "  lanes the engine saw landing (WF1 live may use only these): "+strings.Join(w.probeSeen, ", "))
+			}
+			pj.Set("lanes_seen", strings.Join(w.probeSeen, ","))
 		}
 		J.Set("lane_probe", pj)
 	}
