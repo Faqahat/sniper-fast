@@ -333,7 +333,9 @@ fn copy_key(k: &str, from: &Vals, to: &mut Vals) {
 
 /// the sender's view of the new keys (it applies them to its own Cfg copy when `ver` moves: one relaxed load per loop otherwise)
 #[derive(Default)]
-pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, Option<f64>, bool)>> }
+pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, Option<f64>, bool)>>,
+    /// dip61: the re-arm tries' CU price + 1 (0 = not set: the run's / the tier's), read by the sender at every re-arm try
+    pub rearm_cu: AtomicU64 }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -494,7 +496,8 @@ impl PsLive {
                 + if self.bt.is_some() { ", bt1, bt2 (dip57: off | log | live; absent = log; live needs --presend-live-bt-live-allow on), bt_size, bt_k, bt_exit_slots, bt_cut, bt_max_windows, bt_max_positions, bt_tps, bt_max_fills, bt_fee_budget, bt_loss_cap, bt_minutes, bt_night (absent = the start value)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_lim) { ", bt1_limit, bt2_limit (dip59: curve fraction of the close 0.85..0.99; absent = the start flag)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_x) { ", bt1_exit, bt2_exit (dip59: timer | quiet), bt1_quiet_slots, bt2_quiet_slots, bt1_min_hold, bt2_min_hold, bt1_exit_cap, bt2_exit_cap (absent = the start flag)" } else { "" }
-                + if self.bt.as_ref().is_some_and(|d| d.show_h) { ", bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt1_min_fpnb_bots, bt1_cr_loss, bt2_max_holder_pct, bt2_max_bundle_pct, bt2_min_age_slots, bt2_min_fpnb_bots, bt2_cr_loss, bt_fpnb_slots (dip60: % of the supply / slots / bots / N:SOL, 0 = off; absent = the start flag)" } else { "" }));
+                + if self.bt.as_ref().is_some_and(|d| d.show_h) { ", bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt1_min_fpnb_bots, bt1_cr_loss, bt2_max_holder_pct, bt2_max_bundle_pct, bt2_min_age_slots, bt2_min_fpnb_bots, bt2_cr_loss, bt_fpnb_slots (dip60: % of the supply / slots / bots / N:SOL, 0 = off; absent = the start flag)" } else { "" }
+                + if self.d61.show { ", bt_gap_ms, bt_lead_ms, bt_deadline_slots, bt1_k, bt2_k, bt_cu_price, rearm_k, rearm_cu_price (dip61: BT try timing / deadline, per-kind tries and CU price; absent = the start flag)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -652,6 +655,8 @@ impl PsLive {
         if let Some(d) = self.wf1.as_ref() { put(ps56_wf1::KEY, d.mode.s().into()); }
         // dip57: only with --presend-live-bt1 / -bt2 on (without them: dip56's state, its hash unchanged)
         if let Some(j) = self.bt_fs() { put("bt", j); }
+        // dip61: only once one of its values is or was set (else dip60's state, its hash unchanged)
+        if let Some(j) = self.d61_fs() { put("dip61", j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

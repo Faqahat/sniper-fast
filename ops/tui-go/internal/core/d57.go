@@ -55,6 +55,8 @@ type d57Live struct {
 	TokRatio, PriceChk          []float64
 	SellOn, SellEarly, SellLate int64
 	Exits                       *OCounter
+	// dip61: fills of tries that carried a deadline after their armed slot; of them, landed after the slot they were signed for
+	DlFills, DlLate int64
 }
 
 type d57BT struct {
@@ -99,6 +101,8 @@ type d57BT struct {
 	fBund    []float64
 	fWould   int64
 	wouldWin [3]float64
+	// dip61: the engine's newest presend_live_bt_dl1 record (the slot+1 shadow's running counts, the dip61 values)
+	dl1 map[string]any
 }
 
 func newD57BT() *d57BT {
@@ -309,6 +313,8 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 		if x, ok := numOf(o["model_age_h"]); ok {
 			b.modelAge, b.hasAge = x, true
 		}
+	case "presend_live_bt_dl1":
+		b.dl1 = o
 	case "presend_live_bt_arm":
 		k, _ := o["kind"].(string)
 		b.live[btKindIdx(k)].Arms++
@@ -353,6 +359,13 @@ func (D *D52Acc) d57Feed(ev string, line []byte) bool {
 				}
 			} else {
 				lv.Later++
+			}
+		}
+		// dip61: a fill of a try that carried a longer deadline ("dl") and landed after the slot it was signed for ("late")
+		if dl, ok := numOf(f["dl"]); ok && dl > 0 {
+			lv.DlFills++
+			if lt, ok := numOf(f["late"]); ok && lt > 0 {
+				lv.DlLate++
 			}
 		}
 		if x := mapOf(o["exit"]); x != nil {
@@ -712,14 +725,22 @@ func (D *D52Acc) secBTLive(v *View) *D43Section {
 		if lv.CmpFill > 0 {
 			l := "  LANDING ROW: in the dump's slot " + IC(lv.Same) + " of " + IC(lv.Same+lv.Later)
 			if lv.Later > 0 {
-				l += " (" + IC(lv.Later) + " LATER: the slot deadline must make this impossible)"
-				s.Tones[len(s.Lines)] = "warn"
+				if lv.DlFills > 0 {
+					l += " (" + IC(lv.Later) + " LATER: possible with dip61's bt_deadline_slots 1)"
+				} else {
+					l += " (" + IC(lv.Later) + " LATER: the slot deadline must make this impossible)"
+					s.Tones[len(s.Lines)] = "warn"
+				}
 			}
 			if p50, ok := d55Pct(lv.Pos, 0.5); ok {
 				p75, _ := d55Pct(lv.Pos, 0.75)
 				p90, _ := d55Pct(lv.Pos, 0.9)
 				l += sep + "positions behind the dump p50 " + G0(p50) + ", p75 " + G0(p75) + ", p90 " + G0(p90) + " (gate: p50 <= 20, p75 <= 40; the paper assumes +20)"
 				o.Set("pos_p50", PyFloat(p50)).Set("pos_p75", PyFloat(p75)).Set("pos_p90", PyFloat(p90))
+			}
+			if lv.DlFills > 0 {
+				l += sep + "dip61 deadline + 1: " + IC(lv.DlFills) + " fills carried it, " + IC(lv.DlLate) + " landed a slot after the one they were signed for"
+				o.Set("dl_fills", lv.DlFills).Set("dl_late", lv.DlLate)
 			}
 			s.Lines = append(s.Lines, l)
 			if lv.SellOn+lv.SellEarly+lv.SellLate > 0 {
@@ -760,6 +781,11 @@ func (D *D52Acc) secBTLive(v *View) *D43Section {
 		tj = append(tj, (&JObj{}).Set("t", t.T).Set("kind", b.tripKind[i]).Set("budget", t.Budget).Set("what", t.What))
 	}
 	J.Set("trips", tj)
+	// dip61: the try timing in force and the slot+1 shadow (nothing while the engine wrote nothing of dip61)
+	if dl, dj := D.d61Lines(); dj != nil {
+		s.Lines = append(s.Lines, dl...)
+		J.Set("dip61", dj)
+	}
 	if lv := mapOf(b.end["live"]); lv != nil {
 		for q := 0; q < 2; q++ {
 			e := mapOf(lv[btSeq[q]])

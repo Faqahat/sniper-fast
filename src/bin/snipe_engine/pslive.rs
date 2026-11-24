@@ -326,6 +326,13 @@ pub const D60FLAGS: [&str; 12] = ["--presend-live-bt1-max-holder-pct", "--presen
     "--presend-live-bt2-min-age-slots",
     // dip60 (btfilt2): the BT bot-depth gate (FP-NOBOT cohort bots in the window; needs --presend-fpnb-bots), its window, the BT creator ledger per kind (N:SOL), its state file
     "--presend-live-bt1-min-fpnb-bots", "--presend-live-bt2-min-fpnb-bots", "--presend-live-bt-fpnb-slots", "--presend-live-bt1-cr-loss", "--presend-live-bt2-cr-loss", "--presend-live-bt-creator-state"];
+// dip61: BT try timing (gap / lead / deadline), per-kind tries (bt1_k / bt2_k / rearm_k), per-kind CU price (ps61.rs; all off by default = dip60)
+#[path = "ps61.rs"]
+pub mod ps61;
+/// dip61: its flags (the names live here for the start-up flag check; ps61.rs parses them): the three BT timing values and the two
+/// per-kind k need --presend-live-bt1 / -bt2 on; the last two --presend-live-rearm on
+pub const D61FLAGS: [&str; 7] = ["--presend-live-bt-gap-ms", "--presend-live-bt-lead-ms", "--presend-live-bt-deadline-slots", "--presend-live-bt1-k", "--presend-live-bt2-k", "--presend-rearm-k",
+    "--presend-rearm-cu-price-micro"];
 /// dip57: its flags (the names live here for the start-up flag check; ps57_bt.rs parses them)
 pub const D57FLAGS: [&str; 20] = ["--presend-live-bt1", "--presend-live-bt2", "--presend-live-bt-preload", "--presend-live-bt-live-allow", "--presend-live-bt-size-sol", "--presend-live-bt-k", "--presend-live-bt-exit-slots",
     "--presend-live-bt-max-windows", "--presend-live-bt-max-positions", "--presend-live-bt-max-per-sec", "--presend-live-bt-max-fills", "--presend-live-bt-fee-budget-sol", "--presend-live-bt-loss-cap-sol", "--presend-live-bt-minutes",
@@ -657,6 +664,8 @@ pub struct Cfg {
     pub wf1: ps56_wf1::Wf1Cfg,
     /// dip57 BT1 / BT2 (off: BtCfg::off(); nothing of it runs)
     pub bt: ps57_bt::BtCfg,
+    /// dip61: the BT timing / per-kind tries and fees' start values (all off = dip60)
+    pub d61: ps61::V61,
     /// dip43 C2 snipe-guard (None = off, the default: the Lighthouse deadline as dip42)
     pub g43: Option<ps43_guard::G43>,
     /// dip46 probe tries + filter A/B (psprobe46.rs; Default = off = dip43g)
@@ -739,7 +748,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -887,6 +896,8 @@ impl Cfg {
             wf1: ps56_wf1::Wf1Cfg::from_argv(argv, &D56FLAGS)?,
             // dip57 (off unless --presend-live-bt1 on / --presend-live-bt2 on)
             bt: ps57_bt::BtCfg::from_argv(argv, &D57FLAGS, cap, live, arg_u64("--presend-live-max-per-sec", 20))?,
+            // dip61 (off unless its flags are given; filled below: it needs the BT and the re-arm settings)
+            d61: ps61::V61::default(),
             // dip55 (off unless --sell-tip-lamports N / --sell-land-stats on)
             sell55: ps55_sell::SellCfg::from_argv(argv, &D55SFLAGS)?,
             // dip55 (off unless --presend-live-mh1-live-allow on)
@@ -1040,6 +1051,9 @@ impl Cfg {
         }
         // dip46: an A/B of a filter that is off is refused
         psprobe46::check(&c)?;
+        // dip61: the BT timing / per-kind tries and fees (off unless its flags are given)
+        c.d61 = ps61::V61::from_argv(argv, c.bt.any(), c.rearm.on, c.bt.cu_price)?;
+        c.bt.t61 = c.d61;
         Ok(Some(c))
     }
 
@@ -1571,6 +1585,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     // dip47 re-arm fleet rule: the per-window counts for its summary (empty with the rule off)
     let mut srf = psrfleet47::SendRf::default();
     let mut srg = psrival49::SendRg::default();
+    // dip61: the BT windows' burst states (gap mode; unused while "bt_gap_ms" is 0)
+    let mut p61 = ps61::SendPace::default();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1590,7 +1606,13 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if w.mh1.as_ref().is_some_and(|m| slot < m.lo) { continue; }
                 // dip57: a BT window is silent outside its armed slots (one slot of grace keeps it for the token's next armed state)
                 if w.bt.as_ref().is_some_and(|b| slot < b.lo || slot > b.hi) { continue; }
-                if w.pace.due(now) { w.n += 1; due.push(w.clone()); }
+                // dip61: a BT window in gap mode paces by its own burst rule (gap 0 / every other window: the pace, as before)
+                let is_due = match w.bt.as_ref().map(|b| (b, b.sh.t61.gap_ns())) {
+                    Some((b, gap)) if gap > 0 => match p61.due(w.id, b.s, slot, now, gap, b.sh.t61.k(b.kind as usize), ps57_bt::ref_open(b, slot, now)) {
+                        ps61::Due::Yes => true, ps61::Due::No => false, ps61::Due::RefWait => { b.sh.skip("bt_ref_wait"); false } },
+                    _ => w.pace.due(now),
+                };
+                if is_due { w.n += 1; due.push(w.clone()); }
             }
         }
         // dip55: MH1's due tries LAST in the pass (nothing moves when none is due: every other kind's order is dip54's)
@@ -1615,11 +1637,13 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip57 BT (None for every other window: nothing): the global gate, the per-send blocklist and the rule's own decision for this
             // slot BEFORE any rate token: the STALE-REFERENCE GUARD (the executed feed must have entered this slot), its caps, its limit
             let mut lim57: Option<(u64, f64, u64)> = None;
+            // dip61: this BT try is signed inside the lead (before the executed feed entered its slot)
+            let mut lead61 = false;
             if let Some(b) = w.bt.clone() {
                 if let Some(why) = send_gate(&sh, sc.cfg.one_position, w.spend) { b.sh.skip(why); continue; }
                 if w.blk.take().is_some() && sh.bl_send_live.load(Ordering::Relaxed) { b.sh.skip("blocklist_withheld"); continue; }
                 match ps57_bt::att_plan(&b, slot, now) {
-                    Ok((spend, min_out, lim, vl)) => { w.spend = spend; lim57 = Some((min_out, lim, vl)); }
+                    Ok((spend, min_out, lim, vl)) => { w.spend = spend; lim57 = Some((min_out, lim, vl)); lead61 = b.sh.exec_slot.load(Ordering::Relaxed) < slot; }
                     Err(why) => { b.sh.skip(why); continue; }
                 }
             }
@@ -1736,7 +1760,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if let Some(v) = rgv { srg.note(w.id, w.mint, &v, now); if v.withhold() { sh.skip("rival_gate_withheld"); continue 'due; } }
             // dip55: an MH1 try's deadline is its armed slot itself (its limit is that slot's)
             // dip57: so is a BT try's (a fill one slot after the dump loses: the slot deadline is not optional)
-            let deadline = if w.mh1.is_some() || w.bt.is_some() { slot } else { (slot + sc.cfg.deadline_slots).min(w.en_slot) };
+            // dip61: a BT try's deadline = its armed slot + "bt_deadline_slots" (0 = dip60)
+            let deadline = if w.mh1.is_some() { slot } else if let Some(b) = &w.bt { slot + b.sh.t61.dl() } else { (slot + sc.cfg.deadline_slots).min(w.en_slot) };
             if deadline < slot { skp(&sh, probe, "window_over"); continue; }
             let (leader, client) = lat::leader_of(slot).unwrap_or_default();
             // dip43 B1: no pre-send try for a listed leader client (empty list: never)
@@ -1779,6 +1804,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             };
             // dip43 B2: the fee tier (off: the values above unchanged)
             let (cu_price, fa, tier) = if w.mh1.is_some() || w.bt.is_some() { (cu_price, fa, None) } else { ps43_b::tier_apply(&sc.cfg.b43, &mut tctr, w.id, slot, &client, cu_price, fa) };
+            // dip61: a re-arm try's own CU price ("rearm_cu_price" not set: nothing)
+            let (cu_price, fa, over61) = ps61::rearm_fee(&sh.f47.rearm_cu, w.rearm, cu_price, fa);
             let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skp(&sh, probe, "no_blockhash"); continue };
             if bh_age > Duration::from_secs(20) { skp(&sh, probe, "blockhash_old"); continue; }
             // dip43 C2 (ps43_guard::try_ixs): the guard at index 2 = dip42's Lighthouse deadline (guard off / the A/B's Lighthouse arm: exactly the
@@ -1815,7 +1842,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv };
             // registered BEFORE the write: the main loop knows the signature before its landing can arrive
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
-            if tier.is_some_and(|t| t.on) { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
+            if tier.is_some_and(|t| t.on) || over61 { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
             if !sc.cfg.dry {
                 let _ = atx.send(a.clone());
                 // dip43 B1 --presend-live-single-token on: the async send takes no second rate token (off: dip42's send_one)
@@ -1842,7 +1869,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 rec["kind"] = "mh1".into(); rec["mh1"] = serde_json::json!({"armed": [m.lo, m.hi], "armed_slot": slot, "ref_vsol": rf.0, "ref_vtok": rf.1, "size": m.size, "limit": m.limit}); }
             // dip57: a BT window's try says so, with the state, the armed slot and the reference it signed on
             if let Some(b) = &w.bt { rec["kind"] = ps57_bt::KEY[(b.kind & 1) as usize].into();
-                rec["bt"] = serde_json::json!({"state": b.s, "armed": [b.lo, b.hi], "armed_slot": slot, "ref_vsol": b.rf.0, "ref_vtok": b.rf.1, "fr": b.fr, "size": b.size, "exec_slot": b.sh.exec_slot.load(Ordering::Relaxed)}); }
+                rec["bt"] = serde_json::json!({"state": b.s, "armed": [b.lo, b.hi], "armed_slot": slot, "ref_vsol": b.rf.0, "ref_vtok": b.rf.1, "fr": b.fr, "size": b.size, "exec_slot": b.sh.exec_slot.load(Ordering::Relaxed)});
+                // dip61: only what is set (nothing set: dip60's record)
+                if deadline > slot { rec["bt"]["dl"] = (deadline - slot).into(); }
+                if b.sh.t61.gap_ns() > 0 { rec["bt"]["gap_ms"] = (b.sh.t61.gap_ns() / 1_000_000).into(); rec["bt"]["i"] = p61.i(w.id).into(); }
+                if lead61 { rec["bt"]["lead"] = true.into(); b.sh.t61.lead_sent.fetch_add(1, Ordering::Relaxed); } }
+            if over61 { rec["cu_over"] = "rearm".into(); }
             // dip28: the drop used, only with the deeper limit on
             if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
             // dip37: only with the fee A/B on
@@ -2800,6 +2832,8 @@ pub struct PsLive {
     wf1: Option<ps56_wf1::Wf1>,
     /// dip57 BT1 / BT2 (None = off, the default; ps57_bt.rs)
     bt: Option<ps57_bt::Bt>,
+    /// dip61: the BT timing / per-kind tries and fees now (ps61.rs; all off = dip60)
+    d61: ps61::D61,
 }
 
 impl PsLive {
@@ -3042,6 +3076,7 @@ impl PsLive {
                 pss1::S1_ND, pss1::S1_AGE, pss1::S1_WH_LOSS as f64 / 1e9, pss1::S1_COLD_ND,
                 if cfg.s1_live == 0 { "LOG ONLY (\"s1\" on every arm, fill, realized)".to_string() } else { format!("LIVE GATE {} on parts {}", pslog36::mode_str(cfg.s1_live), pss1::parts_str(cfg.s1_parts)) });
         }
+        let d61 = ps61::D61::new(&cfg.d61);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(), checks: 0,
             par: FxHashMap::default(),
@@ -3050,7 +3085,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, bt: None };
+            pd7: None, mh1: None, ss55: None, wf1: None, bt: None, d61 };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
@@ -3079,6 +3114,7 @@ impl PsLive {
         p.mh1_start();
         p.wf1_start();
         p.bt_start();
+        p.d61_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -4802,6 +4838,8 @@ impl PsLive {
         self.ss55_tick();
         self.wf1_tick();
         self.bt_tick();
+        // dip61: its control keys (nothing changes while none is in the file)
+        self.d61_ctl_check(false);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5169,7 +5207,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.bt_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.bt_status() + &self.d61_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5374,6 +5412,8 @@ impl PsLive {
         if let Some(j) = self.wf1_finish() { fin["wf1"] = j; }
         // dip57: only with its flags (the bt thread's last hour and totals; the live totals per kind)
         if let Some(j) = self.bt_finish() { fin["bt"] = j; }
+        // dip61: only once one of its values is or was set
+        if let Some(j) = self.d61_finish() { fin["dip61"] = j; }
         fin
     }
 
@@ -5544,6 +5584,7 @@ impl PsLive {
         // dip27: the hold clocks only with the annotations on (as a run)
         det.track = cfg.ann;
         let s1 = pss1::S1St::new(&cfg);
+        let d61 = ps61::D61::new(&cfg.d61);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(),
             checks: 0, par: FxHashMap::default(), st: Stats::default(), out, thread: None, user, key: Arc::new(SigningKey::from_bytes(&[1u8; 32])),
@@ -5556,7 +5597,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, bt: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, bt: None, d61 };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip53: MH1 inline (no thread)
@@ -5571,6 +5612,7 @@ impl PsLive {
         p.mh1_start();
         p.wf1_start();
         p.bt_start();
+        p.d61_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0

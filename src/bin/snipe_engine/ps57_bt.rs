@@ -79,6 +79,12 @@
 //   every live kind that armed the state is skipped, live_skip = the key ("bt_holder" | "bt_bundle" | "bt_age"). The paper keeps
 //   every window (marked "skip" once a value is or was set) and each sequence counts the skipped ones ("hskip"). Every window /
 //   paper / arm / fill record carries "hold" {top1, top3, bund, dev, age} and "would_skip" (the study's values: BT1 20 / 30, BT2 off)
+//
+// dip61 THE TRY TIMING, THE DEADLINE, PER-KIND TRIES AND CU PRICE (ps61.rs has the rules and the full text): --presend-live-bt-gap-ms /
+//   -bt-lead-ms / -bt-deadline-slots, --presend-live-bt1-k / -bt2-k; hot keys "bt_gap_ms", "bt_lead_ms", "bt_deadline_slots", "bt1_k",
+//   "bt2_k", "bt_cu_price" (all off = dip60: the pace slot / bt_k from the arm, the deadline = the armed slot). In this file: the
+//   sender's cells (BtSh.t61), the guard's lead (`ref_open`), a try is accounted to the slot it was SIGNED for (Att.slot; = its
+//   deadline only while "bt_deadline_slots" is 0), the window's last landing slot (bt_hi), the slot+1 shadow on every landing record
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
@@ -220,10 +226,12 @@ pub struct BtCfg {
     pub h: [b1::HCfg; 2],
     /// dip60 (btfilt2): the bot-depth window (slots), the FP-NOBOT list (--presend-fpnb-bots), the BT creator ledger's state file
     pub fp_slots: u64, pub bots: Option<String>, pub cr_state: Option<String>,
+    /// dip61: the BT timing / per-kind tries / CU price start values (ps61.rs; set by Cfg::from_argv; default: all off = dip60)
+    pub t61: ps61::V61,
 }
 
 impl BtCfg {
-    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2], h: [b1::HCfg::OFF; 2], fp_slots: b1::FP_SLOTS, bots: None, cr_state: None } }
+    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2], h: [b1::HCfg::OFF; 2], fp_slots: b1::FP_SLOTS, bots: None, cr_state: None, t61: ps61::V61::default() } }
     /// dip60: a holder value is set (the records name the skip)
     pub fn h_set(&self) -> bool { self.h != [b1::HCfg::OFF; 2] }
     /// dip59: an exit value is not the default (the records name the exits)
@@ -297,7 +305,7 @@ impl BtCfg {
         let sell_cu_price = num(f_scup, 0, 10_000_000)?;
         let tip = num(f_tip, 1_000, 5_000_000)?;
         let lanes = match arg(f_lanes) { None => None, Some(s) => { let l: Vec<String> = s.split([',', '+']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(); if l.is_empty() { bail!("{f_lanes} needs a lane name"); } Some(l) } };
-        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc, h: hc, fp_slots, bots, cr_state })
+        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc, h: hc, fp_slots, bots, cr_state, t61: ps61::V61 { bt_cu: cu_price, ..ps61::V61::default() } })
     }
 
     /// the start's check against the run's routes: `lanes` = (name, Some(its kind's minimum tip) for a tipped lane) of every route path
@@ -371,17 +379,21 @@ pub struct BtSh {
     pub skips: Mutex<FxHashMap<&'static str, u64>>,
     /// the per-send blocklist withheld a BT try (BT's own count)
     pub cu_limit: Option<u32>, pub cu_price: Option<u64>, pub tip: Option<u64>, pub lanes: Option<Vec<String>>,
+    /// dip61: the timing / deadline / per-kind k / CU price the sender reads now (all off = dip60)
+    pub t61: ps61::Sh61,
 }
 impl BtSh {
     pub fn new(c: &BtCfg) -> BtSh {
         BtSh { live: [AtomicBool::new(false), AtomicBool::new(false)], exec_slot: AtomicU64::new(0), open_pos: AtomicU64::new(0), max_pos: AtomicU64::new(c.v.max_positions), tps: Mutex::new(ps55_mh1::bucket(c.v.tps)),
-            sent: [AtomicU64::new(0), AtomicU64::new(0)], dry: [AtomicU64::new(0), AtomicU64::new(0)], skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone() }
+            sent: [AtomicU64::new(0), AtomicU64::new(0)], dry: [AtomicU64::new(0), AtomicU64::new(0)], skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone(),
+            t61: ps61::Sh61::new(&ps61::V61 { bt_cu: c.t61.bt_cu.or(c.cu_price), ..c.t61 }, c.v.k) }
     }
     pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap().entry(why).or_default() += 1; }
     pub fn lane_ok(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) }
     /// a try's (CU limit, CU price, tip): BT's own values over the run's pre-send recipe (the lane's tip account always)
     pub fn fee(&self, cu_limit: u32, cu_price: u64, run_tip: Option<u64>, path_tip: Option<(Pk, u64)>) -> (u32, u64, Option<(Pk, u64)>) {
-        (self.cu_limit.unwrap_or(cu_limit), self.cu_price.unwrap_or(cu_price), path_tip.map(|(a, l)| (a, self.tip.unwrap_or(run_tip.unwrap_or(l)))))
+        // dip61: the CU price from the hot cell (the flag's value at the start; "bt_cu_price" then)
+        (self.cu_limit.unwrap_or(cu_limit), self.t61.cu().unwrap_or(cu_price), path_tip.map(|(a, l)| (a, self.tip.unwrap_or(run_tip.unwrap_or(l)))))
     }
 }
 
@@ -410,11 +422,19 @@ pub fn att_plan(b: &BtW, slot: u64, now: u64) -> std::result::Result<(u64, u64, 
     if !b.sh.live[(b.kind & 1) as usize].load(Ordering::Relaxed) { return Err("bt_not_live"); }
     if slot < b.lo || slot > b.hi { return Err("window_over"); }
     // THE STALE-REFERENCE GUARD: the executed feed must have entered this slot (the previous slot is complete on the main loop)
-    if b.sh.exec_slot.load(Ordering::Relaxed) < slot { return Err("bt_ref_wait"); }
+    // dip61: or the lead ("bt_lead_ms" 0 = never)
+    if !ref_open(b, slot, now) { return Err("bt_ref_wait"); }
     if b.sh.open_pos.load(Ordering::Relaxed) >= b.sh.max_pos.load(Ordering::Relaxed) { return Err("bt_cap_positions"); }
     let Some((min_out, lim, vl)) = pl::limit_min_out(b.rf.0, b.rf.1, b.size, b.fr, b.drop) else { return Err("untradeable") };
     if !b.sh.tps.lock().unwrap().peek(now) { return Err("bt_cap_tps"); }
     Ok((b.size, min_out, lim, vl))
+}
+
+/// THE STALE-REFERENCE GUARD's view of a try for `slot` at `now`: open when the executed feed has entered the slot, or (dip61) inside
+/// the lead before its expected entry
+pub fn ref_open(b: &BtW, slot: u64, now: u64) -> bool {
+    let ex = b.sh.exec_slot.load(Ordering::Relaxed);
+    ex >= slot || b.sh.t61.lead_open(ex, slot, now, arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000)
 }
 
 /// THE RATE RULE of a BT try (as MH1's): room ABOVE the reserve (half the burst) in its lane's bucket and in the global one
@@ -649,7 +669,9 @@ pub fn load_preload(path: Option<&str>, now_unix: u64) -> Loaded {
 /// an armed live window (the main loop's): the state it stands on now
 struct LiveW { mint: Pk, kind: usize, s: u64, idx: u32, lo: u64, hi: u64, hi_max: u64, rf: (u64, u64), lim: f64,
     /// dip59: the limit (curve fraction) `lim` stands for
-    frac: f64 }
+    frac: f64,
+    /// dip61: the most deadline slots a try of this window can have carried (0 = dip60: the armed slot itself)
+    dl: u64 }
 
 /// a crossed state of a live window (its comparison record)
 struct Unit { s: u64, arm: [bool; 2], score: Option<f64>, rf: (u64, u64), cross: Option<(u64, u32, Pk, u64)>, lands: Vec<serde_json::Value>, paper: Option<serde_json::Value>, at: Instant, fill: bool,
@@ -671,11 +693,21 @@ struct Story {
     units: Vec<Unit>,
     end: Option<&'static str>, ended: Option<Instant>,
     fill: Option<serde_json::Value>, exit: Option<serde_json::Value>, close: Option<serde_json::Value>, closed: Option<Instant>, realized: Option<i64>,
+    /// dip61: the slot+1 shadow already counted a would-fill of this window
+    dl1w: bool,
 }
 
 impl Story {
     /// the state (its slot, its reference) an armed slot `d` belongs to: the newest one before `d`, at most 2 slots back
     fn ref_of(&self, d: u64) -> Option<(u64, (u64, u64))> { self.refs.iter().rev().find(|x| x.0 < d && d <= x.0 + 2).copied() }
+}
+
+/// the slot of the crossing sell a try belongs to: the one of the slot it was signed for; else (dip61, `land` = Some only for a try
+/// whose deadline was later than its armed slot and that landed) the one of the slot it landed in. None: no such crossing seen
+fn unit_slot(s: &Story, sign: u64, land: Option<u64>) -> Option<u64> {
+    let has = |x: u64| s.units.iter().any(|u| u.cross.is_some_and(|c| c.0 == x));
+    if has(sign) { return Some(sign); }
+    land.filter(|l| *l > sign && has(*l))
 }
 
 #[derive(Default)]
@@ -688,6 +720,8 @@ struct Stats {
     same_slot: u64, later_slot: u64, pos_sum: u64, pos_n: u64,
     /// paper row-20 cells of the windows that crossed while live (fills, P&L): the catch-rate denominator
     paper_fills: u64, paper_pnl: f64,
+    /// dip61: the slot+1 shadow of the landed tries
+    dl1: ps61::Dl1,
 }
 
 /// the probe's BT state (None without --presend-live-bt1 / -bt2 on)
@@ -746,6 +780,8 @@ pub struct Bt {
     pub led: FxHashMap<Pk, (u64, i64)>, led_dirty: bool, led_bad: Option<String>, led_saved: Option<Instant>, pub led_saves: u64,
     xq: Vec<Xq>,
     pub x_quiet_sells: [u64; 2], pub x_shadows: u64,
+    /// dip61: the slot+1 shadow's counts as last written (presend_live_bt_dl1: every 10 min while they move, and at the end)
+    dl1_last: [ps61::Dl1; 2], dl1_at: Option<Instant>,
 }
 
 /// dip59: a live BT position's exit track (both exits, whatever the mode; the quiet sell when the mode is quiet)
@@ -803,7 +839,7 @@ impl Bt {
         Bt { cfg: cfg.clone(), v: cfg.v, cut_key: None, night: cfg.night, mode: [m(0), m(1)], latch: [None; 2], live_since: [None; 2], test_live_min: 0, no_model: l.no_model, built: l.built, pre_cut: l.cut, loaded: l.json,
             loaded_lines: l.lines, pre_ctl: None, young: FxHashMap::default(), young_q: VecDeque::new(), tx, inline, snap, up_rx, exec_clock: 0, slot_now: 0, slot_t: VecDeque::new(), fed: 0, dropped: 0, ctl: None, ctl_errors: 0,
             ctl_changes: 0, sh: Arc::new(BtSh::new(cfg)), wins: FxHashMap::default(), by_mint: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), pend: VecDeque::new(), own_atas: FxHashSet::default(), rz_tx, rz_rx,
-            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), h: cfg.h, show_h: cfg.h_set(), fp_slots: cfg.fp_slots, bots_n, bots_meta, bots_ctl, led, led_dirty: false, led_bad, led_saved: None, led_saves: 0, xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0 }
+            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), h: cfg.h, show_h: cfg.h_set(), fp_slots: cfg.fp_slots, bots_n, bots_meta, bots_ctl, led, led_dirty: false, led_bad, led_saved: None, led_saves: 0, xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0, dl1_last: [ps61::Dl1::default(); 2], dl1_at: None }
     }
     /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
     #[cfg(test)]
@@ -901,7 +937,8 @@ impl PsLive {
     }
     pub(super) fn bt_rz(&self, w: u64) -> Option<crossbeam_channel::Sender<(u64, i64)>> { self.bt.as_ref().filter(|d| d.is_win(w)).map(|d| d.rz_tx.clone()) }
     /// the last armed slot a try of live window `w` can have been signed for (disarm: its quiet slot)
-    pub(super) fn bt_hi(&self, w: u64) -> Option<u64> { self.bt.as_ref().and_then(|d| d.wins.get(&w)).map(|x| x.hi_max) }
+    /// dip61: + the deadline slots a try of it can have carried
+    pub(super) fn bt_hi(&self, w: u64) -> Option<u64> { let d = self.bt.as_ref()?; d.wins.get(&w).map(|x| x.hi_max + x.dl.max(d.sh.t61.dl())) }
     /// which of our kinds has a window armed or a position on `mint` now, BT's own aside
     pub(super) fn bt_other(&self, mint: &Pk) -> (Option<&'static str>, bool) {
         let kind = |w: u64| if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
@@ -911,7 +948,7 @@ impl PsLive {
     }
     /// what one failed BT try costs when the feed does not show its fee (5,000 + CU limit x CU price)
     pub(super) fn bt_fail_fee(&self) -> u64 {
-        let (cl, cp) = self.bt.as_ref().map_or((None, None), |d| (d.cfg.cu_limit, d.cfg.cu_price));
+        let (cl, cp) = self.bt.as_ref().map_or((None, None), |d| (d.cfg.cu_limit, d.sh.t61.cu()));
         psfeeab::fail_fee(cl.unwrap_or(self.cfg.cu_limit), cp.unwrap_or(self.cfg.cu_price))
     }
 
@@ -992,7 +1029,7 @@ impl PsLive {
             let (was, want) = (d.v.get(i), match c.kv[i] { Kv::Absent => d.cfg.v.get(i), Kv::Bad => d.v.get(i), Kv::Val(n) => n });
             if want == was { continue; }
             d.v.set(i, want); d.ctl_changes += 1; changed = true;
-            match i { 4 => d.sh.max_pos.store(want, Ordering::Relaxed), 5 => *d.sh.tps.lock().unwrap() = ps55_mh1::bucket(want), _ => {} }
+            match i { 1 => d.sh.t61.set_bt_k(want), 4 => d.sh.max_pos.store(want, Ordering::Relaxed), 5 => *d.sh.tps.lock().unwrap() = ps55_mh1::bucket(want), _ => {} }
             let note = if live_key(i) && !d.cfg.allow { " (no effect without --presend-live-bt-live-allow on)" } else { "" };
             self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip57": {*k: Vals::show(i, want)}, "was": {"dip57": {*k: Vals::show(i, was)}}, "path": path, "t": now}));
             self.line(format!("  PRESEND LIVE LEDGER MODES dip57: {k} {} -> {} ({path}){note}", Vals::show(i, was), Vals::show(i, want)));
@@ -1221,6 +1258,8 @@ impl PsLive {
         }
         if a.executed.is_none() || a.slot <= d.exec_clock { return; }
         d.exec_clock = a.slot;
+        // dip61: when it entered (the lead's anchor), before the slot itself
+        d.sh.t61.exec_t.store(arbx::fast::mono_ns(), Ordering::Relaxed);
         d.sh.exec_slot.store(a.slot, Ordering::Relaxed);
         // how long after the slot started on our own clock the executed feed got here (0: the executed feed was first)
         let now = arbx::fast::mono_ns();
@@ -1408,12 +1447,14 @@ impl PsLive {
         let Some(bw) = self.bt_w_of(p, k) else { return id };
         let open: FxHashSet<u64> = self.pos.values().map(|x| x.w).collect();
         let Some(d) = self.bt.as_mut() else { return id };
-        let v = d.v;
+        // dip61: the kind's own k ("bt1_k" / "bt2_k" not set: bt_k, as before); the deadline slots its tries can carry
+        let v = Vals { k: d.sh.t61.k(k), ..d.v };
+        let dl = d.sh.t61.dl();
         let (frac, show, xk, show_x, show_h) = (d.lim[k], d.show_lim, d.x[k], d.show_x, d.show_h);
-        d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * frac, frac });
+        d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * frac, frac, dl });
         d.by_mint.insert(p.mint, id);
         d.ids.insert(id, Story { mint: p.mint, kind: k, t_arm: now, size: v.size, k: v.k, exit_slots: v.exit_slots, states: 1, sent: 0, results: Default::default(), lim: frac, x: xk, cur: (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)), h: p.h, led: false, refs: VecDeque::from([(p.s, (p.ref_vsol, p.ref_vtok))]),
-            units: Vec::new(), end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None });
+            units: Vec::new(), end: None, ended: None, fill: None, exit: None, close: None, closed: None, realized: None, dl1w: false });
         d.ids_q.push_back(id);
         // old stories go; never one that is armed, waits for its comparison record or holds a position
         let mut tries = 0;
@@ -1442,6 +1483,8 @@ impl PsLive {
         // dip60: the holders at the arm (always); the skip per kind once a holder value is or was set
         r["hold"] = p.h.json(); r["would_skip"] = b1::would_skip(&p.arm, &p.h).into();
         if show_h { r["skip_k"] = serde_json::json!({"bt1": p.skip[0], "bt2": p.skip[1]}); }
+        // dip61: the timing the window's tries go with now (only once a dip61 value is or was set)
+        if self.d61.show { let c = &self.d61.cur; r["d61"] = serde_json::json!({"gap_ms": c.gap_ms, "lead_ms": c.lead_ms, "dl": c.dl, "cu_price": c.bt_cu}); }
         self.rec(r);
         id
     }
@@ -1453,9 +1496,10 @@ impl PsLive {
         let blk = self.bl_send_hit(&p.mint);
         let Some(bw) = self.bt_w_of(p, k) else { return };
         let Some(d) = self.bt.as_mut() else { return };
-        let v = d.v;
+        let v = Vals { k: d.sh.t61.k(k), ..d.v };
+        let dl = d.sh.t61.dl();
         let (frac, xk) = (d.lim[k], d.x[k]);
-        if let Some(w) = d.wins.get_mut(&id) { w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * frac; w.frac = frac; }
+        if let Some(w) = d.wins.get_mut(&id) { w.dl = w.dl.max(dl); w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * frac; w.frac = frac; }
         if let Some(s) = d.ids.get_mut(&id) {
             s.kind = k; s.size = v.size; s.lim = frac; s.x = xk; s.k = v.k; s.exit_slots = v.exit_slots; s.cur = (p.s, p.arm, p.score, (p.ref_vsol, p.ref_vtok)); s.h = p.h;
             // (a late trade's update replaces the same state's reference)
@@ -1536,10 +1580,14 @@ impl PsLive {
     pub(super) fn bt_land_rec(&mut self, r: &mut serde_json::Value, l: &Land) {
         let Some(kind) = self.bt_kind(l.att.w) else { return };
         r["kind"] = kind.into();
+        // dip61: the slot the try was signed for (its armed slot; = its deadline while "bt_deadline_slots" is 0)
+        let (sign, late_ok) = (l.att.slot, l.att.deadline > l.att.slot);
         // the reference of the armed slot it was signed for (the state of the last slot before it, at most 2 back); the curve at its signing
-        let rf = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.ref_of(l.att.deadline));
-        let mut j = serde_json::json!({"armed_slot": l.att.deadline, "spend": l.att.x46.spend, "state": rf.map(|x| x.0), "ref_vsol": rf.map(|x| x.1.0), "ref_vtok": rf.map(|x| x.1.1), "sign_vsol": l.att.x46.sv, "min_out": l.att.min_out});
-        let cross = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == l.att.deadline))).and_then(|u| u.cross);
+        let rf = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.ref_of(sign));
+        let mut j = serde_json::json!({"armed_slot": sign, "spend": l.att.x46.spend, "state": rf.map(|x| x.0), "ref_vsol": rf.map(|x| x.1.0), "ref_vtok": rf.map(|x| x.1.1), "sign_vsol": l.att.x46.sv, "min_out": l.att.min_out});
+        // the crossing sell of its armed slot (dip61: a try with a longer deadline that landed later: else the one of the slot it landed in)
+        let cslot = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| unit_slot(s, sign, late_ok.then_some(l.slot)));
+        let cross = self.bt.as_ref().and_then(|d| d.ids.get(&l.att.w)).and_then(|s| s.units.iter().find(|u| cslot.is_some() && u.cross.is_some_and(|c| Some(c.0) == cslot))).and_then(|u| u.cross);
         if let (Some(c), Some(idx), true) = (cross, l.idx, l.res != "unseen") {
             j["cross"] = serde_json::json!({"slot": c.0, "idx": c.1, "vsol": c.3});
             j["slots_after_cross"] = (l.slot as i64 - c.0 as i64).into();
@@ -1547,9 +1595,24 @@ impl PsLive {
             if (l.slot, idx as u32) > (c.0, c.1) { j["behind"] = self.bt_behind(&l.att.mint, (c.0, c.1), (l.slot, idx as u32)); }
         }
         if let Some(d) = self.bt.as_ref().filter(|d| d.show_lim) { if let Some(s) = d.ids.get(&l.att.w) { j["limit"] = s.lim.into(); } }
+        // dip61 THE SLOT+1 SHADOW (log only): where it landed against the slot it was signed for; a try that died at a one-slot deadline
+        // exactly one slot late: would its buy have passed its limit at its position (the tape's curve just before it)
+        if let (Some(idx), true) = (l.idx, l.res != "unseen") {
+            // (the token's last trade on the tape before its position; none since the arm: the curve the try was signed on)
+            let tape = self.tapes.get(&l.att.mint).and_then(|(tp, _)| tp.iter().filter(|t| (t.s, t.i as u64) < (l.slot, idx)).max_by_key(|t| (t.s, t.i, t.j))).map(|t| (t.vsol, t.vtok));
+            let (pre, src) = match tape { Some(x) => (Some(x), "tape"), None => (Some((l.att.x46.sv, l.att.x46.st)).filter(|x| x.0 > 0 && x.1 > 0), "sign") };
+            if let Some(d) = self.bt.as_mut() {
+                if let Some(s) = d.ids.get_mut(&l.att.w) {
+                    let mut x = ps61::dl1(sign, l.att.deadline, l.slot, &l.res, pre, l.att.x46.spend, l.att.x46.fr, l.att.x46.min, s.fill.is_some());
+                    if x.get("would_fill").is_some_and(|v| !v.is_null()) { x["pre"] = src.into(); }
+                    if d.st[s.kind].dl1.add(&x, !s.dl1w) { s.dl1w = true; }
+                    j["dl1"] = x;
+                }
+            }
+        }
         r["bt"] = j.clone();
-        let (n, res, slot, idx, path, dl) = (l.att.n, l.res.clone(), l.slot, l.idx, l.att.path.clone(), l.att.deadline);
-        if let Some(u) = self.bt.as_mut().and_then(|d| d.ids.get_mut(&l.att.w)).and_then(|s| s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == dl))) {
+        let (n, res, slot, idx, path) = (l.att.n, l.res.clone(), l.slot, l.idx, l.att.path.clone());
+        if let Some(u) = self.bt.as_mut().and_then(|d| d.ids.get_mut(&l.att.w)).and_then(|s| s.units.iter_mut().find(|u| cslot.is_some() && u.cross.is_some_and(|c| Some(c.0) == cslot))) {
             if u.lands.len() < 12 { j["n"] = n.into(); j["res"] = res.into(); j["slot"] = slot.into(); j["idx"] = idx.into(); j["path"] = path.into(); u.lands.push(j); }
         }
     }
@@ -1559,7 +1622,11 @@ impl PsLive {
     /// fill_inner: a BT try filled (its kind's own counts; the story's fill)
     pub(super) fn bt_fill(&mut self, att: &Att, t: &pl::Trade, fee: u64, window_open: bool) -> Option<(&'static str, serde_json::Value)> {
         if !self.bt_w(att.w) { return None; }
-        let cu = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| s.units.iter().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline))).map(|u| (u.cross, u.xs));
+        // dip61: the slot the try was signed for (= its deadline while "bt_deadline_slots" is 0); a fill a slot later belongs to the crossing
+        // sell of its own armed slot, else to the one of the slot it landed in
+        let sign = att.slot;
+        let cslot = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| unit_slot(s, sign, (att.deadline > sign).then_some(t.s)));
+        let cu = self.bt.as_ref().and_then(|d| d.ids.get(&att.w)).and_then(|s| s.units.iter().find(|u| cslot.is_some() && u.cross.is_some_and(|c| Some(c.0) == cslot))).map(|u| (u.cross, u.xs));
         let (cross, xs) = (cu.and_then(|x| x.0), cu.and_then(|x| x.1));
         let behind = cross.filter(|c| (t.s, t.i) > (c.0, c.1)).map(|c| self.bt_behind(&t.mint, (c.0, c.1), (t.s, t.i)));
         let d = self.bt.as_mut()?;
@@ -1570,11 +1637,11 @@ impl PsLive {
         st.fills += 1; st.fee_fills += fee; st.tips += att.tip;
         if !window_open { st.late_fills += 1; }
         let entry = t.sol as f64 / (t.tok as f64).max(1.0);
-        let rf = s.ref_of(att.deadline);
+        let rf = s.ref_of(sign);
         // THE PRICE CHECK: the tokens the paper's own formula gives for this SOL at the level we really landed on (standard curve)
         let v_pre = t.vsol.saturating_sub(t.sol) as f64;
         let tokens_curve = if v_pre > 0.0 { ((b1::K_STD / v_pre) * t.sol as f64 / (v_pre + t.sol as f64)).floor() as u64 } else { 0 };
-        let mut j = serde_json::json!({"state": rf.map_or(s.cur.0, |x| x.0), "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "armed_slot": att.deadline, "slot": t.s, "idx": t.i, "tokens": t.tok, "sol_in": t.sol, "p_entry": entry,
+        let mut j = serde_json::json!({"state": rf.map_or(s.cur.0, |x| x.0), "arm": {"bt1": s.cur.1[0], "bt2": s.cur.1[1]}, "score": s.cur.2, "armed_slot": sign, "slot": t.s, "idx": t.i, "tokens": t.tok, "sol_in": t.sol, "p_entry": entry,
             "vsol_pre": if t.buy { t.vsol.saturating_sub(t.sol) } else { t.vsol },
             "tokens_curve": tokens_curve, "ref_vsol": rf.map(|x| x.1.0), "sign_vsol": att.x46.sv, "min_out": att.min_out, "limit_p": att.lim, "exit_slots": s.exit_slots, "path": att.path, "tip": att.tip, "fee": fee});
         match cross {
@@ -1586,10 +1653,12 @@ impl PsLive {
                 if t.s == c.0 { j["pos_after_cross"] = (t.i as i64 - c.1 as i64).into(); st.same_slot += 1; st.pos_sum += (t.i as u64).saturating_sub(c.1 as u64); st.pos_n += 1; } else { st.later_slot += 1; }
             }
             // the crossing trade was not seen before our fill (it can still arrive): the fill gets its own unit
-            None => { if t.s > att.deadline { st.later_slot += 1; } else { st.same_slot += 1; } }
+            None => { if t.s > sign { st.later_slot += 1; } else { st.same_slot += 1; } }
         }
         if let Some(b) = behind { j["behind"] = b; }
         if show { j["limit"] = s.lim.into(); j["drop_price"] = b1::drop_of(s.lim).into(); }
+        // dip61: a fill of a try with a longer deadline says so (the slots it landed after the slot it was signed for)
+        if att.deadline > sign { j["dl"] = (att.deadline - sign).into(); j["late"] = (t.s as i64 - sign as i64).into(); }
         if d.show_x { j["exit_cfg"] = s.x.json(); }
         // dip60: the holders of the state the fill stands on (the window's newest state)
         j["hold"] = s.h.json(); j["would_skip"] = b1::would_skip(&s.cur.1, &s.h).into();
@@ -1599,7 +1668,7 @@ impl PsLive {
         }
         s.fill = Some(j.clone());
         let (us, urf) = rf.unwrap_or((s.cur.0, s.cur.3));
-        match s.units.iter_mut().find(|u| u.cross.is_some_and(|c| c.0 == att.deadline) || u.s == us) {
+        match s.units.iter_mut().find(|u| (cslot.is_some() && u.cross.is_some_and(|c| Some(c.0) == cslot)) || u.s == us) {
             Some(u) => u.fill = true,
             None => s.units.push(Unit { s: us, arm: s.cur.1, score: s.cur.2, rf: urf, cross: None, lands: Vec::new(), paper: None, at: Instant::now(), fill: true, lim: s.lim, xs: None }),
         }
@@ -1731,6 +1800,18 @@ impl PsLive {
         self.bt_pos_sync();
         self.bt_budget_check();
         self.bt_cmp(false);
+        self.bt_dl1_rec(false);
+    }
+
+    /// dip61: the slot+1 shadow's running counts (log only): one record every 10 min while they move; `all`: the run's end
+    fn bt_dl1_rec(&mut self, all: bool) {
+        let Some(d) = self.bt.as_mut() else { return };
+        let cur = [d.st[0].dl1, d.st[1].dl1];
+        if cur == d.dl1_last || (!all && d.dl1_at.is_some_and(|t| t.elapsed() < Duration::from_secs(600))) { return; }
+        d.dl1_last = cur; d.dl1_at = Some(Instant::now());
+        let lead = d.sh.t61.lead_sent.load(Ordering::Relaxed);
+        let v = self.d61.cur;
+        self.rec(serde_json::json!({"ev": "presend_live_bt_dl1", "kind": "bt", "bt1": cur[0].json(), "bt2": cur[1].json(), "lead_tries": lead, "values": v.json(), "t": arbx::feeds::clock::now_ns()}));
     }
 
     /// dip60: the FP-NOBOT list changed on disk (checked every 30 s): reloaded for BT; a bad read keeps the last good list
@@ -1869,6 +1950,15 @@ impl PsLive {
             }
             o += &format!(" ledger {} creator(s){} | FP-NOBOT list {} bot(s);", d.led.len(), if d.led_bad.is_some() { " (STATE FILE UNREADABLE: not written)" } else { "" }, d.bots_n);
         }
+        // dip61: the slot+1 shadow (log only; once a live try landed)
+        if d.cfg.allow && d.st.iter().any(|t| t.dl1.landed > 0) {
+            o += " | BT DL+1 SHADOW";
+            for q in 0..2 {
+                let x = &d.st[q].dl1;
+                if x.landed == 0 { continue; }
+                o += &format!(" {} landed {}: in its slot {}, one slot late {} (would fill {} in {} windows, would not {}, unknown {}), later {};", KEY[q].to_uppercase(), x.landed, x.on_time, x.late1, x.would_fill, x.would_fill_windows, x.would_no, x.unknown, x.later);
+            }
+        }
         if d.cfg.allow {
             o += &format!(" | BT LIVE now: windows {}/{} positions {}/{} | not-sent {{{}}} | pause window {}", d.wins.len(), d.v.max_windows, d.sh.open_pos.load(Ordering::Relaxed), d.v.max_positions, sorted(&d.sh.skips.lock().unwrap()),
                 if d.night { "not respected" } else { "respected" });
@@ -1882,6 +1972,7 @@ impl PsLive {
         self.bt_tick();
         self.bt_cmp(true);
         self.bt_xq_flush(true);
+        self.bt_dl1_rec(true);
         let d = self.bt.as_mut()?;
         let tot = match (d.tx.take(), d.inline.as_mut()) {
             (Some(tx), _) => {
@@ -1898,7 +1989,9 @@ impl PsLive {
                 "tries": {"sent": d.sh.sent[q].load(Ordering::Relaxed), "dry": d.sh.dry[q].load(Ordering::Relaxed), "results": s.landed, "per_path_sent_ok_failed": s.per_path}, "fills": s.fills, "late_fills": s.late_fills,
                 "landing": {"same_slot": s.same_slot, "later_slot": s.later_slot, "pos_mean": (s.pos_n > 0).then(|| s.pos_sum as f64 / s.pos_n as f64), "pos_n": s.pos_n}, "exits": map_json(&s.exits), "closed": s.closed, "unsold": s.unsold,
                 "fee_failed": s.fee_failed, "fee_fills": s.fee_fills, "tips": s.tips, "realized": s.realized, "realized_sol": s.realized as f64 / 1e9, "realized_n": s.realized_n, "wins": s.wins, "realized_est": s.est,
-                "paper_20": {"fills": s.paper_fills, "pnl": r6(s.paper_pnl)}, "cmp_records": s.cmp, "budget_trips": s.trips, "limits": {"max_fills": v.max_fills, "fee_budget": v.fee_budget, "loss_cap": v.loss_cap, "minutes": v.minutes}})
+                "paper_20": {"fills": s.paper_fills, "pnl": r6(s.paper_pnl)}, "cmp_records": s.cmp, "budget_trips": s.trips, "limits": {"max_fills": v.max_fills, "fee_budget": v.fee_budget, "loss_cap": v.loss_cap, "minutes": v.minutes},
+                // dip61: the slot+1 shadow of this kind's landed tries (log only)
+                "dl1_shadow": s.dl1.json()})
         };
         let mut j = serde_json::json!({"kind": "bt", "cfg": d.cfg.json(), "mode": {"bt1": d.mode[0].s(), "bt2": d.mode[1].s()}, "values": d.v.json(), "cut": d.cut(), "night": d.night, "no_model": d.no_model, "loaded": d.loaded,
             "model_age_h": d.model_age_h(), "fed": d.fed, "dropped": d.dropped, "plans_noted": d.notes, "ctl_changes": d.ctl_changes, "ctl_errors": d.ctl_errors, "totals": tot,

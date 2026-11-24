@@ -1735,3 +1735,7 @@ fn dip48_fresh_skip_rearm_lane() {
     }
     eprintln!("dip48 fresh re-arm lane: {seen:?}");
 }
+
+// dip61 (the re-arm window's own k and CU price): its own file, a child of this one (it uses these helpers)
+#[path = "dip61_rearm_tests.rs"]
+mod dip61_rearm;

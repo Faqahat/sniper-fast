@@ -420,7 +420,8 @@ impl PsLive {
                 return;
             }
         }
-        let (k, drop, dry) = (self.cfg.k, self.cfg.drop, self.cfg.dry);
+        // dip61: the re-arm's own k ("rearm_k" not set: the run's, as before)
+        let (k, drop, dry) = (self.d61_rearm_k(), self.cfg.drop, self.cfg.dry);
         // the holders when a waiting window arms (the record's "holders" are the check's: the paper's)
         let holders_arm = deferred.map(|_| self.det.holders_at_least(&mint, RE_BIG, &self.user).unwrap_or_default());
         self.wid += 1;
