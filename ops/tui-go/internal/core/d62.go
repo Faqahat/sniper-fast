@@ -53,6 +53,8 @@ func newD62WF1() *d62WF1 {
 func (D *D52Acc) d62Feed(ev string, line []byte) bool {
 	switch ev {
 	case "presend_live_wf1_live_start", "presend_live_wf1_arm", "presend_live_wf1_catch", "presend_live_wf1_cmp", "presend_live_wf1_budget", "presend_live_wf1_lane_probe", "presend_live_wf1_lane_probe_done":
+	case "presend_live_wf1_reload":
+		return D.d62Reload(line)
 	default:
 		return false
 	}
@@ -161,6 +163,52 @@ func (D *D52Acc) d62Feed(ev string, line []byte) bool {
 		}
 	}
 	return true
+}
+
+// d62Reload: a list reload (LOG and LIVE): its line sits in the WF1 LOG block.
+func (D *D52Acc) d62Reload(line []byte) bool {
+	var o map[string]any
+	if json.Unmarshal(line, &o) != nil {
+		D.bad++
+		return true
+	}
+	if D.wf1 == nil {
+		D.wf1 = newD56WF1()
+	}
+	w := D.wf1
+	n := func(k string) float64 { x, _ := numOf(o[k]); return x }
+	if ok, _ := o["ok"].(bool); ok {
+		w.reloads++
+		w.listed = n("wallets")
+		pkt, _ := o["built_pkt"].(string)
+		w.reloadLast = "wallets on " + icf(n("wallets")) + ", new " + icf(n("new")) + ", dropped " + icf(n("dropped")) + ", built " + orQ(pkt)
+		if D.wf1l != nil {
+			sp := mapOf(o["split"])
+			if sp != nil {
+				x := func(k string) float64 { v, _ := numOf(sp[k]); return v }
+				D.wf1l.tries, D.wf1l.list, D.wf1l.notCarried = x("tries"), x("list"), x("not_carried")
+			}
+		}
+	} else {
+		w.reloadsRefused++
+		w.reloadErr, _ = o["err"].(string)
+	}
+	return true
+}
+
+// d62ReloadLine: the reload line of the WF1 LOG block ("" without a reload record).
+func (w *d56WF1) d62ReloadLine() string {
+	if w.reloads == 0 && w.reloadsRefused == 0 {
+		return ""
+	}
+	l := "list reloads during the run: " + IC(w.reloads)
+	if w.reloadLast != "" {
+		l += " (newest: " + w.reloadLast + ")"
+	}
+	if w.reloadsRefused > 0 {
+		l += " " + G.Sep + " REFUSED " + IC(w.reloadsRefused) + " (newest: " + w.reloadErr + "; the old list stayed)"
+	}
+	return l
 }
 
 // d62End: run_end's wf1_live object.

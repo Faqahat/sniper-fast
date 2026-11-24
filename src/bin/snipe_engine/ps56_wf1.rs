@@ -75,7 +75,9 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Option<Mode>, String> {
 }
 
 /// the preload at the start: the list (None: WF1 does not run) and what the start record / the acceptance line say
-pub struct Loaded { pub list: Option<Vec<Pk>>, pub json: serde_json::Value, pub line: String }
+pub struct Loaded { pub list: Option<Vec<Pk>>, pub json: serde_json::Value, pub line: String,
+    /// dip62: the file's build time and whether it passed the acceptance line (0 / false for a file that did not parse)
+    pub built_unix: u64, pub ok: bool, pub built_pkt: String }
 
 /// a unix time in PKT (UTC+5): (month, day, hour 0..23, minute)
 pub(super) fn pkt_parts(unix: u64) -> (i64, i64, u64, u64) {
@@ -98,7 +100,7 @@ pub fn pkt(unix: u64) -> String {
 pub fn load_preload(path: Option<&str>, now_unix: u64) -> Loaded { load_preload_n(path, now_unix, w1::Params::V1.max_list) }
 /// dip62: ... with the list cut at `max` wallets (the log build: 80; with the live interlock: 240)
 pub fn load_preload_n(path: Option<&str>, now_unix: u64, max: usize) -> Loaded {
-    let refused = |why: String| Loaded { list: None, json: serde_json::json!({"preload": path, "ok": false, "arm": false, "err": why}),
+    let refused = |why: String| Loaded { built_unix: 0, ok: false, built_pkt: String::new(), list: None, json: serde_json::json!({"preload": path, "ok": false, "arm": false, "err": why}),
         line: format!("WF1 PRELOAD REFUSED ({why}): WF1 does NOT run in this run (no armed slot, no record); the other kinds are not affected") };
     let Some(p) = path else { return refused("no --presend-live-wf1-preload".into()) };
     let txt = match std::fs::read_to_string(p) { Ok(t) => t, Err(e) => return refused(format!("{p}: {e}")) };
@@ -109,9 +111,10 @@ pub fn load_preload_n(path: Option<&str>, now_unix: u64, max: usize) -> Loaded {
         pre.scored, pre.hist_wallets, pre.built_pkt, if pre.list.len() > n { format!(" | the first {n} are used") } else { String::new() });
     let json = serde_json::json!({"preload": p, "ok": ok, "arm": arm, "why": why, "wallets": pre.list.len(), "used": n, "dropped": pre.dropped, "slot": pre.slot, "slot_unix": pre.slot_unix, "built_unix": pre.built_unix,
         "hist_hours": pre.hist_hours, "scored": pre.scored, "hist_wallets": pre.hist_wallets});
-    if !arm { return Loaded { list: None, json, line: format!("WF1 PRELOAD REFUSED ({}) | {body}: WF1 does NOT run in this run", why.join("; ")) }; }
+    let (bu, bp) = (pre.built_unix, pre.built_pkt.clone());
+    if !arm { return Loaded { built_unix: bu, ok: false, built_pkt: bp, list: None, json, line: format!("WF1 PRELOAD REFUSED ({}) | {body}: WF1 does NOT run in this run", why.join("; ")) }; }
     let line = if ok { format!("WF1 PRELOAD OK | {body}") } else { format!("WF1 PRELOAD LOADED, NOT ACCEPTED ({}) | {body}: WF1 logs with this list; the run's log does not count for the acceptance gates", why.join("; ")) };
-    Loaded { list: Some(pre.list), json, line }
+    Loaded { list: Some(pre.list), json, line, built_unix: bu, ok, built_pkt: bp }
 }
 
 /// what the main loop adds to a listed wallet's >= 0.9 SOL buy
@@ -123,6 +126,8 @@ pub enum Msg {
     Trade { tr: w1::Tr, hot: Option<Box<Hot>> },
     /// dip62: OUR OWN trade (a live WF1 fill / its sell): the token's state only, never a paper tape (sent only with the interlock)
     Own(w1::Tr),
+    /// dip62: a reloaded list (rank order)
+    List(Vec<Pk>),
     Stop(crossbeam_channel::Sender<serde_json::Value>),
 }
 
@@ -162,6 +167,7 @@ impl Work {
             }
             Msg::Create { mint, slot, creator } => self.core.create(mint, slot, creator),
             Msg::Own(tr) => { self.core.trade_own(&tr); self.flush(); }
+            Msg::List(l) => { self.core.set_list(&l); if let Some(k) = self.link.as_mut() { k.set_list(&l); } }
             Msg::Trade { tr, hot } => {
                 if let (Some(k), Some(h)) = (self.core.trade(&tr), hot) {
                     // SPEC 9.3 `ata_ok`: the buyer's associated Token-2022 account of the mint among the trigger tx's account keys
@@ -267,6 +273,12 @@ pub struct Wf1 {
     ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     ctl_errors: u64,
     loaded: serde_json::Value, loaded_line: String,
+    /// dip62 LIST RELOAD: the preload file as last seen (path, its modification time, the last look); the build time of the list IN
+    /// USE (the newest accepted one); the list's cap (80; 240 with the live interlock); reloads accepted / refused
+    pre: Option<(String, Option<std::time::SystemTime>, Instant)>,
+    pub built_unix: u64, max_list: usize, pub reloads: u64, pub reload_refused: u64,
+    /// tests: seconds added to the wall clock (the 30 h rule without waiting)
+    pub test_now_add: u64,
 }
 
 impl Wf1 {
@@ -282,6 +294,8 @@ impl Wf1 {
         let par = match &live { Some((_, _, tries)) => w1::Params { max_list: w1::LIVE_MAX_LIST, tries: *tries, ..w1::Params::V1 }, None => w1::Params::V1 };
         let l = load_preload_n(cfg.preload.as_deref(), now_unix, par.max_list);
         let runs = l.list.is_some();
+        let built_unix = l.built_unix;
+        let pre = cfg.preload.clone().map(|p| { let mt = std::fs::metadata(&p).and_then(|m| m.modified()).ok(); (p, mt, Instant::now()) });
         let list = l.list.unwrap_or_default();
         let core = w1::Core::new(par, &list);
         let listed: FxHashSet<Pk> = core.list.keys().copied().collect();
@@ -295,7 +309,7 @@ impl Wf1 {
             (Some(tx), None)
         } else { (None, Some(work)) };
         Wf1 { cfg: cfg.clone(), mode: Mode::Log, runs, listed, young: FxHashMap::default(), young_q: VecDeque::new(), tx, inline, snap, clock: 0, fed: 0, dropped: 0, hot: 0, ctl: None, ctl_errors: 0,
-            loaded: l.json, loaded_line: l.line }
+            loaded: l.json, loaded_line: l.line, pre, built_unix, max_list: par.max_list, reloads: 0, reload_refused: 0, test_now_add: 0 }
     }
     /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
     #[cfg(test)]
@@ -307,6 +321,11 @@ impl Wf1 {
     pub fn tokens(&self) -> usize { self.young.len() }
     /// dip62: the wallets on the list in use
     pub fn listed_n(&self) -> usize { self.listed.len() }
+    /// dip62: hours since the list in use was built (the NEWEST accepted list's build time)
+    pub fn list_age_h(&self) -> f64 { (unix_now() + self.test_now_add).saturating_sub(self.built_unix) as f64 / 3600.0 }
+    /// tests: the next look at the preload file is due now
+    #[cfg(test)]
+    pub fn test_force_reload(&mut self) { if let Some(p) = self.pre.as_mut() { p.1 = None; p.2 = Instant::now() - Duration::from_secs(11); } }
     #[inline]
     fn send(&mut self, m: Msg) {
         match (&self.tx, self.inline.as_mut()) {
@@ -422,7 +441,58 @@ impl PsLive {
         }
     }
 
-    pub(super) fn wf1_tick(&mut self) { if self.wf1.is_some() { self.wf1_ctl_check(false); self.wf1l_tick(); } }
+    pub(super) fn wf1_tick(&mut self) { if self.wf1.is_some() { self.wf1_ctl_check(false); self.wf1_reload_check(); self.wf1l_tick(); } }
+
+    /// dip62 LIST RELOAD (LOG and LIVE): every 10 s the preload file's modification time; when it changed the file is read and
+    /// judged as at the start (the acceptance line: >= 60 wallets, >= 120 h of history, last slot within 30 min, built within 30 h)
+    /// AND it must be NEWER than the list in use. Accepted: the list is swapped (the main loop's set at once, the wf1 thread's
+    /// with the next message of its queue); the tokens' state, the papers under way and every position stay. Refused: the old list
+    /// stays. One record (presend_live_wf1_reload) and one line either way. Nothing happens while the file does not change.
+    pub(super) fn wf1_reload_check(&mut self) {
+        let Some(d) = self.wf1.as_mut() else { return };
+        // (a run that started without a usable list stays without WF1: no thread, no state)
+        if !d.runs { return; }
+        let Some((path, mt0, at)) = d.pre.clone() else { return };
+        if at.elapsed() < Duration::from_secs(10) { return; }
+        let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some(p) = d.pre.as_mut() { p.2 = Instant::now(); }
+        if mt == mt0 || mt.is_none() { return; }
+        if let Some(p) = d.pre.as_mut() { p.1 = mt; }
+        let now = unix_now() + d.test_now_add;
+        let l = load_preload_n(Some(&path), now, d.max_list);
+        let t = arbx::feeds::clock::now_ns();
+        let why = match &l.list {
+            None => Some(l.json["err"].as_str().map(String::from).unwrap_or_else(|| l.json["why"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default())),
+            Some(_) if !l.ok => Some(format!("not accepted: {}", l.json["why"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default())),
+            Some(_) if l.built_unix <= d.built_unix => Some(format!("not newer than the list in use (built {} against {})", pkt(l.built_unix), pkt(d.built_unix))),
+            Some(_) => None,
+        };
+        if let Some(why) = why {
+            d.reload_refused += 1;
+            let (n, bu) = (d.listed.len(), d.built_unix);
+            self.rec(serde_json::json!({"ev": "presend_live_wf1_reload", "kind": "wf1", "ok": false, "err": why, "path": path, "file": l.json, "kept": {"wallets": n, "built_unix": bu}, "t": t}));
+            self.line(format!("WF1 LIST RELOAD REFUSED ({why}): the list in use stays ({n} wallets, built {})", pkt(bu)));
+            return;
+        }
+        let list: Vec<Pk> = l.list.unwrap_or_default().into_iter().take(d.max_list).collect();
+        let set: FxHashSet<Pk> = list.iter().copied().collect();
+        let (new, dropped) = (set.difference(&d.listed).count(), d.listed.difference(&set).count());
+        let was = (d.listed.len(), d.built_unix);
+        d.listed = set;
+        d.built_unix = l.built_unix;
+        d.loaded = l.json.clone();
+        d.reloads += 1;
+        let n = d.listed.len();
+        d.send(Msg::List(list));
+        if let Some(lv) = self.wf1l.as_mut() { lv.n_list = n; }
+        let split = self.wf1l.as_ref().map(|lv| lv.split_json());
+        self.rec(serde_json::json!({"ev": "presend_live_wf1_reload", "kind": "wf1", "ok": true, "wallets": n, "new": new, "dropped": dropped, "built_unix": l.built_unix, "built_pkt": l.built_pkt, "path": path, "file": l.json,
+            "was": {"wallets": was.0, "built_unix": was.1}, "split": split, "t": t}));
+        self.line(format!("WF1 LIST RELOADED | wallets on {n} | new {new} | dropped {dropped} | built {} (was {}) | the tokens' state, the papers under way and open positions are kept; a new wallet counts on tokens created from now on",
+            pkt(l.built_unix), pkt(was.1)));
+        // dip62: with the interlock the split's line again when wallets are not carried
+        if let Some(lv) = self.wf1l.as_ref() { let (tr, c, nc) = lv.split(); if nc > 0 { self.line(format!("DIP62 WF1 LIVE SPLIT after the reload: {tr} tries per armed token-slot carry {c} wallets | NOT CARRIED: {nc} [WARNING]")); } }
+    }
 
     pub(super) fn wf1_status(&self) -> String {
         let Some(d) = self.wf1.as_ref() else { return String::new() };
@@ -448,6 +518,6 @@ impl PsLive {
             _ => serde_json::Value::Null,
         };
         Some(serde_json::json!({"kind": "wf1", "cfg": d.cfg.json(), "mode": d.mode.s(), "runs": d.runs, "loaded": d.loaded, "listed": d.listed.len(), "fed": d.fed, "dropped": d.dropped, "listed_buys_seen": d.hot,
-            "ctl_errors": d.ctl_errors, "totals": tot}))
+            "ctl_errors": d.ctl_errors, "totals": tot, "reloads": d.reloads, "reloads_refused": d.reload_refused, "built_unix": d.built_unix}))
     }
 }

@@ -31,11 +31,12 @@ fn cfg(extra: &[&str]) -> Result<Option<Cfg>> { cfg_cap(extra, S) }
 fn w(i: u8) -> Pk { let mut k = [i; 32]; k[0] = 0xA0; k }
 fn now_unix() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() }
 fn list_n(n: u8) -> Vec<Pk> { (1..=n).map(w).collect() }
-fn preload_file(name: &str, list: &[Pk]) -> String {
-    let now = now_unix();
+fn preload_file(name: &str, list: &[Pk]) -> String { let now = now_unix(); preload_file_at(name, list, now - 60, now - 120, 287.5) }
+/// ... built at `built`, its last slot at `slot_unix`, with `hist` hours of history (the same name = the same file, rewritten)
+fn preload_file_at(name: &str, list: &[Pk], built: u64, slot_unix: u64, hist_h: f64) -> String {
     let on: Vec<serde_json::Value> = list.iter().enumerate().map(|(i, k)| serde_json::json!({"wallet": b58(k), "rank": i + 1, "t": 3.0, "mean": 0.05, "n": 9, "why": "on"})).collect();
     let hist: serde_json::Map<String, serde_json::Value> = list.iter().map(|k| (b58(k), serde_json::json!([[1, 2, 0.1, "abcdefgh", 3]]))).collect();
-    let j = serde_json::json!({"wf1_list": 1, "rule": {"name": "WF1 list v1"}, "built_unix": now - 60, "built_pkt": "test", "slot": 471_726_540u64, "slot_unix": now - 120, "hist_hours": 287.5, "on": on, "off": [], "ata": "...",
+    let j = serde_json::json!({"wf1_list": 1, "rule": {"name": "WF1 list v1"}, "built_unix": built, "built_pkt": "test", "slot": 471_726_540u64, "slot_unix": slot_unix, "hist_hours": hist_h, "on": on, "off": [], "ata": "...",
         "hist": hist, "src": ["test"]});
     // (never the system temp folder: the build's own test folder)
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join("tmp-tests");
@@ -799,6 +800,137 @@ fn dip62_budgets() {
     let lane = send::TokenBucket::new(40.0, 10);
     for _ in 0..5 { g.try_take(0); }
     assert_eq!(p62::rate_ok(&g, &lane, 0).unwrap_err(), "wf1_reserve_global");
+}
+
+impl Ctx {
+    /// the engine looks at its preload file now (as 10 s later with a changed file)
+    fn reload(&mut self, slot: u64) { self.p.wf1.as_mut().unwrap().test_force_reload(); self.tick(slot); }
+    fn core_list(&mut self, k: &Pk) -> Option<u32> { self.p.wf1.as_mut().unwrap().inline.as_mut().unwrap().core.list.get(k).copied() }
+}
+
+/// THE LIST IS RE-READ DURING A RUN when its file changes: accepted only when it passes the acceptance line and is newer; a bad or
+/// an older file is refused and the old list stays; the tokens' state, the paper under way and the open live position are kept;
+/// live arming stops on a list older than 30 h and a reload renews it (the NEWEST accepted list's build time); log mode too
+#[test]
+fn dip62_list_reload() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let now = now_unix();
+    let mut c = Ctx::live("rl", &["--presend-live-wf1-active-try", "off", "--presend-live-wf1-max-positions", "3"]);
+    let built0 = c.p.wf1.as_ref().unwrap().built_unix;
+    assert_eq!((built0, c.l().n_list, c.l().split()), (now - 60, 80, (2, 80, 0)));
+    // NOTHING happens while the file does not change (the default)
+    for s in 990..994 { c.clock(s); c.tick(s); }
+    assert!(c.ev("presend_live_wf1_reload").is_empty());
+    // a live position and a paper under way: token m, the trigger of rank 7 at 1003, our fill behind it
+    let m = [0x31u8; 32];
+    let mut v = c.token(m, CREATOR);
+    c.clock(1003);
+    let id = *c.p.armed.get(&m).expect("armed");
+    let a1 = c.att(id, m, 1003, 1);
+    let e = buy(m, w(7), &mut v, S); c.tx(1003, 10, w(7), vec![e], vec![]);
+    c.fill(m, &mut v, 1003, 14, S, a1);
+    assert!(c.p.pos.contains_key(&m));
+    // THE RELOAD: 120 wallets w(41)..w(160): 40 stay, 80 are new, 40 are dropped
+    let l2: Vec<Pk> = (41..=160u8).map(w).collect();
+    preload_file_at("rl", &l2, now + 5, now, 300.0);
+    c.reload(1003);
+    let r = c.ev("presend_live_wf1_reload");
+    assert_eq!(r.len(), 1, "{r:?}");
+    assert_eq!((r[0]["ok"].as_bool(), r[0]["wallets"].as_u64(), r[0]["new"].as_u64(), r[0]["dropped"].as_u64(), r[0]["built_unix"].as_u64(), r[0]["was"]["wallets"].as_u64(), r[0]["was"]["built_unix"].as_u64()),
+        (Some(true), Some(120), Some(80), Some(40), Some(now + 5), Some(80), Some(built0)));
+    assert_eq!(r[0]["split"]["tries"], 3, "k 3 now carries ranks 1-120");
+    assert!(c.lines.iter().any(|l| l.contains("WF1 LIST RELOADED | wallets on 120 | new 80 | dropped 40")), "{:?}", c.lines.last());
+    assert_eq!((c.p.wf1.as_ref().unwrap().built_unix, c.p.wf1.as_ref().unwrap().listed_n(), c.l().n_list, c.l().split()), (now + 5, 120, 120, (3, 120, 0)));
+    assert_eq!((c.core_list(&w(41)), c.core_list(&w(160)), c.core_list(&w(7))), (Some(1), Some(120), None));
+    // KEPT: the live position (its exit comes at fill slot + 2), the token's state (still armed by the rule), the paper under way
+    assert!(c.p.pos.contains_key(&m));
+    c.clock(1004);
+    assert!(c.p.wf1.as_mut().unwrap().inline.as_mut().unwrap().core.is_armed(&m, 1004), "the token's state survived");
+    // a NEW wallet (w(100), rank 60 now) buys on the token that existed at the reload: its holding there is unknown -> no trigger
+    let e = buy(m, w(100), &mut v, S); c.tx(1004, 9, w(100), vec![e], vec![]);
+    c.clock(1005); c.tick(1005);
+    assert_eq!(c.ev("presend_live_exit").len(), 1, "the position's exit, 2 slots after the fill");
+    for s in 1006..=1009 { c.clock(s); c.tick(s); }
+    let t = c.ev("presend_live_wf1_trig");
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!((t[0]["wallet"].as_str(), t[0]["rank"].as_u64(), t[0]["slot"].as_u64()), (Some(b58(&w(7)).as_str()), Some(7), Some(1003)), "the paper under way finished with its own rank");
+    let k = c.ev("presend_live_wf1_catch");
+    assert_eq!((k.len(), k[0]["filled"].as_bool()), (1, Some(true)));
+    // ... on a token created AFTER the reload the new wallet triggers with its new rank, and block 2 of the live window carries it;
+    // a dropped wallet (w(5)) is nothing any more
+    let m3 = [0x33u8; 32];
+    let mut v3 = c.token_at(m3, CREATOR, 1010);
+    c.clock(1013);
+    let id3 = *c.p.armed.get(&m3).expect("armed");
+    let x = c.swin(id3).unwrap().wf1.unwrap();
+    assert_eq!((x.slices.len(), x.atas.len()), (3, 120));
+    assert_eq!(x.atas[59], arbx::pda::ata(&w(100), &m3, &arbx::pda::TOKEN_2022));
+    let e = buy(m3, w(100), &mut v3, S); c.tx(1013, 8, w(100), vec![e], vec![]);
+    let e = buy(m3, w(5), &mut v3, S); c.tx(1013, 10, w(5), vec![e], vec![]);
+    for s in 1014..=1018 { c.clock(s); c.tick(s); }
+    let t = c.ev("presend_live_wf1_trig");
+    assert_eq!(t.len(), 2, "{t:?}");
+    assert_eq!((t[1]["wallet"].as_str(), t[1]["rank"].as_u64(), t[1]["armed"].as_u64()), (Some(b58(&w(100)).as_str()), Some(60), Some(1)));
+
+    // REFUSED, the list in use stays: not JSON; too few wallets; a short history; an OLDER file; the same build again
+    let f = preload_file_at("rl", &l2, now + 5, now, 300.0);
+    std::fs::write(&f, "{ not json").unwrap();
+    c.reload(1018);
+    preload_file_at("rl", &list_n(30), now + 50, now, 300.0);
+    c.reload(1018);
+    preload_file_at("rl", &list80(), now + 50, now, 60.0);
+    c.reload(1018);
+    preload_file_at("rl", &list80(), now - 30, now, 300.0);
+    c.reload(1018);
+    preload_file_at("rl", &list80(), now + 5, now, 300.0);
+    c.reload(1018);
+    let r = c.ev("presend_live_wf1_reload");
+    assert_eq!(r.len(), 6, "{r:?}");
+    assert!(r[1..].iter().all(|x| x["ok"] == false && x["kept"]["wallets"] == 120 && x["kept"]["built_unix"] == now + 5));
+    let errs: Vec<String> = r[1..].iter().map(|x| x["err"].as_str().unwrap_or("").to_string()).collect();
+    assert!(errs[0].contains("bad JSON") && errs[1].contains("30 wallets on") && errs[2].contains("history 60 h") && errs[3].contains("not newer") && errs[4].contains("not newer"), "{errs:?}");
+    assert_eq!((c.p.wf1.as_ref().unwrap().listed_n(), c.p.wf1.as_ref().unwrap().built_unix, c.p.wf1.as_ref().unwrap().reloads, c.p.wf1.as_ref().unwrap().reload_refused), (120, now + 5, 1, 5));
+    assert_eq!(c.core_list(&w(41)), Some(1));
+    assert_eq!(c.lines.iter().filter(|l| l.contains("WF1 LIST RELOAD REFUSED")).count(), 5);
+
+    // THE 30 H RULE: 31 hours later the list in use is too old: no live arm (the paper goes on)
+    c.p.wf1.as_mut().unwrap().test_now_add = 31 * 3600;
+    assert!(c.p.wf1.as_ref().unwrap().list_age_h() > 30.9);
+    let m4 = [0x34u8; 32];
+    let mut v4 = c.token_at(m4, CREATOR, 1020);
+    c.clock(1023);
+    assert!(c.p.armed.get(&m4).is_none());
+    assert_eq!(c.skip("wf1_list_old"), 1);
+    assert!(c.p.wf1.as_mut().unwrap().inline.as_mut().unwrap().core.is_armed(&m4, 1023), "the paper's rule still runs");
+    // a file that is itself older than 30 h then: refused
+    preload_file_at("rl", &list80(), now + 600, now + 600, 300.0);
+    c.reload(1023);
+    assert!(c.ev("presend_live_wf1_reload").last().unwrap()["err"].as_str().unwrap().contains("limit 30 h"));
+    assert_eq!(c.skip("wf1_list_old"), 1);
+    // A FRESH LIST renews it: the newest accepted list's build time counts
+    let later = now + 31 * 3600;
+    preload_file_at("rl", &list80(), later - 60, later - 120, 300.0);
+    c.reload(1023);
+    let r = c.ev("presend_live_wf1_reload");
+    assert_eq!((r.last().unwrap()["ok"].as_bool(), r.last().unwrap()["wallets"].as_u64()), (Some(true), Some(80)), "{:?}", r.last());
+    assert!(c.p.wf1.as_ref().unwrap().list_age_h() < 0.1);
+    let e = buy(m4, w(193), &mut v4, S / 2); c.tx(1023, 9, w(193), vec![e], vec![]);
+    c.clock(1024);
+    assert!(c.p.armed.get(&m4).is_some(), "armed again: {}", c.p.wf1l_status());
+    assert_eq!(c.skip("wf1_list_old"), 1);
+    let fin = c.p.wf1_finish().unwrap();
+    assert_eq!((fin["reloads"].as_u64(), fin["reloads_refused"].as_u64()), (Some(2), Some(6)));
+
+    // LOG MODE (no interlock): the same reload, the list held to the log build's 80 wallets
+    let f = preload_file("rllog", &list80());
+    let mut c = Ctx::new(&["--presend-live-wf1", "on", "--presend-live-wf1-preload", f.as_str()]);
+    c.clock(1000);
+    preload_file_at("rllog", &l2, now + 5, now, 300.0);
+    c.reload(1000);
+    let r = c.ev("presend_live_wf1_reload");
+    assert_eq!((r.len(), r[0]["ok"].as_bool(), r[0]["wallets"].as_u64(), r[0]["new"].as_u64(), r[0]["dropped"].as_u64()), (1, Some(true), Some(80), Some(40), Some(40)));
+    assert!(r[0]["split"].is_null());
+    assert_eq!((c.p.wf1.as_ref().unwrap().listed_n(), c.core_list(&w(120)), c.core_list(&w(121))), (80, Some(80), None));
 }
 
 /// OFF = dip61: without the new flags the recorded passes have dip61's fingerprints; with WF1 on in LOG (no interlock) nothing of

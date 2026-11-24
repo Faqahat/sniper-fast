@@ -297,6 +297,9 @@ pub struct Core {
     pub out: Vec<TrigRec>,
     pub cnt: Cnt,
     scratch: Vec<Pk>, arm_now: Vec<(u64, Pk)>,
+    /// dip62 (list reload): the wallets a reload ADDED -> the slot it happened in. Their holding on a token that existed then is
+    /// not known, so on those tokens they are no trigger and no try carries them (a token is followed for `track_age` slots)
+    added: FxHashMap<Pk, u64>,
     /// tests / golden vectors: every wallet's holding is kept, every candidate and every armed (token, slot) is logged, every trigger
     /// gets its paper (also on a token that is not armed)
     pub all_bal: bool, pub paper_all: bool,
@@ -310,9 +313,30 @@ impl Core {
         for (i, w) in list.iter().take(p.max_list).enumerate() { m.entry(*w).or_insert(i as u32 + 1); }
         let n = m.len();
         Core { p, list: m, act: vec![[0; 2]; n], track: Tracker::new(p.track_cfg()), ext: FxHashMap::default(), pend_toks: Vec::new(), cur_slot: 0, first_slot: 0, out: Vec::new(),
-            cnt: Cnt::default(), scratch: Vec::new(), arm_now: Vec::new(), all_bal: false, paper_all: false, cand_log: None, armed_log: None }
+            cnt: Cnt::default(), scratch: Vec::new(), arm_now: Vec::new(), added: FxHashMap::default(), all_bal: false, paper_all: false, cand_log: None, armed_log: None }
     }
     pub fn take(&mut self) -> Vec<TrigRec> { std::mem::take(&mut self.out) }
+
+    /// dip62 LIST RELOAD: a new list (rank order) replaces the old one DURING a run. Kept: every token's state, the papers under way
+    /// (their records keep the rank they were made with), the holdings and trigger counts per wallet, the activity of the wallets
+    /// that stay. A wallet that is new on the list has no holding history on the tokens alive now: on those it is no trigger and
+    /// no live try carries it. -> (wallets new on the list, wallets dropped)
+    pub fn set_list(&mut self, list: &[Pk]) -> (usize, usize) {
+        let mut old: FxHashMap<Pk, [u64; 2]> = self.list.iter().filter_map(|(w, r)| self.act.get(*r as usize - 1).map(|a| (*w, *a))).collect();
+        let mut m: FxHashMap<Pk, u32> = FxHashMap::default();
+        for (i, w) in list.iter().take(self.p.max_list).enumerate() { m.entry(*w).or_insert(i as u32 + 1); }
+        let mut act = vec![[0u64; 2]; m.len()];
+        let (slot, age) = (self.cur_slot, self.p.track_age);
+        self.added.retain(|w, s| *s + age >= slot && m.contains_key(w));
+        let mut new = 0;
+        for (w, r) in &m {
+            match old.remove(w) { Some(a) => act[*r as usize - 1] = a, None => { new += 1; self.added.insert(*w, slot); } }
+        }
+        let dropped = old.len();
+        self.list = m; self.act = act;
+        (new, dropped)
+    }
+
     pub fn tokens(&self) -> usize { self.track.toks.len() }
     pub fn papers_open(&self) -> usize { self.pend_toks.len() }
 
@@ -413,6 +437,7 @@ impl Core {
             let mut excl = Mask::default();
             if let Some(r) = self.list.get(&t.creator) { excl.set(*r as usize - 1); }
             for (w, bal) in e.bal.iter() { if (*bal as f64) >= t_tok { if let Some(r) = self.list.get(w) { excl.set(*r as usize - 1); } } }
+            for (w, s) in self.added.iter() { if t.s0 <= *s { if let Some(r) = self.list.get(w) { excl.set(*r as usize - 1); } } }
             out.push(LivePlan { mint: *m, slot: s, vsol: t.curve_start(s), vtok: t.k, v_last: t.v, creator: t.creator, buy100: *buy100, excl, since: e.since, age: s.saturating_sub(t.s0) });
         }
     }
@@ -477,7 +502,8 @@ impl Core {
         let price = b * b / K0;
         let (hb, ha) = (held as f64 * price, (held + t.tok as i64) as f64 * price);
         let crossing = hb < p.t_sol && ha >= p.t_sol;
-        let trigger = rank.is_some() && !creator && crossing;
+        // dip62: a wallet a reload added on a token that existed then is no trigger (nothing without a reload)
+        let trigger = rank.is_some() && !creator && crossing && !self.added.get(&t.user).is_some_and(|s| tok.s0 <= *s);
         self.cnt.cands += 1;
         let a1 = e.a1_slot == t.slot;
         let capped = a1 && e.capped_slot == t.slot;

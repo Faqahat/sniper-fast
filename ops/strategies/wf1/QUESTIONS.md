@@ -83,6 +83,13 @@ Readings taken in the live build (say if any should be the other way):
 20. **Budgets** are per engine run, not per day: `wf1_max_tries` (default 450,000 = SPEC 7's daily budget), `wf1_fee_budget`,
    `wf1_max_fills`, `wf1_loss_cap`, `wf1_minutes`.
 
+21. **List size 120 and the daily rebuild** (owner 11-24). The builder takes `--n` (default 80: `--n 80` on r107's own history gives
+   r107's list wallet for wallet; `--n 120` gives those 80 + 40). The engine re-reads the preload file when it changes: refused
+   unless it passes the whole acceptance line of SPEC 2.2 AND is newer than the list in use (stricter than the start, where a list
+   below the acceptance line still loads). A wallet a reload adds is no trigger and is not carried on tokens that existed at the
+   reload. The 30 h rule: at the start as before (WF1 does not run on an older list); during a run LIVE arming stops on a list in
+   use older than 30 h, the paper goes on (dip61 had no such stop during a run; the log mode keeps that).
+
 Still open: v1 on each lane (the lane probe), `ata_ok` for our list, the real buy's CU in a v1 try, the try timing inside the slot.
 
 ## The token tracker (src/toktrack.rs), for the next arm kinds

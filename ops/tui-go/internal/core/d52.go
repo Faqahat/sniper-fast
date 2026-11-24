@@ -704,7 +704,7 @@ func (D *D52Acc) feed(ev, line []byte) {
 			return
 		}
 	case "presend_live_wf1_live_start", "presend_live_wf1_arm", "presend_live_wf1_catch", "presend_live_wf1_cmp", "presend_live_wf1_budget", "presend_live_wf1_lane_probe",
-		"presend_live_wf1_lane_probe_done": // dip62: WF1 LIVE (d62.go)
+		"presend_live_wf1_lane_probe_done", "presend_live_wf1_reload": // dip62: WF1 LIVE, the list reload (d62.go)
 		if D.d62Feed(string(ev), line) {
 			return
 		}

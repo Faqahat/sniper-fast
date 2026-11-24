@@ -14,6 +14,8 @@
 #       (default OFF) adds one more try with the 40 most active wallets.
 #       THE LANE PROBE (sends real, failing, guard-only transactions; costs their fees; nothing can fill): --presend-live-wf1-lane-probe N
 #       (1..20 per lane) needs --presend-live-wf1-lane-probe-confirm fees-only. Never on by default.
+#       THE LIST: build it with wf1_preload.py --n 120 (ops/strategies/wf1; default 80); the engine re-reads the preload file when it changes
+#       (accepted only when it passes the acceptance line and is newer); daily rebuild: ops/prod/wf1_rebuild.sh RUN (not installed).
 # ===== dip49cr89 (11-12): engine dip49c (dev age falls back to the create payer; live self-test passed 103/103), else = dip49br88.
 # ===== dip49br88 (11-12): engine dip49b (dev-age lookup fix + --presend-live-devage-rpc), else = dip49r87.
 # ===== dip49r87 (11-12): engine dip49 (T2 rival gate + RA f1 option), else = dip48r86.

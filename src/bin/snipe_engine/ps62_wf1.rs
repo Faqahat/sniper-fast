@@ -31,6 +31,9 @@
 //   the exit     THE PAPER'S: sell everything 2 slots after the fill slot (Params.hold = 2; hot key wf1_exit_slots): the slot timer
 //                with its wall-clock backstop; no TP, no SL, no price exit; the plain sell round, its retries, UNSOLD / orphan
 //                handling and the run's end check are the engine's own
+//   the list     re-read DURING the run when its file changes (ps56 wf1_reload_check: accepted only when it passes the acceptance
+//                line and is newer; the old list stays otherwise). LIVE arming stops ("wf1_list_old") when the list in use
+//                was built more than 30 hours ago; a reload renews it
 //   one position per token across ALL kinds: a window, position, open account or try in flight of any other kind keeps the
 //                token; a T2 / wide trigger, a re-arm check or a PD7 arm ends an armed WF1 window ("superseded")
 //
@@ -383,6 +386,8 @@ impl Link {
         self.buf = buf;
     }
     /// a trigger record leaves the core: the counted ones on armed tokens go to the main loop
+    /// a reloaded list: the watched accounts are derived again per mint
+    pub fn set_list(&mut self, list: &[Pk]) { self.list = list.iter().take(w1::LIVE_MAX_LIST).copied().collect(); self.cache.clear(); }
     pub fn trig(&self, r: &w1::TrigRec) {
         if r.armed != 1 || r.capped != 0 { return; }
         let Some(rows) = r.rows.as_ref() else { return };
@@ -716,6 +721,8 @@ impl PsLive {
         let v = l.v;
         let (n_wins, open_pos, sent, live, guard) = (l.wins.len() as u64, l.sh.open_pos.load(Ordering::Relaxed), l.sh.sent.load(Ordering::Relaxed), l.live, l.cfg.guard.is_some());
         if !live || !guard { return Some("wf1_not_live"); }
+        // THE 30 H RULE on the list IN USE (the newest accepted one: a reload during the run renews it): no live arm on an older list
+        if self.wf1.as_ref().is_some_and(|d| d.list_age_h() > LIST_MAX_AGE_H) { return Some("wf1_list_old"); }
         if self.sh.cur_slot() > p.lp.slot { return Some("wf1_late"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
@@ -1128,11 +1135,11 @@ impl PsLive {
         let (Some(d), Some(l)) = (self.wf1.as_ref(), self.wf1l.as_ref()) else { return String::new() };
         let (s, v) = (&l.st, &l.v);
         let be = l.break_even((self.cfg.cu_limit, self.cfg.cu_price));
-        format!(" | WF1 LIVE {}{}: size {:.3} SOL k {}{} {} | plans {} armed {} moved-on {} (now {}/{}) not-armed {{{}}} ends {{{}}} | tries sent {}/{} dry {} not-sent {{{}}} results {:?} | fills {}/{} positions now {}/{} exits {{{}}} closed {} unsold {} | failed-try fees {:.6}/{:.6} SOL, fill fees {:.6}, tips {:.6} | realized {:+.6} SOL over {} ({} wins; estimate {:+.6}), loss cap {:.3}{} | CATCH RATE +30: {} of {} = {} (break-even {:.0}% PAPER, go-on line {:.0}%; needs 300 triggers) | covered {} carried {} | +15: {} of {} | live vs paper on {} filled triggers: {:+.4} vs {:+.4} SOL | budget trips {}{}{}",
+        format!(" | WF1 LIVE {}{}: size {:.3} SOL k {}{} {} | plans {} armed {} moved-on {} (now {}/{}) not-armed {{{}}} ends {{{}}} | tries sent {}/{} dry {} not-sent {{{}}} results {:?} | fills {}/{} positions now {}/{} exits {{{}}} closed {} unsold {} | failed-try fees {:.6}/{:.6} SOL, fill fees {:.6}, tips {:.6} | realized {:+.6} SOL over {} ({} wins; estimate {:+.6}), loss cap {:.3}{} | CATCH RATE +30: {} of {} = {} (break-even {:.0}% PAPER, go-on line {:.0}%; needs 300 triggers) | covered {} carried {} | list {} wallets built {:.1} h ago | +15: {} of {} | live vs paper on {} filled triggers: {:+.4} vs {:+.4} SOL | budget trips {}{}{}",
             l.mode(d.mode).s().to_uppercase(), l.latch.map(|w| format!(" (held: {w})")).unwrap_or_default(), v.size as f64 / 1e9, v.k, if v.active == 1 { "+active" } else { "" }, if l.cfg.legacy { "LEGACY" } else { "v1" }, s.plans, s.armed, s.updates, l.wins.len(), v.max_windows,
             sorted(&s.skips), sorted(&s.ends), l.sh.sent.load(Ordering::Relaxed), v.max_tries, l.sh.dry.load(Ordering::Relaxed), sorted(&l.sh.skips.lock().unwrap()), s.landed, s.fills, v.max_fills, l.sh.open_pos.load(Ordering::Relaxed),
             v.max_positions, sorted(&s.exits), s.closed, s.unsold, s.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9, s.fee_fills as f64 / 1e9, s.tips as f64 / 1e9, s.realized as f64 / 1e9, s.realized_n, s.wins, s.est as f64 / 1e9,
-            v.loss_cap as f64 / 1e9, if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, s.filled30, s.in30, pct_s(s.filled30, s.in30), be * 100.0, be * 100.0 + 10.0, s.cov30, s.carried30, s.filled15, s.in15,
+            v.loss_cap as f64 / 1e9, if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, s.filled30, s.in30, pct_s(s.filled30, s.in30), be * 100.0, be * 100.0 + 10.0, s.cov30, s.carried30, l.n_list, d.list_age_h(), s.filled15, s.in15,
             s.cmp_n, s.cmp_live as f64 / 1e9, s.cmp_paper as f64 / 1e9, s.trips, if s.ctl_errors > 0 { format!(" (control errors {})", s.ctl_errors) } else { String::new() },
             l.probe.as_ref().map(|p| format!(" | lane probe {}: {} of {} per lane sent", if p.finished { "DONE" } else { "running" }, p.next.1.min(p.n), p.n)).unwrap_or_default())
     }
@@ -1166,5 +1173,7 @@ impl PsLive {
     }
 }
 
+/// live arming stops when the list in use was built longer ago than this (SPEC 2: 30 hours)
+pub const LIST_MAX_AGE_H: f64 = 30.0;
 /// a probe try's CU limit (the guard uses ~900, the tip transfer 150)
 pub const PROBE_CU: u32 = 5_000;

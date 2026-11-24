@@ -55,6 +55,9 @@ type d56WF1 struct {
 	other                                 *OCounter
 	end                                   map[string]any
 	lastT                                 int64
+	// dip62: list reloads during the run (d62.go)
+	reloads, reloadsRefused               int64
+	reloadLast, reloadErr                 string
 }
 
 func newD56WF1() *d56WF1 { return &d56WF1{other: NewOCounter(), mode: "log"} }
@@ -356,6 +359,13 @@ func (D *D52Acc) secWF1() *D43Section {
 		src = "NO hour record yet: armed slots and the bill are not known; triggers and paper sums from the " + IC(w.trigs) + " trigger record(s)"
 	}
 	s.Lines = append(s.Lines, src)
+	if rl := w.d62ReloadLine(); rl != "" {
+		if w.reloadsRefused > 0 {
+			s.Tones[len(s.Lines)] = "warn"
+		}
+		s.Lines = append(s.Lines, rl)
+		J.Set("reloads", w.reloads).Set("reloads_refused", w.reloadsRefused)
+	}
 	J.Set("hour_records", w.hours).Set("trig_records", w.trigs)
 	if e := mapOf(w.end["totals"]); e != nil {
 		get := func(k string) string {

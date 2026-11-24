@@ -115,3 +115,40 @@ func TestD62LaneProbe(t *testing.T) {
 		}
 	}
 }
+
+// the list reload records: the WF1 LOG block's line (accepted and refused), the list size follows the newest accepted reload
+func TestD62ListReload(t *testing.T) {
+	lines := d56Lines(t)
+	for _, r := range []string{
+		`{"ev":"presend_live_wf1_reload","kind":"wf1","ok":true,"wallets":120,"new":44,"dropped":4,"built_unix":1795500000,"built_pkt":"11-25 09:30:00 AM PKT","was":{"wallets":80,"built_unix":1795400000},"split":null,"t":9000000000000000000}`,
+		`{"ev":"presend_live_wf1_reload","kind":"wf1","ok":false,"err":"not newer than the list in use","kept":{"wallets":120,"built_unix":1795500000},"t":9000000000000000001}`,
+	} {
+		lines = append(lines, []byte(r))
+	}
+	M := NewModel(0, 100)
+	M.FeedJSONL(lines)
+	if M.Bad != 0 {
+		t.Fatalf("bad %d", M.Bad)
+	}
+	w := M.D52.wf1
+	if w.reloads != 1 || w.reloadsRefused != 1 || w.listed != 120 {
+		t.Fatalf("reloads %+v", w)
+	}
+	for _, k := range M.D52.paperOrd {
+		if strings.HasPrefix(k, "wf1") {
+			t.Errorf("paper kind %q from a reload record", k)
+		}
+	}
+	v, _ := d52View(M)
+	txt := ""
+	for _, x := range M.D52.Report(v, M).Sections {
+		if x.Key == "paper_wf1" {
+			txt = strings.Join(x.Lines, "\n")
+		}
+	}
+	for _, want := range []string{"list 120 wallets", "list reloads during the run: 1 (newest: wallets on 120, new 44, dropped 4, built 11-25 09:30:00 AM PKT)", "REFUSED 1 (newest: not newer than the list in use; the old list stayed)"} {
+		if !strings.Contains(txt, want) {
+			t.Errorf("WF1 LOG block lacks %q:\n%s", want, txt)
+		}
+	}
+}

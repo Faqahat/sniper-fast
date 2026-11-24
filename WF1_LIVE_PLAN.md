@@ -44,7 +44,7 @@ Add to the usual run command (dip62 launcher), with WF1 log flags as in r107:
 
 Same flags without the two probe flags, plus (suggested):
 ```
---presend-live-wf1-size-sol 1.0 --presend-live-wf1-k 2 --presend-live-wf1-active-try off --presend-live-wf1-exit-slots 2 \
+--presend-live-wf1-size-sol 1.0 --presend-live-wf1-k 3 --presend-live-wf1-active-try off --presend-live-wf1-exit-slots 2 \
 --presend-live-wf1-max-positions 1 --presend-live-wf1-max-fills 20 \
 --presend-live-wf1-fee-budget-sol 0.3 --presend-live-wf1-loss-cap-sol 0.5 --presend-live-wf1-lanes <lanes that passed>
 ```
@@ -52,7 +52,7 @@ Then, during the run, write `"wf1": "live"` into the ledger control file (a "liv
 
 What it does: on every armed token-slot (rule A1, unchanged) `wf1_k` tries, each with our guard first and one rank block of the list (ranks 1–40, 41–80, 81–120, …); buy limit = curve at B × 1.135; sell 2 slots after the fill (the paper's exit; paper row closest to it: +15 / +30, `hold = 2`).
 
-**The split is a setting** (11-24 size study): the list may hold up to 240 wallets (the preload decides). `-k N` carries the first N × 40; the start line `DIP62 WF1 LIVE SPLIT` says how many tries a slot gets and how many wallets are NOT carried. The extra "40 most active" try is `--presend-live-wf1-active-try on` / hot key `wf1_active_try`, **default OFF** (it added nothing on paper and costs its fee). With today's 80-wallet list the default sends **2 tries per armed slot**, not 3: the bill is 2/3 of the numbers below and the break-even at 1.0 SOL is 14 % (go-on line 24 %). The engine prints the break-even for the split in use; every arm, try and catch record names the split.
+**The split is a setting** (11-24 size study): the list may hold up to 240 wallets (the preload decides). `-k N` carries the first N × 40; the start line `DIP62 WF1 LIVE SPLIT` says how many tries a slot gets and how many wallets are NOT carried. The extra "40 most active" try is `--presend-live-wf1-active-try on` / hot key `wf1_active_try`, **default OFF** (it added nothing on paper and costs its fee). With an 80-wallet list the default sends **2 tries per armed slot**, not 3 (bill 2/3, break-even 14 % at 1.0 SOL); with the 120-wallet list chosen on 11-24 and `-k 3` it is 3 tries. The engine prints the break-even for the split in use; every arm, try and catch record names the split.
 
 Costs [P unless marked], for 3 tries per armed slot:
 - Failed try: 5,000 + CU limit × CU price ≈ **5,065–5,120 lamports** [M in the VM: 5,000 + the header's priority fee].
@@ -61,6 +61,12 @@ Costs [P unless marked], for 3 tries per armed slot:
 - Paper at 1.0 SOL, +30 row: +8.05 SOL gross a day with every in-band fill caught; +6.04 net.
 
 Budgets (each takes WF1 back to LOG by itself; to continue raise the key, write "log", then "live"): `wf1_max_fills`, `wf1_fee_budget`, `wf1_loss_cap`, `wf1_max_tries`, `wf1_minutes`. The run's kill switch, profit lock, breaker and pause window apply as always.
+
+**The list: 120 wallets, rebuilt once a day** (owner 11-24).
+- Build the run's WF1 preload with `--n 120` (builder: `ops/strategies/wf1/wf1_preload.py`, copy for run folders in `/home/it/sniper-handoff/wf1_builder_dip62/`; default stays 80). With `-k 3` the three tries carry ranks 1–40, 41–80, 81–120: the start line must say `list 120 wallets | 3 rank block(s) ... = 3 tries ... carried 120` with no NOT CARRIED part. Costs and break-even are the 3-try numbers (1.66 SOL a day [P], break-even 22 %, go-on line 32 % at 1.0 SOL).
+- The engine re-reads the preload file when it changes (every ~10 s check): accepted only if it passes the acceptance line (≥ 60 wallets, ≥ 120 h of history, last slot ≤ 30 min old, built ≤ 30 h ago) and is newer than the list in use; otherwise the old list stays. One line either way: `WF1 LIST RELOADED | wallets on N | new M | dropped D | built ...` or `WF1 LIST RELOAD REFUSED (...)`. Token state, papers under way and open positions are kept. A wallet that is new on the list counts only on tokens created after the reload (its holding on older tokens is unknown; a token lives ~3 minutes).
+- **Live arming stops when the list in use is older than 30 h** (`wf1_list_old` in the not-armed counts); a reload renews it. The paper keeps running. So one missed daily rebuild is survived, two are not.
+- Daily rebuild: `ops/prod/wf1_rebuild.sh RUN [--n 120] [--dry-run]` (NOT installed; a cron / systemd-timer line is in its header). It builds under the memory cap, checks the acceptance line, then replaces `/root/dip/wf1_preload_rRUN.json` on AMS with an atomic rename and makes the new file the seed of the next build. A failed check installs nothing. The study puts a 24 h rebuild at about 0.16 SOL a day behind an hourly one at 0.35 SOL [P].
 
 ## Step 4 — the gate (SPEC 9.7)
 
