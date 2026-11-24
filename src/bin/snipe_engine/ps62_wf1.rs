@@ -1222,12 +1222,14 @@ impl PsLive {
 
     /// on_arrival: our FAILED transaction `sig` is a probe try: its landing (true: handled, nothing else sees it)
     pub(super) fn wf1l_probe_arrival(&mut self, a: &arbx::feeds::Arrival) -> bool {
+        let Some(gp) = self.wf1l.as_ref().and_then(|l| l.cfg.guard) else { return false };
         let Some(p) = self.wf1l.as_mut().and_then(|l| l.probe.as_mut()) else { return false };
         let Some(t) = p.tries.get_mut(&a.tx.sig) else { return false };
         if t.done { return true; }
         t.done = true;
         let of = arbx::feeds::own_fail_take(&a.tx.sig);
-        let roles = pl::Roles { guard: Some(if a.tx.v1 { 0 } else { 2 }), ..Default::default() };
+        // the guard's index FROM THE TRANSACTION (r110: the feed delivered our v1 probe with v1 = false; never guess it from the format)
+        let roles = wl::roles_in(&a.tx, gp);
         let (idx, fee, err) = match &of { Some(f) => (Some(f.index), f.fee, f.err.clone()), None => (None, 0, "?".to_string()) };
         let class = if of.is_some() { wl::classify(&err, &roles) } else { "failed_unknown" };
         let c = p.per.entry(t.lane.clone()).or_default();

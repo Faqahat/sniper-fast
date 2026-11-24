@@ -129,6 +129,23 @@ impl Ctx {
         self.p.on_arrival(&a, slot_now);
         self.pump();
     }
+    /// a probe try of ours landed AS THE FEED DELIVERED IT ON r110: the v1 probe's instructions (guard at 0, tip at 1) with v1 = FALSE,
+    /// failed at instruction `ix` with `code`
+    fn probe_failed(&mut self, slot: u64, idx: u64, sig: [u8; 64], ix: u8, code: u32, fee: u64) {
+        arbx::feeds::own_fail_watch(USER);
+        let c = code.to_le_bytes();
+        arbx::feeds::own_fail_note(&sig, Some(&USER[..]), slot, idx, fee, &[8, 0, 0, 0, ix, 25, 0, 0, 0, c[0], c[1], c[2], c[3]]);
+        let mut a = self.arr(slot, idx, USER, Some(false), None, sig);
+        let (ixs, _) = arbx::wf1_live::probe_ixs(USER, guard_pk(), 1, 40, 16, Some(([0x77; 32], 1_000_000)));
+        let m = arbx::build::compile_v1(USER, &ixs, [3; 32], 5_000, 5, 16 << 20).unwrap();
+        let mut raw = m.bytes; raw.extend(sig);
+        let (mut tx, _) = arbx::tx::parse_wire(&raw).unwrap();
+        tx.v1 = false;
+        a.tx = tx;
+        let slot_now = slot.max(self.p.sh.slot.load(Ordering::Relaxed));
+        self.p.on_arrival(&a, slot_now);
+        self.pump();
+    }
     /// one of our tries failed on chain with a TRANSACTION-level error (bincode TransactionError variant `v`, e.g. 32)
     fn failed_tx(&mut self, slot: u64, idx: u64, sig: [u8; 64], v: u32, fee: u64) {
         arbx::feeds::own_fail_watch(USER);
@@ -978,8 +995,8 @@ fn dip62_live_needs_a_seen_probe_and_watchdogs() {
     c.key(br#"{"wf1": "live"}"#);
     assert!(!c.l().live);
     assert!(c.lines.iter().any(|l| l.contains("REFUSED at log") && l.contains("the lane probe has not ended yet")));
-    // (the test feed's arrivals are legacy-shaped: there the guard is instruction 2)
-    c.failed(1_000, 7, sa, 2, snipe_guard::client::wf1_code(1), 5_005);
+    // (the r110 arrival: the v1 probe's instructions, delivered with v1 = false, the guard's error at ix0)
+    c.probe_failed(1_000, 7, sa, 0, snipe_guard::client::wf1_code(1), 5_005);
     let r = c.ev("presend_live_wf1_lane_probe");
     assert_eq!((r.len(), r[0]["what"].as_str(), r[0]["lane"].as_str(), r[0]["res"].as_str(), r[0]["fee"].as_u64()), (1, Some("landed"), Some("lane-a"), Some("g1_no_holder"), Some(5_005)), "{r:?}");
     c.tick(1_000);
@@ -1019,7 +1036,7 @@ fn dip62_live_needs_a_seen_probe_and_watchdogs() {
     c.l().test_probe_try(s1, "lane-a");
     c.l().test_probe_try(s2, "lane-b");
     c.failed_tx(1_000, 4, s1, 32, 5_005);
-    c.failed(1_000, 5, s2, 2, snipe_guard::client::wf1_code(1), 5_005);
+    c.probe_failed(1_000, 5, s2, 0, snipe_guard::client::wf1_code(1), 5_005);
     let r = c.ev("presend_live_wf1_lane_probe");
     assert!(r.iter().any(|x| x["lane"] == "lane-a" && x["res"] == "loaded_data_exceeded" && x["err"] == "tx32"), "{r:?}");
     assert!(c.lines.iter().any(|l| l.contains("lane-a #1") && l.contains("MaxLoadedAccountsDataSizeExceeded") && l.contains("[STOP]")), "{:?}", c.lines);

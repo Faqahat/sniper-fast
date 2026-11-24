@@ -181,6 +181,16 @@ pub fn probe_v1(user: Pk, program: Pk, seed: u64, tip: Option<(Pk, u64)>, bh: [u
     build::compile_v1(user, &ixs, bh, cu_limit, priority_fee, loaded)
 }
 
+/// THE ROLES OF A LANDED TRANSACTION FROM ITS OWN INSTRUCTIONS (the first instruction calling `guard`, the ATA program, pump; the
+/// last System instruction = the tip). Never from `tx.v1`: r110 (11-24) showed the executed feed's arrivals of our v1 probe with v1 =
+/// false, so a format-based index (2) missed the guard at 0 and every correct probe result read as "other"
+pub fn roles_in(tx: &crate::tx::Tx, guard: Pk) -> pl::Roles {
+    let at = |want: &Pk| tx.ixs.iter().position(|ix| tx.keys.get(ix.program as usize) == Some(want)).map(|i| i as u8);
+    let sys = *crate::pda::SYSTEM_PROGRAM;
+    pl::Roles { guard: at(&guard), ata: at(&crate::pda::ATA_PROGRAM), buy: at(&crate::snipe::PUMP),
+        tip: tx.ixs.iter().rposition(|ix| tx.keys.get(ix.program as usize) == Some(&sys)).map(|i| i as u8) }
+}
+
 /// a v1 transaction's loaded-accounts data limit from its header (None: not v1, or the limit is not set)
 pub fn v1_loaded_limit(raw: &[u8]) -> Option<u32> {
     if *raw.first()? != 0x81 { return None; }
@@ -443,6 +453,33 @@ mod tests {
     }
 
     #[test]
+    fn roles_from_the_transaction_not_its_format() {
+        // the r110 arrival: our v1 probe (guard at 0, tip at 1) DELIVERED WITH v1 = false, error ix0:custom:0x59c1c183
+        let k = key();
+        let user: Pk = k.verifying_key().to_bytes();
+        let g: Pk = [5; 32];
+        let raw = build::sign_v1(&probe_v1(user, g, 9, Some(([6; 32], 1_000)), [1; 32], 5_000, 5, V1_LOADED_DEFAULT).unwrap(), &k);
+        let (mut tx, _) = crate::tx::parse_wire(&raw).unwrap();
+        tx.v1 = false;
+        let r = roles_in(&tx, g);
+        assert_eq!((r.guard, r.tip, r.buy, r.ata), (Some(0), Some(1), None, None), "pump is only NAMED in a probe, never called");
+        assert_eq!(classify(&format!("ix0:custom:0x{:x}", snipe_guard::client::wf1_code(1)), &r), "g1_no_holder");
+        // a full v1 try: guard 0, our account 1, WSOL account 2, buy 3, tip 4; its failures by the TRANSACTION's indices
+        let l = crate::snipe_build::launch_from_target([0x44; 32], [0x45; 32]);
+        let gi = guard_ix(g, 10, 1, 1, &[[0x46; 32]], Some([0x47; 32]), Some(l.bonding_curve)).unwrap();
+        let (ixs, built) = try_ixs_v1(user, &l, 1_000_000, 1, gi, Some(([6; 32], 1_000)));
+        let raw = build::sign_v1(&build::compile_v1(user, &ixs, [1; 32], 110_000, 110, V1_LOADED_DEFAULT).unwrap(), &k);
+        let (mut tx, _) = crate::tx::parse_wire(&raw).unwrap();
+        tx.v1 = false;
+        let r = roles_in(&tx, g);
+        assert_eq!((r.guard, r.ata, r.buy, r.tip), (built.guard, built.ata, built.buy, built.tip));
+        assert_eq!((r.guard, r.ata, r.buy, r.tip), (Some(0), Some(1), Some(3), Some(4)));
+        assert_eq!(classify(&format!("ix0:custom:0x{:x}", snipe_guard::client::wf1_code(1)), &r), "g1_no_holder");
+        assert_eq!(classify("ix3:custom:0x179a", &r), "6042");
+        assert_eq!(classify("ix1:custom:0x0", &r), "ata_exists");
+    }
+
+    #[test]
     fn probe_can_never_fill() {
         let (ixs, r) = probe_ixs([1; 32], [9; 32], 7, 40, 16, Some(([3; 32], 1_000_000)));
         assert_eq!(ixs.len(), 2, "the guard and the tip: NO buy instruction");
@@ -609,6 +646,13 @@ mod tests {
             // THE gRPC DECODER on the same transaction: the same signature, payer, instructions
             let t2 = crate::feeds::grpc::tx_from_pb(&sig, false, &pb_of(&tx), &[], &[]).expect("tx_from_pb");
             assert!(t2.sig == sig && t2.keys == tx.keys && t2.ixs.len() == 2 && t2.ixs[0].data == g.data);
+            // with the v1 config (field 7) present the gRPC path marks it v1, with the header's CU limit; without it (a provider that drops
+            // field 7) it is v1 = false and the roles still come out right from the instructions
+            assert!(t2.v1 && t2.cu_limit == tx.cu_limit);
+            let mut pb = pb_of(&tx); pb.message.as_mut().unwrap().config = None;
+            let t3 = crate::feeds::grpc::tx_from_pb(&sig, false, &pb, &[], &[]).unwrap();
+            assert!(!t3.v1);
+            assert_eq!(roles_in(&t3, tx.keys[tx.ixs[0].program as usize]).guard, Some(0));
             // THE FAILED-TRY SIDE CHANNEL and the result class, from the chain's own error and fee
             let code = j["result"]["meta"]["err"]["InstructionError"][1]["Custom"].as_u64().unwrap() as u32;
             assert_eq!((code, j["result"]["meta"]["err"]["InstructionError"][0].as_u64(), j["result"]["meta"]["fee"].as_u64()), (snipe_guard::client::wf1_code(1), Some(0), Some(5_005)));

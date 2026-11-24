@@ -463,6 +463,14 @@ pub fn tx_from_pb(sig: &[u8], is_vote: bool, t: &PbTransaction, lw: &[Vec<u8>], 
     }
     let mut out = tx::finish(out)?;
     out.is_vote |= is_vote;
+    // a v1 transaction (SIMD-0385) is the one with the inline config (field 7): mark it as the wire parser does, with its CU limit and
+    // its TOTAL priority fee (lamports) where legacy / v0 carry ComputeBudget instructions. (A provider that drops field 7 still
+    // delivers v1 = false: nothing may depend on v1 for instruction indices; wf1_live::roles_in reads them from the instructions)
+    if let Some(c) = &m.config {
+        out.v1 = true;
+        if c.compute_unit_limit.is_some() { out.cu_limit = c.compute_unit_limit; }
+        if c.priority_fee.is_some() { out.cu_price_micro = c.priority_fee; }
+    }
     Some(out)
 }
 
