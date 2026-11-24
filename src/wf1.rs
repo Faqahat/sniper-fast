@@ -171,6 +171,23 @@ pub struct TrigRec {
     pub ata_ok: Option<u8>,
 }
 
+/// dip62 (WF1 live): one armed token of a slot (see `Core::live_plans`). `vsol` = the curve at the slot's start (the rule's
+/// reference), `vtok` / `v_last` = the pool after the token's last trade (the same state: `v_last == vsol` unless the tracker's
+/// window lost that trade)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LivePlan { pub mint: Pk, pub slot: u64, pub vsol: u64, pub vtok: u64, pub v_last: u64, pub creator: Pk, pub buy100: u64, pub excl: Mask, pub since: u64, pub age: u64 }
+
+/// dip62: a set of listed wallets by 0-based rank index (up to 256)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mask(pub [u64; 4]);
+impl Mask {
+    pub fn set(&mut self, i: usize) { if i < 256 { self.0[i / 64] |= 1 << (i % 64); } }
+    pub fn has(&self, i: usize) -> bool { i < 256 && self.0[i / 64] & (1 << (i % 64)) != 0 }
+    pub fn count(&self) -> u32 { self.0.iter().map(|x| x.count_ones()).sum() }
+}
+/// dip62: the most wallets a LIVE build's list holds (the preload builder decides the size; the log build's 80 is `Params::V1.max_list`)
+pub const LIVE_MAX_LIST: usize = 240;
+
 #[derive(Clone, Copy, Debug, Default)]
 struct Sim { vs: f64, vt: f64, kk: f64, mine: f64 }
 #[derive(Clone, Copy, Debug, Default)]
@@ -382,6 +399,34 @@ impl Core {
         if n > kept { self.cnt.capped_slots += (n - kept) as u64; self.cnt.cap_cut_slots += 1; }
     }
 
+    /// dip62 (WF1 live): the tokens armed for the clock's slot `s` (after the cap), each with what a try needs: the curve at the slot's
+    /// start, the creator, and the listed wallets a try must NOT carry (rank bit set: the token's creator, or a holding of at least T
+    /// at level B = curve + rise: not a first crossing). Reads only; the log mode's results are untouched.
+    pub fn live_plans(&self, s: u64, out: &mut Vec<LivePlan>) {
+        out.clear();
+        let kept = self.arm_now.len().min(self.p.max_armed);
+        for (buy100, m) in self.arm_now.iter().take(kept) {
+            let (Some(t), Some(e)) = (self.track.toks.get(m), self.ext.get(m)) else { continue };
+            if e.a1_slot != s || t.v == 0 || t.k == 0 { continue; }
+            let b = (t.curve_start(s) + self.p.rise) as f64;
+            let t_tok = self.p.t_sol / (b * b / K0);
+            let mut excl = Mask::default();
+            if let Some(r) = self.list.get(&t.creator) { excl.set(*r as usize - 1); }
+            for (w, bal) in e.bal.iter() { if (*bal as f64) >= t_tok { if let Some(r) = self.list.get(w) { excl.set(*r as usize - 1); } } }
+            out.push(LivePlan { mint: *m, slot: s, vsol: t.curve_start(s), vtok: t.k, v_last: t.v, creator: t.creator, buy100: *buy100, excl, since: e.since, age: s.saturating_sub(t.s0) });
+        }
+    }
+
+    /// dip62: the listed wallets (0-based rank index) in the order "a candidate buy in the `active_slots` slots before slot s first (by
+    /// rank), then the rest (by rank)": the order `pos_active` counts in
+    pub fn active_order(&self, s: u64) -> Vec<u8> {
+        let lo = s.saturating_sub(self.p.active_slots);
+        let act = |a: &[u64; 2]| a.iter().any(|c| *c > 0 && *c < s && *c >= lo);
+        let mut v: Vec<u8> = (0..self.act.len()).filter(|i| act(&self.act[*i])).map(|i| i as u8).collect();
+        v.extend((0..self.act.len()).filter(|i| !act(&self.act[*i])).map(|i| i as u8));
+        v
+    }
+
     /// the wallet's place in the order "listed wallets with a candidate buy in the `active_slots` slots before slot s first (by rank),
     /// then the rest (by rank)" (w2_armrule.positions)
     pub fn pos_active(&self, rank: u32, s: u64) -> u32 {
@@ -460,6 +505,15 @@ impl Core {
             e.pend.push(Pending { rec, b, last: (t.vsol as f64, t.vtok as f64), rows: [RowSim::default(); NR] });
         } else { self.out.push(rec); }
         Some((t.mint, t.slot, t.idx))
+    }
+
+    /// dip62: OUR OWN trade (a live WF1 fill, its sell): in the token's state as any trade (the curve, the SOL bought, the last
+    /// trade), NEVER in a paper tape, never a candidate
+    pub fn trade_own(&mut self, t: &Tr) {
+        self.clock(t.slot);
+        if self.track.trade(&t.mint, t.slot, t.buy, t.sol, t.vsol, t.vtok) { self.cnt.trades += 1; }
+        // the papers under way keep their last seen pool (the next row placed after our trade stands on the curve as it is)
+        if let Some(e) = self.ext.get_mut(&t.mint) { for pd in e.pend.iter_mut() { pd.last = (t.vsol as f64, t.vtok as f64); } }
     }
 
     /// the engine's own fields on the trigger just returned by `trade` (it is the newest one: in `out`, or the token's last paper)

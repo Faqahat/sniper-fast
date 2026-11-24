@@ -26,10 +26,10 @@
 //                            tokens armed at once (mean, max, slots the cap of 5 cut), coverage
 //   run_end "wf1"            the same totals for the run
 //
-// A LATER LIVE BUILD (not here; SPEC section 9 is not approved) would follow ps55_mh1.rs: an interlock flag
-// (--presend-live-wf1-live-allow), the mode "live" taken only with it, the wf1 thread telling the main loop which tokens are
-// armed for the slot (as MH1's `Plan`), a sender window per armed token on the existing machinery, its own budgets. What it
-// still needs is listed in ops/strategies/wf1/QUESTIONS.md.
+// dip62: THE LIVE PATH is ps62_wf1.rs, behind the interlock --presend-live-wf1-live-allow on (owner OK 11-24). Without that flag
+// everything in this file is as described here (log only, "live" refused). With it this file hands over: the control file's
+// reading (the mode off | log | live and the live values), a `Link` on the wf1 thread (the armed tokens of each slot and the
+// counted triggers go to the main loop), our own trades (state only, never a paper tape).
 // =====================================================================================================================
 use super::*;
 use arbx::wf1 as w1;
@@ -95,14 +95,16 @@ pub fn pkt(unix: u64) -> String {
 }
 
 /// read and judge the preload at `now_unix` (pure but for the file read: unit-tested on files)
-pub fn load_preload(path: Option<&str>, now_unix: u64) -> Loaded {
+pub fn load_preload(path: Option<&str>, now_unix: u64) -> Loaded { load_preload_n(path, now_unix, w1::Params::V1.max_list) }
+/// dip62: ... with the list cut at `max` wallets (the log build: 80; with the live interlock: 240)
+pub fn load_preload_n(path: Option<&str>, now_unix: u64, max: usize) -> Loaded {
     let refused = |why: String| Loaded { list: None, json: serde_json::json!({"preload": path, "ok": false, "arm": false, "err": why}),
         line: format!("WF1 PRELOAD REFUSED ({why}): WF1 does NOT run in this run (no armed slot, no record); the other kinds are not affected") };
     let Some(p) = path else { return refused("no --presend-live-wf1-preload".into()) };
     let txt = match std::fs::read_to_string(p) { Ok(t) => t, Err(e) => return refused(format!("{p}: {e}")) };
     let pre = match w1::preload_json(&txt) { Ok(x) => x, Err(e) => return refused(format!("{p}: {e}")) };
     let (arm, ok, why) = w1::preload_verdict(&pre, now_unix);
-    let n = pre.list.len().min(w1::Params::V1.max_list);
+    let n = pre.list.len().min(max);
     let body = format!("wallets on {} | dropped {} | last slot {} ({}) | history {:.0} h | scored buys {} from {} wallets | built {}{}", pre.list.len(), pre.dropped, pre.slot, pkt(pre.slot_unix), pre.hist_hours,
         pre.scored, pre.hist_wallets, pre.built_pkt, if pre.list.len() > n { format!(" | the first {n} are used") } else { String::new() });
     let json = serde_json::json!({"preload": p, "ok": ok, "arm": arm, "why": why, "wallets": pre.list.len(), "used": n, "dropped": pre.dropped, "slot": pre.slot, "slot_unix": pre.slot_unix, "built_unix": pre.built_unix,
@@ -119,6 +121,8 @@ pub enum Msg {
     Clock { slot: u64 },
     Create { mint: Pk, slot: u64, creator: Pk },
     Trade { tr: w1::Tr, hot: Option<Box<Hot>> },
+    /// dip62: OUR OWN trade (a live WF1 fill / its sell): the token's state only, never a paper tape (sent only with the interlock)
+    Own(w1::Tr),
     Stop(crossbeam_channel::Sender<serde_json::Value>),
 }
 
@@ -133,13 +137,16 @@ pub struct Work {
     hour: (String, w1::Cnt),
     snap: Arc<Mutex<Snap>>,
     pub recs: u64,
+    /// dip62: the live side's ends (None without --presend-live-wf1-live-allow on: nothing below touches it)
+    pub link: Option<ps62_wf1::Link>,
 }
 
+pub fn unix_now() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) }
 /// the hourly record's key "MM-DD HH" (PKT, 24 h; as MH1's)
 fn pkt_hour(ns: u64) -> String { let (mon, day, h, _) = pkt_parts(ns / 1_000_000_000); format!("{mon:02}-{day:02} {h:02}") }
 
 impl Work {
-    pub fn new(core: w1::Core, out: crossbeam_channel::Sender<Out>, snap: Arc<Mutex<Snap>>) -> Work { Work { core, out, hour: (String::new(), w1::Cnt::default()), snap, recs: 0 } }
+    pub fn new(core: w1::Core, out: crossbeam_channel::Sender<Out>, snap: Arc<Mutex<Snap>>) -> Work { Work { core, out, hour: (String::new(), w1::Cnt::default()), snap, recs: 0, link: None } }
 
     pub fn handle(&mut self, m: Msg) -> bool {
         match m {
@@ -148,10 +155,13 @@ impl Work {
                 // the hour's counters start with the first slot (a run without a trigger still writes its armed slots per hour)
                 self.roll(arbx::feeds::clock::now_ns());
                 self.core.clock(slot);
+                // dip62: the tokens armed for this slot go to the main loop while WF1 is live (nothing without the interlock)
+                if let Some(l) = self.link.as_mut() { l.clock(&self.core, slot); }
                 self.flush();
                 if let Ok(mut s) = self.snap.lock() { *s = Snap { cnt: self.core.cnt.clone(), tokens: self.core.tokens(), papers: self.core.papers_open(), armed_now: self.core.cnt.armed_slots - a0, recs: self.recs }; }
             }
             Msg::Create { mint, slot, creator } => self.core.create(mint, slot, creator),
+            Msg::Own(tr) => { self.core.trade_own(&tr); self.flush(); }
             Msg::Trade { tr, hot } => {
                 if let (Some(k), Some(h)) = (self.core.trade(&tr), hot) {
                     // SPEC 9.3 `ata_ok`: the buyer's associated Token-2022 account of the mint among the trigger tx's account keys
@@ -185,6 +195,8 @@ impl Work {
         let now = arbx::feeds::clock::now_ns();
         self.roll(now);
         for r in self.core.take() {
+            // dip62: a counted trigger's summary for the catch rate (nothing without the interlock)
+            if let Some(l) = self.link.as_ref() { l.trig(&r); }
             let Ok(mut j) = serde_json::to_value(&r) else { continue };
             j["ev"] = "presend_live_wf1_trig".into();
             j["t"] = now.into();
@@ -262,14 +274,20 @@ impl Wf1 {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         Wf1::open_at(cfg, out, thread, now)
     }
-    pub fn open_at(cfg: &Wf1Cfg, out: &crossbeam_channel::Sender<Out>, thread: bool, now_unix: u64) -> Wf1 {
-        let l = load_preload(cfg.preload.as_deref(), now_unix);
+    pub fn open_at(cfg: &Wf1Cfg, out: &crossbeam_channel::Sender<Out>, thread: bool, now_unix: u64) -> Wf1 { Wf1::open_link(cfg, out, thread, now_unix, None) }
+    /// dip62: `live` = the live side's "plans wanted" flag and channel (None: exactly dip61's open)
+    pub fn open_link(cfg: &Wf1Cfg, out: &crossbeam_channel::Sender<Out>, thread: bool, now_unix: u64, live: Option<(Arc<AtomicBool>, crossbeam_channel::Sender<ps62_wf1::Up>, u64)>) -> Wf1 {
+        // dip62: with the interlock the list holds up to 240 wallets (the preload decides) and the paper's bill counts the tries the
+        // live split sends per armed token-slot at the start (without it: the frozen 80 / 3 of dip61)
+        let par = match &live { Some((_, _, tries)) => w1::Params { max_list: w1::LIVE_MAX_LIST, tries: *tries, ..w1::Params::V1 }, None => w1::Params::V1 };
+        let l = load_preload_n(cfg.preload.as_deref(), now_unix, par.max_list);
         let runs = l.list.is_some();
         let list = l.list.unwrap_or_default();
-        let core = w1::Core::new(w1::Params::V1, &list);
+        let core = w1::Core::new(par, &list);
         let listed: FxHashSet<Pk> = core.list.keys().copied().collect();
         let snap = Arc::new(Mutex::new(Snap::default()));
-        let work = Work::new(core, out.clone(), snap.clone());
+        let mut work = Work::new(core, out.clone(), snap.clone());
+        if let Some((on, up, _)) = live { work.link = Some(ps62_wf1::Link::new(on, up, &list)); }
         let (tx, inline) = if thread && runs {
             let (tx, rx) = crossbeam_channel::bounded::<Msg>(QUEUE);
             let mut w = work;
@@ -287,6 +305,8 @@ impl Wf1 {
         rx
     }
     pub fn tokens(&self) -> usize { self.young.len() }
+    /// dip62: the wallets on the list in use
+    pub fn listed_n(&self) -> usize { self.listed.len() }
     #[inline]
     fn send(&mut self, m: Msg) {
         match (&self.tx, self.inline.as_mut()) {
@@ -300,7 +320,8 @@ impl Wf1 {
 impl PsLive {
     /// which of our kinds has a window armed or a position on `mint` now (the trigger record's `other_kind`)
     pub(super) fn wf1_other(&self, mint: &Pk) -> Option<&'static str> {
-        let kind = |w: u64| if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        // dip62: our own live WF1 window / position says "wf1" (never without the interlock: dip61's kinds)
+        let kind = |w: u64| if self.wf1l_w(w) { "wf1" } else if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
         if let Some(p) = self.pos.get(mint) { return Some(kind(p.w)); }
         self.armed.get(mint).map(|w| kind(*w))
     }
@@ -330,6 +351,12 @@ impl PsLive {
         if let Some(c) = d.ctl.as_mut() { c.2 = Instant::now(); }
         if !force && mt == mt0 { return; }
         if let Some(c) = d.ctl.as_mut() { c.1 = mt; }
+        // dip62: with the interlock the live module reads the file (the mode off | log | live and its own keys)
+        if self.wf1l_on() {
+            let (cap, gcap) = self.wf1l.as_ref().map_or((0, 0), |l| (l.cfg.cap, l.cfg.gcap));
+            let got = match std::fs::read(&path) { Ok(b) => ps62_wf1::ctl_parse(&b, cap, gcap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ps62_wf1::ctl_parse(b"{}", cap, gcap), Err(e) => Err(e.to_string()) };
+            return self.wf1l_ctl(got, &path, force);
+        }
         let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };
         self.wf1_ctl_apply(got, &path);
     }
@@ -386,13 +413,16 @@ impl PsLive {
                 if let Some((w, r)) = &a.tx.loaded { keys.extend_from_slice(w); keys.extend_from_slice(r); }
                 Some(Box::new(Hot { other, keys }))
             } else { None };
+            // dip62: with the interlock our own trades reach the token's state but no paper tape (without it: dip61's lines below)
+            let own = self.wf1l.is_some() && e.user == self.user;
             let Some(d) = self.wf1.as_mut() else { return };
+            if own { d.fed += 1; d.send(Msg::Own(tr)); continue; }
             d.fed += 1; d.hot += hot.is_some() as u64;
             d.send(Msg::Trade { tr, hot });
         }
     }
 
-    pub(super) fn wf1_tick(&mut self) { if self.wf1.is_some() { self.wf1_ctl_check(false); } }
+    pub(super) fn wf1_tick(&mut self) { if self.wf1.is_some() { self.wf1_ctl_check(false); self.wf1l_tick(); } }
 
     pub(super) fn wf1_status(&self) -> String {
         let Some(d) = self.wf1.as_ref() else { return String::new() };

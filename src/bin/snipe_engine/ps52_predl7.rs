@@ -609,6 +609,7 @@ impl PsLive {
     fn pd7_arm_live(&mut self, mint: Pk, holder: Pk, a: &p7::ArmInfo, cur: (u64, u64, f64, (u64, u32, i32), u64), launch: Launch) -> u64 {
         // dip57: an armed BT window on the token ends "superseded" (nothing without its flags)
         self.bt_take_over(&mint);
+        self.wf1l_take_over(&mint);
         self.wid += 1;
         let id = self.wid;
         let (vsol, vtok, fr, pos, _) = cur;
@@ -630,7 +631,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp }), mh1: None, bt: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));

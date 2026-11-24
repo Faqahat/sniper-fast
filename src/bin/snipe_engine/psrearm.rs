@@ -186,6 +186,8 @@ impl PsLive {
         if let Some(s) = self.mh1_spend(w) { return s; }
         // dip57: a BT window's size
         if let Some(s) = self.bt_spend(w) { return s; }
+        // dip62: a WF1 window's size
+        if let Some(s) = self.wf1l_spend(w) { return s; }
         self.rm.as_ref().and_then(|r| r.ids.get(&w).copied()).unwrap_or(self.cfg.spend)
     }
     /// dip26: an armed re-arm window's 30 ms stop reason (whale_dump / no_holder)
@@ -288,6 +290,7 @@ impl PsLive {
         self.mh1_take_over(&mint);
         // dip57: nor an armed BT window
         self.bt_take_over(&mint);
+        self.wf1l_take_over(&mint);
         let armed = self.armed.get(&mint).copied();
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);
@@ -447,7 +450,7 @@ impl PsLive {
         // dip37: the window's fee arm, once, now (None with the fee A/B off)
         let fab = self.fab_assign(id);
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, self.cfg.d51.front_for(true)), n: 0, done: false,
-            spend, rearm: true, ob6, grd: grd_set(&self.det, self.cfg.ann, &mint, &self.user, dump.tr.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&mint), bd: self.bd_snap(&mint), g43: self.g43_set(&mint), p46: None, rfl: self.rf47_snap(&mint), rg: Default::default(), pd7: None, mh1: None, bt: None });
+            spend, rearm: true, ob6, grd: grd_set(&self.det, self.cfg.ann, &mint, &self.user, dump.tr.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&mint), bd: self.bd_snap(&mint), g43: self.g43_set(&mint), p46: None, rfl: self.rf47_snap(&mint), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         let _ = self.fu47_event(id, &mint, "arm", dump.tr.s);

@@ -528,6 +528,7 @@ type D52Acc struct {
 	wf1      *d56WF1           // dip56: the WF1 log (nil: no WF1 record)
 	bt       *d57BT            // dip57: BT1 / BT2 (nil: no BT record)
 	ctl      map[string]d52Ctl // dipNN ledger-mode keys: the newest value
+	wf1l     *d62WF1           // dip62: WF1 LIVE (nil: no record of it)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
 	front    *OCounter         // dip51 DENSE FRONT: armed windows by kind and "slots:k"
 	bad      int64
@@ -700,6 +701,11 @@ func (D *D52Acc) feed(ev, line []byte) {
 		}
 	case "presend_live_wf1_start", "presend_live_wf1_trig", "presend_live_wf1_hour": // dip56: the WF1 log (d56.go)
 		if D.d56Feed(string(ev), line) {
+			return
+		}
+	case "presend_live_wf1_live_start", "presend_live_wf1_arm", "presend_live_wf1_catch", "presend_live_wf1_cmp", "presend_live_wf1_budget", "presend_live_wf1_lane_probe",
+		"presend_live_wf1_lane_probe_done": // dip62: WF1 LIVE (d62.go)
+		if D.d62Feed(string(ev), line) {
 			return
 		}
 	}
@@ -889,6 +895,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.mh1End(o) // dip53
 	D.d55End(o) // dip55
 	D.d56End(o) // dip56
+	D.d62End(o) // dip62
 	D.d57End(o) // dip57
 }
 
@@ -1439,6 +1446,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secMH1Live(v)) // dip55
 	add(D.secSell())     // dip55
 	add(D.secWF1())      // dip56
+	add(D.secWF1Live())  // dip62
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

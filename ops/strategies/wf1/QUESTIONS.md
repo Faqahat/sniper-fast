@@ -54,15 +54,36 @@ vectors and the synthetic stream agree on every candidate, trigger and paper val
    (every pre-send record is `presend_live_*`); the hourly counters are `presend_live_wf1_hour`, the start
    `presend_live_wf1_start`, the totals `run_end.presend_live.wf1`.
 
-## What a WF1-live build would still need (SPEC 9: not approved, nothing of it is built)
+## WF1 live (dip62, 11-24; owner OK 11-24 "lets do WF1 live" + "Yes, own program")
 
-- The owner's OK for an on-chain guard (the whole-list condition) or the Lighthouse stopgap of 9.6.4, and its simulation.
-- v1 transactions (57-60 account keys) on each lane, or legacy with ~12 wallets per try (7 tries per armed slot).
-- `ata_ok` for our 80 wallets from a few log runs (drop the ones that do not receive into the associated account).
-- The interlock and the controls as MH1's (`--presend-live-wf1-live-allow`, hot keys for size / hold / budgets, the daily try
-  budget of 450,000), the wf1 thread -> main loop "armed this slot" message, a sender window per armed token with the three
-  list slices per slot, the exit (2 slots), the own-position and other-kind exclusions at the arm, separate accounting.
-- The catch-rate gate of SPEC 9.7 measured on the first small live step.
+Built in dip62, all OFF by default: `src/bin/snipe_engine/ps62_wf1.rs` (its header lists the flags, hot keys, records), the pure parts
+`src/wf1_live.rs`, the v1 message `src/build.rs`, the guard program `~/sniper-wf1guard`, the owner's steps `WF1_LIVE_PLAN.md`.
+(The header of `ps56_wf1.rs` still describes the log build; where it says "no live path in this build", read: without
+`--presend-live-wf1-live-allow on`.)
+
+Readings taken in the live build (say if any should be the other way):
+
+13. **Other kinds' tokens (point 9).** A token with a window, a position, an open account or a try in flight of T2 / re-arm / PD7 /
+   MH1 / BT is NOT armed by WF1 (`blocked_armed`, `blocked_position`, `blocked_ata_open`, `blocked_inflight`); a T2 / re-arm / PD7 arm
+   takes an armed WF1 window over (`superseded`). SPEC 7 names positions only; the build also respects windows, as BT does. How many
+   triggers this costs is unmeasured (the catch record's `window` is null for them).
+14. **The exit.** The paper's: sell 2 slots after the fill slot (`Params.hold`). The engine sends the sell when its slot clock reaches
+   fill slot + 2 (the paper sells after block position 99 of that slot). Hot key `wf1_exit_slots`.
+15. **T and B at the try.** From the curve at the armed slot's START (the rule's reference), fixed for the slot: B = that + 1 SOL,
+   T = 0.989 SOL worth at B. SPEC 4 says "the curve the builder sees"; the slot-start curve is what the paper's band uses.
+16. **The split is a setting** (coordinator 11-24, sniper-wf1size/REPORT.md). The list holds up to 240 wallets with the interlock (the
+   preload decides; without the interlock the log build's 80). `wf1_k` tries carry the rank blocks 1-40, 41-80, ...; wallets beyond
+   k x 40 are not carried (one start line says so). The active-first try is `wf1_active_try`, default OFF. An excluded wallet (creator,
+   holds >= T) is taken out of its block; the blocks do not shift. The paper's bill counts k (+ 1 with the active try) tries per armed
+   token-slot at the start; a block past the end of the list sends nothing live, so with a short list the paper's bill is an upper bound.
+17. **The legacy fallback** carries 9 wallets per try (measured): k rank blocks of 9.
+18. **The catch rate** counts a fill for a trigger when our buy landed behind it in its slot or in the next slot. Triggers with a paper
+   position already open are left out, as in the paper. Triggers seen while the mode was not live are not counted.
+19. **Our own trades** (a WF1 fill, its sell) reach the token's state but no paper tape (with the interlock only).
+20. **Budgets** are per engine run, not per day: `wf1_max_tries` (default 450,000 = SPEC 7's daily budget), `wf1_fee_budget`,
+   `wf1_max_fills`, `wf1_loss_cap`, `wf1_minutes`.
+
+Still open: v1 on each lane (the lane probe), `ata_ok` for our list, the real buy's CU in a v1 try, the try timing inside the slot.
 
 ## The token tracker (src/toktrack.rs), for the next arm kinds
 

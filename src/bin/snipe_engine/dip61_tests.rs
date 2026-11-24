@@ -472,7 +472,7 @@ async fn dip61_sender_thread_gap_deadline_lead_fee() {
     let launch = snipe_build::launch_from_target(tk.mint, CREATOR);
     let mk = |id: u64, rearm: bool| SWin { id, mint: tk.mint, launch: launch.clone(), st_ns: arbx::fast::mono_ns(), stop_ns: u64::MAX, en_slot: B + 500, vsol: 35 * S, vtok: tk.t, fr: 0.0125, pos: (B + 33, 1, 0),
         pace: pl::Pace::new(arbx::fast::mono_ns(), 4, 400_000_000), n: 0, done: false, spend: 300_000_000, rearm, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: None, bd: None, g43: Default::default(), p46: None,
-        rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: None };
+        rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None };
     sh.f47.rearm_cu.store(20_001, Ordering::Relaxed);
     sh.wins.lock().unwrap().extend([mk(900_001, true), mk(900_002, false)]);
     let of = |c: &Ctx, w: u64| -> Vec<serde_json::Value> { c.ev("presend_attempt").into_iter().skip(n0).filter(|r| r["w"] == w).collect() };

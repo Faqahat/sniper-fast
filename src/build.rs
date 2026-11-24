@@ -694,6 +694,73 @@ pub fn compile_v0(payer: Pk, ixs: &[Ix], blockhash: [u8; 32], alts: &[&Alt], kee
     Ok(Message { bytes: b, static_keys: keys.len(), locks: all.len(), loadable, lookups: lookups.len() })
 }
 
+/// dip62: the largest v1 (SIMD-0385) transaction and its address / instruction limits
+pub const V1_MAX_BYTES: usize = 4096;
+pub const V1_MAX_KEYS: usize = 64;
+pub const V1_MAX_IXS: usize = 64;
+
+/// dip62 (WF1 live): compile a v1 (SIMD-0385) message, ready for `sign_v1`. No address tables and no ComputeBudget instructions exist in
+/// v1: the CU limit, the TOTAL priority fee in lamports and the loaded-accounts data limit sit in the header. All three are always
+/// written: a v1 transaction without the CU limit or the loaded-data limit gets 0 for it and fails before its first instruction.
+/// Wire (the same bytes `tx::parse_wire` reads): 0x81, header (signers, read-only signers, read-only non-signers), config mask u32
+/// (0b1111), the lifetime (recent blockhash), instruction count u8, address count u8, the addresses (writable signers, read-only
+/// signers, writable, read-only; each in first-use order), the config values (priority fee u64, CU limit u32, loaded-data limit
+/// u32), one 4-byte header per instruction (program index, account count, data length u16), then the payloads (account indices,
+/// data). The signatures follow the message (`sign_v1`).
+pub fn compile_v1(payer: Pk, ixs: &[Ix], blockhash: [u8; 32], cu_limit: u32, priority_fee: u64, loaded_limit: u32) -> Result<Message, String> {
+    #[derive(Clone, Copy, Default)]
+    struct Flags { signer: bool, writable: bool }
+    if ixs.len() > V1_MAX_IXS { return Err(format!("{} instructions (v1 takes {V1_MAX_IXS})", ixs.len())); }
+    let mut order: Vec<Pk> = Vec::with_capacity(64);
+    let mut meta: HashMap<Pk, Flags> = HashMap::default();
+    let mut add = |k: Pk, f: Flags, order: &mut Vec<Pk>| {
+        let e = meta.entry(k).or_insert_with(|| { order.push(k); Flags::default() });
+        e.signer |= f.signer; e.writable |= f.writable;
+    };
+    add(payer, Flags { signer: true, writable: true }, &mut order);
+    for ix in ixs {
+        if ix.accounts.len() > 255 || ix.data.len() > u16::MAX as usize { return Err("an instruction too large for v1".into()); }
+        add(ix.program, Flags::default(), &mut order);
+        for a in &ix.accounts { add(a.key, Flags { signer: a.signer, writable: a.writable }, &mut order); }
+    }
+    let group = |sg: bool, wr: bool| order.iter().filter(|k| { let f = meta[*k]; f.signer == sg && f.writable == wr }).copied().collect::<Vec<_>>();
+    let (ws, rs, wn, rn) = (group(true, true), group(true, false), group(false, true), group(false, false));
+    if ws.first() != Some(&payer) { return Err("payer is not the first writable signer".into()); }
+    if ws.len() + rs.len() > 12 { return Err("more than 12 signers".into()); }
+    let keys: Vec<Pk> = [ws.clone(), rs.clone(), wn, rn.clone()].concat();
+    if keys.len() > V1_MAX_KEYS { return Err(format!("{} account keys (v1 takes {V1_MAX_KEYS})", keys.len())); }
+    let pos: HashMap<Pk, u8> = keys.iter().enumerate().map(|(i, k)| (*k, i as u8)).collect();
+    if ixs.iter().any(|ix| pos[&ix.program] == 0) { return Err("the payer cannot be a program".into()); }
+    let mut b = Vec::with_capacity(64 + keys.len() * 32 + ixs.iter().map(|ix| 4 + ix.accounts.len() + ix.data.len()).sum::<usize>());
+    b.extend([0x81, (ws.len() + rs.len()) as u8, rs.len() as u8, rn.len() as u8]);
+    b.extend(0b1111u32.to_le_bytes());
+    b.extend(blockhash);
+    b.push(ixs.len() as u8);
+    b.push(keys.len() as u8);
+    for k in &keys { b.extend(k); }
+    b.extend(priority_fee.to_le_bytes());
+    b.extend(cu_limit.to_le_bytes());
+    b.extend(loaded_limit.to_le_bytes());
+    for ix in ixs { b.push(pos[&ix.program]); b.push(ix.accounts.len() as u8); b.extend((ix.data.len() as u16).to_le_bytes()); }
+    for ix in ixs { for a in &ix.accounts { b.push(pos[&a.key]); } b.extend(&ix.data); }
+    if b.len() + 64 * (ws.len() + rs.len()) > V1_MAX_BYTES { return Err(format!("{} bytes (v1 takes {V1_MAX_BYTES})", b.len() + 64 * (ws.len() + rs.len()))); }
+    Ok(Message { bytes: b, static_keys: keys.len(), locks: keys.len(), loadable: Vec::new(), lookups: 0 })
+}
+
+/// dip62: signed v1 wire bytes: the message, then the payer's signature over it (v1 keeps its signatures at the END)
+pub fn sign_v1(msg: &Message, key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    use ed25519_dalek::Signer;
+    let sig = key.sign(&msg.bytes).to_bytes();
+    let mut out = Vec::with_capacity(msg.bytes.len() + 64);
+    out.extend(&msg.bytes);
+    out.extend(sig);
+    out
+}
+
+/// dip62: a v1 try's total priority fee (lamports) for a CU limit and a CU price in micro-lamports (what the same two numbers cost
+/// as ComputeBudget instructions in a legacy / v0 transaction, rounded up)
+pub fn v1_priority_fee(cu_limit: u32, cu_price_micro: u64) -> u64 { (cu_limit as u64 * cu_price_micro).div_ceil(1_000_000) }
+
 /// signed wire bytes: one signature (the payer's), then the message
 pub fn sign(msg: &Message, key: &ed25519_dalek::SigningKey) -> Vec<u8> {
     use ed25519_dalek::Signer;

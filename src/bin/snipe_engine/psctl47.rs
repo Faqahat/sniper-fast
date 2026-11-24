@@ -492,7 +492,7 @@ impl PsLive {
             // dip52: with --presend-live-predl7 on the line names its key too (without the flag: dip51b's line)
             self.line(format!("DIP47 CONTROL KEYS ({p}): {}{} (absent = the start flag; bad = the old value stays)", KEYS.iter().copied().collect::<Vec<_>>().join(", "),
                 format!("{}{}", if self.pd7.is_some() { if self.g58_fs().is_some() { ", predl7 (dip52: off | log | live; absent = log), pd7_grp (dip58: log | live; absent = the start flag)" } else { ", predl7 (dip52: off | log | live; absent = log)" } } else { "" }, if self.mh1_lv() { ", mh1 (dip55: off | log | live; absent = log), mh1_size, mh1_k, mh1_max_windows, mh1_max_positions, mh1_tps, mh1_max_fills, mh1_fee_budget, mh1_loss_cap, mh1_minutes (absent = the start flag)" } else if self.mh1.is_some() { ", mh1 (dip53: off | log; absent = log)" } else { "" }) + if self.ss55.as_ref().is_some_and(|x| x.cfg.tip.is_some()) { ", sell_tip (dip55: off | ab | on; absent = the start mode)" } else { "" }
-                + if self.wf1.is_some() { ", wf1 (dip56: off | log; absent = log; live refused)" } else { "" }
+                + if self.wf1.is_some() { if self.wf1l_on() { ", wf1 (dip62: off | log | live; absent = log) + wf1_size / wf1_k / ... (its budgets)" } else { ", wf1 (dip56: off | log; absent = log; live refused)" } } else { "" }
                 + if self.bt.is_some() { ", bt1, bt2 (dip57: off | log | live; absent = log; live needs --presend-live-bt-live-allow on), bt_size, bt_k, bt_exit_slots, bt_cut, bt_max_windows, bt_max_positions, bt_tps, bt_max_fills, bt_fee_budget, bt_loss_cap, bt_minutes, bt_night (absent = the start value)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_lim) { ", bt1_limit, bt2_limit (dip59: curve fraction of the close 0.85..0.99; absent = the start flag)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_x) { ", bt1_exit, bt2_exit (dip59: timer | quiet), bt1_quiet_slots, bt2_quiet_slots, bt1_min_hold, bt2_min_hold, bt1_exit_cap, bt2_exit_cap (absent = the start flag)" } else { "" }
@@ -652,7 +652,8 @@ impl PsLive {
             match self.mh1_fs() { Some((m, v)) => { put(ps53_mh1::KEY, m.s().into()); put("mh1_live", v); } None => put(ps53_mh1::KEY, d.mode.s().into()) }
         }
         // dip56: only with --presend-live-wf1 on (without it: dip55's state, its hash unchanged)
-        if let Some(d) = self.wf1.as_ref() { put(ps56_wf1::KEY, d.mode.s().into()); }
+        // dip62: with the interlock the mode is off | log | live and the state carries WF1's live values (without it: dip61's line)
+        match self.wf1l_fs() { Some((m, v)) => { put(ps56_wf1::KEY, m.s().into()); put("wf1_live", v); } None => { if let Some(d) = self.wf1.as_ref() { put(ps56_wf1::KEY, d.mode.s().into()); } } }
         // dip57: only with --presend-live-bt1 / -bt2 on (without them: dip56's state, its hash unchanged)
         if let Some(j) = self.bt_fs() { put("bt", j); }
         // dip61: only once one of its values is or was set (else dip60's state, its hash unchanged)

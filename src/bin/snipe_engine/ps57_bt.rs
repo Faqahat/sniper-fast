@@ -1469,7 +1469,7 @@ impl PsLive {
         // no T2 / re-arm filter state on this window: no FP-NOBOT cell, no fee arm, no bot depth copy, no holder floors, no fleet /
         // rival snapshot. The global rules stay (send_gate, the caps, the deadline, the ATA guard, the per-send blocklist)
         self.sh.wins.lock().unwrap().push(SWin { id, mint: p.mint, launch, st_ns, stop_ns: u64::MAX, en_slot: p.hi + 1, vsol: p.ref_vsol, vtok: p.ref_vtok, fr: p.fr, pos: (p.s, p.idx, 0), pace: pl::Pace::new(st_ns, v.k, slot_ns), n: 0,
-            done: false, spend: v.size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: Some(bw) });
+            done: false, spend: v.size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: Some(bw), wf1: None });
         self.armed.insert(p.mint, id);
         self.f47_arm(id);
         self.tapes.entry(p.mint).or_insert_with(|| (VecDeque::new(), 0));
