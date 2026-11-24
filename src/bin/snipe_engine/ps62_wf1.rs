@@ -13,7 +13,9 @@
 // slot's start, the creator, the listed wallets a try must not carry, the 80 watched token accounts of the mint, the
 // active-first order). The main loop arms a pre-send window on the EXISTING machinery (the sender thread, the routes, the rate
 // caps, the fill -> position -> sell path), or moves the token's window on in place when it is armed in consecutive slots:
-//   the try      only in its armed slot. FIRST instruction = our guard (wf1-guard): it passes only when one of the watched
+//   the try      only in its armed slot. FIRST instruction = our guard = the WF1 instruction (op 0x57) of OUR snipe-guard program
+//                (program/snipe-guard v0.3; --presend-live-wf1-guard-program = that program's id; no allowlist, no signer
+//                needed; never fewer than 21 accounts: wf1_live::Layout): it passes only when one of the watched
 //                accounts holds >= T (0.989 SOL worth at B = slot-start curve + 1 SOL), the slot is <= armed slot +
 //                wf1_deadline_slots, our own token account is empty and the curve is >= B. Then the NON-idempotent creation
 //                of our token account (the double-fill guard), the WSOL account, the pump buy with min tokens out = what the

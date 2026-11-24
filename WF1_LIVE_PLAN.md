@@ -7,21 +7,26 @@ Labels: [M] measured here, [P] paper, [I] inferred.
 
 | piece | where | state |
 |---|---|---|
-| Guard program (ours) | `~/sniper-wf1guard` (`release/wf1_guard.so`, 1,968 bytes) | built, 4 host + 9 VM tests pass, NOT deployed |
+| Guard = WF1 instruction of our snipe-guard (v0.3) | `program/snipe-guard` (`release/snipe_guard_v03.so`, 17,520 bytes) | built, 13 host + 14 VM tests pass, NOT upgraded on chain. `~/sniper-wf1guard` = the standalone reference, not deployed |
 | Engine dip62 = dip61 + WF1 live | `~/sniper-dip62`, branch `dip62-wf1live` | all new parts OFF by default; test suite green |
 | Launcher | `ops/prod/run_dip_prod.sh.dip62` | staged locally, not copied to AMS |
 | Monitor | `ops/tui-go` (dipmon-go-62: WF1 LIVE block) | built locally |
 
 ## Decisions the owner must take first
 
-1. **Guard: final or upgradeable.** Recommended: deploy, verify, then make it final (`~/sniper-wf1guard/DEPLOY.md`). A leaked upgrade key could turn the guard off; then every WF1 try is an unguarded buy.
+1. **Guard: merged into our existing program** (decided 11-24). It stays upgradeable under the authority `7RbmHNNH…`: a leaked authority key could turn every guard off (WF1 tries would become unguarded buys), as it already could for the T2 guard.
 2. **Size for the first step.** SPEC 9.7 says 1.0 SOL (break-even catch 22 %, go-on line 32 %). The launcher's per-buy cap follows the largest size, and the wallet must hold the other kinds' size + 1.0 SOL + 0.06. A WF1 buy is the engine's usual buy (it pays in wrapped SOL like every pre-send try): the wallet's wrapped SOL must cover a T2 position and a 1.0 SOL WF1 position at the same time, because a WF1 position does not pause the other kinds.
 3. **Fee budget for the gate** (see step 4): reaching 300 in-band triggers costs about 3.2 SOL of failed-try fees [P].
 4. **T2 has priority.** A token with a T2 / re-arm / PD7 / MH1 / BT window or position is never armed by WF1 (`blocked_armed`, `blocked_position`). In the tests a 6 % whale buy armed T2 on the same token first. How many WF1 triggers this takes away is unmeasured: the block shows "our window was armed in the slot N of M".
 
-## Step 1 — deploy the guard (owner, ~10 minutes)
+## Step 1 — upgrade our existing guard program (owner 11-24: "we will merge")
 
-`~/sniper-wf1guard/DEPLOY.md`, steps 0–4. Cost: **0.0117 SOL locked** [M, rent read from mainnet 11-24] + ≈ 0.0108 SOL buffer that comes back; have ≥ 0.04 SOL on a payer that is not a trading wallet. Keep the program id. Do step 6 (final) after the lane probe.
+No new program. The WF1 check is a new instruction (op 0x57) of our snipe-guard `CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ`
+(v0.3: `program/snipe-guard/release/snipe_guard_v03.so`, 17,520 bytes, sha `6837a5fb`). Commands, pre- and post-checks and the
+rollback: **`ops/guard/UPGRADE_WF1.md`**. The file is 1,744 bytes larger than the programdata's room: the upgrade starts with
+`solana program extend` (10,240 bytes minimum: **0.052 SOL locked**; a 0.09 SOL buffer comes back). Old instructions: same
+behaviour, +4 CU each. The engine flag is then `--presend-live-wf1-guard-program CYBERjpcr…` (dip62 builds the merged layout).
+Do not write `"wf1": "live"` before `sg_ops smoke-wf1` passes: on the v0.2 program every WF1 try fails (fees only).
 
 ## Step 2 — lane probe (first dip62 run, WF1 at LOG)
 
@@ -29,10 +34,10 @@ Whether our lanes carry v1 transactions is untested (SPEC 9.6.2). The probe is t
 
 Add to the usual run command (dip62 launcher), with WF1 log flags as in r107:
 ```
---presend-live-wf1-live-allow on --presend-live-wf1-guard-program <PROGRAM_ID> \
+--presend-live-wf1-live-allow on --presend-live-wf1-guard-program CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ \
 --presend-live-wf1-lane-probe 5 --presend-live-wf1-lane-probe-confirm fees-only
 ```
-- Sends 5 transactions per pre-send lane, 1.5 s apart: our guard with 40 made-up accounts, T = max, last valid slot 0, plus the lane's tip. No buy instruction: nothing can fill. Each landed one fails with guard error 1.
+- Sends 5 transactions per pre-send lane, 1.5 s apart: our guard with 40 made-up accounts, T = max, last valid slot 0, plus the lane's tip. No buy instruction: nothing can fill. Each landed one fails with guard error 1 (on chain: `0x59c1c183`).
 - Cost: **≈ 5,005 lamports per landed try** (tips revert). 5 tries × 4 lanes ≈ 0.0001 SOL.
 - Read `presend_live_wf1_lane_probe_done` or the dipmon WF1 LIVE block: per lane sent / ack / **LANDED** / unseen.
   - LANDED ≥ 4 of 5: the lane carries v1. Name those lanes with `--presend-live-wf1-lanes a,b`.
@@ -97,7 +102,7 @@ Budgets (each takes WF1 back to LOG by itself; to continue raise the key, write 
 - **Lane support for v1: unknown** until step 2.
 - **`ata_ok` for our 80 wallets** (SPEC 9.3): not checked; no automatic drop. The trigger and catch records carry `ata_ok`.
 - **The real pump buy's compute units** inside a v1 try: not measured (no local copy of the pump program). The try uses the run's CU limit unless `--presend-live-wf1-cu-limit` is given (Apz: 52–55K used, limit 65,000; ours adds the WSOL account creation).
-- **No start-time check that the guard program is on chain.** The launcher only checks the id's form. DEPLOY.md step 4 and the lane probe are the checks.
+- **No start-time check that the guard program is on chain.** The launcher only checks the id's form. `sg_ops verify` / `smoke-wf1` (ops/guard/UPGRADE_WF1.md) and the lane probe are the checks.
 - **Try timing inside the slot is not tuned**: 3 tries evenly from the moment the executed feed enters the armed slot. Each wallet is in 1 or 2 of them. Tuning needs live data.
 - **Paper at 1.0 SOL** in the catch records is the 0.5 SOL paper × 2 (the engine's paper has 0.35 and 0.5 only). Our own fills are kept out of the paper tape.
 - **dipmon**: the WF1 LIVE block is new and tested on the engine's sample records only, not on a real run.

@@ -224,3 +224,94 @@ fn fuzz_never_panics() {
     }
     assert!(ok > 100 && err > 100_000, "ok {ok} err {err}");
 }
+
+// ---- v0.3: the WF1 instruction (the standalone wf1-guard's host tests, on this program's reference and codes) --------------------
+
+fn wtok(amount: u64) -> Vec<u8> { let mut d = vec![0u8; 170]; d[64..72].copy_from_slice(&amount.to_le_bytes()); d }
+fn wcurve(vsol: u64) -> Vec<u8> { let mut d = vec![0u8; 151]; d[16..24].copy_from_slice(&vsol.to_le_bytes()); d }
+
+#[test]
+fn wf1_data_bytes_and_codes() {
+    let d = wf1_data(0x0102030405060708, 0x1112131415161718, 0x2122232425262728, 40, 3);
+    assert_eq!(d.len(), WF1_DATA_LEN);
+    assert_eq!(d[0], OP_WF1);
+    assert_eq!(&d[1..9], &0x0102030405060708u64.to_le_bytes());
+    assert_eq!(&d[9..17], &0x1112131415161718u64.to_le_bytes());
+    assert_eq!(&d[17..25], &0x2122232425262728u64.to_le_bytes());
+    assert_eq!((d[25], d[26]), (40, 3));
+    // the golden bytes the engine's encoder is pinned to (src/wf1_live.rs `guard_data_golden`)
+    let g = wf1_data(471_726_540, 31_415_926_535, 46_000_000_000, 40, 3);
+    let hex: String = g.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, "57ccf91d1c0000000007ff885007000000004cd0b50a0000002803");
+    // the op collides with no old op
+    for op in [OP_ASSERT, OP_AL_INIT, OP_AL_ADD, OP_AL_REMOVE, OP_AL_ADMIN] { assert_ne!(op, OP_WF1); }
+    // THE CODES: six new codes of kind 9; distinct from each other and from EVERY code of the old kinds 1..=8 (the old space is
+    // untouched: codes_roundtrip_opaque_distinct still covers all of it); never the plain 1..=6; they decode back; golden values
+    let mut old = std::collections::HashSet::new();
+    for kind in K_AUTH..=K_ADMIN { for idx in 0..16u8 { for cnt in 0..16u8 { for gap in 0..16u8 { old.insert(code(Fail { kind, idx, cnt, gap })); } } } }
+    let mut seen = std::collections::HashSet::new();
+    for i in W_HOLD..=W_FLOOR {
+        let c = wf1_code(i);
+        assert!(c > 0xFFFF && !old.contains(&c) && seen.insert(c), "{c:#x}");
+        assert_eq!((decode(c), wf1_idx(c)), (Some(Fail::new(K_WF1, i)), Some(i)));
+        assert_eq!(kind_name(K_WF1), "wf1");
+        assert!(sub_name(K_WF1, i).is_some());
+    }
+    for c in 0..=6u32 { assert_eq!(wf1_idx(c), None, "a plain {c} is not ours"); }
+    // an old kind's code is never read as WF1; a WF1 raw with cnt / gap bits does not decode
+    assert_eq!(wf1_idx(code(Fail::new(K_DEADLINE, 0))), None);
+    assert_eq!(decode(code(Fail { kind: K_WF1, idx: 1, cnt: 1, gap: 0 })), None);
+    assert_eq!(decode(code(Fail::new(K_WF1, 7))), None);
+    println!("WF1 codes: {}", (W_HOLD..=W_FLOOR).map(|i| format!("{} {} = {:#010x}", i, sub_name(K_WF1, i).unwrap(), wf1_code(i))).collect::<Vec<_>>().join(" | "));
+}
+
+#[test]
+fn wf1_every_error_in_order() {
+    const OTHER: [u8; 32] = [7u8; 32];
+    let leak = |v: Vec<u8>| -> &'static [u8] { Box::leak(v.into_boxed_slice()) };
+    let (t0, t1, c, none) = (leak(wtok(0)), leak(wtok(500)), leak(wcurve(40_000_000_000)), leak(vec![]));
+    let a = |owner: &'static [u8; 32], data: &'static [u8]| WAcc { owner, data };
+    let watched = [a(&SYSTEM, none), a(&TOKEN_2022, t1)];
+    let full = [watched[0], watched[1], a(&SYSTEM, none), a(&OTHER, c)];
+    let ok = wf1_data(100, 500, 40_000_000_000, 2, 3);
+    assert_eq!(wf1_check(&ok, &full, 100), Ok(()));
+    assert_eq!(wf1_check(&ok[..26], &[], 999), Err(W_DATA));
+    let mut d = ok.clone(); d[0] = 1; assert_eq!(wf1_check(&d, &[], 999), Err(W_DATA));
+    for n in [0u8, 41, 255] { let mut d = ok.clone(); d[25] = n; assert_eq!(wf1_check(&d, &[], 999), Err(W_DATA)); }
+    for f in [4u8, 8, 255] { let mut d = ok.clone(); d[26] = f; assert_eq!(wf1_check(&d, &[], 999), Err(W_DATA)); }
+    assert_eq!(wf1_check(&ok, &full[..3], 999), Err(W_ACCOUNTS));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 2, 0), &full[..1], 999), Err(W_ACCOUNTS));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 2, 0), &full[..2], 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 501, 0, 2, 3), &full, 999), Err(W_HOLD));
+    let empty = [a(&SYSTEM, none), a(&TOKEN_2022, t0), a(&SYSTEM, none), a(&OTHER, c)];
+    assert_eq!(wf1_check(&ok, &empty, 100), Err(W_HOLD));
+    assert_eq!(wf1_check(&wf1_data(100, 0, 0, 2, 0), &empty, 100), Err(W_HOLD), "T 0 is read as 1");
+    assert_eq!(wf1_check(&wf1_data(100, 0, 0, 2, 0), &full, 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 2, 0), &[a(&OTHER, t1), a(&SYSTEM, t1)], 100), Err(W_HOLD));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 1, 0), &[a(&TOKEN, t1)], 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 1, 0), &[a(&TOKEN, &t1[..71])], 100), Err(W_HOLD));
+    let own_full = [watched[0], watched[1], a(&TOKEN_2022, t1), a(&OTHER, c)];
+    assert_eq!(wf1_check(&ok, &own_full, 101), Err(W_SLOT));
+    assert_eq!(wf1_check(&wf1_data(100, 500, u64::MAX, 2, 3), &own_full, 100), Err(W_OWN));
+    let own_zero = [watched[0], watched[1], a(&TOKEN_2022, t0), a(&OTHER, c)];
+    assert_eq!(wf1_check(&ok, &own_zero, 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 40_000_000_001, 2, 3), &full, 100), Err(W_FLOOR));
+    assert_eq!(wf1_check(&ok, &[watched[0], watched[1], a(&SYSTEM, none), a(&SYSTEM, none)], 100), Err(W_FLOOR));
+    let f2 = [watched[0], watched[1], a(&OTHER, c)];
+    assert_eq!(wf1_check(&wf1_data(100, 500, 40_000_000_000, 2, 2), &f2, 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 40_000_000_001, 2, 2), &f2, 100), Err(W_FLOOR));
+    assert_eq!(wf1_check(&wf1_data(100, 500, u64::MAX, 2, 1), &own_zero[..3], 100), Ok(()));
+    assert_eq!(wf1_check(&wf1_data(100, 500, 0, 2, 1), &own_full[..3], 100), Err(W_OWN));
+}
+
+#[test]
+fn wf1_forty_accounts_any_position() {
+    let none: &'static [u8] = &[];
+    let t: &'static [u8] = Box::leak(wtok(1_000).into_boxed_slice());
+    for hit in 0..40 {
+        let v: Vec<WAcc> = (0..40).map(|i| if i == hit { WAcc { owner: &TOKEN_2022, data: t } } else { WAcc { owner: &SYSTEM, data: none } }).collect();
+        assert_eq!(wf1_check(&wf1_data(5, 1_000, 0, 40, 0), &v, 5), Ok(()));
+        assert_eq!(wf1_check(&wf1_data(5, 1_001, 0, 40, 0), &v, 5), Err(W_HOLD));
+        if hit > 0 { assert_eq!(wf1_check(&wf1_data(5, 1_000, 0, hit as u8, 0), &v, 5), Err(W_HOLD)); }
+    }
+}

@@ -1,4 +1,4 @@
-//! snipe-guard v0.2 (dip43, Builder C). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
+//! snipe-guard v0.3 (dip43 Builder C: v0.2; dip62: + the WF1 instruction). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
 //! built ELF carries no text (checked by `program/snipe-guard-svm`: strings scan, syscall audit).
 //!
 //! ONE assert-only instruction the engine places in a pre-sent pump.fun buy BEFORE the pump instruction of the same transaction
@@ -32,6 +32,20 @@
 //!           wallet is not compiled in)
 //!   INIT    [OP_AL_INIT, bump, admin 32, lamports u64]   accounts: payer (s,w), list (w), upgrade authority (s), programdata, system
 //!   ADD / REMOVE / ADMIN  [op, key 32]                   accounts: admin (s), list (w)
+//!
+//! v0.3 (dip62): ONE MORE instruction, WF1 (the wallet-follow guard; SPEC 9.2 of the WF1 study, the tested logic of the standalone
+//! wf1-guard). It has NO AUTH (no signer, no compiled wallet, no allowlist), no state, no CPI: it reads accounts and the clock.
+//!   WF1     [OP_WF1 0x57, last valid slot u64, T u64, B u64, n u8 (1..=40), flags u8 (0..=3)]   (27 bytes or more)
+//!           accounts (all read-only): n watched token accounts, [our own token account] (flags bit 0), [the bonding curve] (bit 1)
+//!           checks in order -> Fail { kind: K_WF1, idx }: W_DATA (short data, n, flags), W_ACCOUNTS (fewer than n + extras),
+//!           W_HOLD (none of the first n is a Token / Token-2022 account of >= 72 bytes holding >= T; T 0 is read as 1; a missing
+//!           account is skipped), W_SLOT (Clock.slot > last valid slot), W_OWN (our own account holds anything), W_FLOOR (the
+//!           curve's virtual SOL, u64 at data offset 16, < B)
+//!   THE INSTRUCTION IS SERVED ONLY WITH MORE THAN MAX_ACCOUNTS (20) ACCOUNTS: there the old code answered ACCTS / too_many for
+//!   everything; now a separate walk (`wf1_big`: one pass, no account table) runs, which serves this op and gives every other op
+//!   the old answer. With 20 or fewer accounts op 0x57 is an unknown op (DATA / op) as before: the old instructions' path is the
+//!   old code, instruction for instruction (their compute units did not change). A WF1 caller with fewer than 21 accounts (the
+//!   legacy try: 9 watched + 2) appends repeats of one of its accounts up to 21: accounts past the ones read are ignored.
 #![cfg_attr(target_os = "solana", no_std)]
 
 pub mod logic {
@@ -42,6 +56,14 @@ pub mod logic {
     pub const OP_AL_ADD: u8 = 0x37;
     pub const OP_AL_REMOVE: u8 = 0x60;
     pub const OP_AL_ADMIN: u8 = 0x3a;
+    /// v0.3: the WF1 guard (no AUTH)
+    pub const OP_WF1: u8 = 0x57;
+    pub const WF1_DATA_LEN: usize = 27;
+    pub const WF1_MAX_N: usize = 40;
+    /// the most accounts the WF1 instruction looks at (40 watched + our own account + the curve); more may be passed and are ignored
+    pub const WF1_MAX_ACCOUNTS: usize = WF1_MAX_N + 2;
+    pub const WF1_F_OWN: u8 = 1;
+    pub const WF1_F_CURVE: u8 = 2;
 
     pub const F_DEADLINE: u8 = 0x01;
     pub const F_CURVE: u8 = 0x02;
@@ -87,6 +109,14 @@ pub mod logic {
     pub const K_CURVE_DEEP: u8 = 6;
     pub const K_FLOORS: u8 = 7;
     pub const K_ADMIN: u8 = 8;
+    /// v0.3: the WF1 instruction's failures; idx = SPEC 9.2's error number
+    pub const K_WF1: u8 = 9;
+    pub const W_HOLD: u8 = 1;
+    pub const W_SLOT: u8 = 2;
+    pub const W_OWN: u8 = 3;
+    pub const W_DATA: u8 = 4;
+    pub const W_ACCOUNTS: u8 = 5;
+    pub const W_FLOOR: u8 = 6;
     // AUTH sub-reasons (idx)
     pub const A_NO_ACCOUNTS: u8 = 1;
     pub const A_NOT_SIGNER: u8 = 2;
@@ -266,6 +296,39 @@ pub mod logic {
     }
 
     /// INIT's data on a freshly allocated list (all zero): admin, bump, n = 0
+    /// an account as the WF1 checks see it
+    #[derive(Clone, Copy)]
+    pub struct WAcc<'a> { pub owner: &'a [u8; 32], pub data: &'a [u8] }
+
+    /// THE WF1 CHECKS (the reference: the host tests and the SVM differential test compare the built program against it; the
+    /// entrypoint's two paths are hand-written equals). Ok, or the sub-reason (W_*). `slot` = Clock.slot
+    pub fn wf1_check(data: &[u8], accounts: &[WAcc], slot: u64) -> Result<(), u8> {
+        if data.len() < WF1_DATA_LEN || data[0] != OP_WF1 { return Err(W_DATA); }
+        let n = data[25] as usize;
+        if n == 0 || n > WF1_MAX_N { return Err(W_DATA); }
+        let flags = data[26];
+        if flags > 3 { return Err(W_DATA); }
+        let need = n + (flags & 1) as usize + (flags >> 1) as usize;
+        if accounts.len() < need { return Err(W_ACCOUNTS); }
+        let rd = |d: &[u8], o: usize| u64_at(d, o).unwrap_or(0);
+        let (last, t, b) = (rd(data, 1), rd(data, 9).max(1), rd(data, 17));
+        let held = accounts[..n].iter().any(|a| a.data.len() >= 72 && rd(a.data, 64) >= t && (*a.owner == TOKEN || *a.owner == TOKEN_2022));
+        if !held { return Err(W_HOLD); }
+        if slot > last { return Err(W_SLOT); }
+        let mut k = n;
+        if flags & WF1_F_OWN != 0 {
+            let a = &accounts[k];
+            if a.data.len() >= 72 && rd(a.data, 64) != 0 { return Err(W_OWN); }
+            k += 1;
+        }
+        if flags & WF1_F_CURVE != 0 {
+            let a = &accounts[k];
+            let v = if a.data.len() >= 24 { rd(a.data, 16) } else { 0 };
+            if v < b { return Err(W_FLOOR); }
+        }
+        Ok(())
+    }
+
     pub fn al_init(list: &mut [u8], admin: &[u8; 32], bump: u8) -> Result<(), u8> {
         if list.len() != AL_LEN || list.iter().any(|b| *b != 0) { return Err(M_LIST_STATE); }
         if admin.iter().all(|b| *b == 0) { return Err(M_ZERO); }
@@ -370,6 +433,16 @@ pub mod client {
     }
     /// ADD / REMOVE / ADMIN data
     pub fn al_edit_data(op: u8, key: [u8; 32]) -> Vec<u8> { let mut d = vec![op]; d.extend(key); d }
+    /// v0.3: the WF1 instruction's 27 data bytes
+    pub fn wf1_data(last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> {
+        let mut d = Vec::with_capacity(WF1_DATA_LEN);
+        d.push(OP_WF1); d.extend(last_slot.to_le_bytes()); d.extend(t.to_le_bytes()); d.extend(b.to_le_bytes()); d.push(n); d.push(flags);
+        d
+    }
+    /// v0.3: the custom error code the chain shows for WF1 sub-reason `idx` (W_*)
+    pub const fn wf1_code(idx: u8) -> u32 { code(Fail::new(K_WF1, idx)) }
+    /// v0.3: a custom error code -> the WF1 sub-reason (1..=6), None when it is not a WF1 failure of this program
+    pub fn wf1_idx(c: u32) -> Option<u8> { decode(c).filter(|f| f.kind == K_WF1).map(|f| f.idx) }
     /// the allowlist's (admin, wallets) from its account data
     pub fn al_read(d: &[u8]) -> Option<([u8; 32], u8, Vec<[u8; 32]>)> {
         if d.len() != AL_LEN { return None; }
@@ -391,13 +464,15 @@ pub mod client {
         let raw = code.wrapping_sub(K2).wrapping_mul(M_INV) ^ K1;
         if raw > 0xFFFF { return None; }
         let f = Fail { kind: (raw & 15) as u8, idx: ((raw >> 4) & 15) as u8, cnt: ((raw >> 8) & 15) as u8, gap: ((raw >> 12) & 15) as u8 };
-        if !(K_AUTH..=K_ADMIN).contains(&f.kind) { return None; }
+        if !(K_AUTH..=K_WF1).contains(&f.kind) { return None; }
+        // v0.3: a WF1 failure carries only its sub-reason
+        if f.kind == K_WF1 && !((W_HOLD..=W_FLOOR).contains(&f.idx) && f.cnt == 0 && f.gap == 0) { return None; }
         Some(f)
     }
 
     pub fn kind_name(k: u8) -> &'static str {
         match k { K_AUTH => "auth", K_DATA => "data", K_ACCTS => "accounts", K_DEADLINE => "deadline", K_CURVE_HIGH => "curve_high",
-            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", _ => "?" }
+            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", K_WF1 => "wf1", _ => "?" }
     }
     /// the sub-reason of auth / data / accounts / admin failures (None for the checks, whose idx is a holder index)
     pub fn sub_name(kind: u8, idx: u8) -> Option<&'static str> {
@@ -411,6 +486,8 @@ pub mod client {
             (K_ADMIN, M_LIST_ADDR) => "list_addr", (K_ADMIN, M_LIST_STATE) => "list_state", (K_ADMIN, M_NOT_ADMIN) => "not_admin", (K_ADMIN, M_FULL) => "full",
             (K_ADMIN, M_PRESENT) => "present", (K_ADMIN, M_ABSENT) => "absent", (K_ADMIN, M_ZERO) => "zero_key", (K_ADMIN, M_CPI) => "cpi",
             (K_ADMIN, M_DATA) => "data", (K_ADMIN, M_SYSTEM) => "system",
+            (K_WF1, W_HOLD) => "no_watched_holder", (K_WF1, W_SLOT) => "slot_late", (K_WF1, W_OWN) => "own_holding", (K_WF1, W_DATA) => "bad_data",
+            (K_WF1, W_ACCOUNTS) => "accounts_short", (K_WF1, W_FLOOR) => "curve_below_floor",
             _ => return None,
         })
     }
@@ -459,7 +536,103 @@ mod entry {
 
     #[no_mangle]
     pub unsafe extern "C" fn entrypoint(input: *mut u8) -> u64 {
+        // v0.3: more accounts than the old instructions ever take (they answered ACCTS / too_many there): the WF1 walk, which gives
+        // any other op that same answer. Everything else: the v0.2 entrypoint, kept as its own function so its code stays the same
+        if *(input as *const u64) as usize > MAX_ACCOUNTS { return match wf1_big(input as *const u8) { Ok(()) => 0, Err(f) => code(f) as u64 }; }
+        v02_entry(input)
+    }
+    #[inline(never)]
+    unsafe extern "C" fn v02_entry(input: *mut u8) -> u64 {
         match run(input) { Ok(()) => 0, Err(f) => code(f) as u64 }
+    }
+
+    #[inline(always)]
+    const fn wc(idx: u8) -> Result<(), Fail> { Err(Fail::new(K_WF1, idx)) }
+    const fn w8(k: &[u8; 32], i: usize) -> u64 {
+        u64::from_le_bytes([k[i * 8], k[i * 8 + 1], k[i * 8 + 2], k[i * 8 + 3], k[i * 8 + 4], k[i * 8 + 5], k[i * 8 + 6], k[i * 8 + 7]])
+    }
+    const TK0: [u64; 4] = [w8(&TOKEN, 0), w8(&TOKEN, 1), w8(&TOKEN, 2), w8(&TOKEN, 3)];
+    const TK1: [u64; 4] = [w8(&TOKEN_2022, 0), w8(&TOKEN_2022, 1), w8(&TOKEN_2022, 2), w8(&TOKEN_2022, 3)];
+    #[inline(always)]
+    unsafe fn rdu(p: *const u8) -> u64 { core::ptr::read_unaligned(p as *const u64) }
+    #[inline(always)]
+    unsafe fn token_owned(a: *const u8) -> bool {
+        let o = a.add(40) as *const u64;
+        let (o0, o1, o2, o3) = (*o, *o.add(1), *o.add(2), *o.add(3));
+        (o0 == TK0[0] && o1 == TK0[1] && o2 == TK0[2] && o3 == TK0[3]) || (o0 == TK1[0] && o1 == TK1[1] && o2 == TK1[2] && o3 == TK1[3])
+    }
+
+    /// THE WF1 INSTRUCTION: served ONLY with more than MAX_ACCOUNTS (20) accounts (a caller with fewer real accounts repeats one:
+    /// accounts past the ones the instruction reads are ignored; a repeat costs one byte in a transaction). ONE WALK over the serialized accounts (the
+    /// instruction data sits behind them): for each of the first WF1_MAX_ACCOUNTS where it starts (a duplicate points at its
+    /// original) and `mx` = the largest amount a token account holds among the accounts up to and including it; "one of the first n
+    /// holds >= T" is then mx[n - 1] >= T. Every entry below min(accounts, WF1_MAX_ACCOUNTS) is written before it is read.
+    /// (the tested entrypoint of the standalone wf1-guard, with this program's op and codes)
+    #[inline(never)]
+    unsafe fn wf1_big(input: *const u8) -> Result<(), Fail> {
+        const LEN: usize = 80;
+        const DATA: usize = 88;
+        let n_acc = *(input as *const u64) as usize;
+        let mut off = core::mem::MaybeUninit::<[usize; WF1_MAX_ACCOUNTS]>::uninit();
+        let mut mx = core::mem::MaybeUninit::<[u64; WF1_MAX_ACCOUNTS]>::uninit();
+        let off = off.as_mut_ptr() as *mut usize;
+        let mx = mx.as_mut_ptr() as *mut u64;
+        let head = if n_acc < WF1_MAX_ACCOUNTS { n_acc } else { WF1_MAX_ACCOUNTS };
+        let mut p = 8usize;
+        let mut best = 0u64;
+        let mut i = 0usize;
+        while i < head {
+            let a = input.add(p);
+            let dup = *a as usize;
+            if dup == 0xff {
+                *off.add(i) = p;
+                let dl = *(a.add(LEN) as *const u64) as usize;
+                if dl >= 72 {
+                    let amount = *(a.add(DATA + 64) as *const u64);
+                    if amount > best && token_owned(a) { best = amount; }
+                }
+                p = ((p + dl + (DATA + MAX_PERMITTED_DATA_INCREASE + 7)) & !7) + 8;
+            } else {
+                *off.add(i) = if dup < i { *off.add(dup) } else { 8 };
+                p += 8;
+            }
+            *mx.add(i) = best;
+            i += 1;
+        }
+        while i < n_acc {
+            let a = input.add(p);
+            if *a == 0xff { p = ((p + *(a.add(LEN) as *const u64) as usize + (DATA + MAX_PERMITTED_DATA_INCREASE + 7)) & !7) + 8; } else { p += 8; }
+            i += 1;
+        }
+        let len = *(input.add(p) as *const u64) as usize;
+        let d = input.add(p + 8);
+        // any other instruction with this many accounts: exactly the old answer
+        if len == 0 || *d != OP_WF1 { return Err(Fail::new(K_ACCTS, X_MANY)); }
+        if len < WF1_DATA_LEN { return wc(W_DATA); }
+        let n = *d.add(25) as usize;
+        if n.wrapping_sub(1) >= WF1_MAX_N { return wc(W_DATA); }
+        let flags = *d.add(26) as usize;
+        if flags > 3 { return wc(W_DATA); }
+        if n_acc < n + (flags & 1) + (flags >> 1) { return wc(W_ACCOUNTS); }
+        let t = rdu(d.add(9));
+        let held = *mx.add(n - 1);
+        if held < t || held == 0 { return wc(W_HOLD); }
+        let mut clock = core::mem::MaybeUninit::<[u64; 5]>::uninit();
+        #[allow(deprecated)]
+        let rc = sys::sol_get_clock_sysvar(clock.as_mut_ptr() as *mut u8);
+        if rc != 0 || *(clock.as_ptr() as *const u64) > rdu(d.add(1)) { return wc(W_SLOT); }
+        let mut k = n;
+        if flags & 1 != 0 {
+            let a = input.add(*off.add(k));
+            if *(a.add(LEN) as *const u64) >= 72 && *(a.add(DATA + 64) as *const u64) != 0 { return wc(W_OWN); }
+            k += 1;
+        }
+        if flags & 2 != 0 {
+            let a = input.add(*off.add(k));
+            let v = if *(a.add(LEN) as *const u64) >= 24 { *(a.add(DATA + 16) as *const u64) } else { 0 };
+            if v < rdu(d.add(17)) { return wc(W_FLOOR); }
+        }
+        Ok(())
     }
 
     unsafe fn run(input: *mut u8) -> Result<(), Fail> {

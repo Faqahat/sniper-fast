@@ -9,6 +9,7 @@
 //!                                                                              allowlist init, hand the authority to the cold key, verify
 //!   sg_ops verify   --cluster C --program-id ID [--so FILE] [--expect-authority PUBKEY]   on-chain bytes == the build
 //!   sg_ops smoke    --cluster C --program-id ID [--wallet PUBKEY] [--payer PUBKEY]        simulate pass + aborts, decoded
+//!   sg_ops smoke-wf1 --cluster C --program-id ID [--payer PUBKEY]                        dip62: simulate the WF1 instruction (v0.3): must abort "no_watched_holder"
 //!   sg_ops allow-init   --cluster C --program-id ID --payer KP --authority KP --admin PUBKEY [--yes]
 //!   sg_ops allow-add | allow-remove --cluster C --program-id ID --admin KP --wallet PUBKEY [--yes]
 //!   sg_ops allow-admin  --cluster C --program-id ID --admin KP --new-admin PUBKEY [--yes]
@@ -271,6 +272,11 @@ fn run() -> Result<()> {
             smoke(&cx, pk(&need("--program-id")?)?, pk(&arg("--wallet").unwrap_or_else(|| AMS.into()))?, arg("--payer").map(|s| pk(&s)).transpose()?, arg("--allowlist").map(|s| pk(&s)).transpose()?,
                 arg("--curve-mint").map(|s| pk(&s)).transpose()?)?;
         }
+        // dip62: the WF1 instruction of v0.3 (simulation only, no key): must fail with the WF1 "no watched holder" code
+        "smoke-wf1" => {
+            let cx = cx()?;
+            smoke_wf1(&cx, pk(&need("--program-id")?)?, pk(&arg("--payer").unwrap_or_else(|| AMS.into()))?)?;
+        }
         "allow-list" => {
             let cx = cx()?;
             let p = pk(&need("--program-id")?)?;
@@ -402,9 +408,46 @@ fn smoke(cx: &Cx, p: Pk, wallet: Pk, payer: Option<Pk>, list: Option<Pk>, curve_
     Ok(())
 }
 
+/// dip62 post-upgrade SMOKE of the WF1 instruction: simulateTransaction only (sigVerify off, nothing sent, no key). The engine's own
+/// instruction (arbx::wf1_live::guard_ix: op 0x57, 40 watched accounts that do not exist, T = u64::MAX) must fail at the guard with
+/// the WF1 code "no_watched_holder" (SPEC error 1). On the v0.2 program the same call answers ACCTS / too_many: NOT UPGRADED.
+/// `payer` only has to exist with a few lamports (default: the AMS wallet's public key); it does not sign anything.
+fn smoke_wf1(cx: &Cx, p: Pk, payer: Pk) -> Result<()> {
+    let s = cx.slot()?;
+    let gone = |b: u8| -> Pk { let mut k = [0u8; 32]; k[0] = 0x5f; k[1] = b; k[31] = 2; k };
+    // (a legacy-size simulation: the 40 watched slots repeat 4 keys that do not exist; the program reads repeated accounts as any)
+    let watched: Vec<Pk> = (0..40u8).map(|i| gone(i % 4)).collect();
+    println!("SMOKE-WF1 {} on {} (simulation only; payer {}, slot {s})", b58(&p), cx.cluster, b58(&payer));
+    let mut bad = 0;
+    // (name, the instruction, the WF1 sub-reason wanted)
+    let cases = [
+        ("ABORT 40 watched slots + own + curve, none exists (a failed try)", arbx::wf1_live::guard_ix(p, s + 50, u64::MAX, 0, &watched, Some(gone(100)), Some(gone(101))), sgl::W_HOLD),
+        ("ABORT 3 watched accounts (padded to 21), none exists", arbx::wf1_live::guard_ix(p, s + 50, 1, 0, &watched[..3], None, None), sgl::W_HOLD),
+        ("ABORT n = 0 (bad data)", arbx::wf1_live::guard_ix(p, s + 50, 1, 0, &watched, None, None).map(|mut ix| { ix.data[25] = 0; ix }), sgl::W_DATA),
+    ];
+    for (name, ix, want) in cases {
+        let ix = ix.context("the WF1 instruction")?;
+        let raw = cx.wire(payer, &[build::cu_limit_ix(20_000), ix], &[])?;
+        let v = cx.simulate(&raw)?;
+        let err = &v["err"];
+        let code = err.get("InstructionError").filter(|x| x.get(0).and_then(|i| i.as_u64()) == Some(1)).and_then(|x| x.get(1)).and_then(|x| x.get("Custom")).and_then(|x| x.as_u64()).map(|c| c as u32);
+        let ok = code.and_then(sgc::wf1_idx) == Some(want);
+        let what = match code.and_then(sgc::decode) {
+            Some(f) if f.kind == sgl::K_ACCTS && f.idx == sgl::X_MANY => "accounts / too_many: THE PROGRAM ON CHAIN IS v0.2 (no WF1 instruction): NOT UPGRADED".to_string(),
+            Some(f) => reason(&f, code.unwrap_or(0)),
+            None => format!("{err}"),
+        };
+        println!("  {} {:<62} {} CU {}", if ok { "ok  " } else { "FAIL" }, name, v["unitsConsumed"], what);
+        if !ok { bad += 1; }
+    }
+    if bad > 0 { bail!("SMOKE-WF1 FAIL: {bad} case(s)"); }
+    println!("SMOKE-WF1 PASS (WF1 codes: {})", (sgl::W_HOLD..=sgl::W_FLOOR).map(|i| format!("{i} = {:#010x}", sgc::wf1_code(i))).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
 fn print_codes() {
     println!("| kind | idx | meaning | example code (cnt 0, gap 0) |\n|---|---|---|---|");
-    for kind in sgl::K_AUTH..=sgl::K_ADMIN {
+    for kind in sgl::K_AUTH..=sgl::K_WF1 {
         for idx in 0..16u8 {
             if let Some(s) = sgc::sub_name(kind, idx) { println!("| {} ({kind}) | {idx} | {s} | {:#010x} |", sgc::kind_name(kind), sgl::code(sgl::Fail::new(kind, idx))); }
         }

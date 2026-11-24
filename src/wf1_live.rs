@@ -2,7 +2,7 @@
 // dip62 WF1 LIVE: the pure parts (no clock, no I/O, no engine state). SPEC: ~/sniper-studies/sniper-presend-rivals/wf1/SPEC.md
 // section 9; the guard program: ~/sniper-wf1guard (its tests pin the same data bytes and decode the try built here).
 //
-//   GUARD     one instruction of OUR guard program, FIRST in the try: opcode 1, last valid slot, T, B, n, flags + the watched token
+//   GUARD     the WF1 instruction of OUR snipe-guard program (merged: `Layout`), FIRST in the try: opcode 0x57, last valid slot, T, B, n, flags + the watched token
 //             accounts, our own token account, the bonding curve. Errors 1..6 (see `guard_class`).
 //   VALUES    B = the curve at the armed slot's start + 1 SOL; T = 0.989 SOL worth of tokens at level B (SPEC 4); the buy's
 //             min tokens out is what `size` buys with the curve at B x 1.135, so it fills only with the curve at or below that.
@@ -20,7 +20,21 @@ use crate::wf1::{Mask, K0, LIVE_MAX_LIST};
 
 pub type Pk = [u8; 32];
 
-pub const OP: u8 = 1;
+/// WHERE THE GUARD LIVES. Merged (the default, owner 11-24 "we will merge"): the WF1 instruction of OUR snipe-guard program
+/// (program/snipe-guard v0.3, op 0x57; served only with more than 20 accounts: fewer are padded with repeats of the last one; its
+/// failures are that program's opaque codes of kind wf1). Standalone: the separate wf1-guard program (~/sniper-wf1guard, op 1,
+/// plain error codes 1..6): kept for its tests, not used by the engine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout { Merged, Standalone }
+impl Layout {
+    pub const fn op(self) -> u8 { match self { Layout::Merged => OP, Layout::Standalone => OP_STANDALONE } }
+    /// the fewest accounts the instruction must carry
+    pub const fn min_accounts(self) -> usize { match self { Layout::Merged => MERGED_MIN_ACCOUNTS, Layout::Standalone => 0 } }
+}
+pub const OP: u8 = snipe_guard::logic::OP_WF1;
+pub const OP_STANDALONE: u8 = 1;
+/// snipe-guard serves its WF1 instruction only with more than its old instructions' 20 accounts
+pub const MERGED_MIN_ACCOUNTS: usize = snipe_guard::logic::MAX_ACCOUNTS + 1;
 pub const DATA_LEN: usize = 27;
 /// the guard reads at most this many watched accounts
 pub const MAX_N: usize = 40;
@@ -32,10 +46,11 @@ pub const PER_LEGACY: usize = 9;
 /// a v1 try's loaded-accounts data limit when the run has no --loaded-data-limit (our buy loads ~12.5 MB: speed16.rs)
 pub const V1_LOADED_DEFAULT: u32 = 16 * 1024 * 1024;
 
-/// the guard's 27 data bytes (SPEC 9.2)
-pub fn guard_data(last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> {
+/// the guard's 27 data bytes (SPEC 9.2) for the merged program
+pub fn guard_data(last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> { guard_data_l(Layout::Merged, last_slot, t, b, n, flags) }
+pub fn guard_data_l(l: Layout, last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> {
     let mut d = Vec::with_capacity(DATA_LEN);
-    d.push(OP);
+    d.push(l.op());
     d.extend(last_slot.to_le_bytes());
     d.extend(t.to_le_bytes());
     d.extend(b.to_le_bytes());
@@ -46,14 +61,19 @@ pub fn guard_data(last_slot: u64, t: u64, b: u64, n: u8, flags: u8) -> Vec<u8> {
 
 /// THE GUARD INSTRUCTION: `watched` (1..=40 token accounts), then our own token account, then the bonding curve; all read-only,
 /// none signs. None: no watched account / more than 40
-pub fn guard_ix(program: Pk, last_slot: u64, t: u64, b: u64, watched: &[Pk], own: Option<Pk>, curve: Option<Pk>) -> Option<Ix> {
+pub fn guard_ix(program: Pk, last_slot: u64, t: u64, b: u64, watched: &[Pk], own: Option<Pk>, curve: Option<Pk>) -> Option<Ix> { guard_ix_l(Layout::Merged, program, last_slot, t, b, watched, own, curve) }
+/// ... in a given layout. Merged: fewer than 21 accounts are padded with repeats of the last one (the program ignores accounts past
+/// the ones it reads; a repeat costs one byte of the transaction, no new key)
+#[allow(clippy::too_many_arguments)]
+pub fn guard_ix_l(l: Layout, program: Pk, last_slot: u64, t: u64, b: u64, watched: &[Pk], own: Option<Pk>, curve: Option<Pk>) -> Option<Ix> {
     if watched.is_empty() || watched.len() > MAX_N { return None; }
     let ro = |key: Pk| Meta { key, signer: false, writable: false };
     let mut accounts: Vec<Meta> = watched.iter().map(|k| ro(*k)).collect();
     let mut flags = 0;
     if let Some(o) = own { accounts.push(ro(o)); flags |= F_OWN; }
     if let Some(c) = curve { accounts.push(ro(c)); flags |= F_CURVE; }
-    Some(Ix { program, accounts, data: guard_data(last_slot, t, b, watched.len() as u8, flags) })
+    while accounts.len() < l.min_accounts() { let last = accounts.last()?.clone(); accounts.push(last); }
+    Some(Ix { program, accounts, data: guard_data_l(l, last_slot, t, b, watched.len() as u8, flags) })
 }
 
 /// B (lamports of virtual SOL) for a curve at the slot's start
@@ -166,6 +186,8 @@ pub fn classify(err: &str, r: &pl::Roles) -> &'static str {
     let n: Option<u8> = rest.split(':').next().and_then(|x| x.parse().ok());
     let code = rest.split(":custom:0x").nth(1).and_then(|h| u32::from_str_radix(h, 16).ok());
     if n.is_some() && n == r.guard {
+        // the merged program shows its own opaque codes of kind wf1 (-> 1..=6); the standalone program the plain numbers
+        let code = code.map(|c| snipe_guard::client::wf1_idx(c).map_or(c, |i| i as u32));
         return match code { Some(E_HOLD) => "g1_no_holder", Some(E_SLOT) => "g2_slot", Some(E_OWN) => "g3_own", Some(E_DATA) => "g4_data", Some(E_ACCOUNTS) => "g5_accounts", Some(E_FLOOR) => "g6_floor", _ => "g_other" };
     }
     if n.is_some() && n == r.ata { return "ata_exists"; }
@@ -207,8 +229,12 @@ mod tests {
         // the same bytes ~/sniper-wf1guard/src/tests.rs pins (`data_bytes_are_spec_9_2`)
         let g = guard_data(471_726_540, 31_415_926_535, 46_000_000_000, 40, 3);
         let hex: String = g.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "01ccf91d1c0000000007ff885007000000004cd0b50a0000002803");
+        assert_eq!(hex, "57ccf91d1c0000000007ff885007000000004cd0b50a0000002803", "program/snipe-guard src/tests.rs pins the same bytes");
         assert_eq!(g.len(), DATA_LEN);
+        assert_eq!(g, snipe_guard::client::wf1_data(471_726_540, 31_415_926_535, 46_000_000_000, 40, 3));
+        // the standalone program's bytes (~/sniper-wf1guard pins them): only the opcode differs
+        let s = guard_data_l(Layout::Standalone, 471_726_540, 31_415_926_535, 46_000_000_000, 40, 3);
+        assert_eq!((s[0], &s[1..]), (1, &g[1..]));
     }
 
     #[test]
@@ -221,6 +247,16 @@ mod tests {
         assert_eq!((ix.accounts[40].key, ix.accounts[41].key), ([0xA; 32], [0xB; 32]));
         assert_eq!(guard_ix([9; 32], 7, 5, 6, &w[..3], None, Some([0xB; 32])).unwrap().data[26], 2);
         assert_eq!(guard_ix([9; 32], 7, 5, 6, &w[..3], Some([0xA; 32]), None).unwrap().data[26], 1);
+        // MERGED: never fewer than 21 accounts (the program serves WF1 only above its old 20): repeats of the last one
+        let ix = guard_ix([9; 32], 7, 5, 6, &w[..3], Some([0xA; 32]), Some([0xB; 32])).unwrap();
+        assert_eq!((ix.accounts.len(), ix.data[25], ix.data[0]), (21, 3, 0x57));
+        assert!(ix.accounts[4..].iter().all(|m| m.key == [0xB; 32]) && ix.accounts[3].key == [0xA; 32]);
+        assert_eq!(guard_ix([9; 32], 7, 5, 6, &w[..1], None, None).unwrap().accounts.len(), 21);
+        assert_eq!(guard_ix([9; 32], 7, 5, 6, &w[..19], Some([0xA; 32]), Some([0xB; 32])).unwrap().accounts.len(), 21);
+        assert_eq!(guard_ix([9; 32], 7, 5, 6, &w[..20], Some([0xA; 32]), Some([0xB; 32])).unwrap().accounts.len(), 22);
+        // standalone: no padding, opcode 1
+        let ix = guard_ix_l(Layout::Standalone, [9; 32], 7, 5, 6, &w[..3], Some([0xA; 32]), Some([0xB; 32])).unwrap();
+        assert_eq!((ix.accounts.len(), ix.data[0]), (5, 1));
         assert!(guard_ix([9; 32], 7, 5, 6, &[], None, None).is_none());
         let w41: Vec<Pk> = (1..=41u8).map(|i| [i; 32]).collect();
         assert!(guard_ix([9; 32], 7, 5, 6, &w41, None, None).is_none());
@@ -328,6 +364,12 @@ mod tests {
             assert_eq!(classify(e, &r), want, "{e}");
             assert!(CLASSES.contains(&classify(e, &r)));
         }
+        // THE MERGED PROGRAM's codes (snipe-guard's opaque codes of kind wf1) give the same classes; an old kind's code is "g_other"
+        for (i, want) in [(1u8, "g1_no_holder"), (2, "g2_slot"), (3, "g3_own"), (4, "g4_data"), (5, "g5_accounts"), (6, "g6_floor")] {
+            assert_eq!(classify(&format!("ix0:custom:0x{:x}", snipe_guard::client::wf1_code(i)), &r), want);
+        }
+        let too_many = snipe_guard::logic::code(snipe_guard::logic::Fail::new(snipe_guard::logic::K_ACCTS, snipe_guard::logic::X_MANY));
+        assert_eq!(classify(&format!("ix0:custom:0x{too_many:x}"), &r), "g_other");
         // the legacy try: the guard at index 2
         let l = pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) };
         assert_eq!(classify("ix2:custom:0x1", &l), "g1_no_holder");
@@ -355,7 +397,7 @@ mod tests {
         assert_eq!(ixs.len(), 2, "the guard and the tip: NO buy instruction");
         assert_eq!((r.guard, r.ata, r.buy, r.tip), (Some(0), None, None, Some(1)));
         let d = &ixs[0].data;
-        assert_eq!((d[0], d[25], d[26]), (OP, 40, 0));
+        assert_eq!((d[0], d[25], d[26]), (0x57, 40, 0));
         assert_eq!(u64::from_le_bytes(d[1..9].try_into().unwrap()), 0, "last valid slot 0");
         assert_eq!(u64::from_le_bytes(d[9..17].try_into().unwrap()), u64::MAX, "T no account can hold");
         assert_eq!(ixs[0].accounts.len(), 56);

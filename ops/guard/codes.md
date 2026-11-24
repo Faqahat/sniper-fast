@@ -5,7 +5,7 @@ A failed guard returns `ProgramError::Custom(code)`. `code = ((raw ^ K1) * M + K
 
 | bits | field | meaning |
 |---|---|---|
-| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin |
+| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin, 9 wf1 (v0.3) |
 | 4-7 | idx | auth/data/accounts/admin: the sub-reason below; floors: the index (in the try's `guard.floors`) of the holder furthest below its floor |
 | 8-11 | cnt | floors: how many holders were below (capped 15) |
 | 12-15 | gap | how far: deadline = slots late (1: 1, 2: 2, 3: 3-4, 4: 5-8, 5: 9-16, 6: 17-64, 7: >64); curve = beyond the band edge (1: <0.5%, 2: 0.5-1%, 3: 1-2%, 4: 2-5%, 5: 5-10%, 6: 10-20%, 7: >=20%); floors = what the worst holder still holds of its floor (0: nothing, sold out / closed, 1: <25%, 2: 25-50%, 3: 50-75%, 4: 75-90%, 5: 90-100%) |
@@ -26,6 +26,23 @@ the later Token-2022 ATA create overwrites the return data, so the engine does n
 allowlist PDA (last, only for a wallet not compiled in). Admin ops: 0x6a INIT `[op, bump, admin 32, lamports u64]` (payer s/w, list w,
 upgrade authority s, programdata, system program); 0x37 ADD / 0x60 REMOVE / 0x3a ADMIN `[op, key 32]` (admin s, list w). Allowlist PDA
 = create_program_address([seed ce b5 c3 bb 6e 5a 49 90, [bump]], program); data = admin 32 | bump | n | 16 x key 32.
+
+## v0.3 (dip62): the WF1 instruction
+
+`[op 0x57, last valid slot u64, T u64, B u64, n u8 1..40, flags u8 0..3]`; accounts (read-only): n watched token accounts, our own
+token account (flags bit 0), the bonding curve (bit 1). No AUTH. Served only with more than 20 accounts (fewer: repeat the last
+one). Failures are kind 9 (`wf1`), idx = SPEC 9.2's error number, cnt = gap = 0:
+
+| kind | idx | meaning | code |
+|---|---|---|---|
+| wf1 (9) | 1 | no_watched_holder | 0x59c1c183 |
+| wf1 (9) | 2 | slot_late | 0x9aa0b053 |
+| wf1 (9) | 3 | own_holding | 0xdb7f9f23 |
+| wf1 (9) | 4 | bad_data | 0x15671773 |
+| wf1 (9) | 5 | accounts_short | 0x56460643 |
+| wf1 (9) | 6 | curve_below_floor | 0x9724f513 |
+
+The engine maps them to the try results g1_no_holder .. g6_floor (`arbx::wf1_live::classify`). ops/guard/UPGRADE_WF1.md.
 
 ## Table (generated: `sg-ops.sh codes`)
 

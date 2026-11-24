@@ -1,7 +1,8 @@
 #!/bin/bash
 # ===== dip62 (11-24): = dip61 with engine snipe_engine_dip62. NEW, off unless given (without them = dip61):
 #       WF1 LIVE behind an interlock (SPEC section 9; ~/sniper-dip62/WF1_LIVE_PLAN.md): --presend-live-wf1-live-allow on (needs
-#       --presend-live-wf1 on AND --presend-live-wf1-guard-program PUBKEY = OUR deployed wf1-guard program: this launcher refuses the
+#       --presend-live-wf1 on AND --presend-live-wf1-guard-program PUBKEY = OUR snipe-guard program once it carries the WF1 instruction
+#       (CYBERjpcr... after the upgrade of ops/guard/UPGRADE_WF1.md; the engine builds that program's op 0x57): this launcher refuses the
 #       interlock without it) lets the hot key "wf1": "live" send real WF1 tries; the run still STARTS AT LOG (a "live" in the control
 #       file at the start is held). Passed through, the engine validates every value: --presend-live-wf1-size-sol (0.05..1.0, default
 #       1.0: it must fit under --max-sol) / -k (3) / -exit-slots (2) / -deadline-slots (1) / -max-windows (5) / -max-positions (1) /
@@ -1344,7 +1345,7 @@ if [ "${PSV[--presend-live-wf1-live-allow]:-off}" != "on" ]; then
 else
   [ "${PSV[--presend-live-wf1]:-off}" = "on" ] || die "--presend-live-wf1-live-allow on needs --presend-live-wf1 on (and its preload)"
   WF1G="${PSV[--presend-live-wf1-guard-program]:-}"
-  [ -n "$WF1G" ] || die "WF1 LIVE REFUSED: --presend-live-wf1-live-allow on needs --presend-live-wf1-guard-program PUBKEY (our deployed wf1-guard program; ~/sniper-wf1guard/DEPLOY.md)"
+  [ -n "$WF1G" ] || die "WF1 LIVE REFUSED: --presend-live-wf1-live-allow on needs --presend-live-wf1-guard-program PUBKEY (our snipe-guard program with the WF1 instruction: ops/guard/UPGRADE_WF1.md)"
   [[ "$WF1G" =~ ^[1-9A-HJ-NP-Za-km-z]{32,44}$ ]] || die "--presend-live-wf1-guard-program '$WF1G' is not a base58 public key"
   case "$WF1G" in 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P|11111111111111111111111111111111|TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb|TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA|6WYcK8hp173FT6ZUDi6D3LSZig31wfSpBNmYwAj21UFo) die "--presend-live-wf1-guard-program: that is not OUR guard program";; esac
   case "${PSV[--presend-live-wf1-format]:-v1}" in v1|legacy) ;; *) die "--presend-live-wf1-format must be v1 | legacy";; esac

@@ -2010,6 +2010,7 @@ dependencies = [
  "solana-syscalls",
  "solana-transaction",
  "solana-transaction-error",
+ "wincode",
 ]
 
 [[package]]

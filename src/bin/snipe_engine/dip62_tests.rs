@@ -417,7 +417,8 @@ fn dip62_split_exclusion_and_try_bytes() {
     assert_eq!((roles.guard, roles.ata, roles.buy), (Some(2), Some(3), Some(5)));
     let (tx, _) = arbx::tx::parse_wire(&raw).unwrap();
     assert!(!tx.v1 && tx.sig == sig);
-    assert_eq!((tx.keys[tx.ixs[2].program as usize], tx.ixs[2].data[25], tx.ixs[2].accounts.len()), (guard_pk(), 9, 11));
+    assert_eq!((tx.keys[tx.ixs[2].program as usize], tx.ixs[2].data[25], tx.ixs[2].accounts.len()), (guard_pk(), 9, 21));
+    assert_eq!(tx.ixs[2].data[0], 0x57, "the merged program's WF1 op");
     // the failed try's fee in both formats (5,000 + the priority fee)
     assert_eq!(p62::fail_fee(false, 65_000, 1_000), 5_065);
     assert_eq!(p62::fail_fee(true, 65_000, 1_000), psfeeab::fail_fee(65_000, 1_000));
