@@ -37,6 +37,14 @@
 // try costs. Landing results: "predl7_holder" (6001: the holder still holds / the account is still open), "predl7_no_account"
 // (6009: the amount variant met a closed account). --presend-live-predl7-unguarded on sends without the instruction (never by default).
 // Human-facing name: PD7 (lines, status); the records' kind and the control key stay "predl7".
+//
+// dip62f HOT KEY "predl7_size" (SOL): the size of a LIVE PD7 window. (0, 2] SOL and never above --max-sol when the run sends (the
+// flag's own check). Absent = the start value (--presend-live-predl7-size-sol, else --presend-live-size-sol); a bad value is refused
+// with a presend_live_ledger_mode {ok:false} record and the old one stays; a change = a record {"dip62f": {"predl7_size": new}}
+// and a line. It applies to PD7 windows ARMED AFTER the change: a window keeps the size of its arm (its tries, its fill's cost, its
+// position). THE PAPER KEEPS THE START SIZE (the rule's cells are priced at the start size and the reference size, fixed when the
+// rule opens): "size" on the arm / result / start / run_end records stays the paper's; a live size that is not the start's is
+// "size_live" on the arm and result records and "predl7_size" in the filter state (absent while it is the start's: dip62e's records).
 // =====================================================================================================================
 use super::*;
 use arbx::predl7 as p7;
@@ -46,6 +54,9 @@ pub const KEY: &str = "predl7";
 /// dip54 hot key: a LIVE predl7 position's slot timer (1..=40 slots; absent = the start value: --presend-live-predl7-exit-slots, else the rule's 1)
 pub const KEY_EXIT: &str = "predl7_exit_slots";
 pub const EXIT_MAX: u64 = 40;
+/// dip62f hot key: a LIVE predl7 window's size (SOL, (0, 2], <= --max-sol; absent = the start value)
+pub const KEY_SIZE: &str = "predl7_size";
+pub const SIZE_MAX: u64 = 2_000_000_000;
 /// the state is written every this many slots (~10 min)
 const SAVE_SLOTS: u64 = 1500;
 /// window ids kept for a late fill / an open position
@@ -125,6 +136,19 @@ pub fn ctl_parse_exit(b: &[u8]) -> std::result::Result<Option<u64>, String> {
     }
 }
 
+/// dip62f: the control file's "predl7_size": Ok(None) absent, Ok(Some(lamports)) a number of SOL in (0, 2] and <= `cap` (--max-sol when
+/// the run sends; else 2 SOL), Err(why) (pure: unit-tested)
+pub fn ctl_parse_size(b: &[u8], cap: u64) -> std::result::Result<Option<u64>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    let o = v.as_object().ok_or("not an object")?;
+    let hi = SIZE_MAX.min(cap);
+    match o.get(KEY_SIZE) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(x) => x.as_f64().filter(|f| f.is_finite()).map(|f| (f * 1e9).round()).filter(|l| *l >= 1.0 && *l <= hi as f64).map(|l| Some(l as u64))
+            .ok_or_else(|| format!("\"{KEY_SIZE}\": {x} (SOL, above 0 and <= {}{})", hi as f64 / 1e9, if hi < SIZE_MAX { " = --max-sol" } else { "" })),
+    }
+}
+
 /// the mode a control-file value gives. dip52b: live tries carry the holder check, so "live" is always taken (dip52a refused it
 /// without --presend-live-predl7-unguarded on; that flag now only removes the check)
 pub fn mode_allowed(want: Mode, _unguarded: bool) -> std::result::Result<Mode, &'static str> {
@@ -196,7 +220,7 @@ pub fn att_limit(w: &Pd7W, vsol: u64, vtok: u64, spend: u64, fr: f64) -> std::re
 struct LiveW { mint: Pk, holder: Pk, arm_slot: u64, en_slot: u64, stop: Option<&'static str>, bp: Option<f64>, acct: Option<Pk> }
 
 /// what an armed rule window remembers for its result record
-struct Note { mode: Mode, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, k: u64, size: u64 }
+struct Note { mode: Mode, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, k: u64, size: u64, /* dip62f: the live size at the arm */ size_live: u64 }
 
 #[derive(Default)]
 struct Stats {
@@ -219,7 +243,8 @@ pub struct Pd7 {
     wins: FxHashMap<u64, LiveW>,
     by_key: FxHashMap<(Pk, Pk), u64>,
     /// every predl7 window id (bounded): its holder and arm slot (a fill / a position after the window ended)
-    ids: FxHashMap<u64, (Pk, u64)>, ids_q: VecDeque<u64>,
+    /// dip62f: + the window's size (the live size at its arm)
+    ids: FxHashMap<u64, (Pk, u64, u64)>, ids_q: VecDeque<u64>,
     notes: FxHashMap<(Pk, Pk), Note>,
     cap: Arc<AtomicBool>,
     /// the executed feed's slot clock; the feed's first slot (the list's gap to it)
@@ -230,6 +255,8 @@ pub struct Pd7 {
     st: Stats,
     /// dip54: a live predl7 position's slot timer now (the hot key, else the start flag, else the rule's 1)
     pub exit_live: u64,
+    /// dip62f: a live predl7 window's size now (the hot key "predl7_size", else the start's) and the key's ceiling (--max-sol when the run sends)
+    pub size_live: u64, pub size_cap: u64,
     /// the start's load (state / preload: wallets, records added, last slot / the error)
     loaded: Vec<serde_json::Value>,
     hist_last: u64,
@@ -239,8 +266,8 @@ pub struct Pd7 {
 
 impl Pd7 {
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
-    fn note_id(&mut self, id: u64, holder: Pk, arm_slot: u64) {
-        self.ids.insert(id, (holder, arm_slot)); self.ids_q.push_back(id);
+    fn note_id(&mut self, id: u64, holder: Pk, arm_slot: u64, size: u64) {
+        self.ids.insert(id, (holder, arm_slot, size)); self.ids_q.push_back(id);
         while self.ids_q.len() > IDS { if let Some(o) = self.ids_q.pop_front() { self.ids.remove(&o); } }
     }
 
@@ -277,7 +304,7 @@ impl Pd7 {
             _ => None,
         };
         Pd7 { cfg: cfg.clone(), mode: Mode::Log, core, wins: FxHashMap::default(), by_key: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), notes: FxHashMap::default(),
-            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), loaded, hist_last, grp: None }
+            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), size_live: cfg.size, size_cap: SIZE_MAX, loaded, hist_last, grp: None }
     }
 
     fn save(&mut self, slot: u64) {
@@ -316,7 +343,7 @@ impl PsLive {
     #[inline]
     pub(super) fn pd7_w(&self, w: u64) -> bool { self.pd7.as_ref().is_some_and(|d| d.is_win(w)) }
     /// what a try of window `w` spends, if it is a predl7 window
-    pub(super) fn pd7_spend(&self, w: u64) -> Option<u64> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| d.cfg.size) }
+    pub(super) fn pd7_spend(&self, w: u64) -> Option<u64> { self.pd7.as_ref().and_then(|d| d.ids.get(&w)).map(|x| x.2) }
     /// a predl7 position's exit: (slot timer, ms timer) = (dip54: `exit_live`, the rule's 1 slot unless the flag / hot key says more; none); None: not a predl7 window
     pub(super) fn pd7_exit(&self, w: u64) -> Option<(u64, u64)> { self.pd7.as_ref().filter(|d| d.is_win(w)).map(|d| (d.exit_live, 0)) }
     /// dip56: a live predl7 position's wall-clock backstop (ms): the run's own (dip55), and never under what its OWN hold needs (hold
@@ -337,7 +364,7 @@ impl PsLive {
     pub(super) fn pd7_stop_why(&self, id: u64) -> Option<&'static str> { self.pd7.as_ref().and_then(|d| d.wins.get(&id)).and_then(|w| w.stop) }
     /// the fill / realized records' tag of a predl7 window
     pub(super) fn pd7_tag(&self, w: u64) -> Option<serde_json::Value> {
-        let (holder, arm_slot) = self.pd7.as_ref().and_then(|d| d.ids.get(&w))?;
+        let (holder, arm_slot, _) = self.pd7.as_ref().and_then(|d| d.ids.get(&w))?;
         Some(serde_json::json!({"holder": b58(holder), "arm_slot": arm_slot}))
     }
 
@@ -348,6 +375,7 @@ impl PsLive {
         self.g58_start();
         let Some(d) = self.pd7.as_mut() else { return };
         d.ctl = self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now()));
+        d.size_cap = self.cfg.size_cap;
         let (wallets, recs, listed) = (d.core.hist.wallets(), d.core.hist.recs(), d.core.hist.listed_now(&d.core.p));
         let r = serde_json::json!({"ev": "presend_live_predl7_start", "cfg": d.cfg.json(), "mode": d.mode.s(), "fail_fee": self.cfg.fail_fee(), "loaded": d.loaded, "wallets": wallets, "records": recs,
             "listed": listed, "list_last_slot": d.hist_last, "t": arbx::feeds::clock::now_ns()});
@@ -379,6 +407,10 @@ impl PsLive {
         let gx = match &bytes { Ok(b) => ctl_parse_exit(b), Err(_) => Ok(None) };
         self.pd7_ctl_apply(got, &path);
         self.pd7_exit_apply(gx, &path);
+        // dip62f: "predl7_size" (nothing while the key is absent and the size is the start's)
+        let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
+        let gs = match &bytes { Ok(b) => ctl_parse_size(b, cap), Err(_) => Ok(None) };
+        self.pd7_size_apply(gs, &path);
         // dip58: "pd7_grp" (only with its flag: g58_ctl_apply does nothing otherwise)
         if self.pd7.as_ref().is_some_and(|d| d.grp.is_some()) {
             let gg = match &bytes { Ok(b) => super::ps58_pd7grp::ctl_parse(b), Err(_) => Ok(None) };
@@ -404,6 +436,28 @@ impl PsLive {
                 self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip54": {KEY_EXIT: n}, "was": {"dip54": {KEY_EXIT: was}}, "path": path, "t": arbx::feeds::clock::now_ns()}));
                 self.line(format!("  PRESEND LIVE LEDGER MODES dip54: {KEY_EXIT} {was} -> {n} slots ({path}) | a LIVE PD7 position now sells {n} slot(s) after its fill (paper records keep the rule's {rule} slot)"));
                 self.pd7_exit_line();
+            }
+        }
+    }
+
+    /// dip62f: apply the control file's "predl7_size" (absent: back to the start size). Windows armed from now on take it
+    pub(super) fn pd7_size_apply(&mut self, got: std::result::Result<Option<u64>, String>, path: &str) {
+        let Some(d) = self.pd7.as_mut() else { return };
+        let was = d.size_live;
+        let sol = |l: u64| l as f64 / 1e9;
+        match got {
+            Err(e) => {
+                d.st.ctl_errors += 1;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": KEY_SIZE, "err": e, "kept": sol(was), "path": path, "dip62f": true, "t": arbx::feeds::clock::now_ns()}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip62f: \"{KEY_SIZE}\" REFUSED ({e}): stays {}", sol(was)));
+            }
+            Ok(n) => {
+                let n = n.unwrap_or(d.cfg.size);
+                if n == was { return; }
+                d.size_live = n; d.st.ctl_changes += 1;
+                let paper = d.cfg.size;
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip62f": {KEY_SIZE: sol(n)}, "was": {"dip62f": {KEY_SIZE: sol(was)}}, "path": path, "t": arbx::feeds::clock::now_ns()}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip62f: {KEY_SIZE} {} -> {} SOL ({path}) | LIVE PD7 windows armed from now on; an armed window / open position keeps its size (paper records keep {} SOL)", sol(was), sol(n), sol(paper)));
             }
         }
     }
@@ -567,7 +621,7 @@ impl PsLive {
     /// AN ARM of the rule: its record; in live mode a real window when no global rule blocks it
     fn pd7_arm(&mut self, mint: Pk, holder: Pk, a: p7::ArmInfo, cur: (u64, u64, f64, (u64, u32, i32), u64), launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let Some(d) = self.pd7.as_ref() else { return };
-        let (mode, k, size) = (d.mode, d.cfg.k, d.cfg.size);
+        let (mode, k, size, size_live) = (d.mode, d.cfg.k, d.cfg.size, d.size_live);
         // the window another arm kind holds on this token now (log: the overlap with T2 / re-arm)
         let other = self.armed.get(&mint).map(|id| if self.rearm_w(*id) { "rearm" } else if self.pd7_w(*id) { "predl7" } else if self.wd_win(*id).is_some() { "wide" } else { "t2" });
         let launch = launch_of(&mint);
@@ -591,6 +645,8 @@ impl PsLive {
             "k": k, "size": size, "launch": psrearm::launch_refusal(launch.as_ref(), self.allow_holder), "armed_other": other});
         if let Some(w) = live_w { r["w"] = w.into(); }
         if let Some(w) = live_skip { r["live_skip"] = w.into(); }
+        // dip62f: the live size, only when it is not the start's ("size" stays the paper's)
+        if size_live != size { r["size_live"] = size_live.into(); }
         self.rec(r);
         // dip58: a paper arm's (log mode / not armed live) group-risk verdict (a live window's was recorded at its arm)
         if live_w.is_none() { self.g58_arm(&mint, &holder, a.arm_s, None); }
@@ -598,10 +654,10 @@ impl PsLive {
             d.st.arms += 1;
             if let Some(w) = live_skip { *d.st.live_skips.entry(w).or_default() += 1; }
             if d.notes.len() > 4096 { d.notes.clear(); }
-            d.notes.insert((mint, holder), Note { mode, live_w, live_skip, other, k, size });
+            d.notes.insert((mint, holder), Note { mode, live_w, live_skip, other, k, size, size_live });
         }
-        self.line(format!("  PRESEND LIVE PD7 {} {} holder {} {:.1}% (dump {:.2} SOL, -{:.1}%) age {} | list {}/{} out fast | until slot {} | {k} tries/slot, {:.3} SOL{}", match live_w { Some(w) => format!("ARM w{w}"), None => "WOULD-ARM".to_string() },
-            b58(&mint), &b58(&holder)[..8], a.bal / pl::SUPPLY * 100.0, a.val, a.drop * 100.0, a.age, a.rate.map_or(0.0, |r| (r * a.n as f64).round()), a.n, a.close, size as f64 / 1e9,
+        self.line(format!("  PRESEND LIVE PD7 {} {} holder {} {:.1}% (dump {:.2} SOL, -{:.1}%) age {} | list {}/{} out fast | until slot {} | {k} tries/slot, {:.3} SOL{}{}", match live_w { Some(w) => format!("ARM w{w}"), None => "WOULD-ARM".to_string() },
+            b58(&mint), &b58(&holder)[..8], a.bal / pl::SUPPLY * 100.0, a.val, a.drop * 100.0, a.age, a.rate.map_or(0.0, |r| (r * a.n as f64).round()), a.n, a.close, size as f64 / 1e9, if size_live != size { format!(" (live size {:.3} SOL)", size_live as f64 / 1e9) } else { String::new() },
             match (mode, live_skip) { (Mode::Live, Some(w)) => format!(" | NOT armed live: {w}"), (Mode::Log, _) => " | log: nothing sent".to_string(), _ => String::new() }));
     }
 
@@ -619,12 +675,13 @@ impl PsLive {
         // dip58: the group-risk gate's verdict at the arm and the window's sender flag (false with the flag off / log)
         let grp = self.g58_arm(&mint, &holder, a.arm_s, Some(id)).unwrap_or_default();
         let d = self.pd7.as_mut().expect("live arm with the rule on");
-        let (k, spend, cap) = (d.cfg.k, d.cfg.size, d.cap.clone());
+        // dip62f: the live size now ("predl7_size"; else the start's)
+        let (k, spend, cap) = (d.cfg.k, d.size_live, d.cap.clone());
         let hold = if d.cfg.unguarded { None } else { acct.map(|x| (x, p7::holder_ceiling(a.bal, &d.core.p))) };
         let en_slot = a.close;
         d.wins.insert(id, LiveW { mint, holder, arm_slot: a.arm_s, en_slot, stop: None, bp: None, acct: hold.map(|h| h.0) });
         d.by_key.insert((mint, holder), id);
-        d.note_id(id, holder, a.arm_s);
+        d.note_id(id, holder, a.arm_s, spend);
         d.st.live_windows += 1;
         self.launches.insert(mint, launch.clone());
         // no T2 / re-arm filter state on this window (no FP-NOBOT cell, no fee arm, no bot depth copy, no fleet / rival snapshot): the
@@ -663,6 +720,7 @@ impl PsLive {
         j["mode"] = mode.s().into();
         j["holder"] = j["watched"].clone();
         j["k"] = k.into(); j["size"] = size.into();
+        if let Some(n) = note.as_ref().filter(|n| n.size_live != n.size) { j["size_live"] = n.size_live.into(); }
         // the tries a window of these slots sends at k per slot, and what they cost when every one lands and fails
         j["tries"] = tries.into(); j["try_fee"] = fail_fee.into(); j["try_cost"] = (tries as f64 * fail_fee as f64 / 1e9).into();
         j["t"] = arbx::feeds::clock::now_ns().into();
@@ -734,6 +792,8 @@ impl PsLive {
             "xcross": {"windows": s.xcross, "row10_fills": s.x_n, "x1.0": s.x_paper[0], "x0.8": s.x_paper[1]}, "live": {"windows": s.live_windows, "fills": s.live_fills, "superseded": s.superseded, "skips": map_json(&s.live_skips), "ends": map_json(&s.live_ends)},
             "saves": s.saves, "save_errors": s.save_errs, "saved": saved, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors});
         if let Some(g) = g58 { j["pd7_grp"] = g; }
+        // dip62f: only when the live size is not the start's
+        if d.size_live != d.cfg.size { j["size_live"] = d.size_live.into(); }
         Some(j)
     }
 }

@@ -353,14 +353,14 @@ fn dip47_hot_keys_each() {
     // bad values: refused one by one, the old value stays, an error record each; the other keys of the file apply
     let _ = outs(&orx);
     let before = p.f47.cur.unwrap();
-    let bad = serde_json::json!({"floors": "maybe", "wh_kinds": 3, "size_t2": 0.5, "size_rearm": 0.0, "mint_ledger_sol": 2.0, "wh_loss": "x", "holder_loss": "1:2",
+    let bad = serde_json::json!({"floors": "maybe", "wh_kinds": 3, "size_t2": 5.0, "size_rearm": 0.0, "mint_ledger_sol": 2.0, "wh_loss": "x", "holder_loss": "1:2",
         "botdepth": "0:10", "curve_deep_pct": 0.99, "min_age_slots": 51, "exit_ms": 20, "tp": 0.95, "sl": "abc", "grp_t2": "on", "grp_t2_pct": 25, "grp_t2_whale": "both"});
     p.ctl47_apply(&raw(bad), "t");
     let (r, _) = outs(&orx);
     let errs: Vec<&str> = r.iter().filter(|x| x["ev"] == "presend_live_ledger_mode" && x["ok"] == false).map(|x| x["key"].as_str().unwrap()).collect();
     assert_eq!(errs.len(), 16, "{errs:?}");
     assert_eq!(p.f47.cur.unwrap(), before, "every value stays");
-    assert!(r.iter().any(|x| x["key"] == "size_t2" && x["err"].as_str().unwrap().contains("out of bounds")), "above the start size refused");
+    assert!(r.iter().any(|x| x["key"] == "size_t2" && x["err"].as_str().unwrap().contains("out of bounds")), "dip62f: above 2 SOL / --max-sol refused (above the START size is accepted now: dip62f_tests)");
     // absent = the start value again
     p.ctl47_apply(&raw(serde_json::json!({})), "t");
     assert_eq!(p.f47.cur.unwrap(), st);

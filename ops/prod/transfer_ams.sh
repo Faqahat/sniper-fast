@@ -3,7 +3,7 @@
 # Frankfurt PROD wallet), frz (FRZh63..., the test wallet) or efw (EFWcYe1P..., the owner's wallet, as on FRA since 11-03). Owner 11-05: "yes add it on AMS" (same pattern as FRA's
 # transfer_prod.sh).
 # Run by the OWNER (asks for the keystore passphrase):  sudo bash /root/prod/transfer_ams.sh [SOL] [fra|frz|efw] [--dry]
-#   default 0.1 fra; max 0.5 per transfer = the engine's cap (repeat for more); --dry = everything except --live (nothing sent).
+#   default 0.1 fra; max 1.0 per transfer = the engine's cap (repeat for more); --dry = everything except --live (nothing sent).
 # Refused while any engine runs (a live dip run's kill switch reads this wallet's balance). After a landed transfer the AMS dip
 # budget (/root/prod/dip_budget_ams.json) is told: first_start is lowered by what left the wallet, so moving funds is not
 # counted as a trading loss. Uses the current dip engine binary in --transfer-sol mode (one plain SOL transfer, nothing else).
@@ -13,7 +13,7 @@ die() { echo "REFUSED: $*" >&2; exit 1; }
 pgrep -f "^/root/sniper-dip/snipe_engine" >/dev/null && die "a dip engine is running (its kill switch reads this wallet): stop it first"
 pgrep -x snipe_engine >/dev/null && die "a snipe_engine is running; transfer only between runs"
 AMT=${1:-0.1}; DEST=${2:-fra}; DRY=${3:-}
-awk -v a="$AMT" 'BEGIN{exit !(a>0 && a<=0.5)}' || die "amount must be > 0 and <= 0.5 SOL"
+awk -v a="$AMT" 'BEGIN{exit !(a>0 && a<=1.0)}' || die "amount must be > 0 and <= 1.0 SOL"
 case "$DEST" in fra) TO=2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE;; frz) TO=FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS;; efw) TO=EFWcYe1P1ohYoW2ooSuE1NmY4QQctD9AEDWbqUV8rjsZ;; *) die "destination must be fra, frz or efw";; esac
 [ -z "$DRY" ] || [ "$DRY" = "--dry" ] || die "third argument can only be --dry"
 W=$(tr -d ' \n\r' < /root/prod/wallet-ams.address)

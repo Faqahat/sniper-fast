@@ -1750,3 +1750,7 @@ mod dip58 {
         assert_eq!(n_grp, n_arm, "one gate record per PD7 arm");
     }
 }
+
+// dip62f (the PD7 size hot key): its own file, a child of this one (it uses these helpers)
+#[path = "dip62f_pd7_tests.rs"]
+mod dip62f;

@@ -1312,3 +1312,7 @@ mod dip60;
 // dip61 (the BT try timing / deadline, per-kind tries and CU price): its own file, a child of this one (it uses these helpers)
 #[path = "dip61_tests.rs"]
 mod dip61;
+
+// dip62f (the BT size per kind): its own file, a child of this one (it uses these helpers)
+#[path = "dip62f_bt_tests.rs"]
+mod dip62f;

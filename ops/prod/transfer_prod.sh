@@ -2,7 +2,7 @@
 # PROD wallet 2g7rYv7y...: ONE SOL transfer to one of OUR wallets: frz (FRZh63..., the test wallet) or ams (EgxfYgEb..., the
 # Amsterdam edge's wallet; owner 10-24: "we need to transfer some funds from 2g to this").
 # Run by the OWNER (asks for the keystore passphrase):  sudo bash /root/prod/transfer_prod.sh [SOL] [frz|ams]   (default 0.1 frz;
-# max 0.5 per transfer = the engine's cap; repeat for more). Refused while any engine runs (a live dip run's kill switch reads
+# max 1.0 per transfer = the engine's cap; repeat for more). Refused while any engine runs (a live dip run's kill switch reads
 # this wallet's balance). After a landed transfer the dip budget (/root/prod/dip_budget.json) is told: first_start is lowered
 # by what left the wallet, so moving funds is not counted as a trading loss.
 # Uses a separate engine binary (/root/prod/snipe_engine_xfer, the PROD engine + --transfer-sol); the PROD engine is untouched.
@@ -12,7 +12,7 @@ die() { echo "REFUSED: $*" >&2; exit 1; }
 pgrep -x snipe_engine >/dev/null && die "a snipe_engine is running; transfer only between runs"
 pgrep -f "snipe_engine_dip[0-9]* --dip" >/dev/null && die "a dip engine is running (its kill switch reads this wallet): stop it first"
 AMT=${1:-0.1}; DEST=${2:-frz}
-awk -v a="$AMT" 'BEGIN{exit !(a>0 && a<=0.5)}' || die "amount must be > 0 and <= 0.5 SOL"
+awk -v a="$AMT" 'BEGIN{exit !(a>0 && a<=1.0)}' || die "amount must be > 0 and <= 1.0 SOL"
 W=2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE
 case "$DEST" in frz) TO=FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS;; ams) TO=EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR;; *) die "destination must be frz or ams";; esac
 KS=/root/prod/wallet-prod.enc; PC=/root/prod/prod_transfer.toml; BIN=/root/prod/snipe_engine_xfer

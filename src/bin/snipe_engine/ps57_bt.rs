@@ -85,6 +85,15 @@
 //   "bt2_k", "bt_cu_price" (all off = dip60: the pace slot / bt_k from the arm, the deadline = the armed slot). In this file: the
 //   sender's cells (BtSh.t61), the guard's lead (`ref_open`), a try is accounted to the slot it was SIGNED for (Att.slot; = its
 //   deadline only while "bt_deadline_slots" is 0), the window's last landing slot (bt_hi), the slot+1 shadow on every landing record
+//
+// dip62f THE SIZE PER KIND: hot keys "bt1_size" / "bt2_size" (SOL; bt_size's range: 0.01 .. 2 and never above --max-sol when the run
+//   sends; a bad value is refused with a record and the old one stays). A kind's size = its own key if present, else "bt_size", else
+//   the start flag (--presend-live-bt-size-sol); removing a per-kind key falls back to bt_size. A live window takes the size of its
+//   LIVE kind at its arm / last update (BT2 first when both armed it: the rule of the per-kind limit / exit keys); its tries, its
+//   fill's cost and its position use that size. THE PAPER KEEPS bt_size (one size for the rule's thread: its cells, its bill, the
+//   "size" of presend_live_bt_start / _win / _paper are bt_size's). A live record's "size" (presend_live_bt_arm, the story, the fill's
+//   "spend") is the window's kind size. While no per-kind key is or was set nothing of this is written: every record, line, try and
+//   filter-state hash is dip62e's; once one was set the filter state's "bt" carries "bt1_size" / "bt2_size" (lamports, as its "size").
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
@@ -97,6 +106,8 @@ pub const KEY_CUT: &str = "bt_cut";
 pub const KEY_NIGHT: &str = "bt_night";
 /// dip59: the entry limits' hot keys, per kind
 pub const KEY_LIM: [&str; 2] = ["bt1_limit", "bt2_limit"];
+/// dip62f: the size's hot keys, per kind (absent = "bt_size")
+pub const KEY_SIZE: [&str; 2] = ["bt1_size", "bt2_size"];
 /// dip59: the exit's hot keys, per kind: [mode (timer | quiet), quiet slots, minimum hold, cap]
 pub const KEY_X: [[&str; 4]; 2] = [["bt1_exit", "bt1_quiet_slots", "bt1_min_hold", "bt1_exit_cap"], ["bt2_exit", "bt2_quiet_slots", "bt2_min_hold", "bt2_exit_cap"]];
 /// dip60: the holder skip's hot keys, per kind: [max holder %, max bundle %, min age slots]
@@ -195,6 +206,13 @@ pub fn check_val(i: usize, x: &serde_json::Value, cap: u64, gcap: u64) -> std::r
     }
     let (lo, hi) = match i { 1 => (1, 20), 2 => (1, 40), 3 => (1, 16), 4 => (1, 16), 5 => (1, gcap.max(1)), 6 => (1, 100_000), _ => (0, 10_080) };
     x.as_u64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| format!("\"{k}\": {x} (an integer {lo}..{hi})"))
+}
+/// dip62f: a per-kind size (bt_size's range: SIZE_MIN .. min(SIZE_MAX, --max-sol when the run sends)) -> lamports
+pub fn check_size(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<u64, String> {
+    let (lo, hi) = (SIZE_MIN as f64, SIZE_MAX.min(cap.max(SIZE_MIN)) as f64);
+    let l = x.as_f64().filter(|f| f.is_finite()).map(|f| (f * 1e9).round()).ok_or_else(|| format!("\"{k}\": {x} (a number, SOL)"))?;
+    if !(l >= lo && l <= hi) { return Err(format!("\"{k}\": {x} (SOL, {} .. {})", lo / 1e9, hi / 1e9)); }
+    Ok(l as u64)
 }
 fn check_cut(x: &serde_json::Value) -> std::result::Result<f64, String> { x.as_f64().filter(|f| f.is_finite() && f.abs() <= 1.0).ok_or_else(|| format!("\"{KEY_CUT}\": {x} (a score, -1 .. 1)")) }
 /// dip59: a limit (curve fraction of the close)
@@ -338,13 +356,15 @@ pub struct Ctl { pub mode: [Kv<M3>; 2], pub kv: [Kv<u64>; 10], pub cut: Kv<f64>,
     /// dip59: the exit keys per kind (KEY_X order; the mode as 0 timer / 1 quiet)
     pub x: [[Kv<u64>; 4]; 2],
     /// dip60: the holder keys per kind (KEY_H order); the creator ledger per kind (N, SOL); the bot-depth window
-    pub h: [[Kv<f64>; 4]; 2], pub cr: [Kv<(u64, f64)>; 2], pub fps: Kv<u64> }
+    pub h: [[Kv<f64>; 4]; 2], pub cr: [Kv<(u64, f64)>; 2], pub fps: Kv<u64>,
+    /// dip62f: "bt1_size" / "bt2_size" (lamports)
+    pub size: [Kv<u64>; 2] }
 
 /// the control file's BT keys (pure: unit-tested). Err: not a JSON object (nothing changes)
 pub fn ctl_parse(b: &[u8], cap: u64, gcap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
-    let mut c = Ctl { mode: [Kv::Absent; 2], kv: [Kv::Absent; 10], cut: Kv::Absent, night: Kv::Absent, errs: Vec::new(), lim: [Kv::Absent; 2], x: [[Kv::Absent; 4]; 2], h: [[Kv::Absent; 4]; 2], cr: [Kv::Absent; 2], fps: Kv::Absent };
+    let mut c = Ctl { mode: [Kv::Absent; 2], kv: [Kv::Absent; 10], cut: Kv::Absent, night: Kv::Absent, errs: Vec::new(), lim: [Kv::Absent; 2], x: [[Kv::Absent; 4]; 2], h: [[Kv::Absent; 4]; 2], cr: [Kv::Absent; 2], fps: Kv::Absent, size: [Kv::Absent; 2] };
     let present = |k: &str| o.get(k).filter(|x| !x.is_null());
     for q in 0..2 {
         if let Some(x) = present(KEY[q]) {
@@ -361,6 +381,7 @@ pub fn ctl_parse(b: &[u8], cap: u64, gcap: u64) -> std::result::Result<Ctl, Stri
     if let Some(x) = present(KEY_FPS) { match check_fps(x) { Ok(v) => c.fps = Kv::Val(v), Err(e) => { c.fps = Kv::Bad; c.errs.push((KEY_FPS, e)); } } }
     for q in 0..2 { for j in 0..4 { let k = KEY_H[q][j]; if let Some(x) = present(k) { match check_h(j, k, x) { Ok(v) => c.h[q][j] = Kv::Val(v), Err(e) => { c.h[q][j] = Kv::Bad; c.errs.push((k, e)); } } } } }
     for q in 0..2 { if let Some(x) = present(KEY_LIM[q]) { match check_lim(KEY_LIM[q], x) { Ok(f) => c.lim[q] = Kv::Val(f), Err(e) => { c.lim[q] = Kv::Bad; c.errs.push((KEY_LIM[q], e)); } } } }
+    for q in 0..2 { if let Some(x) = present(KEY_SIZE[q]) { match check_size(KEY_SIZE[q], x, cap) { Ok(n) => c.size[q] = Kv::Val(n), Err(e) => { c.size[q] = Kv::Bad; c.errs.push((KEY_SIZE[q], e)); } } } }
     Ok(c)
 }
 
@@ -773,6 +794,9 @@ pub struct Bt {
     /// dip60: the holder skip per kind now (the start flags, then the hot keys); `show_h`: one is or was set
     pub h: [b1::HCfg; 2],
     pub show_h: bool,
+    /// dip62f: the per-kind size keys now (None = bt_size); `show_size`: one is or was set
+    pub size_k: [Option<u64>; 2],
+    pub show_size: bool,
     /// dip60 (btfilt2): the bot-depth window now; the FP-NOBOT list (size, meta, file time, last check); the BT creator ledger (dirty,
     /// unusable file = never written, the last save)
     pub fp_slots: u64,
@@ -839,7 +863,7 @@ impl Bt {
         Bt { cfg: cfg.clone(), v: cfg.v, cut_key: None, night: cfg.night, mode: [m(0), m(1)], latch: [None; 2], live_since: [None; 2], test_live_min: 0, no_model: l.no_model, built: l.built, pre_cut: l.cut, loaded: l.json,
             loaded_lines: l.lines, pre_ctl: None, young: FxHashMap::default(), young_q: VecDeque::new(), tx, inline, snap, up_rx, exec_clock: 0, slot_now: 0, slot_t: VecDeque::new(), fed: 0, dropped: 0, ctl: None, ctl_errors: 0,
             ctl_changes: 0, sh: Arc::new(BtSh::new(cfg)), wins: FxHashMap::default(), by_mint: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), pend: VecDeque::new(), own_atas: FxHashSet::default(), rz_tx, rz_rx,
-            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), h: cfg.h, show_h: cfg.h_set(), fp_slots: cfg.fp_slots, bots_n, bots_meta, bots_ctl, led, led_dirty: false, led_bad, led_saved: None, led_saves: 0, xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0, dl1_last: [ps61::Dl1::default(); 2], dl1_at: None }
+            st: [Stats::default(), Stats::default()], notes: 0, started: false, lim: cfg.lim, show_lim: cfg.lim_set(), x: cfg.x, show_x: cfg.x_set(), h: cfg.h, show_h: cfg.h_set(), size_k: [None; 2], show_size: false, fp_slots: cfg.fp_slots, bots_n, bots_meta, bots_ctl, led, led_dirty: false, led_bad, led_saved: None, led_saves: 0, xq: Vec::new(), x_quiet_sells: [0; 2], x_shadows: 0, dl1_last: [ps61::Dl1::default(); 2], dl1_at: None }
     }
     /// tests: a queue of `cap` messages that nothing drains (the drop-and-count path)
     #[cfg(test)]
@@ -873,6 +897,8 @@ impl Bt {
     pub fn skips(&self, q: usize) -> &FxHashMap<&'static str, u64> { &self.st[q].skips }
     pub fn ends(&self, q: usize) -> &FxHashMap<&'static str, u64> { &self.st[q].ends }
     pub fn model_age_h(&self) -> Option<f64> { (self.built > 0.0).then(|| (unix_now() as f64 - self.built) / 3600.0) }
+    /// dip62f: kind `k`'s live size now: its own key, else bt_size (the start flag when that is absent too)
+    pub fn size_of(&self, k: usize) -> u64 { self.size_k[k & 1].unwrap_or(self.v.size) }
     /// the cut in force
     pub fn cut(&self) -> f64 { self.cut_key.unwrap_or(self.pre_cut) }
     fn p(&self) -> b1::P {
@@ -1066,6 +1092,18 @@ impl PsLive {
             self.line(format!("  PRESEND LIVE LEDGER MODES dip59: {k} {was} -> {want} ({path}): {} tries fill at curve <= {want} x the close (price drop {:.4}); windows armed from now on", KEY[q].to_uppercase(), b1::drop_of(want)));
         }
         if lim_changed { if let Some(d) = self.bt.as_mut() { let (l, sh) = (d.lim, d.show_lim); d.send(Msg::Lim(l, sh)); } }
+        // dip62f: the size per kind (absent = bt_size; bad = the old value). Windows armed / moved on from now take it; the paper keeps bt_size
+        for q in 0..2 {
+            let Some(d) = self.bt.as_mut() else { return };
+            let (was, want) = (d.size_k[q], match c.size[q] { Kv::Absent => None, Kv::Bad => d.size_k[q], Kv::Val(n) => Some(n) });
+            if want == was { continue; }
+            d.size_k[q] = want; d.ctl_changes += 1; d.show_size = true;
+            let (k, eff, common) = (KEY_SIZE[q], d.size_of(q), d.v.size);
+            let show = |v: Option<u64>| v.map_or(serde_json::Value::Null, |l| serde_json::json!(l as f64 / 1e9));
+            let txt = |v: Option<u64>| v.map_or(format!("- (bt_size {})", common as f64 / 1e9), |l| (l as f64 / 1e9).to_string());
+            self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip62f": {k: show(want)}, "was": {"dip62f": {k: show(was)}}, "size": eff as f64 / 1e9, "bt_size": common as f64 / 1e9, "path": path, "t": now}));
+            self.line(format!("  PRESEND LIVE LEDGER MODES dip62f: {k} {} -> {} ({path}): a live {} window now arms at {} SOL; windows armed / moved on from now on (the paper keeps bt_size)", txt(was), txt(want), KEY[q].to_uppercase(), eff as f64 / 1e9));
+        }
         // dip59: the exits per kind (absent = the start flag's; bad = the old value). Windows armed / moved on from now take them
         for q in 0..2 {
             for j in 0..4 {
@@ -1432,7 +1470,7 @@ impl PsLive {
 
     fn bt_w_of(&self, p: &b1::Plan, k: usize) -> Option<BtW> {
         let d = self.bt.as_ref()?;
-        Some(BtW { kind: k as u8, s: p.s, lo: p.lo, hi: p.hi, rf: (p.ref_vsol, p.ref_vtok), fr: p.fr, size: d.v.size, drop: b1::drop_of(d.lim[k]), prio: (p.arm[1], (p.score.unwrap_or(-1.0) * 1e12) as i64), sh: d.sh.clone() })
+        Some(BtW { kind: k as u8, s: p.s, lo: p.lo, hi: p.hi, rf: (p.ref_vsol, p.ref_vtok), fr: p.fr, size: d.size_of(k), drop: b1::drop_of(d.lim[k]), prio: (p.arm[1], (p.score.unwrap_or(-1.0) * 1e12) as i64), sh: d.sh.clone() })
     }
 
     /// ARM a live BT window now: the sender's window, the probe's window, its record
@@ -1448,7 +1486,8 @@ impl PsLive {
         let open: FxHashSet<u64> = self.pos.values().map(|x| x.w).collect();
         let Some(d) = self.bt.as_mut() else { return id };
         // dip61: the kind's own k ("bt1_k" / "bt2_k" not set: bt_k, as before); the deadline slots its tries can carry
-        let v = Vals { k: d.sh.t61.k(k), ..d.v };
+        // dip62f: the kind's own size ("bt1_size" / "bt2_size" not set: bt_size, as before)
+        let v = Vals { k: d.sh.t61.k(k), size: d.size_of(k), ..d.v };
         let dl = d.sh.t61.dl();
         let (frac, show, xk, show_x, show_h) = (d.lim[k], d.show_lim, d.x[k], d.show_x, d.show_h);
         d.wins.insert(id, LiveW { mint: p.mint, kind: k, s: p.s, idx: p.idx, lo: p.lo, hi: p.hi, hi_max: p.hi, rf: (p.ref_vsol, p.ref_vtok), lim: p.ref_vsol as f64 * frac, frac, dl });
@@ -1496,7 +1535,8 @@ impl PsLive {
         let blk = self.bl_send_hit(&p.mint);
         let Some(bw) = self.bt_w_of(p, k) else { return };
         let Some(d) = self.bt.as_mut() else { return };
-        let v = Vals { k: d.sh.t61.k(k), ..d.v };
+        // dip62f: the kind's own size ("bt1_size" / "bt2_size" not set: bt_size, as before)
+        let v = Vals { k: d.sh.t61.k(k), size: d.size_of(k), ..d.v };
         let dl = d.sh.t61.dl();
         let (frac, xk) = (d.lim[k], d.x[k]);
         if let Some(w) = d.wins.get_mut(&id) { w.dl = w.dl.max(dl); w.kind = k; w.s = p.s; w.idx = p.idx; w.lo = p.lo; w.hi = p.hi; w.hi_max = w.hi_max.max(p.hi); w.rf = (p.ref_vsol, p.ref_vtok); w.lim = p.ref_vsol as f64 * frac; w.frac = frac; }
@@ -1925,6 +1965,7 @@ impl PsLive {
         o += &format!(" | BT either rule: windows {} dumps {} fills {} net {:+.4} | on a token another kind had: windows {} fills {} ({:+.4}) | armed at once max {} (over {}: {} slots) | states {} tokens {} open {} papers {} | fed {} dropped {} late {} | size {:.2} k {} exit {} cut {} model {} | records {}{}",
             e.windows, e.dumps, e.fills[b1::ROW20][si], e.net(b1::ROW20, si, b1::FAIL_FEE), e.other, e.other_fills, e.other_pnl, c.at_once_max, d.v.max_windows, c.over_cap_slots, c.states, s.tokens, s.wins, s.papers, d.fed, d.dropped, c.late,
             d.v.size as f64 / 1e9, d.v.k, d.v.exit_slots, d.cut(), d.model_age_h().map_or("none".to_string(), |h| format!("{h:.1} h old")), s.recs, if d.ctl_errors > 0 { format!(" (control errors {})", d.ctl_errors) } else { String::new() });
+        if d.show_size { o += &format!(" | BT SIZE BT1 {} BT2 {} SOL (per-kind keys; the paper: bt_size)", d.size_of(0) as f64 / 1e9, d.size_of(1) as f64 / 1e9); }
         if d.show_lim {
             // dip59: per kind the active limit's paper (+20, the run's size) against the reference 0.96's
             o += " | BT LIMIT";
@@ -1997,6 +2038,7 @@ impl PsLive {
             "model_age_h": d.model_age_h(), "fed": d.fed, "dropped": d.dropped, "plans_noted": d.notes, "ctl_changes": d.ctl_changes, "ctl_errors": d.ctl_errors, "totals": tot,
             "live": d.cfg.allow.then(|| serde_json::json!({"bt1": live(0), "bt2": live(1), "not_sent": map_json(&d.sh.skips.lock().unwrap())}))});
         if d.show_lim { j["limits"] = serde_json::json!({"bt1": d.lim[0], "bt2": d.lim[1], "start": {"bt1": d.cfg.lim[0], "bt2": d.cfg.lim[1]}}); }
+        if d.show_size { j["sizes"] = serde_json::json!({"bt1": d.size_of(0), "bt2": d.size_of(1), "bt_size": d.v.size, "keys": {"bt1": d.size_k[0], "bt2": d.size_k[1]}}); }
         if d.show_x { j["exits"] = serde_json::json!({"bt1": d.x[0].json(), "bt2": d.x[1].json(), "quiet_sells": {"bt1": d.x_quiet_sells[0], "bt2": d.x_quiet_sells[1]}, "shadows": d.x_shadows}); }
         if d.show_h { j["hold"] = serde_json::json!({"bt1": d.h[0].json(), "bt2": d.h[1].json(), "fpnb_slots": d.fp_slots, "start": {"bt1": d.cfg.h[0].json(), "bt2": d.cfg.h[1].json()}}); }
         let (lp, ln, lbad, lsaves, bn) = (d.cfg.cr_state.clone(), d.led.len(), d.led_bad.clone(), d.led_saves, d.bots_n);
@@ -2016,6 +2058,8 @@ impl PsLive {
         if d.cfg.allow { j["live"] = d.v.json(); j["night"] = d.night.into(); }
         if d.show_lim { j["bt1_limit"] = d.lim[0].into(); j["bt2_limit"] = d.lim[1].into(); }
         if d.show_x { j["bt1_exit"] = d.x[0].json(); j["bt2_exit"] = d.x[1].json(); }
+        // dip62f: only once a per-kind size key is or was set (else dip62e's state, its hash unchanged)
+        if d.show_size { j["bt1_size"] = d.size_of(0).into(); j["bt2_size"] = d.size_of(1).into(); }
         if d.show_h { j["bt1_hold"] = d.h[0].json(); j["bt2_hold"] = d.h[1].json(); j["bt_fpnb_slots"] = d.fp_slots.into(); }
         Some(j)
     }

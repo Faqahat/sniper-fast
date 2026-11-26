@@ -7,8 +7,13 @@
 //      floors          off | t2 | all   holder floors on snipe-guard tries (needs --presend-live-guard holders; else ignored + record).
 //                                       off: every window's floor set is empty (deadline + band only); t2: re-arm windows none; all: both.
 //      wh_kinds        t2 | rearm | all which arms the whale ledger's live rule may block (--presend-live-wh-kinds)
-//      size_t2         SOL, (0, start]  T2 window size (--presend-live-size-sol); windows armed after the change
-//      size_rearm      SOL, (0, start]  re-arm window size (--presend-live-rearm-size-sol); needs the re-arm on
+//      size_t2         SOL, (0, 2]      T2 window size (--presend-live-size-sol); windows armed after the change
+//      size_rearm      SOL, (0, 2]      re-arm window size (--presend-live-rearm-size-sol); needs the re-arm on
+//                                       dip62f: both UP and DOWN (dip47..dip62e: (0, the start size] only): (0, 2] SOL and never above --max-sol
+//                                       when the run sends. An armed window / an open position keeps its size: the window's size is fixed at
+//                                       its arm (its tries, min_out, the balance gate) and a T2 window whose size is not the start's is kept
+//                                       per window (F47::ws), so its fill's cost / value ratios / orphan checks use the size it was armed with
+//                                       (its fill record then says "spend")
 //      mint_ledger_sol 0.01..1.0        the mint ledger's loss (--presend-live-mint-ledger; needs it at start)
 //      wh_loss         "N:SOL"          N 1..50, SOL (0, 5] (--presend-live-wh-loss; needs it at start)
 //      holder_loss     "PCT:SOL:WIN"    (--presend-live-holder-loss format; needs it at start)
@@ -38,6 +43,8 @@ pub struct Vals {
     pub wh_kinds: u8,
     pub size_t2: u64,
     pub size_rearm: Option<u64>,
+    /// dip62f: the size keys' ceiling (not a key): --max-sol when the run sends, never above 2 SOL
+    pub size_cap: u64,
     pub ml: Option<i64>,
     pub wh_loss: (u32, i64),
     pub hl: (f64, i64, i64),
@@ -122,6 +129,7 @@ impl Vals {
             wh_kinds: c.wh_kinds,
             size_t2: c.spend,
             size_rearm: c.rearm.on.then_some(c.rearm.spend),
+            size_cap: c.size_cap,
             ml: c.c43.ml,
             wh_loss: (c.wh_loss_n, c.wh_loss),
             hl: (c.hl_pct, c.hl_loss, c.hl_win),
@@ -203,6 +211,8 @@ fn num(x: &serde_json::Value, lo: f64, hi: f64, what: &str) -> std::result::Resu
     if !(f.is_finite() && f >= lo && f <= hi) { return Err(format!("{f} out of bounds [{lo}, {hi}] ({what})")); }
     Ok(f)
 }
+/// dip62f: the size keys' range as a refusal says it
+const SIZE_WHAT: &str = "SOL in (0, 2] and <= --max-sol";
 fn text(x: &serde_json::Value) -> std::result::Result<&str, String> { x.as_str().ok_or_else(|| format!("'{x}' is not a string")) }
 
 /// one key's new value from its raw value (`start`: the start values; `cur`: the values now). Err: refused (the old value stays)
@@ -214,14 +224,14 @@ pub fn key_apply(k: &str, x: &serde_json::Value, start: &Vals, v: &mut Vals) -> 
         }
         "wh_kinds" => v.wh_kinds = match text(x)? { "t2" => 1, "rearm" => 2, "all" => 3, s => return Err(format!("'{s}' (t2 | rearm | all)")) },
         "size_t2" => {
-            let cap = start.size_t2 as f64 / 1e9;
-            let s = num(x, f64::MIN_POSITIVE, cap, "SOL in (0, the start size]")?;
-            v.size_t2 = ((s * 1e9).round() as u64).min(start.size_t2).max(1);
+            // dip62f: up and down: (0, 2] SOL, never above --max-sol (dip62e: (0, the start size])
+            let s = num(x, f64::MIN_POSITIVE, start.size_cap as f64 / 1e9, SIZE_WHAT)?;
+            v.size_t2 = ((s * 1e9).round() as u64).min(start.size_cap).max(1);
         }
         "size_rearm" => {
-            let Some(st) = start.size_rearm else { return Err("ignored: needs --presend-live-rearm on".into()) };
-            let s = num(x, f64::MIN_POSITIVE, st as f64 / 1e9, "SOL in (0, the start re-arm size]")?;
-            v.size_rearm = Some(((s * 1e9).round() as u64).min(st).max(1));
+            if start.size_rearm.is_none() { return Err("ignored: needs --presend-live-rearm on".into()); }
+            let s = num(x, f64::MIN_POSITIVE, start.size_cap as f64 / 1e9, SIZE_WHAT)?;
+            v.size_rearm = Some(((s * 1e9).round() as u64).min(start.size_cap).max(1));
         }
         "mint_ledger_sol" => {
             if start.ml.is_none() { return Err("ignored: needs --presend-live-mint-ledger at start".into()); }
@@ -387,6 +397,9 @@ pub struct F47 {
     pub wfs: FxHashMap<u64, Fs>,
     pub wq: VecDeque<u64>,
     pub px: BTreeMap<u64, (u64, f64, f64)>,
+    /// dip62f: per T2 window armed at a size that is not the start's (the "size_t2" key): its size (bounded; else: cfg.spend)
+    pub ws: FxHashMap<u64, u64>,
+    pub ws_q: VecDeque<u64>,
     pub grp_skips: u64,
     /// dip48 fresh-holders skip: per armed window its verdict at the arm (the fill record's "fresh_skip"; only with the flag)
     pub fresh_w: FxHashMap<u64, serde_json::Value>,
@@ -474,6 +487,13 @@ impl PsLive {
     fn v47(&self) -> Vals { self.f47.cur.unwrap_or_else(|| Vals::from_cfg(&self.cfg)) }
     /// the T2 window size now (the start's without a size_t2 key)
     pub(super) fn size_t2_47(&self) -> u64 { self.f47.cur.map_or(self.cfg.spend, |v| v.size_t2) }
+    /// dip62f: a T2 window armed at `spend`: kept when it is not the start size (its fill / orphan / value ratios read it: w_spend)
+    pub(super) fn f47_t2_size(&mut self, w: u64, spend: u64) {
+        if spend == self.cfg.spend { return; }
+        self.f47.ws.insert(w, spend);
+        self.f47.ws_q.push_back(w);
+        while self.f47.ws_q.len() > 8192 { if let Some(o) = self.f47.ws_q.pop_front() { self.f47.ws.remove(&o); } }
+    }
     /// floors on this window's tries? (false: an empty floor set; the start flag's when no key)
     pub(super) fn floors_off_47(&self) -> bool { self.f47.cur.and_then(|v| v.floors) == Some(0) }
     /// grp_t2 live and its threshold
@@ -581,6 +601,8 @@ impl PsLive {
         let x = (v.exit_ms, v.tp, v.sl);
         if x != (self.cfg.exit_ms, self.cfg.tp, self.cfg.sl) { self.f47.px.insert(pid, x); }
         while self.f47.px.len() > 4096 { let k = *self.f47.px.keys().next().unwrap(); self.f47.px.remove(&k); }
+        // dip62f: a re-arm position's own exit (nothing while none is set)
+        self.rx62_pos_open(pid);
     }
 
     // ---- filter state ---------------------------------------------------------------------------------------------------
@@ -643,6 +665,8 @@ impl PsLive {
         if let Some(d) = self.pd7.as_ref() {
             put(ps52_predl7::KEY, d.mode.s().into());
             if d.exit_live != d.core.p.exit { put(ps52_predl7::KEY_EXIT, d.exit_live.into()); }      // dip54: only when it differs from the rule's (else dip53's state, its hash unchanged)
+            // dip62f: the live PD7 size, only when it is not the start's (else dip62e's state, its hash unchanged)
+            if d.size_live != d.cfg.size { put(ps52_predl7::KEY_SIZE, serde_json::json!(d.size_live as f64 / 1e9)); }
         }
         // dip58: only with --presend-live-pd7-grp log | live (without it: dip57's state, its hash unchanged)
         if let Some(m) = self.g58_fs() { put(ps58_pd7grp::KEY, m.into()); }
@@ -658,6 +682,8 @@ impl PsLive {
         if let Some(j) = self.bt_fs() { put("bt", j); }
         // dip61: only once one of its values is or was set (else dip60's state, its hash unchanged)
         if let Some(j) = self.d61_fs() { put("dip61", j); }
+        // dip62f: the re-arm exit, only once one of its values is or was set (else dip62e's state, its hash unchanged)
+        if let Some(j) = self.rx62_fs() { put("dip62f", j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

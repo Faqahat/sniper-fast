@@ -188,6 +188,8 @@ impl PsLive {
         if let Some(s) = self.bt_spend(w) { return s; }
         // dip62: a WF1 window's size
         if let Some(s) = self.wf1l_spend(w) { return s; }
+        // dip62f: a T2 window armed at a size that is not the start's ("size_t2"); a re-arm window's size is its own at its arm (ids)
+        if let Some(s) = self.f47.ws.get(&w) { return *s; }
         self.rm.as_ref().and_then(|r| r.ids.get(&w).copied()).unwrap_or(self.cfg.spend)
     }
     /// dip26: an armed re-arm window's 30 ms stop reason (whale_dump / no_holder)

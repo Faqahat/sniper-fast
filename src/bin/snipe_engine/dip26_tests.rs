@@ -1739,3 +1739,7 @@ fn dip48_fresh_skip_rearm_lane() {
 // dip61 (the re-arm window's own k and CU price): its own file, a child of this one (it uses these helpers)
 #[path = "dip61_rearm_tests.rs"]
 mod dip61_rearm;
+
+// dip62f (size_t2 / size_rearm up and down; the re-arm positions' own exit): its own file, a child of this one (it uses these helpers)
+#[path = "dip62f_tests.rs"]
+mod dip62f;

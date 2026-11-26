@@ -4328,11 +4328,11 @@ fn paper_report(recs: &[PaperRec], detected: u64, skipped_dev: u64, skipped_flag
 /// --unwrap (gated by --live): close the wallet's WSOL ATA, returning the wrapped SOL (+ account rent) to the native
 /// balance. Recovers funds only — no market exposure. `--account <PK>` overrides the ATA to close.
 /// --transfer-sol <SOL> --transfer-to <PUBKEY> (gated, --live): one plain SOL transfer from the wallet, e.g. the owner's
-/// proof-of-ownership transfer to our own FRZ wallet. Hard cap 0.5 SOL per run; keeps at least 0.01 SOL for fees.
+/// proof-of-ownership transfer to our own FRZ wallet. Hard cap 1.0 SOL per run (dip62f: was 0.5); keeps at least 0.01 SOL for fees.
 async fn run_transfer(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, live: bool) -> Result<()> {
     let land_timeout = Duration::from_millis(arg_u64("--land-timeout-ms", 15_000));
     let sol = arg_f64("--transfer-sol", -1.0);
-    if !(sol > 0.0 && sol <= 0.5) { bail!("--transfer-sol must be > 0 and <= 0.5 SOL (got {sol})"); }
+    if !(sol > 0.0 && sol <= 1.0) { bail!("--transfer-sol must be > 0 and <= 1.0 SOL (got {sol})"); }
     let to = arg_pk("--transfer-to").ok_or_else(|| anyhow::anyhow!("--transfer-to <PUBKEY> is required"))?;
     if to == user { bail!("--transfer-to is the wallet itself"); }
     let lamports = (sol * 1e9).round() as u64;
