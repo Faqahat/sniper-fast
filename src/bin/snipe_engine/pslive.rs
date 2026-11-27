@@ -339,6 +339,9 @@ pub mod ps61;
 // dip62f: the re-arm positions' own exit (ps62f.rs; off by default = dip62e)
 #[path = "ps62f.rs"]
 pub mod ps62f;
+// dip62g: the "lanes_off" hot key (ps62g.rs; absent = dip62f)
+#[path = "ps62g.rs"]
+pub mod ps62g;
 /// dip62f: its flags (the names live here for the start-up flag check; ps62f.rs parses them); both need --presend-live-rearm on
 pub const D62FFLAGS: [&str; 2] = ["--presend-rearm-exit-slots", "--presend-rearm-exit-ms"];
 /// dip61: its flags (the names live here for the start-up flag check; ps61.rs parses them): the three BT timing values and the two
@@ -1613,6 +1616,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut srg = psrival49::SendRg::default();
     // dip61: the BT windows' burst states (gap mode; unused while "bt_gap_ms" is 0)
     let mut p61 = ps61::SendPace::default();
+    // dip62g: each route lane's "lanes_off" bit (the bit order = the routes' lane names sorted; read only while a lane is off)
+    let names62g = ps62g::names_of(&ps62g::routes_of(&sc.cfg.routes));
+    let bits62g: FxHashMap<String, Vec<u64>> = sc.routes.iter().map(|(c, v)| (c.clone(), v.iter().map(|r| ps62g::bit(&names62g, &r.path.name)).collect())).collect();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1811,29 +1817,37 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let rkey = if sc.routes.contains_key(class) { class } else { "default" };
             let Some(rs) = sc.routes.get_mut(rkey) else { skp(&sh, probe, "no_route"); continue };
             if rs.is_empty() { skp(&sh, probe, "no_route"); continue; }            // parse_routes refuses empty classes; never a modulo by zero
-            let ri0 = (w.n as usize + w.id as usize) % rs.len();
+            // dip62g: the lanes switched off ("lanes_off") are left out of the pick: it runs over the route's lanes that are on, in route
+            // order, with the same rotation; none off (the key never set: one relaxed load): exactly dip62f's pick over every lane
+            let off62g = sh.f47.lanes_off.load(Ordering::Acquire);
+            let act62g = if off62g == 0 { None } else { ps62g::active(off62g, bits62g.get(rkey).map_or(&[][..], |v| v.as_slice())) };
+            if act62g.as_ref().is_some_and(|a| a.is_empty()) { skp(&sh, probe, "lanes_off"); continue; }      // refused by the key; never a modulo by zero
+            let (rn, rk0) = ps62g::plan(&act62g, rs.len(), w.n as usize + w.id as usize);
+            let at = |j: usize| ps62g::at(&act62g, j);
+            let ri0 = at(rk0);
+            if act62g.is_some() && bits62g.get(rkey).is_some_and(|b| b[(w.n as usize + w.id as usize) % rs.len()] & off62g != 0) { sh.f47.lanes_moved.fetch_add(1, Ordering::Relaxed); }
             // dip43 B1: re-route OFF = exactly take_rate on the planned lane (dip42); ON: a lane-refused try takes the class's next lane with room
             let ri = if let Some(m) = &w.mh1 {
                 // dip55: an MH1 try takes a lane only where it may send AND room is left above the reserve (lane and global); then its own
                 // tries-per-second token. The other kinds' tokens are never the last ones it takes
-                match ps55_mh1::pick(rs.len(), ri0, |j| { let r = &mut rs[j]; if !m.sh.lane_ok(&r.path.name) { return Err("mh1_lane"); } ps55_mh1::rate_ok(&global, &r.bucket, now)?;
+                match ps55_mh1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; if !m.sh.lane_ok(&r.path.name) { return Err("mh1_lane"); } ps55_mh1::rate_ok(&global, &r.bucket, now)?;
                     take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
-                    Ok(i) => { m.sh.tps.lock().unwrap().try_take(now); i }
+                    Ok(i) => { m.sh.tps.lock().unwrap().try_take(now); at(i) }
                     Err(why) => { skp(&sh, probe, why); continue; } }
             } else if let Some(b) = &w.bt {
                 // dip57: a BT try the same way (its lanes, room above the reserve in the lane and the global bucket, then its own tps token)
-                match ps57_bt::pick(rs.len(), ri0, |j| { let r = &mut rs[j]; if !b.sh.lane_ok(&r.path.name) { return Err("bt_lane"); } ps57_bt::rate_ok(&global, &r.bucket, now)?;
+                match ps57_bt::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; if !b.sh.lane_ok(&r.path.name) { return Err("bt_lane"); } ps57_bt::rate_ok(&global, &r.bucket, now)?;
                     take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
-                    Ok(i) => { b.sh.tps.lock().unwrap().try_take(now); i }
+                    Ok(i) => { b.sh.tps.lock().unwrap().try_take(now); at(i) }
                     Err(why) => { skp(&sh, probe, why); continue; } }
             } else if let Some(x) = &w.wf1 {
                 // dip62: a WF1 try the same way (its lanes, room above the reserve in the lane and the global bucket, then its own tps token)
-                match ps62_wf1::pick(rs.len(), ri0, |j| { let r = &mut rs[j]; if !x.sh.lane_ok(&r.path.name) { return Err("wf1_lane"); } ps62_wf1::rate_ok(&global, &r.bucket, now)?;
+                match ps62_wf1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; if !x.sh.lane_ok(&r.path.name) { return Err("wf1_lane"); } ps62_wf1::rate_ok(&global, &r.bucket, now)?;
                     take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
-                    Ok(i) => { x.sh.tps.lock().unwrap().try_take(now); i }
+                    Ok(i) => { x.sh.tps.lock().unwrap().try_take(now); at(i) }
                     Err(why) => { skp(&sh, probe, why); continue; } }
-            } else { match ps43_b::pick_route(rs.len(), ri0, sc.cfg.b43.reroute, |j| { let r = &mut rs[j]; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
-                Ok((i, _)) => i, Err(why) => { skp(&sh, probe, why); continue; } } };
+            } else { match ps43_b::pick_route(rn, rk0, sc.cfg.b43.reroute, |j| { let r = &mut rs[at(j)]; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
+                Ok((i, _)) => at(i), Err(why) => { skp(&sh, probe, why); continue; } } };
             let path0 = (ri != ri0).then(|| rs[ri0].path.name.clone());
             let r = &mut rs[ri];
             // dip28: the deeper limit while another big holder is in (off: dip27's drop)
@@ -2909,6 +2923,8 @@ pub struct PsLive {
     d61: ps61::D61,
     /// dip62f: the re-arm positions' own exit (ps62f.rs; off = dip62e)
     d62f: ps62f::D62F,
+    /// dip62g: the lanes switched off ("lanes_off"; ps62g.rs; none = dip62f)
+    d62g: ps62g::D62G,
 }
 
 impl PsLive {
@@ -3154,6 +3170,7 @@ impl PsLive {
         }
         let d61 = ps61::D61::new(&cfg.d61);
         let d62f = ps62f::D62F::new(&cfg.rx62);
+        let d62g = ps62g::D62G::new(&cfg.routes);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(), checks: 0,
             par: FxHashMap::default(),
@@ -3162,7 +3179,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
@@ -3203,6 +3220,7 @@ impl PsLive {
         p.bt_start();
         p.d61_start();
         p.rx62_start();
+        p.lo62_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -4984,6 +5002,8 @@ impl PsLive {
         self.d61_ctl_check(false);
         // dip62f: the re-arm exit's keys (nothing changes while none is in the file)
         self.rx62_ctl_check(false);
+        // dip62g: "lanes_off" (nothing changes while it is not in the file)
+        self.lo62_ctl_check(false);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5351,7 +5371,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5564,6 +5584,8 @@ impl PsLive {
         if let Some(j) = self.d61_finish() { fin["dip61"] = j; }
         // dip62f: only once a re-arm exit value is or was set
         if let Some(j) = self.rx62_finish() { fin["dip62f"] = j; }
+        // dip62g: only once "lanes_off" is or was set
+        if let Some(j) = self.lo62_finish() { fin["dip62g"] = j; }
         fin
     }
 
@@ -5736,6 +5758,7 @@ impl PsLive {
         let s1 = pss1::S1St::new(&cfg);
         let d61 = ps61::D61::new(&cfg.d61);
         let d62f = ps62f::D62F::new(&cfg.rx62);
+        let d62g = ps62g::D62G::new(&cfg.routes);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(),
             checks: 0, par: FxHashMap::default(), st: Stats::default(), out, thread: None, user, key: Arc::new(SigningKey::from_bytes(&[1u8; 32])),
@@ -5748,7 +5771,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip53: MH1 inline (no thread)
@@ -5773,6 +5796,7 @@ impl PsLive {
         p.bt_start();
         p.d61_start();
         p.rx62_start();
+        p.lo62_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0

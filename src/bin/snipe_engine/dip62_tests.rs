@@ -1164,3 +1164,7 @@ fn dip62_off_is_dip61() {
     }
     eprintln!("dip62 off = dip61: {n} status lines carry the interlock's own part, nothing else differs");
 }
+
+// dip62g (the "lanes_off" hot key): WF1's lane probe half, a child of this one (it uses these helpers)
+#[path = "dip62g_wf1_tests.rs"]
+mod dip62g_wf1;

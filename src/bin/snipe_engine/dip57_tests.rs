@@ -1316,3 +1316,7 @@ mod dip61;
 // dip62f (the BT size per kind): its own file, a child of this one (it uses these helpers)
 #[path = "dip62f_bt_tests.rs"]
 mod dip62f;
+
+// dip62g (the "lanes_off" hot key): its own file, a child of this one (it uses these helpers)
+#[path = "dip62g_tests.rs"]
+mod dip62g;

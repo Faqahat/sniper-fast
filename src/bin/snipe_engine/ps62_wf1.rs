@@ -1114,6 +1114,8 @@ impl PsLive {
         let (user, key, dry, run_price, run_tip) = (self.user, self.key.clone(), self.cfg.dry, self.cfg.cu_price, self.cfg.tip);
         let rpc = self.rpc.clone();
         let slot = self.sh.cur_slot();
+        // dip62g: the lanes switched off ("lanes_off"; empty while none is: nothing changes)
+        let off62g: Vec<String> = self.d62g.off.clone();
         let Some(l) = self.wf1l.as_mut() else { return };
         let (cfg, handle, loaded) = (l.cfg.clone(), l.handle.clone(), l.v.loaded_eff());
         let Some(p) = l.probe.as_mut() else { return };
@@ -1133,6 +1135,10 @@ impl PsLive {
                     p.next = if li + 1 >= p.lanes.len() { (0, j + 1) } else { (li + 1, j) };
                     p.last = Some(Instant::now());
                     p.seed = p.seed.wrapping_add(1);
+                    if off62g.contains(&lane.name) {
+                        // dip62g: a switched-off lane: nothing is sent (no fee); its try counts as not sent
+                        recs.push(serde_json::json!({"ev": "presend_live_wf1_lane_probe", "kind": "wf1", "what": "lane_off", "lane": lane.name, "n": j + 1, "of": p.n, "slot": slot, "t": arbx::feeds::clock::now_ns()}));
+                    } else {
                     let tip = lane.tip(0).map(|(a, t)| (a, cfg.tip.unwrap_or(run_tip.unwrap_or(t))));
                     let cu_price = cfg.cu_price.unwrap_or(run_price);
                     let c = p.per.entry(lane.name.clone()).or_default();
@@ -1156,6 +1162,7 @@ impl PsLive {
                         }
                     }
                     recs.push(r);
+                    }
                 }
             }
         }

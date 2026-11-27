@@ -25,6 +25,12 @@
 //      grp_t2          log | live       dip47 GRPSIGN as an ARM-TIME T2 skip (never re-arm / wide); needs --presend-live-grpsign-log on
 //      grp_t2_pct      1..20 (3.0)      its threshold (% of supply)
 //      grp_t2_whale    out | in (out)   the trigger whale counted in the group (r82: the whale is a member in 48 of 105 T2 fills; "in" skips ~55% of T2)
+//      dip62g:
+//      lanes_off       ["lane", ...]    send lanes switched OFF for every pre-send kind's tries (T2, re-arm, PD7, MH1, BT, WF1 and its lane
+//                                       probe); a string "a,b" works too; "" / [] / absent = none off (= dip62f). The pick runs over the
+//                                       route's lanes that are on (route order, same rotation, same rate caps). Refused: an unknown lane
+//                                       (the refusal lists the run's lanes), every lane of a route class off, every lane of a kind's own
+//                                       -lanes list off. Sells unchanged. Its own reader (ps62g.rs): presend_live_ledger_mode {"dip62g": ...}
 // B) FILTER STATE: one versioned object of every hot key (old and new), the decisive start-only settings; `fv` bumps on every change,
 //    `fh` = its hash. presend_live_filter_state {fv, fh, state, changed: {key: [old, new]}, src} at start (fv 0) and on every change, with a
 //    "PRESEND LIVE FILTER STATE fv=N: ..." line. Records stamped: see stamp() below.
@@ -345,7 +351,11 @@ fn copy_key(k: &str, from: &Vals, to: &mut Vals) {
 #[derive(Default)]
 pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, Option<f64>, bool)>>,
     /// dip61: the re-arm tries' CU price + 1 (0 = not set: the run's / the tier's), read by the sender at every re-arm try
-    pub rearm_cu: AtomicU64 }
+    pub rearm_cu: AtomicU64,
+    /// dip62g: the lanes switched off ("lanes_off"; ps62g::mask bits; 0 = none: the sender's pick is dip62f's), read at every try
+    pub lanes_off: AtomicU64,
+    /// dip62g: tries whose planned lane was off (moved to a lane that is on)
+    pub lanes_moved: AtomicU64 }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -517,7 +527,9 @@ impl PsLive {
                 + if self.bt.as_ref().is_some_and(|d| d.show_lim) { ", bt1_limit, bt2_limit (dip59: curve fraction of the close 0.85..0.99; absent = the start flag)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_x) { ", bt1_exit, bt2_exit (dip59: timer | quiet), bt1_quiet_slots, bt2_quiet_slots, bt1_min_hold, bt2_min_hold, bt1_exit_cap, bt2_exit_cap (absent = the start flag)" } else { "" }
                 + if self.bt.as_ref().is_some_and(|d| d.show_h) { ", bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt1_min_fpnb_bots, bt1_cr_loss, bt2_max_holder_pct, bt2_max_bundle_pct, bt2_min_age_slots, bt2_min_fpnb_bots, bt2_cr_loss, bt_fpnb_slots (dip60: % of the supply / slots / bots / N:SOL, 0 = off; absent = the start flag)" } else { "" }
-                + if self.d61.show { ", bt_gap_ms, bt_lead_ms, bt_deadline_slots, bt1_k, bt2_k, bt_cu_price, rearm_k, rearm_cu_price (dip61: BT try timing / deadline, per-kind tries and CU price; absent = the start flag)" } else { "" }));
+                + if self.d61.show { ", bt_gap_ms, bt_lead_ms, bt_deadline_slots, bt1_k, bt2_k, bt_cu_price, rearm_k, rearm_cu_price (dip61: BT try timing / deadline, per-kind tries and CU price; absent = the start flag)" } else { "" }
+                // dip62g
+                + &format!(", lanes_off (dip62g: a list of send lanes no pre-send try of any kind may use, of {}; \"\" / [] / absent = none off)", self.d62g.names.join(", "))));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -684,6 +696,8 @@ impl PsLive {
         if let Some(j) = self.d61_fs() { put("dip61", j); }
         // dip62f: the re-arm exit, only once one of its values is or was set (else dip62e's state, its hash unchanged)
         if let Some(j) = self.rx62_fs() { put("dip62f", j); }
+        // dip62g: the lanes switched off, only once "lanes_off" is or was set (else dip62f's state, its hash unchanged)
+        if let Some(j) = self.lo62_fs() { put(ps62g::KEY, j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide
