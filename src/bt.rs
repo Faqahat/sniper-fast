@@ -26,6 +26,12 @@
 //   skipped windows and their +20 cells ("hskip"). Every window / paper record carries "hold" and "would_skip" (at the study's
 //   values BT1 holder 20 / bundle 30, BT2 off) whatever the flags
 //
+// dip62h THE CREATOR-EXIT ANNOTATION (`CrX`, `crexit`; LOG ONLY: it decides nothing). Per token the holder snapshot (dev %, bund %)
+//   of every armed state is kept by slot (`Ext::crh`, the newest CR_KEEP). With it on (`Core::crx` Some), each arm gets a verdict:
+//   "would" = for dev or bund: its max over the snapshots of the last N slots BEFORE the state (slots s - N ..= s - 1; the state's own
+//   slot never counts) >= A % AND its value now <= B % (study sniper-btcreatorexit1128 abs_any_A20_B5_N20; dev unknown = 0). The
+//   verdict goes with the plan and into the window / paper records ("crexit"); off = no field (every record dip62g's)
+//
 // `Core` is the worker's brain (the thread "bt" of ps57_bt.rs; inline in the tests): trades in block order and one clock per
 // executed slot in; window / paper records, the plans for the live path and the counters out.
 // =====================================================================================================================
@@ -142,6 +148,67 @@ pub fn skip_all(arm: &[bool; 2], sk: &[Option<&'static str>; 2]) -> Option<&'sta
 }
 /// dip60: what the study's values would skip (the record's `would_skip`)
 pub fn would_skip(arm: &[bool; 2], h: &Hold) -> Option<&'static str> { skip_all(arm, &skips_of(&HCfg::REC, arm, h)) }
+
+/// dip62h: the creator-exit rule's values: A = the high (%), B = the low now (%), N = the look-back (slots before the state)
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct CrX { pub a: f64, pub b: f64, pub n: u64 }
+/// dip62h: the snapshots kept per token (the newest) and the look-back's ceiling
+pub const CR_KEEP: usize = 64;
+pub const CR_N_MAX: u64 = 400;
+impl CrX {
+    /// the study's best (abs_any_A20_B5_N20)
+    pub const DEF: CrX = CrX { a: 20.0, b: 5.0, n: 20 };
+    pub fn txt(&self) -> String { format!("{}:{}:{}", self.a, self.b, self.n) }
+    pub fn json(&self) -> serde_json::Value { serde_json::json!({"a": self.a, "b": self.b, "n": self.n}) }
+    /// "A:B:N" (A in (0, 100], B in [0, A), N 1..=CR_N_MAX) or "on" (the study's 20:5:20)
+    pub fn parse(s: &str) -> Result<CrX, String> {
+        let s = s.trim();
+        if s == "on" { return Ok(CrX::DEF); }
+        let bad = || format!("{s} (A:B:N = high %, low % now, slots back, e.g. 20:5:20; A in (0, 100], B in [0, A), N 1..{CR_N_MAX}; or \"on\" = 20:5:20)");
+        let v: Vec<&str> = s.split(':').map(str::trim).collect();
+        if v.len() != 3 { return Err(bad()); }
+        let (a, b, n): (f64, f64, u64) = (v[0].parse().map_err(|_| bad())?, v[1].parse().map_err(|_| bad())?, v[2].parse().map_err(|_| bad())?);
+        if !(a.is_finite() && a > 0.0 && a <= 100.0 && b.is_finite() && b >= 0.0 && b < a && (1..=CR_N_MAX).contains(&n)) { return Err(bad()); }
+        Ok(CrX { a, b, n })
+    }
+}
+/// dip62h: one arm's verdict. `by` = the field that fired ("dev" first, then "bund"); max_* = None without a snapshot in the look-back;
+/// `pts` = the snapshots in it
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct CrV { pub would: bool, pub by: Option<&'static str>, pub max_dev: Option<f64>, pub max_bund: Option<f64>, pub dev: f64, pub bund: f64, pub n: u64, pub pts: u32 }
+impl CrV {
+    /// the record's "crexit": {would, max, now (the firing field's; else the field with the higher max), n, pts, by, dev, bund}
+    pub fn json(&self) -> serde_json::Value {
+        let use_bund = match self.by { Some(b) => b == "bund", None => self.max_bund.unwrap_or(0.0) > self.max_dev.unwrap_or(0.0) };
+        let (mx, now) = if use_bund { (self.max_bund, self.bund) } else { (self.max_dev, self.dev) };
+        serde_json::json!({"would": self.would, "max": mx.map(r4), "now": r4(now), "n": self.n, "pts": self.pts, "by": self.by,
+            "dev": {"max": self.max_dev.map(r4), "now": r4(self.dev)}, "bund": {"max": self.max_bund.map(r4), "now": r4(self.bund)}})
+    }
+}
+/// dip62h THE RULE (pure): `hist` = the token's snapshots (slot, dev %, bund %) sorted by slot; the state at slot `s` with dev / bund now.
+/// Only snapshots of slots s - N ..= s - 1 count (no look-ahead, not the state's own slot)
+pub fn crexit(hist: &[(u64, f64, f64)], s: u64, dev: f64, bund: f64, c: &CrX) -> CrV {
+    let lo = s.saturating_sub(c.n);
+    let (mut md, mut mb, mut pts) = (None::<f64>, None::<f64>, 0u32);
+    for &(sl, d, b) in hist.iter() {
+        if sl < lo || sl >= s { continue; }
+        pts += 1;
+        md = Some(md.map_or(d, |x| x.max(d)));
+        mb = Some(mb.map_or(b, |x| x.max(b)));
+    }
+    let fd = md.is_some_and(|m| m >= c.a) && dev <= c.b;
+    let fb = mb.is_some_and(|m| m >= c.a) && bund <= c.b;
+    CrV { would: fd || fb, by: if fd { Some("dev") } else if fb { Some("bund") } else { None }, max_dev: md, max_bund: mb, dev, bund, n: c.n, pts }
+}
+/// dip62h: a state's snapshot into the token's history (sorted by slot; the same slot is replaced; the newest CR_KEEP kept)
+pub fn cr_push(hist: &mut Vec<(u64, f64, f64)>, s: u64, dev: f64, bund: f64) {
+    match hist.iter().position(|x| x.0 >= s) {
+        Some(i) if hist[i].0 == s => hist[i] = (s, dev, bund),
+        Some(i) => hist.insert(i, (s, dev, bund)),
+        None => hist.push((s, dev, bund)),
+    }
+    if hist.len() > CR_KEEP { let k = hist.len() - CR_KEEP; hist.drain(..k); }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Bt1 { pub bs15_min: f64, pub ss5_min: f64, pub nb2_min: f64, pub nb150_max: f64 }
@@ -373,6 +440,8 @@ pub struct PWin {
     pub note: Option<Note>,
     /// dip60: the holders at the arm; the skip per kind under the values at the arm
     pub h: Hold, pub skip: [Option<&'static str>; 2],
+    /// dip62h: the creator-exit verdict at the arm (None: the annotation is off)
+    pub cr: Option<CrV>,
 }
 impl PWin {
     /// dip60: the skip of sequence q (0 BT1, 1 BT2, 2 either)
@@ -382,6 +451,8 @@ impl PWin {
         j["hold"] = self.h.json();
         j["would_skip"] = would_skip(&self.arm, &self.h).into();
         if show { j["skip"] = skip_all(&self.arm, &self.skip).into(); j["skip_k"] = serde_json::json!({"bt1": self.skip[0], "bt2": self.skip[1]}); }
+        // dip62h: only with the annotation on
+        if let Some(c) = self.cr { j["crexit"] = c.json(); }
     }
 }
 
@@ -415,7 +486,9 @@ pub struct Plan { pub mint: Pk, pub s: u64, pub idx: u32, pub lo: u64, pub hi: u
     /// the clock this plan was made at (the executed feed's slot)
     pub n: u64,
     /// dip60: the holders at the arm; the holder skip per kind (None: not skipped / the kind did not arm it)
-    pub h: Hold, pub skip: [Option<&'static str>; 2] }
+    pub h: Hold, pub skip: [Option<&'static str>; 2],
+    /// dip62h: the creator-exit verdict (None: off)
+    pub cr: Option<CrV> }
 
 /// a dump's paper fill waiting for its exit slot
 struct Pend { w: PWin, mint: Pk, armed_slots: u64, done_at: u64, opens: [bool; 3] }
@@ -468,6 +541,9 @@ struct Ext {
     /// real fills of the other kinds on this token (slot, kind)
     fills: Vec<(u64, &'static str)>,
     dirty: bool,
+    /// dip62h: the holder snapshots of the token's armed states (slot, dev %, bund %), sorted, the newest CR_KEEP (kept whether the
+    /// annotation is on or not: switching it on mid-run sees the history)
+    crh: Vec<(u64, f64, f64)>,
 }
 
 /// one sequence's counters (BT1 alone / BT2 alone / either rule), paper positions respected
@@ -536,6 +612,8 @@ pub struct Core {
     pub show_h: bool,
     /// dip60 (btfilt2): the FP-NOBOT cohort (ours out; empty = no list: nfp None), the bot-depth window, the BT creator ledger
     pub bots: rustc_hash::FxHashSet<Pk>, pub fp_slots: u64, pub led: FxHashMap<Pk, (u64, i64)>,
+    /// dip62h: the creator-exit annotation (None = off: no verdict, no record field)
+    pub crx: Option<CrX>,
 }
 
 fn b58(k: &Pk) -> String { bs58::encode(k).into_string() }
@@ -575,8 +653,12 @@ pub struct State { pub slot: u64, pub idx: u32, pub x: [f64; NF], pub bt1: bool,
 impl Core {
     pub fn new(p: P, bt1: Bt1, model: Option<Model>) -> Core {
         Core { p, bt1, model, track: Tracker::new(TrackCfg { win: KEEP, big_buy: u64::MAX, max_age: MAX_AGE, recent: 0 }), ext: FxHashMap::default(), clock: 0, clock_t: 0, clock_wait: 0.0, dirty: Vec::new(),
-            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default(), lim: [LIM_REF; 2], show: false, hc: [HCfg::OFF; 2], show_h: false, bots: Default::default(), fp_slots: FP_SLOTS, led: FxHashMap::default() }
+            open: Vec::new(), pend_n: 0, out: Vec::new(), ups: Vec::new(), cnt: Cnt::default(), lim: [LIM_REF; 2], show: false, hc: [HCfg::OFF; 2], show_h: false, bots: Default::default(), fp_slots: FP_SLOTS, led: FxHashMap::default(), crx: None }
     }
+    /// dip62h: the creator-exit annotation now (None = off; the open windows keep their verdict)
+    pub fn set_crx(&mut self, c: Option<CrX>) { self.crx = c; }
+    /// dip62h: a token's snapshot history (tests / the status probe)
+    pub fn cr_hist(&self, mint: &Pk) -> Option<&[(u64, f64, f64)]> { self.ext.get(mint).map(|e| e.crh.as_slice()) }
     /// dip60: the holder skip now (the open windows keep theirs); `show_h` stays on once set
     pub fn set_hold(&mut self, hc: [HCfg; 2], show: bool) { self.hc = hc; self.show_h |= show || hc != [HCfg::OFF; 2]; }
     /// dip60: the bot list (ours out by the caller; empty = none) and the window
@@ -804,11 +886,15 @@ impl Core {
         let pp = [s < e.pos_until[0], s < e.pos_until[1], s < e.pos_until[2]];
         let h = hold_of(e, t.s0, s, !self.bots.is_empty(), self.fp_slots, &self.led);
         let skip = skips_of(&self.hc, &[ok1, ok2], &h);
+        // dip62h: the verdict from the earlier states' snapshots only, then this state's snapshot joins the history
+        let (dv, bd) = (h.dev.unwrap_or(0.0), h.bund);
+        let cr = self.crx.map(|c| crexit(&e.crh, s, dv, bd, &c));
+        cr_push(&mut e.crh, s, dv, bd);
         let w = PWin { s, idx: l.idx, arm: [ok1, ok2], score, x, xm, ref_vsol: l.vsol, ref_vtok: l.vtok, lim_vsol, min_out, spend: p.size, fr: e.fr, k: p.k, t_slot: None, dump: None,
             lim, alt: (lim != LIM_REF).then_some(LIM_REF), dump2: None, dk: [0; 2], evs: Vec::new(), own_n: 0,
-            late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None, h, skip };
+            late_n: late.map_or(0, |x| x.0), late_ms: late.map_or(0.0, |x| x.1), ref_wait_ms: if late.is_some() { self.clock_wait + late.map_or(0.0, |x| x.1) } else { self.clock_wait }, pp, note: None, h, skip, cr };
         self.cnt.plans += 1;
-        self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n, h, skip }));
+        self.ups.push(Up::Plan(Plan { mint: *mint, s, idx: l.idx, lo: s + 1, hi: s + 2, ref_vsol: l.vsol, ref_vtok: l.vtok, fr: e.fr, arm: [ok1, ok2], score, upd, n, h, skip, cr }));
         if n > s + 2 { self.close(*mint, w, "expired"); return true; }
         e.win = Some(Box::new(w));
         if !self.open.contains(mint) { self.open.push(*mint); }
@@ -1316,5 +1402,74 @@ mod tests {
         c.trade(&Tr { slot: 1041, idx: 1, k: 0, mint: m2, user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 500_000_000_000_000, bt: 0, fr: 0.0, t_ns: 0, own: false });
         c.trade(&Tr { slot: 1041, idx: 2, k: 0, mint: [7u8; 32], user: [1; 32], buy: true, sol: S, tok: 1, vsol: 31 * S, vtok: 1_038_387_096_774_193, bt: 0, fr: 0.0, t_ns: 0, own: false });
         assert_eq!((c.cnt.nonstd, c.state(&m2).is_none(), c.state(&[7u8; 32]).is_none()), (1, true, true));
+    }
+
+    // ------------------------------------------------------------------------------------------- dip62h: the creator-exit rule
+    fn hist(v: &[(u64, f64)]) -> Vec<(u64, f64, f64)> { let mut h = Vec::new(); for &(sl, d) in v { cr_push(&mut h, sl, d, d); } h }
+
+    /// THE ECj2FQM8 CASE (r116 BT2, -0.148): dev 20.6 % held to slot 574, then 13.2 -> 9.2 -> 6.5 -> 4.5 -> 3.2 within 26 slots; the
+    /// arms at 4.5 % (589) and 3.2 % (591, 592) fire, the ones still above 5 % do not
+    #[test]
+    fn dip62h_crexit_fires_on_ecj2() {
+        let h = hist(&[(567, 20.6), (569, 20.6), (570, 20.6), (571, 20.6), (573, 20.6), (574, 20.6), (578, 13.2), (580, 13.2), (587, 9.2), (588, 6.5), (589, 4.5), (590, 4.5), (591, 3.2)]);
+        let v = crexit(&h, 592, 3.2, 3.2, &CrX::DEF);
+        assert!(v.would && v.by == Some("dev") && v.max_dev == Some(20.6) && v.dev == 3.2 && v.n == 20, "{v:?}");
+        assert_eq!(v.pts, 9, "the snapshots of slots 572 ..= 591");
+        assert!(crexit(&h[..10], 589, 4.5, 4.5, &CrX::DEF).would, "4.5 % at 589: 574's 20.6 % is 15 slots back");
+        assert!(!crexit(&h[..8], 587, 9.2, 9.2, &CrX::DEF).would, "9.2 % now: above B");
+        assert!(!crexit(&h[..9], 588, 6.5, 6.5, &CrX::DEF).would, "6.5 % now: above B");
+        let j = v.json();
+        assert_eq!((j["would"].as_bool(), j["max"].as_f64(), j["now"].as_f64(), j["n"].as_u64(), j["by"].as_str(), j["pts"].as_u64()), (Some(true), Some(20.6), Some(3.2), Some(20), Some("dev"), Some(9)));
+    }
+
+    /// a SLOW exit (20.6 % 40 slots back, 10 % within the last 20) does not fire; a drop only inside N = 60 fires at 60, not at 20;
+    /// no history / only the state's own slot / a later snapshot (look-ahead) never fires
+    #[test]
+    fn dip62h_crexit_no_fire_cases() {
+        let slow = hist(&[(1000, 20.6), (1010, 15.0), (1020, 10.0), (1030, 6.0)]);
+        let v = crexit(&slow, 1040, 3.2, 3.2, &CrX::DEF);
+        assert!(!v.would && v.max_dev == Some(10.0) && v.pts == 2, "{v:?}");
+        let n60 = hist(&[(500, 20.6), (520, 12.0)]);
+        assert!(!crexit(&n60, 545, 3.2, 3.2, &CrX::DEF).would, "N = 20: 500 is 45 slots back");
+        assert!(crexit(&n60, 545, 3.2, 3.2, &CrX { n: 60, ..CrX::DEF }).would, "N = 60 sees it");
+        let v = crexit(&[], 600, 0.0, 0.0, &CrX::DEF);
+        assert!(!v.would && v.max_dev.is_none() && v.max_bund.is_none() && v.pts == 0);
+        assert!(v.json()["max"].is_null());
+        assert!(!crexit(&hist(&[(600, 30.0)]), 600, 1.0, 1.0, &CrX::DEF).would, "the state's own slot does not count");
+        assert!(!crexit(&hist(&[(601, 30.0)]), 600, 1.0, 1.0, &CrX::DEF).would, "no look-ahead");
+        assert!(crexit(&hist(&[(580, 30.0)]), 600, 1.0, 1.0, &CrX::DEF).would, "exactly N slots back counts (s - N)");
+        assert!(!crexit(&hist(&[(579, 30.0)]), 600, 1.0, 1.0, &CrX::DEF).would);
+        // the edges of A and B
+        assert!(crexit(&hist(&[(590, 20.0)]), 600, 5.0, 5.0, &CrX::DEF).would, ">= A, <= B");
+        assert!(!crexit(&hist(&[(590, 19.99)]), 600, 5.0, 5.0, &CrX::DEF).would);
+        assert!(!crexit(&hist(&[(590, 20.0)]), 600, 5.01, 5.01, &CrX::DEF).would);
+    }
+
+    /// "any": the bundle alone fires (by "bund"); dev high but still held does not
+    #[test]
+    fn dip62h_crexit_bund_and_any() {
+        let mut h = Vec::new();
+        cr_push(&mut h, 590, 2.0, 25.0);
+        let v = crexit(&h, 600, 2.0, 3.0, &CrX::DEF);
+        assert!(v.would && v.by == Some("bund"), "{v:?}");
+        assert_eq!((v.json()["max"].as_f64(), v.json()["now"].as_f64()), (Some(25.0), Some(3.0)));
+        let mut h = Vec::new();
+        cr_push(&mut h, 590, 25.0, 25.0);
+        assert!(!crexit(&h, 600, 24.0, 24.0, &CrX::DEF).would, "still held");
+    }
+
+    /// the history: sorted by slot, the same slot replaced, the newest CR_KEEP; the values' parse
+    #[test]
+    fn dip62h_crexit_history_and_parse() {
+        let mut h = Vec::new();
+        for (sl, d) in [(10, 1.0), (5, 2.0), (10, 3.0), (7, 4.0)] { cr_push(&mut h, sl, d, 0.0); }
+        assert_eq!(h, vec![(5, 2.0, 0.0), (7, 4.0, 0.0), (10, 3.0, 0.0)]);
+        for sl in 100..200 { cr_push(&mut h, sl, 1.0, 1.0); }
+        assert_eq!((h.len(), h[0].0, h[CR_KEEP - 1].0), (CR_KEEP, 200 - CR_KEEP as u64, 199));
+        assert_eq!(CrX::parse("20:5:20"), Ok(CrX::DEF));
+        assert_eq!(CrX::parse("on"), Ok(CrX::DEF));
+        assert_eq!(CrX::parse(" 25 : 2.5 : 60 "), Ok(CrX { a: 25.0, b: 2.5, n: 60 }));
+        for bad in ["", "20:5", "20:5:20:1", "0:0:20", "101:5:20", "20:20:20", "20:-1:20", "20:5:0", "20:5:401", "x:5:20", "20:5:2.5", "log"] { assert!(CrX::parse(bad).is_err(), "{bad}"); }
+        assert_eq!(CrX::DEF.txt(), "20:5:20");
     }
 }

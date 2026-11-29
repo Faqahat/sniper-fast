@@ -529,7 +529,9 @@ impl PsLive {
                 + if self.bt.as_ref().is_some_and(|d| d.show_h) { ", bt1_max_holder_pct, bt1_max_bundle_pct, bt1_min_age_slots, bt1_min_fpnb_bots, bt1_cr_loss, bt2_max_holder_pct, bt2_max_bundle_pct, bt2_min_age_slots, bt2_min_fpnb_bots, bt2_cr_loss, bt_fpnb_slots (dip60: % of the supply / slots / bots / N:SOL, 0 = off; absent = the start flag)" } else { "" }
                 + if self.d61.show { ", bt_gap_ms, bt_lead_ms, bt_deadline_slots, bt1_k, bt2_k, bt_cu_price, rearm_k, rearm_cu_price (dip61: BT try timing / deadline, per-kind tries and CU price; absent = the start flag)" } else { "" }
                 // dip62g
-                + &format!(", lanes_off (dip62g: a list of send lanes no pre-send try of any kind may use, of {}; \"\" / [] / absent = none off)", self.d62g.names.join(", "))));
+                + &format!(", lanes_off (dip62g: a list of send lanes no pre-send try of any kind may use, of {}; \"\" / [] / absent = none off)", self.d62g.names.join(", "))
+                // dip62h: only with --presend-live-bt-crexit (else dip62g's line)
+                + if self.bt.as_ref().is_some_and(|d| d.cfg.crx.is_some()) { ", bt_crexit (dip62h: off | log, the BT creator-exit annotation; log only; absent = the start flag)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -698,6 +700,8 @@ impl PsLive {
         if let Some(j) = self.rx62_fs() { put("dip62f", j); }
         // dip62g: the lanes switched off, only once "lanes_off" is or was set (else dip62f's state, its hash unchanged)
         if let Some(j) = self.lo62_fs() { put(ps62g::KEY, j); }
+        // dip62h: the BT creator-exit annotation, only once it is or was on (else dip62g's state, its hash unchanged)
+        if let Some(j) = self.cx62_fs() { put(ps62h::KEY, j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

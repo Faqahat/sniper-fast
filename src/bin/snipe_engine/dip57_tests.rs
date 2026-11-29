@@ -1320,3 +1320,7 @@ mod dip62f;
 // dip62g (the "lanes_off" hot key): its own file, a child of this one (it uses these helpers)
 #[path = "dip62g_tests.rs"]
 mod dip62g;
+
+// dip62h (the BT creator-exit annotation "bt_crexit"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62h_tests.rs"]
+mod dip62h;

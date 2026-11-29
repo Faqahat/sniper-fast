@@ -246,10 +246,12 @@ pub struct BtCfg {
     pub fp_slots: u64, pub bots: Option<String>, pub cr_state: Option<String>,
     /// dip61: the BT timing / per-kind tries / CU price start values (ps61.rs; set by Cfg::from_argv; default: all off = dip60)
     pub t61: ps61::V61,
+    /// dip62h: --presend-live-bt-crexit A:B:N (the creator-exit annotation, LOG ONLY; None = off = dip62g)
+    pub crx: Option<b1::CrX>,
 }
 
 impl BtCfg {
-    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2], h: [b1::HCfg::OFF; 2], fp_slots: b1::FP_SLOTS, bots: None, cr_state: None, t61: ps61::V61::default() } }
+    pub fn off() -> BtCfg { BtCfg { on: [false; 2], preload: None, allow: false, v: Vals::FIRST, night: false, cu_limit: None, cu_price: None, tip: None, lanes: None, sell_cu_price: None, cap: 0, gcap: 0, lim: [b1::LIM_REF; 2], x: [XCfg::DEF; 2], h: [b1::HCfg::OFF; 2], fp_slots: b1::FP_SLOTS, bots: None, cr_state: None, t61: ps61::V61::default(), crx: None } }
     /// dip60: a holder value is set (the records name the skip)
     pub fn h_set(&self) -> bool { self.h != [b1::HCfg::OFF; 2] }
     /// dip59: an exit value is not the default (the records name the exits)
@@ -268,9 +270,9 @@ impl BtCfg {
         let [f1, f2, f_pre, f_allow, f_size, f_k, f_exit, f_win, f_pos, f_tps, f_fills, f_fee, f_loss, f_min, f_night, f_cul, f_cup, f_tip, f_lanes, f_scup] = *flags;
         let on = [onoff(f1)?, onoff(f2)?];
         let allow = onoff(f_allow)?;
-        for f in D59FLAGS.iter().chain(D60FLAGS.iter()) { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
+        for f in D59FLAGS.iter().chain(D60FLAGS.iter()).chain(D62HFLAGS.iter()) { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
         if !(on[0] || on[1]) {
-            if let Some(f) = flags[2..].iter().chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).find(|f| has(f)) { bail!("{f} needs {f1} on or {f2} on"); }
+            if let Some(f) = flags[2..].iter().chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D62HFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs {f1} on or {f2} on"); }
             return Ok(BtCfg::off());
         }
         let mut lim = [b1::LIM_REF; 2];
@@ -323,7 +325,9 @@ impl BtCfg {
         let sell_cu_price = num(f_scup, 0, 10_000_000)?;
         let tip = num(f_tip, 1_000, 5_000_000)?;
         let lanes = match arg(f_lanes) { None => None, Some(s) => { let l: Vec<String> = s.split([',', '+']).map(str::trim).filter(|x| !x.is_empty()).map(String::from).collect(); if l.is_empty() { bail!("{f_lanes} needs a lane name"); } Some(l) } };
-        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc, h: hc, fp_slots, bots, cr_state, t61: ps61::V61 { bt_cu: cu_price, ..ps61::V61::default() } })
+        // dip62h: the creator-exit annotation (log only); "off" = not on
+        let crx = match arg(D62HFLAGS[0]).as_deref() { None | Some("off") => None, Some(s) => Some(b1::CrX::parse(s).map_err(|e| anyhow::anyhow!("{} {s}: refused ({e})", D62HFLAGS[0]))?) };
+        Ok(BtCfg { on, preload: arg(f_pre), allow, v, night: onoff(f_night)?, cu_limit, cu_price, tip, lanes, sell_cu_price, cap: cap_l, gcap, lim, x: xc, h: hc, fp_slots, bots, cr_state, t61: ps61::V61 { bt_cu: cu_price, ..ps61::V61::default() }, crx })
     }
 
     /// the start's check against the run's routes: `lanes` = (name, Some(its kind's minimum tip) for a tipped lane) of every route path
@@ -345,6 +349,7 @@ impl BtCfg {
         if self.lim_set() { j["limits"] = serde_json::json!({"bt1": self.lim[0], "bt2": self.lim[1], "drop_price_bt1": b1::drop_of(self.lim[0]), "drop_price_bt2": b1::drop_of(self.lim[1])}); }
         if self.h_set() { j["hold"] = serde_json::json!({"bt1": self.h[0].json(), "bt2": self.h[1].json(), "fpnb_slots": self.fp_slots}); }
         if self.cr_state.is_some() { j["bt_creator_state"] = self.cr_state.clone().into(); }
+        if let Some(c) = self.crx { j["crexit"] = c.json(); }
         j
     }
 }
@@ -500,6 +505,8 @@ pub enum Msg {
     /// dip60: the FP-NOBOT cohort (a reload); one creator's BT ledger now
     Bots(FxHashSet<Pk>),
     Led(Pk, (u64, i64)),
+    /// dip62h: the creator-exit annotation now (None = off)
+    CrX(Option<b1::CrX>),
     Stop(crossbeam_channel::Sender<serde_json::Value>),
 }
 
@@ -595,6 +602,7 @@ impl Work {
             Msg::Hold(h, fps, show) => { self.core.set_hold(h, show); self.core.set_fp_slots(fps); }
             Msg::Bots(b) => self.core.set_bots(b),
             Msg::Led(c, v) => self.core.set_led(c, v),
+            Msg::CrX(c) => self.core.set_crx(c),
             Msg::Stop(ack) => {
                 self.core.finish();
                 self.flush();
@@ -834,6 +842,7 @@ impl Bt {
         core.set_lim(cfg.lim, false);
         core.set_hold(cfg.h, false);
         core.set_fp_slots(cfg.fp_slots);
+        core.set_crx(cfg.crx);
         // dip60 (btfilt2): the FP-NOBOT cohort (nfp100 on every arm; the bot gate) and the BT creator ledger (its state file; missing = empty)
         let (mut bots_n, mut bots_meta, mut bots_ctl) = (0usize, serde_json::Value::Null, None);
         if let Some(p) = cfg.bots.as_ref() {
@@ -905,6 +914,8 @@ impl Bt {
         b1::P { on: [self.mode[0] != M3::Off, self.mode[1] != M3::Off && self.no_model.is_none()], cut: self.cut(), k: self.v.k, size: self.v.size, exit_slots: self.v.exit_slots, max_windows: self.v.max_windows, fail_fee: b1::FAIL_FEE }
     }
     #[inline]
+    /// dip62h: the creator-exit annotation now (None = off), to the thread
+    pub fn set_crx(&mut self, c: Option<b1::CrX>) { self.send(Msg::CrX(c)) }
     fn send(&mut self, m: Msg) {
         match (&self.tx, self.inline.as_mut()) {
             (Some(tx), _) => { if tx.try_send(m).is_err() { self.dropped += 1; } }
@@ -1390,6 +1401,8 @@ impl PsLive {
     /// ONE ARMED STATE from the bt thread: what the main loop knows about the token (the record's `armed_other`, `other_pos`,
     /// `launch`, `bl`), and the live window when a live rule armed it
     fn bt_plan(&mut self, p: b1::Plan, launch_of: Option<&dyn Fn(&Pk) -> Option<Launch>>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        // dip62h: the creator-exit annotation counts / says its verdict (log only: nothing below reads it)
+        self.cx62_plan(&p);
         let (kind, own, mut launch, modes) = {
             let Some(d) = self.bt.as_mut() else { return };
             d.notes += 1;
@@ -1524,6 +1537,8 @@ impl PsLive {
         if show_h { r["skip_k"] = serde_json::json!({"bt1": p.skip[0], "bt2": p.skip[1]}); }
         // dip61: the timing the window's tries go with now (only once a dip61 value is or was set)
         if self.d61.show { let c = &self.d61.cur; r["d61"] = serde_json::json!({"gap_ms": c.gap_ms, "lead_ms": c.lead_ms, "dl": c.dl, "cu_price": c.bt_cu}); }
+        // dip62h: the creator-exit verdict at the arm (only with the annotation on)
+        if let Some(c) = p.cr { r["crexit"] = c.json(); }
         self.rec(r);
         id
     }
