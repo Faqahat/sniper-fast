@@ -252,7 +252,7 @@ fn dip52_limit_maths() {
     assert_eq!(p7::try_limit(0.0, p7::K, bal, spend, fr, &p), Err("predl7_no_state"));
     // the sender's wrapper: the cap withholds the try
     let cap = Arc::new(AtomicBool::new(false));
-    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default() };
+    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default(), rv: Default::default() };
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr).unwrap().0, min_out);
     cap.store(true, Ordering::Relaxed);
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr), Err("predl7_cap"));
@@ -561,7 +561,7 @@ impl Ctx {
         let mut sg = [0u8; 64]; sg[0] = 0xD5; sg[1] = 0x52; sg[2] = self.nsig; sg[3] = slot as u8;
         self.atx.send(Att { w: id, n: 1, mint, sig: sg, tag: pl::PS_TAG | 0x52, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (slot, 0, 0), t_send: slot * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
-            tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None }).unwrap();
+            tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();
         self.pump();
         sg
@@ -1754,3 +1754,7 @@ mod dip58 {
 // dip62f (the PD7 size hot key): its own file, a child of this one (it uses these helpers)
 #[path = "dip62f_pd7_tests.rs"]
 mod dip62f;
+
+// dip62i (the PD7 rival gate "pd7_rival"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62i_tests.rs"]
+mod dip62i;

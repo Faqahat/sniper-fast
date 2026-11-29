@@ -151,7 +151,7 @@ fn dip49_engine_path_and_worker() {
     let mut sig = [0x49u8; 64]; sig[1] = 50;
     atx.send(Att { w: id, n: 1, mint: l.mint, sig, tag: pl::PS_TAG | 0x49, path: "helius-ps".into(), client: "AgaveBam".into(), slot: n + 1, deadline: n + 2, lim: 1.0, min_out: 1,
         p_sign: 1.0, sign_pos: (n, 34, 0), t_send: n, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 200_000, wst: "written",
-        ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: Some(v) }).unwrap();
+        ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: Some(v), rv7: None }).unwrap();
     p.drain_atts();
     let fx = arbx::feeds::ExecInfo { index: 50, fee: 5_000, ok: true, trades: vec![arbx::dip::TradeEvent { mint: l.mint, sol: 395_061_728, tok: 8_000_000_000_000, buy: true, user: USER,
         vsol: 39_000_000_000, vtok: 823_000_000_000_000, fbps: 95, cbps: 30 }], creates: Vec::new(), mayhem: false };

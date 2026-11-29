@@ -412,8 +412,11 @@ impl PsLive {
             self.rec(serde_json::json!({"ev": "presend_live_devage", "creator": b58(&c), "ok": false, "dev_age_err": e, "t": arbx::feeds::clock::now_ns()}));
             self.line(format!("  PRESEND LIVE DEV AGE error {}: {e}", &b58(&c)[..8]));
         }
-        if touched.is_empty() || !self.rg_on() { return; }
+        if touched.is_empty() { return; }
         touched.sort(); touched.dedup();
+        // dip62i: the armed PD7 windows' own copies (the PD7 rival gate; nothing with its flag off)
+        self.rv62_touch(&touched);
+        if !self.rg_on() { return; }
         let snaps: Vec<(u64, RgSnap)> = touched.iter().filter_map(|m| { let id = *self.armed.get(m)?; (!self.rearm_w(id) && self.wd_win(id).is_none()).then(|| (id, self.rg49_snap(m, true))) }).collect();
         let mut g = self.sh.wins.lock().unwrap();
         for (id, s) in snaps { if let Some(w) = g.iter_mut().find(|w| w.id == id) { w.rg = s; } }

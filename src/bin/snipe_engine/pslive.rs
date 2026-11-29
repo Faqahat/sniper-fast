@@ -347,6 +347,11 @@ pub mod ps62g;
 pub mod ps62h;
 /// dip62h: its flag (the name lives here for the start-up flag check; ps57_bt.rs parses it): needs --presend-live-bt1 / -bt2 on
 pub const D62HFLAGS: [&str; 1] = ["--presend-live-bt-crexit"];
+// dip62i: the PD7 rival gate "pd7_rival" (ps62i.rs; log at the start, live by the hot key; absent = dip62h)
+#[path = "ps62i.rs"]
+pub mod ps62i;
+/// dip62i: its flags (ps62i.rs parses them): need --presend-live-predl7 on and --presend-live-rival-gate
+pub const D62IFLAGS: [&str; 2] = ["--presend-live-pd7-rival", "--presend-live-pd7-rival-max"];
 /// dip62f: its flags (the names live here for the start-up flag check; ps62f.rs parses them); both need --presend-live-rearm on
 pub const D62FFLAGS: [&str; 2] = ["--presend-rearm-exit-slots", "--presend-rearm-exit-ms"];
 /// dip61: its flags (the names live here for the start-up flag check; ps61.rs parses them): the three BT timing values and the two
@@ -674,6 +679,8 @@ pub struct Cfg {
     pub pd7: ps52_predl7::Pd7Cfg,
     /// dip58 the PD7 group-risk gate (off = dip57)
     pub g58: ps58_pd7grp::GrpCfg,
+    /// dip62i: the PD7 rival gate's start flags (ps62i.rs; off = dip62h)
+    pub rv62: ps62i::RvCfg,
     /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
     pub mh1: ps53_mh1::Mh1Cfg,
     /// dip55 MH1 LIVE (off: LiveCfg::off(): the interlock flag was not given, nothing of it runs)
@@ -774,7 +781,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -916,6 +923,8 @@ impl Cfg {
             pd7: ps52_predl7::Pd7Cfg::from_argv(argv, &D52FLAGS, spend, cap, live)?,
             // dip58 (off unless --presend-live-pd7-grp log | live; set below: it needs the PD7 and ann switches)
             g58: ps58_pd7grp::GrpCfg::off(),
+            // dip62i (set below: it needs the PD7 switch and the rival tap)
+            rv62: ps62i::RvCfg::off(),
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
             // dip56 (off unless --presend-live-wf1 on)
@@ -968,6 +977,7 @@ impl Cfg {
         if !c.funder_log { if let Some(f) = ["--presend-live-funder-rpc", "--presend-live-funder-rps"].iter().find(|f| has(f)) { bail!("{f} needs --presend-live-funder-log on"); } }
         if has("--presend-live-funder-rpc") && c.funder_rpc.is_none() { bail!("--presend-live-funder-rpc needs a URL"); }
         c.g58 = ps58_pd7grp::GrpCfg::from_argv(argv, &D58FLAGS, c.pd7.on, c.ann)?;
+        c.rv62 = ps62i::RvCfg::from_argv(argv, &D62IFLAGS, c.pd7.on, c.rival_gate.is_some())?;
         if c.grpsign && !c.ann { bail!("{} on needs --presend-live-ann on (the hold clocks are kept only with it)", psgrp47::FLAG); }
         // dip43: the true balances and the fan-out come from dip35's fam read at the arm (verifier 11-10: the feeds carry no plain transfers)
         if (c.c43.tbal || c.c43.fanout.is_some()) && !c.fam_log { bail!("--presend-live-tbal / --presend-live-cascade / --presend-live-fanout need --presend-live-fam-log (its RPC read at the arm is their source)"); }
@@ -1222,6 +1232,7 @@ impl Cfg {
         if self.d51.front.is_some() { j["d51"] = self.d51.json(); }   // dip51: only when on (the no-flag records stay dip49c's)
         if self.pd7.on { j["predl7"] = self.pd7.json(); }             // dip52: only when on (the no-flag records stay dip51b's)
         if self.g58.on() { j["pd7_grp"] = self.g58.json(); }          // dip58: only when on (the no-flag records stay dip57's)
+        if self.rv62.on { j["pd7_rival"] = self.rv62.json(); }        // dip62i: only when on (the no-flag records stay dip62h's)
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
@@ -1544,6 +1555,8 @@ struct Shared {
     rf: psrfleet47::ShRf,
     /// dip49 RIVAL GATE (psrival49.rs; spec 0 = off)
     rg: psrival49::ShRg,
+    /// dip62i: the PD7 rival gate's values for the sender (ps62i.rs; spec 0 = off)
+    rv7: ps62i::ShRv,
 }
 
 impl Shared {
@@ -1570,6 +1583,8 @@ pub struct Att {
     pub rf: Option<psrfleet47::RfV>,
     /// dip49 the T2 rival gate's verdict at this try (None: off / not a T2 window)
     pub rg: Option<psrival49::RgV>,
+    /// dip62i the PD7 rival gate's verdict at this try (None: off / not a PD7 window)
+    pub rv7: Option<ps62i::Rv7>,
 }
 
 /// what the sender needs
@@ -1619,6 +1634,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     // dip47 re-arm fleet rule: the per-window counts for its summary (empty with the rule off)
     let mut srf = psrfleet47::SendRf::default();
     let mut srg = psrival49::SendRg::default();
+    let mut srv7 = ps62i::SendRv::default();
     // dip61: the BT windows' burst states (gap mode; unused while "bt_gap_ms" is 0)
     let mut p61 = ps61::SendPace::default();
     // dip62g: each route lane's "lanes_off" bit (the bit order = the routes' lane names sorted; read only while a lane is off)
@@ -1629,6 +1645,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
         srf.flush(&out, arbx::fast::mono_ns(), false);
         srg.flush_e(&out, arbx::fast::mono_ns(), false, Some(&sh.rg));
+        srv7.flush(&out, arbx::fast::mono_ns(), false);
         let now = arbx::fast::mono_ns();
         let slot = sh.cur_slot();
         let mut due: Vec<SWin> = Vec::new();
@@ -1707,6 +1724,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip47 re-arm fleet rule: this try's verdict (None: off / a T2 or wide window / a probe)
             let mut rfv: Option<psrfleet47::RfV> = None;
             let mut rgv: Option<psrival49::RgV> = None;
+            // dip62i PD7 rival gate: this try's verdict (None: off / not a PD7 window / a probe)
+            let mut rv7: Option<ps62i::Rv7> = None;
             // dip43 A8 (--presend-live-acct on; nothing otherwise): this window's due try (its refusals are charged by Shared::skip)
             if probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() { ps43::cur_set(&sh.g43, w.id, slot); }
             // why not now (each counted); dip26: the same gate for every window (send_gate: unit-tested), at the window's own spend
@@ -1809,6 +1828,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip57: never a BT window's (the main loop refreshes `rg` on any armed window of a mint a rival failed on)
             rgv = psrival49::gate(&sh.rg, &w.rg, probe.is_some() || w.bt.is_some() || w.wf1.is_some(), slot, now);
             if let Some(v) = rgv { srg.note(w.id, w.mint, &v, now); if v.withhold() { sh.skip("rival_gate_withheld"); continue 'due; } }
+            // dip62i PD7 RIVAL GATE (PD7 windows' real tries only; nothing with its flag off): rivals <= max on the mint -> counted (log) /
+            // withheld (live, by the hot key only); fail open on a stale fail stream / a blind feed. Lock-free: the window's copy + 4 relaxed loads
+            if let Some(x) = &w.pd7 {
+                rv7 = ps62i::gate(&sh.rv7, &sh.rg, &x.rv, probe.is_some(), slot, now);
+                if let Some(v) = rv7 { srv7.note(w.id, w.mint, &v, now); if v.withhold() { sh.skip(ps62i::SKIP); continue 'due; } }
+            }
             // dip55: an MH1 try's deadline is its armed slot itself (its limit is that slot's)
             // dip57: so is a BT try's (a fill one slot after the dump loses: the slot deadline is not optional)
             // dip61: a BT try's deadline = its armed slot + "bt_deadline_slots" (0 = dip60)
@@ -1915,7 +1940,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let t1 = arbx::fast::mono_ns();
             let x46 = psprobe46::X46 { probe, ab: ab46, spend: w.spend, fr: w.fr, sv: w.vsol, st: w.vtok, min: min_out };
             let mut a = Att { w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim, min_out: min_sig, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
-                sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv };
+                sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv, rv7 };
             // registered BEFORE the write: the main loop knows the signature before its landing can arrive
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
             if tier.is_some_and(|t| t.on) || over61 { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
@@ -1964,6 +1989,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip47: the re-arm fleet rule's verdict (only with the rule on, re-arm windows)
             if let Some(v) = rfv { rec["rearm_fleet"] = v.json(); }
             if let Some(v) = rgv { rec["rival_gate"] = v.json(); }
+            // dip62i: the PD7 rival gate's verdict (only with the gate on, PD7 windows)
+            if let Some(v) = rv7 { rec["pd7_rival"] = v.json(); }
             // dip43 B1 / B2: only when re-routed / with the tier on
             if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
             if let Some(t) = tier { rec["tier"] = t.json(); }
@@ -2932,6 +2959,8 @@ pub struct PsLive {
     d62g: ps62g::D62G,
     /// dip62h: the BT creator-exit annotation (ps62h.rs; off = dip62g)
     d62h: ps62h::D62H,
+    /// dip62i: the PD7 rival gate (ps62i.rs; off = dip62h)
+    d62i: ps62i::D62I,
 }
 
 impl PsLive {
@@ -2977,7 +3006,7 @@ impl PsLive {
         let (atx, arx) = crossbeam_channel::unbounded::<Att>();
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
-            slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default() });
+            slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let bd = cfg.bd.map(|g| psbd::Bd::open(g, cfg.bd_list.as_deref(), cfg.bd_state.as_deref(), &user));
@@ -3178,6 +3207,7 @@ impl PsLive {
         let d61 = ps61::D61::new(&cfg.d61);
         let d62f = ps62f::D62F::new(&cfg.rx62);
         let d62g = ps62g::D62G::new(&cfg.routes);
+        let d62i = ps62i::D62I::new(&cfg.rv62);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(), checks: 0,
             par: FxHashMap::default(),
@@ -3186,7 +3216,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
@@ -3220,6 +3250,8 @@ impl PsLive {
         // dip46: the probe / A/B modes and the control file's "ab46" / "probe46" (a record only with its flags)
         p.p46_start();
         // dip52: the rule's start record, its mode from the control file (nothing without the flag; before the filter state fv 0)
+        // dip62i: the PD7 rival gate's sender values and line, before the PD7 control file's first read (nothing without its flag)
+        p.rv62_start();
         p.pd7_start();
         p.mh1_start();
         p.wf1l_start();
@@ -3255,6 +3287,8 @@ impl PsLive {
         if self.fl48.is_some() { self.fl48_on_rec(&mut v); }
         // dip49: the realized record of a window gets its fill's rival-gate verdict
         if v["ev"] == "presend_live_realized" { if let Some(j) = self.rg49.as_ref().and_then(|r| v["w"].as_u64().and_then(|w| r.done.get(&w).cloned())) { v["rival_gate"] = j; } }
+        // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
+        if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip47: the filter state's version on the decision records (fill / realized: the window's ARM state in full)
         self.stamp47(&mut v);
         // dip36 skip2 (log-only): its history sees the skips and disarms (nothing without the flag)
@@ -4184,6 +4218,8 @@ impl PsLive {
         if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = "predl7".into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
         // dip58: the PD7 group-risk gate's verdict at the window's last check (only with its flag)
         if let Some(j) = self.g58_fill(att.w) { rec["pd7_grp"] = j; }
+        // dip62i: the filling try's PD7 rival verdict (only with the gate on)
+        if let Some(v) = att.rv7 { rec["pd7_rival"] = v.json(); self.rv62_fill(att.w, &v); }
         // dip55: an MH1 window's fill (its size, its armed slot, where it stands behind the crossing trade, who bought in between)
         if let Some(j) = mh_fill { rec["kind"] = "mh1".into(); rec["spend"] = spend.into(); rec["mh1"] = j; }
         // dip57: a BT window's fill (its size, its state, where it stands behind the crossing sell)
@@ -5381,7 +5417,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5598,6 +5634,8 @@ impl PsLive {
         if let Some(j) = self.lo62_finish() { fin["dip62g"] = j; }
         // dip62h: only once the creator-exit annotation is or was on
         if let Some(j) = self.cx62_finish() { fin["dip62h"] = j; }
+        // dip62i: only with the PD7 rival gate's flag
+        if let Some(j) = self.rv62_finish() { fin["dip62i"] = j; }
         fin
     }
 
@@ -5762,7 +5800,7 @@ impl PsLive {
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
-            build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default() });
+            build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let mut det = pl::Detector::new(cfg.whale_pct);
         // dip27: the hold clocks only with the annotations on (as a run)
@@ -5771,6 +5809,7 @@ impl PsLive {
         let d61 = ps61::D61::new(&cfg.d61);
         let d62f = ps62f::D62F::new(&cfg.rx62);
         let d62g = ps62g::D62G::new(&cfg.routes);
+        let d62i = ps62i::D62I::new(&cfg.rv62);
         let mut p = PsLive { cfg, det, wins: FxHashMap::default(), armed: FxHashMap::default(), wid: 0, sh, arx, atts: FxHashMap::default(), order: VecDeque::new(), lands: Vec::new(),
             tapes: FxHashMap::default(), pos: FxHashMap::default(), free_at: FxHashMap::default(), last_deadline: FxHashMap::default(), launches: FxHashMap::default(), last_sweep: 0, cr_saved: 0, cur_r41: false, ce: CrEarn::default(),
             checks: 0, par: FxHashMap::default(), st: Stats::default(), out, thread: None, user, key: Arc::new(SigningKey::from_bytes(&[1u8; 32])),
@@ -5783,7 +5822,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip53: MH1 inline (no thread)
@@ -5801,6 +5840,8 @@ impl PsLive {
         if p.cfg.bt.any() { p.bt = Some(ps57_bt::Bt::open(&p.cfg.bt, &p.out, false)); }
         // dip46: its modes (nothing with its flags off)
         p.p46_start();
+        // dip62i: the PD7 rival gate's sender values and line, before the PD7 control file's first read (nothing without its flag)
+        p.rv62_start();
         p.pd7_start();
         p.mh1_start();
         p.wf1l_start();
@@ -6015,7 +6056,7 @@ mod tests {
         let mut sg = [0u8; 64]; sg[0] = 0xD1; sg[1] = 0x5F;
         let roles = pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) };
         atx.send(Att { w: 999, n: 1, mint: [7u8; 32], sig: sg, tag: pl::PS_TAG | 1, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 100, deadline: 101,
-            lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (100, 0, 0), t_send: 0, roles, tip: 0, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None }).unwrap();
+            lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (100, 0, 0), t_send: 0, roles, tip: 0, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         p.drain_atts();
         assert!(!p.idle(), "an unresolved attempt keeps the probe busy");
         assert!(!p.can_end(Duration::ZERO), "never before the stop");
@@ -6082,7 +6123,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         {
             let mut g = sh.cr.lock().unwrap();
@@ -6142,7 +6183,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         let m = 60_000_000_000u64;
         let t0 = 1_000 * m;
         assert_eq!(breaker_note(&sh, &b, -300_000_000, t0), None, "one big loss: not yet");
@@ -6157,7 +6198,7 @@ mod tests {
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         assert!(breaker_paused(&sh2));
         sh2.brk_until.store(arbx::fast::mono_ns().saturating_sub(1), Ordering::SeqCst);
         assert!(!breaker_paused(&sh2));
@@ -6431,7 +6472,7 @@ mod tests {
                     seq += 1;
                     let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&seq.to_be_bytes()); sg[8] = 0xA7; sg[9] = fills_on as u8;
                     let att = Att { w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1, lim: 1.0,
-                        min_out: 1, p_sign: 1.0, sign_pos: (*s, *idx as u32, 0), t_send: *s * 1_000_000, roles, tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None };
+                        min_out: 1, p_sign: 1.0, sign_pos: (*s, *idx as u32, 0), t_send: *s * 1_000_000, roles, tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None };
                     atx.send(att).unwrap();
                     assert!(p.blocks_reactive(&m).is_some(), "an armed token is not for the reactive bot");
                     if fills_on && seq % 7 == 0 {

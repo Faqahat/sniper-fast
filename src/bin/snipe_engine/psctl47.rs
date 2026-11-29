@@ -531,7 +531,9 @@ impl PsLive {
                 // dip62g
                 + &format!(", lanes_off (dip62g: a list of send lanes no pre-send try of any kind may use, of {}; \"\" / [] / absent = none off)", self.d62g.names.join(", "))
                 // dip62h: only with --presend-live-bt-crexit (else dip62g's line)
-                + if self.bt.as_ref().is_some_and(|d| d.cfg.crx.is_some()) { ", bt_crexit (dip62h: off | log, the BT creator-exit annotation; log only; absent = the start flag)" } else { "" }));
+                + if self.bt.as_ref().is_some_and(|d| d.cfg.crx.is_some()) { ", bt_crexit (dip62h: off | log, the BT creator-exit annotation; log only; absent = the start flag)" } else { "" }
+                // dip62i: only with --presend-live-pd7-rival (else dip62h's line)
+                + if self.d62i.cfg.on { ", pd7_rival (dip62i: off | log | live, the PD7 rival gate; absent = log), pd7_rival_max (0..15 rivals; absent = the start flag)" } else { "" }));
             self.f47.ctl = Some((p, None, Instant::now()));
             self.ctl47_check(true);
         }
@@ -702,6 +704,8 @@ impl PsLive {
         if let Some(j) = self.lo62_fs() { put(ps62g::KEY, j); }
         // dip62h: the BT creator-exit annotation, only once it is or was on (else dip62g's state, its hash unchanged)
         if let Some(j) = self.cx62_fs() { put(ps62h::KEY, j); }
+        // dip62i: the PD7 rival gate, only with its flag (else dip62h's state, its hash unchanged)
+        if let Some(j) = self.rv62_fs() { put(ps62i::KEY, j); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

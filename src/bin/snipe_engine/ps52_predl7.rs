@@ -172,6 +172,8 @@ pub struct Pd7W {
     /// dip58: the PD7 group-risk gate withholds this window's tries now (set by the main loop at the arm and each armed slot; always
     /// false with --presend-live-pd7-grp off / log)
     pub grp: Arc<AtomicBool>,
+    /// dip62i: the mint's rival payers for the PD7 rival gate, taken at the arm and kept by the main loop (`on` false: the gate off at the arm)
+    pub rv: psrival49::RgSnap,
 }
 
 /// dip56: a predl7 position's wall-clock backstop (pure): max(the run's, its own hold's)
@@ -416,6 +418,11 @@ impl PsLive {
             let gg = match &bytes { Ok(b) => super::ps58_pd7grp::ctl_parse(b), Err(_) => Ok(None) };
             self.g58_ctl_apply(gg, &path);
         }
+        // dip62i: "pd7_rival" / "pd7_rival_max" (only with its flag: rv62_ctl_apply does nothing otherwise; a missing file = no keys)
+        if self.d62i.cfg.on {
+            let gr = match &bytes { Ok(b) => super::ps62i::ctl_parse(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62i::ctl_parse(b"{}"), Err(e) => Err(e.to_string()) };
+            self.rv62_ctl_apply(gr, &path);
+        }
     }
 
     /// dip54: apply the control file's "predl7_exit_slots" (absent: back to the start value). Open positions follow at the next tick.
@@ -647,6 +654,8 @@ impl PsLive {
         if let Some(w) = live_skip { r["live_skip"] = w.into(); }
         // dip62f: the live size, only when it is not the start's ("size" stays the paper's)
         if size_live != size { r["size_live"] = size_live.into(); }
+        // dip62i: the PD7 rival gate's count at the arm (paper or live; only with the gate on)
+        if let Some(j) = self.rv62_arm(&mint, a.arm_s) { r["pd7_rival"] = j; }
         self.rec(r);
         // dip58: a paper arm's (log mode / not armed live) group-risk verdict (a live window's was recorded at its arm)
         if live_w.is_none() { self.g58_arm(&mint, &holder, a.arm_s, None); }
@@ -672,6 +681,8 @@ impl PsLive {
         let st_ns = arbx::fast::mono_ns();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let acct = self.pd7_acct(&mint, &holder, a.bal);
+        // dip62i: the PD7 rival gate's copy of the mint's rival payers now (off: an empty copy the sender never judges)
+        let rv = self.rv62_snap(&mint);
         // dip58: the group-risk gate's verdict at the arm and the window's sender flag (false with the flag off / log)
         let grp = self.g58_arm(&mint, &holder, a.arm_s, Some(id)).unwrap_or_default();
         let d = self.pd7.as_mut().expect("live arm with the rule on");
@@ -688,7 +699,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp }), mh1: None, bt: None, wf1: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp, rv }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));

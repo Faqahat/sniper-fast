@@ -206,7 +206,7 @@ fn att_dl(c: &mut Ctx, id: u64, m: Pk, slot: u64, n: u32, dl: u64) -> [u8; 64] {
     let mut sg = c.sig(); sg[9] = 0xA7;
     c.atx.send(Att { w: id, n, mint: m, sig: sg, tag: pl::PS_TAG | 0x61, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + dl, lim, min_out,
         p_sign: b.rf.0 as f64 / b.rf.1 as f64, sign_pos: sw.pos, t_send: c.t0 + slot * 400_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: None }, tip: 0, wst: "written",
-        ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: b.size, fr: sw.fr, sv: sw.vsol, st: sw.vtok, min: min_out, ..Default::default() }, rf: None, rg: None }).unwrap();
+        ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: b.size, fr: sw.fr, sv: sw.vsol, st: sw.vtok, min: min_out, ..Default::default() }, rf: None, rg: None, rv7: None }).unwrap();
     c.p.drain_atts();
     c.pump();
     sg

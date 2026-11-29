@@ -113,7 +113,7 @@ impl Ctx {
         let mut sg = self.sig(); sg[9] = 0xA7;
         self.atx.send(Att { w: id, n, mint: m, sig: sg, tag: pl::PS_TAG | 0x62, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + x.dl, lim, min_out,
             p_sign: x.rf.0 as f64 / x.rf.1 as f64, sign_pos: sw.pos, t_send: self.t0 + slot * 400_000_000, roles: pl::Roles { guard: Some(0), ata: Some(1), buy: Some(3), tip: None }, tip: 0, wst: "written",
-            ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend, fr: sw.fr, sv: sw.vsol, st: sw.vtok, min: min_out, ..Default::default() }, rf: None, rg: None }).unwrap();
+            ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend, fr: sw.fr, sv: sw.vsol, st: sw.vtok, min: min_out, ..Default::default() }, rf: None, rg: None, rv7: None }).unwrap();
         x.sh.sent.fetch_add(1, Ordering::Relaxed);
         self.p.drain_atts();
         self.pump();
