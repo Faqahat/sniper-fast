@@ -350,6 +350,9 @@ pub const D62HFLAGS: [&str; 1] = ["--presend-live-bt-crexit"];
 // dip62i: the PD7 rival gate "pd7_rival" (ps62i.rs; log at the start, live by the hot key; absent = dip62h)
 #[path = "ps62i.rs"]
 pub mod ps62i;
+// dip62j: the circuit breaker's percent threshold and its hot spec key "breaker_spec" (ps62j.rs; unused = dip62i)
+#[path = "ps62j.rs"]
+pub mod ps62j;
 /// dip62i: its flags (ps62i.rs parses them): need --presend-live-predl7 on and --presend-live-rival-gate
 pub const D62IFLAGS: [&str; 2] = ["--presend-live-pd7-rival", "--presend-live-pd7-rival-max"];
 /// dip62f: its flags (the names live here for the start-up flag check; ps62f.rs parses them); both need --presend-live-rearm on
@@ -1526,6 +1529,8 @@ struct Shared {
     brk_until: AtomicU64,
     brk_losses: Mutex<VecDeque<u64>>,
     brk_trips: AtomicU64,
+    /// dip62j: the breaker's rule in force (the start flag, then the hot key "breaker_spec")
+    brk_cur: Mutex<Breaker>,
     /// dip37c the per-send blocklist: live (true) or log (the control file's "blocklist_send"); its withheld / would-withhold sends [T2, re-arm]
     bl_send_live: AtomicBool, bl_withheld: [AtomicU64; 2], bl_would: [AtomicU64; 2],
     /// dip39 the bot depth gate's mode and counts (psbd.rs; idle without it)
@@ -2036,23 +2041,43 @@ fn bl_send_check(sh: &Shared, w: &SWin) -> Option<(Pk, f32, bool)> {
 }
 
 /// dip31 the circuit breaker's setting (see Cfg::breaker): `n` losses of at least `loss` lamports within `win_ns`, then `pause_ns` without
-/// new buys; n = 0: off
+/// new buys; n = 0: off. dip62j: `bps` > 0 = the loss threshold is that share of the position's COST (basis points; `loss` is then 0)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Breaker { pub n: u32, pub loss: i64, pub win_ns: u64, pub pause_ns: u64 }
+pub struct Breaker { pub n: u32, pub loss: i64, pub win_ns: u64, pub pause_ns: u64, pub bps: u32 }
 impl Breaker {
     pub fn on(&self) -> bool { self.n > 0 }
-    /// "N:L:W:P" = losses, SOL, minutes, minutes
+    /// "N:L:W:P" = losses, SOL (dip62j: or a percent of the position's cost, "14%"), minutes, minutes
     pub fn parse(s: &str) -> Result<Breaker> {
         let v: Vec<&str> = s.split(':').collect();
-        let bad = || anyhow::anyhow!("--presend-live-breaker N:L:W:P (losses 1..10, loss SOL in (0, 1], window minutes 1..240, pause minutes 1..1440), e.g. 2:0.2:10:30; got '{s}'");
+        let bad = || anyhow::anyhow!("--presend-live-breaker N:L:W:P (losses 1..10, loss SOL in (0, 1] or a percent of the position's cost in (0, 100] with %, window minutes 1..240, pause minutes 1..1440), e.g. 2:0.2:10:30 or 2:14%:30:45; got '{s}'");
         if v.len() != 4 { return Err(bad()); }
         let n: u32 = v[0].parse().map_err(|_| bad())?;
-        let l: f64 = v[1].parse().map_err(|_| bad())?;
         let (w, p): (u64, u64) = (v[2].parse().map_err(|_| bad())?, v[3].parse().map_err(|_| bad())?);
-        if !(1..=10).contains(&n) || !(l > 0.0 && l <= 1.0) || !(1..=240).contains(&w) || !(1..=1440).contains(&p) { return Err(bad()); }
-        Ok(Breaker { n, loss: (l * 1e9).round() as i64, win_ns: w * 60_000_000_000, pause_ns: p * 60_000_000_000 })
+        if !(1..=10).contains(&n) || !(1..=240).contains(&w) || !(1..=1440).contains(&p) { return Err(bad()); }
+        // dip62j: a trailing % = percent of the position's cost
+        if let Some(pc) = v[1].strip_suffix('%') {
+            let x: f64 = pc.parse().map_err(|_| bad())?;
+            let bps = (x * 100.0).round();
+            if !(x.is_finite() && x > 0.0 && x <= 100.0) || bps < 1.0 { return Err(bad()); }
+            return Ok(Breaker { n, loss: 0, win_ns: w * 60_000_000_000, pause_ns: p * 60_000_000_000, bps: bps as u32 });
+        }
+        let l: f64 = v[1].parse().map_err(|_| bad())?;
+        if !(l > 0.0 && l <= 1.0) { return Err(bad()); }
+        Ok(Breaker { n, loss: (l * 1e9).round() as i64, win_ns: w * 60_000_000_000, pause_ns: p * 60_000_000_000, bps: 0 })
     }
-    pub fn spec(&self) -> String { format!("{}:{}:{}:{}", self.n, self.loss as f64 / 1e9, self.win_ns / 60_000_000_000, self.pause_ns / 60_000_000_000) }
+    /// the threshold as the flag writes it: SOL, or the percent with %
+    pub fn thr(&self) -> String { if self.bps > 0 { format!("{}%", self.bps as f64 / 100.0) } else { format!("{}", self.loss as f64 / 1e9) } }
+    pub fn spec(&self) -> String { format!("{}:{}:{}:{}", self.n, self.thr(), self.win_ns / 60_000_000_000, self.pause_ns / 60_000_000_000) }
+    /// dip62j: the rule in words (the lines)
+    pub fn desc(&self) -> String {
+        if !self.on() { return "off".into(); }
+        format!("{} losses of >= {} within {} min -> no new buys for {} min", self.n, if self.bps > 0 { format!("{} of the position's cost", self.thr()) } else { format!("{} SOL", self.thr()) },
+            self.win_ns / 60_000_000_000, self.pause_ns / 60_000_000_000)
+    }
+    /// dip62j: this realized P&L counts as a loss of the rule (`cost` = the position's cost, lamports; a percent rule never counts without it)
+    pub fn hit(&self, pnl: i64, cost: u64) -> bool {
+        if self.bps > 0 { cost > 0 && pnl < 0 && (pnl.unsigned_abs() as u128) * 10_000 >= (self.bps as u128) * (cost as u128) } else { pnl <= -self.loss }
+    }
 }
 
 /// dip31: no new buys now (the breaker's pause runs)
@@ -2061,8 +2086,10 @@ fn breaker_paused(sh: &Shared) -> bool { arbx::fast::mono_ns() < sh.brk_until.lo
 
 /// dip31: a realized P&L (lamports) into the breaker at `now` (mono ns): Some(losses in the window) when it trips now (the pause
 /// then runs to now + pause; the window starts empty again)
-fn breaker_note(sh: &Shared, b: &Breaker, pnl: i64, now: u64) -> Option<usize> {
-    if !b.on() || pnl > -b.loss { return None; }
+fn breaker_note(sh: &Shared, b: &Breaker, pnl: i64, now: u64) -> Option<usize> { breaker_note_c(sh, b, pnl, 0, now) }
+/// dip62j: the same with the position's cost (lamports; what a percent rule measures the loss against)
+fn breaker_note_c(sh: &Shared, b: &Breaker, pnl: i64, cost: u64, now: u64) -> Option<usize> {
+    if !b.on() || !b.hit(pnl, cost) { return None; }
     let mut q = sh.brk_losses.lock().unwrap();
     q.push_back(now);
     while q.front().is_some_and(|t| now.saturating_sub(*t) > b.win_ns) { q.pop_front(); }
@@ -2961,6 +2988,8 @@ pub struct PsLive {
     d62h: ps62h::D62H,
     /// dip62i: the PD7 rival gate (ps62i.rs; off = dip62h)
     d62i: ps62i::D62I,
+    /// dip62j: the circuit breaker's hot spec key (ps62j.rs; unused = dip62i)
+    d62j: ps62j::D62J,
 }
 
 impl PsLive {
@@ -3005,7 +3034,7 @@ impl PsLive {
         }
         let (atx, arx) = crossbeam_channel::unbounded::<Att>();
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
-            brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
+            brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
@@ -3106,8 +3135,7 @@ impl PsLive {
         // dip35: only when on
         let line = if cfg.fam_log { format!("{line} | DIP35 FAM LOG (holders read at every arm via {}, <= {} at once; hit = fam >= {}%)",
             if cfg.fam_rpc.is_some() { "--presend-live-fam-rpc" } else { "rpc_url" }, pslog35::FAM_INFLIGHT, cfg.fam_thr) } else { line };
-        let line = if cfg.breaker.on() { format!("{line} | CIRCUIT BREAKER ON: {} losses of >= {} SOL within {} min -> no new buys for {} min", cfg.breaker.n,
-            cfg.breaker.loss as f64 / 1e9, cfg.breaker.win_ns / 60_000_000_000, cfg.breaker.pause_ns / 60_000_000_000) } else { line };
+        let line = if cfg.breaker.on() { format!("{line} | CIRCUIT BREAKER ON: {}", cfg.breaker.desc()) } else { line };
         let line = if cfg.deep_drop > 0.0 { format!("{line} | DEEP LIMIT ON: limit {:.2}x (drop {}) while another wallet holds >= {DEEP_OB6}% at signing (T2 + re-arm)", 1.0 - cfg.deep_drop, cfg.deep_drop) } else { line };
         // dip37: also at the END, only when on
         let line = if cfg.fab.on { format!("{line} | {}", cfg.fab.desc(cfg.cu_limit, cfg.cu_price, cfg.tip)) } else { line };
@@ -3216,7 +3244,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
@@ -3261,6 +3289,8 @@ impl PsLive {
         p.rx62_start();
         p.lo62_start();
         p.cx62_start();
+        // dip62j: the breaker's rule in force and its hot key's first read
+        p.bk62_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -4797,7 +4827,8 @@ impl PsLive {
             Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2 } => {
                 let (rpc, out) = ((*self.rpc).clone(), self.out.clone());
                 // dip31: the circuit breaker sees every realized P&L (off: nothing)
-                let (sh, brk) = (self.sh.clone(), self.cfg.breaker);
+                // dip62j: the rule in force now (the start flag, then the hot key "breaker_spec")
+                let (sh, brk) = (self.sh.clone(), self.bk62_cur());
                 // dip26: the realized split by kind (only with the re-arm on)
                 let rz = self.rz();
                 // dip36 (log-only): the P&L to FP-NOBOT's book (None without the flag)
@@ -4852,11 +4883,18 @@ impl PsLive {
                     let _ = out.send(Out::Line(line));
                     // dip38 (log-only): the family / shape ledgers learn this P&L; their realize records (nothing with the logs off)
                     if let Some(z) = &l38 { for r in z.learn(pnl, arbx::feeds::clock::now_ns()) { let _ = out.send(Out::Rec(r)); } }
-                    if let Some(n) = breaker_note(&sh, &brk, pnl, arbx::fast::mono_ns()) {
-                        let _ = out.send(Out::Rec(serde_json::json!({"ev": "presend_live_breaker", "losses": n, "last_mint": b58(&mint), "last_pnl": pnl,
-                            "pause_min": brk.pause_ns / 60_000_000_000, "trips": sh.brk_trips.load(Ordering::SeqCst)})));
-                        let _ = out.send(Out::Line(format!("  PRESEND LIVE CIRCUIT BREAKER TRIPPED: {n} losses of >= {} SOL within {} min (last {} {:+.4}) -> no new buys for {} min",
-                            brk.loss as f64 / 1e9, brk.win_ns / 60_000_000_000, b58(&mint), pnl as f64 / 1e9, brk.pause_ns / 60_000_000_000)));
+                    // dip62j: the position's cost (a percent rule's base); the record says the rule and the mode; the line says when nothing is paused
+                    let cost = ps62j::cost_of(&bs);
+                    if let Some(n) = breaker_note_c(&sh, &brk, pnl, cost, arbx::fast::mono_ns()) {
+                        let log = sh.g43.brk_log.load(Ordering::Relaxed);
+                        let mut r = serde_json::json!({"ev": "presend_live_breaker", "losses": n, "last_mint": b58(&mint), "last_pnl": pnl,
+                            "pause_min": brk.pause_ns / 60_000_000_000, "trips": sh.brk_trips.load(Ordering::SeqCst), "spec": brk.spec(), "mode": if log { "log" } else { "live" }});
+                        if brk.bps > 0 && cost > 0 { r["last_pct"] = ((pnl as f64 / cost as f64 * 1e4).round() / 100.0).into(); }
+                        let _ = out.send(Out::Rec(r));
+                        let _ = out.send(Out::Line(format!("  PRESEND LIVE CIRCUIT BREAKER TRIPPED: {n} losses of >= {} within {} min (last {} {:+.4}{}) -> no new buys for {} min{}",
+                            if brk.bps > 0 { format!("{} of the position's cost", brk.thr()) } else { format!("{} SOL", brk.thr()) }, brk.win_ns / 60_000_000_000, b58(&mint), pnl as f64 / 1e9,
+                            if brk.bps > 0 && cost > 0 { format!(" = {:.1}%", pnl as f64 / cost as f64 * 100.0) } else { String::new() }, brk.pause_ns / 60_000_000_000,
+                            if log { " | LOG MODE: recorded only, NOTHING IS PAUSED" } else { "" })));
                     }
                     REALIZED_INFLIGHT.fetch_sub(1, Ordering::SeqCst);
                 });
@@ -5050,6 +5088,8 @@ impl PsLive {
         self.lo62_ctl_check(false);
         // dip62h: "bt_crexit" (nothing changes while it is not in the file)
         self.cx62_ctl_check(false);
+        // dip62j: "breaker_spec" (nothing changes while it is not in the file)
+        self.bk62_ctl_check(false);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5476,7 +5516,7 @@ impl PsLive {
     fn breaker_status(&self) -> String {
         if !self.cfg.breaker.on() { return String::new(); }
         let left = self.sh.brk_until.load(Ordering::Relaxed).saturating_sub(arbx::fast::mono_ns());
-        format!(" | BREAKER {}: trips {}{}", self.cfg.breaker.spec(), self.sh.brk_trips.load(Ordering::Relaxed),
+        format!(" | BREAKER {}: trips {}{}", self.bk62_cur().spec(), self.sh.brk_trips.load(Ordering::Relaxed),
             if left > 0 { format!(", PAUSED {:.1} min more", left as f64 / 60e9) } else { String::new() })
     }
 
@@ -5636,6 +5676,8 @@ impl PsLive {
         if let Some(j) = self.cx62_finish() { fin["dip62h"] = j; }
         // dip62i: only with the PD7 rival gate's flag
         if let Some(j) = self.rv62_finish() { fin["dip62i"] = j; }
+        // dip62j: only once the hot key changed the breaker's rule
+        if let Some(j) = self.bk62_finish() { fin["dip62j"] = j; }
         fin
     }
 
@@ -5798,7 +5840,7 @@ impl PsLive {
         let (atx, arx) = crossbeam_channel::unbounded();
         let (mtx, _) = tokio::sync::mpsc::unbounded_channel();
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
-            brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
+            brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
             build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
@@ -5822,7 +5864,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
         // dip53: MH1 inline (no thread)
@@ -5851,6 +5893,8 @@ impl PsLive {
         p.rx62_start();
         p.lo62_start();
         p.cx62_start();
+        // dip62j: the breaker's rule in force and its hot key's first read
+        p.bk62_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -6121,7 +6165,7 @@ mod tests {
         assert_eq!((h.h.len(), h.n, h.sum), (CR_KEEP, 25, -50_000_000 + 20), "sum and count over all, the last CR_KEEP kept");
         // the gate (loss first, then unfollowed), its record
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
-            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
+            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
             skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
@@ -6171,7 +6215,7 @@ mod tests {
     #[test]
     fn presend_live_dip31_breaker() {
         let b = Breaker::parse("2:0.2:10:30").unwrap();
-        assert_eq!(b, Breaker { n: 2, loss: 200_000_000, win_ns: 600_000_000_000, pause_ns: 1_800_000_000_000 });
+        assert_eq!(b, Breaker { n: 2, loss: 200_000_000, win_ns: 600_000_000_000, pause_ns: 1_800_000_000_000, bps: 0 });
         assert_eq!(b.spec(), "2:0.2:10:30");
         for s in ["2:0.2:10", "0:0.2:10:30", "11:0.2:10:30", "2:0:10:30", "2:1.5:10:30", "2:0.2:0:30", "2:0.2:10:0", "2:x:10:30"] { assert!(Breaker::parse(s).is_err(), "{s}"); }
         let p = arbx::presend::Params { whale_pct: 6.0, ..Default::default() };
@@ -6181,7 +6225,7 @@ mod tests {
         assert!(!c0.breaker.on() && c0.json().get("breaker").is_none(), "off: dip30's start record");
         assert!(Cfg::from_argv(&set("--presend-live-breaker", "2:0.2"), &p, true, 1_000_000_000).is_err());
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
-            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
+            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
             skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         let m = 60_000_000_000u64;
@@ -6196,7 +6240,7 @@ mod tests {
         assert_eq!(breaker_note(&Shared { brk_until: AtomicU64::new(0), ..sh }, &Breaker::default(), -900_000_000, t0), None, "off: never");
         // the sender's gate while the pause runs (mono clock), then not after it
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
-            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
+            pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
             skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
         assert!(breaker_paused(&sh2));

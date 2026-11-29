@@ -1758,3 +1758,7 @@ mod dip62f;
 // dip62i (the PD7 rival gate "pd7_rival"): its own file, a child of this one (it uses these helpers)
 #[path = "dip62i_tests.rs"]
 mod dip62i;
+
+// dip62j (the circuit breaker's percent threshold and "breaker_spec"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62j_tests.rs"]
+mod dip62j;
