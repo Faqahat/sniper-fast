@@ -18,6 +18,10 @@ fn dip62l_flags() {
     assert!(!cfg(&ON).unwrap().unwrap().toolmark);
     assert!(!cfg(&flags(&["--presend-live-toolmark", "off"])).unwrap().unwrap().toolmark);
     assert!(cfg(&flags(&TM)).unwrap().unwrap().toolmark);
+    // the start-up flag check knows it (the engine refused to start without this: the check reads flag names from the source text)
+    assert_eq!(D62LFLAGS[0], ps62l::FLAG);
+    let a: Vec<String> = ["snipe_engine", "--presend-live", "--presend-live-toolmark", "log"].iter().map(|x| x.to_string()).collect();
+    assert!(crate::check_flags(&a).is_ok(), "{:?}", crate::check_flags(&a));
     let e = |x: &[&str]| format!("{:#}", cfg(x).err().expect("refused"));
     assert!(e(&flags(&["--presend-live-toolmark", "live"])).contains("hot key"));
     assert!(e(&flags(&["--presend-live-toolmark", "on"])).contains("off | log"));

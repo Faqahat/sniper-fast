@@ -354,7 +354,8 @@ pub mod ps62i;
 #[path = "ps62l.rs"]
 pub mod ps62l;
 /// dip62l: its flag (ps62l.rs parses it)
-pub const D62LFLAGS: [&str; 1] = [ps62l::FLAG];
+/// (written out here: the start-up flag check reads the flag names from this file's text)
+pub const D62LFLAGS: [&str; 1] = ["--presend-live-toolmark"];
 // dip62k: the PD7 value-list arms "pd7v6" / "pd7v4" (ps62k.rs; off without --presend-live-pd7v-list = dip62j)
 #[path = "ps62k.rs"]
 pub mod ps62k;
