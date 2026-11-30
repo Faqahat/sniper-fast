@@ -529,6 +529,7 @@ type D52Acc struct {
 	bt       *d57BT            // dip57: BT1 / BT2 (nil: no BT record)
 	ctl      map[string]d52Ctl // dipNN ledger-mode keys: the newest value
 	wf1l     *d62WF1           // dip62: WF1 LIVE (nil: no record of it)
+	dl       *d62L             // dip62i..l: rival gate, value list, toolmark, run_end parts (nil: none)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
 	front    *OCounter         // dip51 DENSE FRONT: armed windows by kind and "slots:k"
 	bad      int64
@@ -681,6 +682,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 	if bytes.HasPrefix(ev, d57Pre) && D.d57Feed(string(ev), line) {
 		return
 	}
+	if D.d62lFeed(string(ev), line) { // dip62i..l (d62l.go)
+		return
+	}
 	switch string(ev) {
 	case "presend_live_ledger_mode":
 		D.ledgerMode(line)
@@ -806,7 +810,12 @@ var dipKeyRe = func(k string) (int, bool) { // "dip52" -> 52
 	if len(k) < 4 || !strings.HasPrefix(k, "dip") {
 		return 0, false
 	}
-	n, err := strconv.Atoi(k[3:])
+	d := k[3:]
+	// dip62d..: a letter after the number ("dip62f" -> 62); anything else after it = not such a key
+	if i := len(d) - 1; i > 0 && d[i] >= 'a' && d[i] <= 'z' {
+		d = d[:i]
+	}
+	n, err := strconv.Atoi(d)
 	return n, err == nil
 }
 
@@ -892,11 +901,12 @@ func (D *D52Acc) runEnd(line []byte) {
 	if pl, ok := o["presend_live"].(map[string]any); ok {
 		look(pl)
 	}
-	D.mh1End(o) // dip53
-	D.d55End(o) // dip55
-	D.d56End(o) // dip56
-	D.d62End(o) // dip62
-	D.d57End(o) // dip57
+	D.mh1End(o)  // dip53
+	D.d55End(o)  // dip55
+	D.d56End(o)  // dip56
+	D.d62End(o)  // dip62
+	D.d62lEnd(o) // dip62d..l
+	D.d57End(o)  // dip57
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1426,7 +1436,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1447,6 +1457,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secSell())     // dip55
 	add(D.secWF1())      // dip56
 	add(D.secWF1Live())  // dip62
+	add(D.secD62L())     // dip62i..l
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

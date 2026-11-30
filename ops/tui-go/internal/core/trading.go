@@ -27,6 +27,8 @@ type brkTrip struct {
 	LastPnl         int64
 	LogAt           int64 // the control key turned the breaker to log during the pause (0 = no)
 	LossThr, WinMin string
+	LastPct         float64 // dip62j: the last loss in % of its position's cost (percent mode)
+	HasPct, Log     bool    // Log: the trip was recorded in log mode (nothing paused)
 }
 
 type modeAt struct {
@@ -73,6 +75,13 @@ func (A *V5Acc) tradeFeed(e string, o map[string]any) {
 		}
 		b.Until = t + b.Min*60e9
 		b.LossThr, b.WinMin = A.brkThr, A.brkWin
+		if sp := mStr(o, "spec"); sp != "" { // dip62j: the spec in force at the trip (the hot key breaker_spec may have changed it; "14%" = of the cost)
+			b.LossThr, b.WinMin = rxBreakerSpec(sp)
+		}
+		if x, ok := mNum(o, "last_pct"); ok {
+			b.LastPct, b.HasPct = x, true
+		}
+		b.Log = mStr(o, "mode") == "log"
 		T.trips = append(T.trips, b)
 	case "presend_live_stop":
 		T.stopWhy, T.stopT = mStr(o, "why"), tOr(tOfAny(o), T.curT)
@@ -164,7 +173,7 @@ func TradingState(v *View, M *Model, S *Sess, now int64) (string, string, []Bloc
 	// the circuit breaker
 	for i := len(T.trips) - 1; i >= 0; i-- {
 		b := T.trips[i]
-		if now < b.T || now >= b.Until {
+		if now < b.T || now >= b.Until || b.Log { // a log-mode trip pauses nothing
 			continue
 		}
 		reason := fmt.Sprintf("trip reason: %d losses", b.Losses)
@@ -177,6 +186,9 @@ func TradingState(v *View, M *Model, S *Sess, now int64) (string, string, []Bloc
 		}
 		if b.LastMint != "" {
 			reason += fmt.Sprintf(", last %s %s", RuneSlice(b.LastMint, 8), Sol(b.LastPnl, true, 4, true))
+			if b.HasPct {
+				reason += fmt.Sprintf(" = %+.1f%%", b.LastPct)
+			}
 		}
 		if b.LogAt != 0 && now >= b.LogAt {
 			bl = append(bl, Block{Kind: "breaker_log", Text: "breaker " + G.Arrow + " log at " + T12(float64(b.LogAt), false) + " (its pause ended early; would have run until " +
