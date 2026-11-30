@@ -350,6 +350,11 @@ pub const D62HFLAGS: [&str; 1] = ["--presend-live-bt-crexit"];
 // dip62i: the PD7 rival gate "pd7_rival" (ps62i.rs; log at the start, live by the hot key; absent = dip62h)
 #[path = "ps62i.rs"]
 pub mod ps62i;
+// dip62k: the PD7 value-list arms "pd7v6" / "pd7v4" (ps62k.rs; off without --presend-live-pd7v-list = dip62j)
+#[path = "ps62k.rs"]
+pub mod ps62k;
+/// dip62k: its flags (ps62k.rs parses them): need --presend-live-predl7 on
+pub const D62KFLAGS: [&str; 2] = ["--presend-live-pd7v-list", "--presend-live-pd7v-size-sol"];
 // dip62j: the circuit breaker's percent threshold and its hot spec key "breaker_spec" (ps62j.rs; unused = dip62i)
 #[path = "ps62j.rs"]
 pub mod ps62j;
@@ -684,6 +689,8 @@ pub struct Cfg {
     pub g58: ps58_pd7grp::GrpCfg,
     /// dip62i: the PD7 rival gate's start flags (ps62i.rs; off = dip62h)
     pub rv62: ps62i::RvCfg,
+    /// dip62k: the PD7 value-list arms' start flags (ps62k.rs; off = dip62j)
+    pub v62: ps62k::VCfg,
     /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
     pub mh1: ps53_mh1::Mh1Cfg,
     /// dip55 MH1 LIVE (off: LiveCfg::off(): the interlock flag was not given, nothing of it runs)
@@ -784,7 +791,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -928,6 +935,8 @@ impl Cfg {
             g58: ps58_pd7grp::GrpCfg::off(),
             // dip62i (set below: it needs the PD7 switch and the rival tap)
             rv62: ps62i::RvCfg::off(),
+            // dip62k (set below: it needs the PD7 switch)
+            v62: ps62k::VCfg::default(),
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
             // dip56 (off unless --presend-live-wf1 on)
@@ -981,6 +990,7 @@ impl Cfg {
         if has("--presend-live-funder-rpc") && c.funder_rpc.is_none() { bail!("--presend-live-funder-rpc needs a URL"); }
         c.g58 = ps58_pd7grp::GrpCfg::from_argv(argv, &D58FLAGS, c.pd7.on, c.ann)?;
         c.rv62 = ps62i::RvCfg::from_argv(argv, &D62IFLAGS, c.pd7.on, c.rival_gate.is_some())?;
+        c.v62 = ps62k::VCfg::from_argv(argv, &D62KFLAGS, c.pd7.on, cap, live)?;
         if c.grpsign && !c.ann { bail!("{} on needs --presend-live-ann on (the hold clocks are kept only with it)", psgrp47::FLAG); }
         // dip43: the true balances and the fan-out come from dip35's fam read at the arm (verifier 11-10: the feeds carry no plain transfers)
         if (c.c43.tbal || c.c43.fanout.is_some()) && !c.fam_log { bail!("--presend-live-tbal / --presend-live-cascade / --presend-live-fanout need --presend-live-fam-log (its RPC read at the arm is their source)"); }
@@ -1236,6 +1246,7 @@ impl Cfg {
         if self.pd7.on { j["predl7"] = self.pd7.json(); }             // dip52: only when on (the no-flag records stay dip51b's)
         if self.g58.on() { j["pd7_grp"] = self.g58.json(); }          // dip58: only when on (the no-flag records stay dip57's)
         if self.rv62.on { j["pd7_rival"] = self.rv62.json(); }        // dip62i: only when on (the no-flag records stay dip62h's)
+        if self.v62.on() { j["pd7v"] = self.v62.json(); }             // dip62k: only when on (the no-flag records stay dip62j's)
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
@@ -1968,7 +1979,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip26: a re-arm window's attempt says so (T2 attempts: dip25's record)
             if w.rearm { rec["kind"] = "rearm".into(); }
             // dip52: a PRE-DL7 window's try says so, with the reference it signed on
-            if let Some(x) = &w.pd7 { rec["kind"] = "predl7".into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal,
+            if let Some(x) = &w.pd7 { rec["kind"] = arbx::predl7::KINDS[x.var as usize].into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal,
                 "check": x.hold.map(|_| ps52_predl7::check_of(w.n)), "ceiling": x.hold.map(|h| h.1), "holder_acct": x.hold.map(|h| b58(&h.0))}); }
             // dip55: an MH1 window's try says so, with the armed slot and the slot-start reference it signed on
             if let Some(m) = &w.mh1 { let rf = m.refs[(slot.saturating_sub(m.lo) as usize).min(ps55_mh1::NREF - 1)];
@@ -3246,7 +3257,7 @@ impl PsLive {
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
             pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
-        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, true)); }
+        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, true)); }
         // dip56: WF1 log on its own thread (the preload is read and judged here)
@@ -3578,7 +3589,7 @@ impl PsLive {
         let mut r = serde_json::json!({"ev": "presend_live_disarm", "w": id, "mint": b58(&w.mint), "why": why, "t": arbx::feeds::clock::now_ns(), "trig_slot": w.trig_slot, "en_slot": w.en_slot,
             "slot": self.sh.slot.load(Ordering::Relaxed), "armed_ms": w.armed_at.elapsed().as_secs_f64() * 1e3, "attempts": w.sent, "filled": w.filled});
         if let Some(x) = re { r["kind"] = "rearm".into(); r["rearm"] = x; }
-        if let Some(x) = pd { r["kind"] = "predl7".into(); r["predl7"] = x; }
+        if let Some(x) = pd { r["kind"] = self.pd7_kind(id).into(); r["predl7"] = x; }
         if let Some(x) = mh { r["kind"] = "mh1".into(); r["mh1"] = x; }
         if let Some((k, x)) = bt { r["kind"] = k.into(); r["bt"] = x; }
         if let Some(x) = wf { r["kind"] = "wf1".into(); r["wf1"] = x; }
@@ -3662,7 +3673,7 @@ impl PsLive {
                     let mut r = serde_json::json!({"ev": "presend_live_sell_land", "w": p.w, "mint": b58(&e.mint), "sig": bs58::encode(&a.tx.sig).into_string(), "slot": a.slot, "idx": x.index,
                         "t": a.t_rx, "sol": e.sol, "fee": x.fee, "pid": p.pid, "round": p.round});
                     if p.rearm { r["kind"] = "rearm".into(); }
-                    else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = "predl7".into(); }
+                    else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = arbx::predl7::KINDS[self.pd7.as_ref().map_or(0, |d| d.var_of(p.w)) as usize].into(); }
                     else if self.mh1.as_ref().and_then(|d| d.lv.as_ref()).is_some_and(|l| l.is_win(p.w)) { r["kind"] = "mh1".into(); }
                     else if let Some(k) = self.bt.as_ref().and_then(|d| d.kind_of(p.w)) { r["kind"] = k.into(); }
                     else if self.wf1l.as_ref().is_some_and(|l| l.is_win(p.w)) { r["kind"] = "wf1".into(); }
@@ -4245,7 +4256,7 @@ impl PsLive {
         // dip41: a wide window's fill (its size, the whale's ledger values at the arm)
         if let Some((k, v)) = self.wd_win(att.w) { rec["kind"] = k.key().into(); rec["spend"] = spend.into(); rec[k.field()] = v.json(k); }
         // dip52: a PRE-DL7 window's fill (its size, its holder)
-        if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = "predl7".into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
+        if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = self.pd7_kind(att.w).into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
         // dip58: the PD7 group-risk gate's verdict at the window's last check (only with its flag)
         if let Some(j) = self.g58_fill(att.w) { rec["pd7_grp"] = j; }
         // dip62i: the filling try's PD7 rival verdict (only with the gate on)
@@ -4412,7 +4423,7 @@ impl PsLive {
             "t": t, "slots_held": slot as i64 - p.land.0 as i64, "pid": p.pid, "round": 1, "tokens": p.tokens});
         // dip26: a re-arm position's exit says so (the line's end: its prefix unchanged)
         if p.rearm { r["kind"] = "rearm".into(); if let Some(x) = self.d62f.px.get(&p.pid) { r["rearm_exit"] = x.json(); } /* dip62f: its own exit (null = the run's), only when one was set at its opening */ }
-        else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = "predl7".into(); }
+        else if self.pd7.as_ref().is_some_and(|d| d.is_win(p.w)) { r["kind"] = arbx::predl7::KINDS[self.pd7.as_ref().map_or(0, |d| d.var_of(p.w)) as usize].into(); }
         // dip55: an MH1 position's exit says so; its sell is the plain sell round (never a lots exit / a cheap timer sell arm)
         let mh = self.mh1.as_ref().and_then(|d| d.lv.as_ref()).is_some_and(|l| l.is_win(p.w));
         if mh { r["kind"] = "mh1".into(); }
@@ -4431,7 +4442,7 @@ impl PsLive {
         // dip43 B3 / B4: lot 1 of a two-lot exit / a cheap timer sell (false with their flags off: dip42's sell_round)
         if mh { let x = self.mh1_sell_x(); self.sell_round_x(mint, x); } else if btk.is_some() { let x = self.bt_sell_x(); self.sell_round_x(mint, x); } else if wfk { let x = self.wf1l_sell_x(); self.sell_round_x(mint, x); } else if !self.b43_exit(mint, why, slot, &mut r) { self.sell_round(mint); }
         // dip55: the decision for the sell landing stats; the record's "sell_tip" (nothing without the sell flags)
-        if self.ss55.is_some() { let kind = if mh { "mh1" } else if let Some(k) = btk { k } else if self.rearm_w(pw) { "rearm" } else if self.pd7_w(pw) { "predl7" } else { "t2" }; self.ss55_exit(pid, pw, kind, why, slot, t, &mut r); }
+        if self.ss55.is_some() { let kind = if mh { "mh1" } else if let Some(k) = btk { k } else if self.rearm_w(pw) { "rearm" } else if self.pd7_w(pw) { self.pd7_kind(pw) } else { "t2" }; self.ss55_exit(pid, pw, kind, why, slot, t, &mut r); }
         self.rec(r);
         self.line(l);
         // dip43 A7 (shadow exit on): the real exit and the stop shadow
@@ -4767,7 +4778,7 @@ impl PsLive {
         // dip41: a wide window's position (its record says so; the values kept until now are let go)
         let wd = self.wd.as_mut().and_then(|d| d.wins.remove(&p.w)).map(|(k, v)| (k.key(), k.field(), v.json(k)));
         // dip52: a PRE-DL7 window's position (the same tag: "kind": "predl7")
-        let wd = wd.or_else(|| self.pd7_tag(p.w).map(|j| ("predl7", "predl7", j)));
+        let wd = wd.or_else(|| self.pd7_tag(p.w).map(|j| (self.pd7_kind(p.w), "predl7", j)));
         // dip55: an MH1 window's position ("kind": "mh1")
         let wd = wd.or_else(|| self.mh1_tag(p.w).map(|j| ("mh1", "mh1", j)));
         // dip57: a BT window's position ("kind": "bt1" / "bt2")
@@ -5302,7 +5313,7 @@ impl PsLive {
         // dip26: a re-arm window's attempt says so (T2 attempts: dip25's record)
         if self.rearm_w(a.w) { j["kind"] = "rearm".into(); }
         // dip52b: a PRE-DL7 try's landing says so
-        else if self.pd7_w(a.w) { j["kind"] = "predl7".into(); }
+        else if self.pd7_w(a.w) { j["kind"] = self.pd7_kind(a.w).into(); }
         // dip37: only with the fee A/B on
         if let Some(f) = &a.fa { f.put(&mut j, a.tip); }
         // dip43 C2: the guard's decoded abort {kind, idx, cnt, gap_bucket, ...} (a snipe-guard try that failed at the guard; nothing with it off)
@@ -5457,7 +5468,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5678,6 +5689,8 @@ impl PsLive {
         if let Some(j) = self.rv62_finish() { fin["dip62i"] = j; }
         // dip62j: only once the hot key changed the breaker's rule
         if let Some(j) = self.bk62_finish() { fin["dip62j"] = j; }
+        // dip62k: only with the value-list flag
+        if let Some(j) = self.v62_finish() { fin["dip62k"] = j; }
         fin
     }
 
@@ -5866,7 +5879,7 @@ impl PsLive {
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
             b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
-        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open(&p.cfg.pd7, false)); }
+        if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         // dip53: MH1 inline (no thread)
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, false)); }
         // dip56: WF1 inline (no thread)

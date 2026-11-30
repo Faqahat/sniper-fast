@@ -19,8 +19,31 @@
 // The code below follows predl7_shadow.py statement by statement (same state, same order, f64 as Python's floats), so a replay of
 // the collector tape gives the shadow's records (parity: ~/sniper-studies/sniper-predl7/engine_port).
 // =====================================================================================================================
+// dip62k (owner 11-30; study ~/sniper-studies/sniper-newarms1130): THE VALUE-LIST VARIANTS of the same arm, off unless the wrapper
+// turns them on (`von`) and gives a wallet list (`vlist`, built offline: wallets whose past bag exits were quick and worth buying at
+// our seat). A LISTED wallet (never the creator) arms at ITS OWN BUY when it then holds
+//   V6 (var 1): >= 6% of supply          V4 (var 2): >= 4% and < 6% of supply
+// on a curve of 31..110 SOL, any token age the state follows, no dump-value / drop / plain-buy conditions. The v1 rule goes first: a
+// holder v1 arms is v1's; a holder arms once per token. BUY: the same holder test and price cap (f); no "dump still worth" floor.
+// CLOSE: wmax slots after the arm. EXIT in the paper: V_EXIT slots after the fill (1 / 2). The paper's one-position cap book is per
+// variant. With `von` all false nothing here runs: every event, record and counter is v1's.
 use crate::tx::Pk;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+/// dip62k: the variants' bag bands (raw tokens: 6% / 4% of supply), curve band (lamports) and paper exits (slots after the fill)
+pub const V_BAL6: f64 = 6.0e13;
+pub const V_BAL4: f64 = 4.0e13;
+pub const V_VS_LO: f64 = 31e9;
+pub const V_VS_HI: f64 = 110e9;
+pub const V_EXIT: [u64; 2] = [1, 2];
+/// dip62k: the arm kinds' record names by variant (0 = v1)
+pub const KINDS: [&str; 3] = ["predl7", "pd7v6", "pd7v4"];
+/// dip62k: the variant a listed wallet's own buy arms now (0: none). Pure
+#[inline]
+pub fn v_arm(von: &[bool; 2], listed: bool, own_buy: bool, bal: f64, vsol: f64) -> u8 {
+    if !listed || !own_buy || !(V_VS_LO..V_VS_HI).contains(&vsol) { return 0; }
+    if bal >= V_BAL6 { if von[0] { 1 } else { 0 } } else if bal >= V_BAL4 { if von[1] { 2 } else { 0 } } else { 0 }
+}
 
 /// pump's constant product (virtual SOL lamports x virtual raw tokens), as the study's
 pub const K: f64 = 30e9 * 1073e12;
@@ -59,6 +82,10 @@ impl Params {
     /// PRE-DL7 v1
     pub const V1: Params = Params { d: 0.1, k: 10, n: 20, v: 3.0, age_lo: 0, age_hi: 200, cap: 1, exit: 1, f: 0.5, grace: 12, minbuy: 2.0, minn: 2, minrate: 0.7, r: 0.5,
         vref_min: 2.0, vs_hi: 60.0, wmax: 20 };
+    /// dip62k: a variant's try (v1's price cap and holder test; no "dump still worth" floor)
+    pub const VAR: Params = Params { vref_min: 0.0, ..Params::V1 };
+    /// the parameters a window of variant `var` signs with (0 = v1)
+    pub fn of_var(var: u8) -> &'static Params { if var == 0 { &Params::V1 } else { &Params::VAR } }
     /// the rule file's parameters; the shape this code implements is refused otherwise (as the shadow's assert)
     pub fn from_rule(j: &serde_json::Value) -> Result<Params, String> {
         let p = j.get("params").ok_or("no \"params\"")?;
@@ -286,10 +313,14 @@ pub struct ArmInfo {
     pub lb: (u64, f64),
     /// the window's last slot at the arm (arm + wmax)
     pub close: u64,
+    /// dip62k: the variant that armed (0 = v1, 1 = V6, 2 = V4)
+    pub var: u8,
 }
 
 #[derive(Clone, Debug)]
 struct Holder { u: Pk, st: u8, bss: f64, lb: Option<(u64, f64, bool, i64)>, arm: Option<ArmInfo>, bp: Option<f64>, inel: Option<u64>,
+    /// dip62k: watched only as a value-list wallet (no >= 1.5 SOL buy yet): v1 never looks at it
+    vo: bool,
     /// log-only: the first time the limit was met while the holder was still above r x its pre-dump balance (slot, idx, by, the holder's share left)
     xcross: Option<(u64, u32, Pk, f64)> }
 
@@ -352,7 +383,8 @@ impl Res {
         for c in self.cells.iter().filter(|c| c.fill) {
             let k = format!("{}|{}", c.row, if c.size.fract() == 0.0 { format!("{:.1}", c.size) } else { format!("{}", c.size) });
             if let Some(o) = j["fills"][&k].as_object_mut() {
-                o.insert("slot".into(), c.fs.into()); o.insert("exit_slot".into(), (c.fs + 1).into());
+                let ex = if self.arm.var == 0 { 1 } else { V_EXIT[self.arm.var as usize - 1] };
+                o.insert("slot".into(), c.fs.into()); o.insert("exit_slot".into(), (c.fs + ex).into());
                 o.insert("curve_pre".into(), sol(c.vs0).into()); o.insert("curve_post".into(), sol(c.vs0 + c.net).into());
                 // our average buy price and the price after our buy, in SOL per whole token (6 decimals)
                 let tk = K / c.vs0 - K / (c.vs0 + c.net);
@@ -369,6 +401,8 @@ impl Res {
             // there, a try without the holder check does; "paper" = that buy's result (the rows count from the crossing trade)
             j["xcross"] = serde_json::json!({"above_half": true, "slot": s, "idx": i, "by": b58(&by), "holder_left": (left * 1e4).round() / 1e4, "paper": paper});
         }
+        // dip62k: only a variant's record says which (a v1 record is unchanged)
+        if self.arm.var != 0 { j["variant"] = KINDS[self.arm.var as usize].into(); }
         j
     }
 
@@ -403,6 +437,11 @@ pub struct Core {
     /// the paper's sizes (SOL); the cap's open paper position per (row, size)
     pub sizes: Vec<f64>,
     last_exit: FxHashMap<(i32, usize), u64>,
+    /// dip62k: the value list, which variants arm (V6, V4), their arms so far, their paper cap books
+    pub vlist: FxHashSet<Pk>,
+    pub von: [bool; 2],
+    pub n_varms: [u64; 2],
+    v_last_exit: [FxHashMap<(i32, usize), u64>; 2],
     /// events since the last take()
     pub ev: Vec<Ev>,
     /// counters: trades taken, trades of tokens never seen created, arms, holders refused at their first qualifying trade
@@ -412,7 +451,7 @@ pub struct Core {
 impl Core {
     pub fn new(p: Params, sizes: Vec<f64>) -> Core {
         Core { p, hist: Hist::default(), m: FxHashMap::default(), launch: FxHashMap::default(), pending: Vec::new(), xp: Vec::new(), xdone: FxHashMap::default(), cur_slot: 0, sizes, last_exit: FxHashMap::default(), ev: Vec::new(),
-            n_trades: 0, n_unknown: 0, n_arms: 0, n_refused: 0 }
+            n_trades: 0, n_unknown: 0, n_arms: 0, n_refused: 0, vlist: FxHashSet::default(), von: [false; 2], n_varms: [0; 2], v_last_exit: [FxHashMap::default(), FxHashMap::default()] }
     }
     pub fn take(&mut self) -> Vec<Ev> { std::mem::take(&mut self.ev) }
     pub fn mints(&self) -> usize { self.m.len() }
@@ -465,13 +504,21 @@ impl Core {
         let b0 = m.bal.get(&user).copied().unwrap_or(0.0);
         let b1 = b0 + if t.buy { t.tok } else { -t.tok };
         m.bal.insert(user, b1);
+        // dip62k: a value-list wallet's buy (any size, any followed age) is watched too; v1 never looks at such a holder until it
+        // makes a buy v1 itself watches
+        let vany = self.von[0] || self.von[1];
+        let vlisted = vany && user != creator && self.vlist.contains(&user);
         if t.buy {
-            if user != creator && t.sol >= WATCH_SOL && age <= LIST_AGE {
-                let ix = match m.hidx.get(&user) { Some(&i) => i, None => { m.h.push(Holder { u: user, st: 0, bss: b0, lb: None, arm: None, bp: None, inel: None, xcross: None }); m.hidx.insert(user, m.h.len() - 1); m.h.len() - 1 } };
-                if m.h[ix].st == 0 { m.h[ix].lb = Some((s, t.sol, t.plain, age)); }
-                if t.plain && t.sol >= p.minbuy * 1e9 {
-                    let id = self.hist.add(user, s, t.sol, None, u64::from_be_bytes(t.mint[..8].try_into().expect("8 bytes")));
-                    m.open.entry(user).or_default().push((id, b1));
+            let v1w = user != creator && t.sol >= WATCH_SOL && age <= LIST_AGE;
+            if v1w || vlisted {
+                let ix = match m.hidx.get(&user) { Some(&i) => i, None => { m.h.push(Holder { u: user, st: 0, bss: b0, lb: None, arm: None, bp: None, inel: None, vo: !v1w, xcross: None }); m.hidx.insert(user, m.h.len() - 1); m.h.len() - 1 } };
+                if v1w {
+                    m.h[ix].vo = false;
+                    if m.h[ix].st == 0 { m.h[ix].lb = Some((s, t.sol, t.plain, age)); }
+                    if t.plain && t.sol >= p.minbuy * 1e9 {
+                        let id = self.hist.add(user, s, t.sol, None, u64::from_be_bytes(t.mint[..8].try_into().expect("8 bytes")));
+                        m.open.entry(user).or_default().push((id, b1));
+                    }
                 }
             }
         } else if let Some(v) = m.open.get_mut(&user) {
@@ -490,33 +537,52 @@ impl Core {
         let mut closes: Vec<(usize, u64, Option<Dump>, &'static str)> = Vec::new();
         for ix in 0..m.h.len() {
             let st = m.h[ix].st;
-            if st != 0 && st != 1 { continue; }
+            // dip62k: a holder v1 refused (3) can still arm as a variant at its own buy; with the variants off: v1's own filter
+            if st != 0 && st != 1 && !(st == 3 && vlisted) { continue; }
             let hu = m.h[ix].u;
             let bal = m.bal.get(&hu).copied().unwrap_or(0.0);
-            if st == 0 && bal < WATCH_BAL { continue; }
+            // dip62k: the variant this trade arms (0: none): the listed holder's own buy into a bag band; v1 decides first below
+            let var = if st != 1 && vlisted && user == hu { v_arm(&self.von, true, t.buy, bal, vsol) } else { 0 };
+            if st == 0 && bal < WATCH_BAL && var == 0 { continue; }
             let fl = floor_of(vsol, bal);
             let (val, drop) = (vsol - fl, 1.0 - (fl / vsol) * (fl / vsol));
             let el = val >= p.v * 1e9 && drop >= p.d && age < 200;
-            if st == 0 {
-                if !el { continue; }
-                let lb = m.h[ix].lb;
-                let (ok, n, rate) = match lb { Some(l) => self.hist.listed(&hu, l.0, &p), None => (false, 0, None) };
-                let pass = lb.is_some_and(|l| l.2) && ok && vsol < p.vs_hi * 1e9 && p.age_lo <= age && age < p.age_hi;
-                if !pass { m.h[ix].st = 3; self.n_refused += 1; continue; }
-                let l = lb.expect("checked");
-                let a = ArmInfo { arm_s: s, arm_i: t.i, arm_bt: t.bt, age, bal, vsol, floor: fl, val: val / 1e9, drop, lim: ((vsol * vsol + fl * fl) / 2.0).sqrt() / 1e9, n, rate, lb: (l.0, l.1),
-                    close: s + p.wmax };
-                let h = &mut m.h[ix];
-                h.st = 1; h.arm = Some(a.clone()); h.bp = None; h.inel = None; h.xcross = None;
-                self.n_arms += 1;
-                self.ev.push(Ev::Arm { mint: t.mint, holder: hu, a });
+            if st == 0 || st == 3 {
+                // v1 (never a holder watched only as a value-list wallet, never one it already refused)
+                if st == 0 && !m.h[ix].vo && bal >= WATCH_BAL && el {
+                    let lb = m.h[ix].lb;
+                    let (ok, n, rate) = match lb { Some(l) => self.hist.listed(&hu, l.0, &p), None => (false, 0, None) };
+                    let pass = lb.is_some_and(|l| l.2) && ok && vsol < p.vs_hi * 1e9 && p.age_lo <= age && age < p.age_hi;
+                    if pass {
+                        let l = lb.expect("checked");
+                        let a = ArmInfo { arm_s: s, arm_i: t.i, arm_bt: t.bt, age, bal, vsol, floor: fl, val: val / 1e9, drop, lim: ((vsol * vsol + fl * fl) / 2.0).sqrt() / 1e9, n, rate, lb: (l.0, l.1),
+                            close: s + p.wmax, var: 0 };
+                        let h = &mut m.h[ix];
+                        h.st = 1; h.arm = Some(a.clone()); h.bp = None; h.inel = None; h.xcross = None;
+                        self.n_arms += 1;
+                        self.ev.push(Ev::Arm { mint: t.mint, holder: hu, a });
+                        continue;
+                    }
+                    m.h[ix].st = 3; self.n_refused += 1;
+                }
+                // dip62k: the value-list variant (the holder's own buy took it into a band)
+                if var != 0 {
+                    let a = ArmInfo { arm_s: s, arm_i: t.i, arm_bt: t.bt, age, bal, vsol, floor: fl, val: val / 1e9, drop, lim: ((vsol * vsol + fl * fl) / 2.0).sqrt() / 1e9, n: 0, rate: None, lb: (s, t.sol),
+                        close: s + p.wmax, var };
+                    let h = &mut m.h[ix];
+                    h.st = 1; h.arm = Some(a.clone()); h.bp = None; h.inel = None; h.xcross = None;
+                    self.n_varms[var as usize - 1] += 1;
+                    self.ev.push(Ev::Arm { mint: t.mint, holder: hu, a });
+                }
                 continue;
             }
             // armed
             let mine = user == hu;
             let h = &mut m.h[ix];
+            let hvar = h.arm.as_ref().map_or(0, |a| a.var);
             if mine && !t.buy && h.bp.is_none() { h.bp = Some(b0); self.ev.push(Ev::FirstSell { mint: t.mint, holder: hu, bp: b0 }); }
-            if h.inel.is_none() && !el { h.inel = Some(s); self.ev.push(Ev::Window { mint: t.mint, holder: hu, close: Core::close_at(&p, h) }); }
+            // dip62k: a variant's window has no "stops qualifying" (its last slot is arm + wmax)
+            if hvar == 0 && h.inel.is_none() && !el { h.inel = Some(s); self.ev.push(Ev::Window { mint: t.mint, holder: hu, close: Core::close_at(&p, h) }); }
             let close = Core::close_at(&p, h);
             if s > close { closes.push((ix, close, None, "no_dump")); continue; }
             let bp = h.bp.filter(|b| *b != 0.0);
@@ -526,7 +592,8 @@ impl Core {
                 let bref = if h.bss > p.r * bp { h.bss } else { b0 };
                 let floor = floor_of(vss, bref);
                 let d = Dump { sd: s, id: t.i, bt: t.bt, sol: t.sol / 1e9, reference: vss, floor, vs_after: vsol, age, sig: t.sig.text(), bp, bal };
-                let ok = age < 200 && vss - floor >= p.vref_min * 1e9;
+                // dip62k: a variant's dump has no age / value floor
+                let ok = hvar != 0 || (age < 200 && vss - floor >= p.vref_min * 1e9);
                 self.ev.push(Ev::Dumped { mint: t.mint, holder: hu, slot: s, idx: t.i, ok });
                 if ok {
                     h.st = 2;
@@ -578,7 +645,7 @@ impl Core {
         // the crossing papers due (before the dumps': a window's dump paper takes its crossing paper along)
         let mut i = 0;
         while i < self.xp.len() {
-            if cur >= self.xp[i].sd + FINAL_SLOTS { let x = self.xp.remove(i); let c = Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, &self.sizes, &p, None); self.xdone.insert(x.key, c); } else { i += 1; }
+            if cur >= self.xp[i].sd + FINAL_SLOTS { let x = self.xp.remove(i); let c = Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, &self.sizes, &p, None, p.exit); self.xdone.insert(x.key, c); } else { i += 1; }
         }
         let mut i = 0;
         while i < self.pending.len() {
@@ -592,7 +659,7 @@ impl Core {
     fn x_take(xp: &mut Vec<XPend>, xdone: &mut FxHashMap<(Pk, Pk), Vec<Cell>>, sizes: &[f64], p: &Params, key: &(Pk, Pk)) -> Vec<Cell> {
         if let Some(c) = xdone.remove(key) { return c; }
         match xp.iter().position(|x| x.key == *key) {
-            Some(i) => { let x = xp.remove(i); Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, sizes, p, None) }
+            Some(i) => { let x = xp.remove(i); Core::paper(x.sd, x.id, x.vs_after, x.reference, x.floor, &x.tr, sizes, p, None, p.exit) }
             None => Vec::new(),
         }
     }
@@ -600,7 +667,7 @@ impl Core {
     /// THE PAPER (predl7_shadow.py finalize()): our buy at each position row behind the trade at (sd, id) with every other trade left on
     /// the tape, the exit one slot after the fill slot at block position ~100; `cap`: the one-position cap's book (None: no cap)
     #[allow(clippy::too_many_arguments)]
-    fn paper(sd: u64, id: u32, vs_after: f64, reference: f64, floor: f64, tr: &[Tp], sizes: &[f64], p: &Params, mut cap: Option<&mut FxHashMap<(i32, usize), u64>>) -> Vec<Cell> {
+    fn paper(sd: u64, id: u32, vs_after: f64, reference: f64, floor: f64, tr: &[Tp], sizes: &[f64], p: &Params, mut cap: Option<&mut FxHashMap<(i32, usize), u64>>, exit: u64) -> Vec<Cell> {
         let key = |s: u64, i: u32| s * 4096 + i as u64;
         let keys: Vec<u64> = tr.iter().map(|t| key(t.0, t.1)).collect();
         let mut cells = Vec::new();
@@ -609,16 +676,17 @@ impl Core {
             let jj = keys.iter().filter(|k| **k <= lk).count();
             let vs0 = if jj > 0 { tr[jj - 1].6 } else { vs_after };
             let place = 1 + tr[..jj].iter().filter(|t| t.3).count() as u32;
-            let xk = (fs + 1) * 4096 + 100;
+            // dip62k: `exit` slots after the fill (v1: its 1)
+            let xk = (fs + exit) * 4096 + 100;
             let (mut nf, mut sf) = (0u32, 0.0f64);
-            for t in tr[jj..].iter().filter(|t| t.3 && t.0 <= fs + 1) { nf += 1; sf += t.4; }
+            for t in tr[jj..].iter().filter(|t| t.3 && t.0 <= fs + exit) { nf += 1; sf += t.4; }
             for (si, &size) in sizes.iter().enumerate() {
                 let net = net_of(size);
                 let mut c = Cell { row, size, fill: false, why: "", place, fs, vs0, net, pnl: [0.0; 3], followers: nf, followers_sol: sf / 1e9 };
                 if !fills(vs0, net, reference, floor, p.f) { c.why = "limit"; cells.push(c); continue; }
                 if let Some(le) = cap.as_deref_mut() {
                     if p.cap == 1 && le.get(&(row, si)).copied().unwrap_or(0) > fs { c.why = "position_open"; cells.push(c); continue; }
-                    le.insert((row, si), fs + p.exit);
+                    le.insert((row, si), fs + exit);
                 }
                 let tk = K / vs0 - K / (vs0 + net);
                 for (fi, fol) in FOLS.iter().enumerate() {
@@ -641,7 +709,10 @@ impl Core {
     fn finalize(&mut self, pd: Pend) {
         if let Some(m) = self.m.get_mut(&pd.key.0) { m.npend = m.npend.saturating_sub(1); }
         let p = self.p.clone();
-        let cells = Core::paper(pd.d.sd, pd.d.id, pd.d.vs_after, pd.d.reference, pd.d.floor, &pd.tr, &self.sizes, &p, Some(&mut self.last_exit));
+        // dip62k: a variant's paper: its own exit and its own one-position book
+        let var = pd.arm.var;
+        let (book, exit) = if var == 0 { (&mut self.last_exit, p.exit) } else { (&mut self.v_last_exit[var as usize - 1], V_EXIT[var as usize - 1]) };
+        let cells = Core::paper(pd.d.sd, pd.d.id, pd.d.vs_after, pd.d.reference, pd.d.floor, &pd.tr, &self.sizes, &p, Some(book), exit);
         let xcells = Core::x_take(&mut self.xp, &mut self.xdone, &self.sizes, &p, &pd.key);
         let r = Res { mint: pd.key.0, holder: pd.key.1, arm: pd.arm, last: pd.d.sd, result: "dump", dump: Some(pd.d), cells, xcross: pd.xcross, xcells };
         self.ev.push(Ev::Result(Box::new(r)));

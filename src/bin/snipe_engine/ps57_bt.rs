@@ -978,7 +978,7 @@ impl PsLive {
     pub(super) fn bt_hi(&self, w: u64) -> Option<u64> { let d = self.bt.as_ref()?; d.wins.get(&w).map(|x| x.hi_max + x.dl.max(d.sh.t61.dl())) }
     /// which of our kinds has a window armed or a position on `mint` now, BT's own aside
     pub(super) fn bt_other(&self, mint: &Pk) -> (Option<&'static str>, bool) {
-        let kind = |w: u64| if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        let kind = |w: u64| if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { self.pd7_kind(w) } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
         let armed = self.armed.get(mint).filter(|w| !self.bt_w(**w)).map(|w| kind(*w));
         let pos = match self.pos.get(mint) { Some(p) => !self.bt_w(p.w), None => self.atas.contains_key(mint) && !self.bt.as_ref().is_some_and(|d| d.own_atas.contains(mint)) };
         (armed, pos)
@@ -1775,7 +1775,7 @@ impl PsLive {
     /// a real fill of ANOTHER kind on a followed token (the paper record's `other_fill`)
     pub(super) fn bt_our_fill(&mut self, mint: &Pk, slot: u64, w: u64) {
         if self.bt.is_none() || self.bt_w(w) { return; }
-        let kind = if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        let kind = if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { self.pd7_kind(w) } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
         let Some(d) = self.bt.as_mut() else { return };
         if d.young.contains_key(mint) { d.send(Msg::OurFill { mint: *mint, slot, kind }); }
     }

@@ -340,7 +340,7 @@ impl PsLive {
     /// which of our kinds has a window armed or a position on `mint` now (the trigger record's `other_kind`)
     pub(super) fn wf1_other(&self, mint: &Pk) -> Option<&'static str> {
         // dip62: our own live WF1 window / position says "wf1" (never without the interlock: dip61's kinds)
-        let kind = |w: u64| if self.wf1l_w(w) { "wf1" } else if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { "predl7" } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
+        let kind = |w: u64| if self.wf1l_w(w) { "wf1" } else if self.rearm_w(w) { "rearm" } else if self.pd7_w(w) { self.pd7_kind(w) } else if self.mh1_w(w) { "mh1" } else if self.wd_win(w).is_some() { "wide" } else { "t2" };
         if let Some(p) = self.pos.get(mint) { return Some(kind(p.w)); }
         self.armed.get(mint).map(|w| kind(*w))
     }

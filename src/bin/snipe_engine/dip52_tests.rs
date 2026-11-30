@@ -252,7 +252,7 @@ fn dip52_limit_maths() {
     assert_eq!(p7::try_limit(0.0, p7::K, bal, spend, fr, &p), Err("predl7_no_state"));
     // the sender's wrapper: the cap withholds the try
     let cap = Arc::new(AtomicBool::new(false));
-    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default(), rv: Default::default() };
+    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default(), rv: Default::default(), var: 0 };
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr).unwrap().0, min_out);
     cap.store(true, Ordering::Relaxed);
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr), Err("predl7_cap"));
@@ -1762,3 +1762,7 @@ mod dip62i;
 // dip62j (the circuit breaker's percent threshold and "breaker_spec"): its own file, a child of this one (it uses these helpers)
 #[path = "dip62j_tests.rs"]
 mod dip62j;
+
+// dip62k (the PD7 value-list arms "pd7v6" / "pd7v4"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62k_tests.rs"]
+mod dip62k;
