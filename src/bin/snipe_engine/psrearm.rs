@@ -360,6 +360,8 @@ impl PsLive {
         // dip38 PSM12-S1 LIVE (only with its gate on for re-arms): decided last, on a check that would arm
         if why.is_none() { if let Some(w) = s1v.as_ref().and_then(|v| self.s1_skip_why(v)) { why = Some(w); } }
         if why.is_none() && !re_live { why = Some("rearm_log43"); }
+        // dip62l TOOLMARK (decided last, on a check that would arm): live = no re-arm on a marked token; log = counted
+        if why.is_none() && self.tm62_block(&mint, "rearm") { why = Some("rearm_toolmark"); }
         let hj = holders_json(&hv);
         if let Some(w) = why {
             let mut x = serde_json::json!({"check_slot": slot, "en_slot": en_slot, "holders": hj});

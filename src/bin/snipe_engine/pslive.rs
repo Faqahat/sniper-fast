@@ -350,6 +350,11 @@ pub const D62HFLAGS: [&str; 1] = ["--presend-live-bt-crexit"];
 // dip62i: the PD7 rival gate "pd7_rival" (ps62i.rs; log at the start, live by the hot key; absent = dip62h)
 #[path = "ps62i.rs"]
 pub mod ps62i;
+// dip62l: the TOOLMARK filter "toolmark" (ps62l.rs; log at the start, live by the hot key; absent = dip62k)
+#[path = "ps62l.rs"]
+pub mod ps62l;
+/// dip62l: its flag (ps62l.rs parses it)
+pub const D62LFLAGS: [&str; 1] = [ps62l::FLAG];
 // dip62k: the PD7 value-list arms "pd7v6" / "pd7v4" (ps62k.rs; off without --presend-live-pd7v-list = dip62j)
 #[path = "ps62k.rs"]
 pub mod ps62k;
@@ -691,6 +696,8 @@ pub struct Cfg {
     pub rv62: ps62i::RvCfg,
     /// dip62k: the PD7 value-list arms' start flags (ps62k.rs; off = dip62j)
     pub v62: ps62k::VCfg,
+    /// dip62l: --presend-live-toolmark log (the TOOLMARK filter; off = dip62k)
+    pub toolmark: bool,
     /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
     pub mh1: ps53_mh1::Mh1Cfg,
     /// dip55 MH1 LIVE (off: LiveCfg::off(): the interlock flag was not given, nothing of it runs)
@@ -791,7 +798,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -937,6 +944,7 @@ impl Cfg {
             rv62: ps62i::RvCfg::off(),
             // dip62k (set below: it needs the PD7 switch)
             v62: ps62k::VCfg::default(),
+            toolmark: ps62l::flag_parse(argv)?,
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
             // dip56 (off unless --presend-live-wf1 on)
@@ -1247,6 +1255,7 @@ impl Cfg {
         if self.g58.on() { j["pd7_grp"] = self.g58.json(); }          // dip58: only when on (the no-flag records stay dip57's)
         if self.rv62.on { j["pd7_rival"] = self.rv62.json(); }        // dip62i: only when on (the no-flag records stay dip62h's)
         if self.v62.on() { j["pd7v"] = self.v62.json(); }             // dip62k: only when on (the no-flag records stay dip62j's)
+        if self.toolmark { j["toolmark"] = "log".into(); }            // dip62l: only when on (the no-flag records stay dip62k's)
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
@@ -3001,6 +3010,9 @@ pub struct PsLive {
     d62i: ps62i::D62I,
     /// dip62j: the circuit breaker's hot spec key (ps62j.rs; unused = dip62i)
     d62j: ps62j::D62J,
+    /// dip62l: the TOOLMARK filter (ps62l.rs; off = dip62k) and its control file reader
+    tm62: ps62l::Tm62,
+    tm62_ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
 }
 
 impl PsLive {
@@ -3255,7 +3267,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
@@ -3302,6 +3314,11 @@ impl PsLive {
         p.cx62_start();
         // dip62j: the breaker's rule in force and its hot key's first read
         p.bk62_start();
+        // dip62l: the TOOLMARK filter's line and its control key's first read (nothing without its flag)
+        p.tm62 = ps62l::Tm62::new(p.cfg.toolmark);
+        p.tm62_start();
+        p.tm62_ctl = p.cfg.ledger_ctl.clone().map(|x| (x, None, Instant::now()));
+        p.tm62_ctl_check(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3636,6 +3653,8 @@ impl PsLive {
         // the observatory's (nothing without it)
         if self.rm.is_some() { self.rearm_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         for c in &x.creates { self.det.create(c.mint, a.slot, c.creator, c.user, x.mayhem); }
+        // dip62l TOOLMARK: this tx's creates and trades into the marks, before anything arms on it (nothing with the filter off)
+        self.tm62_exec(a, x);
         // dip49 RIVAL GATE: a followed token's creator age, looked up once (nothing with the gate off)
         if self.rg49.is_some() && !x.mayhem {
             // dip49c: the create tx's fee payer (the creator's fallback when the creator never signed)
@@ -3950,6 +3969,8 @@ impl PsLive {
         if why.is_none() && nb.is_some_and(|n| n <= 1) { if self.d43.g.lone_whale { why = Some("lone_whale"); } else { would43.push("lone_whale"); } }
         // dip31 the circuit breaker's pause (decided last, like the lone whale: only a trigger that would arm is skipped "breaker")
         if why.is_none() && breaker_paused(&self.sh) { why = Some("breaker"); }
+        // dip62l TOOLMARK (decided last, as the breaker: only a trigger that would arm): live = skipped "toolmark"; log = counted
+        if why.is_none() && self.tm62_block(&t.mint, "t2") { why = Some("toolmark"); }
         // dip32 the creator gate (decided last, like the lone whale: only a trigger that would arm is skipped "cr_loss" / "cr_unfollowed")
         let (crw, crj) = if self.cfg.cr_on() { cr_gate(&self.sh, &self.cfg, self.det.creator_bal(&t.mint).map(|c| c.0), t.t_rx) } else { (None, None) };
         if why.is_none() { if let Some(w) = crw { if self.d43.g.cr_loss { why = Some(if w == "loss" { "cr_loss" } else { "cr_unfollowed" }); } else { would43.push(if w == "loss" { "cr_loss" } else { "cr_unfollowed" }); } } }
@@ -4261,6 +4282,8 @@ impl PsLive {
         if let Some(j) = self.g58_fill(att.w) { rec["pd7_grp"] = j; }
         // dip62i: the filling try's PD7 rival verdict (only with the gate on)
         if let Some(v) = att.rv7 { rec["pd7_rival"] = v.json(); self.rv62_fill(att.w, &v); }
+        // dip62l: a fill on a marked token says so (only with the filter on)
+        if let Some(j) = self.tm62_fill(&att.mint) { rec["toolmark"] = j; }
         // dip55: an MH1 window's fill (its size, its armed slot, where it stands behind the crossing trade, who bought in between)
         if let Some(j) = mh_fill { rec["kind"] = "mh1".into(); rec["spend"] = spend.into(); rec["mh1"] = j; }
         // dip57: a BT window's fill (its size, its state, where it stands behind the crossing sell)
@@ -5101,6 +5124,8 @@ impl PsLive {
         self.cx62_ctl_check(false);
         // dip62j: "breaker_spec" (nothing changes while it is not in the file)
         self.bk62_ctl_check(false);
+        // dip62l: "toolmark" (nothing changes while it is not in the file)
+        self.tm62_ctl_check(false);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5468,7 +5493,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5691,6 +5716,8 @@ impl PsLive {
         if let Some(j) = self.bk62_finish() { fin["dip62j"] = j; }
         // dip62k: only with the value-list flag
         if let Some(j) = self.v62_finish() { fin["dip62k"] = j; }
+        // dip62l: only with the TOOLMARK flag
+        if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
         fin
     }
 
@@ -5877,7 +5904,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         // dip53: MH1 inline (no thread)
@@ -5908,6 +5935,11 @@ impl PsLive {
         p.cx62_start();
         // dip62j: the breaker's rule in force and its hot key's first read
         p.bk62_start();
+        // dip62l: the TOOLMARK filter's line and its control key's first read (nothing without its flag)
+        p.tm62 = ps62l::Tm62::new(p.cfg.toolmark);
+        p.tm62_start();
+        p.tm62_ctl = p.cfg.ledger_ctl.clone().map(|x| (x, None, Instant::now()));
+        p.tm62_ctl_check(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0

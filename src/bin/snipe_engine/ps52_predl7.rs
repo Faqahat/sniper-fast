@@ -634,6 +634,8 @@ impl PsLive {
         if self.paused47() { return Some("pause_window"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
+        // dip62l TOOLMARK: live = no PD7 window (v1 or a variant) on a marked token; log = counted
+        if self.tm62_block(mint, "predl7") { return Some("toolmark"); }
         // one window per token: T2 / re-arm / wide keep theirs
         // dip57: an armed BT window never blocks a PD7 arm (it gives the token up when PD7 arms: pd7_arm_live)
         if self.armed.get(mint).is_some_and(|id| !self.bt_w(*id)) { return Some("blocked_armed"); }

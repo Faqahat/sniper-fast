@@ -1766,3 +1766,7 @@ mod dip62j;
 // dip62k (the PD7 value-list arms "pd7v6" / "pd7v4"): its own file, a child of this one (it uses these helpers)
 #[path = "dip62k_tests.rs"]
 mod dip62k;
+
+// dip62l (the TOOLMARK filter "toolmark"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62l_tests.rs"]
+mod dip62l;

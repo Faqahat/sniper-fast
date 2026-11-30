@@ -1462,6 +1462,8 @@ impl PsLive {
         if self.sh.cur_slot() > p.hi { return Some("bt_late"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
+        // dip62l TOOLMARK: live = no BT window on a marked token; log = counted
+        if self.tm62_block(&p.mint, "bt") { return Some("toolmark"); }
         // the run's pause window, as every kind (unless bt_night is on); asked without counting into the T2 skips
         if !night && self.paused47_peek() { return Some("pause_window"); }
         let mint = &p.mint;

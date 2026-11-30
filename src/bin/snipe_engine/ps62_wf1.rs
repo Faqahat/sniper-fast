@@ -808,6 +808,8 @@ impl PsLive {
         if self.sh.cur_slot() > p.lp.slot { return Some("wf1_late"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
         if breaker_paused(&self.sh) { return Some("breaker"); }
+        // dip62l TOOLMARK: live = no WF1 window on a marked token; log = counted
+        if self.tm62_block(&p.lp.mint, "wf1") { return Some("toolmark"); }
         // the run's pause window, as every kind
         if self.paused47_peek() { return Some("pause_window"); }
         let mint = &p.lp.mint;
