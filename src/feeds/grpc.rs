@@ -378,6 +378,56 @@ pub fn tok_bals(m: &PbMeta, pb: &PbTransaction, lw: &[Vec<u8>], lr: &[Vec<u8>]) 
     v
 }
 
+/// dip62n: pump.fun's program and Lighthouse (the HM1 tap's two tests on a failed tx)
+pub const HM1_PUMP: Pk = [1, 86, 224, 246, 147, 102, 90, 207, 68, 219, 21, 104, 191, 23, 91, 170, 81, 137, 203, 151, 245, 210, 255, 59, 101, 93, 43, 182, 253, 109, 24, 176];
+pub const HM1_LIGHT: Pk = [4, 223, 173, 121, 98, 255, 177, 221, 146, 93, 10, 159, 181, 230, 208, 12, 230, 25, 91, 168, 187, 58, 145, 253, 7, 239, 152, 96, 197, 233, 123, 184];
+
+/// dip62n HM1 TAP: what the holder-model thread takes of one executed tx (feeds::Hm1Tx; None: nothing for it). Pure: unit-tested.
+/// The failed-tx test is the study's (sniper-premodel-1201 extract.cpp + prep.py): "progs" = the programs of the top-level and the
+/// inner instructions; kept when Lighthouse is one of them, or when the error is Custom 6002 / 6042 and pump is one of them; dropped
+/// when one of the first 16 "Program log: Instruction: " names starts with Sell
+#[allow(clippy::too_many_arguments)]
+pub fn hm1_tx(slot: u64, idx: u64, t: u64, ok: bool, m: &PbMeta, pb: &PbTransaction, tx: &Tx, exec: Option<&crate::feeds::ExecInfo>, lw: &[Vec<u8>], lr: &[Vec<u8>]) -> Option<crate::feeds::Hm1Tx> {
+    let keys: &[Vec<u8>] = pb.message.as_ref().map_or(&[], |x| &x.account_keys[..]);
+    let key = |i: usize| -> Option<Pk> { keys.get(i).or_else(|| lw.get(i.wrapping_sub(keys.len()))).or_else(|| lr.get(i.wrapping_sub(keys.len() + lw.len()))).and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok()) };
+    let payer = key(0)?;
+    if ok {
+        let x = exec?;
+        if x.trades.is_empty() && x.creates.is_empty() { return None; }
+        const WSOL: &str = "So11111111111111111111111111111111111111112";
+        let amt = |b: &PbTokenBalance| b.ui_token_amount.as_ref().and_then(|u| u.amount.parse::<u64>().ok());
+        // by account index: before / after (an account only in one of the two lists: 0 on the other side)
+        let mut tb: Vec<(u32, Pk, Pk, u64, u64)> = Vec::with_capacity(m.pre_token_balances.len() + 2);
+        for b in &m.pre_token_balances {
+            if b.mint == WSOL { continue; }
+            let (Some(mint), Some(owner), Some(a)) = (hash32(&b.mint), hash32(&b.owner), amt(b)) else { continue };
+            tb.push((b.account_index, mint, owner, a, 0));
+        }
+        for b in &m.post_token_balances {
+            if b.mint == WSOL { continue; }
+            let Some(a) = amt(b) else { continue };
+            if let Some(r) = tb.iter_mut().find(|r| r.0 == b.account_index) { r.4 = a; continue; }
+            let (Some(mint), Some(owner)) = (hash32(&b.mint), hash32(&b.owner)) else { continue };
+            tb.push((b.account_index, mint, owner, 0, a));
+        }
+        let tb = tb.into_iter().filter(|r| r.3 != r.4).map(|r| (r.1, r.2, r.3, r.4)).collect();
+        let mut sol_up = Vec::new();
+        for (i, (a, b)) in m.pre_balances.iter().zip(&m.post_balances).enumerate() { if b > a { if let Some(k) = key(i) { sol_up.push((k, b - a)); } } }
+        return Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: if tx.v1 { None } else { tx.cu_price_micro }, trades: x.trades.clone(), creates: x.creates.clone(), tb, sol_up, light: false, keys: Vec::new() });
+    }
+    let msg = pb.message.as_ref()?;
+    let has = |p: &Pk| msg.instructions.iter().any(|ix| key(ix.program_id_index as usize).as_ref() == Some(p))
+        || m.inner_instructions.iter().any(|inn| inn.instructions.iter().any(|ix| key(ix.program_id_index as usize).as_ref() == Some(p)));
+    let light = has(&HM1_LIGHT);
+    if !light {
+        let code = m.err.as_ref().and_then(|e| crate::feeds::custom_code(&e.err));
+        if !matches!(code, Some(6002) | Some(6042)) || !has(&HM1_PUMP) { return None; }
+    }
+    if m.log_messages.iter().filter_map(|l| l.strip_prefix("Program log: Instruction: ")).take(16).any(|n| n.starts_with("Sell")) { return None; }
+    let all: Vec<Pk> = keys.iter().chain(lw.iter()).chain(lr.iter()).filter_map(|k| <[u8; 32]>::try_from(k.as_slice()).ok()).collect();
+    Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: None, trades: Vec::new(), creates: Vec::new(), tb: Vec::new(), sol_up: Vec::new(), light, keys: all })
+}
+
 /// One executed transaction from a transaction stream: its exec.jsonl v2 record (src/rec/exec.rs, built and written on
 /// the recorder's chain writer; once per (signature, slot): `recent`) and the item to forward. `roles`: the watched
 /// accounts (exec `watched`, `pools`)
@@ -421,6 +471,10 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
         if crate::feeds::TBAL_ON.get().is_some() { crate::feeds::tbal_note(&info.signature, tok_bals(m, &pb, &lw, &lr)); }
         Some(Arc::new(crate::feeds::ExecInfo { index: info.index, fee: m.fee, ok, trades, creates, mayhem }))
     });
+    // dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on: one load): the HOLDER MODEL thread's view of this tx
+    if crate::feeds::HM1_TAP.get().is_some() {
+        if let (Some(m), Some(t0)) = (meta.as_ref(), tx.as_ref()) { if let Some(h) = hm1_tx(u.slot, info.index, t, ok, m, &pb, t0, exec.as_deref(), &lw, &lr) { crate::feeds::hm1_tap_send(h); } }
+    }
     if let Some(meta) = meta.filter(|_| recent.first(&info.signature, u.slot)) {
         let sig: Option<[u8; 64]> = info.signature.as_slice().try_into().ok();
         // FT-000 (S1-5): in full only when it touches a watched account; of the rest (72% of FT-000's exec.jsonl bytes:

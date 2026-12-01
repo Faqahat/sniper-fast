@@ -473,6 +473,45 @@ pub fn rival_tap_note(slot: u64, err: &[u8], keys: &[Vec<u8>], loaded: (&[Vec<u8
     }
 }
 
+/// dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on; then one `try_send` per matching executed tx, never a
+/// wait): what the HOLDER MODEL arm's own thread (src/hm1.rs) needs of an executed tx and the main loop's records do not carry.
+///   a SUCCESSFUL tx with pump trade / create events: its events, fee payer, CU price, every token account whose balance changed
+///     (mint, owner, before, after) and every account whose lamports went UP (the tip accounts are among them)
+///   a FAILED tx that is a pre-send try as the study counted them (prep.py): it invokes Lighthouse (top level or inner), or it failed
+///     with pump's Custom 6002 / 6042 while invoking pump; never one whose logs name a Sell instruction. Its payer and account keys.
+/// Bounded: a full channel drops (counted), the feed never blocks.
+#[derive(Clone, Debug, Default)]
+pub struct Hm1Tx {
+    pub slot: u64, pub idx: u32, pub t_rx: u64, pub ok: bool, pub payer: Pk,
+    /// the ComputeBudget price (micro-lamports per CU; None: no such instruction)
+    pub cup: Option<u64>,
+    pub trades: Vec<crate::dip::TradeEvent>, pub creates: Vec<crate::dip::CreateEvent>,
+    /// (mint, owner, raw amount before, after) of every non-WSOL token account whose balance changed
+    pub tb: Vec<(Pk, Pk, u64, u64)>,
+    /// (account, lamports gained) of every account whose balance went up
+    pub sol_up: Vec<(Pk, u64)>,
+    /// a failed tx: it invoked Lighthouse; its account keys (static, then the loaded ones)
+    pub light: bool, pub keys: Vec<Pk>,
+}
+pub static HM1_TAP: std::sync::OnceLock<crossbeam_channel::Sender<Hm1Tx>> = std::sync::OnceLock::new();
+pub static HM1_TAP_SENT: AtomicU64 = AtomicU64::new(0);
+pub static HM1_TAP_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub const HM1_TAP_CAP: usize = 1 << 17;
+/// the tap on (once per process): the receiver
+pub fn hm1_tap_on() -> Option<crossbeam_channel::Receiver<Hm1Tx>> {
+    let (tx, rx) = crossbeam_channel::bounded(HM1_TAP_CAP);
+    HM1_TAP.set(tx).ok().map(|_| rx)
+}
+/// the feed's side: hand one record over (a full channel: dropped and counted)
+#[inline]
+pub fn hm1_tap_send(x: Hm1Tx) {
+    let Some(tx) = HM1_TAP.get() else { return };
+    match tx.try_send(x) {
+        Ok(()) => { HM1_TAP_SENT.fetch_add(1, Ordering::Relaxed); }
+        Err(_) => { HM1_TAP_DROPPED.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
 /// The process's PoH index
 pub fn poh_index() -> &'static PohIndex {
     static I: std::sync::LazyLock<PohIndex> = std::sync::LazyLock::new(PohIndex::new);

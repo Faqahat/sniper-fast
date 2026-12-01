@@ -48,6 +48,7 @@ pub mod presend_quiet;
 // dip52 PRE-DL7 v1: the frozen holder-dump arm rule (pure; the engine wrapper is src/bin/snipe_engine/ps52_predl7.rs)
 pub mod predl7;
 pub mod predl7m;
+pub mod hm1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
