@@ -361,6 +361,12 @@ pub const D62LFLAGS: [&str; 1] = ["--presend-live-toolmark"];
 pub mod ps62k;
 /// dip62k: its flags (ps62k.rs parses them): need --presend-live-predl7 on
 pub const D62KFLAGS: [&str; 2] = ["--presend-live-pd7v-list", "--presend-live-pd7v-size-sol"];
+// dip62m: the SPLIT / DEVX arm kinds on the PD7 machinery (ps62m.rs; the rules: src/predl7m.rs; off without their list flags = dip62l)
+#[path = "ps62m.rs"]
+pub mod ps62m;
+/// dip62m: its flags (ps62m.rs parses them; written out here: the start-up flag check reads the flag names from this file's text): need
+/// --presend-live-predl7 on
+pub const D62MFLAGS: [&str; 6] = ["--presend-live-split-list", "--presend-live-split-size-sol", "--presend-live-split-k", "--presend-live-devx-list", "--presend-live-devx-size-sol", "--presend-live-devx-k"];
 // dip62j: the circuit breaker's percent threshold and its hot spec key "breaker_spec" (ps62j.rs; unused = dip62i)
 #[path = "ps62j.rs"]
 pub mod ps62j;
@@ -697,6 +703,8 @@ pub struct Cfg {
     pub rv62: ps62i::RvCfg,
     /// dip62k: the PD7 value-list arms' start flags (ps62k.rs; off = dip62j)
     pub v62: ps62k::VCfg,
+    /// dip62m: the SPLIT / DEVX arm kinds' start flags (ps62m.rs; off = dip62l)
+    pub m62: ps62m::MCfg,
     /// dip62l: --presend-live-toolmark log (the TOOLMARK filter; off = dip62k)
     pub toolmark: bool,
     /// dip53 MH1 (off: Mh1Cfg::off(); nothing of it runs)
@@ -799,7 +807,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).chain(D62MFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -945,6 +953,8 @@ impl Cfg {
             rv62: ps62i::RvCfg::off(),
             // dip62k (set below: it needs the PD7 switch)
             v62: ps62k::VCfg::default(),
+            // dip62m (set below: it needs the PD7 switch)
+            m62: ps62m::MCfg::default(),
             toolmark: ps62l::flag_parse(argv)?,
             // dip53 (off unless --presend-live-mh1 on)
             mh1: ps53_mh1::Mh1Cfg::from_argv(argv, &D53FLAGS)?,
@@ -1000,6 +1010,7 @@ impl Cfg {
         c.g58 = ps58_pd7grp::GrpCfg::from_argv(argv, &D58FLAGS, c.pd7.on, c.ann)?;
         c.rv62 = ps62i::RvCfg::from_argv(argv, &D62IFLAGS, c.pd7.on, c.rival_gate.is_some())?;
         c.v62 = ps62k::VCfg::from_argv(argv, &D62KFLAGS, c.pd7.on, cap, live)?;
+        c.m62 = ps62m::MCfg::from_argv(argv, &D62MFLAGS, c.pd7.on, cap, live)?;
         if c.grpsign && !c.ann { bail!("{} on needs --presend-live-ann on (the hold clocks are kept only with it)", psgrp47::FLAG); }
         // dip43: the true balances and the fan-out come from dip35's fam read at the arm (verifier 11-10: the feeds carry no plain transfers)
         if (c.c43.tbal || c.c43.fanout.is_some()) && !c.fam_log { bail!("--presend-live-tbal / --presend-live-cascade / --presend-live-fanout need --presend-live-fam-log (its RPC read at the arm is their source)"); }
@@ -1257,6 +1268,7 @@ impl Cfg {
         if self.rv62.on { j["pd7_rival"] = self.rv62.json(); }        // dip62i: only when on (the no-flag records stay dip62h's)
         if self.v62.on() { j["pd7v"] = self.v62.json(); }             // dip62k: only when on (the no-flag records stay dip62j's)
         if self.toolmark { j["toolmark"] = "log".into(); }            // dip62l: only when on (the no-flag records stay dip62k's)
+        if self.m62.on() { j["dip62m"] = self.m62.json(); }           // dip62m: only when on (the no-flag records stay dip62l's)
         if self.mh1.on { j["mh1"] = self.mh1.json(); }                // dip53: only when on
         if self.mh1x.allow { j["mh1_live"] = self.mh1x.json(); }      // dip55: only with the interlock
         if self.sell55.on() { j["sell55"] = self.sell55.json(); }     // dip55: only with a sell flag
@@ -3014,6 +3026,9 @@ pub struct PsLive {
     /// dip62l: the TOOLMARK filter (ps62l.rs; off = dip62k) and its control file reader
     tm62: ps62l::Tm62,
     tm62_ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
+    /// dip62m: the current executed tx's post token balances as the true-balance book took them (None: no book / the tx came without
+    /// them); only kept with a SPLIT / DEVX list flag (did a watched wallet's sale close its token account)
+    tb62: Option<Vec<arbx::feeds::TokBal>>,
 }
 
 impl PsLive {
@@ -3268,9 +3283,11 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
+        // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
+        if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); }
         // dip53: the MH1 rule on its own thread (the preload read here); None without the flag
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, true)); }
         // dip56: WF1 log on its own thread (the preload is read and judged here)
@@ -5494,7 +5511,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5719,6 +5736,8 @@ impl PsLive {
         if let Some(j) = self.v62_finish() { fin["dip62k"] = j; }
         // dip62l: only with the TOOLMARK flag
         if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
+        // dip62m: only with a SPLIT / DEVX list flag
+        if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
         fin
     }
 
@@ -5905,9 +5924,10 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
+        if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); }
         // dip53: MH1 inline (no thread)
         if p.cfg.mh1.on { p.mh1 = Some(ps53_mh1::Mh1::open55(&p.cfg.mh1, &p.cfg.mh1x, &p.out, false)); }
         // dip56: WF1 inline (no thread)

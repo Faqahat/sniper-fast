@@ -37,7 +37,8 @@ pub const V_VS_LO: f64 = 31e9;
 pub const V_VS_HI: f64 = 110e9;
 pub const V_EXIT: [u64; 2] = [1, 2];
 /// dip62k: the arm kinds' record names by variant (0 = v1)
-pub const KINDS: [&str; 3] = ["predl7", "pd7v6", "pd7v4"];
+/// dip62m: + the SPLIT / DEVX kinds (3, 4: src/predl7m.rs; live windows on PD7's machinery)
+pub const KINDS: [&str; 5] = ["predl7", "pd7v6", "pd7v4", "split", "devx"];
 /// dip62k: the variant a listed wallet's own buy arms now (0: none). Pure
 #[inline]
 pub fn v_arm(von: &[bool; 2], listed: bool, own_buy: bool, bal: f64, vsol: f64) -> u8 {
@@ -332,7 +333,7 @@ pub struct Dump { pub sd: u64, pub id: u32, pub bt: u64, pub sol: f64, pub refer
 
 struct Pend { key: (Pk, Pk), arm: ArmInfo, d: Dump, xcross: Option<(u64, u32, Pk, f64)>, tr: Vec<Tp> }
 /// a tape row of a paper: (slot, idx, wallet, buy, lamports, tokens, the curve after it)
-type Tp = (u64, u32, Pk, bool, f64, f64, f64);
+pub type Tp = (u64, u32, Pk, bool, f64, f64, f64);
 /// log-only: the paper of a buy at the moment the price limit was met while the holder was still above r x its pre-dump balance
 /// (what a live try WITHOUT the holder check does there): the crossing trade's place, the slot's reference and floor, the tape after it
 struct XPend { key: (Pk, Pk), sd: u64, id: u32, reference: f64, floor: f64, vs_after: f64, tr: Vec<Tp> }
@@ -461,6 +462,8 @@ impl Core {
     /// a token's create (the first one of a mint counts)
     pub fn create(&mut self, mint: Pk, slot: u64, creator: Pk) { self.launch.entry(mint).or_insert((slot, creator)); }
     pub fn launch_of(&self, mint: &Pk) -> Option<(u64, Pk)> { self.launch.get(mint).copied() }
+    /// dip62m: `holder` has an ARMED window of the rule (v1 or a value-list variant) on `mint` now
+    pub fn holder_armed(&self, mint: &Pk, holder: &Pk) -> bool { self.m.get(mint).is_some_and(|m| m.hidx.get(holder).is_some_and(|&i| m.h[i].st == 1)) }
 
     /// a trade the rule must not learn from (our own buys and sells): the token's curve and slot bookkeeping only
     pub fn curve_only(&mut self, mint: &Pk, s: u64, vsol: f64) {
@@ -667,7 +670,14 @@ impl Core {
     /// THE PAPER (predl7_shadow.py finalize()): our buy at each position row behind the trade at (sd, id) with every other trade left on
     /// the tape, the exit one slot after the fill slot at block position ~100; `cap`: the one-position cap's book (None: no cap)
     #[allow(clippy::too_many_arguments)]
-    fn paper(sd: u64, id: u32, vs_after: f64, reference: f64, floor: f64, tr: &[Tp], sizes: &[f64], p: &Params, mut cap: Option<&mut FxHashMap<(i32, usize), u64>>, exit: u64) -> Vec<Cell> {
+    fn paper(sd: u64, id: u32, vs_after: f64, reference: f64, floor: f64, tr: &[Tp], sizes: &[f64], p: &Params, cap: Option<&mut FxHashMap<(i32, usize), u64>>, exit: u64) -> Vec<Cell> {
+        Core::paper_with(sd, id, vs_after, tr, sizes, cap, p.cap == 1, exit, &|vs0, net| fills(vs0, net, reference, floor, p.f))
+    }
+
+    /// dip62m: the same paper with the fill test given (`ok(curve before our buy, what our buy puts in)`): PD7's own is `fills` on its
+    /// reference / floor / f; `cap_on`: the book refuses a row whose paper position is still open
+    #[allow(clippy::too_many_arguments)]
+    pub fn paper_with(sd: u64, id: u32, vs_after: f64, tr: &[Tp], sizes: &[f64], mut cap: Option<&mut FxHashMap<(i32, usize), u64>>, cap_on: bool, exit: u64, ok: &dyn Fn(f64, f64) -> bool) -> Vec<Cell> {
         let key = |s: u64, i: u32| s * 4096 + i as u64;
         let keys: Vec<u64> = tr.iter().map(|t| key(t.0, t.1)).collect();
         let mut cells = Vec::new();
@@ -683,9 +693,9 @@ impl Core {
             for (si, &size) in sizes.iter().enumerate() {
                 let net = net_of(size);
                 let mut c = Cell { row, size, fill: false, why: "", place, fs, vs0, net, pnl: [0.0; 3], followers: nf, followers_sol: sf / 1e9 };
-                if !fills(vs0, net, reference, floor, p.f) { c.why = "limit"; cells.push(c); continue; }
+                if !ok(vs0, net) { c.why = "limit"; cells.push(c); continue; }
                 if let Some(le) = cap.as_deref_mut() {
-                    if p.cap == 1 && le.get(&(row, si)).copied().unwrap_or(0) > fs { c.why = "position_open"; cells.push(c); continue; }
+                    if cap_on && le.get(&(row, si)).copied().unwrap_or(0) > fs { c.why = "position_open"; cells.push(c); continue; }
                     le.insert((row, si), fs + exit);
                 }
                 let tk = K / vs0 - K / (vs0 + net);

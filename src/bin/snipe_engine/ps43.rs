@@ -617,7 +617,10 @@ impl PsLive {
     pub(super) fn book43(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
         let Some(b) = self.d43.book.as_mut() else { return };
         for c in &x.creates { b.create(c.mint, a.slot, c.bonding_curve); }
-        if let Some(v) = arbx::feeds::tbal_take(&a.tx.sig) { for tb in &v { b.post(tb, a.slot); } }
+        let tb = arbx::feeds::tbal_take(&a.tx.sig);
+        if let Some(v) = &tb { for tb in v { b.post(tb, a.slot); } }
+        // dip62m: this tx's balances kept for its rules (did a watched wallet's sale close its token account); nothing without its flags
+        if self.cfg.m62.on() { self.tb62 = tb; }
         // A5: the armed windows of this tx's mints get their set as of now (the next try signs with it)
         if self.cfg.c43.cascade {
             let ms: Vec<Pk> = x.trades.iter().map(|e| e.mint).filter(|m| self.armed.contains_key(m)).collect();

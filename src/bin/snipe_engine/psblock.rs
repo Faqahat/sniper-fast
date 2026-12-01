@@ -130,13 +130,34 @@ impl PsLive {
             .or_else(|| self.bl_launcher(mint).map(|(k, p, _)| (k, p as f32)))
     }
 
+    /// dip62m: the same for a DEVX window, whose watched dev `not` may itself be listed (as a holder and / or as the launcher): every
+    /// OTHER listed holder >= the threshold / a listed launcher that is not the dev withholds as for any window
+    pub(super) fn bl_send_hit_except(&self, mint: &Pk, not: &Pk) -> Option<(Pk, f32)> {
+        let b = self.bl.as_ref().filter(|_| self.cfg.blocklist_send)?;
+        let min = bl_min(self.cfg.blocklist_pct);
+        self.det.holders_at_least(mint, min, &self.user).unwrap_or_default().into_iter().find(|(k, _)| k != not && b.set.contains_key(k)).map(|(k, v)| (k, (v as f64 / pl::SUPPLY * 100.0) as f32))
+            .or_else(|| self.bl_launcher(mint).filter(|(k, _, _)| k != not).map(|(k, p, _)| (k, p as f32)))
+    }
+
+    /// dip62m: the arm's check for a DEVX window of dev `not`: a listed holder >= the threshold that is NOT the dev, or a listed
+    /// launcher that is NOT the dev (the dev itself being listed does not block; `bl_listed` says whether it is)
+    pub(super) fn bl_hit_except(&self, mint: &Pk, not: &Pk) -> Option<(Pk, &'static str)> {
+        let b = self.bl.as_ref()?;
+        let min = bl_min(self.cfg.blocklist_pct);
+        self.det.holders_at_least(mint, min, &self.user).unwrap_or_default().into_iter().find(|(k, _)| k != not && b.set.contains_key(k)).map(|(k, _)| (k, "holder"))
+            .or_else(|| self.bl_launcher(mint).filter(|(k, _, _)| k != not).map(|(k, _, _)| (k, "launcher")))
+    }
+    /// dip62m: `who` is on the blocklist (false without one)
+    pub(super) fn bl_listed(&self, who: &Pk) -> bool { self.bl.as_ref().is_some_and(|b| b.set.contains_key(who)) }
+
     /// dip37c: the armed window of `mint`'s cached listed holder (the sender reads it with the window); `force`: whatever traded
     pub(super) fn bl_send_refresh(&mut self, mint: &Pk, trader: Option<&Pk>) {
         if !self.cfg.blocklist_send { return; }
         let Some(&id) = self.armed.get(mint) else { return };
         // only a listed wallet's trade can change a listed holding (O(1) for every other trade)
         if let Some(u) = trader { if !self.bl.as_ref().is_some_and(|b| b.set.contains_key(u)) { return; } }
-        let h = self.bl_send_hit(mint);
+        // dip62m: a DEVX window's own rule (its dev is not counted); every other window: as before
+        let h = match self.m62_dev_of(id) { Some(dev) => self.bl_send_hit_except(mint, &dev), None => self.bl_send_hit(mint) };
         let mut g = self.sh.wins.lock().unwrap();
         if let Some(w) = g.iter_mut().find(|w| w.id == id) { w.blk = h; }
     }

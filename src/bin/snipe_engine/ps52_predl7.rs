@@ -175,7 +175,10 @@ pub struct Pd7W {
     /// dip62i: the mint's rival payers for the PD7 rival gate, taken at the arm and kept by the main loop (`on` false: the gate off at the arm)
     pub rv: psrival49::RgSnap,
     /// dip62k: the variant that armed this window (0 = PD7 v1, 1 = pd7v6, 2 = pd7v4)
+    /// dip62m: 3 = split, 4 = devx
     pub var: u8,
+    /// dip62m: Some = a SPLIT / DEVX window: its own limit and its slot's withheld reason, kept by the main loop (None: PD7 / a variant)
+    pub m: Option<super::ps62m::MW>,
 }
 
 /// dip56: a predl7 position's wall-clock backstop (pure): max(the run's, its own hold's)
@@ -217,11 +220,13 @@ pub fn holder_result(err: &str, roles: &pl::Roles) -> Option<&'static str> {
 pub fn att_limit(w: &Pd7W, vsol: u64, vtok: u64, spend: u64, fr: f64) -> std::result::Result<(u64, f64, u64), &'static str> {
     if w.cap.load(Ordering::Relaxed) { return Err("predl7_cap"); }
     if w.grp.load(Ordering::Relaxed) { return Err("pd7_grp_withheld"); }
+    // dip62m: a SPLIT / DEVX window's own limit (never PD7's)
+    if let Some(m) = &w.m { return super::ps62m::att_limit(w, m, vsol, vtok, spend, fr); }
     p7::try_limit(w.ref_vsol, vsol as f64 * vtok as f64, w.bal, spend, fr, p7::Params::of_var(w.var))
 }
 
 /// a live window's own state (the probe's Win / SWin hold the rest)
-struct LiveW { mint: Pk, holder: Pk, arm_slot: u64, en_slot: u64, stop: Option<&'static str>, bp: Option<f64>, acct: Option<Pk>, /* dip62k: the variant (0 = v1) */ var: u8 }
+pub(super) struct LiveW { pub(super) mint: Pk, pub(super) holder: Pk, pub(super) arm_slot: u64, pub(super) en_slot: u64, pub(super) stop: Option<&'static str>, pub(super) bp: Option<f64>, pub(super) acct: Option<Pk>, /* dip62k: the variant (0 = v1); dip62m: 3 split, 4 devx */ pub(super) var: u8 }
 
 /// what an armed rule window remembers for its result record
 struct Note { mode: Mode, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, k: u64, size: u64, /* dip62f: the live size at the arm */ size_live: u64, /* dip62k */ var: u8 }
@@ -244,14 +249,14 @@ pub struct Pd7 {
     pub cfg: Pd7Cfg,
     pub mode: Mode,
     pub core: p7::Core,
-    wins: FxHashMap<u64, LiveW>,
+    pub(super) wins: FxHashMap<u64, LiveW>,
     by_key: FxHashMap<(Pk, Pk), u64>,
     /// every predl7 window id (bounded): its holder and arm slot (a fill / a position after the window ended)
     /// dip62f: + the window's size (the live size at its arm)
     /// dip62k: + the window's variant (0 = v1)
     ids: FxHashMap<u64, (Pk, u64, u64, u8)>, ids_q: VecDeque<u64>,
     notes: FxHashMap<(Pk, Pk), Note>,
-    cap: Arc<AtomicBool>,
+    pub(super) cap: Arc<AtomicBool>,
     /// the executed feed's slot clock; the feed's first slot (the list's gap to it)
     clock: u64, first_slot: u64,
     ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
@@ -269,17 +274,20 @@ pub struct Pd7 {
     pub grp: Option<super::ps58_pd7grp::G58>,
     /// dip62k: the value-list variants (off without --presend-live-pd7v-list)
     pub v: super::ps62k::V62,
+    /// dip62m: the SPLIT / DEVX kinds (off without their list flags)
+    pub m: super::ps62m::M62,
 }
 
 impl Pd7 {
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
     /// dip62k: a live position's slot timer: PD7's own (`exit_live`), a variant's fixed one
-    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v => p7::V_EXIT[v as usize - 1] } }
+    /// dip62m: a SPLIT / DEVX position's own hot key
+    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v @ (1 | 2) => p7::V_EXIT[v as usize - 1], v => self.m.exit[arbx::predl7m::ix(v)] } }
     /// dip62k: window `w`'s variant (0 = v1 / not a PD7 window)
     pub fn var_of(&self, w: u64) -> u8 { self.ids.get(&w).map_or(0, |x| x.3) }
     /// dip62k: the armed live windows of variant `var`
     pub fn live_ids_of(&self, var: u8) -> Vec<u64> { self.wins.iter().filter(|(_, w)| w.var == var).map(|(id, _)| *id).collect() }
-    fn note_id(&mut self, id: u64, holder: Pk, arm_slot: u64, size: u64, var: u8) {
+    pub(super) fn note_id(&mut self, id: u64, holder: Pk, arm_slot: u64, size: u64, var: u8) {
         self.ids.insert(id, (holder, arm_slot, size, var)); self.ids_q.push_back(id);
         while self.ids_q.len() > IDS { if let Some(o) = self.ids_q.pop_front() { self.ids.remove(&o); } }
     }
@@ -319,7 +327,7 @@ impl Pd7 {
             _ => None,
         };
         Pd7 { cfg: cfg.clone(), mode: Mode::Log, core, wins: FxHashMap::default(), by_key: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), notes: FxHashMap::default(),
-            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), size_live: cfg.size, size_cap: SIZE_MAX, loaded, hist_last, grp: None, v: super::ps62k::V62::new(vcfg, cfg.size) }
+            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), size_live: cfg.size, size_cap: SIZE_MAX, loaded, hist_last, grp: None, v: super::ps62k::V62::new(vcfg, cfg.size), m: super::ps62m::M62::new(&super::ps62m::MCfg::default()) }
     }
 
     fn save(&mut self, slot: u64) {
@@ -337,6 +345,8 @@ impl Pd7 {
     pub(super) fn end(&mut self, id: u64, why: &'static str) -> Option<serde_json::Value> {
         let w = self.wins.remove(&id)?;
         if self.by_key.get(&(w.mint, w.holder)) == Some(&id) { self.by_key.remove(&(w.mint, w.holder)); }
+        // dip62m: a SPLIT / DEVX window's end goes to its kind's counters; its record names the kind
+        if w.var >= arbx::predl7m::SPLIT { return Some(self.m.end(id, &w, why)); }
         // dip62k: a variant window's end goes to its own counters; its record names the variant
         if w.var != 0 {
             let s = &mut self.v.st[w.var as usize - 1];
@@ -401,6 +411,8 @@ impl PsLive {
         self.g58_start();
         // dip62k: the value list and the variants' start records (nothing without the list flag)
         self.v62_start();
+        // dip62m: the SPLIT / DEVX lists and start records (nothing without their list flags)
+        self.m62_start();
         let Some(d) = self.pd7.as_mut() else { return };
         d.ctl = self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now()));
         d.size_cap = self.cfg.size_cap;
@@ -449,6 +461,12 @@ impl PsLive {
             let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
             let gv = match &bytes { Ok(b) => super::ps62k::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62k::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
             self.v62_ctl_apply(gv, &path);
+        }
+        // dip62m: "split" / "devx" and their size / exit keys (only with a list flag; a missing file = no keys)
+        if self.m62_on() {
+            let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
+            let gm = match &bytes { Ok(b) => super::ps62m::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62m::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
+            self.m62_ctl_apply(gm, &path);
         }
         // dip62i: "pd7_rival" / "pd7_rival_max" (only with its flag: rv62_ctl_apply does nothing otherwise; a missing file = no keys)
         if self.d62i.cfg.on {
@@ -534,6 +552,8 @@ impl PsLive {
             let ids: Vec<u64> = d.live_ids_of(0);
             for id in ids { self.disarm(id, "predl7_mode"); }
         }
+        // dip62m: the rule's feed stops with "off": the SPLIT / DEVX windows go with it (nothing without their flags)
+        if m == Mode::Off { self.m62_pd7_off(); }
         if m == Mode::Off { if let Some(d) = self.pd7.as_mut() { let s = d.clock; d.save(s); } }
     }
 
@@ -551,6 +571,8 @@ impl PsLive {
             if !d.wins.is_empty() {
                 let mut g = self.sh.wins.lock().unwrap();
                 for (id, w) in d.wins.iter() {
+                    // dip62m: a SPLIT / DEVX window's reference and ceiling are its own rule's (m62_clock below)
+                    if w.var >= arbx::predl7m::SPLIT { continue; }
                     let Some((vs, bal)) = d.core.latest(&w.mint, &w.holder) else { continue };
                     if let Some(p) = g.iter_mut().find(|s| s.id == *id).and_then(|s| s.pd7.as_mut()) {
                         p.ref_vsol = vs; p.bal = bal;
@@ -561,6 +583,9 @@ impl PsLive {
             }
         }
         d.core.clock(a.slot);
+        // dip62m: a new slot: the SPLIT / DEVX windows' verdicts, first sends, ends and papers (nothing without their flags)
+        if new_slot && d.m.any() { self.m62_clock(a.slot, launch_of, reactive_open); }
+        let Some(d) = self.pd7.as_mut() else { return };
         // dip58: a new slot: the group-risk gate's verdict of every armed live window again (nothing with its flag off)
         if new_slot && d.grp.is_some() { self.g58_slot(a.slot); }
         let Some(d) = self.pd7.as_mut() else { return };
@@ -573,14 +598,21 @@ impl PsLive {
             let evs = {
                 let Some(d) = self.pd7.as_mut() else { return };
                 // our own buys and sells move the curve; the rule learns nothing else from them
-                if e.user == user { d.core.curve_only(&e.mint, a.slot, e.vsol as f64); continue; }
+                if e.user == user {
+                    d.core.curve_only(&e.mint, a.slot, e.vsol as f64);
+                    // dip62m: the same for its windows (nothing without their flags)
+                    if d.m.any() { d.m.core.curve(&e.mint, e.vsol as f64, e.vtok, arbx::presend::fee_rate(e.fbps, e.cbps), a.slot, x.index as u32); }
+                    continue;
+                }
                 d.core.trade(&p7::Tr { s: a.slot, i: x.index as u32, bt: a.t_rx / 1_000_000_000, mint: e.mint, user: e.user, buy: e.buy, sol: e.sol as f64, tok: e.tok as f64, vsol: e.vsol as f64,
                     plain: single && payer == Some(e.user), sig: p7::Sig::Raw(&a.tx.sig) });
-                if d.core.ev.is_empty() { continue; }
-                d.core.take()
+                // dip62m: with its kinds on the trade goes on to them below (off: dip62l's `continue`)
+                if d.core.ev.is_empty() { if d.m.any() { Vec::new() } else { continue; } } else { d.core.take() }
             };
             let cur = (e.vsol, e.vtok, arbx::presend::fee_rate(e.fbps, e.cbps), (a.slot, x.index as u32, j as i32), a.t_rx);
             for ev in evs { self.pd7_event(ev, cur, launch_of, reactive_open); }
+            // dip62m: the SPLIT / DEVX rules on this trade, after PD7 and its variants decided on it (nothing without their flags)
+            self.m62_trade(a, x, e, launch_of, reactive_open);
         }
         self.pd7_flush();
     }
@@ -630,6 +662,14 @@ impl PsLive {
 
     /// what keeps a LIVE predl7 window from arming now (each a global rule of the probe; None: it may arm)
     fn pd7_live_block(&mut self, mint: &Pk, holder: &Pk, bal: f64, launch: Option<&Launch>, reactive_open: &dyn Fn(&Pk) -> bool) -> Option<&'static str> {
+        self.pd7_live_block_k(mint, holder, bal, launch, reactive_open, 0)
+    }
+    /// dip62m: the same rules for a window of kind `kind` (0..2: PD7 and its variants, exactly as before; 3 split / 4 devx: never
+    /// without the on-chain holder check, and DEVX's blocklist rule does not count the dev wallet itself)
+    pub(super) fn pd7_live_block_k(&mut self, mint: &Pk, holder: &Pk, bal: f64, launch: Option<&Launch>, reactive_open: &dyn Fn(&Pk) -> bool, kind: u8) -> Option<&'static str> {
+        let m62 = kind >= arbx::predl7m::SPLIT;
+        // dip62m: a SPLIT / DEVX try's holder check IS its condition: never a live window in an unguarded run
+        if m62 && self.pd7.as_ref().is_some_and(|d| d.cfg.unguarded) { return Some("m62_unguarded"); }
         // the pause window / manual pause (counted "pause_window" as every arm kind)
         if self.paused47() { return Some("pause_window"); }
         if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { return Some("stopped"); }
@@ -647,9 +687,11 @@ impl PsLive {
         // the cap: one predl7 position
         if self.pd7.as_ref().is_some_and(|d| self.pos.values().any(|p| d.is_win(p.w))) { return Some("predl7_cap"); }
         // the wallet blocklist (its arm-time rule in "live": the holder or a listed holder >= the threshold, the launcher)
-        if self.bl.is_some() && self.d43.g.blocklist_arm && self.bl_hit(mint, holder, "whale", Some(bal as i64)).is_some() { return Some("blocklist"); }
+        // dip62m: a DEVX window is not blocked because the DEV ITSELF is listed (as the holder / as the launcher); anything else listed blocks
+        if kind == arbx::predl7m::DEVX { if self.bl.is_some() && self.d43.g.blocklist_arm && self.bl_hit_except(mint, holder).is_some() { return Some("blocklist"); } }
+        else if self.bl.is_some() && self.d43.g.blocklist_arm && self.bl_hit(mint, holder, "whale", Some(bal as i64)).is_some() { return Some("blocklist"); }
         // the holder check needs the holder's real token account, holding the position the rule sees (>= 90% of it)
-        if !self.pd7.as_ref().is_some_and(|d| d.cfg.unguarded) && self.pd7_acct(mint, holder, bal).is_none() { return Some("predl7_no_account"); }
+        if (m62 || !self.pd7.as_ref().is_some_and(|d| d.cfg.unguarded)) && self.pd7_acct(mint, holder, bal).is_none() { return Some("predl7_no_account"); }
         None
     }
 
@@ -747,7 +789,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp, rv, var: a.var }), mh1: None, bt: None, wf1: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp, rv, var: a.var, m: None }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
@@ -814,6 +856,8 @@ impl PsLive {
         self.pd7_ctl_check(false);
         // dip62k: the value list file (re-read when it changes; nothing without the flag)
         self.v62_list_check(false);
+        // dip62m: the SPLIT / DEVX list files (the same; nothing without their flags)
+        self.m62_list_check(false);
         let Some(d) = self.pd7.as_mut() else { return };
         let open = self.pos.values().any(|p| d.ids.contains_key(&p.w));
         if d.cap.load(Ordering::Relaxed) != open { d.cap.store(open, Ordering::Relaxed); }
@@ -841,6 +885,8 @@ impl PsLive {
         if self.pd7.as_ref().is_some_and(|d| d.mode != Mode::Off) {
             if let Some(d) = self.pd7.as_mut() { d.core.finish(); }
             self.pd7_flush();
+            // dip62m: its windows' and papers' records (nothing without their flags)
+            self.m62_flush_end();
         }
         let fail_fee = self.cfg.fail_fee();
         // dip58: the group-risk gate's counters (None with its flag off: dip57's end record)
