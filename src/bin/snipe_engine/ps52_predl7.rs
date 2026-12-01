@@ -262,7 +262,7 @@ pub struct Pd7 {
     notes: FxHashMap<(Pk, Pk), Note>,
     pub(super) cap: Arc<AtomicBool>,
     /// the executed feed's slot clock; the feed's first slot (the list's gap to it)
-    clock: u64, first_slot: u64,
+    pub(super) clock: u64, first_slot: u64,
     ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     saved: u64,
     saver: Option<crossbeam_channel::Sender<SaveMsg>>,

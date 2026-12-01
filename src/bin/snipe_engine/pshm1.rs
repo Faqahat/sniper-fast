@@ -82,13 +82,25 @@ pub const FILE_CHECK: Duration = Duration::from_secs(10);
 
 /// a numeric hot key: its name, range, whether it is an integer
 pub struct PKey { pub name: &'static str, pub lo: f64, pub hi: f64, pub int: bool }
-pub const NP: usize = 12;
+pub const NP: usize = 16;
 pub const PKEYS: [PKey; NP] = [
     PKey { name: "hm1_cut", lo: 0.0, hi: 0.05, int: false }, PKey { name: "hm1_curve_min", lo: 31.0, hi: 100.0, int: false }, PKey { name: "hm1_curve_max", lo: 31.0, hi: 100.0, int: false },
     PKey { name: "hm1_bag_curve", lo: 0.5, hi: 0.97, int: false }, PKey { name: "hm1_holders", lo: 1.0, hi: 4.0, int: true }, PKey { name: "hm1_sold", lo: 0.5, hi: 0.99, int: false },
     PKey { name: "hm1_k", lo: 1.0, hi: 50.0, int: true }, PKey { name: "hm1_max_pos", lo: 1.0, hi: 4.0, int: true }, PKey { name: "hm1_max_tok", lo: 1.0, hi: 10.0, int: true },
     PKey { name: "hm1_max_fills", lo: 1.0, hi: 100_000.0, int: true }, PKey { name: "hm1_fee_budget", lo: 0.001, hi: 10.0, int: false }, PKey { name: "hm1_loss_cap", lo: 0.001, hi: 10.0, int: false },
+    // dip62o: the holder read's knobs
+    PKey { name: "hm1_snap_slots", lo: 1.0, hi: 3000.0, int: true }, PKey { name: "hm1_bag_share", lo: 0.5, hi: 1.0, int: false }, PKey { name: "hm1_read_ms", lo: 20.0, hi: 5000.0, int: true }, PKey { name: "hm1_read_rps", lo: 0.1, hi: 20.0, int: false },
 ];
+pub const P_SNAP: usize = 12;
+pub const P_SHARE: usize = 13;
+pub const P_RMS: usize = 14;
+pub const P_RPS: usize = 15;
+/// "hm1_verify"
+pub const V_OFF: u8 = 0;
+pub const V_SNAP: u8 = 1;
+pub const V_READ: u8 = 2;
+/// an HM1 read is not started while this many largest-accounts reads are under way (the T2 / re-arm arms keep the rest of ps43::LARGEST_MAX)
+pub const READ_INFLIGHT: u64 = 4;
 pub const P_CUT: usize = 0;
 pub const P_K: usize = 6;
 pub const P_FILLS: usize = 9;
@@ -97,10 +109,10 @@ pub const P_LOSS: usize = 11;
 
 /// every rule number now (PKEYS order), the version, the allowed levels / windows
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Vals { pub num: [f64; NP], pub version: u8, pub levels: [bool; 3], pub windows: [bool; 2], /* the live interlock: a fresh RPC snapshot must show the holder */ pub verify: bool }
+pub struct Vals { pub num: [f64; NP], pub version: u8, pub levels: [bool; 3], pub windows: [bool; 2], /* the live interlock (V_OFF / V_SNAP / V_READ) */ pub verify: u8 }
 impl Vals {
     /// the frozen setting (out/FROZEN.txt, primary "A") with `k` tries per slot
-    pub fn start(k: u32) -> Vals { Vals { num: [h1::CUT_A, 31.0, 100.0, 0.97, 4.0, 0.5, k as f64, 1.0, 3.0, 30.0, 0.30, 0.30], version: b'A', levels: [true; 3], windows: [true; 2], verify: true } }
+    pub fn start(k: u32) -> Vals { Vals { num: [h1::CUT_A, 31.0, 100.0, 0.97, 4.0, 0.5, k as f64, 1.0, 3.0, 30.0, 0.30, 0.30, SNAP_SLOTS as f64, 0.90, 400.0, 1.0], version: b'A', levels: [true; 3], windows: [true; 2], verify: V_READ } }
     pub fn cut_of(version: u8) -> f64 { if version == b'B' { h1::CUT_B } else { h1::CUT_A } }
     /// the rule's parameters at live size `size` (lamports) and the run's failed-try fee (lamports)
     pub fn params(&self, size: u64, fail_fee: u64) -> h1::Params {
@@ -110,7 +122,7 @@ impl Vals {
     }
     pub fn pjson(i: usize, v: f64) -> serde_json::Value { if PKEYS[i].int { (v as i64).into() } else { v.into() } }
     pub fn levels_json(&self) -> serde_json::Value { h1::LEVELS.iter().zip(self.levels).filter(|x| x.1).map(|x| *x.0).collect::<Vec<f64>>().into() }
-    pub fn verify_s(&self) -> &'static str { if self.verify { "snapshot" } else { "off" } }
+    pub fn verify_s(&self) -> &'static str { ["off", "snapshot", "read"][self.verify as usize] }
     pub fn windows_json(&self) -> serde_json::Value { h1::WINDOWS.iter().zip(self.windows).filter(|x| x.1).map(|x| *x.0).collect::<Vec<u64>>().into() }
     pub fn json(&self) -> serde_json::Value {
         let mut j = serde_json::Map::new();
@@ -174,7 +186,7 @@ impl HCfg {
 
 /// the control file's keys (pure). Err: not a JSON object (nothing changes)
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: Kv<Mode>, pub size: Kv<u64>, pub exit: Kv<u64>, pub par: [Kv<f64>; NP], pub version: Kv<u8>, pub levels: Kv<[bool; 3]>, pub windows: Kv<[bool; 2]>, pub verify: Kv<bool>, pub errs: Vec<(&'static str, String)> }
+pub struct Ctl { pub mode: Kv<Mode>, pub size: Kv<u64>, pub exit: Kv<u64>, pub par: [Kv<f64>; NP], pub version: Kv<u8>, pub levels: Kv<[bool; 3]>, pub windows: Kv<[bool; 2]>, pub verify: Kv<u8>, pub errs: Vec<(&'static str, String)> }
 pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
@@ -194,7 +206,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     if let Some(x) = get(KEY_EXIT) { c.exit = match x.as_u64().filter(|n| (1..=EXIT_MAX).contains(n)) { Some(n) => Kv::Val(n), None => { c.errs.push((KEY_EXIT, format!("\"{KEY_EXIT}\": {x} (an integer 1..{EXIT_MAX})"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_VERSION) { c.version = match x.as_str() { Some("A") => Kv::Val(b'A'), Some("B") => Kv::Val(b'B'), _ => { c.errs.push((KEY_VERSION, format!("\"{KEY_VERSION}\": {x} (\"A\" | \"B\")"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_LEVELS) { c.levels = match set_parse(KEY_LEVELS, x, &h1::LEVELS) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((KEY_LEVELS, e)); Kv::Bad } }; }
-    if let Some(x) = get(KEY_VERIFY) { c.verify = match x.as_str() { Some("snapshot") => Kv::Val(true), Some("off") => Kv::Val(false), _ => { c.errs.push((KEY_VERIFY, format!("\"{KEY_VERIFY}\": {x} (\"snapshot\" | \"off\")"))); Kv::Bad } }; }
+    if let Some(x) = get(KEY_VERIFY) { c.verify = match x.as_str() { Some("snapshot") => Kv::Val(V_SNAP), Some("read") => Kv::Val(V_READ), Some("off") => Kv::Val(V_OFF), _ => { c.errs.push((KEY_VERIFY, format!("\"{KEY_VERIFY}\": {x} (\"read\" | \"snapshot\" | \"off\")"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_WINDOWS) { c.windows = match set_parse(KEY_WINDOWS, x, &[2.0, 8.0]) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((KEY_WINDOWS, e)); Kv::Bad } }; }
     Ok(c)
 }
@@ -273,7 +285,12 @@ fn worker(mut eng: h1::Engine, tap: crossbeam_channel::Receiver<arbx::feeds::Hm1
 }
 
 /// what an armed chain remembers for its records
-struct HNote { mode: Mode, mint: Pk, holder: Pk, went: bool, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, pos_other: Option<&'static str>, bl: bool, size_live: u64 }
+/// the holder proof of a chain: asked (a read is under way), or its answer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Proof { Wait, Whole, No(&'static str) }
+struct PendRead { cid: u64, holder: Pk, bag: f64, first_slot: u64, t_req: u64, at: Instant }
+
+struct HNote { proof: Proof, read: serde_json::Value, last: Option<h1::Item>, mode: Mode, mint: Pk, holder: Pk, went: bool, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, pos_other: Option<&'static str>, bl: bool, size_live: u64 }
 
 #[derive(Default)]
 pub struct HStats {
@@ -311,12 +328,16 @@ pub struct H1 {
     /// the worker's last counters: (its stats, tokens, holders, armed chains)
     pub wst: (h1::Stats, usize, usize, usize),
     last_drain: Instant,
+    /// dip62o: the holder reads under way (by token), the chains whose proof just came (their live window may arm at the next executed tx),
+    /// the rate cap's bucket, the counters: by result, answered reads, their latency (ms) sum / max
+    reads: FxHashMap<Pk, PendRead>, ready: Vec<u64>, bucket: (f64, Instant),
+    pub rd: FxHashMap<&'static str, u64>, pub rd_n: u64, pub rd_ms: f64, pub rd_max: f64, pub rd_lost: u64,
 }
 impl H1 {
     pub fn new(cfg: &HCfg) -> H1 {
         H1 { cfg: cfg.clone(), mode: if cfg.on() { Mode::Log } else { Mode::Off }, held: false, first_done: false, size: cfg.size, exit: EXIT_DEF, v: Vals::start(cfg.k), v0: Vals::start(cfg.k), run: None, notes: FxHashMap::default(),
             by_mint: FxHashMap::default(), st: HStats::default(), meta: [serde_json::Value::Null, serde_json::Value::Null], reloads: [0; 2], load_errs: [0; 2], loaded: false, ctl_changes: 0, ctl_errors: 0,
-            key_changes: FxHashMap::default(), key_refused: FxHashMap::default(), fills: 0, fee_failed: 0, realized: 0, latch: None, trips: 0, wst: Default::default(), last_drain: Instant::now() }
+            key_changes: FxHashMap::default(), key_refused: FxHashMap::default(), fills: 0, fee_failed: 0, realized: 0, latch: None, trips: 0, wst: Default::default(), last_drain: Instant::now(), reads: FxHashMap::default(), ready: Vec::new(), bucket: (1e9, Instant::now()), rd: FxHashMap::default(), rd_n: 0, rd_ms: 0.0, rd_max: 0.0, rd_lost: 0 }
     }
     pub fn on(&self) -> bool { self.cfg.on() }
     /// the preload was read and the worker runs
@@ -488,7 +509,7 @@ impl PsLive {
         if let Some(b) = budget { r["budget"] = b.into(); }
         self.rec(r);
         self.line(format!("  PRESEND LIVE LEDGER MODES dip62n: {}{}{}{}", ch.iter().map(|(k, a, b)| format!("{k} {a} -> {b}")).collect::<Vec<_>>().join(", "), path.map(|p| format!(" ({p})")).unwrap_or_default(),
-            if want == Mode::Live && was != Mode::Live { if nv.verify { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit; ONLY for a holder that a fresh RPC snapshot of the token shows whole (\"hm1_verify\": snapshot; else live_skip hm1_unverified)" } else { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit | \"hm1_verify\" is OFF: a holder that moved its tokens away outside a pump tx is NOT detected (its try is a plain dip buy)" } } else { "" },
+            if want == Mode::Live && was != Mode::Live { if nv.verify != V_OFF { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit; ONLY for a holder that chain data shows whole (\"hm1_verify\": read = a read at the arm, snapshot = one the book happens to hold)" } else { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit | \"hm1_verify\" is OFF: a holder that moved its tokens away outside a pump tx is NOT detected (its try is a plain dip buy)" } } else { "" },
             if ch.iter().any(|c| c.0 != KEY && c.0 != KEY_EXIT) { " | the rule's numbers hold for decisions made FROM NOW ON" } else { "" }));
     }
 
@@ -511,6 +532,18 @@ impl PsLive {
             self.hm1_test_feed(arbx::feeds::Hm1Tx { slot: a.slot, idx: x.index as u32, t_rx: a.t_rx, ok: true, payer, cup: None, trades: x.trades.clone(), creates: x.creates.clone(), mayhem: x.mayhem, ..Default::default() });
         }
         self.hm1_drain(Some((launch_of, reactive_open)));
+        // dip62o: the holder reads past their time; the chains whose proof just came: their live window arms now (the slots left)
+        self.hm1_read_sweep();
+        let ready = self.pd7.as_mut().map(|d| std::mem::take(&mut d.h.ready)).unwrap_or_default();
+        for cid in ready {
+            let Some(d) = self.pd7.as_ref() else { break };
+            let Some(n) = d.h.notes.get(&cid) else { continue };
+            if n.went || d.h.mode != Mode::Live || n.mode != Mode::Live || d.h.by_mint.get(&n.mint).is_none_or(|x| x.0 != cid) { continue; }
+            let Some(it) = n.last.clone() else { continue };
+            let slot = a.slot.max(it.dec.s + 1);
+            if slot > it.dec.last() { continue; }
+            self.hm1_go(&it, slot, launch_of, reactive_open);
+        }
         // a live window's holder sells: the tries built so far decide; the sender stops 30 ms later (PD7's "holder down" stop). The
         // next state's decision arms again if the model still wants the token
         if !x.ok { return; }
@@ -600,7 +633,8 @@ impl PsLive {
                     }
                 }
             } else if !n.went {
-                if let Some((launch_of, reactive_open)) = live { self.hm1_go(it, plan.slot, launch_of, reactive_open); }
+                if n.proof == Proof::Wait { if let Some(n) = d.h.notes.get_mut(&it.id) { n.last = Some(it.clone()); } }
+                else if let Some((launch_of, reactive_open)) = live { self.hm1_go(it, plan.slot, launch_of, reactive_open); }
             }
         }
     }
@@ -631,23 +665,109 @@ impl PsLive {
             if pos_other.is_some() { s.pos_other += 1; }
             if bl { s.bl += 1; }
             if d.h.notes.len() > 8192 { d.h.notes.clear(); }
-            d.h.notes.insert(it.id, HNote { mode, mint: dec.mint, holder: dec.holder, went: false, live_w: None, live_skip: None, other, pos_other, bl, size_live });
+            d.h.notes.insert(it.id, HNote { proof: Proof::Wait, read: serde_json::Value::Null, last: None, mode, mint: dec.mint, holder: dec.holder, went: false, live_w: None, live_skip: None, other, pos_other, bl, size_live });
             d.h.by_mint.insert(dec.mint, (it.id, 0));
         }
+        self.hm1_proof_start(it);
         self.line(format!("  PRESEND LIVE HM1 WOULD-ARM {} wallet {} holds {:.2}% of supply | curve {:.2} SOL | EV {:+.5} SOL (p2 {:.3} p8 {:.3} v {:+.4}) -> level {} window {} slots (send slots {}..{}) | {} tries/slot, {:.3} SOL | scored in {} us{}{}",
             b58(&dec.mint), &b58(&dec.holder)[..8], dec.bag / pl::SUPPLY * 100.0, dec.vref / 1e9, dec.ev, dec.sc.p2, dec.sc.p8, dec.sc.v[dec.r], h1::LEVELS[dec.r], dec.n, dec.s + 1, dec.last(), dec.k, sol(size_live), dec.us,
             if bl { " | the wallet is on the blocklist (no live window)" } else { "" }, if mode == Mode::Live { " | live" } else { " | log: nothing sent" }));
     }
 
+    /// dip62o THE HOLDER PROOF of a new chain (log and live alike: the shadow measures the reads). "off": none asked. "snapshot":
+    /// only a snapshot the true-balance book happens to hold (not older than hm1_snap_slots). "read": a largest-accounts read now,
+    /// through the T2 / re-arm arm's own reader (ps43 Cmd::Largest: --presend-live-tbal on, --presend-live-tbal-src largest), asynchronous:
+    /// its answer comes back to the main loop as any other (hm1_read_done). Rate cap hm1_read_rps (its own bucket) and never while
+    /// READ_INFLIGHT reads are under way: a capped read = no proof
+    fn hm1_proof_start(&mut self, it: &h1::Item) {
+        let dec = &it.dec;
+        let now = arbx::feeds::clock::now_ns();
+        let Some(d) = self.pd7.as_ref() else { return };
+        let (v, mode) = (d.h.v, d.h.mode);
+        let (max_age, share) = (v.num[P_SNAP] as u64, v.num[P_SHARE]);
+        let done = |me: &mut PsLive, proof: Proof, res: &'static str, src: &'static str| {
+            if let Some(d) = me.pd7.as_mut() {
+                *d.h.rd.entry(res).or_default() += 1;
+                if let Some(n) = d.h.notes.get_mut(&it.id) { n.proof = proof; n.read = serde_json::json!({"verify": v.verify_s(), "result": res, "src": src, "req_t": now, "slots_lost": 0}); }
+            }
+        };
+        if v.verify == V_OFF { if let Some(n) = self.pd7.as_mut().and_then(|d| d.h.notes.get_mut(&it.id)) { n.proof = Proof::Whole; } return; }
+        if v.verify == V_SNAP {
+            let fresh = self.tbook().is_some_and(|b| b.snap(&dec.mint).is_some_and(|s| s.0 + max_age >= dec.s));
+            let whole = fresh && self.tbook().is_some_and(|b| b.true_balance(&dec.mint, &dec.holder).is_some_and(|x| x as f64 >= share * dec.bag));
+            return if whole { done(self, Proof::Whole, "whole", "book") } else if fresh { done(self, Proof::No("hm1_moved"), "moved", "book") } else { done(self, Proof::No("hm1_unverified"), "none", "book") };
+        }
+        // "read"
+        if !self.cfg.c43.tbal_largest || self.d43.book.is_none() { return done(self, Proof::No("hm1_read_unavailable"), "unavailable", "read"); }
+        let d = self.pd7.as_mut().expect("on");
+        let rps = v.num[P_RPS];
+        let cap = rps.max(1.0);
+        d.h.bucket.0 = (d.h.bucket.0 + d.h.bucket.1.elapsed().as_secs_f64() * rps).min(cap);
+        d.h.bucket.1 = Instant::now();
+        if d.h.reads.contains_key(&dec.mint) || d.h.bucket.0 < 1.0 || ps43::LARGEST_INFLIGHT.load(Ordering::SeqCst) >= READ_INFLIGHT { return done(self, Proof::No("hm1_read_capped"), "capped", "read"); }
+        d.h.bucket.0 -= 1.0;
+        d.h.reads.insert(dec.mint, PendRead { cid: it.id, holder: dec.holder, bag: dec.bag, first_slot: dec.s + 1, t_req: now, at: Instant::now() });
+        if let Some(n) = d.h.notes.get_mut(&it.id) { n.last = Some(it.clone()); n.read = serde_json::json!({"verify": "read", "result": "pending", "src": "read", "req_t": now}); }
+        let _ = mode;
+        let curve = self.launches.get(&dec.mint).map_or([0u8; 32], |l| l.bonding_curve);
+        self.exec(Cmd::Largest(Box::new(ps43::LargestReq { w: 0, mint: dec.mint, curve, at: Instant::now() })));
+    }
+
+    /// a holder read ended (`res`): its record, the chain's proof, the counters; a "whole" chain arms live at the next executed tx
+    fn hm1_read_end(&mut self, mint: &Pk, res: &'static str, got: Option<u64>, ms: f64, answered: bool) {
+        let now = arbx::feeds::clock::now_ns();
+        let Some(d) = self.pd7.as_mut() else { return };
+        let Some(p) = d.h.reads.remove(mint) else { return };
+        let lost = d.clock.saturating_sub(p.first_slot);
+        *d.h.rd.entry(res).or_default() += 1;
+        if answered { d.h.rd_n += 1; d.h.rd_ms += ms; d.h.rd_max = d.h.rd_max.max(ms); }
+        let proof = if res == "whole" { Proof::Whole } else { Proof::No(match res { "moved" => "hm1_moved", "missing" => "hm1_moved", "timeout" => "hm1_read_timeout", _ => "hm1_read_error" }) };
+        let info = serde_json::json!({"verify": "read", "result": res, "src": "read", "req_t": p.t_req, "ans_t": now, "ms": (ms * 10.0).round() / 10.0, "slots_lost": lost,
+            "holder_now": got, "share": got.map(|g| (g as f64 / p.bag.max(1.0) * 1e4).round() / 1e4)});
+        let alive = d.h.notes.get_mut(&p.cid).map(|n| { n.proof = proof; n.read = info.clone(); n.mode });
+        if alive.is_some() { d.h.rd_lost += lost; d.h.ready.push(p.cid); }
+        let mut r = info;
+        r["ev"] = "presend_live_hm1_read".into(); r["id"] = p.cid.into(); r["mint"] = b58(mint).into(); r["holder"] = b58(&p.holder).into(); r["bag"] = p.bag.into();
+        r["mode"] = alive.map(|m| m.s()).into(); r["chain_ended"] = alive.is_none().into(); r["t"] = now.into();
+        self.rec(r);
+        if res != "whole" { self.line(format!("  PRESEND LIVE HM1 READ {} wallet {}: {res}{} ({ms:.0} ms): no live window", b58(mint), &b58(&p.holder)[..8], got.map(|g| format!(" (it holds {:.0}% of the bag)", g as f64 / p.bag.max(1.0) * 100.0)).unwrap_or_default())); }
+    }
+    /// the largest-accounts read's answer (ps43 largest_done; nothing unless HM1 asked for this token): the holder's accounts IN THE
+    /// READ'S OWN LIST decide (a holder not among the token's largest accounts no longer holds a bag of this size)
+    pub(super) fn hm1_read_done(&mut self, r: &ps43::LargestRes) {
+        let Some(d) = self.pd7.as_ref() else { return };
+        let Some(p) = d.h.reads.get(&r.req.mint) else { return };
+        let share = d.h.v.num[P_SHARE];
+        match &r.read {
+            Err(_) => self.hm1_read_end(&r.req.mint, "error", None, r.ms, true),
+            Ok((_, hold)) => {
+                let (have, sum) = hold.iter().filter(|h| h.0 == p.holder).fold((false, 0u64), |a, h| (true, a.1 + h.2));
+                let res = if !have { "missing" } else if sum as f64 >= share * p.bag { "whole" } else { "moved" };
+                self.hm1_read_end(&r.req.mint, res, have.then_some(sum), r.ms, true);
+            }
+        }
+    }
+    /// the reads older than hm1_read_ms: "timeout" (a later answer still goes into the book, never into a live window)
+    fn hm1_read_sweep(&mut self) {
+        let Some(d) = self.pd7.as_ref().filter(|d| !d.h.reads.is_empty()) else { return };
+        let ms = d.h.v.num[P_RMS];
+        let late: Vec<(Pk, f64)> = d.h.reads.iter().filter(|(_, p)| p.at.elapsed().as_secs_f64() * 1e3 >= ms).map(|(m, p)| (*m, p.at.elapsed().as_secs_f64() * 1e3)).collect();
+        for (m, el) in late { self.hm1_read_end(&m, "timeout", None, el, false); }
+    }
+    /// the tests: make every read under way `ms` older
+    #[cfg(test)]
+    pub(super) fn hm1_test_age_reads(&mut self, ms: u64) { if let Some(d) = self.pd7.as_mut() { for p in d.h.reads.values_mut() { p.at -= Duration::from_millis(ms); } } }
+
     /// THE FIRST SEND SLOT of a chain in live mode: a real window when no global rule blocks it
     fn hm1_go(&mut self, it: &h1::Item, slot: u64, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let dec = &it.dec;
         let launch = launch_of(&dec.mint);
-        // THE LIVE INTERLOCK ("hm1_verify": snapshot): the feeds carry no plain transfers, so only an RPC snapshot of the token in the
-        // true-balance book proves that the holder still holds its bag; without a fresh one there is no live window
-        let verify = self.pd7.as_ref().is_some_and(|d| d.h.v.verify);
-        let proven = !verify || self.tbook().is_some_and(|b| b.snap(&dec.mint).is_some_and(|s| s.0 + SNAP_SLOTS >= dec.s) && b.true_balance(&dec.mint, &dec.holder).is_some_and(|x| x as f64 >= 0.9 * dec.bag));
-        let (live_w, live_skip) = match if proven { self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) } else { Some("hm1_unverified") } {
+        // THE LIVE INTERLOCK ("hm1_verify"): the feeds carry no plain transfers, so only chain data proves that the holder still holds
+        // its bag: the chain's proof (hm1_proof_start: a read at the arm, a snapshot in the book, or none asked)
+        let proof = self.pd7.as_ref().and_then(|d| d.h.notes.get(&it.id)).map_or(Proof::No("hm1_unverified"), |n| n.proof);
+        let proven = proof == Proof::Whole;
+        let why_not = match proof { Proof::No(w) => w, _ => "hm1_unverified" };
+        let (live_w, live_skip) = match if proven { self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) } else { Some(why_not) } {
             Some(why) => (None, Some(why)),
             None => (Some(self.hm1_arm_live(it, launch.expect("checked: a launch refusal otherwise"))), None),
         };
@@ -661,6 +781,8 @@ impl PsLive {
         if let Some(w) = live_w { r["w"] = w.into(); }
         if let Some(w) = live_skip { r["live_skip"] = w.into(); }
         if bl { r["bl"] = true.into(); }
+        if let Some(x) = self.pd7.as_ref().and_then(|d| d.h.notes.get(&it.id)).map(|n| n.read.clone()).filter(|x| !x.is_null()) { r["read"] = x; }
+        r["slots_lost"] = slot.saturating_sub(dec.s + 1).into();
         self.rec(r);
         self.line(match (live_w, live_skip) {
             (Some(w), _) => format!("  PRESEND LIVE HM1 ARM w{w} {} wallet {} | ceiling {} raw | limit {:.3} SOL | until slot {}", b58(&dec.mint), &b58(&dec.holder)[..8], dec.ceiling(), dec.limit() / 1e9, dec.last()),
@@ -743,6 +865,7 @@ impl PsLive {
         if let Some(o) = note.other { j["armed_other"] = o.into(); }
         if let Some(o) = note.pos_other { j["pos_other"] = o.into(); }
         if note.bl { j["bl"] = true.into(); }
+        if !note.read.is_null() { j["read"] = note.read.clone(); }
         let (c1, c5) = (r.cell(0, 10).cloned(), r.cell(1, 10).cloned());
         let d1 = r.decs.last().expect("a chain has a decision");
         let l = format!("  PRESEND LIVE HM1 RESULT {} wallet {} {}: {} decision(s), {} sent slot(s) of {}, {tries} tries | score EV {:+.5} level {} window {} ({} us){}", b58(&note.mint), &b58(&note.holder)[..8], r.result, r.decs.len(),
@@ -795,6 +918,7 @@ impl PsLive {
     pub(super) fn hm1_tick(&mut self) {
         let Some(d) = self.pd7.as_ref().filter(|d| d.h.running()) else { return };
         if d.h.last_drain.elapsed() >= Duration::from_secs(2) { self.hm1_drain(None); }
+        self.hm1_read_sweep();
     }
 
     /// the run's end: the worker closes its chains and papers; their records
@@ -822,12 +946,13 @@ impl PsLive {
         let (h, s) = (&d.h, &d.h.st);
         let fee = self.cfg.fail_fee() as f64 / 1e9;
         let w = &h.wst;
-        format!(" | DIP62N HM1 {}{}{}: version {} cut {} | worker: slots {} txs {} (late {}, tap dropped {}) tokens {} holders {} states {} candidates {} | chains {} (armed now {}) decisions {} results {{{}}} | scoring per decision: mean {} us, max {} us; a slot's whole close in the worker: mean {} us, max {} us | would-send {} tries over {} of {} slots ({:.4} SOL) withheld {{{}}} | sales {} (in a sent slot {}; tries in flight {{{}}}) | paper row 10: 1-slot {} fills {:+.4} (x0.8 {:+.4}), without fresh-arm sales {} fills {:+.4} (x0.8 {:+.4}), 5-slot {} fills {:+.4} (x0.8 {:+.4}); a known bot ahead in {} of the 1-slot fills | overlap at the arm: windows {{{}}} positions {}{} | live windows {} fills {} skips {{{}}} ends {{{}}} | budgets: fills {}/{}, failed fees {:.4}/{} SOL, realized {:+.4} (cap -{}){}{}",
+        format!(" | DIP62N HM1 {}{}{}: version {} cut {} | worker: slots {} txs {} (late {}, tap dropped {}) tokens {} holders {} states {} candidates {} | chains {} (armed now {}) decisions {} results {{{}}} | scoring per decision: mean {} us, max {} us; a slot's whole close in the worker: mean {} us, max {} us | would-send {} tries over {} of {} slots ({:.4} SOL) withheld {{{}}} | sales {} (in a sent slot {}; tries in flight {{{}}}) | paper row 10: 1-slot {} fills {:+.4} (x0.8 {:+.4}), without fresh-arm sales {} fills {:+.4} (x0.8 {:+.4}), 5-slot {} fills {:+.4} (x0.8 {:+.4}); a known bot ahead in {} of the 1-slot fills | overlap at the arm: windows {{{}}} positions {}{} | live windows {} fills {} skips {{{}}} ends {{{}}} | holder proof \"{}\": {{{}}}, reads answered {} (mean {:.0} ms, max {:.0} ms), send slots lost waiting {} | budgets: fills {}/{}, failed fees {:.4}/{} SOL, realized {:+.4} (cap -{}){}{}",
             h.mode.s().to_uppercase(), if h.held { " (live HELD)" } else { "" }, if h.running() { "" } else { " NOT RUNNING" }, h.v.version as char, h.v.num[P_CUT],
             w.0.slots, w.0.txs, w.0.late, arbx::feeds::HM1_TAP_DROPPED.load(Ordering::Relaxed), w.1, w.2, w.0.states, w.0.cands, s.chains, w.3, s.decs, sorted(&s.results),
             if s.us_n > 0 { s.us_sum / s.us_n } else { 0 }, s.us_max, if w.0.slots > 0 { w.0.close_us / w.0.slots } else { 0 }, w.0.close_max, s.tries, s.sent_slots, s.slots, s.tries as f64 * fee, sorted(&s.withheld), s.sales, s.sales_sent, sorted(&s.flight),
             s.paper_n[0], s.paper[0][0], s.paper[0][1], s.nofresh_n[0], s.nofresh[0][0], s.nofresh[0][1], s.paper_n[1], s.paper[1][0], s.paper[1][1], s.riv_fills, sorted(&s.other), s.pos_other,
             if s.bl > 0 { format!(", wallet on the blocklist {}", s.bl) } else { String::new() }, s.live_windows, s.live_fills, sorted(&s.live_skips), sorted(&s.live_ends),
+            h.v.verify_s(), sorted(&h.rd), h.rd_n, if h.rd_n > 0 { h.rd_ms / h.rd_n as f64 } else { 0.0 }, h.rd_max, h.rd_lost,
             h.fills, h.v.num[P_FILLS] as u64, h.fee_failed as f64 / 1e9, h.v.num[P_FEE], h.realized as f64 / 1e9, h.v.num[P_LOSS], h.latch.map(|l| format!(" | BUDGET REACHED: {l}")).unwrap_or_default(),
             if h.ctl_errors > 0 { format!(" (control errors {})", h.ctl_errors) } else { String::new() })
     }
@@ -850,6 +975,7 @@ impl PsLive {
         j["live"] = serde_json::json!({"overlap": {"armed_other": map_json(&s.other), "pos_other": s.pos_other, "blocklisted_wallet": s.bl},
             "windows": s.live_windows, "fills": s.live_fills, "skips": map_json(&s.live_skips), "ends": map_json(&s.live_ends),
             "budget": {"fills": h.fills, "fee_failed": h.fee_failed, "realized": h.realized, "latch": h.latch, "trips": h.trips}});
+        j["holder_proof"] = serde_json::json!({"verify": h.v.verify_s(), "results": map_json(&h.rd), "reads_answered": h.rd_n, "ms_mean": if h.rd_n > 0 { h.rd_ms / h.rd_n as f64 } else { 0.0 }, "ms_max": h.rd_max, "slots_lost": h.rd_lost, "pending": h.reads.len()});
         Some(j)
     }
 }

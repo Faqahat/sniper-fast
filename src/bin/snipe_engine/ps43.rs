@@ -1012,6 +1012,8 @@ impl PsLive {
             }
         }
         self.rec(rec);
+        // dip62o: HM1's holder read on this token, if it asked for one (nothing otherwise)
+        self.hm1_read_done(&r);
     }
 }
 

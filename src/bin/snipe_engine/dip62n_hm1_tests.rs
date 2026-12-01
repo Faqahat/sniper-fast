@@ -553,15 +553,15 @@ fn dip62n_hm1_flags() {
 #[test]
 fn dip62n_hm1_keys_parse() {
     assert_eq!(PKEYS.len(), NP);
-    assert_eq!(PKEYS.iter().map(|k| k.name).collect::<Vec<_>>(), ["hm1_cut", "hm1_curve_min", "hm1_curve_max", "hm1_bag_curve", "hm1_holders", "hm1_sold", "hm1_k", "hm1_max_pos", "hm1_max_tok", "hm1_max_fills", "hm1_fee_budget", "hm1_loss_cap"]);
+    assert_eq!(PKEYS.iter().map(|k| k.name).collect::<Vec<_>>(), ["hm1_cut", "hm1_curve_min", "hm1_curve_max", "hm1_bag_curve", "hm1_holders", "hm1_sold", "hm1_k", "hm1_max_pos", "hm1_max_tok", "hm1_max_fills", "hm1_fee_budget", "hm1_loss_cap", "hm1_snap_slots", "hm1_bag_share", "hm1_read_ms", "hm1_read_rps"]);
     // the start values = the frozen setting (out/FROZEN.txt primary "A": cut 2e-4, 4 tries, 1 position, 3 tokens per slot)
     let v = Vals::start(4);
-    assert_eq!(v.num, [2e-4, 31.0, 100.0, 0.97, 4.0, 0.5, 4.0, 1.0, 3.0, 30.0, 0.30, 0.30]);
-    assert_eq!((v.version, v.levels, v.windows, v.verify, Vals::cut_of(b'A'), Vals::cut_of(b'B')), (b'A', [true; 3], [true; 2], true, 2e-4, 6e-4));
+    assert_eq!(v.num, [2e-4, 31.0, 100.0, 0.97, 4.0, 0.5, 4.0, 1.0, 3.0, 30.0, 0.30, 0.30, 150.0, 0.90, 400.0, 1.0]);
+    assert_eq!((v.version, v.levels, v.windows, v.verify, Vals::cut_of(b'A'), Vals::cut_of(b'B')), (b'A', [true; 3], [true; 2], pshm1::V_READ, 2e-4, 6e-4));
     let p = v.params(250_000_000, 9_400);
     assert_eq!(p, h1::Params { size: 0.25, ..h1::Params::DEFAULT });
     assert_eq!(v.json(), serde_json::json!({"hm1_cut": 2e-4, "hm1_curve_min": 31.0, "hm1_curve_max": 100.0, "hm1_bag_curve": 0.97, "hm1_holders": 4, "hm1_sold": 0.5, "hm1_k": 4, "hm1_max_pos": 1, "hm1_max_tok": 3,
-        "hm1_max_fills": 30, "hm1_fee_budget": 0.3, "hm1_loss_cap": 0.3, "hm1_version": "A", "hm1_levels": [0.97, 0.94, 0.90], "hm1_windows": [2, 8], "hm1_verify": "snapshot"}));
+        "hm1_max_fills": 30, "hm1_fee_budget": 0.3, "hm1_loss_cap": 0.3, "hm1_version": "A", "hm1_levels": [0.97, 0.94, 0.90], "hm1_windows": [2, 8], "hm1_verify": "read", "hm1_snap_slots": 150, "hm1_bag_share": 0.9, "hm1_read_ms": 400, "hm1_read_rps": 1.0}));
     // every numeric key: its range ends pass, just outside fails, an integer key refuses a fraction, every key refuses a string
     for (i, k) in PKEYS.iter().enumerate() {
         let one = |x: serde_json::Value| h_parse(serde_json::json!({k.name: x}).to_string().as_bytes(), S).unwrap();
@@ -576,8 +576,9 @@ fn dip62n_hm1_keys_parse() {
     let c = h_parse(br#"{"hm1": "live", "hm1_size": 0.25, "hm1_exit_slots": 3, "hm1_version": "B", "hm1_levels": [0.94, 0.9], "hm1_windows": [8]}"#, S).unwrap();
     assert_eq!((c.mode, c.size, c.exit, c.version, c.levels, c.windows, c.errs.len()), (Kv::Val(Mode::Live), Kv::Val(250_000_000), Kv::Val(3), Kv::Val(b'B'), Kv::Val([false, true, true]), Kv::Val([false, true]), 0));
     let c = h_parse(br#"{"hm1": "off", "hm1_levels": [0.97], "hm1_windows": [2, 8], "hm1_verify": "off"}"#, S).unwrap();
-    assert_eq!((c.mode, c.levels, c.windows, c.verify), (Kv::Val(Mode::Off), Kv::Val([true, false, false]), Kv::Val([true, true]), Kv::Val(false)));
-    assert_eq!((h_parse(br#"{"hm1_verify": "snapshot"}"#, S).unwrap().verify, h_parse(b"{}", S).unwrap().verify), (Kv::Val(true), Kv::Absent));
+    assert_eq!((c.mode, c.levels, c.windows, c.verify), (Kv::Val(Mode::Off), Kv::Val([true, false, false]), Kv::Val([true, true]), Kv::Val(pshm1::V_OFF)));
+    assert_eq!((h_parse(br#"{"hm1_verify": "snapshot"}"#, S).unwrap().verify, h_parse(b"{}", S).unwrap().verify), (Kv::Val(pshm1::V_SNAP), Kv::Absent));
+    assert_eq!(h_parse(br#"{"hm1_verify": "read"}"#, S).unwrap().verify, Kv::Val(pshm1::V_READ));
     // refused: a mode that is none, a size above --max-sol (1 SOL in the tests) / 0, exit 0 / 41, a version that is none, a level /
     // a window the model has no model for, an empty list, a value twice, not a list
     let bad = |s: &str, key: &str| { let c = h_parse(s.as_bytes(), S).unwrap(); assert!(c.errs.len() == 1 && c.errs[0].0 == key, "{s}: {:?}", c.errs); };
@@ -683,7 +684,7 @@ fn dip62n_hm1_off_is_dip62m() {
     let (fa, mut fb) = (a.p.fs_map(), b.p.fs_map());
     assert!(fa.keys().all(|k| !k.starts_with("hm1")), "{fa:?}");
     let own: Vec<String> = fb.keys().filter(|k| k.starts_with("hm1")).cloned().collect();
-    assert_eq!(own.len(), 19, "mode, size, exit, version, levels, windows, verify and the 12 numbers: {own:?}");
+    assert_eq!(own.len(), 23, "mode, size, exit, version, levels, windows, verify and the 16 numbers: {own:?}");
     for k in &own { fb.remove(k); }
     assert_eq!(fa, fb, "without its keys the filter state (and so its hash) is the no-flag run's");
     assert!(!a.p.status().contains("DIP62N") && b.p.status().contains("DIP62N HM1 LOG"));
@@ -917,8 +918,8 @@ fn dip62n_hm1_live_safeties_and_blocklist() {
     // THE LIVE INTERLOCK (the default, "hm1_verify": snapshot): without a fresh RPC snapshot of the token in the true-balance book
     // there is NO live window ("hm1_unverified"; the shadow goes on); with one that shows the holder whole, the window arms; with
     // one that shows it EMPTY (it moved its tokens away outside a pump tx: the feeds never saw it), none
-    ctl(&mut c, r#"{"hm1": "live"}"#);
-    assert!(hst(&mut c).v.verify && c.lines.iter().any(|l| l.contains("LEDGER MODES dip62n: hm1_verify \"off\" -> \"snapshot\"")), "{:?}", c.lines.last());
+    ctl(&mut c, r#"{"hm1": "live", "hm1_verify": "snapshot"}"#);
+    assert!(hst(&mut c).v.verify == pshm1::V_SNAP && c.lines.iter().any(|l| l.contains("LEDGER MODES dip62n: hm1_verify \"off\" -> \"snapshot\"")), "{:?}", c.lines.last());
     let (t5, tok5) = htoken(&mut c, 5, 5000, w(0x65));
     c.clock(5011);
     let g = c.ev("presend_live_hm1_go");
@@ -938,7 +939,7 @@ fn dip62n_hm1_live_safeties_and_blocklist() {
     let e = tk7.buy(w(0x67), 33 * S / 10); c.tx(7010, 50, vec![e], vec![]);
     c.p.d43.book.as_mut().unwrap().snapshot(tk7.mint, tk7.launch.bonding_curve, &[(w(0xE0), 5)], 7010, 1);
     c.clock(7011);
-    assert_eq!(c.ev("presend_live_hm1_go").last().unwrap()["live_skip"].as_str(), Some("hm1_unverified"), "the snapshot does not show the holder: it holds nothing on chain");
+    assert_eq!(c.ev("presend_live_hm1_go").last().unwrap()["live_skip"].as_str(), Some("hm1_moved"), "the snapshot does not show the holder: it holds nothing on chain");
     // a snapshot older than 150 slots at the deciding state proves nothing
     let mut tk8 = Tk::new(8);
     c.launches.push(tk8.launch.clone());
@@ -951,7 +952,7 @@ fn dip62n_hm1_live_safeties_and_blocklist() {
     let g8: Vec<serde_json::Value> = c.ev("presend_live_hm1_go").into_iter().filter(|g| g["mint"] == b58(&tk8.mint)).collect();
     assert_eq!((g8.len(), g8[0]["w"].is_u64(), g8[1]["arm_slot"].as_u64(), g8[1]["live_skip"].as_str()), (2, true, Some(8200), Some("hm1_unverified")), "{g8:?}");
     let _ = tok5;
-    assert!(c.p.status().contains("hm1_unverified 3"), "{}", c.p.status());
+    assert!(c.p.status().contains("hm1_moved 1, hm1_unverified 2"), "{}", c.p.status());
     // "predl7": off: the live window ends, the arm's plans are dropped (no record) until it is back
     c.mode(Mode::Off);
     assert!(c.p.armed.is_empty());
@@ -1034,6 +1035,118 @@ fn dip62n_hm1_preload_reload() {
     mj["selftest"][0]["y"][0] = 0.123.into();
     assert!(pshm1::reload(&mut e, "model", &serde_json::to_vec(&mj).unwrap()).unwrap_err().as_str().unwrap().contains("self-test differs"));
     assert_eq!((e.feat.hist.ch.len(), e.model.score(&x).v[1]), (2, 0.02));
+    rm(&hf);
+}
+
+/// dip62o THE HOLDER READ AT THE ARM ("hm1_verify": "read", the default): a new chain asks the T2 arm's own largest-accounts reader
+/// (asynchronous); the live window arms only when the answer shows the holder with >= 90% of its bag, for the slots that are left;
+/// moved / missing / error / timeout / capped: no live window, a record; in LOG the read is made and recorded, nothing is sent
+#[test]
+fn dip62o_hm1_read_at_arm() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let hf = hfile("read", &[]);
+    let mut base = GUARDED.to_vec(); base.extend(["--presend-live-tbal-src", "largest"]);
+    let mut c = Ctx::with(cfg(&hflags(&base, &hf, &[])).unwrap().unwrap());
+    assert_eq!((hst(&mut c).v.verify, hst(&mut c).v.num[12..].to_vec()), (pshm1::V_READ, vec![150.0, 0.9, 400.0, 1.0]), "the defaults: read, 150 slots, 90%, 400 ms, 1 read / s");
+    ctl(&mut c, r#"{"hm1": "log", "hm1_read_rps": 20}"#);
+    ctl(&mut c, r#"{"hm1": "live", "hm1_read_rps": 20}"#);
+    let asked = |c: &mut Ctx, m: &Pk| { let n = c.cmds.iter().filter(|x| matches!(x, Cmd::Largest(q) if q.mint == *m)).count(); c.cmds.clear(); n };
+    let answer = |c: &mut Ctx, tk: &Tk, read: std::result::Result<Vec<(Pk, u64)>, String>, ms: f64| {
+        let req = ps43::LargestReq { w: 0, mint: tk.mint, curve: tk.launch.bonding_curve, at: Instant::now() };
+        c.p.largest_done(ps43::LargestRes { req, read: read.map(|v| (1, v.into_iter().map(|(o, a)| (o, tacct(&o, &tk.mint), a)).collect())), ms }); c.pump();
+    };
+    let go = |c: &Ctx, tk: &Tk| c.ev("presend_live_hm1_go").into_iter().filter(|g| g["mint"] == b58(&tk.mint)).collect::<Vec<_>>();
+    let rd = |c: &Ctx, tk: &Tk| c.ev("presend_live_hm1_read").into_iter().rfind(|g| g["mint"] == b58(&tk.mint)).unwrap();
+    // WHOLE: the arm asks; nothing is armed while the answer is out; the answer (5 ms) arms the window at the next executed tx
+    let h = w(0x61);
+    let (t1, tok) = htoken(&mut c, 1, 1000, h);
+    c.clock(1011);
+    assert_eq!((asked(&mut c, &t1.mint), go(&c, &t1).len(), c.p.armed.contains_key(&t1.mint), c.ev("presend_live_hm1_arm").len()), (1, 0, false, 1));
+    answer(&mut c, &t1, Ok(vec![(w(0xE0), 5), (h, tok)]), 5.0);
+    assert!(go(&c, &t1).is_empty(), "the window arms from the main loop's next executed tx");
+    c.clock(1012);
+    let g = go(&c, &t1);
+    let id = g[0]["w"].as_u64().unwrap_or_else(|| panic!("armed live: {}", g[0]));
+    assert_eq!((g.len(), g[0]["slot"].as_u64(), g[0]["slots_lost"].as_u64(), g[0]["read"]["result"].as_str(), g[0]["read"]["ms"].as_f64(), c.swin(id).map(|s| s.en_slot)), (1, Some(1012), Some(1), Some("whole"), Some(5.0), Some(1018)),
+        "armed for the slots that are left (1012 ..= 1018): one send slot was lost waiting");
+    let r = rd(&c, &t1);
+    assert_eq!((r["result"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["share"].as_f64(), r["chain_ended"].as_bool(), r["slots_lost"].as_u64()), (Some("whole"), Some("read"), Some("live"), Some(1.0), Some(false), Some(0)));
+    assert!(r["req_t"].is_u64() && r["ans_t"].is_u64());
+    // MOVED (the holder has 10% of the bag left), MISSING (not among the largest accounts), ERROR: no live window, a record, a line
+    for (k, read, res, skip) in [(2u8, Ok(vec![(w(0x62), 1)]), "moved", "hm1_moved"), (3, Ok(vec![(w(0xE1), 9)]), "missing", "hm1_moved"), (4, Err("rpc 429".to_string()), "error", "hm1_read_error")] {
+        let hk = w(0x60 + k);
+        let (tk, tokk) = htoken(&mut c, k, 1000 * k as u64, hk);
+        c.clock(1000 * k as u64 + 11);
+        assert_eq!(asked(&mut c, &tk.mint), 1);
+        answer(&mut c, &tk, read.map(|v: Vec<(Pk, u64)>| v.into_iter().map(|(o, a)| if o == hk { (o, tokk / 10 * a) } else { (o, a) }).collect()), 7.0);
+        c.clock(1000 * k as u64 + 12);
+        let g = go(&c, &tk);
+        assert_eq!((g.len(), g[0]["live_skip"].as_str(), g[0].get("w").is_none(), g[0]["read"]["result"].as_str(), rd(&c, &tk)["result"].as_str(), c.p.armed.contains_key(&tk.mint)), (1, Some(skip), true, Some(res), Some(res), false), "{res}");
+    }
+    assert!(c.lines.iter().any(|l| l.contains("PRESEND LIVE HM1 READ") && l.contains("moved (it holds 10% of the bag)") && l.contains("no live window")));
+    // TIMEOUT (400 ms): no live window; the late answer changes nothing
+    let (t5, tok5) = htoken(&mut c, 5, 5000, w(0x65));
+    c.clock(5011);
+    assert_eq!(asked(&mut c, &t5.mint), 1);
+    c.p.hm1_test_age_reads(401);
+    c.clock(5012);
+    assert_eq!((go(&c, &t5)[0]["live_skip"].as_str(), rd(&c, &t5)["result"].as_str()), (Some("hm1_read_timeout"), Some("timeout")));
+    answer(&mut c, &t5, Ok(vec![(w(0x65), tok5)]), 900.0);
+    c.clock(5013);
+    assert!(go(&c, &t5).len() == 1 && !c.p.armed.contains_key(&t5.mint));
+    // A LATE ANSWER INSIDE THE TIME: the window arms for what is left of it (3 send slots passed)
+    ctl(&mut c, r#"{"hm1": "live", "hm1_read_rps": 20, "hm1_read_ms": 5000}"#);
+    let (t6, tok6) = htoken(&mut c, 6, 6000, w(0x66));
+    c.clock(6011); c.clock(6013);
+    assert_eq!(asked(&mut c, &t6.mint), 1);
+    answer(&mut c, &t6, Ok(vec![(w(0x66), tok6)]), 1300.0);
+    c.clock(6014);
+    let g = go(&c, &t6);
+    assert_eq!((g[0]["w"].is_u64(), g[0]["slot"].as_u64(), g[0]["slots_lost"].as_u64(), rd(&c, &t6)["slots_lost"].as_u64()), (true, Some(6014), Some(3), Some(2)));
+    // CAPPED: 1 read per second by default: the second new chain in the same instant gets none (its own counter)
+    ctl(&mut c, r#"{"hm1": "live", "hm1_read_rps": 0.1}"#);
+    let (t7, _) = htoken(&mut c, 7, 7000, w(0x67));
+    c.clock(7011);
+    let (t8, _) = htoken(&mut c, 8, 8000, w(0x68));
+    c.clock(8011);
+    assert_eq!((asked(&mut c, &t8.mint), go(&c, &t8)[0]["live_skip"].as_str(), go(&c, &t8)[0]["read"]["result"].as_str()), (0, Some("hm1_read_capped"), Some("capped")));
+    let _ = t7;
+    // LOG: the read is made and recorded (the shadow's measure), nothing is armed or sent; the result record carries it
+    ctl(&mut c, r#"{"hm1": "log", "hm1_read_rps": 20}"#);
+    std::thread::sleep(Duration::from_millis(250));      // the bucket was emptied at 0.1 / s: at 20 / s it holds 5 reads again
+    let (mut t9, tok9) = htoken(&mut c, 9, 9000, w(0x69));
+    c.clock(9011);
+    assert_eq!(asked(&mut c, &t9.mint), 1);
+    answer(&mut c, &t9, Ok(vec![(w(0x69), tok9 / 4)]), 4.0);
+    let e = t9.sell_tok(w(0x69), tok9); c.tx(9012, 5, vec![e], vec![]);
+    c.clock(9021); c.clock(9022);
+    let r = c.ev("presend_live_hm1_result").into_iter().find(|r| r["mint"] == b58(&t9.mint)).unwrap();
+    assert_eq!((rd(&c, &t9)["mode"].as_str(), rd(&c, &t9)["result"].as_str(), r["read"]["result"].as_str(), r["read"]["share"].as_f64(), r["mode"].as_str(), go(&c, &t9).len(), c.p.armed.contains_key(&t9.mint)), (Some("log"), Some("moved"), Some("moved"), Some(0.25), Some("log"), 0, false));
+    // the knobs: the share asked; "snapshot" and "off" ask for no read
+    ctl(&mut c, r#"{"hm1": "log", "hm1_read_rps": 20, "hm1_bag_share": 0.5}"#);
+    ctl(&mut c, r#"{"hm1": "live", "hm1_read_rps": 20, "hm1_bag_share": 0.5}"#);
+    let (ta, toka) = htoken(&mut c, 10, 10_000, w(0x6A));
+    c.clock(10_011);
+    assert_eq!(asked(&mut c, &ta.mint), 1);
+    answer(&mut c, &ta, Ok(vec![(w(0x6A), toka * 6 / 10)]), 3.0);
+    c.clock(10_012);
+    assert!(go(&c, &ta)[0]["w"].is_u64(), "60% of the bag is enough at hm1_bag_share 0.5");
+    for (k, v) in [(11u8, "snapshot"), (12, "off")] {
+        ctl(&mut c, &format!(r#"{{"hm1": "live", "hm1_verify": "{v}"}}"#));
+        let (tk, _) = htoken(&mut c, k, 1000 * k as u64, w(0x60 + k));
+        c.clock(1000 * k as u64 + 11);
+        assert_eq!((asked(&mut c, &tk.mint), go(&c, &tk)[0]["live_skip"].as_str() == Some("hm1_unverified")), (0, v == "snapshot"));
+    }
+    let st = c.p.status();
+    assert!(st.contains("holder proof") && st.contains("capped 1") && st.contains("timeout 1") && st.contains("whole 3") && st.contains("reads answered 7"), "{st}");
+    let fin = c.p.hm1_finish().unwrap();
+    assert_eq!((fin["holder_proof"]["results"]["moved"].as_u64(), fin["holder_proof"]["results"]["missing"].as_u64(), fin["holder_proof"]["results"]["error"].as_u64(), fin["holder_proof"]["reads_answered"].as_u64()), (Some(2), Some(1), Some(1), Some(7)));
+    // without --presend-live-tbal-src largest there is no reader: "read" proves nothing (no live window), nothing is asked
+    let mut c = Ctx::with(cfg(&hflags(&GUARDED, &hf, &[])).unwrap().unwrap());
+    ctl(&mut c, r#"{"hm1": "log"}"#); ctl(&mut c, r#"{"hm1": "live"}"#);
+    let (tk, _) = htoken(&mut c, 1, 1000, h);
+    c.clock(1011);
+    assert_eq!((asked(&mut c, &tk.mint), go(&c, &tk)[0]["live_skip"].as_str()), (0, Some("hm1_read_unavailable")));
     rm(&hf);
 }
 
