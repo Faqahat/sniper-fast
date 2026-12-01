@@ -486,6 +486,8 @@ pub struct Hm1Tx {
     /// the ComputeBudget price (micro-lamports per CU; None: no such instruction)
     pub cup: Option<u64>,
     pub trades: Vec<crate::dip::TradeEvent>, pub creates: Vec<crate::dip::CreateEvent>,
+    /// the tx ran pump's InitializeMayhemState: its creates are Mayhem launches (their curve is moved by the agent: not followed)
+    pub mayhem: bool,
     /// (mint, owner, raw amount before, after) of every non-WSOL token account whose balance changed
     pub tb: Vec<(Pk, Pk, u64, u64)>,
     /// (account, lamports gained) of every account whose balance went up

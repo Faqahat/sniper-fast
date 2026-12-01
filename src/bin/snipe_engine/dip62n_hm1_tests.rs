@@ -20,8 +20,8 @@ fn sg(r: f64) -> f64 { 1.0 / (1.0 + (-r).exp()) }
 /// "h_bag"), sigmoid(-10) for a smaller one or a missing input; ns = 2; v0 / v1 / v2 = 0.004 / 0.010 / 0.002 SOL. So: a > 5% holder
 /// is armed with level 0.94 (v1 is the best value) and the 8-slot window (p8 > p2, the same bill)
 fn tmodel() -> serde_json::Value {
-    let haz = |right: f64| serde_json::json!({"base": 0.0, "sigmoid": true, "trees": [{"f": [51, -1, -1], "t": [0.05, 0.0, 0.0], "l": [1, 0, 0], "r": [2, 0, 0], "v": [0.0, -10.0, right], "m": [true, false, false]}]});
-    let reg = |b: f64| serde_json::json!({"base": b, "sigmoid": false, "trees": [{"f": [-1], "t": [0.0], "l": [0], "r": [0], "v": [0.0], "m": [false]}]});
+    let haz = |right: f64| serde_json::json!({"base": 0.0, "sigmoid": true, "trees": [{"f": [51, -1, -1], "tb": [0.05f64.to_bits(), 0, 0], "l": [1, 0, 0], "r": [2, 0, 0], "v": [0.0, -10.0, right], "m": [true, false, false]}]});
+    let reg = |b: f64| serde_json::json!({"base": b, "sigmoid": false, "trees": [{"f": [-1], "tb": [0], "l": [0], "r": [0], "v": [0.0], "m": [false]}]});
     let row = |bag: Option<f64>, hz: [f64; 2]| { let mut x = vec![serde_json::Value::Null; h1::NF]; if let Some(b) = bag { x[51] = b.into(); } serde_json::json!({"x": x, "y": [hz[0], hz[1], 2.0, 0.004, 0.010, 0.002]}) };
     serde_json::json!({"hm1_model": 1, "built_utc": "2026-12-01T00:00:00Z", "fit": {"runs": ["t"]}, "features": h1::FEAT.to_vec(), "models": {"p2": haz(2.0), "p8": haz(3.0), "ns": reg(2.0), "v0": reg(0.004), "v1": reg(0.010), "v2": reg(0.002)},
         "tips": [b58(&[0x77u8; 32])], "selftest": [row(Some(0.1), [sg(2.0), sg(3.0)]), row(Some(0.01), [sg(-10.0), sg(-10.0)]), row(None, [sg(-10.0), sg(-10.0)])]})
@@ -81,7 +81,7 @@ fn dip62n_hm1_tree_evaluator_fixture() {
     let (mut n, mut worst, mut nan_rows) = (0usize, 0.0f64, 0usize);
     for r in j["selftest"].as_array().unwrap() {
         let mut x = [f64::NAN; h1::NF];
-        for (a, b) in x.iter_mut().zip(r["x"].as_array().unwrap()) { *a = b.as_f64().unwrap_or(f64::NAN); }
+        for (a, b) in x.iter_mut().zip(r["x"].as_array().unwrap()) { *a = b.as_f64().map_or(f64::NAN, |v| v as f32 as f64); }
         if x.iter().any(|v| v.is_nan()) { nan_rows += 1; }
         let got = [m.p2.predict(&x), m.p8.predict(&x), m.ns.predict(&x), m.v[0].predict(&x), m.v[1].predict(&x), m.v[2].predict(&x)];
         for (a, b) in got.iter().zip(r["y"].as_array().unwrap()) { let d = (a - b.as_f64().unwrap()).abs(); assert!(d <= 1e-9, "a score differs by {d:e}"); worst = worst.max(d); n += 1; }
@@ -114,6 +114,16 @@ fn dip62n_hm1_tree_evaluator_fixture() {
     x[51] = 0.078;
     let s = t.score(&x);
     assert!((s.p8 as f64 - sg(3.0)).abs() < 1e-6 && (s.p2 as f64 - sg(2.0)).abs() < 1e-6 && s.ns == 2.0 && s.v == [0.004, 0.010, 0.002] && s.full);
+    // AN INPUT EQUAL TO A THRESHOLD GOES LEFT, to the bit: the thresholds travel as bit patterns (a decimal parsed one unit in the
+    // last place low would send it right). 3.7135720252990723 is such a value of the real model ("nhold" = ln(1 + 40))
+    let tie = 3.713_572_f32;
+    let g = h1::Gbt::from_json(&serde_json::json!({"base": 0.0, "sigmoid": false, "trees": [{"f": [30, -1, -1], "tb": [(tie as f64).to_bits(), 0, 0], "l": [1, 0, 0], "r": [2, 0, 0], "v": [0.0, 1.0, 2.0], "m": [false, false, false]}]})).unwrap();
+    let mut xx = [0.0f64; h1::NF];
+    xx[30] = tie as f64;
+    assert_eq!(g.predict(&xx), 1.0);
+    xx[30] = f64::from_bits((tie as f64).to_bits() + 1);
+    assert_eq!(g.predict(&xx), 2.0);
+    assert!(h1::Gbt::from_json(&serde_json::json!({"base": 0.0, "sigmoid": false, "trees": [{"f": [30, -1, -1], "t": [3.7], "l": [1, 0, 0], "r": [2, 0, 0], "v": [0.0, 1.0, 2.0], "m": [false, false, false]}]})).unwrap_err().contains("no \"tb\""), "decimal thresholds are refused");
     x[51] = 0.049;
     assert!(!t.score(&x).full && (t.score(&x).p8 as f64 - sg(-10.0)).abs() < 1e-9, "at or under the threshold: left");
     // (a 32-bit input is widened before the comparison, as sklearn does with its float32 rows: 0.05f32 is 0.0500000007 > 0.05)
@@ -406,9 +416,10 @@ fn dip62n_hm1_engine_batches_slots() {
     let noz: Pk = bs58::decode(format!("noz{}", "1".repeat(40))).into_vec().unwrap().try_into().unwrap();
     let mut x = htx(1001, 9, w(0x99), vec![big.clone()], vec![]);
     x.cup = Some(777); x.sol_up = vec![([0x77; 32], 100_000), (noz, 50_000), ([0x55; 32], 9_000_000)];
-    // the same tx moves 1% of supply from another wallet to a fresh one (a transfer: both are booked), and reports the buyer's own
-    // account (not a transfer: its trade explains it)
-    x.tb = vec![(tk.mint, w(0xE0), small[0].tok, small[0].tok - 10_000_000_000_000), (tk.mint, w(0x31), 0, 10_000_000_000_000), (tk.mint, h, 0, big.tok), (tk.mint, tk.launch.bonding_curve, 5, 1)];
+    // the same tx moves 2.5% of supply from another wallet to a fresh one (a transfer: both are booked: the sender traded the token,
+    // the receiver holds >= 2%) and 0.5% to a second fresh one (left out: it never traded the token and holds under 2%, the study's
+    // rule), and reports the buyer's own account (not a transfer: its trade explains it) and the curve's (never a holder)
+    x.tb = vec![(tk.mint, w(0xE0), small[0].tok, small[0].tok - 30_000_000_000_000), (tk.mint, w(0x31), 0, 25_000_000_000_000), (tk.mint, w(0x32), 0, 5_000_000_000_000), (tk.mint, h, 0, big.tok), (tk.mint, tk.launch.bonding_curve, 5, 1)];
     let first = e.tx(x.clone(), &|| 0);
     assert_eq!(first.map(|p| (p.slot, p.items.len())), Some((1001, 0)), "slot 1000 closed: nothing to arm (the curve is under 31 SOL)");
     assert!(e.tx(x, &|| 0).is_none());
@@ -422,7 +433,7 @@ fn dip62n_hm1_engine_batches_slots() {
     // the first tx of slot 1002 closes 1001: the holder (7.8%) is armed
     let other = tk.buy(w(0xF1), S / 10);
     let plan = e.tx(htx(1002, 3, w(0xF1), vec![other], vec![]), &|| 5_000).expect("slot 1001 closed");
-    assert_eq!((plan.slot, plan.items.len(), e.st.dup, e.st.trades, e.st.fails, e.st.xfers, e.st.states, e.st.slots), (1002, 1, 1, 7, 1, 2, 1, 2));
+    assert_eq!((plan.slot, plan.items.len(), e.st.dup, e.st.trades, e.st.fails, e.st.xfers, e.st.xfers_small, e.st.states, e.st.slots), (1002, 1, 1, 7, 1, 2, 2, 1, 2), "2 transfers booked; 2 rows left out: the small one to a wallet that never traded, the curve's own");
     let d = &plan.items[0].dec;
     assert_eq!((d.holder, d.s, d.n, d.r, d.k, d.rank, d.ncand, plan.items[0].send, plan.items[0].new_chain), (h, 1001, 8, 1, 4, 0, 4, true, true));
     assert!(d.bag == big.tok as f64 && d.vref == ours.vsol as f64 && d.vt_raw == ours.vtok && d.ceiling() == big.tok / 2 && (d.limit() - 0.94 * ours.vsol as f64).abs() < 1.0, "the curve as the chain has it, our own buy included");
@@ -433,15 +444,24 @@ fn dip62n_hm1_engine_batches_slots() {
     let at = |n: &str| xh.x[h1::FEAT.iter().position(|q| *q == n).unwrap()];
     let lg = |x: f64| x.ln_1p() as f32;
     assert_eq!((at("h_relay"), at("h_cup"), at("h_tip"), at("h_firstsol"), at("riv25"), at("rivlh25"), at("ubuy"), at("h_xfer_in")), (1.0, lg(777.0), lg(150.0), lg(3.3), 1.0, 1.0, lg(7.0), 0.0));
-    assert_eq!((e.feat.bal(&tk.mint, &w(0x31)), e.feat.bal(&tk.mint, &USER), e.feat.bal(&tk.mint, &w(0xE0)).map(|b| (b * 1e6).round() as u64)), (Some(10_000_000.0), None, Some(small[0].tok - 10_000_000_000_000)));
+    assert_eq!((e.feat.bal(&tk.mint, &w(0x31)), e.feat.bal(&tk.mint, &USER), e.feat.bal(&tk.mint, &w(0xE0)).map(|b| (b * 1e6).round() as u64)), (Some(25_000_000.0), None, Some(small[0].tok - 30_000_000_000_000)));
+    assert_eq!(e.feat.bal(&tk.mint, &w(0x32)), None);
     // A STRAGGLER of slot 1001 after it closed: booked (never dropped), counted; a tx two slots old: dropped
     let late = tk.buy(w(0xF2), S / 10);
     assert!(e.tx(htx(1001, 60, w(0xF2), vec![late], vec![]), &|| 0).is_none());
     assert!(e.tx(htx(1000, 60, w(0xF3), vec![], vec![]), &|| 0).is_none());
     assert_eq!((e.st.late, e.feat.bal(&tk.mint, &w(0xF2)).is_some()), (2, true));
+    // A MAYHEM LAUNCH is not followed: its trades are an unknown token's
+    let mut mz = Tk::new(7);
+    let buy = mz.buy(w(1), 5 * S);
+    let mut cx = htx(1002, 70, CREATOR, vec![buy], vec![mz.create()]);
+    cx.mayhem = true;
+    e.tx(cx, &|| 0);
+    let p = e.tx(htx(1003, 1, w(0xF4), vec![], vec![]), &|| 0).unwrap();
+    assert_eq!((e.st.mayhem, e.feat.tracked(&mz.mint), p.items.iter().any(|i| i.dec.mint == mz.mint)), (1, false, false));
     // OFF: the features go on, nothing is decided
     e.on = false; e.book.clear();
-    let p = e.tx(htx(1003, 1, w(0xF4), vec![], vec![]), &|| 0).unwrap();
+    let p = e.tx(htx(1004, 1, w(0xF4), vec![], vec![]), &|| 0).unwrap();
     assert!(p.items.is_empty() && e.book.armed_now() == 0);
 }
 
@@ -473,6 +493,9 @@ fn dip62n_hm1_tap_record() {
     assert_eq!(hm1_tx(99, 7, 123, true, &m, &pb(vec![ix(3)]), &arbx::tx::Tx { cu_price_micro: Some(777), v1: true, ..Default::default() }, Some(&x), &[], &[]).unwrap().cup, None);
     // no pump event: nothing
     assert!(hm1_tx(99, 7, 123, true, &m, &pb(vec![ix(3)]), &tx, None, &[], &[]).is_none());
+    // a Mayhem launch says so
+    let xm = arbx::feeds::ExecInfo { mayhem: true, ..x.clone() };
+    assert!(hm1_tx(99, 7, 123, true, &m, &pb(vec![ix(3)]), &tx, Some(&xm), &[], &[]).unwrap().mayhem && !h.mayhem);
     // FAILED txs. Custom 6002 on a pump instruction: kept (light false); the same with a Sell log: dropped; Custom 6001 without Lighthouse: dropped
     let err = |c: u32| { let mut b = vec![8u8, 0, 0, 0, 2, 25, 0, 0, 0]; b.extend(c.to_le_bytes()); Some(PbTxError { err: b }) };
     let mf = |c: u32, logs: &[&str]| PbMeta { err: err(c), log_messages: logs.iter().map(|s| s.to_string()).collect(), ..Default::default() };
@@ -534,11 +557,11 @@ fn dip62n_hm1_keys_parse() {
     // the start values = the frozen setting (out/FROZEN.txt primary "A": cut 2e-4, 4 tries, 1 position, 3 tokens per slot)
     let v = Vals::start(4);
     assert_eq!(v.num, [2e-4, 31.0, 100.0, 0.97, 4.0, 0.5, 4.0, 1.0, 3.0, 30.0, 0.30, 0.30]);
-    assert_eq!((v.version, v.levels, v.windows, Vals::cut_of(b'A'), Vals::cut_of(b'B')), (b'A', [true; 3], [true; 2], 2e-4, 6e-4));
+    assert_eq!((v.version, v.levels, v.windows, v.verify, Vals::cut_of(b'A'), Vals::cut_of(b'B')), (b'A', [true; 3], [true; 2], true, 2e-4, 6e-4));
     let p = v.params(250_000_000, 9_400);
     assert_eq!(p, h1::Params { size: 0.25, ..h1::Params::DEFAULT });
     assert_eq!(v.json(), serde_json::json!({"hm1_cut": 2e-4, "hm1_curve_min": 31.0, "hm1_curve_max": 100.0, "hm1_bag_curve": 0.97, "hm1_holders": 4, "hm1_sold": 0.5, "hm1_k": 4, "hm1_max_pos": 1, "hm1_max_tok": 3,
-        "hm1_max_fills": 30, "hm1_fee_budget": 0.3, "hm1_loss_cap": 0.3, "hm1_version": "A", "hm1_levels": [0.97, 0.94, 0.90], "hm1_windows": [2, 8]}));
+        "hm1_max_fills": 30, "hm1_fee_budget": 0.3, "hm1_loss_cap": 0.3, "hm1_version": "A", "hm1_levels": [0.97, 0.94, 0.90], "hm1_windows": [2, 8], "hm1_verify": "snapshot"}));
     // every numeric key: its range ends pass, just outside fails, an integer key refuses a fraction, every key refuses a string
     for (i, k) in PKEYS.iter().enumerate() {
         let one = |x: serde_json::Value| h_parse(serde_json::json!({k.name: x}).to_string().as_bytes(), S).unwrap();
@@ -552,8 +575,9 @@ fn dip62n_hm1_keys_parse() {
     }
     let c = h_parse(br#"{"hm1": "live", "hm1_size": 0.25, "hm1_exit_slots": 3, "hm1_version": "B", "hm1_levels": [0.94, 0.9], "hm1_windows": [8]}"#, S).unwrap();
     assert_eq!((c.mode, c.size, c.exit, c.version, c.levels, c.windows, c.errs.len()), (Kv::Val(Mode::Live), Kv::Val(250_000_000), Kv::Val(3), Kv::Val(b'B'), Kv::Val([false, true, true]), Kv::Val([false, true]), 0));
-    let c = h_parse(br#"{"hm1": "off", "hm1_levels": [0.97], "hm1_windows": [2, 8]}"#, S).unwrap();
-    assert_eq!((c.mode, c.levels, c.windows), (Kv::Val(Mode::Off), Kv::Val([true, false, false]), Kv::Val([true, true])));
+    let c = h_parse(br#"{"hm1": "off", "hm1_levels": [0.97], "hm1_windows": [2, 8], "hm1_verify": "off"}"#, S).unwrap();
+    assert_eq!((c.mode, c.levels, c.windows, c.verify), (Kv::Val(Mode::Off), Kv::Val([true, false, false]), Kv::Val([true, true]), Kv::Val(false)));
+    assert_eq!((h_parse(br#"{"hm1_verify": "snapshot"}"#, S).unwrap().verify, h_parse(b"{}", S).unwrap().verify), (Kv::Val(true), Kv::Absent));
     // refused: a mode that is none, a size above --max-sol (1 SOL in the tests) / 0, exit 0 / 41, a version that is none, a level /
     // a window the model has no model for, an empty list, a value twice, not a list
     let bad = |s: &str, key: &str| { let c = h_parse(s.as_bytes(), S).unwrap(); assert!(c.errs.len() == 1 && c.errs[0].0 == key, "{s}: {:?}", c.errs); };
@@ -562,6 +586,7 @@ fn dip62n_hm1_keys_parse() {
     bad(r#"{"hm1_exit_slots": 0}"#, "hm1_exit_slots"); bad(r#"{"hm1_exit_slots": 41}"#, "hm1_exit_slots"); bad(r#"{"hm1_exit_slots": 1.5}"#, "hm1_exit_slots");
     bad(r#"{"hm1_version": "C"}"#, "hm1_version"); bad(r#"{"hm1_version": 1}"#, "hm1_version");
     bad(r#"{"hm1_levels": [0.95]}"#, "hm1_levels"); bad(r#"{"hm1_levels": []}"#, "hm1_levels"); bad(r#"{"hm1_levels": [0.97, 0.97]}"#, "hm1_levels"); bad(r#"{"hm1_levels": 0.97}"#, "hm1_levels"); bad(r#"{"hm1_levels": [1.0]}"#, "hm1_levels");
+    bad(r#"{"hm1_verify": "on"}"#, "hm1_verify"); bad(r#"{"hm1_verify": false}"#, "hm1_verify");
     bad(r#"{"hm1_windows": [4]}"#, "hm1_windows"); bad(r#"{"hm1_windows": []}"#, "hm1_windows"); bad(r#"{"hm1_windows": "8"}"#, "hm1_windows");
     assert_eq!(h_parse(br#"{"hm1_size": 2.0}"#, 3 * S).unwrap().size, Kv::Val(2 * S));
     assert!(h_parse(b"[1]", S).is_err() && h_parse(b"{", S).is_err());
@@ -658,7 +683,7 @@ fn dip62n_hm1_off_is_dip62m() {
     let (fa, mut fb) = (a.p.fs_map(), b.p.fs_map());
     assert!(fa.keys().all(|k| !k.starts_with("hm1")), "{fa:?}");
     let own: Vec<String> = fb.keys().filter(|k| k.starts_with("hm1")).cloned().collect();
-    assert_eq!(own.len(), 18, "mode, size, exit, version, levels, windows and the 12 numbers: {own:?}");
+    assert_eq!(own.len(), 19, "mode, size, exit, version, levels, windows, verify and the 12 numbers: {own:?}");
     for k in &own { fb.remove(k); }
     assert_eq!(fa, fb, "without its keys the filter state (and so its hash) is the no-flag run's");
     assert!(!a.p.status().contains("DIP62N") && b.p.status().contains("DIP62N HM1 LOG"));
@@ -758,8 +783,9 @@ fn dip62n_hm1_live_window() {
     let hf = hfile("live", &[]);
     let mut c = Ctx::with(cfg(&hflags(&GUARDED, &hf, &[])).unwrap().unwrap());
     ctl(&mut c, r#"{"hm1": "log"}"#);
-    ctl(&mut c, r#"{"hm1": "live", "hm1_size": 0.25, "hm1_exit_slots": 3}"#);
+    ctl(&mut c, r#"{"hm1": "live", "hm1_size": 0.25, "hm1_exit_slots": 3, "hm1_verify": "off"}"#);
     assert_eq!(hst(&mut c).mode, Mode::Live);
+    assert!(c.lines.iter().any(|l| l.contains("\"hm1_verify\" is OFF: a holder that moved its tokens away outside a pump tx is NOT detected")));
     let (mut tk, tok) = htoken(&mut c, 1, 1000, h);
     let (vref, vtref) = (tk.v, tk.t);
     assert!(c.p.armed.is_empty());
@@ -838,7 +864,7 @@ fn dip62n_hm1_live_window() {
     let (_t3, _) = htoken(&mut c, 3, 3000, h3);
     c.clock(3011);
     let id3 = c.ev("presend_live_hm1_go").last().and_then(|g| g["w"].as_u64()).expect("armed live on token 3");
-    ctl(&mut c, r#"{"hm1": "log"}"#);
+    ctl(&mut c, r#"{"hm1": "log", "hm1_verify": "off"}"#);
     assert!(c.swin(id3).is_none());
     assert_eq!(c.ev("presend_live_disarm").into_iter().find(|r| r["w"] == id3).unwrap()["why"].as_str(), Some("predl7_mode"));
     let _ = t2.buy(w(1), 1);
@@ -854,7 +880,7 @@ fn dip62n_hm1_live_safeties_and_blocklist() {
     let hf = hfile("safe", &[]);
     let bl = std::env::temp_dir().join(format!("dip62n-hm1-bl-{}.json", std::process::id())).to_string_lossy().to_string();
     std::fs::write(&bl, serde_json::json!({"version": 3, "wallets": [{"w": b58(&hb), "why": "test"}]}).to_string()).unwrap();
-    let live = |c: &mut Ctx| { ctl(c, r#"{"hm1": "log"}"#); ctl(c, r#"{"hm1": "live"}"#); assert_eq!(hst(c).mode, Mode::Live); };
+    let live = |c: &mut Ctx| { ctl(c, r#"{"hm1": "log"}"#); ctl(c, r#"{"hm1": "live", "hm1_verify": "off"}"#); assert_eq!(hst(c).mode, Mode::Live); };
     // UNGUARDED: the shadow runs, no live window (the holder check is the rule's condition)
     let mut c = Ctx::with(cfg(&hflags(&UNG, &hf, &[])).unwrap().unwrap());
     assert!(c.lines.iter().any(|l| l.contains("DIP62N HM1") && l.contains("UNGUARDED: HM1 can NOT go live")));
@@ -888,12 +914,50 @@ fn dip62n_hm1_live_safeties_and_blocklist() {
     let (_t2, _) = htoken(&mut c, 2, 2000, h);
     c.clock(2011);
     assert!(c.ev("presend_live_hm1_go").last().unwrap()["w"].is_u64(), "a holder that is not listed arms live");
+    // THE LIVE INTERLOCK (the default, "hm1_verify": snapshot): without a fresh RPC snapshot of the token in the true-balance book
+    // there is NO live window ("hm1_unverified"; the shadow goes on); with one that shows the holder whole, the window arms; with
+    // one that shows it EMPTY (it moved its tokens away outside a pump tx: the feeds never saw it), none
+    ctl(&mut c, r#"{"hm1": "live"}"#);
+    assert!(hst(&mut c).v.verify && c.lines.iter().any(|l| l.contains("LEDGER MODES dip62n: hm1_verify \"off\" -> \"snapshot\"")), "{:?}", c.lines.last());
+    let (t5, tok5) = htoken(&mut c, 5, 5000, w(0x65));
+    c.clock(5011);
+    let g = c.ev("presend_live_hm1_go");
+    assert_eq!((g.last().unwrap()["live_skip"].as_str(), g.last().unwrap().get("w").is_none(), c.p.armed.contains_key(&t5.mint)), (Some("hm1_unverified"), true, false));
+    let mut tk6 = Tk::new(6);
+    c.launches.push(tk6.launch.clone());
+    let dev = tk6.buy(CREATOR, 3 * S / 10); c.tx(6000, 1, vec![dev], vec![tk6.create()]);
+    for i in 0..5u8 { let e = tk6.buy(w(0xE0 + i), S); c.tx(6001, 2 + i as u64, vec![e], vec![]); }
+    let e = tk6.buy(w(0x66), 33 * S / 10); let tok6 = e.tok; c.tx(6010, 50, vec![e], vec![]);
+    c.p.d43.book.as_mut().unwrap().snapshot_top(tk6.mint, tk6.launch.bonding_curve, &[(w(0x66), tacct(&w(0x66), &tk6.mint), tok6)], 6010, 1);
+    c.clock(6011);
+    assert!(c.ev("presend_live_hm1_go").last().unwrap()["w"].is_u64(), "the snapshot shows the holder with its bag: armed live: {}", c.ev("presend_live_hm1_go").last().unwrap());
+    let mut tk7 = Tk::new(7);
+    c.launches.push(tk7.launch.clone());
+    let dev = tk7.buy(CREATOR, 3 * S / 10); c.tx(7000, 1, vec![dev], vec![tk7.create()]);
+    for i in 0..5u8 { let e = tk7.buy(w(0xE0 + i), S); c.tx(7001, 2 + i as u64, vec![e], vec![]); }
+    let e = tk7.buy(w(0x67), 33 * S / 10); c.tx(7010, 50, vec![e], vec![]);
+    c.p.d43.book.as_mut().unwrap().snapshot(tk7.mint, tk7.launch.bonding_curve, &[(w(0xE0), 5)], 7010, 1);
+    c.clock(7011);
+    assert_eq!(c.ev("presend_live_hm1_go").last().unwrap()["live_skip"].as_str(), Some("hm1_unverified"), "the snapshot does not show the holder: it holds nothing on chain");
+    // a snapshot older than 150 slots at the deciding state proves nothing
+    let mut tk8 = Tk::new(8);
+    c.launches.push(tk8.launch.clone());
+    let dev = tk8.buy(CREATOR, 3 * S / 10); c.tx(8000, 1, vec![dev], vec![tk8.create()]);
+    for i in 0..5u8 { let e = tk8.buy(w(0xE0 + i), S); c.tx(8001, 2 + i as u64, vec![e], vec![]); }
+    let e = tk8.buy(w(0x68), 33 * S / 10); let tok8 = e.tok; c.tx(8010, 50, vec![e], vec![]);
+    c.p.d43.book.as_mut().unwrap().snapshot_top(tk8.mint, tk8.launch.bonding_curve, &[(w(0x68), tacct(&w(0x68), &tk8.mint), tok8)], 8010, 1);
+    let e = tk8.buy(w(0xF7), S / 10); c.tx(8200, 5, vec![e], vec![]);
+    c.clock(8201);
+    let g8: Vec<serde_json::Value> = c.ev("presend_live_hm1_go").into_iter().filter(|g| g["mint"] == b58(&tk8.mint)).collect();
+    assert_eq!((g8.len(), g8[0]["w"].is_u64(), g8[1]["arm_slot"].as_u64(), g8[1]["live_skip"].as_str()), (2, true, Some(8200), Some("hm1_unverified")), "{g8:?}");
+    let _ = tok5;
+    assert!(c.p.status().contains("hm1_unverified 3"), "{}", c.p.status());
     // "predl7": off: the live window ends, the arm's plans are dropped (no record) until it is back
     c.mode(Mode::Off);
     assert!(c.p.armed.is_empty());
     let n = c.ev("presend_live_hm1_arm").len();
-    let (_t3, _) = htoken(&mut c, 3, 3000, w(0x63));
-    c.clock(3011);
+    let (_t3, _) = htoken(&mut c, 3, 9000, w(0x63));
+    c.clock(9011);
     assert_eq!((c.ev("presend_live_hm1_arm").len(), hst(&mut c).st.plans_dropped > 0), (n, true));
     let _ = (std::fs::remove_file(&bl), rm(&hf));
 }
@@ -906,7 +970,7 @@ fn dip62n_hm1_budgets_back_to_log() {
     let hf = hfile("bud", &[]);
     let mut c = Ctx::with(cfg(&hflags(&GUARDED, &hf, &[])).unwrap().unwrap());
     ctl(&mut c, r#"{"hm1": "log"}"#);
-    ctl(&mut c, r#"{"hm1": "live"}"#);
+    ctl(&mut c, r#"{"hm1": "live", "hm1_verify": "off"}"#);
     let (_tk, _) = htoken(&mut c, 1, 1000, w(0x61));
     c.clock(1011);
     let id = c.ev("presend_live_hm1_go")[0]["w"].as_u64().expect("armed live");
@@ -973,6 +1037,71 @@ fn dip62n_hm1_preload_reload() {
     rm(&hf);
 }
 
+/// THE WORKER THREAD, as a run uses it (here on a private tap instead of the feed's): the tap's txs go in, the plan comes back to the
+/// main loop's drain and becomes the arm record; a key change reaches the worker; a changed preload file is read again by the
+/// thread (a bad one keeps the old); the run's end closes the open chains
+#[test]
+fn dip62n_hm1_worker_thread() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let hf = hfile("thread", &[]);
+    let mut c = Ctx::with(cfg(&hflags(&GUARDED, &hf, &[])).unwrap().unwrap());
+    let tap = c.p.hm1_test_thread(Duration::from_millis(40)).expect("the worker thread");
+    // token `k` at slot `b` as the feed's tap hands it over; the first tx of slot b + 11 closes slot b + 10
+    let feed = |k: u8, b: u64, h: Pk| {
+        let mut tk = Tk::new(k);
+        let dev = tk.buy(CREATOR, 3 * S / 10);
+        tap.send(htx(b, 1, CREATOR, vec![dev], vec![tk.create()])).unwrap();
+        for i in 0..5u8 { let e = tk.buy(w(0xE0 + i), S); tap.send(htx(b + 1, 2 + i as u32, w(0xE0 + i), vec![e], vec![])).unwrap(); }
+        let e = tk.buy(h, 33 * S / 10);
+        tap.send(htx(b + 10, 50, h, vec![e], vec![])).unwrap();
+        tap.send(htx(b + 11, 1, w(0xF1), vec![], vec![])).unwrap();
+        tk.mint
+    };
+    let wait = |c: &mut Ctx, what: &str, f: &dyn Fn(&Ctx) -> bool| {
+        let t0 = Instant::now();
+        loop { c.p.hm1_drain(None); c.pump(); if f(c) { return; } assert!(t0.elapsed() < Duration::from_secs(20), "timed out waiting for {what}"); std::thread::sleep(Duration::from_millis(5)); }
+    };
+    let m1 = feed(1, 1000, w(0x61));
+    wait(&mut c, "the first arm", &|c| !c.ev("presend_live_hm1_arm").is_empty());
+    let a = c.ev("presend_live_hm1_arm");
+    assert_eq!((a.len(), a[0]["mint"].as_str(), a[0]["holder"].as_str(), a[0]["mode"].as_str(), a[0]["slot"].as_u64()), (1, Some(b58(&m1).as_str()), Some(b58(&w(0x61)).as_str()), Some("log"), Some(1010)));
+    assert!(a[0]["score"]["us"].is_u64() && a[0]["close_us"].is_u64());
+    // a KEY reaches the worker: with the cut at 0.01 SOL nothing is armed (token 2); back at the default token 3 is
+    // (the orders and the tap are two channels: the pauses let the idle worker take each before the next is sent)
+    ctl(&mut c, r#"{"hm1_cut": 0.01}"#);
+    std::thread::sleep(Duration::from_millis(150));
+    let m2 = feed(2, 2000, w(0x62));
+    std::thread::sleep(Duration::from_millis(400));
+    ctl(&mut c, "{}");
+    std::thread::sleep(Duration::from_millis(150));
+    let m3 = feed(3, 3000, w(0x63));
+    wait(&mut c, "token 3's arm", &|c| c.ev("presend_live_hm1_arm").iter().any(|a| a["mint"] == b58(&m3)));
+    assert!(c.ev("presend_live_hm1_arm").iter().all(|a| a["mint"] != b58(&m2)), "token 2 was decided while the cut was 0.01");
+    // token 1's 8-slot window passed long ago: its result came with a later plan
+    wait(&mut c, "token 1's result", &|c| c.ev("presend_live_hm1_result").iter().any(|r| r["mint"] == b58(&m1)));
+    assert_eq!(c.ev("presend_live_hm1_result").iter().find(|r| r["mint"] == b58(&m1)).unwrap()["result"].as_str(), Some("expired"));
+    // THE FILES: a new history file is read by the thread; a bad model file is refused and the old one stays
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(format!("{hf}.hist"), thist(&[w(0xB0), w(0xB1)])).unwrap();
+    wait(&mut c, "the history reload", &|c| c.ev("presend_live_hm1_preload").iter().any(|r| r["what"] == "hist" && r["start"] == false && r["ok"] == true));
+    let r = c.ev("presend_live_hm1_preload").into_iter().find(|r| r["what"] == "hist" && r["start"] == false).unwrap();
+    assert_eq!((r["meta"]["dip_bots"].as_u64(), hst(&mut c).reloads, hst(&mut c).meta[1]["dip_bots"].as_u64()), (Some(2), [0, 1], Some(2)));
+    std::fs::write(&hf, b"{not json").unwrap();
+    wait(&mut c, "the model refusal", &|c| c.ev("presend_live_hm1_preload").iter().any(|r| r["what"] == "model" && r["start"] == false && r["ok"] == false));
+    assert_eq!((hst(&mut c).load_errs, hst(&mut c).reloads), ([1, 0], [0, 1]));
+    assert!(c.lines.iter().any(|l| l.contains("HM1 PRELOAD NOT loaded: the model file")) && c.lines.iter().any(|l| l.contains("HM1 PRELOAD reloaded: the hist file")));
+    // the old model still decides: token 4 is armed
+    let m4 = feed(4, 4000, w(0x64));
+    wait(&mut c, "token 4's arm", &|c| c.ev("presend_live_hm1_arm").iter().any(|a| a["mint"] == b58(&m4)));
+    // "hm1": "off" stops the decisions (the worker's chains go); the run's end: the thread closes what is open and stops
+    let n = c.ev("presend_live_hm1_result").len();
+    c.p.hm1_flush_end(); c.pump();
+    let r = c.ev("presend_live_hm1_result");
+    assert!(r.len() > n && r.iter().any(|r| r["mint"] == b58(&m4) && r["result"] == "run_end"), "the open chain got its record at the end");
+    assert!(hst(&mut c).wst.0.slots > 0 || hst(&mut c).st.plans > 0);
+    rm(&hf);
+}
+
 /// HM1 IN LOG CHANGES NOTHING ELSE: the parity tapes with PD7 on, without and with the HM1 preload (the tests' model arms every
 /// holder above 5% of supply): every record and line that is not HM1's own is identical
 #[test]
@@ -1023,7 +1152,7 @@ fn dip62n_hm1_log_changes_nothing_else() {
 
 /// THE FEATURE PARITY REPLAY (offline; hm1_parity.py drives it): a recorded day's event stream through the engine's feature code and
 /// the preload's trees; every candidate's 83 inputs, scores and decision go to a file that the script compares with the study's
-/// own pipeline (pm.cpp's cand.bin, sklearn's scores). Environment: HM1_PARITY_DIR (skeys.bin, stream_<MODE>.bin, hist.bin,
+/// own pipeline (pm.cpp's cand.bin, sklearn's scores). Environment: HM1_PARITY_DIR (skeys_<MODE>.bin, stream_<MODE>.bin, hist.bin,
 /// chist.bin), HM1_PARITY_MODE (S = the study's event set, E = what the engine sees live), HM1_PARITY_MODEL (the preload JSON)
 #[test]
 #[ignore]
@@ -1033,7 +1162,7 @@ fn dip62n_hm1_parity_replay() {
     let mode = std::env::var("HM1_PARITY_MODE").unwrap_or_else(|_| "S".into());
     let model = h1::Model::from_bytes(&std::fs::read(std::env::var("HM1_PARITY_MODEL").expect("HM1_PARITY_MODEL")).unwrap()).expect("the model loads");
     let hist = h1::Hist::from_parts(&std::fs::read(format!("{dir}/hist.bin")).unwrap(), &std::fs::read(format!("{dir}/chist.bin")).unwrap()).unwrap();
-    let keys = std::fs::read(format!("{dir}/skeys.bin")).unwrap();
+    let keys = std::fs::read(format!("{dir}/skeys_{mode}.bin")).unwrap();
     let key = |i: u32| -> Pk { keys[i as usize * 32..i as usize * 32 + 32].try_into().unwrap() };
     let mut f = h1::Feat::new(hist);
     if mode == "S" { f.idle = i64::MAX / 4; }

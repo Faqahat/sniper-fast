@@ -46,9 +46,12 @@ pub const CUT_B: f64 = 6e-4;
 /// the paper's exits (slots after the fill; [0] is the arm's own) and how long a sale's paper waits for the tape
 pub const EXITS: [u64; 2] = [1, 5];
 pub const FINAL_SLOTS: u64 = 7;
-/// a token without any event for this many slots leaves the state (~1 h; the study never drops: a token that trades again later is
+/// a token without any event for this many slots leaves the state (~6 h; the study never drops: a token that trades again later is
 /// unknown here and never armed)
-pub const IDLE_SLOTS: i64 = 9_000;
+pub const IDLE_SLOTS: i64 = 54_000;
+/// a token balance change that is no trade is taken only for an owner that already traded the token on the curve, or for an account
+/// then holding at least this (2% of supply, raw): the study's rule (prep.py), without its look ahead ("... or trades it later")
+pub const XFER_MIN_RAW: u64 = 20_000_000 * 1_000_000;
 /// the standard curve's product (lamports x raw tokens) as the study's prep.py accepts it
 pub const K_LO: f64 = 31.9e9 * 1e9 * 1e6;
 pub const K_HI: f64 = 32.6e9 * 1e9 * 1e6;
@@ -64,11 +67,14 @@ pub fn b58(k: &Pk) -> String { bs58::encode(k).into_string() }
 #[derive(Clone, Copy, Debug)]
 struct Node { t: f64, v: f64, f: i32, l: u32, r: u32, ml: bool }
 /// one gradient-boosted tree model (sklearn HistGradientBoosting, exported by hm1_preload.py): score = base + the leaf reached in
-/// each tree; at a node go left when x[f] <= t, a missing input (NaN) goes where the node says
+/// each tree; at a node go left when x[f] <= t, a missing input (NaN) goes where the node says.
+/// THE THRESHOLDS TRAVEL AS BIT PATTERNS ("tb": the f64's 64 bits as an integer): many thresholds are EQUAL to input values (ties
+/// in the training data), and this crate's JSON number parser may be one unit in the last place off, which sends such an input the
+/// wrong way (found by the parity replay: 0.8% of the rows scored differently with decimal thresholds)
 #[derive(Clone, Debug)]
 pub struct Gbt { base: f64, nodes: Vec<Node>, roots: Vec<u32>, sigmoid: bool }
 impl Gbt {
-    /// {"base": b, "sigmoid": bool, "trees": [{"f": [..], "t": [..], "l": [..], "r": [..], "v": [..], "m": [..]}]} ("f" -1 = a leaf)
+    /// {"base": b, "sigmoid": bool, "trees": [{"f": [..], "tb": [..], "l": [..], "r": [..], "v": [..], "m": [..]}]} ("f" -1 = a leaf)
     pub fn from_json(j: &serde_json::Value) -> Result<Gbt, String> {
         let base = j.get("base").and_then(|x| x.as_f64()).filter(|b| b.is_finite()).ok_or("no \"base\"")?;
         let sigmoid = j.get("sigmoid").and_then(|x| x.as_bool()).ok_or("no \"sigmoid\"")?;
@@ -77,7 +83,7 @@ impl Gbt {
         let (mut nodes, mut roots) = (Vec::new(), Vec::with_capacity(ts.len()));
         for (n, t) in ts.iter().enumerate() {
             let arr = |k: &str| t.get(k).and_then(|x| x.as_array()).ok_or(format!("tree {n}: no \"{k}\""));
-            let (f, tt, l, r, v, m) = (arr("f")?, arr("t")?, arr("l")?, arr("r")?, arr("v")?, arr("m")?);
+            let (f, tt, l, r, v, m) = (arr("f")?, arr("tb")?, arr("l")?, arr("r")?, arr("v")?, arr("m")?);
             let k = f.len();
             if k == 0 || k > 100_000 || tt.len() != k || l.len() != k || r.len() != k || v.len() != k || m.len() != k { return Err(format!("tree {n}: its lists differ in length")); }
             let off = nodes.len() as u32;
@@ -86,7 +92,7 @@ impl Gbt {
                 let fi = f[i].as_i64().filter(|x| (-1..NF as i64).contains(x)).ok_or(format!("tree {n}: a bad \"f\""))? as i32;
                 let vi = v[i].as_f64().filter(|x| x.is_finite()).ok_or(format!("tree {n}: a bad \"v\""))?;
                 if fi < 0 { nodes.push(Node { t: 0.0, v: vi, f: -1, l: 0, r: 0, ml: false }); continue; }
-                let ti = tt[i].as_f64().filter(|x| x.is_finite()).ok_or(format!("tree {n}: a bad \"t\""))?;
+                let ti = tt[i].as_u64().map(f64::from_bits).filter(|x| x.is_finite()).ok_or(format!("tree {n}: a bad \"tb\""))?;
                 let (li, ri) = (l[i].as_u64().unwrap_or(0) as usize, r[i].as_u64().unwrap_or(0) as usize);
                 if li <= i || ri <= i || li >= k || ri >= k { return Err(format!("tree {n}: node {i} is malformed")); }
                 let ml = m[i].as_bool().or_else(|| m[i].as_u64().map(|x| x != 0)).ok_or(format!("tree {n}: a bad \"m\""))?;
@@ -143,7 +149,8 @@ impl Model {
         for (i, r) in rows.iter().enumerate() {
             let (Some(xs), Some(ys)) = (r["x"].as_array().filter(|a| a.len() == NF), r["y"].as_array().filter(|a| a.len() == 6)) else { return Err(format!("self-test row {i} is malformed")); };
             let mut x = [f64::NAN; NF];
-            for (a, b) in x.iter_mut().zip(xs) { *a = b.as_f64().unwrap_or(f64::NAN); }
+            // the inputs are 32-bit values: rounded back to them (a decimal's last-place parse error must not move one across a threshold)
+            for (a, b) in x.iter_mut().zip(xs) { *a = b.as_f64().map_or(f64::NAN, |v| v as f32 as f64); }
             let got = [m.p2.predict(&x), m.p8.predict(&x), m.ns.predict(&x), m.v[0].predict(&x), m.v[1].predict(&x), m.v[2].predict(&x)];
             for (a, b) in got.iter().zip(ys) { let d = (a - b.as_f64().unwrap_or(f64::NAN)).abs(); if !(d <= m.selftest_max) { m.selftest_max = d; } }
         }
@@ -276,6 +283,8 @@ impl Feat {
     /// a holder's balance now (whole tokens; raw units)
     pub fn bal(&self, mint: &Pk, w: &Pk) -> Option<f64> { self.tok.get(mint).and_then(|t| t.hold.get(w)).map(|h| h.bal) }
     pub fn raw(&self, mint: &Pk, w: &Pk) -> Option<f64> { self.tok.get(mint).and_then(|t| t.hold.get(w)).map(|h| h.raw) }
+    /// `w` has traded the token on the curve
+    pub fn traded(&self, mint: &Pk, w: &Pk) -> bool { self.tok.get(mint).and_then(|t| t.hold.get(w)).is_some_and(|h| h.nb + h.ns > 0) }
     /// the token's curve now: (SOL, lamports, raw tokens, fee rate, the last trade's block index)
     pub fn curve(&self, mint: &Pk) -> Option<(f64, u64, u64, f64, u32)> { self.tok.get(mint).map(|t| (t.vsol, t.vs_raw, t.vt_raw, t.fr, t.last_i)) }
     /// the payers of failed pre-send tries on the token in the 150 slots up to `s`
@@ -811,6 +820,9 @@ impl Book {
     pub fn end_slot(&mut self, s: u64, traded: Vec<(Pk, Option<Dec>)>, t_now: u64, p: &Params) -> Plan {
         let mut plan = Plan { slot: s + 1, items: Vec::new(), ended: Vec::new(), close_us: 0 };
         for (id, mint) in self.sold.drain(..) { plan.ended.push((id, mint, "sale")); }
+        // a chain whose window was over before this slot (the feed skipped slots): ended where its window ended
+        let over: Vec<Pk> = self.ch.iter().filter(|(_, c)| c.cur().last() < s).map(|(m, _)| *m).collect();
+        for mint in over { let last = self.ch[&mint].cur().last(); if let Some(id) = self.close(&mint, "expired", last) { plan.ended.push((id, mint, "expired")); } }
         let mut fresh: FxHashMap<Pk, (bool, bool)> = FxHashMap::default();
         for (mint, dec) in traded {
             // a token whose sale's paper is still waiting takes no new chain (one window per token)
@@ -883,7 +895,9 @@ impl Book {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stats { pub txs: u64, pub late: u64, pub dup: u64, pub trades: u64, pub xfers: u64, pub fails: u64, pub states: u64, pub cands: u64, pub scored_us: u64, pub us_max: u32, pub slots: u64,
     /// closing a slot (its txs, the states, the scoring, the plan): total and worst (microseconds)
-    pub close_us: u64, pub close_max: u32 }
+    pub close_us: u64, pub close_max: u32,
+    /// Mayhem launches left out; transfers left out (the owner never traded the token and holds under 2%)
+    pub mayhem: u64, pub xfers_small: u64 }
 
 pub struct Engine {
     pub feat: Feat, pub model: Model, pub book: Book, pub p: Params,
@@ -968,7 +982,9 @@ impl Engine {
             if let Some(m) = x.keys.iter().find(|k| self.feat.tracked(k)) { self.st.fails += 1; self.feat.fail(x.slot, m, &x.payer, x.light); }
             return;
         }
-        for c in &x.creates { let cr = if c.creator == [0u8; 32] { c.user } else { c.creator }; self.feat.create(c.mint, x.slot, &cr, c.bonding_curve, bt); }
+        // a Mayhem launch is never followed (the agent moves its curve off the standard product: the study's tape has none of them)
+        if x.mayhem { self.st.mayhem += x.creates.len() as u64; }
+        else { for c in &x.creates { let cr = if c.creator == [0u8; 32] { c.user } else { c.creator }; self.feat.create(c.mint, x.slot, &cr, c.bonding_curve, bt); } }
         if x.trades.is_empty() { return; }
         let tip: u64 = x.sol_up.iter().filter(|(k, _)| self.model.tips.contains(k) || b58(k).starts_with("noz")).map(|(_, d)| *d).sum();
         let (cup, tip) = (x.cup.map_or(u32::MAX, |c| c.min(0xFFFF_FFFE) as u32), tip.min(u32::MAX as u64) as u32);
@@ -981,6 +997,7 @@ impl Engine {
         }
         for (mint, owner, pre, post) in &x.tb {
             if *owner == self.own || x.trades.iter().any(|e| e.user == *owner) { continue; }
+            if *post < XFER_MIN_RAW && !self.feat.traded(mint, owner) { self.st.xfers_small += 1; continue; }
             self.xfer(x.slot, x.idx, x.t_rx, mint, owner, (*post as f64 - *pre as f64) / 1e6, *post as f64 - *pre as f64);
         }
     }

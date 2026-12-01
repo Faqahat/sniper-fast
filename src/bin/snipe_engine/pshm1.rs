@@ -33,6 +33,14 @@
 //     "hm1_k": N                     tries per armed slot (absent = the start flag; 1..50)
 //     "hm1_max_pos": N               paper positions open at a time (1; 1..4). LIVE is always one position (PD7's own cap)
 //     "hm1_max_tok": N               tokens that send per slot, the best EV first (3; 1..10)
+//     "hm1_verify": "snapshot" | "off"   THE LIVE INTERLOCK (absent = "snapshot"). The feeds carry no plain token transfers: a holder
+//                                    that moved its tokens away outside a pump tx still looks whole here, and its EMPTY token
+//                                    account passes the holder check at once (the try is then a plain dip buy: the study's
+//                                    "no holder condition" control, which loses under stress). "snapshot": a live window arms only
+//                                    when the true-balance book holds an RPC snapshot of the token (dip35's fam read, today taken
+//                                    at T2 / re-arm arms) not older than 150 slots at the deciding state, showing the holder with
+//                                    >= 90% of the bag; otherwise live_skip "hm1_unverified" (the shadow is unaffected). "off":
+//                                    no such proof is asked (the owner's explicit choice).
 //     "hm1_max_fills": N             its own budgets: live fills (30) ...
 //     "hm1_fee_budget": SOL          ... failed-try fees of its live windows (0.30) ...
 //     "hm1_loss_cap": SOL            ... realized loss of its live positions (0.30). A budget reached -> HM1 goes back to LOG by
@@ -61,11 +69,16 @@ pub const KEY_EXIT: &str = "hm1_exit_slots";
 pub const KEY_VERSION: &str = "hm1_version";
 pub const KEY_LEVELS: &str = "hm1_levels";
 pub const KEY_WINDOWS: &str = "hm1_windows";
+pub const KEY_VERIFY: &str = "hm1_verify";
+/// the LIVE interlock: the true-balance book's RPC snapshot of the token must be at most this many slots older than the deciding state
+pub const SNAP_SLOTS: u64 = 150;
 pub const SIZE_DEF: u64 = 200_000_000;
 pub const SIZE_MAX: u64 = 2_000_000_000;
 pub const K_DEF: u32 = 4;
 pub const EXIT_DEF: u64 = 1;
 pub const EXIT_MAX: u64 = 40;
+/// the worker looks at its two files' mtime this often
+pub const FILE_CHECK: Duration = Duration::from_secs(10);
 
 /// a numeric hot key: its name, range, whether it is an integer
 pub struct PKey { pub name: &'static str, pub lo: f64, pub hi: f64, pub int: bool }
@@ -84,10 +97,10 @@ pub const P_LOSS: usize = 11;
 
 /// every rule number now (PKEYS order), the version, the allowed levels / windows
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Vals { pub num: [f64; NP], pub version: u8, pub levels: [bool; 3], pub windows: [bool; 2] }
+pub struct Vals { pub num: [f64; NP], pub version: u8, pub levels: [bool; 3], pub windows: [bool; 2], /* the live interlock: a fresh RPC snapshot must show the holder */ pub verify: bool }
 impl Vals {
     /// the frozen setting (out/FROZEN.txt, primary "A") with `k` tries per slot
-    pub fn start(k: u32) -> Vals { Vals { num: [h1::CUT_A, 31.0, 100.0, 0.97, 4.0, 0.5, k as f64, 1.0, 3.0, 30.0, 0.30, 0.30], version: b'A', levels: [true; 3], windows: [true; 2] } }
+    pub fn start(k: u32) -> Vals { Vals { num: [h1::CUT_A, 31.0, 100.0, 0.97, 4.0, 0.5, k as f64, 1.0, 3.0, 30.0, 0.30, 0.30], version: b'A', levels: [true; 3], windows: [true; 2], verify: true } }
     pub fn cut_of(version: u8) -> f64 { if version == b'B' { h1::CUT_B } else { h1::CUT_A } }
     /// the rule's parameters at live size `size` (lamports) and the run's failed-try fee (lamports)
     pub fn params(&self, size: u64, fail_fee: u64) -> h1::Params {
@@ -97,12 +110,14 @@ impl Vals {
     }
     pub fn pjson(i: usize, v: f64) -> serde_json::Value { if PKEYS[i].int { (v as i64).into() } else { v.into() } }
     pub fn levels_json(&self) -> serde_json::Value { h1::LEVELS.iter().zip(self.levels).filter(|x| x.1).map(|x| *x.0).collect::<Vec<f64>>().into() }
+    pub fn verify_s(&self) -> &'static str { if self.verify { "snapshot" } else { "off" } }
     pub fn windows_json(&self) -> serde_json::Value { h1::WINDOWS.iter().zip(self.windows).filter(|x| x.1).map(|x| *x.0).collect::<Vec<u64>>().into() }
     pub fn json(&self) -> serde_json::Value {
         let mut j = serde_json::Map::new();
         for (i, k) in PKEYS.iter().enumerate() { j.insert(k.name.into(), Self::pjson(i, self.num[i])); }
         j.insert(KEY_VERSION.into(), (self.version as char).to_string().into());
         j.insert(KEY_LEVELS.into(), self.levels_json()); j.insert(KEY_WINDOWS.into(), self.windows_json());
+        j.insert(KEY_VERIFY.into(), self.verify_s().into());
         j.into()
     }
 }
@@ -159,11 +174,11 @@ impl HCfg {
 
 /// the control file's keys (pure). Err: not a JSON object (nothing changes)
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: Kv<Mode>, pub size: Kv<u64>, pub exit: Kv<u64>, pub par: [Kv<f64>; NP], pub version: Kv<u8>, pub levels: Kv<[bool; 3]>, pub windows: Kv<[bool; 2]>, pub errs: Vec<(&'static str, String)> }
+pub struct Ctl { pub mode: Kv<Mode>, pub size: Kv<u64>, pub exit: Kv<u64>, pub par: [Kv<f64>; NP], pub version: Kv<u8>, pub levels: Kv<[bool; 3]>, pub windows: Kv<[bool; 2]>, pub verify: Kv<bool>, pub errs: Vec<(&'static str, String)> }
 pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
-    let mut c = Ctl { mode: Kv::Absent, size: Kv::Absent, exit: Kv::Absent, par: [Kv::Absent; NP], version: Kv::Absent, levels: Kv::Absent, windows: Kv::Absent, errs: Vec::new() };
+    let mut c = Ctl { mode: Kv::Absent, size: Kv::Absent, exit: Kv::Absent, par: [Kv::Absent; NP], version: Kv::Absent, levels: Kv::Absent, windows: Kv::Absent, verify: Kv::Absent, errs: Vec::new() };
     let get = |k: &str| o.get(k).filter(|x| !x.is_null());
     for (i, k) in PKEYS.iter().enumerate() {
         if let Some(x) = get(k.name) { c.par[i] = match pparse(i, x) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((k.name, e)); Kv::Bad } }; }
@@ -179,6 +194,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     if let Some(x) = get(KEY_EXIT) { c.exit = match x.as_u64().filter(|n| (1..=EXIT_MAX).contains(n)) { Some(n) => Kv::Val(n), None => { c.errs.push((KEY_EXIT, format!("\"{KEY_EXIT}\": {x} (an integer 1..{EXIT_MAX})"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_VERSION) { c.version = match x.as_str() { Some("A") => Kv::Val(b'A'), Some("B") => Kv::Val(b'B'), _ => { c.errs.push((KEY_VERSION, format!("\"{KEY_VERSION}\": {x} (\"A\" | \"B\")"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_LEVELS) { c.levels = match set_parse(KEY_LEVELS, x, &h1::LEVELS) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((KEY_LEVELS, e)); Kv::Bad } }; }
+    if let Some(x) = get(KEY_VERIFY) { c.verify = match x.as_str() { Some("snapshot") => Kv::Val(true), Some("off") => Kv::Val(false), _ => { c.errs.push((KEY_VERIFY, format!("\"{KEY_VERIFY}\": {x} (\"snapshot\" | \"off\")"))); Kv::Bad } }; }
     if let Some(x) = get(KEY_WINDOWS) { c.windows = match set_parse(KEY_WINDOWS, x, &[2.0, 8.0]) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((KEY_WINDOWS, e)); Kv::Bad } }; }
     Ok(c)
 }
@@ -218,7 +234,7 @@ pub fn reload(eng: &mut h1::Engine, what: &str, b: &[u8]) -> std::result::Result
 }
 
 /// the worker thread: the tap's transactions in, plans / results out; the two files re-read on their mtime every ~10 s
-fn worker(mut eng: h1::Engine, tap: crossbeam_channel::Receiver<arbx::feeds::Hm1Tx>, msg: crossbeam_channel::Receiver<Msg>, out: crossbeam_channel::Sender<WOut>, paths: (String, String)) {
+fn worker(mut eng: h1::Engine, tap: crossbeam_channel::Receiver<arbx::feeds::Hm1Tx>, msg: crossbeam_channel::Receiver<Msg>, out: crossbeam_channel::Sender<WOut>, paths: (String, String), check: Duration) {
     let mt = |p: &str| std::fs::metadata(p).and_then(|m| m.modified()).ok();
     let (mut m_mt, mut h_mt) = (mt(&paths.0), mt(&paths.1));
     let (mut checked, mut said) = (Instant::now(), Instant::now());
@@ -240,9 +256,9 @@ fn worker(mut eng: h1::Engine, tap: crossbeam_channel::Receiver<arbx::feeds::Hm1
                 }
                 Err(_) => return,
             },
-            default(Duration::from_millis(250)) => {}
+            default(Duration::from_millis(250).min(check)) => {}
         }
-        if checked.elapsed() >= Duration::from_secs(10) {
+        if checked.elapsed() >= check {
             checked = Instant::now();
             let (a, b) = (mt(&paths.0), mt(&paths.1));
             for (i, (now, was, what)) in [(a, &mut m_mt, "model"), (b, &mut h_mt, "hist")].into_iter().enumerate() {
@@ -336,6 +352,19 @@ impl PsLive {
     /// the preload flag is given
     pub(super) fn hm1_on(&self) -> bool { self.pd7.as_ref().is_some_and(|d| d.h.on()) }
 
+    /// the tests: swap the inline engine for THE REAL WORKER THREAD on a private tap (a run's own path); -> the tap's sender
+    #[cfg(test)]
+    pub(super) fn hm1_test_thread(&mut self, check: Duration) -> Option<crossbeam_channel::Sender<arbx::feeds::Hm1Tx>> {
+        let d = self.pd7.as_mut()?;
+        let Some(Run::Inline(eng)) = d.h.run.take() else { return None };
+        let (ttx, trx) = crossbeam_channel::unbounded();
+        let (mtx, mrx) = crossbeam_channel::unbounded();
+        let (otx, orx) = crossbeam_channel::unbounded();
+        let paths = (d.h.cfg.preload.clone()?, d.h.cfg.hist_path()?);
+        std::thread::spawn(move || worker(*eng, trx, mrx, otx, paths, check));
+        d.h.run = Some(Run::Thread { msg: mtx, out: orx });
+        Some(ttx)
+    }
     /// the tests: the inline engine's parameters now
     #[cfg(test)]
     pub(super) fn hm1_params_test(&self) -> Option<h1::Params> { match self.pd7.as_ref()?.h.run.as_ref()? { Run::Inline(e) => Some(e.p), _ => None } }
@@ -368,7 +397,7 @@ impl PsLive {
                         let (mtx, mrx) = crossbeam_channel::unbounded();
                         let (otx, orx) = crossbeam_channel::unbounded();
                         let paths = (mp.clone(), hp.clone());
-                        match std::thread::Builder::new().name("hm1".into()).spawn(move || worker(eng, rx, mrx, otx, paths)) { Ok(_) => Some(Run::Thread { msg: mtx, out: orx }), Err(e) => { self.line(format!("DIP62N HM1: its thread did not start ({e}): HM1 does not run")); None } }
+                        match std::thread::Builder::new().name("hm1".into()).spawn(move || worker(eng, rx, mrx, otx, paths, FILE_CHECK)) { Ok(_) => Some(Run::Thread { msg: mtx, out: orx }), Err(e) => { self.line(format!("DIP62N HM1: its thread did not start ({e}): HM1 does not run")); None } }
                     }
                     None => { self.line("DIP62N HM1: the feed tap was already taken: HM1 does not run".to_string()); None }
                 }
@@ -397,6 +426,7 @@ impl PsLive {
         for i in 0..NP { nv.num[i] = match c.par[i] { Kv::Absent => if i == P_CUT { Vals::cut_of(nv.version) } else { v0.num[i] }, Kv::Val(x) => x, Kv::Bad => was_v.num[i] }; }
         nv.levels = match c.levels { Kv::Absent => v0.levels, Kv::Val(x) => x, Kv::Bad => was_v.levels };
         nv.windows = match c.windows { Kv::Absent => v0.windows, Kv::Val(x) => x, Kv::Bad => was_v.windows };
+        nv.verify = match c.verify { Kv::Absent => v0.verify, Kv::Val(x) => x, Kv::Bad => was_v.verify };
         // the cross rule: the curve band's low edge below its high edge (a pair that breaks it: both stay)
         if !(nv.num[1] < nv.num[2]) {
             for i in [1, 2] { if c.par[i] != Kv::Absent { errs.push((PKEYS[i].name, format!("\"hm1_curve_min\" {} must be below \"hm1_curve_max\" {}", nv.num[1], nv.num[2]))); } }
@@ -442,6 +472,7 @@ impl PsLive {
         if nv.version != was_v.version { ch.push((KEY_VERSION, (was_v.version as char).to_string().into(), (nv.version as char).to_string().into())); }
         if nv.levels != was_v.levels { ch.push((KEY_LEVELS, was_v.levels_json(), nv.levels_json())); }
         if nv.windows != was_v.windows { ch.push((KEY_WINDOWS, was_v.windows_json(), nv.windows_json())); }
+        if nv.verify != was_v.verify { ch.push((KEY_VERIFY, was_v.verify_s().into(), nv.verify_s().into())); }
         for (k, _, _) in &ch { *d.h.key_changes.entry(*k).or_default() += 1; }
         // the worker: the rule's numbers (decisions from now on), on / off (off: its chains go without a record)
         let p = nv.params(size, fail_fee);
@@ -457,7 +488,7 @@ impl PsLive {
         if let Some(b) = budget { r["budget"] = b.into(); }
         self.rec(r);
         self.line(format!("  PRESEND LIVE LEDGER MODES dip62n: {}{}{}{}", ch.iter().map(|(k, a, b)| format!("{k} {a} -> {b}")).collect::<Vec<_>>().join(", "), path.map(|p| format!(" ({p})")).unwrap_or_default(),
-            if want == Mode::Live && was != Mode::Live { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit" } else { "" },
+            if want == Mode::Live && was != Mode::Live { if nv.verify { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit; ONLY for a holder that a fresh RPC snapshot of the token shows whole (\"hm1_verify\": snapshot; else live_skip hm1_unverified)" } else { " | LIVE: real PD7-style windows for HM1's decisions, each try with the on-chain holder check and the price limit | \"hm1_verify\" is OFF: a holder that moved its tokens away outside a pump tx is NOT detected (its try is a plain dip buy)" } } else { "" },
             if ch.iter().any(|c| c.0 != KEY && c.0 != KEY_EXIT) { " | the rule's numbers hold for decisions made FROM NOW ON" } else { "" }));
     }
 
@@ -477,7 +508,7 @@ impl PsLive {
         // the tests' run: the engine is fed here, from the same tx (a run: the feed's tap feeds the worker thread)
         if matches!(d.h.run, Some(Run::Inline(_))) && x.ok {
             let payer = a.tx.keys.first().copied().unwrap_or_default();
-            self.hm1_test_feed(arbx::feeds::Hm1Tx { slot: a.slot, idx: x.index as u32, t_rx: a.t_rx, ok: true, payer, cup: None, trades: x.trades.clone(), creates: x.creates.clone(), ..Default::default() });
+            self.hm1_test_feed(arbx::feeds::Hm1Tx { slot: a.slot, idx: x.index as u32, t_rx: a.t_rx, ok: true, payer, cup: None, trades: x.trades.clone(), creates: x.creates.clone(), mayhem: x.mayhem, ..Default::default() });
         }
         self.hm1_drain(Some((launch_of, reactive_open)));
         // a live window's holder sells: the tries built so far decide; the sender stops 30 ms later (PD7's "holder down" stop). The
@@ -612,7 +643,11 @@ impl PsLive {
     fn hm1_go(&mut self, it: &h1::Item, slot: u64, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let dec = &it.dec;
         let launch = launch_of(&dec.mint);
-        let (live_w, live_skip) = match self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) {
+        // THE LIVE INTERLOCK ("hm1_verify": snapshot): the feeds carry no plain transfers, so only an RPC snapshot of the token in the
+        // true-balance book proves that the holder still holds its bag; without a fresh one there is no live window
+        let verify = self.pd7.as_ref().is_some_and(|d| d.h.v.verify);
+        let proven = !verify || self.tbook().is_some_and(|b| b.snap(&dec.mint).is_some_and(|s| s.0 + SNAP_SLOTS >= dec.s) && b.true_balance(&dec.mint, &dec.holder).is_some_and(|x| x as f64 >= 0.9 * dec.bag));
+        let (live_w, live_skip) = match if proven { self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) } else { Some("hm1_unverified") } {
             Some(why) => (None, Some(why)),
             None => (Some(self.hm1_arm_live(it, launch.expect("checked: a launch refusal otherwise"))), None),
         };
@@ -777,7 +812,7 @@ impl PsLive {
     pub(super) fn hm1_fs(&self) -> Vec<(&'static str, serde_json::Value)> {
         let Some(d) = self.pd7.as_ref().filter(|d| d.h.on()) else { return Vec::new() };
         let h = &d.h;
-        let mut v: Vec<(&'static str, serde_json::Value)> = vec![(KEY, h.mode.s().into()), (KEY_SIZE, sol(h.size).into()), (KEY_EXIT, h.exit.into()), (KEY_VERSION, (h.v.version as char).to_string().into()), (KEY_LEVELS, h.v.levels_json()), (KEY_WINDOWS, h.v.windows_json())];
+        let mut v: Vec<(&'static str, serde_json::Value)> = vec![(KEY, h.mode.s().into()), (KEY_SIZE, sol(h.size).into()), (KEY_EXIT, h.exit.into()), (KEY_VERSION, (h.v.version as char).to_string().into()), (KEY_LEVELS, h.v.levels_json()), (KEY_WINDOWS, h.v.windows_json()), (KEY_VERIFY, h.v.verify_s().into())];
         for (i, k) in PKEYS.iter().enumerate() { v.push((k.name, Vals::pjson(i, h.v.num[i]))); }
         v
     }
@@ -805,7 +840,7 @@ impl PsLive {
         let mut j = serde_json::json!({"cfg": h.cfg.json(), "running": h.running(), "mode": h.mode.s(), "held": h.held, "size": h.size, "exit_slots": h.exit, "params": h.v.json(), "model": h.meta[0], "history": h.meta[1],
             "reloads": {"model": h.reloads[0], "hist": h.reloads[1]}, "load_errs": {"model": h.load_errs[0], "hist": h.load_errs[1]}, "ctl_changes": h.ctl_changes, "ctl_errors": h.ctl_errors,
             "key_changes": map_json(&h.key_changes), "key_refused": map_json(&h.key_refused)});
-        j["worker"] = serde_json::json!({"slots": w.0.slots, "txs": w.0.txs, "late": w.0.late, "dup": w.0.dup, "trades": w.0.trades, "transfers": w.0.xfers, "fails": w.0.fails, "states": w.0.states, "candidates": w.0.cands, "score_us_total": w.0.scored_us,
+        j["worker"] = serde_json::json!({"slots": w.0.slots, "txs": w.0.txs, "late": w.0.late, "dup": w.0.dup, "trades": w.0.trades, "transfers": w.0.xfers, "transfers_small_skipped": w.0.xfers_small, "fails": w.0.fails, "mayhem_launches_skipped": w.0.mayhem, "states": w.0.states, "candidates": w.0.cands, "score_us_total": w.0.scored_us,
             "state_us_max": w.0.us_max, "slot_close_us_mean": if w.0.slots > 0 { w.0.close_us / w.0.slots } else { 0 }, "slot_close_us_max": w.0.close_max, "tokens": w.1, "holders": w.2, "tap_sent": arbx::feeds::HM1_TAP_SENT.load(Ordering::Relaxed), "tap_dropped": arbx::feeds::HM1_TAP_DROPPED.load(Ordering::Relaxed)});
         j["shadow"] = serde_json::json!({"plans": s.plans, "plans_dropped": s.plans_dropped, "chains": s.chains, "decisions": s.decs, "results": map_json(&s.results), "tries": s.tries, "sent_slots": s.sent_slots, "slots": s.slots, "withheld": map_json(&s.withheld),
             "try_fee": fee, "try_cost": s.tries as f64 * fee as f64 / 1e9, "score_us": {"mean": if s.us_n > 0 { s.us_sum / s.us_n } else { 0 }, "max": s.us_max, "n": s.us_n},

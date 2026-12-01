@@ -413,7 +413,7 @@ pub fn hm1_tx(slot: u64, idx: u64, t: u64, ok: bool, m: &PbMeta, pb: &PbTransact
         let tb = tb.into_iter().filter(|r| r.3 != r.4).map(|r| (r.1, r.2, r.3, r.4)).collect();
         let mut sol_up = Vec::new();
         for (i, (a, b)) in m.pre_balances.iter().zip(&m.post_balances).enumerate() { if b > a { if let Some(k) = key(i) { sol_up.push((k, b - a)); } } }
-        return Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: if tx.v1 { None } else { tx.cu_price_micro }, trades: x.trades.clone(), creates: x.creates.clone(), tb, sol_up, light: false, keys: Vec::new() });
+        return Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: if tx.v1 { None } else { tx.cu_price_micro }, trades: x.trades.clone(), creates: x.creates.clone(), mayhem: x.mayhem, tb, sol_up, light: false, keys: Vec::new() });
     }
     let msg = pb.message.as_ref()?;
     let has = |p: &Pk| msg.instructions.iter().any(|ix| key(ix.program_id_index as usize).as_ref() == Some(p))
@@ -425,7 +425,7 @@ pub fn hm1_tx(slot: u64, idx: u64, t: u64, ok: bool, m: &PbMeta, pb: &PbTransact
     }
     if m.log_messages.iter().filter_map(|l| l.strip_prefix("Program log: Instruction: ")).take(16).any(|n| n.starts_with("Sell")) { return None; }
     let all: Vec<Pk> = keys.iter().chain(lw.iter()).chain(lr.iter()).filter_map(|k| <[u8; 32]>::try_from(k.as_slice()).ok()).collect();
-    Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: None, trades: Vec::new(), creates: Vec::new(), tb: Vec::new(), sol_up: Vec::new(), light, keys: all })
+    Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: None, trades: Vec::new(), creates: Vec::new(), mayhem: false, tb: Vec::new(), sol_up: Vec::new(), light, keys: all })
 }
 
 /// One executed transaction from a transaction stream: its exec.jsonl v2 record (src/rec/exec.rs, built and written on
