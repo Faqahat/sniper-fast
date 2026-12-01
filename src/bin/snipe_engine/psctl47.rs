@@ -816,6 +816,8 @@ impl PsLive {
         if let Some(j) = self.tm62_fs() { put(ps62l::KEY, j); }
         // dip62m: the SPLIT / DEVX kinds' modes, live sizes and exits, only with their list flags (else dip62l's state, its hash unchanged)
         for (k, v) in self.m62_fs() { put(k, v); }
+        // dip62n: the HM1 kind's mode, size, exit and every rule number, only with its preload flag (else dip62m's state, its hash unchanged)
+        for (k, v) in self.hm1_fs() { put(k, v); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

@@ -179,6 +179,8 @@ pub struct Pd7W {
     pub var: u8,
     /// dip62m: Some = a SPLIT / DEVX window: its own limit and its slot's withheld reason, kept by the main loop (None: PD7 / a variant)
     pub m: Option<super::ps62m::MW>,
+    /// dip62n: Some = an HM1 window (kind 5): its own price limit and its slot's withheld reason, kept by the main loop
+    pub h: Option<super::pshm1::HW>,
 }
 
 /// dip56: a predl7 position's wall-clock backstop (pure): max(the run's, its own hold's)
@@ -222,6 +224,8 @@ pub fn att_limit(w: &Pd7W, vsol: u64, vtok: u64, spend: u64, fr: f64) -> std::re
     if w.grp.load(Ordering::Relaxed) { return Err("pd7_grp_withheld"); }
     // dip62m: a SPLIT / DEVX window's own limit (never PD7's)
     if let Some(m) = &w.m { return super::ps62m::att_limit(w, m, vsol, vtok, spend, fr); }
+    // dip62n: an HM1 window's own limit (never PD7's)
+    if let Some(h) = &w.h { return super::pshm1::att_limit(w, h, vsol, vtok, spend, fr); }
     p7::try_limit(w.ref_vsol, vsol as f64 * vtok as f64, w.bal, spend, fr, p7::Params::of_var(w.var))
 }
 
@@ -276,13 +280,15 @@ pub struct Pd7 {
     pub v: super::ps62k::V62,
     /// dip62m: the SPLIT / DEVX kinds (off without their list flags)
     pub m: super::ps62m::M62,
+    /// dip62n: the HM1 kind (off without its preload flag)
+    pub h: super::pshm1::H1,
 }
 
 impl Pd7 {
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
     /// dip62k: a live position's slot timer: PD7's own (`exit_live`), a variant's fixed one
     /// dip62m: a SPLIT / DEVX position's own hot key
-    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v @ (1 | 2) => p7::V_EXIT[v as usize - 1], v => self.m.exit[arbx::predl7m::ix(v)] } }
+    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v @ (1 | 2) => p7::V_EXIT[v as usize - 1], arbx::hm1::KIND => self.h.exit, v => self.m.exit[arbx::predl7m::ix(v)] } }
     /// dip62k: window `w`'s variant (0 = v1 / not a PD7 window)
     pub fn var_of(&self, w: u64) -> u8 { self.ids.get(&w).map_or(0, |x| x.3) }
     /// dip62k: the armed live windows of variant `var`
@@ -327,7 +333,7 @@ impl Pd7 {
             _ => None,
         };
         Pd7 { cfg: cfg.clone(), mode: Mode::Log, core, wins: FxHashMap::default(), by_key: FxHashMap::default(), ids: FxHashMap::default(), ids_q: VecDeque::new(), notes: FxHashMap::default(),
-            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), size_live: cfg.size, size_cap: SIZE_MAX, loaded, hist_last, grp: None, v: super::ps62k::V62::new(vcfg, cfg.size), m: super::ps62m::M62::new(&super::ps62m::MCfg::default()) }
+            cap: Arc::new(AtomicBool::new(false)), clock: 0, first_slot: 0, ctl: None, saved: 0, saver, st: Stats::default(), exit_live: cfg.exit_slots.unwrap_or(p7::Params::V1.exit), size_live: cfg.size, size_cap: SIZE_MAX, loaded, hist_last, grp: None, v: super::ps62k::V62::new(vcfg, cfg.size), m: super::ps62m::M62::new(&super::ps62m::MCfg::default()), h: super::pshm1::H1::new(&super::pshm1::HCfg::default()) }
     }
 
     fn save(&mut self, slot: u64) {
@@ -346,6 +352,8 @@ impl Pd7 {
         let w = self.wins.remove(&id)?;
         if self.by_key.get(&(w.mint, w.holder)) == Some(&id) { self.by_key.remove(&(w.mint, w.holder)); }
         // dip62m: a SPLIT / DEVX window's end goes to its kind's counters; its record names the kind
+        // dip62n: an HM1 window's end goes to its own counters
+        if w.var == arbx::hm1::KIND { return Some(self.h.end(id, &w, why)); }
         if w.var >= arbx::predl7m::SPLIT { return Some(self.m.end(id, &w, why)); }
         // dip62k: a variant window's end goes to its own counters; its record names the variant
         if w.var != 0 {
@@ -413,6 +421,8 @@ impl PsLive {
         self.v62_start();
         // dip62m: the SPLIT / DEVX lists and start records (nothing without their list flags)
         self.m62_start();
+        // dip62n: the HM1 model / history and its start record (nothing without its preload flag)
+        self.hm1_start();
         let Some(d) = self.pd7.as_mut() else { return };
         d.ctl = self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now()));
         d.size_cap = self.cfg.size_cap;
@@ -467,6 +477,12 @@ impl PsLive {
             let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
             let gm = match &bytes { Ok(b) => super::ps62m::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62m::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
             self.m62_ctl_apply(gm, &path);
+        }
+        // dip62n: "hm1" and its keys (only with the preload flag; a missing file = no keys)
+        if self.hm1_on() {
+            let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
+            let gh = match &bytes { Ok(b) => super::pshm1::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::pshm1::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
+            self.hm1_ctl_apply(gh, &path);
         }
         // dip62i: "pd7_rival" / "pd7_rival_max" (only with its flag: rv62_ctl_apply does nothing otherwise; a missing file = no keys)
         if self.d62i.cfg.on {
@@ -554,12 +570,16 @@ impl PsLive {
         }
         // dip62m: the rule's feed stops with "off": the SPLIT / DEVX windows go with it (nothing without their flags)
         if m == Mode::Off { self.m62_pd7_off(); }
+        // dip62n: the same for HM1's windows (nothing without its flag)
+        if m == Mode::Off { self.hm1_pd7_off(); }
         if m == Mode::Off { if let Some(d) = self.pd7.as_mut() { let s = d.clock; d.save(s); } }
     }
 
     /// ONE EXECUTED TX (on_exec, after T2 / re-arm decided on its trades): the rule's clock, creates and trades; its events
     pub(super) fn pd7_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let user = self.user;
+        // dip62n: the HM1 worker's plans and results (nothing without its preload flag; while "predl7" is off they are dropped)
+        if self.pd7.as_ref().is_some_and(|d| d.h.on()) { self.hm1_exec(a, x, launch_of, reactive_open); }
         let Some(d) = self.pd7.as_mut() else { return };
         if d.mode == Mode::Off { return; }
         if d.first_slot == 0 { d.first_slot = a.slot; }
@@ -789,7 +809,7 @@ impl PsLive {
         // global rules stay (send_gate, the per-send blocklist, the caps, the deadline, the run's guard set)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: self.bl_send_hit(&mint), bd: None, g43: self.g43_set(&mint), p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp, rv, var: a.var, m: None }), mh1: None, bt: None, wf1: None });
+            pd7: Some(Pd7W { ref_vsol: a.vsol, bal: a.bal, cap, hold, grp, rv, var: a.var, m: None, h: None }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
@@ -858,6 +878,8 @@ impl PsLive {
         self.v62_list_check(false);
         // dip62m: the SPLIT / DEVX list files (the same; nothing without their flags)
         self.m62_list_check(false);
+        // dip62n: the HM1 worker's answers when the feed stalls (nothing without its flag)
+        self.hm1_tick();
         let Some(d) = self.pd7.as_mut() else { return };
         let open = self.pos.values().any(|p| d.ids.contains_key(&p.w));
         if d.cap.load(Ordering::Relaxed) != open { d.cap.store(open, Ordering::Relaxed); }
@@ -887,6 +909,8 @@ impl PsLive {
             self.pd7_flush();
             // dip62m: its windows' and papers' records (nothing without their flags)
             self.m62_flush_end();
+            // dip62n: HM1's chains and papers (nothing without its flag)
+            self.hm1_flush_end();
         }
         let fail_fee = self.cfg.fail_fee();
         // dip58: the group-risk gate's counters (None with its flag off: dip57's end record)

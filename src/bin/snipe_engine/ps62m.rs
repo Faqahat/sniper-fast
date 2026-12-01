@@ -668,7 +668,7 @@ impl PsLive {
         // per slot: MW.wh); the window starts WITHHELD until its first slot's verdict is set (the Slot event right after this)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol: cur.0, vtok: cur.1, fr: cur.2, pos: (cur.3, cur.4, 0), pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk, bd: None, g43, p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: reference, bal, cap, hold, grp: Default::default(), rv: Default::default(), var: kind, m: Some(MW { kind, rem: arm.rem, wh: Some("m62_wait"), p: arm.p }) }), mh1: None, bt: None, wf1: None });
+            pd7: Some(Pd7W { ref_vsol: reference, bal, cap, hold, grp: Default::default(), rv: Default::default(), var: kind, m: Some(MW { kind, rem: arm.rem, wh: Some("m62_wait"), p: arm.p }), h: None }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));

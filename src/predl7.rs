@@ -38,7 +38,8 @@ pub const V_VS_HI: f64 = 110e9;
 pub const V_EXIT: [u64; 2] = [1, 2];
 /// dip62k: the arm kinds' record names by variant (0 = v1)
 /// dip62m: + the SPLIT / DEVX kinds (3, 4: src/predl7m.rs; live windows on PD7's machinery)
-pub const KINDS: [&str; 5] = ["predl7", "pd7v6", "pd7v4", "split", "devx"];
+/// dip62n: + the HM1 kind (5: src/hm1.rs)
+pub const KINDS: [&str; 6] = ["predl7", "pd7v6", "pd7v4", "split", "devx", "hm1"];
 /// dip62k: the variant a listed wallet's own buy arms now (0: none). Pure
 #[inline]
 pub fn v_arm(von: &[bool; 2], listed: bool, own_buy: bool, bal: f64, vsol: f64) -> u8 {

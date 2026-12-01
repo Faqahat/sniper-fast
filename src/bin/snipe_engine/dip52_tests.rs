@@ -252,7 +252,7 @@ fn dip52_limit_maths() {
     assert_eq!(p7::try_limit(0.0, p7::K, bal, spend, fr, &p), Err("predl7_no_state"));
     // the sender's wrapper: the cap withholds the try
     let cap = Arc::new(AtomicBool::new(false));
-    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default(), rv: Default::default(), var: 0, m: None };
+    let x = Pd7W { ref_vsol: 40e9, bal, cap: cap.clone(), hold: None, grp: Default::default(), rv: Default::default(), var: 0, m: None, h: None };
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr).unwrap().0, min_out);
     cap.store(true, Ordering::Relaxed);
     assert_eq!(ps52_predl7::att_limit(&x, vsol, vtok, spend, fr), Err("predl7_cap"));
@@ -1778,3 +1778,7 @@ mod dip62m;
 // dip62m part 3 (the botdepth key fix, the older arms' hot keys, the kill switch / profit lock keys): a child of this one
 #[path = "dip62n_tests.rs"]
 mod dip62n;
+
+// dip62n (the HM1 arm kind, the HOLDER MODEL, on the PD7 machinery): its own file, a child of this one (it uses these helpers)
+#[path = "dip62n_hm1_tests.rs"]
+mod dip62n_hm1;
