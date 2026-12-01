@@ -17,18 +17,36 @@
 //     "split_size" / "devx_size": SOL             the live size (absent = the start's; (0, 2], <= --max-sol when the run sends);
 //                                                 windows armed from then on
 //     "split_exit_slots" / "devx_exit_slots": N   a live position's slot timer (1..40; absent = 1)
+// EVERY RULE PARAMETER IS A HOT KEY too (the same file, the same ~10 s reader; the numbers in the rule texts below are the
+//   DEFAULTS). Absent = the START value (the compiled default; split_k / devx_k: the start flag). A bad value / a pair that breaks
+//   a cross rule: the old value stays + presend_live_ledger_mode {ok: false, key, dip62m: true}. A change: one record ({"dip62m":
+//   {...}, "was": {...}} with every changed parameter) and one line.
+//     SPLIT  split_k 7 (1..50) | split_sold_lo 0.10 / split_sold_hi 0.70 (0.01..0.99, lo < hi) | split_rem_min_pct 4 (0.5..50) |
+//            split_age_min 5 (0..400) | split_first 2 / split_last 20 (1..60, first <= last) | split_ref_lo 35 / split_ref_hi 110
+//            (30..200, lo < hi) | split_stop 0.85 (0.5..1) | split_rivals_min 2 (0..15: send only with MORE rivals; "off" / -1 =
+//            the gate off: sent with or without a tap) | split_rival_slots 20 (5..100) | split_f 0.4 (0.05..0.95) |
+//            split_half 0.5 (0.05..0.95)
+//     DEVX   devx_k 8 (1..50) | devx_bal_min_pct 2 (0.5..50) | devx_out 0.015 (0.001..0.5) | devx_window 150 (10..400) |
+//            devx_minout 2/3 (0.1..1) | devx_f 0.4 (0.05..0.95; "off" / 0 = no price cap: LOG ONLY, a live DEVX window never
+//            arms while it is off: live_skip "devx_cap_off") | devx_delay_add 0 (-10..50; delay + add is clamped to 1..window-1)
+//   WHEN A CHANGE APPLIES: a window keeps the parameters of ITS ARM (its records' "p") for everything decided per window: k, the
+//   arm conditions, the send slots, the cap factor, the holder-check fraction, all of DEVX's. Only SPLIT's per-slot send rules -
+//   split_ref_lo / split_ref_hi, split_stop, split_rivals_min, split_rival_slots - are read NOW at each new slot's verdict of
+//   every armed window. The paper and a live window use the same parameters and the same verdict (no tap = not sent in both).
 // SPLIT: a LISTED wallet sells >= 10% and < 70% of its bag, still holds >= 4% of supply (rem), token age >= 5 slots -> armed at that
 //   slot sa (cancelled when the wallet is at <= rem / 2 in sa or sa + 1). Send slots sa+2 ..= sa+20, k tries each, until its
 //   qualifying sale (balance <= floor(rem / 2)). Per slot: ref = the curve at the end of the previous slot; no send outside
 //   35..110 SOL ("band"); the window ends for good when ref < 0.85 x the curve right after the arming sale ("stop"); the RIVAL
 //   GATE: no send unless MORE than 2 other payers had failed slippage buys on the mint in slots s-21 ..= s-2 (the rival tap's own
-//   count, psrival49; without --presend-live-rival-gate there is no tap: the paper counts the slot, marked "no_tap", a LIVE window
-//   does not send). A try fills only if the wallet's token account <= floor(rem / 2) or is closed (PD7's two Lighthouse variants,
+//   count, psrival49; without --presend-live-rival-gate there is no tap: the slot is NOT sent, "no_tap", in the paper and live alike,
+//   unless the gate is off). A try fills only if the wallet's token account <= floor(rem / 2) or is closed (PD7's two Lighthouse variants,
 //   odd / even tries) AND min tokens out such that the curve after our buy <= ref - 0.4 x (ref - floor), floor = K / (K / ref + rem).
 // DEVX: a LISTED dev buys in the token's CREATE slot (creator or not) and then holds >= 2% of supply -> armed. First send slot =
 //   create slot + its delay; k tries per slot until its full exit (balance <= floor(1.5% of what it bought)) or 150 slots after
 //   the create. A try fills only if the dev's token account <= floor(0.015 x bought) or is closed (the same two variants) AND min
-//   tokens out = 2/3 of what our size gets on the curve predicted after the dev sells everything it holds. No other price limit.
+//   tokens out = the STRICTER of (a) 2/3 of what our size gets on the curve predicted after the dev sells everything it holds and
+//   (b) THE PRICE CAP: the curve after our buy <= ref - 0.4 x (ref - floor), floor = that predicted post-exit curve (the 2/3 rule
+//   alone passes at the pre-exit price for a big dev: the cap is what keeps a try from filling before the exit moved the price).
 //   The blocklist does NOT block a DEVX window because the dev itself is listed (as a holder / as the launcher): its records say
 //   "bl": true; any OTHER listed holder / launcher blocks and withholds as for every window.
 // log:  presend_live_<kind>_arm at the arm, presend_live_<kind>_result at the window's end: per armed slot [slot, would-send
@@ -58,6 +76,43 @@ pub const SIZE_MAX: u64 = 2_000_000_000;
 pub const K_DEF: [u32; 2] = [7, 8];
 pub const EXIT_DEF: u64 = 1;
 pub const EXIT_MAX: u64 = 40;
+
+/// A RULE PARAMETER'S HOT KEY: its name, kind (0 SPLIT, 1 DEVX), range, whether it is an integer, and the value "off" stands for
+/// (split_rivals_min: -1 = the gate off; devx_f: 0 = the cap off, log only)
+pub struct PKey { pub name: &'static str, pub kind: usize, pub lo: f64, pub hi: f64, pub int: bool, pub off: Option<f64> }
+const fn pk(name: &'static str, kind: usize, lo: f64, hi: f64, int: bool) -> PKey { PKey { name, kind, lo, hi, int, off: None } }
+pub const NP: usize = 21;
+pub const PKEYS: [PKey; NP] = [
+    pk("split_k", 0, 1.0, 50.0, true), pk("split_sold_lo", 0, 0.01, 0.99, false), pk("split_sold_hi", 0, 0.01, 0.99, false), pk("split_rem_min_pct", 0, 0.5, 50.0, false), pk("split_age_min", 0, 0.0, 400.0, true),
+    pk("split_first", 0, 1.0, 60.0, true), pk("split_last", 0, 1.0, 60.0, true), pk("split_ref_lo", 0, 30.0, 200.0, false), pk("split_ref_hi", 0, 30.0, 200.0, false), pk("split_stop", 0, 0.5, 1.0, false),
+    PKey { name: "split_rivals_min", kind: 0, lo: 0.0, hi: 15.0, int: true, off: Some(-1.0) }, pk("split_rival_slots", 0, 5.0, 100.0, true), pk("split_f", 0, 0.05, 0.95, false), pk("split_half", 0, 0.05, 0.95, false),
+    pk("devx_k", 1, 1.0, 50.0, true), pk("devx_bal_min_pct", 1, 0.5, 50.0, false), pk("devx_out", 1, 0.001, 0.5, false), pk("devx_window", 1, 10.0, 400.0, true), pk("devx_minout", 1, 0.1, 1.0, false),
+    PKey { name: "devx_f", kind: 1, lo: 0.05, hi: 0.95, int: false, off: Some(0.0) }, pk("devx_delay_add", 1, -10.0, 50.0, true),
+];
+/// the cross rules: (the low key's index, the high key's, strictly below)
+pub const PCROSS: [(usize, usize, bool); 3] = [(1, 2, true), (5, 6, false), (7, 8, true)];
+/// the per-slot keys (the current value decides each new slot's verdict of every armed window); every other key is arm-time
+pub const PSLOT: [usize; 5] = [7, 8, 9, 10, 11];
+pub fn pget(p: &pm::MParams, i: usize) -> f64 {
+    let (s, d) = (&p.split, &p.devx);
+    match i { 0 => s.k as f64, 1 => s.sold_lo, 2 => s.sold_hi, 3 => s.rem_min_pct, 4 => s.age_min as f64, 5 => s.first as f64, 6 => s.last as f64, 7 => s.ref_lo, 8 => s.ref_hi, 9 => s.stop, 10 => s.rivals_min as f64,
+        11 => s.rival_slots as f64, 12 => s.f, 13 => s.half, 14 => d.k as f64, 15 => d.bal_min_pct, 16 => d.out, 17 => d.window as f64, 18 => d.minout, 19 => d.f, _ => d.delay_add as f64 }
+}
+pub fn pset(p: &mut pm::MParams, i: usize, v: f64) {
+    let (s, d) = (&mut p.split, &mut p.devx);
+    match i { 0 => s.k = v as u32, 1 => s.sold_lo = v, 2 => s.sold_hi = v, 3 => s.rem_min_pct = v, 4 => s.age_min = v as i64, 5 => s.first = v as u64, 6 => s.last = v as u64, 7 => s.ref_lo = v, 8 => s.ref_hi = v, 9 => s.stop = v,
+        10 => s.rivals_min = v as i32, 11 => s.rival_slots = v as u64, 12 => s.f = v, 13 => s.half = v, 14 => d.k = v as u32, 15 => d.bal_min_pct = v, 16 => d.out = v, 17 => d.window = v as u64, 18 => d.minout = v, 19 => d.f = v,
+        _ => d.delay_add = v as i64 }
+}
+/// a parameter's value in a record / the filter state ("off" for the off value)
+pub fn pjson(i: usize, v: f64) -> serde_json::Value { let k = &PKEYS[i]; if k.off == Some(v) { "off".into() } else if k.int { (v as i64).into() } else { v.into() } }
+/// one key's value in the control file (pure): Ok(value) / Err(why)
+pub fn pparse(i: usize, x: &serde_json::Value) -> std::result::Result<f64, String> {
+    let k = &PKEYS[i];
+    if let Some(off) = k.off { if x.as_str() == Some("off") || x.as_f64() == Some(off) { return Ok(off); } }
+    x.as_f64().filter(|f| f.is_finite() && *f >= k.lo && *f <= k.hi && (!k.int || f.fract() == 0.0)).ok_or_else(|| format!("\"{}\": {x} ({} {}..{}{})", k.name, if k.int { "an integer" } else { "a number" }, k.lo, k.hi,
+        match k.off { Some(o) if k.name == "devx_f" => format!(", or \"off\" / {o} = no cap (log only)"), Some(o) => format!(", or \"off\" / {o} = the gate off"), None => String::new() }))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MCfg { pub list: [Option<String>; 2], pub size: [u64; 2], pub k: [u32; 2] }
@@ -109,7 +164,7 @@ pub fn split_list_parse(b: &[u8]) -> std::result::Result<(FxHashSet<Pk>, serde_j
     let n = s.len();
     Ok((s, serde_json::json!({"n": n, "built_utc": j["built_utc"], "last_slot": j["last_slot"]})))
 }
-/// DEVX's list file (pure): -> (dev -> delay slots, {n, built_utc}); a delay must be an integer 1..=149
+/// DEVX's list file (pure): -> (dev -> delay slots, {n, built_utc}); a delay must be an integer 1..=150 (150 is taken as 149)
 pub fn devx_list_parse(b: &[u8]) -> std::result::Result<(FxHashMap<Pk, u64>, serde_json::Value), String> {
     let j: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     if j["devx_list"] != 1 { return Err("not a DEVX list (\"devx_list\": 1)".into()); }
@@ -117,20 +172,23 @@ pub fn devx_list_parse(b: &[u8]) -> std::result::Result<(FxHashMap<Pk, u64>, ser
     let mut m = FxHashMap::default();
     let mut bad = 0usize;
     for x in a {
-        match (pk_of(&x["w"]), x["delay"].as_u64().filter(|d| (1..=pm::D_DELAY_MAX).contains(d))) { (Some(k), Some(d)) => { m.insert(k, d); } _ => bad += 1 }
+        match (pk_of(&x["w"]), x["delay"].as_u64().filter(|d| (1..=pm::D_DELAY_MAX + 1).contains(d))) { (Some(k), Some(d)) => { m.insert(k, d.min(pm::D_DELAY_MAX)); } _ => bad += 1 }
     }
-    if bad > 0 { return Err(format!("{bad} of {} entries are not {{\"w\": wallet, \"delay\": 1..{}}}", a.len(), pm::D_DELAY_MAX)); }
+    if bad > 0 { return Err(format!("{bad} of {} entries are not {{\"w\": wallet, \"delay\": 1..{}}}", a.len(), pm::D_DELAY_MAX + 1)); }
     let n = m.len();
     Ok((m, serde_json::json!({"n": n, "built_utc": j["built_utc"], "last_slot": j["last_slot"]})))
 }
 
 /// the control file's keys (pure). Err: not a JSON object (nothing changes)
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: [Kv<Mode>; 2], pub size: [Kv<u64>; 2], pub exit: [Kv<u64>; 2], pub errs: Vec<(&'static str, String)> }
+pub struct Ctl { pub mode: [Kv<Mode>; 2], pub size: [Kv<u64>; 2], pub exit: [Kv<u64>; 2], /* the rule parameters, by PKEYS index */ pub par: [Kv<f64>; NP], pub errs: Vec<(&'static str, String)> }
 pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
-    let mut c = Ctl { mode: [Kv::Absent; 2], size: [Kv::Absent; 2], exit: [Kv::Absent; 2], errs: Vec::new() };
+    let mut c = Ctl { mode: [Kv::Absent; 2], size: [Kv::Absent; 2], exit: [Kv::Absent; 2], par: [Kv::Absent; NP], errs: Vec::new() };
+    for (i, k) in PKEYS.iter().enumerate() {
+        if let Some(x) = o.get(k.name).filter(|x| !x.is_null()) { c.par[i] = match pparse(i, x) { Ok(v) => Kv::Val(v), Err(e) => { c.errs.push((k.name, e)); Kv::Bad } }; }
+    }
     let hi = SIZE_MAX.min(cap);
     for i in 0..2 {
         let (k, ks, kx) = (KEYS[i], KEYS_SIZE[i], KEYS_EXIT[i]);
@@ -153,7 +211,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
 /// a live SPLIT / DEVX window as the SENDER sees it (inside its Pd7W): the kind, SPLIT's rem (the floor's bag), and why this slot's
 /// tries are withheld (set by the main loop at each new slot; None: send)
 #[derive(Clone, Debug, PartialEq)]
-pub struct MW { pub kind: u8, pub rem: f64, pub wh: Option<&'static str> }
+pub struct MW { pub kind: u8, pub rem: f64, pub wh: Option<&'static str>, /* the parameters of the window's arm */ pub p: pm::MParams }
 
 /// THE SENDER'S LIMIT of a SPLIT / DEVX try (after PD7's cap / group checks): Err = no try now, why
 #[inline]
@@ -162,7 +220,11 @@ pub fn att_limit(w: &Pd7W, m: &MW, vsol: u64, vtok: u64, spend: u64, fr: f64) ->
     // never a try without the on-chain holder check (it is the rule's condition)
     if w.hold.is_none() { return Err("m62_no_check"); }
     let k = vsol as f64 * vtok as f64;
-    if m.kind == pm::DEVX { pm::devx_try_limit(w.ref_vsol, k, w.bal, spend, fr) } else { pm::split_try_limit(w.ref_vsol, k, m.rem, spend, fr) }
+    if m.kind == pm::DEVX {
+        // never a live DEVX try without the price cap
+        if !(m.p.devx.f > 0.0) { return Err("devx_cap_off"); }
+        pm::devx_try_limit(w.ref_vsol, k, w.bal, spend, fr, &m.p.devx)
+    } else { pm::split_try_limit(w.ref_vsol, k, m.rem, spend, fr, m.p.split.f) }
 }
 /// the sender's withheld reason of a slot's verdict (None: send). "cap" is the sender's own check (predl7_cap)
 pub fn live_wh(why: Option<&'static str>) -> Option<&'static str> {
@@ -202,19 +264,33 @@ pub struct M62 {
     pub(super) by_key: FxHashMap<(Pk, u8), u64>,
     pub st: [MStats; 2],
     pub ctl_changes: u64, pub ctl_errors: u64,
+    /// the parameters at the start (the compiled defaults, k from the start flags): an absent key's value
+    pub p0: pm::MParams,
+    /// per key: its changes and refusals
+    pub key_changes: FxHashMap<&'static str, u64>, pub key_refused: FxHashMap<&'static str, u64>,
 }
 impl M62 {
     pub fn new(cfg: &MCfg) -> M62 {
         let on = |i: usize| cfg.list[i].is_some();
-        let mut core = pm::Core::new(cfg.k, [cfg.size[0] as f64 / 1e9, cfg.size[1] as f64 / 1e9]);
+        let mut p0 = pm::MParams::DEFAULT;
+        p0.split.k = cfg.k[0]; p0.devx.k = cfg.k[1];
+        let mut core = pm::Core::new(p0, [cfg.size[0] as f64 / 1e9, cfg.size[1] as f64 / 1e9]);
         core.on = [on(0), on(1)];
         M62 { cfg: cfg.clone(), core, mode: [if on(0) { Mode::Log } else { Mode::Off }, if on(1) { Mode::Log } else { Mode::Off }], held: [false; 2], first_done: false, size: cfg.size, exit: [EXIT_DEF; 2],
             list_n: [0; 2], list_meta: [serde_json::Value::Null, serde_json::Value::Null], list_mt: [None; 2], list_at: None, reloads: [0; 2], list_errs: [0; 2], notes: FxHashMap::default(), by_key: FxHashMap::default(),
-            st: Default::default(), ctl_changes: 0, ctl_errors: 0 }
+            st: Default::default(), ctl_changes: 0, ctl_errors: 0, p0, key_changes: FxHashMap::default(), key_refused: FxHashMap::default() }
     }
     /// a kind is configured (its list flag)
     pub fn on(&self, i: usize) -> bool { self.cfg.list[i].is_some() }
     pub fn any(&self) -> bool { self.cfg.on() }
+    /// the current parameters of kind `i` that are not the compiled defaults: "key value, ..." ("" = all default)
+    pub fn non_default(&self, i: usize) -> String {
+        PKEYS.iter().enumerate().filter(|(j, k)| k.kind == i && pget(&self.core.p, *j) != pget(&pm::MParams::DEFAULT, *j)).map(|(j, k)| format!("{} {}", k.name, pjson(j, pget(&self.core.p, j)))).collect::<Vec<_>>().join(", ")
+    }
+    /// every parameter of kind `i` now
+    pub fn params_json(&self, i: usize) -> serde_json::Value {
+        serde_json::Value::Object(PKEYS.iter().enumerate().filter(|(_, k)| k.kind == i).map(|(j, k)| (k.name.to_string(), pjson(j, pget(&self.core.p, j)))).collect())
+    }
     /// disarm(): a live SPLIT / DEVX window ended: its counters, its record's part
     pub(super) fn end(&mut self, id: u64, w: &LiveW, why: &'static str) -> serde_json::Value {
         let i = pm::ix(w.var);
@@ -251,16 +327,18 @@ impl PsLive {
         for i in 0..2 {
             let Some(d) = self.pd7.as_ref().filter(|d| d.m.on(i)) else { continue };
             let (k, size, n, meta, path) = (d.m.cfg.k[i], d.m.cfg.size[i], d.m.list_n[i], d.m.list_meta[i].clone(), d.m.cfg.list[i].clone().unwrap_or_default());
+            let (p0, ps, pd) = (d.m.p0.json(pm::SPLIT + i as u8), d.m.p0.split, d.m.p0.devx);
             // the monitor's generic per-kind paper block reads <kind>_start: the paper's size and k, the failed-try fee
-            self.rec(serde_json::json!({"ev": format!("presend_live_{}_start", KEYS[i]), "cfg": {"size": size, "k": k, "size_live": size, "exit": EXIT_DEF, "exits_paper": pm::EXITS, "list": path}, "mode": "log", "fail_fee": fail_fee,
+            self.rec(serde_json::json!({"ev": format!("presend_live_{}_start", KEYS[i]), "cfg": {"size": size, "k": k, "size_live": size, "exit": EXIT_DEF, "exits_paper": pm::EXITS, "list": path, "p": p0}, "mode": "log", "fail_fee": fail_fee,
                 "wallets": n, "listed": n, "list": meta, "rival_tap": tap, "t": arbx::feeds::clock::now_ns()}));
             let live_note = if ung { " | this run is UNGUARDED: the kind can NOT go live (its holder check is its condition)" } else if !tbal { " | --presend-live-tbal is OFF: NO live window can arm (log is unaffected)" } else { "" };
             if i == 0 {
-                self.line(format!("DIP62M SPLIT (arm kind \"split\"): list {n} wallets ({path}) | a listed wallet sells 10-70% of its bag and keeps >= 4% of supply (token age >= 5 slots) -> send slots +2..+20, {k} tries per slot, curve 35-110 SOL, stop under 0.85 x the curve after the arming sale, rival gate > {} payers{} | fill: its account <= half of what it kept or closed, and the curve after our buy <= ref - 0.4 x (ref - floor) | paper {:.3} SOL, exits 1 and 5 slots | LOG at the start (hot keys \"split\": off | log | live, \"split_size\", \"split_exit_slots\"){live_note}",
-                    pm::S_RIVALS, if tap { "" } else { " (NO rival tap: --presend-live-rival-gate is not given; the paper counts every slot, a live window would not send)" }, sol(size)));
+                self.line(format!("DIP62M SPLIT (arm kind \"split\"): list {n} wallets ({path}) | a listed wallet sells {:.0}-{:.0}% of its bag and keeps >= {}% of supply (token age >= {} slots) -> send slots +{}..+{}, {k} tries per slot, curve {}-{} SOL, stop under {} x the curve after the arming sale, rival gate > {} payers in {} slots{} | fill: its account <= {} of what it kept or closed, and the curve after our buy <= ref - {} x (ref - floor) | paper {:.3} SOL, exits 1 and 5 slots | LOG at the start (hot keys \"split\": off | log | live, \"split_size\", \"split_exit_slots\", and every number above: \"split_k\" ... \"split_half\"){live_note}",
+                    ps.sold_lo * 100.0, ps.sold_hi * 100.0, ps.rem_min_pct, ps.age_min, ps.first, ps.last, ps.ref_lo, ps.ref_hi, ps.stop, ps.rivals_min, ps.rival_slots,
+                    if tap { "" } else { " (NO rival tap: --presend-live-rival-gate is not given: NO slot is sent, in the paper and live, unless \"split_rivals_min\" is \"off\")" }, ps.half, ps.f, sol(size)));
             } else {
-                self.line(format!("DIP62M DEVX (arm kind \"devx\"): list {n} devs ({path}) | a listed dev buys in the create slot and holds >= 2% of supply -> from create + its delay, {k} tries per slot until its full exit or 150 slots | fill: its account <= 1.5% of what it bought or closed, min out 2/3 of the tokens on the predicted post-exit curve | paper {:.3} SOL, exits 1 and 5 slots | the dev itself on the blocklist does not block (\"bl\": true) | LOG at the start (hot keys \"devx\": off | log | live, \"devx_size\", \"devx_exit_slots\"){live_note}",
-                    sol(size)));
+                self.line(format!("DIP62M DEVX (arm kind \"devx\"): list {n} devs ({path}) | a listed dev buys in the create slot and holds >= {}% of supply -> from create + its delay, {k} tries per slot until its full exit or {} slots | fill: its account <= {}% of what it bought or closed, min out = the stricter of {:.3} x the tokens on the predicted post-exit curve and THE PRICE CAP (the curve after our buy <= ref - {} x (ref - floor)) | paper {:.3} SOL, exits 1 and 5 slots | the dev itself on the blocklist does not block (\"bl\": true) | LOG at the start (hot keys \"devx\": off | log | live, \"devx_size\", \"devx_exit_slots\", and every number above: \"devx_k\" ... \"devx_delay_add\"; no live window while \"devx_f\" is off){live_note}",
+                    pd.bal_min_pct, pd.window, pd.out * 100.0, pd.minout, pd.f, sol(size)));
             }
             if n == 0 { self.line(format!("DIP62M {}: the list is EMPTY: nothing can arm until the file has wallets", NAMES[i])); }
         }
@@ -305,11 +383,25 @@ impl PsLive {
         // a file that is not JSON: the other readers of the same file say so; nothing changes here
         let Ok(c) = got else { return };
         let now = arbx::feeds::clock::now_ns();
-        let (first, on, was, was_size, was_exit, size0) = { let m = &mut self.pd7.as_mut().expect("on").m; let f = !m.first_done; m.first_done = true; (f, [m.on(0), m.on(1)], m.mode, m.size, m.exit, m.cfg.size) };
-        for (k, e) in &c.errs {
-            let i = if KEYS[0] == *k || KEYS_SIZE[0] == *k || KEYS_EXIT[0] == *k { 0 } else { 1 };
+        let (first, on, was, was_size, was_exit, size0, p0, was_p) = { let m = &mut self.pd7.as_mut().expect("on").m; let f = !m.first_done; m.first_done = true; (f, [m.on(0), m.on(1)], m.mode, m.size, m.exit, m.cfg.size, m.p0, m.core.p) };
+        // the rule parameters: absent = the start value, bad = the old one; then the cross rules (a pair that breaks one: both stay)
+        let mut np = was_p;
+        for (i, k) in PKEYS.iter().enumerate() {
+            if !on[k.kind] { continue; }
+            pset(&mut np, i, match c.par[i] { Kv::Absent => pget(&p0, i), Kv::Val(v) => v, Kv::Bad => pget(&was_p, i) });
+        }
+        let mut errs: Vec<(&'static str, String)> = c.errs.clone();
+        for (lo, hi, strict) in PCROSS {
+            let (a, b) = (pget(&np, lo), pget(&np, hi));
+            if !on[PKEYS[lo].kind] || (if strict { a < b } else { a <= b }) { continue; }
+            // name the key that was written (both, when both were)
+            for i in [lo, hi] { if c.par[i] != Kv::Absent || (c.par[lo] == Kv::Absent && c.par[hi] == Kv::Absent) { errs.push((PKEYS[i].name, format!("\"{}\" {} must be {} \"{}\" {}", PKEYS[lo].name, pjson(lo, a), if strict { "below" } else { "at or below" }, PKEYS[hi].name, pjson(hi, b)))); } }
+            pset(&mut np, lo, pget(&was_p, lo)); pset(&mut np, hi, pget(&was_p, hi));
+        }
+        for (k, e) in &errs {
+            let i = if k.starts_with("split") { 0 } else { 1 };
             if !on[i] { continue; }
-            if let Some(d) = self.pd7.as_mut() { d.m.ctl_errors += 1; }
+            if let Some(d) = self.pd7.as_mut() { d.m.ctl_errors += 1; *d.m.key_refused.entry(*k).or_default() += 1; }
             self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip62m": true, "t": now}));
             self.line(format!("  PRESEND LIVE LEDGER MODES dip62m: \"{k}\" REFUSED ({e}): the old value stays"));
         }
@@ -330,7 +422,9 @@ impl PsLive {
             size[i] = match c.size[i] { Kv::Absent => size0[i], Kv::Val(n) => n, Kv::Bad => was_size[i] };
             exit[i] = match c.exit[i] { Kv::Absent => EXIT_DEF, Kv::Val(n) => n, Kv::Bad => was_exit[i] };
         }
-        if want == was && size == was_size && exit == was_exit { return; }
+        let pch: Vec<usize> = (0..NP).filter(|i| pget(&np, *i) != pget(&was_p, *i)).collect();
+        let legacy = want != was || size != was_size || exit != was_exit;
+        if !legacy && pch.is_empty() { return; }
         // a kind leaving live: its armed live windows end (open positions exit as usual); a kind going off: its rule's windows go
         let mut ends: Vec<u64> = Vec::new();
         {
@@ -342,13 +436,33 @@ impl PsLive {
                 d.m.core.on[i] = d.m.on(i) && want[i] != Mode::Off;
             }
             d.m.mode = want; d.m.size = size; d.m.exit = exit; d.m.ctl_changes += 1;
+            // the parameters: a new arm takes them; the per-slot ones decide from the next slot's verdict
+            d.m.core.p = np;
+            for i in &pch { *d.m.key_changes.entry(PKEYS[*i].name).or_default() += 1; }
+            for i in 0..2 {
+                if want[i] != was[i] { *d.m.key_changes.entry(KEYS[i]).or_default() += 1; }
+                if size[i] != was_size[i] { *d.m.key_changes.entry(KEYS_SIZE[i]).or_default() += 1; }
+                if exit[i] != was_exit[i] { *d.m.key_changes.entry(KEYS_EXIT[i]).or_default() += 1; }
+            }
         }
         for id in ends { self.disarm(id, "predl7_mode"); }
-        let state = |m: &[Mode; 2], s: &[u64; 2], x: &[u64; 2]| { let mut j = serde_json::Map::new(); for i in 0..2 { if on[i] { j.insert(KEYS[i].into(), m[i].s().into()); j.insert(KEYS_SIZE[i].into(), sol(s[i]).into()); j.insert(KEYS_EXIT[i].into(), x[i].into()); } } serde_json::Value::Object(j) };
-        self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip62m": state(&want, &size, &exit), "was": {"dip62m": state(&was, &was_size, &was_exit)}, "path": path, "t": now}));
+        // one record: the modes / sizes / exits of the configured kinds and every CHANGED parameter (new and old)
+        let state = |m: &[Mode; 2], s: &[u64; 2], x: &[u64; 2], p: &pm::MParams| {
+            let mut j = serde_json::Map::new();
+            for i in 0..2 { if on[i] { j.insert(KEYS[i].into(), m[i].s().into()); j.insert(KEYS_SIZE[i].into(), sol(s[i]).into()); j.insert(KEYS_EXIT[i].into(), x[i].into()); } }
+            for i in &pch { j.insert(PKEYS[*i].name.into(), pjson(*i, pget(p, *i))); }
+            serde_json::Value::Object(j)
+        };
+        self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip62m": state(&want, &size, &exit, &np), "was": {"dip62m": state(&was, &was_size, &was_exit, &was_p)}, "path": path, "t": now}));
         let part = |i: usize| format!("{} {} -> {}, {} {} -> {} SOL, {} {} -> {}", KEYS[i], was[i].s(), want[i].s(), KEYS_SIZE[i], sol(was_size[i]), sol(size[i]), KEYS_EXIT[i], was_exit[i], exit[i]);
-        self.line(format!("  PRESEND LIVE LEDGER MODES dip62m: {} ({path}){}", (0..2).filter(|i| on[*i]).map(part).collect::<Vec<_>>().join(" | "),
-            if (0..2).any(|i| want[i] == Mode::Live && was[i] != Mode::Live) { " | LIVE: real PD7-style windows for the live kind(s), with the kind's price limit and the on-chain holder check" } else { "" }));
+        let mut parts: Vec<String> = if legacy { (0..2).filter(|i| on[*i]).map(part).collect() } else { Vec::new() };
+        if !pch.is_empty() {
+            parts.push(format!("parameters: {} | arm-time ones hold for windows ARMED FROM NOW ON (an armed window keeps the parameters of its arm){}", pch.iter().map(|i| format!("{} {} -> {}", PKEYS[*i].name, pjson(*i, pget(&was_p, *i)), pjson(*i, pget(&np, *i)))).collect::<Vec<_>>().join(", "),
+                if pch.iter().any(|i| PSLOT.contains(i)) { "; the ref band / stop / rival gate from the next slot's verdict of every armed window" } else { "" }));
+        }
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip62m: {} ({path}){}{}", parts.join(" | "),
+            if (0..2).any(|i| want[i] == Mode::Live && was[i] != Mode::Live) { " | LIVE: real PD7-style windows for the live kind(s), with the kind's price limit and the on-chain holder check" } else { "" },
+            if on[1] && want[1] == Mode::Live && !(np.devx.f > 0.0) { " | \"devx_f\" is OFF while devx is live: NO live DEVX window arms (live_skip devx_cap_off) until the cap is on" } else { "" }));
     }
 
     /// the "predl7" key went off: the rule's feed stops, so every SPLIT / DEVX window goes (live ones end "predl7_mode")
@@ -368,7 +482,8 @@ impl PsLive {
             let Some(d) = self.pd7.as_mut() else { return };
             // the cap: a position of the PD7 family is open (no try of any of its kinds)
             let cap_open = self.pos.values().any(|p| d.is_win(p.w));
-            d.m.core.clock(slot, cap_open, &|m: &Pk, s: u64| rg.map(|r| r.mints.get(m).map_or(0, |x| x.rivals(s.saturating_sub(1), pm::S_RIVAL_SLOTS))));
+            let rs = d.m.core.p.split.rival_slots;
+            d.m.core.clock(slot, cap_open, &|m: &Pk, s: u64| rg.map(|r| r.mints.get(m).map_or(0, |x| x.rivals(s.saturating_sub(1), rs))));
             if d.m.core.ev.is_empty() { return; }
             d.m.core.take()
         };
@@ -412,7 +527,11 @@ impl PsLive {
             }
             pm::MEv::Bought { mint, kind, bought } => {
                 let Some(&id) = self.pd7.as_ref().and_then(|d| d.m.by_key.get(&(mint, kind))) else { return };
-                if let Some(h) = self.sh.wins.lock().unwrap().iter_mut().find(|s| s.id == id).and_then(|s| s.pd7.as_mut()).and_then(|p| p.hold.as_mut()) { h.1 = pm::devx_ceiling(bought); }
+                if let Some(p) = self.sh.wins.lock().unwrap().iter_mut().find(|s| s.id == id).and_then(|s| s.pd7.as_mut()) {
+                    // the ceiling's fraction is the window's own (its arm's devx_out)
+                    let out = p.m.as_ref().map_or(pm::DParams::DEFAULT.out, |m| m.p.devx.out);
+                    if let Some(h) = p.hold.as_mut() { h.1 = pm::devx_ceiling(bought, out); }
+                }
             }
             pm::MEv::Sale { mint, kind, .. } => {
                 // the wallet's qualifying sale: the tries built so far decide; the sender stops 30 ms later (PD7's "holder down to
@@ -432,7 +551,7 @@ impl PsLive {
     fn m62_arm(&mut self, a: pm::MArm, t: u64, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {
         let i = pm::ix(a.kind);
         let Some(d) = self.pd7.as_ref() else { return };
-        let (mode, k, size, size_live) = (d.m.mode[i], d.m.cfg.k[i], d.m.cfg.size[i], d.m.size[i]);
+        let (mode, k, size, size_live) = (d.m.mode[i], a.k(), d.m.cfg.size[i], d.m.size[i]);
         if mode == Mode::Off { return; }
         // the overlap: the window another arm kind holds on this token now, a position of ours open on it
         let label = |me: &PsLive, id: u64| if me.rearm_w(id) { "rearm" } else if me.pd7_w(id) { me.pd7_kind(id) } else if me.wd_win(id).is_some() { "wide" } else { "t2" };
@@ -440,19 +559,21 @@ impl PsLive {
         let pos_other = self.pos.get(&a.mint).map(|p| label(self, p.w));
         let launch = launch_of(&a.mint);
         let bl = self.bl_listed(&a.wallet);
-        let rivals = self.rg49.as_ref().map(|r| r.mints.get(&a.mint).map_or(0, |x| x.rivals(a.sa + 1, pm::S_RIVAL_SLOTS)));
+        let rivals = self.rg49.as_ref().map(|r| r.mints.get(&a.mint).map_or(0, |x| x.rivals(a.sa + 1, a.p.split.rival_slots)));
         let pct = |x: f64| (x / pl::SUPPLY * 1e4).round() / 100.0;
         let mut r = serde_json::json!({"ev": format!("presend_live_{}_arm", KEYS[i]), "mode": mode.s(), "kind": KEYS[i], "mint": b58(&a.mint), "wallet": b58(&a.wallet), "holder": b58(&a.wallet), "slot": a.sa, "idx": a.idx, "t": t,
             "age": a.age, "curve_before": sol6(a.vs_pre), "curve": sol6(a.vs), "ceiling": a.ceiling(), "window": {"first_slot": a.first, "last_slot": a.last}, "k": k, "size": size,
-            "launch": psrearm::launch_refusal(launch.as_ref(), self.allow_holder), "armed_other": other, "pos_other": pos_other, "rivals": rivals, "creator": a.creator});
+            "launch": psrearm::launch_refusal(launch.as_ref(), self.allow_holder), "armed_other": other, "pos_other": pos_other, "rivals": rivals, "creator": a.creator, "p": a.p.json(a.kind)});
         if a.kind == pm::SPLIT {
             let floor = pm::split_floor(a.vs, a.rem, p7::K);
             r["holder_before"] = a.b0.into(); r["rem"] = a.rem.into(); r["rem_pct"] = pct(a.rem).into(); r["sold"] = ((a.sold() * 1e4).round() / 1e4).into();
-            r["stop_curve"] = sol6(pm::S_STOP * a.vs).into(); r["ref"] = sol6(a.vs).into(); r["floor"] = sol6(floor).into(); r["limit"] = sol6(pm::split_limit(a.vs, floor)).into();
+            r["stop_curve"] = sol6(a.p.split.stop * a.vs).into(); r["ref"] = sol6(a.vs).into(); r["floor"] = sol6(floor).into(); r["limit"] = sol6(pm::split_limit(a.vs, floor, a.p.split.f)).into();
         } else {
             let vpost = p7::floor_of(a.vs, a.rem);
             r["create_slot"] = a.sa.into(); r["bought"] = a.rem.into(); r["bought_pct"] = pct(a.rem).into(); r["delay"] = a.delay.into();
-            r["ref"] = sol6(a.vs).into(); r["floor"] = sol6(vpost).into(); r["min_out"] = pm::devx_try_limit(a.vs, p7::K, a.rem, size, 0.0125).map(|x| x.0).ok().into();
+            // the two bounds on the curve now (indicative: the tries sign on each slot's own reference): the cap's limit and which binds
+            r["ref"] = sol6(a.vs).into(); r["floor"] = sol6(vpost).into();
+            Self::m62_bounds(&mut r, a.vs, p7::K, a.rem, size, p7::FEE, &a.p.devx);
         }
         if bl { r["bl"] = true.into(); }
         if size_live != size { r["size_live"] = size_live.into(); }
@@ -481,7 +602,9 @@ impl PsLive {
         if d.m.mode[i] != Mode::Live || d.m.notes.get(&(mint, kind)).is_none_or(|n| n.mode != Mode::Live) { return; }
         let Some((arm, reference, bal, cur)) = d.m.core.window(&mint, kind).map(|(a, r, b, c)| (a.clone(), r, b, c)) else { return };
         let launch = launch_of(&mint);
-        let (live_w, live_skip) = match self.pd7_live_block_k(&mint, &arm.wallet, bal, launch.as_ref(), reactive_open, kind) {
+        // DEVX: never a live window without the price cap (its window was armed while "devx_f" was off)
+        let cap_off = kind == pm::DEVX && !(arm.p.devx.f > 0.0);
+        let (live_w, live_skip) = match if cap_off { Some("devx_cap_off") } else { self.pd7_live_block_k(&mint, &arm.wallet, bal, launch.as_ref(), reactive_open, kind) } {
             Some(why) => (None, Some(why)),
             None => (Some(self.m62_arm_live(&arm, reference, bal, cur, launch.expect("checked: a launch refusal otherwise"))), None),
         };
@@ -496,11 +619,25 @@ impl PsLive {
         if let Some(w) = live_w { r["w"] = w.into(); }
         if let Some(w) = live_skip { r["live_skip"] = w.into(); }
         if bl { r["bl"] = true.into(); }
+        // the limit the first tries sign on: SPLIT's cap; DEVX's two bounds (the cap's limit state, which binds)
+        let (kk, spend) = (cur.0 as f64 * cur.1 as f64, self.pd7.as_ref().map_or(0, |d| d.m.size[i]));
+        if kind == pm::SPLIT { let floor = pm::split_floor(reference, arm.rem, kk); r["floor"] = sol6(floor).into(); r["limit"] = sol6(pm::split_limit(reference, floor, arm.p.split.f)).into(); }
+        else { r["floor"] = sol6(kk / (kk / reference + bal)).into(); Self::m62_bounds(&mut r, reference, kk, bal, spend, cur.2, &arm.p.devx); }
+        r["p"] = arm.p.json(kind);
         self.rec(r);
         self.line(match (live_w, live_skip) {
             (Some(w), _) => format!("  PRESEND LIVE {} ARM w{w} {} wallet {} | ceiling {} raw | until slot {}{}", NAMES[i], b58(&mint), &b58(&arm.wallet)[..8], arm.ceiling(), arm.last, if bl { " | the wallet is on the blocklist (not a block for this kind)" } else { "" }),
             (_, why) => format!("  PRESEND LIVE {} NOT armed live {} wallet {}: {}", NAMES[i], b58(&mint), &b58(&arm.wallet)[..8], why.unwrap_or("?")),
         });
+    }
+
+    /// a record's DEVX bounds: "limit" (the cap: the curve our buy may end at; null = off), "limit_state" (the curve before our buy
+    /// there), "min_out", "min_out_minout" (the minout rule's alone), "binding" ("cap" | "minout")
+    fn m62_bounds(r: &mut serde_json::Value, reference: f64, k: f64, bal: f64, spend: u64, fr: f64, p: &pm::DParams) {
+        match pm::devx_bounds(reference, k, bal, spend, fr, p) {
+            Ok(b) => { r["limit"] = b.cap.map(|c| sol6(c.0)).into(); r["limit_state"] = b.cap.map(|c| sol6(c.1)).into(); r["min_out"] = b.q.into(); r["min_out_minout"] = b.q_minout.into(); r["binding"] = b.binding.into(); }
+            Err(e) => { r["limit"] = serde_json::Value::Null; r["binding"] = e.into(); }
+        }
     }
 
     /// ARM a live SPLIT / DEVX window now (as pd7_arm_live: a PD7 window on the sender, with the kind's own limit, size, k and ceiling)
@@ -519,7 +656,7 @@ impl PsLive {
         let blk = if kind == pm::DEVX { self.bl_send_hit_except(&mint, &wallet) } else { self.bl_send_hit(&mint) };
         let g43 = self.g43_set(&mint);
         let d = self.pd7.as_mut().expect("live arm with the rule on");
-        let (k, spend, cap) = (d.m.cfg.k[i] as u64, d.m.size[i], d.cap.clone());
+        let (k, spend, cap) = (arm.k() as u64, d.m.size[i], d.cap.clone());
         let hold = acct.map(|x| (x, arm.ceiling()));
         let en_slot = arm.last;
         d.wins.insert(id, LiveW { mint, holder: wallet, arm_slot: arm.sa, en_slot, stop: None, bp: None, acct: hold.map(|h| h.0), var: kind });
@@ -531,7 +668,7 @@ impl PsLive {
         // per slot: MW.wh); the window starts WITHHELD until its first slot's verdict is set (the Slot event right after this)
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol: cur.0, vtok: cur.1, fr: cur.2, pos: (cur.3, cur.4, 0), pace: pl::Pace::with_front(st_ns, k, slot_ns, None), n: 0, done: false,
             spend, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk, bd: None, g43, p46: None, rfl: Default::default(), rg: Default::default(),
-            pd7: Some(Pd7W { ref_vsol: reference, bal, cap, hold, grp: Default::default(), rv: Default::default(), var: kind, m: Some(MW { kind, rem: arm.rem, wh: Some("m62_wait") }) }), mh1: None, bt: None, wf1: None });
+            pd7: Some(Pd7W { ref_vsol: reference, bal, cap, hold, grp: Default::default(), rv: Default::default(), var: kind, m: Some(MW { kind, rem: arm.rem, wh: Some("m62_wait"), p: arm.p }) }), mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
@@ -549,7 +686,7 @@ impl PsLive {
         let Some(note) = d.m.notes.remove(&(r.arm.mint, kind)) else { return };
         // a live window still armed for it ends here (the rule's stop / the window's last slot; a sale's own stop is the 30 ms one)
         let live = d.m.by_key.get(&(r.arm.mint, kind)).copied().filter(|id| d.wins.contains_key(id)).filter(|_| r.result != "sale");
-        let (k, size) = (d.m.cfg.k[i], d.m.cfg.size[i]);
+        let (k, size) = (r.arm.k(), d.m.cfg.size[i]);
         let tries = r.tries();
         let s = &mut d.m.st[i];
         *s.results.entry(r.result).or_default() += 1;
@@ -600,6 +737,8 @@ impl PsLive {
         let Some(d) = self.pd7.as_ref().filter(|d| d.m.any()) else { return Vec::new() };
         let mut v = Vec::new();
         for i in 0..2 { if d.m.on(i) { v.push((KEYS[i], d.m.mode[i].s().into())); v.push((KEYS_SIZE[i], sol(d.m.size[i]).into())); v.push((KEYS_EXIT[i], d.m.exit[i].into())); } }
+        // every rule parameter of a configured kind
+        for (j, k) in PKEYS.iter().enumerate() { if d.m.on(k.kind) { v.push((k.name, pjson(j, pget(&d.m.core.p, j)))); } }
         v
     }
     /// the 60 s status line's part ("" without a list flag)
@@ -607,11 +746,11 @@ impl PsLive {
         let Some(d) = self.pd7.as_ref().filter(|d| d.m.any()) else { return String::new() };
         let m = &d.m;
         let fee = self.cfg.fail_fee() as f64 / 1e9;
-        let one = |i: usize| { let s = &m.st[i]; format!("{} {}{}: list {} (reloads {}{}), size {:.3} SOL, exit {} | arms {} (armed now {}, went {}) results {{{}}} | would-send {} tries over {} of {} slots ({:.4} SOL) withheld {{{}}} | sales {} (in a sent slot {}; closed {} / open {} / ? {}) | paper row 10: 1-slot {} fills {:+.4} (x0.8 {:+.4}), 5-slot {} fills {:+.4} (x0.8 {:+.4}) | overlap at the arm: windows {{{}}} positions {}{} | live windows {} fills {} skips {{{}}} ends {{{}}}",
+        let one = |i: usize| { let s = &m.st[i]; format!("{} {}{}: list {} (reloads {}{}), size {:.3} SOL, exit {} | arms {} (armed now {}, went {}) results {{{}}} | would-send {} tries over {} of {} slots ({:.4} SOL) withheld {{{}}} | sales {} (in a sent slot {}; closed {} / open {} / ? {}) | paper row 10: 1-slot {} fills {:+.4} (x0.8 {:+.4}), 5-slot {} fills {:+.4} (x0.8 {:+.4}) | overlap at the arm: windows {{{}}} positions {}{} | live windows {} fills {} skips {{{}}} ends {{{}}}{}",
             NAMES[i], m.mode[i].s().to_uppercase(), if m.held[i] { " (live HELD)" } else { "" }, m.list_n[i], m.reloads[i], if m.list_errs[i] > 0 { format!(", list errors {}", m.list_errs[i]) } else { String::new() }, sol(m.size[i]), m.exit[i],
             s.arms, m.core.armed_now(pm::SPLIT + i as u8), s.went, sorted(&s.results), s.tries, s.sent_slots, s.slots, s.tries as f64 * fee, sorted(&s.withheld), s.sales, s.sales_sent, s.closed[0], s.closed[1], s.closed[2],
             s.paper_n[0], s.paper[0][0], s.paper[0][1], s.paper_n[1], s.paper[1][0], s.paper[1][1], sorted(&s.other), s.pos_other, if s.bl > 0 { format!(", wallet on the blocklist {}", s.bl) } else { String::new() },
-            s.live_windows, s.live_fills, sorted(&s.live_skips), sorted(&s.live_ends)) };
+            s.live_windows, s.live_fills, sorted(&s.live_skips), sorted(&s.live_ends), { let nd = m.non_default(i); if nd.is_empty() { String::new() } else { format!(" | parameters not default: {nd}") } }) };
         format!(" | DIP62M {}{}", (0..2).filter(|i| m.on(*i)).map(one).collect::<Vec<_>>().join(" | "), if m.ctl_errors > 0 { format!(" (control errors {})", m.ctl_errors) } else { String::new() })
     }
     /// run_end's part (None without a list flag)
@@ -619,11 +758,11 @@ impl PsLive {
         let d = self.pd7.as_ref().filter(|d| d.m.any())?;
         let m = &d.m;
         let fee = self.cfg.fail_fee();
-        let mut j = serde_json::json!({"cfg": m.cfg.json(), "rival_tap": self.rg49.is_some(), "ctl_changes": m.ctl_changes, "ctl_errors": m.ctl_errors, "split_refused": map_json(&m.core.refused)});
+        let mut j = serde_json::json!({"cfg": m.cfg.json(), "rival_tap": self.rg49.is_some(), "ctl_changes": m.ctl_changes, "ctl_errors": m.ctl_errors, "split_refused": map_json(&m.core.refused), "key_changes": map_json(&m.key_changes), "key_refused": map_json(&m.key_refused)});
         for i in 0..2 {
             if !m.on(i) { continue; }
             let s = &m.st[i];
-            j[KEYS[i]] = serde_json::json!({"mode": m.mode[i].s(), "held": m.held[i], "size": m.size[i], "exit_slots": m.exit[i], "list_n": m.list_n[i], "list": m.list_meta[i], "reloads": m.reloads[i], "list_errs": m.list_errs[i],
+            j[KEYS[i]] = serde_json::json!({"params": m.params_json(i), "mode": m.mode[i].s(), "held": m.held[i], "size": m.size[i], "exit_slots": m.exit[i], "list_n": m.list_n[i], "list": m.list_meta[i], "reloads": m.reloads[i], "list_errs": m.list_errs[i],
                 "arms": s.arms, "went": s.went, "results": map_json(&s.results), "tries": s.tries, "sent_slots": s.sent_slots, "slots": s.slots, "withheld": map_json(&s.withheld), "try_fee": fee, "try_cost": s.tries as f64 * fee as f64 / 1e9,
                 "sales": s.sales, "sales_sent": s.sales_sent, "sale_closed": {"closed": s.closed[0], "open": s.closed[1], "unknown": s.closed[2]},
                 "paper_row10": {"size": m.cfg.size[i], "exit1": {"fills": s.paper_n[0], "x1.0": s.paper[0][0], "x0.8": s.paper[0][1]}, "exit5": {"fills": s.paper_n[1], "x1.0": s.paper[1][0], "x0.8": s.paper[1][1]}},

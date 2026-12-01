@@ -9,15 +9,17 @@
 //   SEND   slots sa+2 ..= sa+20, k tries per slot, until the wallet's qualifying sale (balance <= floor(rem / 2)).
 //          per slot: ref = the curve at the end of the previous slot; send only if 35 <= ref <= 110 SOL; STOP FOR GOOD when
 //          ref < 0.85 x the curve right after the arming sale; RIVAL GATE: send only if MORE than 2 other payers had failed buys
-//          on the mint in slots s-21 ..= s-2 (the count is given by the caller; None = no rival tap).
+//          on the mint in slots s-21 ..= s-2 (the count is given by the caller; None = no rival tap: not sent).
 //   FILL   on chain: the wallet's token account <= floor(rem / 2) or closed (PD7's two Lighthouse variants), and min tokens out so
 //          that the curve AFTER our buy is <= ref - 0.4 x (ref - floor), floor = K / (K / ref + rem).
 // DEVX (kind 4, "devx"; study ~/sniper-studies/sniper-3k4h1201/FINDINGS.md 2 and 8 "B1"): backrun a listed serial dev's full exit.
 //   ARM    a LISTED wallet buys in the token's CREATE slot (creator or not) and then holds >= 2% of supply.
 //   SEND   from create slot + the dev's delay, k tries per slot, until its full exit (balance <= floor(1.5% of what it bought))
 //          or 150 slots after the create.
-//   FILL   on chain: the dev's token account <= floor(0.015 x bought) or closed, and min tokens out = 2/3 of the tokens our size
-//          gets on the curve predicted after the dev sells everything it holds (ref = the curve at the end of the previous slot).
+//   FILL   on chain: the dev's token account <= floor(0.015 x bought) or closed, and min tokens out = the stricter of 2/3 of the
+//          tokens our size gets on the curve predicted after the dev sells everything it holds (ref = the curve at the end of the
+//          previous slot) and the price cap: the curve after our buy <= ref - 0.4 x (ref - floor), floor = that predicted curve.
+// Every number above is a parameter (MParams; the wrapper's hot keys); the values named are the defaults.
 // THE PAPER of both: PD7's own (predl7::Core::paper_with: our buy at each position row behind the qualifying sale, every other trade
 // left on the tape), priced with a 1-slot AND a 5-slot exit, one paper position at a time per kind and exit.
 // Balances are the caller's (the PD7 rule's own per-token book): this file never tracks a wallet it does not watch.
@@ -34,30 +36,76 @@ pub const KINDS: [&str; 2] = ["split", "devx"];
 #[inline]
 pub fn ix(kind: u8) -> usize { if kind == DEVX { 1 } else { 0 } }
 
-// ---- SPLIT's numbers (the study's rule "P2"; nothing here is tuned) -----------------------------------------------------
-pub const S_SOLD_LO: f64 = 0.10;
-pub const S_SOLD_HI: f64 = 0.70;
-/// raw tokens: 4% of supply
-pub const S_REM_MIN: f64 = 4.0e13;
-pub const S_AGE_MIN: i64 = 5;
-pub const S_FIRST: u64 = 2;
-pub const S_LAST: u64 = 20;
-/// lamports
-pub const S_VS_LO: f64 = 35e9;
-pub const S_VS_HI: f64 = 110e9;
-pub const S_STOP: f64 = 0.85;
-/// send only with MORE than this many rival payers
-pub const S_RIVALS: u32 = 2;
-/// the rival count's window: slots s - 1 - S_RIVAL_SLOTS ..= s - 2
-pub const S_RIVAL_SLOTS: u64 = 20;
-pub const S_F: f64 = 0.4;
-pub const S_HALF: f64 = 0.5;
-// ---- DEVX's numbers ------------------------------------------------------------------------------------------------
-/// raw tokens: 2% of supply
-pub const D_BAL_MIN: f64 = 2.0e13;
-pub const D_OUT: f64 = 0.015;
-pub const D_WMAX: u64 = 150;
-pub const D_MINOUT: f64 = 2.0 / 3.0;
+// ---- THE PARAMETERS (dip62m hot keys: every number of both rules; DEFAULT = the studies' values) ---------------------------
+/// SPLIT's parameters. ARM-TIME (a window keeps the ones of its arm): k, sold_lo / sold_hi, rem_min_pct, age_min, first / last, f,
+/// half. PER-SLOT (the current ones decide each new slot's verdict of every armed window): ref_lo / ref_hi, stop, rivals_min,
+/// rival_slots
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SParams {
+    /// tries per sent slot
+    pub k: u32,
+    /// the arming sell: >= sold_lo and < sold_hi of the bag
+    pub sold_lo: f64, pub sold_hi: f64,
+    /// what it still holds: >= this % of supply
+    pub rem_min_pct: f64,
+    pub age_min: i64,
+    /// send slots sa + first ..= sa + last
+    pub first: u64, pub last: u64,
+    /// the curve band (virtual SOL)
+    pub ref_lo: f64, pub ref_hi: f64,
+    /// stop for good under stop x the curve right after the arming sale
+    pub stop: f64,
+    /// send only with MORE than this many rival payers; -1 = the gate is OFF (sent with or without a rival tap)
+    pub rivals_min: i32,
+    /// the rival count's window: slots s - 1 - rival_slots ..= s - 2
+    pub rival_slots: u64,
+    /// the price cap: the curve after our buy <= ref - f x (ref - floor)
+    pub f: f64,
+    /// the holder check: its account <= floor(half x rem)
+    pub half: f64,
+}
+/// DEVX's parameters, all ARM-TIME (a window keeps the ones of its arm)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DParams {
+    pub k: u32,
+    /// the create-slot buy leaves it >= this % of supply
+    pub bal_min_pct: f64,
+    /// the holder check: its account <= floor(out x bought)
+    pub out: f64,
+    /// the window: slots after the create
+    pub window: u64,
+    /// min tokens out >= minout x the tokens on the predicted post-exit curve
+    pub minout: f64,
+    /// THE PRICE CAP: the curve after our buy <= ref - f x (ref - floor), floor = the predicted post-exit curve. 0 = OFF (log only:
+    /// a live window never arms without the cap)
+    pub f: f64,
+    /// slots added to every dev's listed delay (the result is clamped to 1 ..= window - 1)
+    pub delay_add: i64,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MParams { pub split: SParams, pub devx: DParams }
+impl SParams {
+    pub const DEFAULT: SParams = SParams { k: 7, sold_lo: 0.10, sold_hi: 0.70, rem_min_pct: 4.0, age_min: 5, first: 2, last: 20, ref_lo: 35.0, ref_hi: 110.0, stop: 0.85, rivals_min: 2, rival_slots: 20, f: 0.4, half: 0.5 };
+    /// raw tokens
+    pub fn rem_min(&self) -> f64 { self.rem_min_pct * 1e13 }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"k": self.k, "sold_lo": self.sold_lo, "sold_hi": self.sold_hi, "rem_min_pct": self.rem_min_pct, "age_min": self.age_min, "first": self.first, "last": self.last, "ref_lo": self.ref_lo, "ref_hi": self.ref_hi,
+            "stop": self.stop, "rivals_min": self.rivals_min, "rival_slots": self.rival_slots, "f": self.f, "half": self.half})
+    }
+}
+impl DParams {
+    pub const DEFAULT: DParams = DParams { k: 8, bal_min_pct: 2.0, out: 0.015, window: 150, minout: 2.0 / 3.0, f: 0.4, delay_add: 0 };
+    pub fn bal_min(&self) -> f64 { self.bal_min_pct * 1e13 }
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"k": self.k, "bal_min_pct": self.bal_min_pct, "out": self.out, "window": self.window, "minout": self.minout, "f": self.f, "delay_add": self.delay_add})
+    }
+}
+impl MParams {
+    pub const DEFAULT: MParams = MParams { split: SParams::DEFAULT, devx: DParams::DEFAULT };
+    /// the compact parameter set of a window of `kind` (its records' "p")
+    pub fn json(&self, kind: u8) -> serde_json::Value { if kind == DEVX { self.devx.json() } else { self.split.json() } }
+}
+/// a list file's delay is 1 ..= this (the list builder's range; 150 is taken as 149)
 pub const D_DELAY_MAX: u64 = 149;
 /// the paper's exits (slots after the fill): [0] is the kind's own
 pub const EXITS: [u64; 2] = [1, 5];
@@ -67,43 +115,44 @@ pub const FINAL_SLOTS: u64 = 7;
 // ---- SPLIT, pure ------------------------------------------------------------------------------------------------------
 
 /// the ARM test of a listed wallet's sell from `b0` to `b1` raw tokens in a token `age` slots old: Err = why not
-pub fn split_arm(b0: f64, b1: f64, age: i64) -> Result<(), &'static str> {
+pub fn split_arm(b0: f64, b1: f64, age: i64, p: &SParams) -> Result<(), &'static str> {
     if !(b0 > 0.0 && b1 >= 0.0 && b1 < b0) { return Err("no_sale"); }
     let sold = (b0 - b1) / b0;
-    if sold < S_SOLD_LO { return Err("sold_small"); }
-    if sold >= S_SOLD_HI { return Err("sold_big"); }
-    if b1 < S_REM_MIN { return Err("rem_small"); }
-    if age < S_AGE_MIN { return Err("young"); }
+    if sold < p.sold_lo { return Err("sold_small"); }
+    if sold >= p.sold_hi { return Err("sold_big"); }
+    if b1 < p.rem_min() { return Err("rem_small"); }
+    if age < p.age_min { return Err("young"); }
     Ok(())
 }
-/// the holder check's ceiling: floor(0.5 x rem) raw tokens
+/// the holder check's ceiling: floor(half x rem) raw tokens
 #[inline]
-pub fn split_half(rem: f64) -> u64 { (S_HALF * rem.max(0.0)).floor() as u64 }
+pub fn split_half(rem: f64, half: f64) -> u64 { (half * rem.max(0.0)).floor() as u64 }
 /// the curve after the wallet sold everything it still holds: k / (k / ref + rem)
 #[inline]
 pub fn split_floor(reference: f64, rem: f64, k: f64) -> f64 { k / (k / reference + rem.max(0.0)) }
-/// the limit: the curve after our buy must be at or under ref - 0.4 x (ref - floor)
+/// the limit: the curve after our buy must be at or under ref - f x (ref - floor)
 #[inline]
-pub fn split_limit(reference: f64, floor: f64) -> f64 { reference - S_F * (reference - floor) }
+pub fn split_limit(reference: f64, floor: f64, f: f64) -> f64 { reference - f * (reference - floor) }
 #[inline]
-pub fn split_fills(vs0: f64, net: f64, reference: f64, floor: f64) -> bool { vs0 + net <= split_limit(reference, floor) }
-/// one slot's verdict: (send, why not / a note, stop for good). `rivals`: the other payers with failed buys in s-21 ..= s-2 (None: no
-/// rival tap: the paper counts the slot as sent, marked "no_tap"; a live window does not send)
-pub fn split_slot(reference: f64, vs_arm: f64, cap_open: bool, rivals: Option<u32>) -> (bool, Option<&'static str>, bool) {
-    if reference < S_STOP * vs_arm { return (false, Some("stop"), true); }
+pub fn split_fills(vs0: f64, net: f64, reference: f64, floor: f64, f: f64) -> bool { vs0 + net <= split_limit(reference, floor, f) }
+/// one slot's verdict, THE SAME for the paper and a live window: (send, why not, stop for good). `rivals`: the other payers with
+/// failed buys in the rival window (None: no rival tap -> not sent "no_tap", unless the gate is off: rivals_min -1)
+pub fn split_slot(reference: f64, vs_arm: f64, cap_open: bool, rivals: Option<u32>, p: &SParams) -> (bool, Option<&'static str>, bool) {
+    if reference < p.stop * vs_arm { return (false, Some("stop"), true); }
     if cap_open { return (false, Some("cap"), false); }
-    if !(S_VS_LO..=S_VS_HI).contains(&reference) { return (false, Some("band"), false); }
-    match rivals { None => (true, Some("no_tap"), false), Some(n) if n <= S_RIVALS => (false, Some("rival_gate"), false), Some(_) => (true, None, false) }
+    if !(p.ref_lo * 1e9..=p.ref_hi * 1e9).contains(&reference) { return (false, Some("band"), false); }
+    if p.rivals_min < 0 { return (true, None, false); }
+    match rivals { None => (false, Some("no_tap"), false), Some(n) if n as i64 <= p.rivals_min as i64 => (false, Some("rival_gate"), false), Some(_) => (true, None, false) }
 }
 /// A LIVE SPLIT try's limit on the token's own product `k` (vsol x vtok now): the pump buy's min tokens out that passes exactly when
 /// the curve at execution is at or under limit - net, i.e. when the curve AFTER our buy is at or under the rule's limit.
 /// -> (min tokens out, the limit as a pre-buy price, the limit state's virtual SOL); Err: why no try can be built
-pub fn split_try_limit(ref_vsol: f64, k: f64, rem: f64, spend: u64, fr: f64) -> Result<(u64, f64, u64), &'static str> {
+pub fn split_try_limit(ref_vsol: f64, k: f64, rem: f64, spend: u64, fr: f64, f: f64) -> Result<(u64, f64, u64), &'static str> {
     if !(ref_vsol > 0.0 && k > 0.0 && rem > 0.0 && spend > 0 && (0.0..1.0).contains(&fr)) { return Err("split_no_state"); }
     let floor = split_floor(ref_vsol, rem, k);
     let x = spend as f64 / (1.0 + fr);
-    let vl = split_limit(ref_vsol, floor) - x;
-    if !(vl > 0.0) || vl >= 2.0 * S_VS_HI { return Err("split_no_limit"); }
+    let vl = split_limit(ref_vsol, floor, f) - x;
+    if !(vl > 0.0) || vl >= 400e9 { return Err("split_no_limit"); }
     let tl = k / vl;
     let q = (tl * x / (vl + x)).floor();
     if !(q >= 1.0) { return Err("split_no_limit"); }
@@ -114,28 +163,62 @@ pub fn split_try_limit(ref_vsol: f64, k: f64, rem: f64, spend: u64, fr: f64) -> 
 
 /// the ARM test: a listed wallet's buy in the create slot (`age` 0) after which it holds `bal`
 #[inline]
-pub fn devx_arm(listed: bool, buy: bool, age: i64, bal: f64) -> bool { listed && buy && age == 0 && bal >= D_BAL_MIN }
-/// the holder check's ceiling: floor(0.015 x bought) raw tokens
+pub fn devx_arm(listed: bool, buy: bool, age: i64, bal: f64, p: &DParams) -> bool { listed && buy && age == 0 && bal >= p.bal_min() }
+/// the holder check's ceiling: floor(out x bought) raw tokens
 #[inline]
-pub fn devx_ceiling(bought: f64) -> u64 { (D_OUT * bought.max(0.0)).floor() as u64 }
-/// the first send slot
+pub fn devx_ceiling(bought: f64, out: f64) -> u64 { (out * bought.max(0.0)).floor() as u64 }
+/// the first send slot: create + the dev's delay + delay_add, at least create + 1 and inside the window
 #[inline]
-pub fn devx_first(create_slot: u64, delay: u64) -> u64 { create_slot + delay.clamp(1, D_DELAY_MAX) }
+pub fn devx_first(create_slot: u64, delay: u64, p: &DParams) -> u64 { create_slot + (delay as i64 + p.delay_add).clamp(1, (p.window as i64 - 1).max(1)) as u64 }
 /// the tokens a buy of `net` lamports (after pump's fee) gets on a curve at `vs` with product `k`
 #[inline]
 pub fn tokens_at(vs: f64, net: f64, k: f64) -> f64 { k / vs - k / (vs + net) }
-/// the paper's fill test: our buy at `vs0` gets at least 2/3 of what it would get on the curve predicted after the dev's full exit
+/// THE PRICE CAP's limit: the curve after our buy must be at or under ref - f x (ref - floor), floor = the curve after the dev
+/// sold `bal` from `reference` (None: the cap is off, f = 0)
 #[inline]
-pub fn devx_fills(vs0: f64, net: f64, reference: f64, bal: f64) -> bool { tokens_at(vs0, net, p7::K) >= D_MINOUT * tokens_at(p7::floor_of(reference, bal), net, p7::K) }
-/// A LIVE DEVX try's limit: min tokens out = floor(2/3 x the tokens `spend` gets on the curve after the dev sold `bal` from `ref_vsol`)
-/// -> (min tokens out, that min-out as a price, the predicted post-exit virtual SOL)
-pub fn devx_try_limit(ref_vsol: f64, k: f64, bal: f64, spend: u64, fr: f64) -> Result<(u64, f64, u64), &'static str> {
+pub fn devx_cap(reference: f64, bal: f64, k: f64, f: f64) -> Option<f64> { (f > 0.0).then(|| { let floor = k / (k / reference + bal.max(0.0)); reference - f * (reference - floor) }) }
+/// the paper's fill test, BOTH bounds: our buy at `vs0` gets at least minout x what it would get on the predicted post-exit curve,
+/// AND (the cap on) the curve after it is at or under ref - f x (ref - floor)
+#[inline]
+pub fn devx_fills(vs0: f64, net: f64, reference: f64, bal: f64, p: &DParams) -> bool {
+    tokens_at(vs0, net, p7::K) >= p.minout * tokens_at(p7::floor_of(reference, bal), net, p7::K) && devx_cap(reference, bal, p7::K, p.f).is_none_or(|l| vs0 + net <= l)
+}
+/// a DEVX try's two bounds on the token's own product `k`
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DBounds {
+    /// the predicted post-exit curve (the floor), the min-out of the minout rule there
+    pub floor: f64, pub q_minout: u64,
+    /// the cap: its limit (the curve after our buy), the pre-buy curve of that state, its min-out (None: the cap is off)
+    pub cap: Option<(f64, f64, u64)>,
+    /// the try's min tokens out = the larger of the two; which bound that is ("cap" | "minout")
+    pub q: u64, pub binding: &'static str,
+}
+pub fn devx_bounds(ref_vsol: f64, k: f64, bal: f64, spend: u64, fr: f64, p: &DParams) -> Result<DBounds, &'static str> {
     if !(ref_vsol > 0.0 && k > 0.0 && bal > 0.0 && spend > 0 && (0.0..1.0).contains(&fr)) { return Err("devx_no_state"); }
-    let vpost = k / (k / ref_vsol + bal);
+    let floor = k / (k / ref_vsol + bal);
     let x = spend as f64 / (1.0 + fr);
-    let q = (D_MINOUT * tokens_at(vpost, x, k)).floor();
-    if !(q >= 1.0) || !(vpost > 0.0) { return Err("devx_no_limit"); }
-    Ok((q as u64, x / q, vpost as u64))
+    let qm = (p.minout * tokens_at(floor, x, k)).floor();
+    if !(qm >= 1.0) || !(floor > 0.0) { return Err("devx_no_limit"); }
+    let cap = match devx_cap(ref_vsol, bal, k, p.f) {
+        None => None,
+        Some(lim) => {
+            // the cap cannot be met for this size: no try
+            let vl = lim - x;
+            if !(vl > 0.0) { return Err("devx_no_limit"); }
+            let qc = ((k / vl) * x / (vl + x)).floor();
+            if !(qc >= 1.0) { return Err("devx_no_limit"); }
+            Some((lim, vl, qc as u64))
+        }
+    };
+    let (q, binding) = match cap { Some((_, _, qc)) if qc >= qm as u64 => (qc, "cap"), _ => (qm as u64, "minout") };
+    Ok(DBounds { floor, q_minout: qm as u64, cap, q, binding })
+}
+/// A LIVE DEVX try's limit: min tokens out = the STRICTER of (the price cap, minout x the post-exit tokens)
+/// -> (min tokens out, that min-out as a price, the binding state's virtual SOL before our buy)
+pub fn devx_try_limit(ref_vsol: f64, k: f64, bal: f64, spend: u64, fr: f64, p: &DParams) -> Result<(u64, f64, u64), &'static str> {
+    let b = devx_bounds(ref_vsol, k, bal, spend, fr, p)?;
+    let x = spend as f64 / (1.0 + fr);
+    Ok((b.q, x / b.q as f64, match b.cap { Some((_, vl, _)) if b.binding == "cap" => vl as u64, _ => b.floor as u64 }))
 }
 
 // ---- the state machine --------------------------------------------------------------------------------------------------
@@ -154,10 +237,14 @@ pub struct MArm {
     pub vs_pre: f64, pub vs: f64,
     /// the first and last send slots; DEVX: the dev's delay; the wallet is the token's creator
     pub first: u64, pub last: u64, pub delay: u64, pub creator: bool,
+    /// the parameters this window was armed with (it keeps them)
+    pub p: MParams,
 }
 impl MArm {
     /// the holder check's ceiling (raw tokens)
-    pub fn ceiling(&self) -> u64 { if self.kind == DEVX { devx_ceiling(self.rem) } else { split_half(self.rem) } }
+    pub fn ceiling(&self) -> u64 { if self.kind == DEVX { devx_ceiling(self.rem, self.p.devx.out) } else { split_half(self.rem, self.p.split.half) } }
+    /// tries per sent slot
+    pub fn k(&self) -> u32 { if self.kind == DEVX { self.p.devx.k } else { self.p.split.k } }
     pub fn sold(&self) -> f64 { if self.b0 > 0.0 { (self.b0 - self.rem) / self.b0 } else { 0.0 } }
 }
 
@@ -242,18 +329,21 @@ impl MRes {
         for r in self.slots.iter().filter(|r| r.tries == 0) { let k = r.why.unwrap_or("?"); let n = wh.get(k).and_then(|x| x.as_u64()).unwrap_or(0); wh.insert(k.to_string(), (n + 1).into()); }
         let slots: Vec<serde_json::Value> = self.slots.iter().map(|r| serde_json::json!([r.s, r.tries, r.rivals, r.why, sol(r.reference)])).collect();
         let dump = self.sale.as_ref().map(|d| {
-            let lim = if a.kind == DEVX { p7::floor_of(d.reference, d.bal_ref) } else { split_limit(d.reference, d.floor) };
+            // the limit = the curve our buy may end at: SPLIT's cap; DEVX's cap (off: none, the minout rule alone)
+            let lim = if a.kind == DEVX { devx_cap(d.reference, d.bal_ref, p7::K, a.p.devx.f) } else { Some(split_limit(d.reference, d.floor, a.p.split.f)) };
             let net = p7::net_of(self.size);
-            let crossed = if a.kind == DEVX { devx_fills(d.vs_after, net, d.reference, d.bal_ref) } else { split_fills(d.vs_after, net, d.reference, d.floor) };
+            let crossed = if a.kind == DEVX { devx_fills(d.vs_after, net, d.reference, d.bal_ref, &a.p.devx) } else { split_fills(d.vs_after, net, d.reference, d.floor, a.p.split.f) };
             let mut j = serde_json::json!({"slot": d.s, "idx": d.i, "bt": d.bt, "sol": (d.sol * 1e3).round() / 1e3, "sig": d.sig.chars().take(16).collect::<String>(), "age": d.age,
                 "slots_after_arm": d.s.saturating_sub(a.sa), "holder_before": d.b_before, "holder_after": d.b_after, "pct_sold": if d.b_before > 0.0 { ((d.b_before - d.b_after) / d.b_before * 1e4).round() / 100.0 } else { 0.0 },
-                "closed": d.closed, "curve_before": sol(d.vs_before), "curve_after": sol(d.vs_after), "ref": sol(d.reference), "floor": sol(d.floor), "limit": sol(lim), "crossed": crossed, "sent": d.why.is_none()});
+                "closed": d.closed, "curve_before": sol(d.vs_before), "curve_after": sol(d.vs_after), "ref": sol(d.reference), "floor": sol(d.floor), "limit": lim.map(sol), "crossed": crossed, "sent": d.why.is_none()});
             if let Some(w) = d.why { j["why"] = w.into(); }
+            // DEVX: which of its two bounds decides at the paper's size on this reference ("cap" | "minout")
+            if a.kind == DEVX { if let Ok(b) = devx_bounds(d.reference, p7::K, d.bal_ref, (self.size * 1e9) as u64, p7::FEE, &a.p.devx) { j["binding"] = b.binding.into(); j["min_out"] = b.q.into(); } }
             j
         });
         let mut j = serde_json::json!({"kind": KINDS[ix(a.kind)], "mint": p7::b58(&a.mint), "wallet": p7::b58(&a.wallet), "holder": p7::b58(&a.wallet), "arm_slot": a.sa, "age": a.age, "first_slot": a.first, "window_last": a.last,
             "went": self.went, "result": self.result, "last_slot": self.last, "armed_slots": self.sent_slots(), "window_slots": self.slots.len(), "slots": slots, "withheld": wh,
-            "no_tap": self.slots.iter().any(|r| r.why == Some("no_tap")), "dump": dump, "fills": fills, "fills_x5": f5, "exits": EXITS, "curve": sol(a.vs)});
+            "no_tap": self.slots.iter().any(|r| r.why == Some("no_tap")), "dump": dump, "fills": fills, "fills_x5": f5, "exits": EXITS, "curve": sol(a.vs), "p": a.p.json(a.kind)});
         if a.kind == DEVX { j["create_slot"] = a.sa.into(); j["bought"] = a.rem.into(); j["delay"] = a.delay.into(); j["creator"] = a.creator.into(); }
         else { j["rem"] = a.rem.into(); j["holder_before"] = a.b0.into(); j["sold"] = ((a.sold() * 1e4).round() / 1e4).into(); }
         j
@@ -267,8 +357,10 @@ pub struct Core {
     pub slist: FxHashSet<Pk>,
     /// dev -> its delay (slots after the create)
     pub dlist: FxHashMap<Pk, u64>,
-    /// tries per sent slot, the paper's size (SOL), per kind
-    pub k: [u32; 2], pub size: [f64; 2],
+    /// THE PARAMETERS NOW (the hot keys'): a new arm takes a copy; each slot's verdict reads the per-slot ones
+    pub p: MParams,
+    /// the paper's size (SOL), per kind
+    pub size: [f64; 2],
     w: FxHashMap<(Pk, u8), Win>,
     pend: Vec<Win>,
     /// the paper's one-position books per kind and exit
@@ -281,8 +373,8 @@ pub struct Core {
 }
 
 impl Core {
-    pub fn new(k: [u32; 2], size: [f64; 2]) -> Core {
-        Core { on: [false; 2], slist: FxHashSet::default(), dlist: FxHashMap::default(), k, size, w: FxHashMap::default(), pend: Vec::new(), books: Default::default(), cur: 0, ev: Vec::new(),
+    pub fn new(p: MParams, size: [f64; 2]) -> Core {
+        Core { on: [false; 2], slist: FxHashSet::default(), dlist: FxHashMap::default(), p, size, w: FxHashMap::default(), pend: Vec::new(), books: Default::default(), cur: 0, ev: Vec::new(),
             n_arms: [0; 2], refused: FxHashMap::default() }
     }
     pub fn take(&mut self) -> Vec<MEv> { std::mem::take(&mut self.ev) }
@@ -315,16 +407,17 @@ impl Core {
         self.cur = s;
         let mut keys: Vec<(Pk, u8)> = self.w.keys().copied().collect();
         keys.sort_unstable();
+        let ps = self.p.split;
         for key in keys {
-            let k = self.k[ix(key.1)];
             let Some(w) = self.w.get_mut(&key) else { continue };
+            let k = w.arm.k();
             w.ref_ss = w.vs; w.bal_ss = w.bal;
             let (lo, hi) = ((prev + 1).max(w.arm.first), s.min(w.arm.last));
             let mut stop_at: Option<u64> = None;
             let mut last_why = None;
             for x in lo..=hi {
                 let rv = rivals(&key.0, x);
-                let (send, why, stop) = if key.1 == SPLIT { split_slot(w.ref_ss, w.arm.vs, cap_open, rv) } else if cap_open { (false, Some("cap"), false) } else { (true, None, false) };
+                let (send, why, stop) = if key.1 == SPLIT { split_slot(w.ref_ss, w.arm.vs, cap_open, rv, &ps) } else if cap_open { (false, Some("cap"), false) } else { (true, None, false) };
                 w.slots.push(SlotRec { s: x, tries: if send { k } else { 0 }, rivals: rv, why, reference: w.ref_ss });
                 last_why = why;
                 if stop { stop_at = Some(x); break; }
@@ -383,20 +476,22 @@ impl Core {
         // the arms (one window per token and kind; a sale's paper still waiting counts as that window)
         let free = |c: &Core, kind: u8| !c.w.contains_key(&(t.mint, kind)) && !c.pend.iter().any(|p| p.arm.mint == t.mint && p.arm.kind == kind);
         if self.on[0] && !t.buy && self.slist.contains(&t.user) && free(self, SPLIT) {
-            match split_arm(b0, b1, age) {
+            match split_arm(b0, b1, age, &self.p.split) {
                 Err(why) => *self.refused.entry(why).or_default() += 1,
                 Ok(()) if pd7_armed => *self.refused.entry("pd7_window").or_default() += 1,
                 Ok(()) => {
                     let vs_pre = p7::K / (p7::K / t.vsol - t.tok).max(1.0);
-                    let a = MArm { kind: SPLIT, mint: t.mint, wallet: t.user, sa: t.s, idx: t.i, bt: t.bt, age, b0, rem: b1, vs_pre, vs: t.vsol, first: t.s + S_FIRST, last: t.s + S_LAST, delay: 0, creator: t.user == launch.1 };
+                    let a = MArm { kind: SPLIT, mint: t.mint, wallet: t.user, sa: t.s, idx: t.i, bt: t.bt, age, b0, rem: b1, vs_pre, vs: t.vsol, first: t.s + self.p.split.first, last: t.s + self.p.split.last, delay: 0, creator: t.user == launch.1, p: self.p };
                     self.arm(a, t, vtok, fr, b1);
                 }
             }
         }
         if self.on[1] && free(self, DEVX) {
-            if let Some(&delay) = self.dlist.get(&t.user).filter(|_| devx_arm(true, t.buy, age, b1)) {
-                let a = MArm { kind: DEVX, mint: t.mint, wallet: t.user, sa: launch.0, idx: t.i, bt: t.bt, age, b0: 0.0, rem: b1, vs_pre: t.vsol - t.sol, vs: t.vsol, first: devx_first(launch.0, delay), last: launch.0 + D_WMAX,
-                    delay: delay.clamp(1, D_DELAY_MAX), creator: t.user == launch.1 };
+            let pd = self.p.devx;
+            if let Some(&delay) = self.dlist.get(&t.user).filter(|_| devx_arm(true, t.buy, age, b1, &pd)) {
+                let first = devx_first(launch.0, delay, &pd);
+                let a = MArm { kind: DEVX, mint: t.mint, wallet: t.user, sa: launch.0, idx: t.i, bt: t.bt, age, b0: 0.0, rem: b1, vs_pre: t.vsol - t.sol, vs: t.vsol, first, last: launch.0 + pd.window,
+                    delay: first - launch.0, creator: t.user == launch.1, p: self.p };
                 self.arm(a, t, vtok, fr, b1);
             }
         }
@@ -420,8 +515,8 @@ impl Core {
                 Some(why) => p7::ROWS.iter().map(|&row| Cell { row, size, fill: false, why, place: 0, fs: if row < 0 { d.s + 1 } else { d.s }, vs0: d.vs_after, net: p7::net_of(size), pnl: [0.0; 3], followers: 0, followers_sol: 0.0 }).collect(),
                 None => {
                     let book = &mut self.books[i][xi];
-                    if w.arm.kind == DEVX { p7::Core::paper_with(d.s, d.i, d.vs_after, &w.tape, &[size], Some(book), true, *exit, &|vs0, net| devx_fills(vs0, net, d.reference, d.bal_ref)) }
-                    else { p7::Core::paper_with(d.s, d.i, d.vs_after, &w.tape, &[size], Some(book), true, *exit, &|vs0, net| split_fills(vs0, net, d.reference, d.floor)) }
+                    if w.arm.kind == DEVX { p7::Core::paper_with(d.s, d.i, d.vs_after, &w.tape, &[size], Some(book), true, *exit, &|vs0, net| devx_fills(vs0, net, d.reference, d.bal_ref, &w.arm.p.devx)) }
+                    else { p7::Core::paper_with(d.s, d.i, d.vs_after, &w.tape, &[size], Some(book), true, *exit, &|vs0, net| split_fills(vs0, net, d.reference, d.floor, w.arm.p.split.f)) }
                 }
             };
         }
