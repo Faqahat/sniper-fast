@@ -41,6 +41,25 @@ use std::collections::BTreeMap;
 pub const KEYS: [&str; 26] = ["rival_gate", "rival_gate_spec", "fresh_skip_ra_def", "fresh_skip", "fresh_skip_spec", "rearm_fleet", "rearm_fleet_spec", "rearm_max_per_mint", "pause_window", "pause_now", "floors", "wh_kinds", "size_t2", "size_rearm", "mint_ledger_sol", "wh_loss", "holder_loss", "botdepth", "curve_deep_pct",
     "min_age_slots", "exit_ms", "tp", "sl", "grp_t2", "grp_t2_pct", "grp_t2_whale"];
 
+/// dip62m: MORE HOT KEYS OF THE OLDER ARMS (the same reader, the same rules: absent = the start flag, bad = refused and the old value
+/// stays, a change = a record and a line). They are NOT in the start banner and enter the filter state only while a value is not
+/// the start's, so a run without them writes dip62l's records and state hash. When a change applies:
+///   t2_k (1..20), t2_window_slots (1..60)          T2 windows armed from now on (re-arm windows without "rearm_k" pace at t2_k too)
+///   t2_drop (0.03..0.5), t2_deep_drop (0 | 0.03..0.5)  EVERY T2 and re-arm try from the sender's next pass, armed windows included
+///                                                   (the limit is not stamped into a window); a window armed while the deep limit
+///                                                   was off never uses it
+///   whale_pct (2..50), lone_whale_slots (0..400)    triggers from now on (the detector and the wide-dumper band together); armed
+///                                                   windows are kept
+///   t2_exit_slots (1..64)                           positions OPENED from now on (T2 / wide, and re-arm ones without a re-arm exit key)
+///   fee_budget_sol ((0, 100]), max_fills (0 = unlimited), rival_gate_slots (5..100)   at once
+///   rearm_gap (1..60)                               re-arm windows armed from now on; rearm_quiet_stop "N:M": from the next check
+///   predl7_k (1..50)                                PD7 / pd7v6 / pd7v4 windows armed from now on (not split / devx: their own keys)
+/// NOT a hot key (left START-only on purpose): deadline_slots (the sender's deadline and the main loop's disarm / ATA-close
+/// bookkeeping must agree try by try).
+pub const KEYS2: [&str; 13] = ["t2_k", "t2_drop", "t2_deep_drop", "whale_pct", "t2_window_slots", "t2_exit_slots", "fee_budget_sol", "max_fills", "rearm_gap", "rearm_quiet_stop", "predl7_k", "lone_whale_slots", "rival_gate_slots"];
+/// what the change line says about when the dip62m keys apply
+pub const KEYS2_WHEN: &str = "t2_k / t2_window_slots / rearm_gap / predl7_k: windows armed from now on; t2_exit_slots: positions opened from now on; t2_drop / t2_deep_drop: every T2 and re-arm try from now on (armed windows too); whale_pct / lone_whale_slots: triggers from now on; rearm_quiet_stop: from the next check; fee_budget_sol / max_fills / rival_gate_slots: at once";
+
 /// the new keys' values (Copy; the start value of each = its flag)
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vals {
@@ -84,6 +103,10 @@ pub struct Vals {
     pub rg_live: bool,
     pub rg_slots: u64,
     pub fresh_ra_f1: bool,
+    /// dip62m (KEYS2): T2's tries per slot, drop, deep drop, whale %, window slots, exit slots; the fee budget (lamports), max fills;
+    /// the re-arm gap and quiet stop (None: re-arm off); PD7's tries per slot (None: PD7 off); the lone-whale slots
+    pub t2_k: u64, pub drop: f64, pub deep_drop: f64, pub whale_pct: f64, pub window_slots: u64, pub exit_slots: u64, pub fee_budget: u64, pub max_fills: u64,
+    pub rearm_gap: Option<u64>, pub rearm_stop: Option<(u64, u32)>, pub pd7_k: Option<u64>, pub lone: u64,
 }
 
 /// "T2:RA" (each 0 = off, or 5..90 % of supply)
@@ -161,6 +184,8 @@ impl Vals {
             rg_live: c.rival_live,
             rg_slots: c.rival_slots,
             fresh_ra_f1: c.fresh_ra_f1,
+            t2_k: c.k, drop: c.drop, deep_drop: c.deep_drop, whale_pct: c.whale_pct, window_slots: c.window_slots, exit_slots: c.exit_slots, fee_budget: c.fee_budget, max_fills: c.max_fills,
+            rearm_gap: c.rearm.on.then_some(c.rearm.gap), rearm_stop: c.rearm.on.then_some((c.rearm.stop.n, c.rearm.stop.m)), pd7_k: c.pd7.on.then_some(c.pd7.k), lone: c.lone_whale_slots,
         }
     }
     /// each key's value as the records show it
@@ -193,6 +218,10 @@ impl Vals {
             "fresh_skip_ra_def" => if self.fresh.is_none() { serde_json::Value::Null } else { (if self.fresh_ra_f1 { "f1" } else { "f3" }).into() },
             "fresh_skip" => if self.fresh.is_none() { "off".into() } else { (if self.fresh_live { "live" } else { "log" }).into() },
             "fresh_skip_spec" => self.fresh.map_or(serde_json::Value::Null, |(a, b)| format!("{a}:{b}").into()),
+            "t2_k" => json!(self.t2_k), "t2_drop" => json!(self.drop), "t2_deep_drop" => json!(self.deep_drop), "whale_pct" => json!(self.whale_pct), "t2_window_slots" => json!(self.window_slots),
+            "t2_exit_slots" => json!(self.exit_slots), "fee_budget_sol" => json!(self.fee_budget as f64 / 1e9), "max_fills" => json!(self.max_fills),
+            "rearm_gap" => self.rearm_gap.map_or(serde_json::Value::Null, |g| json!(g)), "rearm_quiet_stop" => self.rearm_stop.map_or(serde_json::Value::Null, |(n, m)| format!("{n}:{m}").into()),
+            "predl7_k" => self.pd7_k.map_or(serde_json::Value::Null, |k| json!(k)), "lone_whale_slots" => json!(self.lone), "rival_gate_slots" => json!(self.rg_slots),
             _ => serde_json::Value::Null,
         }
     }
@@ -206,7 +235,7 @@ pub fn ctl47_parse(b: &[u8]) -> std::result::Result<Raw, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
     let mut r = Raw::new();
-    for k in KEYS.iter() {
+    for k in KEYS.iter().chain(KEYS2.iter()) {
         if let Some(x) = o.get(*k).filter(|x| !x.is_null()) { r.insert(k, Ok(x.clone())); }
     }
     Ok(r)
@@ -216,6 +245,12 @@ fn num(x: &serde_json::Value, lo: f64, hi: f64, what: &str) -> std::result::Resu
     let f = x.as_f64().or_else(|| x.as_str().and_then(|s| s.trim().parse().ok())).ok_or_else(|| format!("'{x}' is not a number ({what})"))?;
     if !(f.is_finite() && f >= lo && f <= hi) { return Err(format!("{f} out of bounds [{lo}, {hi}] ({what})")); }
     Ok(f)
+}
+/// dip62m: a whole number in lo..=hi
+fn whole(x: &serde_json::Value, lo: f64, hi: f64, what: &str) -> std::result::Result<u64, String> {
+    let f = num(x, lo, hi, what)?;
+    if f.fract() != 0.0 { return Err(format!("{f}: a whole number ({what})")); }
+    Ok(f as u64)
 }
 /// dip62f: the size keys' range as a refusal says it
 const SIZE_WHAT: &str = "SOL in (0, 2] and <= --max-sol";
@@ -251,6 +286,9 @@ pub fn key_apply(k: &str, x: &serde_json::Value, start: &Vals, v: &mut Vals) -> 
             if start.hl.0 == 0.0 { return Err("ignored: needs --presend-live-holder-loss at start".into()); }
             v.hl = pshl::hl_parse(text(x)?).map_err(|e| e.to_string())?;
         }
+        // dip62m: "botdepth": "live" | "log" is the MODE's old spelling (the ledger reader's; now also "botdepth_mode"): not a spec,
+        // nothing to refuse here (the spec stays the start's, as with the key absent)
+        "botdepth" if matches!(x.as_str(), Some("live" | "log")) => {}
         "botdepth" => {
             if start.bd.is_none() { return Err("ignored: needs --presend-live-botdepth MIN:SLOTS (the list gate) at start".into()); }
             v.bd = Some(psbd::spec_parse(text(x)?).map_err(|e| e.to_string())?);
@@ -308,6 +346,24 @@ pub fn key_apply(k: &str, x: &serde_json::Value, start: &Vals, v: &mut Vals) -> 
         }
         "pause_now" => v.pause_now = match text(x)? { "on" => true, "off" => false, s => return Err(format!("'{s}' (on | off)")) },
         "grp_t2_whale" => v.grp_whale_in = match text(x)? { "out" => false, "in" => true, s => return Err(format!("'{s}' (out | in)")) },
+        // dip62m (KEYS2)
+        "t2_k" => v.t2_k = whole(x, 1.0, 20.0, "tries per slot 1..20")?,
+        "t2_drop" => v.drop = num(x, 0.03, 0.5, "drop 0.03..0.5 (the limit is 1 - drop)")?,
+        "t2_deep_drop" => { let d = num(x, 0.0, 0.5, "0 = off, or drop 0.03..0.5")?; if d != 0.0 && d < 0.03 { return Err(format!("{d}: 0 = off, or 0.03..0.5")); } v.deep_drop = d; }
+        "whale_pct" => v.whale_pct = num(x, 2.0, 50.0, "% of supply 2..50")?,
+        "t2_window_slots" => v.window_slots = whole(x, 1.0, 60.0, "slots 1..60")?,
+        "t2_exit_slots" => v.exit_slots = whole(x, 1.0, 64.0, "slots 1..64")?,
+        "fee_budget_sol" => v.fee_budget = ((num(x, f64::MIN_POSITIVE, 100.0, "SOL in (0, 100]")? * 1e9).round() as u64).max(1),
+        "max_fills" => v.max_fills = whole(x, 0.0, 1e9, "fills, 0 = unlimited")?,
+        "rearm_gap" => { if start.rearm_gap.is_none() { return Err("ignored: needs --presend-live-rearm on".into()); } v.rearm_gap = Some(whole(x, 1.0, 60.0, "slots 1..60")?); }
+        "rearm_quiet_stop" => {
+            if start.rearm_stop.is_none() { return Err("ignored: needs --presend-live-rearm on".into()); }
+            let s = pq::QStop::parse(text(x)?).map_err(|e| e.to_string())?;
+            v.rearm_stop = Some((s.n, s.m));
+        }
+        "predl7_k" => { if start.pd7_k.is_none() { return Err("ignored: needs --presend-live-predl7 on".into()); } v.pd7_k = Some(whole(x, 1.0, 50.0, "tries per armed slot 1..50")?); }
+        "lone_whale_slots" => v.lone = whole(x, 0.0, 400.0, "slots 0..400 (0 = off)")?,
+        "rival_gate_slots" => v.rg_slots = whole(x, 5.0, 100.0, "slots 5..100")?,
         _ => return Err("unknown key".into()),
     }
     Ok(())
@@ -317,7 +373,7 @@ pub fn key_apply(k: &str, x: &serde_json::Value, start: &Vals, v: &mut Vals) -> 
 pub fn resolve(raw: &Raw, start: &Vals, cur: &Vals) -> (Vals, Vec<(&'static str, String)>) {
     let mut v = *start;
     let mut errs = Vec::new();
-    for k in KEYS.iter() {
+    for k in KEYS.iter().chain(KEYS2.iter()) {
         let Some(x) = raw.get(k) else { continue };
         let x = x.as_ref().expect("parse gives Ok");
         let mut t = v;
@@ -343,7 +399,10 @@ fn copy_key(k: &str, from: &Vals, to: &mut Vals) {
         "grp_t2_pct" => to.grp_pct = from.grp_pct, "grp_t2_whale" => to.grp_whale_in = from.grp_whale_in,
         "rearm_max_per_mint" => to.rearm_cap = from.rearm_cap, "pause_window" => { to.pause = from.pause; to.pause_n = from.pause_n; } "pause_now" => to.pause_now = from.pause_now,
         "rearm_fleet" => to.rf_live = from.rf_live, "fresh_skip" => to.fresh_live = from.fresh_live,
-        "rival_gate" => to.rg_live = from.rg_live, "rival_gate_spec" => to.rg = from.rg, "fresh_skip_ra_def" => to.fresh_ra_f1 = from.fresh_ra_f1, "fresh_skip_spec" => to.fresh = from.fresh, "rearm_fleet_spec" => to.rf = from.rf, _ => {}
+        "rival_gate" => to.rg_live = from.rg_live, "rival_gate_spec" => to.rg = from.rg, "fresh_skip_ra_def" => to.fresh_ra_f1 = from.fresh_ra_f1, "fresh_skip_spec" => to.fresh = from.fresh, "rearm_fleet_spec" => to.rf = from.rf,
+        "t2_k" => to.t2_k = from.t2_k, "t2_drop" => to.drop = from.drop, "t2_deep_drop" => to.deep_drop = from.deep_drop, "whale_pct" => to.whale_pct = from.whale_pct, "t2_window_slots" => to.window_slots = from.window_slots,
+        "t2_exit_slots" => to.exit_slots = from.exit_slots, "fee_budget_sol" => to.fee_budget = from.fee_budget, "max_fills" => to.max_fills = from.max_fills, "rearm_gap" => to.rearm_gap = from.rearm_gap,
+        "rearm_quiet_stop" => to.rearm_stop = from.rearm_stop, "predl7_k" => to.pd7_k = from.pd7_k, "lone_whale_slots" => to.lone = from.lone, "rival_gate_slots" => to.rg_slots = from.rg_slots, _ => {}
     }
 }
 
@@ -355,7 +414,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip62g: the lanes switched off ("lanes_off"; ps62g::mask bits; 0 = none: the sender's pick is dip62f's), read at every try
     pub lanes_off: AtomicU64,
     /// dip62g: tries whose planned lane was off (moved to a lane that is on)
-    pub lanes_moved: AtomicU64 }
+    pub lanes_moved: AtomicU64,
+    /// dip62m: the drop and the deep drop once a hot key moved one ("t2_drop" / "t2_deep_drop"; None: the start flags')
+    pub drops: Mutex<Option<(f64, f64)>> }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -366,6 +427,8 @@ pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
         cfg.bd = bd;
         if let Some(g) = cfg.g43.as_mut() { g.curve_deep = curve; g.floor_rearm = fr; }
     }
+    // dip62m: the limits' drops (nothing until a key moved one)
+    if let Some((d, dd)) = *sh.drops.lock().unwrap() { cfg.drop = d; cfg.deep_drop = dd; }
 }
 
 /// the published filter state (fv, fh, the compact object)
@@ -407,6 +470,8 @@ pub struct F47 {
     pub wfs: FxHashMap<u64, Fs>,
     pub wq: VecDeque<u64>,
     pub px: BTreeMap<u64, (u64, f64, f64)>,
+    /// dip62m: per position (pid) its slot timer when "t2_exit_slots" was not the start's at its opening
+    pub pxs: BTreeMap<u64, u64>,
     /// dip62f: per T2 window armed at a size that is not the start's (the "size_t2" key): its size (bounded; else: cfg.spend)
     pub ws: FxHashMap<u64, u64>,
     pub ws_q: VecDeque<u64>,
@@ -569,7 +634,7 @@ impl PsLive {
             self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "value": raw.get(k).and_then(|x| x.as_ref().ok()).cloned(), "kept": cur.get(k), "path": path, "dip47": true, "t": arbx::feeds::clock::now_ns()}));
             self.line(format!("  PRESEND LIVE LEDGER MODES dip47: \"{k}\" REFUSED ({e}): stays {}", cur.get(k)));
         }
-        let ch: Vec<(&str, serde_json::Value, serde_json::Value)> = KEYS.iter().filter_map(|k| { let (o, n) = (cur.get(k), new.get(k)); (o != n).then_some((*k, o, n)) }).collect();
+        let ch: Vec<(&str, serde_json::Value, serde_json::Value)> = KEYS.iter().chain(KEYS2.iter()).filter_map(|k| { let (o, n) = (cur.get(k), new.get(k)); (o != n).then_some((*k, o, n)) }).collect();
         if ch.is_empty() { return; }
         self.f47_set(new);
         self.f47.ctl_changes += 1;
@@ -577,7 +642,8 @@ impl PsLive {
         let mut was = serde_json::Map::new();
         for (k, o, n) in &ch { now.insert(k.to_string(), n.clone()); was.insert(k.to_string(), o.clone()); }
         self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip47": now, "was": {"dip47": was}, "path": path, "t": arbx::feeds::clock::now_ns()}));
-        self.line(format!("  PRESEND LIVE LEDGER MODES dip47: {} ({path})", ch.iter().map(|(k, o, n)| format!("{k} {o} -> {n}")).collect::<Vec<_>>().join(", ")));
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip47: {} ({path}){}", ch.iter().map(|(k, o, n)| format!("{k} {o} -> {n}")).collect::<Vec<_>>().join(", "),
+            if ch.iter().any(|(k, _, _)| KEYS2.contains(k)) { format!(" | {KEYS2_WHEN}") } else { String::new() }));
         self.fs_refresh("control");
     }
 
@@ -595,6 +661,31 @@ impl PsLive {
         if let Some(g) = self.cfg.g43.as_mut() {
             g.curve_deep = v.curve;
             if let Some(f) = v.floors { g.floor_rearm = f == 2; }
+        }
+        // dip62m (KEYS2): only a value a key MOVED is written (no key: nothing here touches the run's Cfg)
+        if let Some(o) = old {
+            if o.t2_k != v.t2_k { self.cfg.k = v.t2_k; }
+            if o.window_slots != v.window_slots { self.cfg.window_slots = v.window_slots; }
+            if o.fee_budget != v.fee_budget { self.cfg.fee_budget = v.fee_budget; }
+            if o.max_fills != v.max_fills { self.cfg.max_fills = v.max_fills; }
+            if o.lone != v.lone { self.cfg.lone_whale_slots = v.lone; }
+            // the detector's trigger and the wide-dumper band's top together
+            if o.whale_pct != v.whale_pct { self.cfg.whale_pct = v.whale_pct; self.det.whale_pct = v.whale_pct; }
+            if let Some(rm) = self.rm.as_mut() {
+                if let (true, Some(g)) = (o.rearm_gap != v.rearm_gap, v.rearm_gap) { rm.cfg.gap = g; }
+                if let (true, Some((n, m))) = (o.rearm_stop != v.rearm_stop, v.rearm_stop) { rm.cfg.stop = pq::QStop { n, m }; }
+            }
+            if let (true, Some(d), Some(k)) = (o.pd7_k != v.pd7_k, self.pd7.as_mut(), v.pd7_k) { d.cfg.k = k; }
+            if o.rg_slots != v.rg_slots {
+                self.cfg.rival_slots = v.rg_slots;
+                // the PD7 rival gate counts over the same slots
+                if self.d62i.cfg.on { self.sh.rv7.set(self.d62i.mode, self.d62i.max, v.rg_slots); }
+            }
+            if (o.drop, o.deep_drop) != (v.drop, v.deep_drop) {
+                self.cfg.drop = v.drop; self.cfg.deep_drop = v.deep_drop;
+                *self.sh.f47.drops.lock().unwrap() = Some((v.drop, v.deep_drop));
+                self.sh.f47.ver.fetch_add(1, Ordering::Release);
+            }
         }
         // the re-arm fleet rule: the sender reads these atomics
         self.sh.rf.set(v.rf, v.rf_live);
@@ -619,6 +710,9 @@ impl PsLive {
         let x = (v.exit_ms, v.tp, v.sl);
         if x != (self.cfg.exit_ms, self.cfg.tp, self.cfg.sl) { self.f47.px.insert(pid, x); }
         while self.f47.px.len() > 4096 { let k = *self.f47.px.keys().next().unwrap(); self.f47.px.remove(&k); }
+        // dip62m: its slot timer, when "t2_exit_slots" is not the start's now
+        if v.exit_slots != self.cfg.exit_slots { self.f47.pxs.insert(pid, v.exit_slots); }
+        while self.f47.pxs.len() > 4096 { let k = *self.f47.pxs.keys().next().unwrap(); self.f47.pxs.remove(&k); }
         // dip62f: a re-arm position's own exit (nothing while none is set)
         self.rx62_pos_open(pid);
     }
@@ -637,7 +731,9 @@ impl PsLive {
         put("holder", if self.cfg.hl_on() { s(self.hls.live[1]) } else { off() });
         put("mint_ledger", if self.cfg.c43.ml.is_some() { s(self.cfg.c43.ml_live) } else { off() });
         put("blocklist_send", if self.cfg.blocklist_send { s(self.sh.bl_send_live.load(Ordering::Relaxed)) } else { off() });
-        put("botdepth", if self.cfg.bd.is_some() { s(self.sh.bd.live.load(Ordering::Relaxed)) } else { off() });
+        // dip62m: the bot depth gate's MODE under its own name (before: written as "botdepth" here and overwritten by the spec below,
+        // so the mode never showed); only with the gate on
+        if self.cfg.bd.is_some() { put("botdepth_mode", s(self.sh.bd.live.load(Ordering::Relaxed))); }
         // dip43 A9 arm-time gates
         for (i, k) in ps43::G43::KEYS.iter().enumerate() {
             let g = self.d43.g;
@@ -674,6 +770,10 @@ impl PsLive {
         // dip47 new keys
         let v = self.v47();
         for k in KEYS.iter() { put(k, v.get(k)); }
+        // dip62m (KEYS2): only a value that is not the start's (none: dip62l's state, its hash unchanged)
+        if let Some(st) = self.f47.start { for k in KEYS2.iter() { if v.get(k) != st.get(k) { put(k, v.get(k)); } } }
+        // dip62m: the kill switch's / profit lock's values once a key moved one
+        for (k, x) in self.r62_fs() { put(k, x); }
         put("grpsign_log", self.cfg.grpsign.into());
         put("fleet_log", self.cfg.fleet.is_some().into());
         put("funder_log", self.cfg.funder_log.into());

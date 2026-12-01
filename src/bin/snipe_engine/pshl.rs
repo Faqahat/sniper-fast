@@ -163,8 +163,32 @@ impl PsLive {
         if let Some(c) = self.hls.ctl.as_mut() { c.2 = Instant::now(); }
         if !force && mt == mt0 { return; }
         if let Some(c) = self.hls.ctl.as_mut() { c.1 = mt; }
-        match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| Ok((ctl_parse(&b)?, ctl_parse_s2(&b)?, ctl_parse_bls(&b)?, ctl_parse_s1(&b)?, psbd::ctl_parse_bd(&b)?, psdl::ctl_parse_wd(&b)?, psdl::ctl_parse_qf(&b)?))) {
-            Ok((m, s2, bls, s1, bd, wdk, qfk)) => {
+        // dip62m: every key on its own: a bad value of one key is refused (its mode stays, a refusal record) and the others are applied
+        // (before: the first bad key stopped the whole read). Only a file that is not a JSON object changes nothing at all
+        let live0 = self.hls.live;
+        let parsed = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
+            let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("bad JSON: {e}"))?;
+            if !v.is_object() { return Err("not an object".to_string()); }
+            let mut bad: Vec<(&'static str, String)> = Vec::new();
+            // "whale" / "holder" stay one pair, as before (absent = live; a bad value of either keeps BOTH as they are), but no longer
+            // stop the keys below
+            let mut m = [true; 2];
+            let mut pair_bad = false;
+            for (i, k) in ["whale", "holder"].into_iter().enumerate() {
+                match v[k].as_str() { None => {}, Some("live") => m[i] = true, Some("log") => m[i] = false, Some(x) => { bad.push((k, format!("{k}: '{x}' (live | log)"))); pair_bad = true; } }
+            }
+            if pair_bad { m = live0; }
+            let mut one = |k: &'static str, r: std::result::Result<Option<bool>, String>| match r { Ok(x) => x, Err(e) => { bad.push((k, e)); None } };
+            let t = (m, one("skip2", ctl_parse_s2(&b)), one("blocklist_send", ctl_parse_bls(&b)), one("s1", ctl_parse_s1(&b)), one("botdepth", psbd::ctl_parse_bd(&b)), one("widedumper", psdl::ctl_parse_wd(&b)), one("qf2", psdl::ctl_parse_qf(&b)));
+            Ok((t, bad))
+        });
+        match parsed {
+            Ok(((m, s2, bls, s1, bd, wdk, qfk), bad)) => {
+                for (k, e) in bad {
+                    self.hls.ctl_errors += 1;
+                    self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "t": arbx::feeds::clock::now_ns()}));
+                    self.line(format!("  PRESEND LIVE LEDGER MODES: \"{k}\" REFUSED ({e}): its mode stays; the file's other keys are applied"));
+                }
                 // dip37c "blocklist_send": the per-send blocklist live / log (only with the blocklist's per-send check)
                 let bl_old = self.sh.bl_send_live.load(Ordering::SeqCst);
                 let bl_new = match bls { Some(x) if self.cfg.blocklist_send => x, _ => bl_old };

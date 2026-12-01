@@ -1774,3 +1774,7 @@ mod dip62l;
 // dip62m (the SPLIT / DEVX arm kinds on the PD7 machinery): its own file, a child of this one (it uses these helpers)
 #[path = "dip62m_tests.rs"]
 mod dip62m;
+
+// dip62m part 3 (the botdepth key fix, the older arms' hot keys, the kill switch / profit lock keys): a child of this one
+#[path = "dip62n_tests.rs"]
+mod dip62n;

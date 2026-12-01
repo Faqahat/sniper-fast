@@ -107,6 +107,12 @@ static PL_ON: AtomicBool = AtomicBool::new(false);
 static PL_PEAK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static PL_FLOOR: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static PL_PNL: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// dip62m (ps62n.rs: the hot keys "max_loss_sol" / "profit_lock_min_sol" / "profit_lock_frac"): the kill switch's cap (lamports; 0 =
+/// not a live run) and the profit lock's M (lamports) and F (f64 bits) as the balance task reads them at every poll. Set at the
+/// start from the flags; only the control reader writes them afterwards (no key = the start values for the whole run)
+static KS_CAP: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PL_M: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static PL_F: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// dip24 PROFIT LOCK (pure; unit-tested): for the peak run PnL `peak` (lamports), the minimum give-back `m`, the fraction `f` and the kill
 /// switch's cap: give-back G = max(m, f x peak profit); floor = max(-cap, peak - G). -> (floor, `pnl` below it)
@@ -486,7 +492,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         ACCT.bal.store(start_bal, Ordering::SeqCst);
         eprintln!("START BALANCE {:.6} SOL; kill switch below {:.6} SOL", start_bal as f64 / 1e9, start_bal.saturating_sub(loss_cap) as f64 / 1e9);
         let (rpc2, stop2, cap) = (rpc.clone(), stop.clone(), loss_cap as i64);
+        KS_CAP.store(cap, Ordering::SeqCst);
         if let Some((m, f)) = profit_lock {
+            PL_M.store(m, Ordering::SeqCst); PL_F.store(f.to_bits(), Ordering::SeqCst);
             PL_ON.store(true, Ordering::SeqCst);
             PL_FLOOR.store((-m).max(-cap), Ordering::SeqCst);
             eprintln!("PROFIT LOCK ON: give back max({:.4} SOL, {:.0}% of the peak profit); floor now {:+.4} SOL from the start (never below the kill switch's -{:.4})",
@@ -516,6 +524,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 ACCT.bal.store(b, Ordering::SeqCst);
                 if a.seq.load(Ordering::SeqCst) != seq0 { continue; }
                 let pnl = (b + open) as i64 - start_bal as i64;
+                // dip62m: the cap now (the start flag's unless the hot key "max_loss_sol" moved it)
+                let cap = KS_CAP.load(Ordering::SeqCst);
                 let (v, _) = ks_eval(&mut st, pnl, realized, pending, inflight, cap, &[]);
                 if v != KsVerdict::Go {
                     eprintln!("  DIP KILL-SWITCH: run PnL {:.6} SOL (balance {:.6} + open {:.6}) below -{:.6}: no new buys", pnl as f64 / 1e9, b as f64 / 1e9, open as f64 / 1e9, cap as f64 / 1e9);
@@ -525,7 +535,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                     break;
                 }
                 // dip24 PROFIT LOCK (only with --profit-lock-min-sol): after the kill switch, never instead of it
-                if let Some((m, f)) = profit_lock {
+                if profit_lock.is_some() {
+                    // dip62m: M and F now (the start flags' unless the hot keys moved them)
+                    let (m, f) = (PL_M.load(Ordering::SeqCst), f64::from_bits(PL_F.load(Ordering::SeqCst)));
                     if inflight == 0 && pending == 0 { peak = peak.max(pnl); }
                     let (floor, below) = lock_floor(peak, m, f, cap, pnl);
                     PL_PEAK.store(peak, Ordering::SeqCst); PL_FLOOR.store(floor, Ordering::SeqCst); PL_PNL.store(pnl, Ordering::SeqCst);

@@ -361,6 +361,9 @@ pub const D62LFLAGS: [&str; 1] = ["--presend-live-toolmark"];
 pub mod ps62k;
 /// dip62k: its flags (ps62k.rs parses them): need --presend-live-predl7 on
 pub const D62KFLAGS: [&str; 2] = ["--presend-live-pd7v-list", "--presend-live-pd7v-size-sol"];
+// dip62m: the kill switch's and profit lock's hot keys (ps62n.rs; no key = the start flags for the whole run)
+#[path = "ps62n.rs"]
+pub mod ps62n;
 // dip62m: the SPLIT / DEVX arm kinds on the PD7 machinery (ps62m.rs; the rules: src/predl7m.rs; off without their list flags = dip62l)
 #[path = "ps62m.rs"]
 pub mod ps62m;
@@ -3029,6 +3032,8 @@ pub struct PsLive {
     /// dip62m: the current executed tx's post token balances as the true-balance book took them (None: no book / the tx came without
     /// them); only kept with a SPLIT / DEVX list flag (did a watched wallet's sale close its token account)
     tb62: Option<Vec<arbx::feeds::TokBal>>,
+    /// dip62m: the kill switch's / profit lock's hot keys (ps62n.rs)
+    r62: ps62n::R62,
 }
 
 impl PsLive {
@@ -3283,7 +3288,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, r62: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -5052,8 +5057,12 @@ impl PsLive {
             // dip55: an MH1 position's own slot timer (the rule's 23 / 40 slots, no ms timer) and its own wall-clock backstop
             // dip57: a BT position's own slot timer (6 slots, no ms timer) and its own wall-clock backstop
             // dip62f: a re-arm position's own slot / ms timer when one was set at its opening (ps62f.rs; else the run's, as before)
-            let (xs, xms) = self.pd7_exit(p.w).or_else(|| self.mh1_exit(p.w)).or_else(|| self.bt_exit(p.w)).or_else(|| self.wf1l_exit(p.w)).or_else(|| self.rx62_exit(p.pid)).unwrap_or_else(|| (self.cfg.exit_slots, self.b43_exit_ms(p.pid)));
-            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).or_else(|| self.pd7_wall(p.w)).or_else(|| self.bt_wall(p.w)).or_else(|| self.wf1l_wall(p.w)).or_else(|| self.rx62_wall(p.pid)).unwrap_or(wall)).map(|w| (p.mint, w))
+            let (xs, xms) = self.pd7_exit(p.w).or_else(|| self.mh1_exit(p.w)).or_else(|| self.bt_exit(p.w)).or_else(|| self.wf1l_exit(p.w)).or_else(|| self.rx62_exit(p.pid))
+                // dip62m: the slot timer of the position's opening when "t2_exit_slots" had moved it (else the run's, as before)
+                .unwrap_or_else(|| (self.f47.pxs.get(&p.pid).copied().unwrap_or(self.cfg.exit_slots), self.b43_exit_ms(p.pid)));
+            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).or_else(|| self.pd7_wall(p.w)).or_else(|| self.bt_wall(p.w)).or_else(|| self.wf1l_wall(p.w)).or_else(|| self.rx62_wall(p.pid))
+                // dip62m: a longer own hold is not sold early by the run's wall-clock backstop
+                .or_else(|| self.f47.pxs.get(&p.pid).map(|s| ps52_predl7::pd7_wall_ms(wall, *s, self.d43.deadman_live))).unwrap_or(wall)).map(|w| (p.mint, w))
         }).collect();
         for (m, why) in due { self.exit(&m, why, slot_now, f64::NAN, arbx::feeds::clock::now_ns()); }
         if self.d43.blind.is_some() { self.deadman43(slot_now); }
@@ -5144,6 +5153,8 @@ impl PsLive {
         self.bk62_ctl_check(false);
         // dip62l: "toolmark" (nothing changes while it is not in the file)
         self.tm62_ctl_check(false);
+        // dip62m: "max_loss_sol" / "profit_lock_min_sol" / "profit_lock_frac" (nothing changes while none is in the file)
+        self.r62_ctl_check(false);
         // dip47: the control file's new keys; the filter state (a change by any control reader -> a new fv now; ~1 s auto check)
         self.ctl47_check(false);
         // dip48: the followed fills whose fill+3 passed (nothing with the log off)
@@ -5738,6 +5749,8 @@ impl PsLive {
         if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
         // dip62m: only with a SPLIT / DEVX list flag
         if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
+        // dip62m: the risk keys, only once one was read
+        if let Some(j) = self.r62_finish() { fin["dip62m_risk"] = j; }
         fin
     }
 
@@ -5924,7 +5937,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, r62: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); }

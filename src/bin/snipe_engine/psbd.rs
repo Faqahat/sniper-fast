@@ -498,8 +498,16 @@ impl Bd {
 /// the control file's "botdepth" key: Some(live) / None (absent)
 pub fn ctl_parse_bd(b: &[u8]) -> std::result::Result<Option<bool>, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
-    match v["botdepth"].as_str() { None if v.get("botdepth").is_none_or(|x| x.is_null()) => Ok(None), Some("live") => Ok(Some(true)), Some("log") => Ok(Some(false)),
-        _ => Err(format!("botdepth: '{}' (live | log)", v["botdepth"])) }
+    // dip62m: "botdepth_mode": "live" | "log" is the mode's own key; the old spelling "botdepth": "live" | "log" still works. A
+    // spec-shaped "botdepth" ("N:SLOTS": the dip47 reader's value of the same key) is NO mode: the mode stays (it was an error that
+    // stopped every other key of this reader)
+    let mode = |k: &str, spec_ok: bool| -> std::result::Result<Option<bool>, String> {
+        match v.get(k).filter(|x| !x.is_null()) {
+            None => Ok(None),
+            Some(x) => match x.as_str() { Some("live") => Ok(Some(true)), Some("log") => Ok(Some(false)), Some(s) if spec_ok && s.contains(':') => Ok(None), _ => Err(format!("{k}: '{x}' (live | log)")) },
+        }
+    };
+    match mode("botdepth_mode", false)? { Some(m) => Ok(Some(m)), None => mode("botdepth", true) }
 }
 
 /// an arm / skip / fill record's object of a verdict
