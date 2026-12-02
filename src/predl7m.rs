@@ -81,6 +81,11 @@ pub struct DParams {
     pub f: f64,
     /// slots added to every dev's listed delay (the result is clamped to 1 ..= window - 1)
     pub delay_add: i64,
+    /// dip62p THE QUIET GATE's numbers (read NOW at each slot's verdict, never the arm's copy): A = trades of others in the last qn1
+    /// slots >= qt1; B = rival payers with failed buys in the last qn2 slots >= qt2; C = distinct other buyers since the arm >= qt3 (0: off)
+    pub qn1: u64, pub qt1: u32, pub qn2: u64, pub qt2: u32, pub qt3: u32,
+    /// dip62p: a DEVX try's own CU price on fee-tier leaders (0: the run's)
+    pub cu_price: u64,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MParams { pub split: SParams, pub devx: DParams }
@@ -94,7 +99,7 @@ impl SParams {
     }
 }
 impl DParams {
-    pub const DEFAULT: DParams = DParams { k: 8, bal_min_pct: 2.0, out: 0.015, window: 150, minout: 2.0 / 3.0, f: 0.4, delay_add: 0 };
+    pub const DEFAULT: DParams = DParams { k: 8, bal_min_pct: 2.0, out: 0.015, window: 150, minout: 2.0 / 3.0, f: 0.4, delay_add: 0, qn1: 5, qt1: 2, qn2: 20, qt2: 4, qt3: 0, cu_price: 0 };
     pub fn bal_min(&self) -> f64 { self.bal_min_pct * 1e13 }
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({"k": self.k, "bal_min_pct": self.bal_min_pct, "out": self.out, "window": self.window, "minout": self.minout, "f": self.f, "delay_add": self.delay_add})
@@ -221,6 +226,17 @@ pub fn devx_try_limit(ref_vsol: f64, k: f64, bal: f64, spend: u64, fr: f64, p: &
     Ok((b.q, x / b.q as f64, match b.cap { Some((_, vl, _)) if b.binding == "cap" => vl as u64, _ => b.floor as u64 }))
 }
 
+/// dip62p THE QUIET GATE's verdict of one send slot. `a`: trades on the token by wallets other than the dev and us in the last qn1
+/// slots; `b`: distinct rival payers with failed buys on the mint in the last qn2 slots (None: no rival tap = 0); `c`: distinct other
+/// buyers since the arm. `logic`: 0 "or" (A or B), 1 "and", 2 "a", 3 "b". With qt3 > 0, C >= qt3 is asked as well
+pub fn dq_pass(a: u32, b: Option<u32>, c: u32, p: &DParams, logic: u8) -> bool {
+    let (ao, bo) = (a >= p.qt1, b.unwrap_or(0) >= p.qt2);
+    (match logic { 1 => ao && bo, 2 => ao, 3 => bo, _ => ao || bo }) && (p.qt3 == 0 || c >= p.qt3)
+}
+pub const DQ_LOGIC: [&str; 4] = ["or", "and", "a", "b"];
+/// the paper rows by REAL transactions behind the sale (block index distance; -1: the next slot), record keys "t10" .. "next"
+pub const T_ROWS: [i32; 5] = [10, 30, 60, 120, -1];
+
 // ---- the state machine --------------------------------------------------------------------------------------------------
 
 /// what an ARM knew
@@ -269,6 +285,8 @@ pub struct Sale {
 
 #[derive(Clone, Debug)]
 pub struct MRes {
+    /// dip62p: the quiet gate's mode at the end (0 off, 1 log, 2 live), its logic, per armed slot (slot, pass, A, B (-1: no tap), C); the paper by real tx rows
+    pub dq_mode: u8, pub dq_logic: u8, pub dq: Vec<(u64, bool, u32, i32, u32)>, pub cells_t: Vec<Cell>,
     pub arm: MArm, pub result: &'static str, pub last: u64, pub slots: Vec<SlotRec>, pub sale: Option<Sale>,
     /// the paper per exit (EXITS), the paper's size (SOL)
     pub cells: [Vec<Cell>; 2], pub size: f64,
@@ -298,6 +316,8 @@ struct Win {
     /// the token's last trade as a live window needs it: (vsol, vtok, fee rate, slot, block index)
     cur: (u64, u64, f64, u64, u32),
     sale: Option<Sale>, tape: Vec<Tp>,
+    /// dip62p (DEVX): the slots of the others' trades, the other buyers, the gate's verdict per armed slot
+    act: std::collections::VecDeque<u64>, buyers: FxHashSet<Pk>, dq: Vec<(u64, bool, u32, i32, u32)>,
 }
 
 fn key_of(row: i32, size: f64) -> String { format!("{}|{}", row, if size.fract() == 0.0 { format!("{size:.1}") } else { format!("{size}") }) }
@@ -344,6 +364,24 @@ impl MRes {
         let mut j = serde_json::json!({"kind": KINDS[ix(a.kind)], "mint": p7::b58(&a.mint), "wallet": p7::b58(&a.wallet), "holder": p7::b58(&a.wallet), "arm_slot": a.sa, "age": a.age, "first_slot": a.first, "window_last": a.last,
             "went": self.went, "result": self.result, "last_slot": self.last, "armed_slots": self.sent_slots(), "window_slots": self.slots.len(), "slots": slots, "withheld": wh,
             "no_tap": self.slots.iter().any(|r| r.why == Some("no_tap")), "dump": dump, "fills": fills, "fills_x5": f5, "exits": EXITS, "curve": sol(a.vs), "p": a.p.json(a.kind)});
+        if a.kind == DEVX && self.dq_mode != 0 {
+            // dip62p: the quiet gate: per armed slot its verdict; the exit slot's and the slot before's [pass, A, B, C]
+            let at = |s: u64| self.dq.iter().find(|q| q.0 == s).map(|q| serde_json::json!([q.1, q.2, q.3, q.4]));
+            let (pass, fail) = (self.dq.iter().filter(|q| q.1).count(), self.dq.iter().filter(|q| !q.1).count());
+            let k = a.p.devx.k as usize;
+            let es = self.sale.as_ref().map(|d| d.s);
+            let qm = ["off", "log", "live"][self.dq_mode as usize];
+            j["quiet"] = serde_json::json!({"mode": qm, "logic": DQ_LOGIC[self.dq_logic as usize], "slots": self.dq.len(), "pass": pass, "fail": fail,
+                "withheld": self.slots.iter().filter(|r| r.why == Some("devx_quiet")).count(), "tries_saved": fail * k, "exit": es.and_then(at), "prev": es.and_then(|s| at(s.saturating_sub(1))),
+                "first_pass": self.dq.iter().find(|q| q.1).map(|q| q.0)});
+        }
+        if !self.cells_t.is_empty() {
+            let mut ft = serde_json::Map::new();
+            for c in &self.cells_t {
+                ft.insert(if c.row < 0 { "next".to_string() } else { format!("t{}", c.row) }, if c.fill { serde_json::json!({"fill": true, "place": c.place, "pnl": c.pnl, "followers": c.followers, "slot": c.fs}) } else { serde_json::json!({"fill": false, "why": c.why}) });
+            }
+            j["fills_t"] = ft.into();
+        }
         if a.kind == DEVX { j["create_slot"] = a.sa.into(); j["bought"] = a.rem.into(); j["delay"] = a.delay.into(); j["creator"] = a.creator.into(); }
         else { j["rem"] = a.rem.into(); j["holder_before"] = a.b0.into(); j["sold"] = ((a.sold() * 1e4).round() / 1e4).into(); }
         j
@@ -370,14 +408,19 @@ pub struct Core {
     pub n_arms: [u64; 2],
     /// SPLIT: a listed wallet's sells that did not arm, by reason
     pub refused: FxHashMap<&'static str, u64>,
+    /// dip62p: DEVX's quiet gate: mode (0 off, 1 log, 2 live), logic (DQ_LOGIC), the rival payers of each armed DEVX mint for the slot
+    /// about to be judged (the wrapper fills it before `clock`)
+    pub dq_mode: u8, pub dq_logic: u8, pub dq_b: FxHashMap<Pk, Option<u32>>,
 }
 
 impl Core {
     pub fn new(p: MParams, size: [f64; 2]) -> Core {
         Core { on: [false; 2], slist: FxHashSet::default(), dlist: FxHashMap::default(), p, size, w: FxHashMap::default(), pend: Vec::new(), books: Default::default(), cur: 0, ev: Vec::new(),
-            n_arms: [0; 2], refused: FxHashMap::default() }
+            n_arms: [0; 2], refused: FxHashMap::default(), dq_mode: 1, dq_logic: 0, dq_b: FxHashMap::default() }
     }
     pub fn take(&mut self) -> Vec<MEv> { std::mem::take(&mut self.ev) }
+    /// the mints with an armed DEVX window
+    pub fn devx_mints(&self) -> Vec<Pk> { self.w.keys().filter(|k| k.1 == DEVX).map(|k| k.0).collect() }
     pub fn armed_now(&self, kind: u8) -> usize { self.w.keys().filter(|k| k.1 == kind).count() }
     pub fn pending(&self) -> usize { self.pend.len() }
     /// `user` is the wallet of an armed window on `mint`
@@ -389,7 +432,7 @@ impl Core {
     fn close(&mut self, key: (Pk, u8), result: &'static str, last: u64) {
         let Some(w) = self.w.remove(&key) else { return };
         let size = self.size[ix(key.1)];
-        self.ev.push(MEv::Result(Box::new(MRes { arm: w.arm, result, last, slots: w.slots, sale: w.sale, cells: [Vec::new(), Vec::new()], size, went: w.went })));
+        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t: Vec::new(), arm: w.arm, result, last, slots: w.slots, sale: w.sale, cells: [Vec::new(), Vec::new()], size, went: w.went })));
     }
 
     /// a kind switched off: its windows and waiting papers go without a record
@@ -408,6 +451,8 @@ impl Core {
         let mut keys: Vec<(Pk, u8)> = self.w.keys().copied().collect();
         keys.sort_unstable();
         let ps = self.p.split;
+        let (pd, dqm, dql) = (self.p.devx, self.dq_mode, self.dq_logic);
+        let dqb = std::mem::take(&mut self.dq_b);
         for key in keys {
             let Some(w) = self.w.get_mut(&key) else { continue };
             let k = w.arm.k();
@@ -417,7 +462,20 @@ impl Core {
             let mut last_why = None;
             for x in lo..=hi {
                 let rv = rivals(&key.0, x);
-                let (send, why, stop) = if key.1 == SPLIT { split_slot(w.ref_ss, w.arm.vs, cap_open, rv, &ps) } else if cap_open { (false, Some("cap"), false) } else { (true, None, false) };
+                let (send, why, stop) = if key.1 == SPLIT { split_slot(w.ref_ss, w.arm.vs, cap_open, rv, &ps) } else {
+                    // dip62p THE QUIET GATE (DEVX): what the engine knows as slot x starts: the others' trades of slots x - qn1 ..= x - 1, the
+                    // rival payers of x - qn2 ..= x - 1, the other buyers so far. log: recorded; live: a failing slot's tries are withheld
+                    let mut quiet = false;
+                    if dqm != 0 {
+                        let a = w.act.iter().filter(|s| **s + pd.qn1 >= x && **s < x).count() as u32;
+                        let b = dqb.get(&key.0).copied().flatten();
+                        let c = w.buyers.len() as u32;
+                        let pass = dq_pass(a, b, c, &pd, dql);
+                        w.dq.push((x, pass, a, b.map_or(-1, |v| v as i32), c));
+                        quiet = dqm == 2 && !pass;
+                    }
+                    if cap_open { (false, Some("cap"), false) } else if quiet { (false, Some("devx_quiet"), false) } else { (true, None, false) }
+                };
                 w.slots.push(SlotRec { s: x, tries: if send { k } else { 0 }, rivals: rv, why, reference: w.ref_ss });
                 last_why = why;
                 if stop { stop_at = Some(x); break; }
@@ -456,7 +514,11 @@ impl Core {
             let Some(w) = self.w.get_mut(&key) else { continue };
             let vs_before = w.vs;
             w.vs = t.vsol; w.cur = (t.vsol as u64, vtok, fr, t.s, t.i);
-            if t.user != w.arm.wallet { continue; }
+            if t.user != w.arm.wallet {
+                // dip62p: the others' activity (our own trades never come here)
+                if kind == DEVX { w.act.push_back(t.s); while w.act.len() > 4096 { w.act.pop_front(); } if t.buy { w.buyers.insert(t.user); } }
+                continue;
+            }
             w.bal = b1;
             if t.buy {
                 if kind == DEVX && b1 > w.arm.rem { w.arm.rem = b1; self.ev.push(MEv::Bought { mint: t.mint, kind, bought: b1 }); }
@@ -500,7 +562,7 @@ impl Core {
     fn arm(&mut self, a: MArm, t: &Tr, vtok: u64, fr: f64, bal: f64) {
         self.n_arms[ix(a.kind)] += 1;
         self.ev.push(MEv::Arm(Box::new(a.clone())));
-        self.w.insert((a.mint, a.kind), Win { arm: a, slots: Vec::new(), went: false, vs: t.vsol, ref_ss: t.vsol, bal, bal_ss: bal, cur: (t.vsol as u64, vtok, fr, t.s, t.i), sale: None, tape: Vec::new() });
+        self.w.insert((a.mint, a.kind), Win { arm: a, slots: Vec::new(), went: false, vs: t.vsol, ref_ss: t.vsol, bal, bal_ss: bal, cur: (t.vsol as u64, vtok, fr, t.s, t.i), sale: None, tape: Vec::new(), act: Default::default(), buyers: FxHashSet::default(), dq: Vec::new() });
     }
 
     /// a sale's paper is due: the window's record
@@ -520,7 +582,9 @@ impl Core {
                 }
             };
         }
-        self.ev.push(MEv::Result(Box::new(MRes { arm: w.arm, result: "sale", last: d.s, slots: w.slots, sale: w.sale, cells, size, went: w.went })));
+        // dip62p: the same paper at rows of REAL transactions behind the sale (no position book: every row on its own)
+        let cells_t = if w.arm.kind == DEVX && d.why.is_none() { p7::Core::paper_rows(&T_ROWS, d.s, d.i, d.vs_after, &w.tape, &[size], None, false, EXITS[0], &|vs0, net| devx_fills(vs0, net, d.reference, d.bal_ref, &w.arm.p.devx)) } else { Vec::new() };
+        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t, arm: w.arm, result: "sale", last: d.s, slots: w.slots, sale: w.sale, cells, size, went: w.went })));
     }
 
     /// the run's end: every sale's paper with the trades seen so far, every armed window closed where it stands

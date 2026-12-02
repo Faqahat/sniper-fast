@@ -1173,9 +1173,10 @@ fn dip62m_log_changes_nothing_else() {
 fn dip62m_param_keys_parse() {
     use ps62m::{pget, pjson, pset, PKEYS, NP};
     assert_eq!(PKEYS.len(), NP);
-    let defaults: [(&str, f64); 21] = [("split_k", 7.0), ("split_sold_lo", 0.10), ("split_sold_hi", 0.70), ("split_rem_min_pct", 4.0), ("split_age_min", 5.0), ("split_first", 2.0), ("split_last", 20.0), ("split_ref_lo", 35.0),
+    let defaults: [(&str, f64); 27] = [("split_k", 7.0), ("split_sold_lo", 0.10), ("split_sold_hi", 0.70), ("split_rem_min_pct", 4.0), ("split_age_min", 5.0), ("split_first", 2.0), ("split_last", 20.0), ("split_ref_lo", 35.0),
         ("split_ref_hi", 110.0), ("split_stop", 0.85), ("split_rivals_min", 2.0), ("split_rival_slots", 20.0), ("split_f", 0.4), ("split_half", 0.5), ("devx_k", 8.0), ("devx_bal_min_pct", 2.0), ("devx_out", 0.015),
-        ("devx_window", 150.0), ("devx_minout", 2.0 / 3.0), ("devx_f", 0.4), ("devx_delay_add", 0.0)];
+        ("devx_window", 150.0), ("devx_minout", 2.0 / 3.0), ("devx_f", 0.4), ("devx_delay_add", 0.0),
+        ("devx_quiet_n1", 5.0), ("devx_quiet_t1", 2.0), ("devx_quiet_n2", 20.0), ("devx_quiet_t2", 4.0), ("devx_quiet_t3", 0.0), ("devx_cu_price", 0.0)];
     for (i, k) in PKEYS.iter().enumerate() {
         assert_eq!((k.name, pget(&MP, i)), defaults[i], "the compiled default = the rule's number");
         assert_eq!(k.kind, if k.name.starts_with("split_") { 0 } else { 1 });
@@ -1330,4 +1331,148 @@ fn dip62m_param_keys_on_the_probe() {
     assert_eq!((g.len(), g[1]["live_skip"].as_str(), g[1].get("w").is_none(), c.p.armed.contains_key(&t3.mint)), (2, Some("devx_cap_off"), true, false), "{}", g[1]);
     assert!(c.lines.iter().any(|l| l.contains("DEVX NOT armed live") && l.contains("devx_cap_off")));
     let _ = (std::fs::remove_file(&sf), std::fs::remove_file(&df));
+}
+
+// ---- dip62p: DEVX's quiet gate, "devx_keep_window", "devx_cu_price", the paper rows by real transactions -----------------------
+
+/// THE QUIET GATE's verdict, pure: A (others' trades) / B (rival payers) under or / and / a / b; C asked as well when qt3 > 0
+#[test]
+fn dip62p_quiet_rule_pure() {
+    assert_eq!((DP.qn1, DP.qt1, DP.qn2, DP.qt2, DP.qt3, DP.cu_price), (5, 2, 20, 4, 0, 0), "the defaults");
+    let t = |a: u32, b: Option<u32>, l: u8| pm::dq_pass(a, b, 0, &DP, l);
+    assert_eq!((t(2, Some(0), 0), t(1, Some(4), 0), t(1, Some(3), 0), t(1, None, 0), t(2, None, 0)), (true, true, false, false, true), "or");
+    assert_eq!((t(2, Some(4), 1), t(2, Some(3), 1), t(1, Some(4), 1), t(9, None, 1)), (true, false, false, false), "and (no rival tap = 0 payers)");
+    assert_eq!((t(2, Some(0), 2), t(1, Some(9), 2), t(0, Some(4), 3), t(9, Some(3), 3)), (true, false, true, false), "a / b alone");
+    let c3 = pm::DParams { qt3: 3, ..DP };
+    assert_eq!((pm::dq_pass(5, Some(5), 2, &c3, 0), pm::dq_pass(5, Some(5), 3, &c3, 0), pm::dq_pass(0, Some(0), 9, &c3, 0)), (false, true, false), "C is asked as well, never instead");
+    assert_eq!(pm::dq_pass(0, Some(0), 0, &pm::DParams { qt1: 0, ..DP }, 2), true, "a threshold of 0 always passes");
+    // the paper at rows of REAL transactions behind the sale: 10 / 30 / 60 / 120 block positions and the next slot
+    let tape: Vec<p7::Tp> = vec![(500, 25, w(1), true, 1e9, 1e12, 41e9), (500, 70, w(2), true, 1e9, 1e12, 42e9), (501, 3, w(3), true, 1e9, 1e12, 43e9)];
+    let cells = p7::Core::paper_rows(&pm::T_ROWS, 500, 10, 40e9, &tape, &[0.2], None, false, 1, &|_, _| true);
+    assert_eq!(cells.iter().map(|c| (c.row, c.vs0, c.place)).collect::<Vec<_>>(), vec![(10, 40e9, 1), (30, 41e9, 2), (60, 42e9, 3), (120, 42e9, 3), (-1, 42e9, 3)], "each row behind the trades up to its block position");
+    assert_eq!(p7::Core::paper_with(500, 10, 40e9, &tape, &[0.2], None, false, 1, &|_, _| true).len(), p7::ROWS.len(), "the old rows are untouched");
+    // "devx_cu_price" in the sender: only a DEVX try, only on a fee-tier leader, only when set
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    ps62m::DEVX_CU.store(0, Ordering::Relaxed);
+    assert_eq!(ps62m::devx_fee(true, true, 1_000, None), (1_000, None, false), "not set: the price it had (dip62o's bytes)");
+    ps62m::DEVX_CU.store(50_001, Ordering::Relaxed);
+    assert_eq!((ps62m::devx_fee(true, true, 1_000, None), ps62m::devx_fee(true, false, 1_000, None), ps62m::devx_fee(false, true, 1_000, None)), ((50_000, None, true), (1_000, None, false), (1_000, None, false)));
+    ps62m::DEVX_CU.store(0, Ordering::Relaxed);
+}
+
+/// THE QUIET GATE on the engine: the keys (a first-read "live" held, bad values), LIVE withholds a slot without activity and the
+/// window STAYS ARMED and sends again when activity appears; the dev's own trades do not count; or / and / a / b and a threshold
+/// change act from the next slot; LOG sends as before and records; the result record's "quiet" block and "fills_t"
+#[test]
+fn dip62p_quiet_gate_engine() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = w(0x41);
+    let df = dfile("quiet", &[(d, 3)]);
+    // the keys, pure
+    let c0 = m_parse(br#"{"devx_quiet": "live", "devx_quiet_mode": "and", "devx_keep_window": "on", "devx_quiet_n1": 7, "devx_quiet_t1": 3, "devx_quiet_n2": 30, "devx_quiet_t2": 5, "devx_quiet_t3": 2, "devx_cu_price": 60000}"#, S).unwrap();
+    assert_eq!((c0.dq, c0.dq_logic, c0.keep, c0.par[21], c0.par[22], c0.par[23], c0.par[24], c0.par[25], c0.par[26], c0.errs.len()), (Kv::Val(Mode::Live), Kv::Val(1), Kv::Val(true), Kv::Val(7.0), Kv::Val(3.0), Kv::Val(30.0), Kv::Val(5.0), Kv::Val(2.0), Kv::Val(60000.0), 0));
+    let bad = m_parse(br#"{"devx_quiet": "on", "devx_quiet_mode": "xor", "devx_keep_window": true, "devx_quiet_n1": 0, "devx_quiet_t2": 17, "devx_cu_price": 1000001}"#, S).unwrap();
+    assert_eq!((bad.dq, bad.dq_logic, bad.keep, bad.par[21], bad.par[24], bad.par[26], bad.errs.len()), (Kv::Bad, Kv::Bad, Kv::Bad, Kv::Bad, Kv::Bad, Kv::Bad, 6));
+    // a "live" at the run's first read is HELD
+    let mut c = Ctx::with(cfg(&mflags(&guarded_rg(), None, Some(&df), &[])).unwrap().unwrap());
+    assert_eq!((mst(&mut c).dq, mst(&mut c).core.dq_mode, mst(&mut c).keep), (Mode::Log, 1, false), "LOG at the start");
+    c.p.m62_ctl_apply(m_parse(br#"{"devx_quiet": "live"}"#, S), "test"); c.pump();
+    assert_eq!((mst(&mut c).dq, mst(&mut c).dq_held), (Mode::Log, true));
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["key"] == "devx_quiet" && r["err"] == "held" && r["dip62p"] == true));
+    let live = |c: &mut Ctx, extra: &str| { c.p.m62_ctl_apply(m_parse(format!(r#"{{"devx": "live", "devx_quiet": "live"{extra}}}"#).as_bytes(), S), "test"); c.pump(); };
+    c.p.m62_ctl_apply(m_parse(br#"{"devx": "log", "devx_quiet": "log"}"#, S), "test");
+    live(&mut c, "");
+    assert_eq!((mst(&mut c).mode[1], mst(&mut c).dq, mst(&mut c).core.dq_mode, c.p.fs_map().get("devx_quiet"), c.p.fs_map().get("devx_quiet_mode"), c.p.fs_map().get("devx_keep_window")),
+        (Mode::Live, Mode::Live, 2, Some(&serde_json::json!("live")), Some(&serde_json::json!("or")), Some(&serde_json::json!("off"))));
+    // the dev buys in the create slot 2100 (delay 3: the first send slot is 2103); nobody else trades: slot 2103 is WITHHELD
+    let (mut tk, tok) = devx_token(&mut c, 2, 2100, d, 5 * S);
+    c.clock(2103);
+    let id = c.ev("presend_live_devx_go")[0]["w"].as_u64().expect("armed live");
+    let wh = |c: &Ctx| c.swin(id).expect("the window stays armed").pd7.unwrap().m.unwrap().wh;
+    assert_eq!(wh(&c), Some("devx_quiet"));
+    // two trades of others in slot 2103: slot 2104 is sent
+    for (i, u) in [0xF4u8, 0xF5].iter().enumerate() { let e = tk.buy(w(*u), S / 4); c.tx(2103, 5 + i as u64, vec![e], vec![]); }
+    c.clock(2104);
+    assert_eq!(wh(&c), None, "A = 2 in the last 5 slots");
+    // the dev's own trade is not activity; five slots later the two trades are out of the window: withheld again
+    let e = tk.buy(d, S / 10); let tok = tok + e.tok; c.tx(2104, 9, vec![e], vec![]);
+    c.clock(2108);
+    assert_eq!(wh(&c), None, "2103 is still inside slots 2103 ..= 2107");
+    c.clock(2109);
+    assert_eq!(wh(&c), Some("devx_quiet"));
+    // B: four rival payers fail buys on the mint in slot 2109: slot 2110 is sent (or); "and" needs A too; "b" alone passes; a higher
+    // threshold fails; each from the next slot
+    for p in 0..4u8 { fail(&mut c, 2109, 0xD0 + p, tk.mint); }
+    c.p.rg49_drain();
+    c.clock(2110);
+    assert_eq!(wh(&c), None, "B = 4 in the last 20 slots");
+    live(&mut c, r#", "devx_quiet_mode": "and""#); c.clock(2111);
+    assert_eq!(wh(&c), Some("devx_quiet"));
+    live(&mut c, r#", "devx_quiet_mode": "b""#); c.clock(2112);
+    assert_eq!(wh(&c), None);
+    live(&mut c, r#", "devx_quiet_mode": "b", "devx_quiet_t2": 5"#); c.clock(2113);
+    assert_eq!(wh(&c), Some("devx_quiet"));
+    // the gate in LOG: the slot is sent as before
+    c.p.m62_ctl_apply(m_parse(br#"{"devx": "live", "devx_quiet": "log", "devx_quiet_mode": "a"}"#, S), "test"); c.pump();
+    c.clock(2114);
+    assert_eq!(wh(&c), None, "log: recorded, never withheld");
+    // the dev's full exit in slot 2114, a buyer behind it: the result record
+    let e = tk.sell_tok(d, tok); c.tx(2114, 5, vec![e], vec![]);
+    let e = tk.buy(w(0xF6), S / 2); c.tx(2114, 40, vec![e], vec![]);
+    c.clock(2122);
+    let r = c.ev("presend_live_devx_result");
+    let q = &r[0]["quiet"];
+    // armed slots 2103 ..= 2114: live-withheld 2103, 2109, 2111, 2113 (4); 2105 ..= 2108, 2110, 2112 passed; 2114 failed in log (A = 0)
+    assert_eq!((q["mode"].as_str(), q["logic"].as_str(), q["slots"].as_u64(), q["withheld"].as_u64(), q["fail"].as_u64(), q["pass"].as_u64(), q["tries_saved"].as_u64(), q["first_pass"].as_u64()),
+        (Some("log"), Some("a"), Some(12), Some(4), Some(5), Some(7), Some(40), Some(2104)), "{q}");
+    assert_eq!((q["exit"].clone(), q["prev"].clone()), (serde_json::json!([false, 0, 4, 2]), serde_json::json!([false, 0, 4, 2])), "[pass, A, B, C] in the exit slot and the one before");
+    assert_eq!((r[0]["tries"].as_u64(), r[0]["withheld"]["devx_quiet"].as_u64(), r[0]["slots"][0].clone()), (Some(8 * 8), Some(4), serde_json::json!([2103, 0, 0, "devx_quiet", r[0]["slots"][0][4]])), "a withheld slot costs no tries");
+    assert!(r[0]["fills_t"]["t10"]["fill"].is_boolean() && r[0]["fills_t"]["t60"].is_object() && r[0]["fills_t"]["next"].is_object() && r[0]["fills"]["10|0.2"].is_object(), "the rows by real transactions beside the old ones");
+    let st = c.p.status();
+    assert!(st.contains("DX QUIET LOG (a: A >= 2 in 5 slots, B >= 4 in 20 slots): windows 1, slots passed 7 / failed 5 (withheld 4), tries saved 40"), "{st}");
+    assert_eq!(c.p.m62_finish().unwrap()["devx_quiet"]["slots_withheld"].as_u64(), Some(4));
+    // "devx_quiet": "off": no verdict, no block in the record
+    c.p.m62_ctl_apply(m_parse(br#"{"devx": "log", "devx_quiet": "off"}"#, S), "test"); c.pump();
+    let (mut t3, tok3) = devx_token(&mut c, 3, 3100, d, 5 * S);
+    c.clock(3104);
+    let e = t3.sell_tok(d, tok3); c.tx(3104, 5, vec![e], vec![]);
+    c.clock(3112);
+    let r = c.ev("presend_live_devx_result");
+    assert!(r[1].get("quiet").is_none() && r[1]["tries"].as_u64() == Some(16), "{}", r[1]);
+    // "devx_cu_price": the sender's cell follows the key; absent again: none
+    c.p.m62_ctl_apply(m_parse(br#"{"devx_cu_price": 60000}"#, S), "test"); c.pump();
+    assert!(ps62m::DEVX_CU.load(Ordering::Relaxed) == 60_001 && c.lines.iter().any(|l| l.contains("*** devx_cu_price 0 -> 60000")));
+    c.p.m62_ctl_apply(m_parse(b"{}", S), "test");
+    assert_eq!(ps62m::DEVX_CU.load(Ordering::Relaxed), 0);
+    let _ = std::fs::remove_file(&df);
+}
+
+/// "devx_keep_window": off (the default) = a live DEVX window that another arm took over is gone; on = it is armed again once the
+/// token is free (no window, no position, no try of ours in flight) while its rule's window is open
+#[test]
+fn dip62p_keep_window() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = w(0x41);
+    let df = dfile("keep", &[(d, 3)]);
+    for keep in [false, true] {
+        let mut c = Ctx::with(cfg(&mflags(&guarded_rg(), None, Some(&df), &[])).unwrap().unwrap());
+        let k = if keep { r#", "devx_keep_window": "on""# } else { "" };
+        c.p.m62_ctl_apply(m_parse(br#"{"devx": "log"}"#, S), "test");
+        c.p.m62_ctl_apply(m_parse(format!(r#"{{"devx": "live", "devx_quiet": "off"{k}}}"#).as_bytes(), S), "test"); c.pump();
+        let (tk, _) = devx_token(&mut c, 2, 2100, d, 5 * S);
+        c.clock(2103);
+        let id = c.ev("presend_live_devx_go")[0]["w"].as_u64().expect("armed live");
+        // another arm takes the token: the DEVX window ends "superseded"
+        c.p.disarm(id, "superseded"); c.pump();
+        assert!(c.swin(id).is_none() && mst(&mut c).q_sup == 1);
+        for s in 2104..2116 { c.clock(s); }
+        let g: Vec<serde_json::Value> = c.ev("presend_live_devx_go").into_iter().filter(|g| g["w"].is_u64()).collect();
+        if keep {
+            assert_eq!((g.len(), mst(&mut c).q_rearm, c.p.armed.contains_key(&tk.mint)), (2, 1, true), "armed again when the token was free: {:?}", c.ev("presend_live_devx_go"));
+            assert!(g[1]["w"].as_u64() != Some(id) && g[1]["slot"].as_u64() > Some(2103));
+        } else {
+            assert_eq!((g.len(), mst(&mut c).q_rearm, c.p.armed.contains_key(&tk.mint)), (1, 0, false), "off: as dip62o");
+        }
+    }
+    let _ = std::fs::remove_file(&df);
 }

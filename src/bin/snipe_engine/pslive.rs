@@ -1952,6 +1952,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let (cu_price, fa, tier) = if w.mh1.is_some() || w.bt.is_some() || w.wf1.is_some() { (cu_price, fa, None) } else { ps43_b::tier_apply(&sc.cfg.b43, &mut tctr, w.id, slot, &client, cu_price, fa) };
             // dip61: a re-arm try's own CU price ("rearm_cu_price" not set: nothing)
             let (cu_price, fa, over61) = ps61::rearm_fee(&sh.f47.rearm_cu, w.rearm, cu_price, fa);
+            // dip62p: a DEVX try's own CU price on a fee-tier leader ("devx_cu_price" not set: nothing, dip62o's bytes)
+            let (cu_price, fa, over62) = ps62m::devx_fee(w.pd7.as_ref().is_some_and(|x| x.var == arbx::predl7m::DEVX), tier.is_some_and(|t| t.on), cu_price, fa);
+            let over61 = over61 || over62;
             let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skp(&sh, probe, "no_blockhash"); continue };
             if bh_age > Duration::from_secs(20) { skp(&sh, probe, "blockhash_old"); continue; }
             // dip43 C2 (ps43_guard::try_ixs): the guard at index 2 = dip42's Lighthouse deadline (guard off / the A/B's Lighthouse arm: exactly the
@@ -2030,7 +2033,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if deadline > slot { rec["bt"]["dl"] = (deadline - slot).into(); }
                 if b.sh.t61.gap_ns() > 0 { rec["bt"]["gap_ms"] = (b.sh.t61.gap_ns() / 1_000_000).into(); rec["bt"]["i"] = p61.i(w.id).into(); }
                 if lead61 { rec["bt"]["lead"] = true.into(); b.sh.t61.lead_sent.fetch_add(1, Ordering::Relaxed); } }
-            if over61 { rec["cu_over"] = "rearm".into(); }
+            if over61 { rec["cu_over"] = (if over62 { "devx" } else { "rearm" }).into(); }
             // dip62: a WF1 window's try says so, with the armed slot, the guard's values and the slice it carries
             if let Some(x) = &w.wf1 { rec["kind"] = "wf1".into();
                 rec["wf1"] = serde_json::json!({"armed_slot": x.slot, "last_valid": deadline, "ref_vsol": x.rf.0, "ref_vtok": x.rf.1, "B": x.b, "T": x.t, "fr": x.fr, "size": x.size, "try": slice62, "of": x.slices.len(),

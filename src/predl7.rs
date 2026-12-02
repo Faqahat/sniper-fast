@@ -678,11 +678,16 @@ impl Core {
     /// dip62m: the same paper with the fill test given (`ok(curve before our buy, what our buy puts in)`): PD7's own is `fills` on its
     /// reference / floor / f; `cap_on`: the book refuses a row whose paper position is still open
     #[allow(clippy::too_many_arguments)]
-    pub fn paper_with(sd: u64, id: u32, vs_after: f64, tr: &[Tp], sizes: &[f64], mut cap: Option<&mut FxHashMap<(i32, usize), u64>>, cap_on: bool, exit: u64, ok: &dyn Fn(f64, f64) -> bool) -> Vec<Cell> {
+    pub fn paper_with(sd: u64, id: u32, vs_after: f64, tr: &[Tp], sizes: &[f64], cap: Option<&mut FxHashMap<(i32, usize), u64>>, cap_on: bool, exit: u64, ok: &dyn Fn(f64, f64) -> bool) -> Vec<Cell> {
+        Core::paper_rows(&ROWS, sd, id, vs_after, tr, sizes, cap, cap_on, exit, ok)
+    }
+    /// dip62p: the same paper at the given rows (a row = that many block positions behind the sale; -1 = the next slot)
+    #[allow(clippy::too_many_arguments)]
+    pub fn paper_rows(rows: &[i32], sd: u64, id: u32, vs_after: f64, tr: &[Tp], sizes: &[f64], mut cap: Option<&mut FxHashMap<(i32, usize), u64>>, cap_on: bool, exit: u64, ok: &dyn Fn(f64, f64) -> bool) -> Vec<Cell> {
         let key = |s: u64, i: u32| s * 4096 + i as u64;
         let keys: Vec<u64> = tr.iter().map(|t| key(t.0, t.1)).collect();
         let mut cells = Vec::new();
-        for row in ROWS {
+        for &row in rows {
             let (fs, lk) = if row < 0 { (sd + 1, (sd + 1) * 4096 - 1) } else { (sd, sd * 4096 + id as u64 + row as u64) };
             let jj = keys.iter().filter(|k| **k <= lk).count();
             let vs0 = if jj > 0 { tr[jj - 1].6 } else { vs_after };
