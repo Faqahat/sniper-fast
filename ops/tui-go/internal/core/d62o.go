@@ -43,6 +43,14 @@ type d62oRes struct {
 		Ms     float64 `json:"ms"`
 	} `json:"read"`
 	Withheld map[string]float64 `json:"withheld"`
+	// dip62p
+	FillsT map[string]d62oCell `json:"fills_t"`
+	Quiet  *struct {
+		Mode, Logic                        string
+		Slots, Pass, Fail, Withheld, Saved float64
+		TriesSaved                         float64 `json:"tries_saved"`
+		Exit                               []any   `json:"exit"`
+	} `json:"quiet"`
 }
 
 type d62oSub struct {
@@ -64,13 +72,20 @@ type d62oArm struct {
 	readMs                 []float64
 	preOK, preErr          int64
 	ver, cut               string
+	// dip62p (devx): the quiet gate
+	qWin, qPass, qFail, qWh, qSaved int64
+	qMode, qLogic                   string
+	qPaper                          [2]struct{ n int64; pnl float64 } // row 10 by the exit slot's verdict: pass, fail
+	qReal                           [2]struct{ n int64; pnl int64 }   // real fills (lamports) by the exit slot's verdict
+	tRow                            map[string]*struct{ n int64; pnl float64 }
+	realW                           map[int64]int64 // live devx window -> realized (lamports)
 }
 
 type d62O struct {
 	arm map[string]*d62oArm
 }
 
-var d62oKinds = map[string]string{"split": "SP", "devx": "DX", "hm1": "HM"}
+var d62oKinds = map[string]string{"split": "SP", "devx": "DX1", "hm1": "HM"}
 
 func (D *D52Acc) d62oArm(k string) *d62oArm {
 	if D.do == nil {
@@ -98,6 +113,23 @@ func d62oRow10(m map[string]d62oCell) (d62oCell, bool) {
 func (D *D52Acc) d62oFeed(ev string, line []byte) bool {
 	const pre = "presend_live_"
 	if !strings.HasPrefix(ev, pre) {
+		return false
+	}
+	if ev == "presend_live_realized" { // dip62p: a live DEVX position's realized result, by its window (looked at, never consumed)
+		if !strings.Contains(string(line), `"kind":"devx"`) {
+			return false
+		}
+		var o struct {
+			W   float64 `json:"w"`
+			Pnl float64 `json:"pnl"`
+		}
+		if decodeLoose(line, &o) {
+			a := D.d62oArm("devx")
+			if a.realW == nil {
+				a.realW = map[int64]int64{}
+			}
+			a.realW[int64(o.W)] += int64(o.Pnl)
+		}
 		return false
 	}
 	mid := ev[len(pre):]
@@ -171,8 +203,43 @@ func (D *D52Acc) d62oFeed(ev string, line []byte) bool {
 		} else {
 			s.nofill.Add("no sale ("+orQ(r.Result)+")", 1)
 		}
-		if r.Read != nil && kind == "hm1" && r.Read.Result != "" && D.do.arm[kind].reads.Len() == 0 {
-			// (the read's own records count below; a journal cut before them still shows the results' copies)
+		for k, c := range r.FillsT {
+			if a.tRow == nil {
+				a.tRow = map[string]*struct{ n int64; pnl float64 }{}
+			}
+			if c.Fill && len(c.Pnl) > 0 {
+				t := a.tRow[k]
+				if t == nil {
+					t = &struct{ n int64; pnl float64 }{}
+					a.tRow[k] = t
+				}
+				t.n++
+				t.pnl += c.Pnl[0]
+			}
+		}
+		if q := r.Quiet; q != nil {
+			a.qWin++
+			a.qPass += int64(q.Pass)
+			a.qFail += int64(q.Fail)
+			a.qWh += int64(q.Withheld)
+			a.qSaved += int64(q.TriesSaved)
+			a.qMode, a.qLogic = q.Mode, q.Logic
+			if len(q.Exit) > 0 {
+				bi := 1
+				if p, _ := q.Exit[0].(bool); p {
+					bi = 0
+				}
+				if c, ok := d62oRow10(r.Fills); ok && c.Fill && len(c.Pnl) > 0 {
+					a.qPaper[bi].n++
+					a.qPaper[bi].pnl += c.Pnl[0]
+				}
+				if r.W != nil {
+					if x, ok := a.realW[int64(*r.W)]; ok {
+						a.qReal[bi].n++
+						a.qReal[bi].pnl += x
+					}
+				}
+			}
 		}
 		return false
 	case "start":
@@ -272,7 +339,7 @@ func (D *D52Acc) secD62O() *D43Section {
 	if D.do == nil {
 		return nil
 	}
-	s := &D43Section{Key: "d62o", Title: "SHADOW ARMS SP / DX / HM (paper at row 10; fees = an ESTIMATE: would-send tries x the engine's fee per try)", JSON: &JObj{}, Tones: map[int]string{}}
+	s := &D43Section{Key: "d62o", Title: "SHADOW ARMS SP / DX1 / HM (paper at row 10; fees = an ESTIMATE: would-send tries x the engine's fee per try)", JSON: &JObj{}, Tones: map[int]string{}}
 	sep := " " + G.Sep + " "
 	mode := func(k string) string {
 		if c, ok := D.ctl[k]; ok && c.Val != "" {
@@ -341,6 +408,42 @@ func (D *D52Acc) secD62O() *D43Section {
 			}
 			s.Lines = append(s.Lines, l)
 			aj.Set("reads", a.reads.JSON()).Set("in_flight", a.flight.JSON()).Set("budgets", a.budgets.JSON())
+		}
+		if kind == "devx" && a.qWin > 0 {
+			cv := func(k, def string) string {
+				if c, ok := D.ctl[k]; ok && c.Val != "" {
+					return c.Val
+				}
+				return def
+			}
+			l := "     QUIET GATE " + strings.ToUpper(orQ(a.qMode)) + " (" + orQ(a.qLogic) + ": A >= " + cv("devx_quiet_t1", "2") + " in " + cv("devx_quiet_n1", "5") + " slots, B >= " + cv("devx_quiet_t2", "4") + " in " + cv("devx_quiet_n2", "20") + " slots" +
+				", C >= " + cv("devx_quiet_t3", "0") + ")" + sep + "windows " + IC(a.qWin) + sep + "slots passed " + IC(a.qPass) + " / would withhold " + IC(a.qFail) + " (withheld " + IC(a.qWh) + ")" + sep + "tries saved " + IC(a.qSaved)
+			s.Lines = append(s.Lines, l)
+			s.Lines = append(s.Lines, "     paper row 10 by the exit slot: passing "+IC(a.qPaper[0].n)+" fills "+d62oF(a.qPaper[0].pnl)+sep+"withheld "+IC(a.qPaper[1].n)+" fills "+d62oF(a.qPaper[1].pnl)+
+				sep+"REAL fills: kept "+IC(a.qReal[0].n)+" "+SolS(a.qReal[0].pnl)+sep+"would block "+IC(a.qReal[1].n)+" "+SolS(a.qReal[1].pnl))
+			aj.Set("quiet", (&JObj{}).Set("mode", a.qMode).Set("windows", a.qWin).Set("pass", a.qPass).Set("fail", a.qFail).Set("withheld", a.qWh).Set("tries_saved", a.qSaved).Set("paper_pass", a.qPaper[0].pnl).Set("paper_fail", a.qPaper[1].pnl).
+				Set("real_kept", a.qReal[0].pnl).Set("real_block", a.qReal[1].pnl))
+		}
+		if len(a.tRow) > 0 {
+			l := "     paper by real tx behind the sale (1-slot):"
+			for _, k := range []string{"t10", "t30", "t60", "t120", "next"} {
+				if t := a.tRow[k]; t != nil {
+					l += " " + k + " " + IC(t.n) + " fills " + d62oF(t.pnl) + ";"
+				}
+			}
+			s.Lines = append(s.Lines, l)
+		}
+		if kind == "devx" {
+			var x []string
+			if c, ok := D.ctl["devx_cu_price"]; ok && c.Val != "" && c.Val != "0" {
+				x = append(x, "devx_cu_price "+c.Val)
+			}
+			if c, ok := D.ctl["devx_keep_window"]; ok && c.Val != "" && c.Val != "off" {
+				x = append(x, "devx_keep_window "+c.Val)
+			}
+			if len(x) > 0 {
+				s.Lines = append(s.Lines, "     "+strings.Join(x, sep))
+			}
 		}
 		if a.startP != "" {
 			s.Lines = append(s.Lines, "     start: "+a.startP)

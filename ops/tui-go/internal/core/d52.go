@@ -31,7 +31,7 @@ import (
 // ------------------------------------------------------------------------------------------------- kinds
 
 // kindNames: the arm kinds' display names; any other kind shows as its raw string upper-cased.
-var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1"}
+var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1"}
 
 // KindName is an arm kind's display name ("" = T2).
 func KindName(k string) string {
