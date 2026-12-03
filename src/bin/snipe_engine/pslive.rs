@@ -3452,6 +3452,14 @@ impl PsLive {
         None
     }
 
+    /// dip62r: a hot live regular buy's extra wait on top of blocks_reactive (the T2 trigger's own rule): our token account of the mint
+    /// still open after a pre-send sell (an attempt could still land) / the token's cool-down after a pre-send position
+    pub fn reg_blocks_more(&self, mint: &Pk) -> Option<&'static str> {
+        if self.atas.contains_key(mint) { return Some("presend_ata_open"); }
+        if self.free_at.get(mint).is_some_and(|f| Instant::now() < *f) { return Some("presend_cooldown"); }
+        None
+    }
+
     /// the reactive bot's open positions now (one position per server: the attempts pause while it holds one)
     pub fn reactive_open(&self, n: usize) { self.sh.pause_reactive.store(n > 0, Ordering::Relaxed); }
 

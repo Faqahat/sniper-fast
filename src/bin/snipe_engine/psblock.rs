@@ -147,6 +147,9 @@ impl PsLive {
         self.det.holders_at_least(mint, min, &self.user).unwrap_or_default().into_iter().find(|(k, _)| k != not && b.set.contains_key(k)).map(|(k, _)| (k, "holder"))
             .or_else(|| self.bl_launcher(mint).filter(|(k, _, _)| k != not).map(|(k, _, _)| (k, "launcher")))
     }
+    /// dip62r: a hot live regular buy's blocklist check (false without the list): the dumper listed, a listed holder >= the threshold, a
+    /// listed launcher (the pre-send arms' own rule, bl_hit, with the dumper in the re-arm's role)
+    pub fn reg_blocklisted(&self, mint: &Pk, dumper: &Pk) -> bool { self.bl.is_some() && self.bl_hit(mint, dumper, "dumper", None).is_some() }
     /// dip62m: `who` is on the blocklist (false without one)
     pub(super) fn bl_listed(&self, who: &Pk) -> bool { self.bl.as_ref().is_some_and(|b| b.set.contains_key(who)) }
 

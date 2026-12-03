@@ -27,6 +27,10 @@ mod shredfire;
 #[path = "regpaper.rs"]
 mod regpaper;
 use regpaper::{Paper, Regular};
+// dip62r: the regular arm's hot keys ("regular" paper | live | off, "regular_size", its budgets) in a run started with --dip-regular paper
+#[path = "regctl.rs"]
+mod regctl;
+pub use regctl::rz_hook as reg_rz_hook;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
@@ -65,6 +69,8 @@ struct LivePos {
     /// NONCE (--nonce-fanout): the buy's sent variants (empty: today's one tx). Until one is seen landed `buy_sig` /
     /// `buy_sig_b` are the first-written one and `tips` the largest; then the landed one's (`adopt`)
     vars: Vec<Var>,
+    /// dip62r: a live regular buy sent under the "regular" hot key (its records carry "kind": "reg"; its fill / fee / realized go to its budgets)
+    reg: bool,
 }
 
 /// NONCE: one sent durable-nonce variant of a buy: its signature, the one tip it pays (0: tipless), its send paths
@@ -579,6 +585,11 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         Some(c) => { let mut p = pslive::PsLive::start(c, key_arc.clone(), user, rpc, path, &log, mtx.clone(), allow_holder, &cohort)?; p.fleet_feeds(&feed_names); Some(p) }
         None => None,
     };
+    // dip62r: the regular arm's hot keys (the ledger control file; nothing until a regular key is in it; they act only in a run started
+    // with --dip-regular paper). The first read now (a "live" in the file now is HELD at paper)
+    let mut reg = regctl::Reg::new(regular.as_str(), spend, cap_lamports, pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()));
+    reg_emit(reg.check(true), &log);
+    let mut reg_warm = spend;
     // dip43 A1 FEED-STALL WATCHDOG (ON by default as a line + record; its pre-send pause / dead-man only with their flags: pslive::ps43*)
     let mut stall43 = pslive::ps43_stall::Watch::new(pslive.as_ref().map_or_else(Default::default, |p| p.cfg.c43.stall));
     let mut stall43_at = 0u64;
@@ -604,12 +615,13 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     let mut q_exec: Vec<u64> = Vec::new();
     loop {
         let stopping = deadline.is_some_and(|d| Instant::now() >= d) || stop.load(Ordering::Relaxed) || DIP_NO_FIRE.load(Ordering::Relaxed)
-            || (max_buys > 0 && ACCT.landed_buys.load(Ordering::SeqCst) >= max_buys)
+            // dip62r: the hot regular arm's live fills do not count (REG_LANDED; 0 without it = dip62q)
+            || regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst))
             || probe_done_at.is_some_and(|t| t.elapsed() > Duration::from_secs(5));
         // dip24: the first reason (for run_end)
         if stopping && DIP_STOP_WHY.get().is_none() {
             let why = if deadline.is_some_and(|d| Instant::now() >= d) { "minutes" } else if stop.load(Ordering::Relaxed) { "signal" }
-                else if max_buys > 0 && ACCT.landed_buys.load(Ordering::SeqCst) >= max_buys { "max_buys" } else if probe_done_at.is_some() { "probes_done" } else { "no_new_buys" };
+                else if regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst)) { "max_buys" } else if probe_done_at.is_some() { "probes_done" } else { "no_new_buys" };
             let _ = DIP_STOP_WHY.set(why);
         }
         // PRE-SEND LIVE: its positions finish their exit and its attempts resolve before the run ends
@@ -625,6 +637,23 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         // was always the 500 ms quiet timeout, so the exit waited for the next feed trade)
         // dip43 A1/A2: the watchdog's round (every 20 ms at most; a line / record only at an episode's start / end)
         { let n = arbx::fast::mono_ns(); if n >= stall43_at + 20_000_000 { stall43_at = n; pslive::ps43::stall_round(&mut stall43, pslive.as_mut(), &log, n); } }
+        // dip62r: the control file's regular keys (every ~10 s on its mtime; nothing without the file), the live regular positions' realized
+        // results (their budget), the buy templates of a new live size (built here, never at a fire)
+        if reg.ctl.is_some() {
+            reg_emit(reg.check(false), &log);
+            for (m, pnl, src) in regctl::rz_drain() {
+                log.w(serde_json::json!({"ev": "regular_live_realized", "kind": "reg", "mint": b58(&m), "pnl": pnl, "src": src, "realized_total": reg.realized + pnl, "t": arbx::feeds::clock::now_ns()}));
+                reg_emit(reg.on_realized(pnl), &log);
+            }
+            if reg.live() && reg.size != reg_warm {
+                reg_warm = reg.size;
+                if let Some(f) = fast {
+                    let t0 = Instant::now();
+                    let n = f.warm_templates(&[reg.size]) + if npool.is_some() { f.warm_nonce_templates(&[reg.size]) } else { 0 };
+                    eprintln!("  DIP62R REGULAR: buy templates for {:.3} SOL ready ({n}) in {:.1} ms", reg.size as f64 / 1e9, t0.elapsed().as_secs_f64() * 1e3);
+                }
+            }
+        }
         let wait = pslive.as_ref().and_then(|p| p.next_exit_in()).map_or(Duration::from_millis(500), |d| d.min(Duration::from_millis(500)));
         let ev = if busy {
             // B2 (--dip-busy-poll): the positions' messages first, then the feed channel (spun 1 ms at a time; 500 ms quiet = the timeout)
@@ -639,7 +668,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 }
             }
             if let Some(m) = msg {
-                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } } m => on_msg(m, &mut open, &log, &mut n_closed, rpc) }
+                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } } m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg) }
                 continue;
             }
             if closed {
@@ -658,7 +687,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             m = mrx.recv() => {
                 match m {
                     Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
-                    Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc),
+                    Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg),
                     None => {}
                 }
                 continue;
@@ -687,7 +716,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 presend.as_ref().map(|p| format!("{}{}{}", p.line(), ps_time.line(), presend_wide.as_ref().map(|w| w.line()).unwrap_or_default())).unwrap_or_default(),
                 pslive.as_mut().map(|p| p.status()).unwrap_or_default(),
                 // dip24 (each only when on)
-                paper.as_ref().map(|p| p.line()).unwrap_or_default(), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
+                // dip62r: the regular key's part ("" until a regular key was in the control file)
+                format!("{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line()), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
             let cutoff = Duration::from_secs_f64(max_age_s + 300.0);
             toks.retain(|m, t| t.t_created.elapsed() < cutoff || open.contains_key(m));
             if m2.is_some() { m2toks.retain(|m, _| toks.contains_key(m)); }
@@ -820,9 +850,11 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                         p.land = Some((a.slot, x.index, a.t_rx)); p.tokens = e.tok; p.sol_in = e.sol; p.buy_ok = Some(true);
                         let cost = p.spend + x.fee + p.tips;
                         if let Some(pos) = p.pos.as_mut() { pos.landed(cost, a.slot); }
-                        log.w(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&e.mint), "sig": sig, "slot": a.slot, "idx": x.index, "t": a.t_rx, "tokens": e.tok, "sol": e.sol,
+                        log.w(reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&e.mint), "sig": sig, "slot": a.slot, "idx": x.index, "t": a.t_rx, "tokens": e.tok, "sol": e.sol,
                             "fee": x.fee, "slots_after_dump": a.slot as i64 - p.dump_slot as i64, "rx_ms_after_dump": (a.t_rx as i64 - p.t_dump_rx as i64) as f64 / 1e6,
-                            "vsol": e.vsol, "vtok": e.vtok}), var));
+                            "vsol": e.vsol, "vtok": e.vtok}), var), p.reg));
+                        // dip62r: a hot live regular fill (its budget; not counted by --max-buys)
+                        if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), &log); }
                     } else if !e.buy {
                         p.sell_land = Some((a.slot, x.index, a.t_rx, e.sol));
                         log.w(serde_json::json!({"ev": "sell_land", "mint": b58(&e.mint), "sig": sig, "slot": a.slot, "idx": x.index, "t": a.t_rx, "sol": e.sol, "fee": x.fee}));
@@ -996,6 +1028,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             let skip = |why: &'static str, sk: &mut HashMap<&'static str, u64>| { *sk.entry(why).or_default() += 1; held.w(&log, serde_json::json!({"ev": "pick_skip", "mint": b58(&e.mint), "sig": sig, "why": why, "kind": kind})); };
             // dip24 REGULAR OFF: no regular pick is sent or paper-traded (the dump record above is written as before)
             if regular == Regular::Off { skip("regular_off", &mut skipped); continue; }
+            // dip62r: "regular": "off" in a run started paper = the same (no paper, no real pick)
+            if reg.off() { skip("regular_off", &mut skipped); continue; }
             if shred_fired { skip("shred_fired", &mut skipped); continue; }
             if tk.last_pick_slot.is_some_and(|s| a.slot < s + spacing) { skip("spacing", &mut skipped); continue; }
             tk.last_pick_slot = Some(a.slot);
@@ -1029,6 +1063,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             if !live { continue; }
             // dip24 REGULAR PAPER: the live checks below in the same order (one position per token and --max-inflight on the PAPER book; the
             // pre-send blocks, pauses and balance as live), then a paper position: NOTHING is prepared or sent
+            // dip62r: Some((size, min out)) = the pick goes on to the live buy under the "regular" hot key
+            let mut hot: Option<(u64, u64)> = None;
             if let Some(pp) = paper.as_mut() {
                 if DIP_NO_FIRE.load(Ordering::Relaxed) { skip("no_new_buys", &mut skipped); continue; }
                 if pp.has(&e.mint) { skip("open_on_token", &mut skipped); continue; }
@@ -1040,8 +1076,32 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 held.flush(&log);
                 let tips = if npool.is_some() { fan.iter().map(|p| p.tip_lamports_cfg()).max().unwrap_or(0) } else { fan.iter().map(|p| p.tip_lamports_cfg()).sum() };
                 pp.pick(e.mint, &sig, a.slot, x.index, a.t_rx, tr.vsol, tr.vtok, fr, spend_p, min_out, tips, tk.dev, d.score, &meta.route, &log);
-                continue;
+                // dip62r: "regular": "live" -> this pick is ALSO sent through the regular live buy below at "regular_size" (paper: ends here)
+                if !reg.live() { continue; }
+                let rs = reg.size;
+                let rq = (tr.vtok as u128 * (rs as f64 / (1.0 + fr)) as u128 / (tr.vsol as u128 + (rs as f64 / (1.0 + fr)) as u128)) as f64;
+                let r_min = ((rq / guard).floor() as u64).max(1);
+                // the live checks of the --dip-regular live path on the REAL book, then the arm's own: the blocklist (dumper / listed holder /
+                // launcher, the pre-send arms' rule), a fill budget with buys still in flight
+                let reg_inflight = open.values().filter(|p| p.reg && p.land.is_none()).count() as u64;
+                let why: Option<&'static str> = if open.contains_key(&e.mint) { Some("open_on_token") }
+                    else if open.len() >= max_inflight { Some("max_open") }
+                    else if let Some(w) = pslive.as_ref().and_then(|p| p.blocks_reactive(&e.mint)) { Some(w) }
+                    else if let Some(w) = pslive.as_ref().and_then(|p| p.reg_blocks_more(&e.mint)) { Some(w) }
+                    else if pslive.as_ref().is_some_and(|p| p.reg_blocklisted(&e.mint, &e.user)) { Some("regular_blocklist") }
+                    else if bal > 0 && bal < rs + 30_000_000 + ACCT.reserved.load(Ordering::SeqCst) { Some("balance") }
+                    else if reg.fills + reg_inflight >= reg.max_fills { Some("regular_fills_pending") }
+                    else if rs > cap_lamports { Some("regular_size_cap") }
+                    else { None };
+                if let Some(w) = why {
+                    reg.skip(w);
+                    log.w(serde_json::json!({"ev": "regular_live_skip", "kind": "reg", "mint": b58(&e.mint), "dump_sig": sig, "why": w, "size": rs, "t": a.t_rx}));
+                    continue;
+                }
+                reg.sent += 1;
+                hot = Some((rs, r_min));
             }
+            if hot.is_none() {
             if DIP_NO_FIRE.load(Ordering::Relaxed) { skip("no_new_buys", &mut skipped); continue; }
             if open.contains_key(&e.mint) { skip("open_on_token", &mut skipped); continue; }
             if open.len() >= max_inflight { skip("max_open", &mut skipped); continue; }
@@ -1052,6 +1112,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             if bal > 0 && bal < spend_p + 30_000_000 + ACCT.reserved.load(Ordering::SeqCst) { skip("balance", &mut skipped); continue; }
             // dip24: only a LIVE regular mode reaches the fire (paper / off end above; this guard makes it structural)
             if regular != Regular::Live { skip("regular_not_live", &mut skipped); continue; }
+            }
+            // dip62r: a hot live regular buy: its size and guard (every other buy: as before)
+            let (spend_p, min_out) = hot.unwrap_or((spend_p, min_out));
             // FIRE
             let f = fast.expect("checked above");
             let t0 = arbx::feeds::clock::now_ns();
@@ -1104,13 +1167,15 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                         serde_json::json!({"path": pth.name, "sig": if v.signed { Some(v.sig58.clone()) } else { None }, "tip": v.tip.map_or(0, |t| t.1)}) }).collect::<Vec<_>>()});
             }
             if let Some(why) = &nonce_fb { fj["nonce_fallback"] = serde_json::json!(why); }
+            // dip62r: a hot live regular buy (its paper twin is the regular_paper_pick with the same dump_sig, at the start's size)
+            if hot.is_some() { fj["kind"] = "reg".into(); }
             // dip16 (each only with its flag)
             if let Some(w) = win { fj["win"] = w; }
             if tag != 0 { fj["tag"] = serde_json::json!(tag); }
             log.w(fj);
             let nnote = match (&prep.nonce, &nonce_fb) { (Some(n), _) => format!(" | nonce {} x{} variants", &b58(&n.acct)[..8], vars.len()), (None, Some(_)) => " | NONCE-FALLBACK".into(), _ => String::new() };
             eprintln!("  DIP FIRE {} score {:.3} age {:.1}s dump {:.2} SOL -{:.1}% | {:.2} SOL{} | route {} leader {} ({}) | buy {}{nnote}", b58(&e.mint), d.score, d.age, d.feats[1], d.feats[2],
-                spend_p as f64 / 1e9, if tk.dev { " DEV-LIST" } else { "" }, prep.meta.route, &prep.meta.leader[..8.min(prep.meta.leader.len())], prep.meta.client, prep.meta.sig);
+                spend_p as f64 / 1e9, if tk.dev { " DEV-LIST" } else if hot.is_some() { " [reg]" } else { "" }, prep.meta.route, &prep.meta.leader[..8.min(prep.meta.leader.len())], prep.meta.client, prep.meta.sig);
             if let (Some(np), Some(why)) = (npool, nonce_fb.as_ref()) {
                 np.fallbacks.fetch_add(1, Ordering::Relaxed);
                 eprintln!("  NONCE-FALLBACK {}: {why}: this buy went as today's multi-tip tx ({})", b58(&e.mint), np.line());
@@ -1130,7 +1195,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             open.insert(e.mint, LivePos { mint: e.mint, launch, dump_sig: sig.clone(), dump_slot: a.slot, dump_idx: x.index, t_dump_rx: a.t_rx, dump_vsol: tr.vsol, dump_vtok: tr.vtok,
                 score: d.score, t_fire_ns: t_fire, buy_sig: prep.meta.sig.clone(), buy_sig_b: prep.sig, route: prep.meta.route.clone(), leader: prep.meta.leader.clone(),
                 client: prep.meta.client.clone(), tips: prep.meta.tips, spend: spend_p, min_out, send_slot: a.slot, land: None, tokens: 0, sol_in: 0, buy_ok: None,
-                exit: None, sell_land: None, pos: Some(pos), fired_at: Instant::now(), vars });
+                exit: None, sell_land: None, pos: Some(pos), fired_at: Instant::now(), vars, reg: hot.is_some() });
             // NONCE --fast-verify (off the hot path): every sent variant vs its own full compile, signature, requests and tips
             if prep.nonce.is_some() && f.verify_on() { tokio::spawn(async move { f.trace_prep(&prep) }); }
         }
@@ -1222,6 +1287,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     re["stop_why"] = DIP_STOP_WHY.get().copied().unwrap_or("feeds_closed").into();
     if let Some(pp) = paper.as_mut() { pp.finish(&log); re["regular_paper"] = pp.json(); eprintln!("=== DIP{}", pp.line()); }
     if regular != Regular::Live { re["regular"] = regular.as_str().into(); }
+    // dip62r (only once a regular key was in the control file)
+    if let Some(j) = reg.json() { re["regular_live"] = j; eprintln!("=== DIP{}", reg.line()); }
     if PL_ON.load(Ordering::Relaxed) { re["profit_lock"] = serde_json::json!({"peak": PL_PEAK.load(Ordering::Relaxed), "floor": PL_FLOOR.load(Ordering::Relaxed)}); }
     if let Some(o) = obs.as_mut() { let j = o.finish(Duration::from_secs(15)); eprintln!("=== DIP OBSERVATORY: {j}"); re["obs"] = j; }
     log.w(re);
@@ -1463,7 +1530,7 @@ fn shred_pick(pk: &shredfire::Pick, a: &arbx::feeds::Arrival, t_loop: u64, t_dec
     open.insert(pk.mint, LivePos { mint: pk.mint, launch, dump_sig: tr.sig.clone(), dump_slot: a.slot, dump_idx: u64::MAX, t_dump_rx: a.t_rx, dump_vsol: tr.vsol, dump_vtok: tr.vtok,
         score: pk.d.score, t_fire_ns: t_fire, buy_sig: prep.meta.sig.clone(), buy_sig_b: prep.sig, route: prep.meta.route.clone(), leader: prep.meta.leader.clone(),
         client: prep.meta.client.clone(), tips: prep.meta.tips, spend: spend_p, min_out, send_slot: a.slot, land: None, tokens: 0, sol_in: 0, buy_ok: None,
-        exit: None, sell_land: None, pos: Some(pos), fired_at: Instant::now(), vars });
+        exit: None, sell_land: None, pos: Some(pos), fired_at: Instant::now(), vars, reg: false });
     if prep.nonce.is_some() && f.verify_on() { tokio::spawn(async move { f.trace_prep(&prep) }); }
     ("fired".into(), Some((t_fire, buy_sig)), Some(min_out))
 }
@@ -1496,8 +1563,8 @@ fn time_exits(open: &mut HashMap<Pk, LivePos>, slot_now: u64, hold: u64, log: &A
 fn trigger_exit(p: &mut LivePos, why: &'static str, slot: u64, val: f64, t: u64, log: &Arc<DipLog>, key: &Arc<SigningKey>, user: Pk, rpc: &Arc<rpc::Rpc>, path: &Arc<send::Path>,
                 mtx: &tokio::sync::mpsc::UnboundedSender<Msg>) {
     p.exit = Some((why, slot, val, t));
-    log.w(serde_json::json!({"ev": "exit", "mint": b58(&p.mint), "why": why, "slot": slot, "value": if val.is_nan() { serde_json::Value::Null } else { serde_json::json!(val) }, "t": t,
-        "slots_held": p.land.map(|(ls, _, _)| slot as i64 - ls as i64)}));
+    log.w(reg_kind(serde_json::json!({"ev": "exit", "mint": b58(&p.mint), "why": why, "slot": slot, "value": if val.is_nan() { serde_json::Value::Null } else { serde_json::json!(val) }, "t": t,
+        "slots_held": p.land.map(|(ls, _, _)| slot as i64 - ls as i64)}), p.reg));
     eprintln!("  DIP EXIT {} {why} slot {slot}{}", b58(&p.mint), if val.is_nan() { String::new() } else { format!(" value x{val:.3}") });
     let (key, rpc, path, mtx, launch, mint, tokens, land_slot) = (key.clone(), rpc.clone(), path.clone(), mtx.clone(), p.launch.clone(), p.mint, p.tokens, p.land.map(|l| l.0).unwrap_or(slot));
     tokio::spawn(async move {
@@ -1507,7 +1574,21 @@ fn trigger_exit(p: &mut LivePos, why: &'static str, slot: u64, val: f64, t: u64,
     });
 }
 
-fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: &mut u64, rpc: &Arc<rpc::Rpc>) {
+/// dip62r: the hot regular arm's records, lines and (a budget reached) its Telegram alert
+fn reg_emit(outs: Vec<regctl::Out>, log: &DipLog) {
+    for o in outs {
+        log.w(o.rec);
+        eprintln!("{}", o.line);
+        if let Some((why, what)) = o.alert {
+            tg::raise(arbx::alerts::Level::Warning, "dip_regular_budget", why, "⏸️", "REGULAR back to PAPER: a budget was reached", arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what), false);
+        }
+    }
+}
+
+/// dip62r: a record of a hot live regular position gets "kind": "reg" (every other record is unchanged)
+fn reg_kind(mut j: serde_json::Value, reg: bool) -> serde_json::Value { if reg { j["kind"] = "reg".into(); } j }
+
+fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: &mut u64, rpc: &Arc<rpc::Rpc>, reg: &mut regctl::Reg) {
     match m {
         // PRE-SEND LIVE: routed to the probe by the event loop (never here)
         Msg::Ps(_) => {}
@@ -1524,14 +1605,19 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 p.land = Some((ls, u64::MAX, 0)); p.buy_ok = Some(true);
                 p.tokens = l.tokens.unwrap_or(p.min_out);
                 if let Some(pos) = p.pos.as_mut() { pos.landed(p.spend + 5_000 + p.tips, ls); }
-                log.w(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&mint), "sig": p.buy_sig, "slot": ls, "via": "rpc_poll", "tokens": p.tokens}), var));
+                log.w(reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&mint), "sig": p.buy_sig, "slot": ls, "via": "rpc_poll", "tokens": p.tokens}), var), p.reg));
+                // dip62r: a hot live regular fill (its budget; not counted by --max-buys)
+                if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), log); }
             } else {
                 // failed (guard / deadline) or never landed: release and close the record
-                if let Some(mut pos) = p.pos.take() { if l.land_slot.is_some() { pos.reverted(5_000 + arg_u64("--cu-limit", 120_000) * arg_u64("--cu-price-micro", 3_000_000) / 1_000_000); } else { pos.not_landed(); } }
+                let fail_fee = 5_000 + arg_u64("--cu-limit", 120_000) * arg_u64("--cu-price-micro", 3_000_000) / 1_000_000;
+                if let Some(mut pos) = p.pos.take() { if l.land_slot.is_some() { pos.reverted(fail_fee); } else { pos.not_landed(); } }
                 let p = open.remove(&mint).unwrap();
                 *n_closed += 1;
-                log.w(with_var(serde_json::json!({"ev": "close", "mint": b58(&mint), "result": if l.land_slot.is_some() { "buy_failed" } else { "buy_not_landed" }, "buy_sig": p.buy_sig,
-                    "dump_sig": p.dump_sig, "err": l.err, "route": p.route, "leader": p.leader, "client": p.client, "score": p.score}), var));
+                log.w(reg_kind(with_var(serde_json::json!({"ev": "close", "mint": b58(&mint), "result": if l.land_slot.is_some() { "buy_failed" } else { "buy_not_landed" }, "buy_sig": p.buy_sig,
+                    "dump_sig": p.dump_sig, "err": l.err, "route": p.route, "leader": p.leader, "client": p.client, "score": p.score}), var), p.reg));
+                // dip62r: a hot live regular buy's failed fee into its budget (the run's own accounting above is untouched)
+                if p.reg { if l.land_slot.is_some() { reg_emit(reg.on_failed(fail_fee), log); } else { reg.on_not_landed(); } }
                 eprintln!("  DIP BUY {} {} ({})", b58(&mint), if l.land_slot.is_some() { "FAILED on chain" } else { "did not land" }, l.err.map(|e| e.to_string()).unwrap_or_default());
             }
         }
@@ -1543,6 +1629,8 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 if sold { pos.sold(out.sold_at.unwrap()); }
                 pos.realized_done = true;
                 let est = p.sell_land.map(|s| s.3 as i64).unwrap_or(0) - p.spend as i64;
+                // dip62r: a hot live regular position's realized result comes back to its budget (regctl::rz_hook)
+                if p.reg { regctl::rz_watch(mint); }
                 spawn_realized_x((**rpc).clone(), mint, p.buy_sig.clone(), out.sigs.clone(), (est, "feed"), Some((p.spend, p.fired_at.elapsed().as_secs_f64(), None, p.tips, 5_000)));
                 drop(pos);
             }
@@ -1550,11 +1638,11 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
             let feed_pnl = p.sell_land.map(|s| s.3 as i64 - p.sol_in as i64);
             // NONCE: the variant that landed ("tips" = its one tip: the only one paid)
             let var = p.vars.iter().find(|v| v.sig_b == p.buy_sig_b).map(var_json);
-            log.w(with_var(serde_json::json!({"ev": "close", "mint": b58(&mint), "result": if sold { "sold" } else { "UNSOLD" }, "buy_sig": p.buy_sig, "dump_sig": p.dump_sig,
+            log.w(reg_kind(with_var(serde_json::json!({"ev": "close", "mint": b58(&mint), "result": if sold { "sold" } else { "UNSOLD" }, "buy_sig": p.buy_sig, "dump_sig": p.dump_sig,
                 "dump_slot": p.dump_slot, "dump_idx": p.dump_idx, "land": p.land, "exit_why": why, "exit_slot": xslot, "exit_value": if xval.is_nan() { serde_json::Value::Null } else { serde_json::json!(xval) },
                 "sell_land": p.sell_land, "sell_sigs": out.sigs, "sol_in_curve": p.sol_in, "sol_out_curve": p.sell_land.map(|s| s.3), "curve_pnl": feed_pnl,
                 "route": p.route, "leader": p.leader, "client": p.client, "tips": p.tips, "spend": p.spend, "score": p.score, "min_out": p.min_out,
-                "dump_vsol": p.dump_vsol, "dump_vtok": p.dump_vtok, "held_s": p.fired_at.elapsed().as_secs_f64()}), var));
+                "dump_vsol": p.dump_vsol, "dump_vtok": p.dump_vtok, "held_s": p.fired_at.elapsed().as_secs_f64()}), var), p.reg));
             eprintln!("  DIP CLOSED {} {} via {why}; curve PnL {}", b58(&mint), if sold { "sold" } else { "UNSOLD" }, feed_pnl.map(|v| format!("{:+.4} SOL", v as f64 / 1e9)).unwrap_or("?".into()));
         }
     }
@@ -2317,3 +2405,8 @@ mod defer_tests {
 #[cfg(test)]
 #[path = "dip24_tests.rs"]
 mod dip24_tests;
+
+// dip62r (12-03): the regular arm's hot keys, budgets and the --max-buys exclusion (dip62r_tests.rs)
+#[cfg(test)]
+#[path = "dip62r_tests.rs"]
+mod dip62r_tests;

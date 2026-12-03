@@ -5778,7 +5778,9 @@ fn spawn_realized_x(rpc: rpc::Rpc, mint: Pk, buy_sig: String, sells: Vec<(String
         }
         let (pnl, src) = match buy { Some((d, _, _)) => (d + sold, "tx"), None => fallback };
         let run = ACCT.realized.fetch_add(pnl, Ordering::SeqCst) + pnl;
-        eprintln!("  REALIZED mint={} pnl={:+.6} SOL source={src} run_realized={:+.6} SOL", b58(&mint), pnl as f64 / 1e9, run as f64 / 1e9);
+        // dip62r: a hot live regular position's result also goes to its own budget (one load and "" for every other position)
+        let tag = if dipmode::reg_rz_hook(&mint, pnl, src) { " [reg]" } else { "" };
+        eprintln!("  REALIZED mint={} pnl={:+.6} SOL source={src} run_realized={:+.6} SOL{tag}", b58(&mint), pnl as f64 / 1e9, run as f64 / 1e9);
         if let Some((cost_est, hold_s, dec, buy_tips, fee_est)) = info {
             {
                 let mut b = tg::BOOK.lock().unwrap();
