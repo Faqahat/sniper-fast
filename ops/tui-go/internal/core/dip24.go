@@ -86,11 +86,12 @@ type D24Log struct {
 	HasRegP     bool
 	RegP        RegPaper
 	Obs         ObsStat
+	RegKey      RegKey // dip62r: the "regular" hot key (d62r.go)
 }
 
 // Any: the session logged any dip24 line.
 func (d *D24Log) Any() bool {
-	return d.Limits || d.HasLock || d.HasLockSt || d.LockFired || d.HasFee24 || d.RegMode != "" || d.Obs.On || d.Obs.HasLine
+	return d.Limits || d.HasLock || d.HasLockSt || d.LockFired || d.HasFee24 || d.RegMode != "" || d.Obs.On || d.Obs.HasLine || d.RegKey.Has
 }
 
 func lamF(s string) int64 {
@@ -257,6 +258,7 @@ func (M *Model) d24Status(S *Sess, st string) {
 			}
 		}
 	}
+	d62rStatus(d, st)
 	if i := strings.Index(st, "| OBS: "); i >= 0 {
 		o := &d.Obs
 		o.HasLine, o.Min = true, M.LogMin
@@ -463,7 +465,7 @@ func d24Alerts(v *View, A []Alert) []Alert {
 	if d.FeePaused && v.Running {
 		A = append(A, Alert{"warn", "pre-send PAUSED: 24 h fees " + F(float64(d.Fee24)/LAM, 3) + "/" + F(float64(d.Bud24)/LAM, 3) + " SOL (resumes as they roll off)"})
 	}
-	return A
+	return d62rAlerts(d, v.Running, A)
 }
 
 // d24Text: the snapshot's dip24 lines (none for older runs).
@@ -524,6 +526,7 @@ func d24Text(v *View) []string {
 		}
 		out = append(out, line)
 	}
+	out = append(out, d62rText(d)...)
 	if o := d.Obs; o.On || o.HasLine {
 		line := "observ.   log only"
 		if o.HasLine {
@@ -622,6 +625,7 @@ func d24JSON(v *View, d *JObj) {
 		o.Set("fee_budget_24h", nil)
 	}
 	o.Set("regular_mode", optStr(x.RegMode))
+	d62rJSON(x, o)
 	if x.Obs.HasLine {
 		ob := &JObj{}
 		for _, c := range x.Obs.Counts {

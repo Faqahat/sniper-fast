@@ -60,7 +60,7 @@ var (
 var important = []string{"PRESEND LIVE FILL", "PRESEND LIVE EXIT", "PRESEND LIVE REALIZED", "REALIZED mint=", "DIP FIRE",
 	"DIP BUY", "DIP EXIT", "KILL", "SIGNAL", "STOPPED", "END CHECK", "QUIET", "START BALANCE", "DIP LIVE |", "=== DIP DONE",
 	"Error", "panicked", "UNHEALTHY", "UNSOLD", "SELL-FAIL", "SELL-GIVE", "SELL-STUCK", "refused", "DIP PRESEND LIVE",
-	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY"}
+	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY", "REGULAR LIVE BUDGET"}
 
 // pyFloat is Python's float() on a regex-matched number ("1.", ".5" ok; "." or "1.2.3" raise).
 func pyFloat(s string) (float64, bool) {
@@ -275,6 +275,9 @@ func (M *Model) logLine(s string) {
 				r.TO += to
 				r.TOLast = to
 			}
+			return
+		}
+		if d62rLine(S, st) { // dip62r
 			return
 		}
 		if strings.HasPrefix(st, "REALIZED mint=") {
