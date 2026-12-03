@@ -6,6 +6,12 @@ package core
 //                                HM1: dump.in_flight, fills[row].rivals_ahead, read {result, ms}, score
 //   presend_live_<kind>_start    cfg.p (the rule's numbers at the start)
 //   presend_live_hm1_read / _preload / _budget   dip62o holder reads, preload (re)loads, budgets reached
+// dip62q (dipmon-go-62q, 12-03): the four hot-key switches of dip62q, read from
+//   presend_live_devx_result "score" {mode, pass, fail, na, withheld, saved_slots, tries_saved, exit: [verdict, prediction], model}:
+//                                the DX1 SCORER's line (slots passed / would skip, tries saved, paper and REAL fills by the exit slot's verdict)
+//   presend_live_fill / presend_live_realized "hm1" {read_class, acct_fb, sale_seen, tier_arm}: HM1's LIVE FILLS BY READ CLASS
+//   presend_live_hm1_result "tier" {mode, tier, skip, arm}: the value tier's verdicts per chain
+//   the keys' state (hm1_missing, hm1_acct_fallback, hm1_tier .., devx_score, devx_keep_on_t2): the ledger-mode records' "dip62q"
 // A LIVE split / devx / hm1 window's fills are arm kinds of their own: their real P&L is their BY KIND row, as PD7 / BT1.
 // The failed-try fees here are an ESTIMATE: would-send tries x the engine's fee per try (every try landing and failing).
 
@@ -51,6 +57,20 @@ type d62oRes struct {
 		TriesSaved                         float64 `json:"tries_saved"`
 		Exit                               []any   `json:"exit"`
 	} `json:"quiet"`
+	// dip62q
+	Score *struct {
+		Mode, Model              string
+		Pass, Fail, Na, Withheld float64
+		SavedSlots               float64 `json:"saved_slots"`
+		TriesSaved               float64 `json:"tries_saved"`
+		Exit                     []any   `json:"exit"`
+	} `json:"score"`
+	Tier *struct {
+		Mode, Arm string
+		Tier      *float64 `json:"tier"`
+		Skip      *string  `json:"skip"`
+		Acts      *bool    `json:"acts"`
+	} `json:"tier"`
 }
 
 type d62oSub struct {
@@ -79,6 +99,15 @@ type d62oArm struct {
 	qReal                           [2]struct{ n int64; pnl int64 }   // real fills (lamports) by the exit slot's verdict
 	tRow                            map[string]*struct{ n int64; pnl float64 }
 	realW                           map[int64]int64 // live devx window -> realized (lamports)
+	// dip62q (devx): the scorer; by the exit slot's verdict (pass, fail, not judged): paper row 10, real fills
+	sWin, sPass, sFail, sNa, sWh, sSaved, sTries int64
+	sMode, sModel                                string
+	sPaper                                       [3]struct{ n int64; pnl float64 }
+	sReal                                        [3]struct{ n int64; pnl int64 }
+	// dip62q (hm1): live fills by the holder read's class, those with the holder's sale seen first, with the fallback account;
+	// realized (lamports) and realized positions by class; the value tier's verdicts per chain
+	hFills, hSeen, hFb, hRealN, hTiers *OCounter
+	hReal                              map[string]int64
 }
 
 type d62O struct {
@@ -93,7 +122,8 @@ func (D *D52Acc) d62oArm(k string) *d62oArm {
 	}
 	a := D.do.arm[k]
 	if a == nil {
-		a = &d62oArm{sub: [2]*d62oSub{newD62oSub(), newD62oSub()}, withheld: NewOCounter(), reads: NewOCounter(), flight: NewOCounter(), budgets: NewOCounter()}
+		a = &d62oArm{sub: [2]*d62oSub{newD62oSub(), newD62oSub()}, withheld: NewOCounter(), reads: NewOCounter(), flight: NewOCounter(), budgets: NewOCounter(),
+			hFills: NewOCounter(), hSeen: NewOCounter(), hFb: NewOCounter(), hRealN: NewOCounter(), hTiers: NewOCounter(), hReal: map[string]int64{}}
 		D.do.arm[k] = a
 	}
 	return a
@@ -114,6 +144,37 @@ func (D *D52Acc) d62oFeed(ev string, line []byte) bool {
 	const pre = "presend_live_"
 	if !strings.HasPrefix(ev, pre) {
 		return false
+	}
+	if ev == "presend_live_fill" || ev == "presend_live_realized" { // dip62q: an HM1 fill / realized record's "hm1" part (looked at, never consumed)
+		if strings.Contains(string(line), `"hm1":{`) {
+			var o struct {
+				Pnl float64 `json:"pnl"`
+				Hm1 struct {
+					ReadClass string `json:"read_class"`
+					AcctFb    bool   `json:"acct_fb"`
+					SaleSeen  *bool  `json:"sale_seen"`
+				} `json:"hm1"`
+			}
+			if decodeLoose(line, &o) {
+				a := D.d62oArm("hm1")
+				c := orQ(o.Hm1.ReadClass)
+				if ev == "presend_live_fill" {
+					a.hFills.Add(c, 1)
+					if o.Hm1.SaleSeen != nil && *o.Hm1.SaleSeen {
+						a.hSeen.Add(c, 1)
+					}
+					if o.Hm1.AcctFb {
+						a.hFb.Add(c, 1)
+					}
+				} else {
+					a.hRealN.Add(c, 1)
+					a.hReal[c] += int64(o.Pnl)
+				}
+			}
+		}
+		if ev == "presend_live_fill" {
+			return false
+		}
 	}
 	if ev == "presend_live_realized" { // dip62p: a live DEVX position's realized result, by its window (looked at, never consumed)
 		if !strings.Contains(string(line), `"kind":"devx"`) {
@@ -240,6 +301,51 @@ func (D *D52Acc) d62oFeed(ev string, line []byte) bool {
 					}
 				}
 			}
+		}
+		if q := r.Score; q != nil { // dip62q: the DX1 scorer
+			a.sWin++
+			a.sPass += int64(q.Pass)
+			a.sFail += int64(q.Fail)
+			a.sNa += int64(q.Na)
+			a.sWh += int64(q.Withheld)
+			a.sSaved += int64(q.SavedSlots)
+			a.sTries += int64(q.TriesSaved)
+			a.sMode = q.Mode
+			if q.Model != "" {
+				a.sModel = q.Model
+			}
+			if len(q.Exit) > 0 {
+				bi := 2
+				switch v, _ := q.Exit[0].(string); v {
+				case "pass":
+					bi = 0
+				case "fail":
+					bi = 1
+				}
+				if c, ok := d62oRow10(r.Fills); ok && c.Fill && len(c.Pnl) > 0 {
+					a.sPaper[bi].n++
+					a.sPaper[bi].pnl += c.Pnl[0]
+				}
+				if r.W != nil {
+					if x, ok := a.realW[int64(*r.W)]; ok {
+						a.sReal[bi].n++
+						a.sReal[bi].pnl += x
+					}
+				}
+			}
+		}
+		if t := r.Tier; t != nil && kind == "hm1" { // dip62q: the value tier's verdict of the chain
+			k := "skip"
+			switch {
+			case t.Acts != nil && !*t.Acts:
+				k = "flat arm"
+			case t.Skip != nil && *t.Skip != "":
+				k = strings.TrimPrefix(*t.Skip, "hm1_tier_")
+				k = "skip (" + k + ")"
+			case t.Tier != nil:
+				k = "tier " + strconv.Itoa(int(*t.Tier))
+			}
+			a.hTiers.Add(k, 1)
 		}
 		return false
 	case "start":
@@ -408,6 +514,39 @@ func (D *D52Acc) secD62O() *D43Section {
 			}
 			s.Lines = append(s.Lines, l)
 			aj.Set("reads", a.reads.JSON()).Set("in_flight", a.flight.JSON()).Set("budgets", a.budgets.JSON())
+			// dip62q: the keys' state (only the ones a control file named), the live fills by read class, the value tier
+			var x []string
+			for _, k := range []string{"hm1_missing", "hm1_acct_fallback", "hm1_tier", "hm1_tier_max", "hm1_tier_ab", "hm1_tier_spec"} {
+				if c, ok := D.ctl[k]; ok && c.Val != "" {
+					x = append(x, k+" "+c.Val)
+				}
+			}
+			if len(x) > 0 {
+				s.Lines = append(s.Lines, "     dip62q keys: "+strings.Join(x, sep))
+			}
+			if a.hFills.Len() > 0 {
+				var p []string
+				qj := &JObj{}
+				for _, it := range a.hFills.Items() {
+					p = append(p, it.K+" "+IC(it.N)+" (sale seen first "+IC(a.hSeen.Get(it.K))+", fallback account "+IC(a.hFb.Get(it.K))+", realized "+IC(a.hRealN.Get(it.K))+" "+SolS(a.hReal[it.K])+")")
+					qj.Set(it.K, (&JObj{}).Set("fills", it.N).Set("sale_seen", a.hSeen.Get(it.K)).Set("acct_fb", a.hFb.Get(it.K)).Set("realized_n", a.hRealN.Get(it.K)).Set("realized", a.hReal[it.K]))
+				}
+				s.Lines = append(s.Lines, "     LIVE FILLS BY READ CLASS: "+strings.Join(p, sep))
+				aj.Set("fills_by_read", qj)
+			}
+			if a.hTiers.Len() > 0 {
+				s.Lines = append(s.Lines, "     value tier "+strings.ToUpper(mode62q(D, "hm1_tier"))+" (per chain): "+counterKV(a.hTiers))
+				aj.Set("tiers", a.hTiers.JSON())
+			}
+		}
+		if kind == "devx" && a.sWin > 0 { // dip62q: the DX1 scorer
+			l := "     SCORER " + strings.ToUpper(orQ(a.sMode)) + " (model " + orQ(a.sModel) + ")" + sep + "windows " + IC(a.sWin) + sep + "slots passed " + IC(a.sPass) + " / would skip " + IC(a.sFail) + " / not judged " + IC(a.sNa) +
+				" (withheld " + IC(a.sWh) + ")" + sep + "would-skip slots " + IC(a.sSaved) + " = " + IC(a.sTries) + " tries saved"
+			s.Lines = append(s.Lines, l)
+			s.Lines = append(s.Lines, "     paper row 10 by the exit slot's score: passing "+IC(a.sPaper[0].n)+" fills "+d62oF(a.sPaper[0].pnl)+sep+"would skip "+IC(a.sPaper[1].n)+" fills "+d62oF(a.sPaper[1].pnl)+sep+"not judged "+IC(a.sPaper[2].n)+" fills "+d62oF(a.sPaper[2].pnl)+
+				sep+"REAL fills: kept "+IC(a.sReal[0].n)+" "+SolS(a.sReal[0].pnl)+sep+"would block "+IC(a.sReal[1].n)+" "+SolS(a.sReal[1].pnl))
+			aj.Set("score", (&JObj{}).Set("mode", a.sMode).Set("model", a.sModel).Set("windows", a.sWin).Set("pass", a.sPass).Set("fail", a.sFail).Set("na", a.sNa).Set("withheld", a.sWh).Set("would_skip_slots", a.sSaved).Set("tries_saved", a.sTries).
+				Set("paper_pass", a.sPaper[0].pnl).Set("paper_fail", a.sPaper[1].pnl).Set("real_kept", a.sReal[0].pnl).Set("real_block", a.sReal[1].pnl))
 		}
 		if kind == "devx" && a.qWin > 0 {
 			cv := func(k, def string) string {
@@ -441,6 +580,11 @@ func (D *D52Acc) secD62O() *D43Section {
 			if c, ok := D.ctl["devx_keep_window"]; ok && c.Val != "" && c.Val != "off" {
 				x = append(x, "devx_keep_window "+c.Val)
 			}
+			for _, k := range []string{"devx_score", "devx_keep_on_t2"} { // dip62q: once a control file named them
+				if c, ok := D.ctl[k]; ok && c.Val != "" {
+					x = append(x, k+" "+c.Val)
+				}
+			}
 			if len(x) > 0 {
 				s.Lines = append(s.Lines, "     "+strings.Join(x, sep))
 			}
@@ -454,6 +598,14 @@ func (D *D52Acc) secD62O() *D43Section {
 		return nil
 	}
 	return s
+}
+
+// mode62q: a dip62q mode key's value ("off" when no control file named it)
+func mode62q(D *D52Acc, k string) string {
+	if c, ok := D.ctl[k]; ok && c.Val != "" {
+		return c.Val
+	}
+	return "off"
 }
 
 var _ = json.Marshal
