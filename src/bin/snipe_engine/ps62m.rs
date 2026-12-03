@@ -59,6 +59,9 @@
 //       time across PD7 and all its kinds; a T2 / wide trigger or a re-arm check takes the token over. Never in an unguarded run
 //       (the holder check IS the condition) and never without the wallet's real token account (--presend-live-tbal on).
 //       Tries / fill / exit / realized records carry "kind": "split" | "devx"; the REALIZED line ends " [split]" / " [devx]".
+// dip62q (ps62q.rs; every one absent = off = dip62p): "devx_score": off | log | live with "devx_score_model": FILE (the DX1 scorer per send
+//   slot, src/dx1.rs; live: a failing slot is withheld "devx_score"), "devx_keep_on_t2": off | on (a T2 / wide trigger does not arm on a
+//   token with a live DEVX window).
 // OFF (neither list flag) = every record, line, try and filter-state hash is dip62l's.
 // =====================================================================================================================
 use super::*;
@@ -253,7 +256,7 @@ pub fn att_limit(w: &Pd7W, m: &MW, vsol: u64, vtok: u64, spend: u64, fr: f64) ->
 }
 /// the sender's withheld reason of a slot's verdict (None: send). "cap" is the sender's own check (predl7_cap)
 pub fn live_wh(why: Option<&'static str>) -> Option<&'static str> {
-    match why { None | Some("cap") => None, Some("no_tap") => Some("split_no_tap"), Some("band") => Some("split_band"), Some("rival_gate") => Some("split_rival_withheld"), Some("devx_quiet") => Some("devx_quiet"), Some(_) => Some("m62_withheld") }
+    match why { None | Some("cap") => None, Some("no_tap") => Some("split_no_tap"), Some("band") => Some("split_band"), Some("rival_gate") => Some("split_rival_withheld"), Some("devx_quiet") => Some("devx_quiet"), Some("devx_score") => Some("devx_score"), Some(_) => Some("m62_withheld") }
 }
 
 /// what an armed window remembers for its records
@@ -298,6 +301,8 @@ pub struct M62 {
     /// withheld, tries saved, paper row 10 (fills, SOL) of sales in a passing / a failing exit slot, superseded / re-armed windows
     pub dq: Mode, pub dq_held: bool, pub keep: bool, sup: FxHashSet<Pk>,
     pub q_win: u64, pub q_pass: u64, pub q_fail: u64, pub q_wh: u64, pub q_saved: u64, pub q_paper: [(u64, f64); 2], pub q_sup: u64, pub q_rearm: u64,
+    /// dip62q: "devx_score" / "devx_score_model" / "devx_keep_on_t2" and their counters (ps62q.rs; nothing until a key is in the control file)
+    pub q: super::ps62q::QM,
 }
 impl M62 {
     pub fn new(cfg: &MCfg) -> M62 {
@@ -309,7 +314,7 @@ impl M62 {
         M62 { cfg: cfg.clone(), core, mode: [if on(0) { Mode::Log } else { Mode::Off }, if on(1) { Mode::Log } else { Mode::Off }], held: [false; 2], first_done: false, size: cfg.size, exit: [EXIT_DEF; 2],
             list_n: [0; 2], list_meta: [serde_json::Value::Null, serde_json::Value::Null], list_mt: [None; 2], list_at: None, reloads: [0; 2], list_errs: [0; 2], notes: FxHashMap::default(), by_key: FxHashMap::default(),
             st: Default::default(), ctl_changes: 0, ctl_errors: 0, p0, key_changes: FxHashMap::default(), key_refused: FxHashMap::default(),
-            dq: Mode::Log, dq_held: false, keep: false, sup: FxHashSet::default(), q_win: 0, q_pass: 0, q_fail: 0, q_wh: 0, q_saved: 0, q_paper: [(0, 0.0); 2], q_sup: 0, q_rearm: 0 }
+            dq: Mode::Log, dq_held: false, keep: false, sup: FxHashSet::default(), q_win: 0, q_pass: 0, q_fail: 0, q_wh: 0, q_saved: 0, q_paper: [(0, 0.0); 2], q_sup: 0, q_rearm: 0, q: Default::default() }
     }
     /// a kind is configured (its list flag)
     pub fn on(&self, i: usize) -> bool { self.cfg.list[i].is_some() }
@@ -407,6 +412,8 @@ impl PsLive {
                 }
             }
         }
+        // dip62q: the scorer's model file, the same way (nothing without "devx_score_model")
+        if !force { self.m62q_model_check(); }
     }
 
     /// the control file's keys (read with the "predl7" key; nothing without a list flag; a key of a kind without its list is ignored)
@@ -777,8 +784,12 @@ impl PsLive {
             m.q_wh += r.slots.iter().filter(|x| x.why == Some("devx_quiet")).count() as u64;
             if let (Some(sale), Some(c)) = (&r.sale, r.cell(0, 10).filter(|c| c.fill)) { if let Some(q) = r.dq.iter().find(|q| q.0 == sale.s) { let b = &mut m.q_paper[if q.1 { 0 } else { 1 }]; b.0 += 1; b.1 += c.pnl[0]; } }
         }
+        // dip62q: the scorer's counters; its record part names the model (nothing while "devx_score" is off)
+        if kind == pm::DEVX { d.m.q.on_result(&r); }
+        let sc_model = (kind == pm::DEVX && r.sc_mode != 0).then(|| (d.m.q.model_meta["id"].clone(), d.m.q.model_meta["theta"].clone()));
         let s = &mut d.m.st[i];
         let mut j = r.json();
+        if let Some((id, theta)) = sc_model { j["score"]["model"] = id; j["score"]["theta"] = theta; }
         j["ev"] = format!("presend_live_{}_result", KEYS[i]).into();
         j["mode"] = note.mode.s().into();
         j["k"] = k.into(); j["size"] = size.into();

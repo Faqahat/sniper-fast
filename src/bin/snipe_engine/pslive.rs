@@ -373,6 +373,9 @@ pub const D62MFLAGS: [&str; 6] = ["--presend-live-split-list", "--presend-live-s
 // dip62n: the HM1 arm kind (the HOLDER MODEL) on the PD7 machinery (pshm1.rs; the rule: src/hm1.rs; off without its preload flag = dip62m)
 #[path = "pshm1.rs"]
 pub mod pshm1;
+// dip62q: four hot-key switches on HM1 and DEVX (ps62q.rs; the DX1 scorer: src/dx1.rs; no key in the control file = dip62p)
+#[path = "ps62q.rs"]
+pub mod ps62q;
 /// dip62n: its flags (pshm1.rs parses them; written out here: the start-up flag check reads the flag names from this file's text): need
 /// --presend-live-predl7 on
 pub const D62NFLAGS: [&str; 3] = ["--presend-live-hm1-preload", "--presend-live-hm1-size-sol", "--presend-live-hm1-k"];
@@ -3391,6 +3394,8 @@ impl PsLive {
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
         if v["ev"] == "presend_live_realized" && v["kind"] == pshm1::KEY { if let Some(pnl) = v["pnl"].as_i64() { self.hm1_realized(pnl); } }
+        // dip62q: and carries its window's read class / fallback / tier / sale-seen (nothing until a dip62q key was in the control file)
+        if v["ev"] == "presend_live_realized" && v["kind"] == pshm1::KEY { if let Some(j) = v["w"].as_u64().and_then(|w| self.hm1_q_tag(w)) { v["hm1"] = j; } }
         // dip47: the filter state's version on the decision records (fill / realized: the window's ARM state in full)
         self.stamp47(&mut v);
         // dip36 skip2 (log-only): its history sees the skips and disarms (nothing without the flag)
@@ -3965,6 +3970,8 @@ impl PsLive {
             // dip52: nor a PRE-DL7 window (it gives the token up, below)
             // dip57: nor a BT window
             else if self.armed.get(&t.mint).is_some_and(|id| !self.rearm_w(*id) && !self.pd7_w(*id) && !self.mh1_w(*id) && !self.bt_w(*id) && !self.wf1l_w(*id)) { Some("blocked_armed") }
+            // dip62q "devx_keep_on_t2": on = a live DEVX window on the token is NOT given up: this trigger does not arm (off: dip62p)
+            else if self.devx_keep_t2(&t.mint) { Some("devx_keep_on_t2") }
             else if self.pos.contains_key(&t.mint) || self.free_at.get(&t.mint).is_some_and(|f| Instant::now() < *f) { Some("blocked_position") }
             // dip19: our token account of the mint is still open (sold and kept open until no attempt can land, then closed; or an
             // UNSOLD retry holds it): every attempt would fail at its ATA create
@@ -4325,7 +4332,8 @@ impl PsLive {
         // dip52: a PRE-DL7 window's fill (its size, its holder)
         if let Some(j) = self.pd7_tag(att.w) { rec["kind"] = self.pd7_kind(att.w).into(); rec["spend"] = spend.into(); rec["predl7"] = j; }
         // dip62n: an HM1 window's fill counts to HM1's own budget (nothing for any other window)
-        self.hm1_fill(att.w);
+        // dip62q: its record part (the read's class, the fallback account, the tier, was the holder's sale seen first); None before a dip62q key
+        if let Some(j) = self.hm1_fill(att.w, t.s, t.i as u32) { rec["hm1"] = j; }
         // dip58: the PD7 group-risk gate's verdict at the window's last check (only with its flag)
         if let Some(j) = self.g58_fill(att.w) { rec["pd7_grp"] = j; }
         // dip62i: the filling try's PD7 rival verdict (only with the gate on)
@@ -5547,7 +5555,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5776,6 +5784,7 @@ impl PsLive {
         if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
         // dip62n: the HM1 kind (only with its preload flag)
         if let Some(j) = self.hm1_finish() { fin["dip62n"] = j; }
+        if let Some(j) = self.q62_finish() { fin["dip62q"] = j; }
         // dip62m: the risk keys, only once one was read
         if let Some(j) = self.r62_finish() { fin["dip62m_risk"] = j; }
         fin

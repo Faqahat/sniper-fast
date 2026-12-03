@@ -993,9 +993,9 @@ fn dip62n_hm1_budgets_back_to_log() {
     ctl(&mut c, r#"{"hm1": "live", "hm1_fee_budget": 1.0, "hm1_max_fills": 2}"#);
     assert_eq!((hst(&mut c).mode, hst(&mut c).held, hst(&mut c).latch), (Mode::Live, false, None), "the key raised, log -> live: live again");
     // MAX FILLS (2 now)
-    c.p.hm1_fill(id + 77); c.p.hm1_fill(id); c.pump();
+    c.p.hm1_fill(id + 77, 0, 0); c.p.hm1_fill(id, 0, 0); c.pump();
     assert_eq!((hst(&mut c).fills, hst(&mut c).mode), (1, Mode::Live));
-    c.p.hm1_fill(id); c.pump();
+    c.p.hm1_fill(id, 0, 0); c.pump();
     assert_eq!((hst(&mut c).fills, hst(&mut c).mode, hst(&mut c).latch), (2, Mode::Log, Some("max_fills")));
     // THE LOSS CAP (0.30 SOL realized): HM1 positions' realized records count, another kind's do not
     ctl(&mut c, r#"{"hm1": "log", "hm1_fee_budget": 1.0, "hm1_max_fills": 50}"#);
@@ -1343,3 +1343,7 @@ fn dip62n_hm1_parity_replay() {
     std::fs::write(format!("{dir}/rust_{mode}.json"), stats.to_string()).unwrap();
     eprintln!("dip62n hm1 parity replay: {stats}");
 }
+
+// dip62q ("hm1_missing" / "hm1_acct_fallback" / "hm1_tier"): its own file, a child of this one (it uses these helpers)
+#[path = "dip62q_hm1_tests.rs"]
+mod dip62q_hm1;

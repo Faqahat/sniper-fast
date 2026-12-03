@@ -1476,3 +1476,7 @@ fn dip62p_keep_window() {
     }
     let _ = std::fs::remove_file(&df);
 }
+
+// dip62q ("devx_score" / "devx_keep_on_t2", the DX1 scorer): its own file, a child of this one (it uses these helpers)
+#[path = "dip62q_dx1_tests.rs"]
+mod dip62q_dx1;

@@ -818,6 +818,8 @@ impl PsLive {
         for (k, v) in self.m62_fs() { put(k, v); }
         // dip62n: the HM1 kind's mode, size, exit and every rule number, only with its preload flag (else dip62m's state, its hash unchanged)
         for (k, v) in self.hm1_fs() { put(k, v); }
+        // dip62q: its keys, only once one was in the control file (else dip62p's state, its hash unchanged)
+        for (k, v) in self.q62_fs() { put(k, v); }
         // dip55: only with --sell-tip-lamports (without it: dip54's state, its hash unchanged)
         if let Some(x) = self.ss55.as_ref().filter(|x| x.cfg.tip.is_some()) { put(ps55_sell::KEY, serde_json::json!({"mode": x.mode.s(), "lamports": x.cfg.tip})); }
         // start-only settings that decide

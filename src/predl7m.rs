@@ -234,6 +234,9 @@ pub fn dq_pass(a: u32, b: Option<u32>, c: u32, p: &DParams, logic: u8) -> bool {
     (match logic { 1 => ao && bo, 2 => ao, 3 => bo, _ => ao || bo }) && (p.qt3 == 0 || c >= p.qt3)
 }
 pub const DQ_LOGIC: [&str; 4] = ["or", "and", "a", "b"];
+/// dip62q: the scorer's verdicts in the records (-1 / 0 / 1), its modes
+pub const SC_VERDICT: [&str; 3] = ["na", "fail", "pass"];
+pub const SC_MODE: [&str; 3] = ["off", "log", "live"];
 /// the paper rows by REAL transactions behind the sale (block index distance; -1: the next slot), record keys "t10" .. "next"
 pub const T_ROWS: [i32; 5] = [10, 30, 60, 120, -1];
 
@@ -287,6 +290,8 @@ pub struct Sale {
 pub struct MRes {
     /// dip62p: the quiet gate's mode at the end (0 off, 1 log, 2 live), its logic, per armed slot (slot, pass, A, B (-1: no tap), C); the paper by real tx rows
     pub dq_mode: u8, pub dq_logic: u8, pub dq: Vec<(u64, bool, u32, i32, u32)>, pub cells_t: Vec<Cell>,
+    /// dip62q: the scorer's mode at the end (0 off, 1 log, 2 live), per armed slot (slot, 1 pass / 0 fail / -1 not judged, the prediction)
+    pub sc_mode: u8, pub sc: Vec<(u64, i8, f32)>,
     pub arm: MArm, pub result: &'static str, pub last: u64, pub slots: Vec<SlotRec>, pub sale: Option<Sale>,
     /// the paper per exit (EXITS), the paper's size (SOL)
     pub cells: [Vec<Cell>; 2], pub size: f64,
@@ -318,6 +323,9 @@ struct Win {
     sale: Option<Sale>, tape: Vec<Tp>,
     /// dip62p (DEVX): the slots of the others' trades, the other buyers, the gate's verdict per armed slot
     act: std::collections::VecDeque<u64>, buyers: FxHashSet<Pk>, dq: Vec<(u64, bool, u32, i32, u32)>,
+    /// dip62q (DEVX, only while the scorer is not off): the token's tape from its create (every wallet but ours), is it whole (armed
+    /// with the create slot's rows), the scorer's verdict per armed slot
+    rows: Vec<crate::dx1::Row>, rows_ok: bool, sc: Vec<(u64, i8, f32)>,
 }
 
 fn key_of(row: i32, size: f64) -> String { format!("{}|{}", row, if size.fract() == 0.0 { format!("{size:.1}") } else { format!("{size}") }) }
@@ -375,6 +383,21 @@ impl MRes {
                 "withheld": self.slots.iter().filter(|r| r.why == Some("devx_quiet")).count(), "tries_saved": fail * k, "exit": es.and_then(at), "prev": es.and_then(|s| at(s.saturating_sub(1))),
                 "first_pass": self.dq.iter().find(|q| q.1).map(|q| q.0)});
         }
+        if a.kind == DEVX && self.sc_mode != 0 {
+            // dip62q: the scorer: per armed slot its verdict; the exit slot's and the slot before's [verdict, prediction]. A slot counts
+            // as saved when it failed and nothing else withheld it (log: its tries were sent; live: they were not)
+            let at = |s: u64| self.sc.iter().find(|q| q.0 == s).map(|q| { let (v, p): (&str, serde_json::Value) = (SC_VERDICT[(q.1 + 1) as usize], if q.2.is_nan() { serde_json::Value::Null } else { ((q.2 as f64 * 1e6).round() / 1e6).into() }); serde_json::json!([v, p]) });
+            let cnt = |v: i8| self.sc.iter().filter(|q| q.1 == v).count();
+            let es = self.sale.as_ref().map(|d| d.s);
+            let saved = self.sc.iter().filter(|q| q.1 == 0 && self.slots.iter().any(|r| r.s == q.0 && (r.tries > 0 || r.why == Some("devx_score")))).count();
+            let ps: Vec<f32> = self.sc.iter().filter(|q| !q.2.is_nan()).map(|q| q.2).collect();
+            let r6 = |x: f32| (x as f64 * 1e6).round() / 1e6;
+            let scm = SC_MODE[self.sc_mode as usize];
+            j["score"] = serde_json::json!({"mode": scm, "slots": self.sc.len(), "pass": cnt(1), "fail": cnt(0), "na": cnt(-1),
+                "withheld": self.slots.iter().filter(|r| r.why == Some("devx_score")).count(), "saved_slots": saved, "tries_saved": saved * a.p.devx.k as usize, "exit": es.and_then(at), "prev": es.and_then(|s| at(s.saturating_sub(1))),
+                "first_pass": self.sc.iter().find(|q| q.1 == 1).map(|q| q.0), "pred_min": ps.iter().cloned().fold(None, |m: Option<f32>, x| Some(m.map_or(x, |y| y.min(x)))).map(r6),
+                "pred_max": ps.iter().cloned().fold(None, |m: Option<f32>, x| Some(m.map_or(x, |y| y.max(x)))).map(r6)});
+        }
         if !self.cells_t.is_empty() {
             let mut ft = serde_json::Map::new();
             for c in &self.cells_t {
@@ -411,12 +434,15 @@ pub struct Core {
     /// dip62p: DEVX's quiet gate: mode (0 off, 1 log, 2 live), logic (DQ_LOGIC), the rival payers of each armed DEVX mint for the slot
     /// about to be judged (the wrapper fills it before `clock`)
     pub dq_mode: u8, pub dq_logic: u8, pub dq_b: FxHashMap<Pk, Option<u32>>,
+    /// dip62q: DEVX's scorer: mode (0 off, 1 log, 2 live; never above 0 without a model), the frozen model, the create-slot rows of
+    /// the tokens created in the last slots (a DEVX arm takes its token's)
+    pub sc_mode: u8, pub sc: Option<std::sync::Arc<crate::dx1::Model>>, cs: FxHashMap<Pk, (u64, Vec<crate::dx1::Row>)>,
 }
 
 impl Core {
     pub fn new(p: MParams, size: [f64; 2]) -> Core {
         Core { on: [false; 2], slist: FxHashSet::default(), dlist: FxHashMap::default(), p, size, w: FxHashMap::default(), pend: Vec::new(), books: Default::default(), cur: 0, ev: Vec::new(),
-            n_arms: [0; 2], refused: FxHashMap::default(), dq_mode: 1, dq_logic: 0, dq_b: FxHashMap::default() }
+            n_arms: [0; 2], refused: FxHashMap::default(), dq_mode: 1, dq_logic: 0, dq_b: FxHashMap::default(), sc_mode: 0, sc: None, cs: FxHashMap::default() }
     }
     pub fn take(&mut self) -> Vec<MEv> { std::mem::take(&mut self.ev) }
     /// the mints with an armed DEVX window
@@ -432,7 +458,7 @@ impl Core {
     fn close(&mut self, key: (Pk, u8), result: &'static str, last: u64) {
         let Some(w) = self.w.remove(&key) else { return };
         let size = self.size[ix(key.1)];
-        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t: Vec::new(), arm: w.arm, result, last, slots: w.slots, sale: w.sale, cells: [Vec::new(), Vec::new()], size, went: w.went })));
+        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t: Vec::new(), sc_mode: self.sc_mode, sc: w.sc, arm: w.arm, result, last, slots: w.slots, sale: w.sale, cells: [Vec::new(), Vec::new()], size, went: w.went })));
     }
 
     /// a kind switched off: its windows and waiting papers go without a record
@@ -453,6 +479,10 @@ impl Core {
         let ps = self.p.split;
         let (pd, dqm, dql) = (self.p.devx, self.dq_mode, self.dq_logic);
         let dqb = std::mem::take(&mut self.dq_b);
+        // dip62q: the scorer (off, or no model: nothing below runs); the create-slot rows of tokens no DEVX arm took
+        let scm = if self.sc.is_some() { self.sc_mode } else { 0 };
+        let scmodel = self.sc.clone();
+        if !self.cs.is_empty() { self.cs.retain(|_, v| v.0 + 2 > s); }
         for key in keys {
             let Some(w) = self.w.get_mut(&key) else { continue };
             let k = w.arm.k();
@@ -474,7 +504,15 @@ impl Core {
                         w.dq.push((x, pass, a, b.map_or(-1, |v| v as i32), c));
                         quiet = dqm == 2 && !pass;
                     }
-                    if cap_open { (false, Some("cap"), false) } else if quiet { (false, Some("devx_quiet"), false) } else { (true, None, false) }
+                    // dip62q THE SCORER (DEVX): the study's frozen model on the token's state as slot x starts. log: recorded; live: a
+                    // failing slot's tries are withheld (a slot that is not judged is sent). Both gates on: a try goes only if both pass
+                    let mut scored_out = false;
+                    if scm != 0 {
+                        let v = scmodel.as_ref().and_then(|m| crate::dx1::verdict(&w.rows, w.rows_ok, w.arm.sa, &w.arm.wallet, w.arm.creator, w.arm.bt as f64, w.arm.delay, x, m));
+                        w.sc.push((x, match v { Some((true, _)) => 1, Some((false, _)) => 0, None => -1 }, v.map_or(f32::NAN, |v| v.1 as f32)));
+                        scored_out = scm == 2 && matches!(v, Some((false, _)));
+                    }
+                    if cap_open { (false, Some("cap"), false) } else if quiet { (false, Some("devx_quiet"), false) } else if scored_out { (false, Some("devx_score"), false) } else { (true, None, false) }
                 };
                 w.slots.push(SlotRec { s: x, tries: if send { k } else { 0 }, rivals: rv, why, reference: w.ref_ss });
                 last_why = why;
@@ -508,12 +546,16 @@ impl Core {
     pub fn trade(&mut self, t: &Tr, vtok: u64, fr: f64, b0: f64, b1: f64, launch: (u64, Pk), pd7_armed: bool, closed: Option<bool>) {
         if !(self.on[0] || self.on[1]) && self.w.is_empty() && self.pend.is_empty() { return; }
         let age = t.s as i64 - launch.0 as i64;
+        // dip62q: the scorer's tape (nothing while it is off): a token's create-slot rows wait for a DEVX arm; an armed window's own tape
+        let row = (self.sc_mode != 0 && self.on[1]).then(|| crate::dx1::Row::raw(t.s, t.i, t.user, t.buy, t.sol, t.tok, t.vsol, vtok as f64));
+        if let (Some(r), true) = (row, age == 0) { let e = self.cs.entry(t.mint).or_insert_with(|| (launch.0, Vec::new())); if e.1.len() < 1024 { crate::dx1::push(&mut e.1, r); } }
         for p in self.pend.iter_mut().filter(|p| p.arm.mint == t.mint) { p.tape.push((t.s, t.i, t.user, t.buy, t.sol, t.tok, t.vsol)); }
         for kind in [SPLIT, DEVX] {
             let key = (t.mint, kind);
             let Some(w) = self.w.get_mut(&key) else { continue };
             let vs_before = w.vs;
             w.vs = t.vsol; w.cur = (t.vsol as u64, vtok, fr, t.s, t.i);
+            if let (Some(r), true) = (row, kind == DEVX && w.rows_ok) { if w.rows.len() <= crate::dx1::ROWS_MAX { crate::dx1::push(&mut w.rows, r); } }
             if t.user != w.arm.wallet {
                 // dip62p: the others' activity (our own trades never come here)
                 if kind == DEVX { w.act.push_back(t.s); while w.act.len() > 4096 { w.act.pop_front(); } if t.buy { w.buyers.insert(t.user); } }
@@ -562,7 +604,11 @@ impl Core {
     fn arm(&mut self, a: MArm, t: &Tr, vtok: u64, fr: f64, bal: f64) {
         self.n_arms[ix(a.kind)] += 1;
         self.ev.push(MEv::Arm(Box::new(a.clone())));
-        self.w.insert((a.mint, a.kind), Win { arm: a, slots: Vec::new(), went: false, vs: t.vsol, ref_ss: t.vsol, bal, bal_ss: bal, cur: (t.vsol as u64, vtok, fr, t.s, t.i), sale: None, tape: Vec::new(), act: Default::default(), buyers: FxHashSet::default(), dq: Vec::new() });
+        // dip62q: a DEVX window armed while the scorer runs starts with its token's create-slot rows (this trade is the last of them);
+        // armed while it was off: no whole tape, its slots are not judged
+        let (rows, rows_ok) = match (a.kind == DEVX && self.sc_mode != 0).then(|| self.cs.remove(&a.mint)).flatten() { Some((_, r)) => (r, true), None => (Vec::new(), false) };
+        self.w.insert((a.mint, a.kind), Win { arm: a, slots: Vec::new(), went: false, vs: t.vsol, ref_ss: t.vsol, bal, bal_ss: bal, cur: (t.vsol as u64, vtok, fr, t.s, t.i), sale: None, tape: Vec::new(), act: Default::default(), buyers: FxHashSet::default(), dq: Vec::new(),
+            rows, rows_ok, sc: Vec::new() });
     }
 
     /// a sale's paper is due: the window's record
@@ -584,7 +630,7 @@ impl Core {
         }
         // dip62p: the same paper at rows of REAL transactions behind the sale (no position book: every row on its own)
         let cells_t = if w.arm.kind == DEVX && d.why.is_none() { p7::Core::paper_rows(&T_ROWS, d.s, d.i, d.vs_after, &w.tape, &[size], None, false, EXITS[0], &|vs0, net| devx_fills(vs0, net, d.reference, d.bal_ref, &w.arm.p.devx)) } else { Vec::new() };
-        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t, arm: w.arm, result: "sale", last: d.s, slots: w.slots, sale: w.sale, cells, size, went: w.went })));
+        self.ev.push(MEv::Result(Box::new(MRes { dq_mode: self.dq_mode, dq_logic: self.dq_logic, dq: w.dq, cells_t, sc_mode: self.sc_mode, sc: w.sc, arm: w.arm, result: "sale", last: d.s, slots: w.slots, sale: w.sale, cells, size, went: w.went })));
     }
 
     /// the run's end: every sale's paper with the trades seen so far, every armed window closed where it stands

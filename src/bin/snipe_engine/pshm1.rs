@@ -46,6 +46,8 @@
 //     "hm1_loss_cap": SOL            ... realized loss of its live positions (0.30). A budget reached -> HM1 goes back to LOG by
 //                                    itself (presend_live_hm1_budget); to continue: raise that key, write "log", then "live".
 //   A decision keeps the numbers it was made with; hm1_max_tok / hm1_max_pos / the budgets act from the next slot / check.
+//   dip62q (ps62q.rs; every one absent = off = dip62p): "hm1_missing": block | pass, "hm1_acct_fallback": off | on, "hm1_tier": off | log |
+//     live with "hm1_tier_spec" / "hm1_tier_max" / "hm1_tier_ab" (the value-tiered size).
 // log:  presend_live_hm1_arm when a chain begins (consecutive decisions on one token and holder = one chain = one window),
 //       presend_live_hm1_result when it ends: every decision [state slot, level, window, EV, p2, p8, ns, v, scoring us, ...], every
 //       armed slot [slot, tries, why withheld, the deciding state], the holder's sale ("dump": the slot gap from the deciding state,
@@ -290,7 +292,9 @@ fn worker(mut eng: h1::Engine, tap: crossbeam_channel::Receiver<arbx::feeds::Hm1
 pub enum Proof { Wait, Whole, No(&'static str) }
 struct PendRead { cid: u64, holder: Pk, bag: f64, first_slot: u64, t_req: u64, at: Instant }
 
-struct HNote { proof: Proof, read: serde_json::Value, last: Option<h1::Item>, mode: Mode, mint: Pk, holder: Pk, went: bool, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, pos_other: Option<&'static str>, bl: bool, size_live: u64 }
+struct HNote { /* dip62q: the read's class, the holder's largest account in the read's own list (account, amount), the fallback account was used, the first decision's tier */
+    class: &'static str, racct: Option<(Pk, u64)>, fb: bool, tier: Option<(super::ps62q::TierV, Option<&'static str>, bool)>,
+    proof: Proof, read: serde_json::Value, last: Option<h1::Item>, mode: Mode, mint: Pk, holder: Pk, went: bool, live_w: Option<u64>, live_skip: Option<&'static str>, other: Option<&'static str>, pos_other: Option<&'static str>, bl: bool, size_live: u64 }
 
 #[derive(Default)]
 pub struct HStats {
@@ -332,12 +336,14 @@ pub struct H1 {
     /// the rate cap's bucket, the counters: by result, answered reads, their latency (ms) sum / max
     reads: FxHashMap<Pk, PendRead>, ready: Vec<u64>, bucket: (f64, Instant),
     pub rd: FxHashMap<&'static str, u64>, pub rd_n: u64, pub rd_ms: f64, pub rd_max: f64, pub rd_lost: u64,
+    /// dip62q: "hm1_missing" / "hm1_acct_fallback" / "hm1_tier" and their counters (ps62q.rs; nothing until a key is in the control file)
+    pub q: super::ps62q::QH,
 }
 impl H1 {
     pub fn new(cfg: &HCfg) -> H1 {
         H1 { cfg: cfg.clone(), mode: if cfg.on() { Mode::Log } else { Mode::Off }, held: false, first_done: false, size: cfg.size, exit: EXIT_DEF, v: Vals::start(cfg.k), v0: Vals::start(cfg.k), run: None, notes: FxHashMap::default(),
             by_mint: FxHashMap::default(), st: HStats::default(), meta: [serde_json::Value::Null, serde_json::Value::Null], reloads: [0; 2], load_errs: [0; 2], loaded: false, ctl_changes: 0, ctl_errors: 0,
-            key_changes: FxHashMap::default(), key_refused: FxHashMap::default(), fills: 0, fee_failed: 0, realized: 0, latch: None, trips: 0, wst: Default::default(), last_drain: Instant::now(), reads: FxHashMap::default(), ready: Vec::new(), bucket: (1e9, Instant::now()), rd: FxHashMap::default(), rd_n: 0, rd_ms: 0.0, rd_max: 0.0, rd_lost: 0 }
+            key_changes: FxHashMap::default(), key_refused: FxHashMap::default(), fills: 0, fee_failed: 0, realized: 0, latch: None, trips: 0, wst: Default::default(), last_drain: Instant::now(), reads: FxHashMap::default(), ready: Vec::new(), bucket: (1e9, Instant::now()), rd: FxHashMap::default(), rd_n: 0, rd_ms: 0.0, rd_max: 0.0, rd_lost: 0, q: Default::default() }
     }
     pub fn on(&self) -> bool { self.cfg.on() }
     /// the preload was read and the worker runs
@@ -548,8 +554,10 @@ impl PsLive {
         // next state's decision arms again if the model still wants the token
         if !x.ok { return; }
         let Some(d) = self.pd7.as_mut() else { return };
-        if d.h.by_mint.is_empty() { return; }
+        if d.h.by_mint.is_empty() && d.h.q.lw_mint.is_empty() { return; }
         for e in x.trades.iter().filter(|e| !e.buy && e.tok != 0) {
+            // dip62q: the holder of a live window (armed now or ended) sells: the feed's place of its sale (a fill before it = "spurious")
+            if let Some(i) = d.h.q.lw_mint.get(&e.mint).copied().and_then(|wid| d.h.q.lw.get_mut(&wid)) { if i.holder == e.user && i.sale.is_none() { i.sale = Some((a.slot, x.index as u32)); } }
             let Some(&(_, id)) = d.h.by_mint.get(&e.mint) else { continue };
             let Some(w) = d.wins.get_mut(&id).filter(|w| w.holder == e.user) else { continue };
             if w.stop.is_none() { w.stop = Some("holder_sold"); }
@@ -657,18 +665,25 @@ impl PsLive {
             "launch": psrearm::launch_refusal(launch.as_ref(), self.allow_holder), "armed_other": other, "pos_other": pos_other, "send_slot": slot, "close_us": close_us});
         if bl { r["bl"] = true.into(); }
         if size_live != size { r["size_live"] = size_live.into(); }
-        self.rec(r);
+        // dip62q: the first decision's value tier (None while "hm1_tier" is off): log and live alike, the would-size / would-skip
+        let (q_used, tier) = (d.h.q.used, d.h.q.tier_for(dec, size_live, d.size_cap));
+        let tier_mode = d.h.q.tier;
+        if let Some((t, arm, acts)) = &tier { r["tier"] = t.json(tier_mode, *arm); if !*acts { r["tier"]["acts"] = false.into(); } }
         if let Some(d) = self.pd7.as_mut() {
+            if let Some((t, _, acts)) = &tier { d.h.q.note_tier(t, *acts); }
             let s = &mut d.h.st;
             s.chains += 1;
             if let Some(o) = other { *s.other.entry(o).or_default() += 1; }
             if pos_other.is_some() { s.pos_other += 1; }
             if bl { s.bl += 1; }
             if d.h.notes.len() > 8192 { d.h.notes.clear(); }
-            d.h.notes.insert(it.id, HNote { proof: Proof::Wait, read: serde_json::Value::Null, last: None, mode, mint: dec.mint, holder: dec.holder, went: false, live_w: None, live_skip: None, other, pos_other, bl, size_live });
+            d.h.notes.insert(it.id, HNote { class: "pending", racct: None, fb: false, tier, proof: Proof::Wait, read: serde_json::Value::Null, last: None, mode, mint: dec.mint, holder: dec.holder, went: false, live_w: None, live_skip: None, other, pos_other, bl, size_live });
             d.h.by_mint.insert(dec.mint, (it.id, 0));
         }
         self.hm1_proof_start(it);
+        // dip62q: the read's class as far as the arm knows it (a read under way: "pending"; its answer is in the go / result records)
+        if q_used { r["read_class"] = self.pd7.as_ref().and_then(|d| d.h.notes.get(&it.id)).map_or("pending", |n| n.class).into(); }
+        self.rec(r);
         self.line(format!("  PRESEND LIVE HM1 WOULD-ARM {} wallet {} holds {:.2}% of supply | curve {:.2} SOL | EV {:+.5} SOL (p2 {:.3} p8 {:.3} v {:+.4}) -> level {} window {} slots (send slots {}..{}) | {} tries/slot, {:.3} SOL | scored in {} us{}{}",
             b58(&dec.mint), &b58(&dec.holder)[..8], dec.bag / pl::SUPPLY * 100.0, dec.vref / 1e9, dec.ev, dec.sc.p2, dec.sc.p8, dec.sc.v[dec.r], h1::LEVELS[dec.r], dec.n, dec.s + 1, dec.last(), dec.k, sol(size_live), dec.us,
             if bl { " | the wallet is on the blocklist (no live window)" } else { "" }, if mode == Mode::Live { " | live" } else { " | log: nothing sent" }));
@@ -688,10 +703,10 @@ impl PsLive {
         let done = |me: &mut PsLive, proof: Proof, res: &'static str, src: &'static str| {
             if let Some(d) = me.pd7.as_mut() {
                 *d.h.rd.entry(res).or_default() += 1;
-                if let Some(n) = d.h.notes.get_mut(&it.id) { n.proof = proof; n.read = serde_json::json!({"verify": v.verify_s(), "result": res, "src": src, "req_t": now, "slots_lost": 0}); }
+                if let Some(n) = d.h.notes.get_mut(&it.id) { n.proof = proof; n.class = res; n.read = serde_json::json!({"verify": v.verify_s(), "result": res, "src": src, "req_t": now, "slots_lost": 0}); }
             }
         };
-        if v.verify == V_OFF { if let Some(n) = self.pd7.as_mut().and_then(|d| d.h.notes.get_mut(&it.id)) { n.proof = Proof::Whole; } return; }
+        if v.verify == V_OFF { if let Some(n) = self.pd7.as_mut().and_then(|d| d.h.notes.get_mut(&it.id)) { n.proof = Proof::Whole; n.class = "none"; } return; }
         if v.verify == V_SNAP {
             let fresh = self.tbook().is_some_and(|b| b.snap(&dec.mint).is_some_and(|s| s.0 + max_age >= dec.s));
             let whole = fresh && self.tbook().is_some_and(|b| b.true_balance(&dec.mint, &dec.holder).is_some_and(|x| x as f64 >= share * dec.bag));
@@ -714,23 +729,31 @@ impl PsLive {
     }
 
     /// a holder read ended (`res`): its record, the chain's proof, the counters; a "whole" chain arms live at the next executed tx
-    fn hm1_read_end(&mut self, mint: &Pk, res: &'static str, got: Option<u64>, ms: f64, answered: bool) {
+    fn hm1_read_end(&mut self, mint: &Pk, res: &'static str, got: Option<u64>, ms: f64, answered: bool, racct: Option<(Pk, u64)>) {
         let now = arbx::feeds::clock::now_ns();
+        // dip62q "hm1_missing": "pass": a read that does not list the holder proves it whole ONLY when the book knows its real account
+        // holding the bag (PD7's own account rule); nothing of this while the key is "block"
+        let miss_ok = (res == "missing" && self.pd7.as_ref().is_some_and(|d| d.h.q.missing_pass)).then(|| self.pd7.as_ref().and_then(|d| d.h.reads.get(mint)).is_some_and(|p| self.pd7_acct(mint, &p.holder, p.bag).is_some()));
         let Some(d) = self.pd7.as_mut() else { return };
         let Some(p) = d.h.reads.remove(mint) else { return };
         let lost = d.clock.saturating_sub(p.first_slot);
         *d.h.rd.entry(res).or_default() += 1;
         if answered { d.h.rd_n += 1; d.h.rd_ms += ms; d.h.rd_max = d.h.rd_max.max(ms); }
-        let proof = if res == "whole" { Proof::Whole } else { Proof::No(match res { "moved" => "hm1_moved", "missing" => "hm1_moved", "timeout" => "hm1_read_timeout", _ => "hm1_read_error" }) };
-        let info = serde_json::json!({"verify": "read", "result": res, "src": "read", "req_t": p.t_req, "ans_t": now, "ms": (ms * 10.0).round() / 10.0, "slots_lost": lost,
+        let proof = if res == "whole" { Proof::Whole } else { match miss_ok {
+            Some(true) => { d.h.q.n_missing_pass += 1; Proof::Whole }
+            Some(false) => { d.h.q.n_missing_noacct += 1; Proof::No("hm1_missing_no_acct") }
+            None => Proof::No(match res { "moved" => "hm1_moved", "missing" => "hm1_moved", "timeout" => "hm1_read_timeout", _ => "hm1_read_error" }) } };
+        let mut info = serde_json::json!({"verify": "read", "result": res, "src": "read", "req_t": p.t_req, "ans_t": now, "ms": (ms * 10.0).round() / 10.0, "slots_lost": lost,
             "holder_now": got, "share": got.map(|g| (g as f64 / p.bag.max(1.0) * 1e4).round() / 1e4)});
-        let alive = d.h.notes.get_mut(&p.cid).map(|n| { n.proof = proof; n.read = info.clone(); n.mode });
+        if let Some(ok) = miss_ok { info["missing_pass"] = ok.into(); }
+        let alive = d.h.notes.get_mut(&p.cid).map(|n| { n.proof = proof; n.class = res; n.racct = racct; n.read = info.clone(); n.mode });
         if alive.is_some() { d.h.rd_lost += lost; d.h.ready.push(p.cid); }
         let mut r = info;
         r["ev"] = "presend_live_hm1_read".into(); r["id"] = p.cid.into(); r["mint"] = b58(mint).into(); r["holder"] = b58(&p.holder).into(); r["bag"] = p.bag.into();
         r["mode"] = alive.map(|m| m.s()).into(); r["chain_ended"] = alive.is_none().into(); r["t"] = now.into();
         self.rec(r);
-        if res != "whole" { self.line(format!("  PRESEND LIVE HM1 READ {} wallet {}: {res}{} ({ms:.0} ms): no live window", b58(mint), &b58(&p.holder)[..8], got.map(|g| format!(" (it holds {:.0}% of the bag)", g as f64 / p.bag.max(1.0) * 100.0)).unwrap_or_default())); }
+        if res != "whole" && miss_ok == Some(true) { self.line(format!("  PRESEND LIVE HM1 READ {} wallet {}: missing ({ms:.0} ms): PASSED (hm1_missing pass: the book holds its account with the bag)", b58(mint), &b58(&p.holder)[..8])); }
+        else if res != "whole" { self.line(format!("  PRESEND LIVE HM1 READ {} wallet {}: {res}{} ({ms:.0} ms): no live window", b58(mint), &b58(&p.holder)[..8], got.map(|g| format!(" (it holds {:.0}% of the bag)", g as f64 / p.bag.max(1.0) * 100.0)).unwrap_or_default())); }
     }
     /// the largest-accounts read's answer (ps43 largest_done; nothing unless HM1 asked for this token): the holder's accounts IN THE
     /// READ'S OWN LIST decide (a holder not among the token's largest accounts no longer holds a bag of this size)
@@ -739,11 +762,13 @@ impl PsLive {
         let Some(p) = d.h.reads.get(&r.req.mint) else { return };
         let share = d.h.v.num[P_SHARE];
         match &r.read {
-            Err(_) => self.hm1_read_end(&r.req.mint, "error", None, r.ms, true),
+            Err(_) => self.hm1_read_end(&r.req.mint, "error", None, r.ms, true, None),
             Ok((_, hold)) => {
                 let (have, sum) = hold.iter().filter(|h| h.0 == p.holder).fold((false, 0u64), |a, h| (true, a.1 + h.2));
                 let res = if !have { "missing" } else if sum as f64 >= share * p.bag { "whole" } else { "moved" };
-                self.hm1_read_end(&r.req.mint, res, have.then_some(sum), r.ms, true);
+                // dip62q: the holder's largest account in the read's own list (the account fallback's source)
+                let racct = hold.iter().filter(|h| h.0 == p.holder && h.1 != [0u8; 32]).max_by_key(|h| h.2).map(|h| (h.1, h.2));
+                self.hm1_read_end(&r.req.mint, res, have.then_some(sum), r.ms, true, racct);
             }
         }
     }
@@ -752,7 +777,7 @@ impl PsLive {
         let Some(d) = self.pd7.as_ref().filter(|d| !d.h.reads.is_empty()) else { return };
         let ms = d.h.v.num[P_RMS];
         let late: Vec<(Pk, f64)> = d.h.reads.iter().filter(|(_, p)| p.at.elapsed().as_secs_f64() * 1e3 >= ms).map(|(m, p)| (*m, p.at.elapsed().as_secs_f64() * 1e3)).collect();
-        for (m, el) in late { self.hm1_read_end(&m, "timeout", None, el, false); }
+        for (m, el) in late { self.hm1_read_end(&m, "timeout", None, el, false, None); }
     }
     /// the tests: make every read under way `ms` older
     #[cfg(test)]
@@ -767,14 +792,30 @@ impl PsLive {
         let proof = self.pd7.as_ref().and_then(|d| d.h.notes.get(&it.id)).map_or(Proof::No("hm1_unverified"), |n| n.proof);
         let proven = proof == Proof::Whole;
         let why_not = match proof { Proof::No(w) => w, _ => "hm1_unverified" };
-        let (live_w, live_skip) = match if proven { self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) } else { Some(why_not) } {
+        // dip62q (each nothing while its key is off): THE VALUE TIER of this decision (live: its size, or no window); THE ACCOUNT FALLBACK
+        // (every rule passed, only the book has no account of the holder: the read's own, when it holds >= 90% of the bag)
+        let (q_used, q_tier, q_fb, size_flat, cap, racct, class) = self.pd7.as_ref().map_or((false, None, false, 0, 0, None, "pending"), |d| { let n = d.h.notes.get(&it.id);
+            (d.h.q.used, d.h.q.tier_for(dec, d.h.size, d.size_cap), d.h.q.acct_fb, d.h.size, d.size_cap, n.and_then(|n| n.racct), n.map_or("pending", |n| n.class)) });
+        let tier_live = self.pd7.as_ref().is_some_and(|d| d.h.q.tier == Mode::Live);
+        let tier_acts = q_tier.filter(|t| tier_live && t.2).map(|t| t.0);
+        let spend = tier_acts.map_or(size_flat, |t| t.size.min(cap.max(1)));
+        let mut fb_acct: Option<Pk> = None;
+        let blk = if !proven { Some(why_not) } else if let Some(w) = tier_acts.and_then(|t| t.skip) { if let Some(d) = self.pd7.as_mut() { d.h.q.tier_skips += 1; } Some(w) } else {
+            match self.pd7_live_block_k(&dec.mint, &dec.holder, dec.bag, launch.as_ref(), reactive_open, h1::KIND) {
+                Some("predl7_no_account") if q_fb => match racct.filter(|a| a.1 > 0 && a.1 as f64 >= 0.9 * dec.bag) { Some(a) => { fb_acct = Some(a.0); None } None => Some("predl7_no_account") },
+                b => b,
+            }
+        };
+        let (live_w, live_skip) = match blk {
             Some(why) => (None, Some(why)),
-            None => (Some(self.hm1_arm_live(it, launch.expect("checked: a launch refusal otherwise"))), None),
+            None => (Some(self.hm1_arm_live(it, launch.expect("checked: a launch refusal otherwise"), spend, fb_acct, super::ps62q::LwInfo { cid: it.id, mint: dec.mint, holder: dec.holder, class, fb: fb_acct.is_some(), size: spend,
+                tier: tier_acts, tier_arm: q_tier.and_then(|t| t.1).filter(|_| tier_live), sale: None, fill: None })), None),
         };
         let mut bl = false;
         if let Some(d) = self.pd7.as_mut() {
             if let Some(w) = live_skip { *d.h.st.live_skips.entry(w).or_default() += 1; }
-            if let Some(n) = d.h.notes.get_mut(&it.id) { n.went = true; n.live_w = live_w; n.live_skip = live_skip; bl = n.bl; }
+            if fb_acct.is_some() { d.h.q.n_fb += 1; }
+            if let Some(n) = d.h.notes.get_mut(&it.id) { n.went = true; n.live_w = live_w; n.live_skip = live_skip; n.fb = fb_acct.is_some(); if q_tier.is_some() { n.tier = q_tier; } bl = n.bl; }
         }
         let mut r = serde_json::json!({"ev": "presend_live_hm1_go", "kind": KEY, "id": it.id, "mint": b58(&dec.mint), "wallet": b58(&dec.holder), "arm_slot": dec.s, "slot": slot, "ref": sol6(dec.vref), "holder_bal": dec.bag,
             "ceiling": dec.ceiling(), "limit": sol6(dec.limit()), "level": h1::LEVELS[dec.r], "t": arbx::feeds::clock::now_ns()});
@@ -783,15 +824,22 @@ impl PsLive {
         if bl { r["bl"] = true.into(); }
         if let Some(x) = self.pd7.as_ref().and_then(|d| d.h.notes.get(&it.id)).map(|n| n.read.clone()).filter(|x| !x.is_null()) { r["read"] = x; }
         r["slots_lost"] = slot.saturating_sub(dec.s + 1).into();
+        if q_used {
+            r["read_class"] = class.into(); r["acct_fb"] = fb_acct.is_some().into();
+            if let Some((t, arm, acts)) = &q_tier { r["tier"] = t.json(self.pd7.as_ref().map_or(Mode::Off, |d| d.h.q.tier), *arm); if !*acts { r["tier"]["acts"] = false.into(); } }
+            if live_w.is_some() { r["size"] = spend.into(); }
+        }
         self.rec(r);
         self.line(match (live_w, live_skip) {
-            (Some(w), _) => format!("  PRESEND LIVE HM1 ARM w{w} {} wallet {} | ceiling {} raw | limit {:.3} SOL | until slot {}", b58(&dec.mint), &b58(&dec.holder)[..8], dec.ceiling(), dec.limit() / 1e9, dec.last()),
+            (Some(w), _) => format!("  PRESEND LIVE HM1 ARM w{w} {} wallet {} | ceiling {} raw | limit {:.3} SOL | until slot {}{}{}", b58(&dec.mint), &b58(&dec.holder)[..8], dec.ceiling(), dec.limit() / 1e9, dec.last(),
+                if let Some(t) = tier_acts { format!(" | value tier {}: {:.3} SOL (V {:.4}, corrected EV {:+.5})", t.tier.unwrap_or(0), spend as f64 / 1e9, t.v, t.evc) } else { String::new() },
+                if fb_acct.is_some() { " | the holder's account is the READ's (hm1_acct_fallback)" } else { "" }),
             (_, why) => format!("  PRESEND LIVE HM1 NOT armed live {} wallet {}: {}", b58(&dec.mint), &b58(&dec.holder)[..8], why.unwrap_or("?")),
         });
     }
 
     /// ARM a live HM1 window now (as m62_arm_live: a PD7 window on the sender, with the arm's own limit, size, k and ceiling)
-    fn hm1_arm_live(&mut self, it: &h1::Item, launch: Launch) -> u64 {
+    fn hm1_arm_live(&mut self, it: &h1::Item, launch: Launch, spend: u64, fb_acct: Option<Pk>, info: super::ps62q::LwInfo) -> u64 {
         let dec = &it.dec;
         let (mint, wallet) = (dec.mint, dec.holder);
         self.bt_take_over(&mint);
@@ -800,11 +848,14 @@ impl PsLive {
         let id = self.wid;
         let st_ns = arbx::fast::mono_ns();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
-        let acct = self.pd7_acct(&mint, &wallet, dec.bag);
+        // dip62q: the read's account when the book has none ("hm1_acct_fallback"; None otherwise: the book's, as before)
+        let acct = self.pd7_acct(&mint, &wallet, dec.bag).or(fb_acct);
         let blk = self.bl_send_hit(&mint);
         let g43 = self.g43_set(&mint);
         let d = self.pd7.as_mut().expect("live arm with the rule on");
-        let (k, spend, cap) = (dec.k as u64, d.h.size, d.cap.clone());
+        // dip62q: `spend` is "hm1_size" (dip62p) unless the value tier is live for this mint
+        let (k, cap) = (dec.k as u64, d.cap.clone());
+        d.h.q.lw_put(id, info);
         let hold = acct.map(|x| (x, dec.ceiling()));
         let en_slot = dec.last();
         d.wins.insert(id, LiveW { mint, holder: wallet, arm_slot: dec.s, en_slot, stop: None, bp: None, acct: hold.map(|h| h.0), var: h1::KIND });
@@ -866,6 +917,14 @@ impl PsLive {
         if let Some(o) = note.pos_other { j["pos_other"] = o.into(); }
         if note.bl { j["bl"] = true.into(); }
         if !note.read.is_null() { j["read"] = note.read.clone(); }
+        // dip62q (only once a key was in the control file): the read's class, the fallback account, the tier, the live fill against the sale
+        if d.h.q.used {
+            j["read_class"] = note.class.into(); j["acct_fb"] = note.fb.into();
+            if let Some((t, arm, acts)) = &note.tier { j["tier"] = t.json(d.h.q.tier, *arm); if !*acts { j["tier"]["acts"] = false.into(); } }
+            if let Some(i) = note.live_w.and_then(|w| d.h.q.lw.get(&w)) {
+                if let Some(f) = i.fill { j["live_fill"] = serde_json::json!({"slot": f.0, "idx": f.1, "size": i.size, "sale_seen": f.2, "sale_before_fill": r.sale.as_ref().map(|s| (s.s, s.i) <= (f.0, f.1))}); }
+            }
+        }
         let (c1, c5) = (r.cell(0, 10).cloned(), r.cell(1, 10).cloned());
         let d1 = r.decs.last().expect("a chain has a decision");
         let l = format!("  PRESEND LIVE HM1 RESULT {} wallet {} {}: {} decision(s), {} sent slot(s) of {}, {tries} tries | score EV {:+.5} level {} window {} ({} us){}", b58(&note.mint), &b58(&note.holder)[..8], r.result, r.decs.len(),
@@ -902,11 +961,25 @@ impl PsLive {
         self.hm1_budget_check();
     }
     /// a fill of a live HM1 window
-    pub(super) fn hm1_fill(&mut self, w: u64) {
-        if !self.hm1_w(w) { return; }
-        if let Some(d) = self.pd7.as_mut() { d.h.fills += 1; }
+    /// dip62q: -> the fill record's "hm1" part (None until a dip62q key was in the control file): the read's class, the fallback
+    /// account, the tier, was the holder's sale on the feed before this fill
+    pub(super) fn hm1_fill(&mut self, w: u64, slot: u64, idx: u32) -> Option<serde_json::Value> {
+        if !self.hm1_w(w) { return None; }
+        let mut tag = None;
+        if let Some(d) = self.pd7.as_mut() {
+            d.h.fills += 1;
+            let q = &mut d.h.q;
+            if let Some(i) = q.lw.get_mut(&w) {
+                let seen = i.sale.is_some_and(|s| (s.0, s.1) <= (slot, idx));
+                if i.fill.is_none() { i.fill = Some((slot, idx, seen)); let c = q.fills.entry(i.class).or_default(); c.0 += 1; if seen { c.1 += 1; } }
+                if q.used { tag = Some(i.json()); }
+            }
+        }
         self.hm1_budget_check();
+        tag
     }
+    /// dip62q: the realized record's "hm1" part of live window `w` (None until a dip62q key was in the control file)
+    pub(super) fn hm1_q_tag(&self, w: u64) -> Option<serde_json::Value> { self.pd7.as_ref().filter(|d| d.h.q.used).and_then(|d| d.h.q.lw.get(&w)).map(|i| i.json()) }
     /// a realized record of an HM1 position (`pnl`: lamports)
     pub(super) fn hm1_realized(&mut self, pnl: i64) {
         if !self.hm1_on() { return; }

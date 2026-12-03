@@ -477,12 +477,18 @@ impl PsLive {
             let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
             let gm = match &bytes { Ok(b) => super::ps62m::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62m::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
             self.m62_ctl_apply(gm, &path);
+            // dip62q: "devx_score" / "devx_score_model" / "devx_keep_on_t2" (absent = off: dip62p)
+            let gq = match &bytes { Ok(b) => super::ps62q::dctl_parse(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62q::dctl_parse(b"{}"), Err(e) => Err(e.to_string()) };
+            self.m62q_ctl_apply(gq, &path);
         }
         // dip62n: "hm1" and its keys (only with the preload flag; a missing file = no keys)
         if self.hm1_on() {
             let cap = self.pd7.as_ref().map_or(SIZE_MAX, |d| d.size_cap);
             let gh = match &bytes { Ok(b) => super::pshm1::ctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::pshm1::ctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
             self.hm1_ctl_apply(gh, &path);
+            // dip62q: "hm1_missing" / "hm1_acct_fallback" / "hm1_tier" ... (absent = off: dip62p)
+            let gq = match &bytes { Ok(b) => super::ps62q::hctl_parse(b, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => super::ps62q::hctl_parse(b"{}", cap), Err(e) => Err(e.to_string()) };
+            self.hm1q_ctl_apply(gq, &path);
         }
         // dip62i: "pd7_rival" / "pd7_rival_max" (only with its flag: rv62_ctl_apply does nothing otherwise; a missing file = no keys)
         if self.d62i.cfg.on {

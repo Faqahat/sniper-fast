@@ -49,6 +49,8 @@ pub mod presend_quiet;
 pub mod predl7;
 pub mod predl7m;
 pub mod hm1;
+// dip62q: the DX1 scorer (pure; the per-slot verdict of an armed DEVX window, predl7m::Core::clock)
+pub mod dx1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
