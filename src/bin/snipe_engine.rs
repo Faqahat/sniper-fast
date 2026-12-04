@@ -2728,6 +2728,18 @@ fn build_buy_spend(user: Pk, launch: &Launch, nonce: Option<(Pk, Pk)>, spend: u6
     build_buy_spend_ll(user, launch, nonce, spend, min_out, speed16::loaded_limit())
 }
 
+// dip62s: a buy's CU price override for the prepares made inside a `cu_scope` (the LR1 arm's hot key "lr1_cu_price"; None = the run's
+// --cu-price-micro, as every buy before dip62s). Set and cleared around one synchronous prepare on the event loop's thread; the templates
+// built under it are cached under their own key (fastfire::template / ntemplate), the prepared buy carries it (Prep.cu) for its verify.
+thread_local! { static CU_OVR: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+/// the CU price override in force on this thread (None: the run's --cu-price-micro)
+fn cu_ovr() -> Option<u64> { CU_OVR.with(|c| c.get()) }
+/// dip62s: `c` is the buys' CU price on this thread until the guard drops (None: nothing changes)
+#[must_use]
+struct CuScope(Option<u64>);
+impl Drop for CuScope { fn drop(&mut self) { CU_OVR.with(|c| c.set(self.0)); } }
+fn cu_scope(c: Option<u64>) -> CuScope { let was = cu_ovr(); if c.is_some() { CU_OVR.with(|x| x.set(c)); } CuScope(was) }
+
 /// `build_buy_spend` with the C1 limit given (None: dip15's list; the tests build both)
 fn build_buy_spend_ll(user: Pk, launch: &Launch, nonce: Option<(Pk, Pk)>, spend: u64, min_out: u64, ll: Option<u32>) -> (Vec<build::Ix>, u64) {
     let plan = BuyPlan {
@@ -2737,7 +2749,8 @@ fn build_buy_spend_ll(user: Pk, launch: &Launch, nonce: Option<(Pk, Pk)>, spend:
         // Priority fee default = 3,000,000 micro-lamports. MEASURED (2026-10-14): this lands us at ~1.02x the floor
         // (vs 1.33x at 0, 1.08x at 2M) — intra-slot ordering is pure cu_price, and winners were paying ~1M+. 3M is the
         // knee of the curve (we're at the floor on normal launches; only whale-contested slots need more).
-        cu_price_micro: arg_u64("--cu-price-micro", 3_000_000),
+        // dip62s: an LR1 buy's own CU price inside a cu_scope (None: --cu-price-micro, unchanged)
+        cu_price_micro: cu_ovr().unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)),
         create_ata: !has("--no-ata"),
         track_volume: true,
         nonce,
@@ -5779,7 +5792,8 @@ fn spawn_realized_x(rpc: rpc::Rpc, mint: Pk, buy_sig: String, sells: Vec<(String
         let (pnl, src) = match buy { Some((d, _, _)) => (d + sold, "tx"), None => fallback };
         let run = ACCT.realized.fetch_add(pnl, Ordering::SeqCst) + pnl;
         // dip62r: a hot live regular position's result also goes to its own budget (one load and "" for every other position)
-        let tag = if dipmode::reg_rz_hook(&mint, pnl, src) { " [reg]" } else { "" };
+        // dip62s: an LR1 position's result goes to its own budget too (one more load and "" for every other position)
+        let tag = if dipmode::reg_rz_hook(&mint, pnl, src) { " [reg]" } else if dipmode::lr1_rz_hook(&mint, pnl, src) { " [lr1]" } else { "" };
         eprintln!("  REALIZED mint={} pnl={:+.6} SOL source={src} run_realized={:+.6} SOL{tag}", b58(&mint), pnl as f64 / 1e9, run as f64 / 1e9);
         if let Some((cost_est, hold_s, dec, buy_tips, fee_est)) = info {
             {
@@ -6395,7 +6409,7 @@ mod fastfire {
         pub fps: Vec<Fp>,
         templates: Mutex<HashMap<Vec<u64>, Option<Arc<Template>>>>,
         /// NONCE (--nonce-fanout): the durable-nonce variants' templates, per (tip amount or none, spend)
-        ntemplates: Mutex<HashMap<(Option<u64>, u64), Option<Arc<Template>>>>,
+        ntemplates: Mutex<HashMap<(Option<u64>, u64, Option<u64>), Option<Arc<Template>>>>,
         handle: tokio::runtime::Handle,
         pub junk: bool,
         verify: bool,
@@ -6642,6 +6656,8 @@ mod fastfire {
         /// `payload` / `meta.sig` are the FIRST-written path's variant, `meta.tips` the largest single variant tip (the most
         /// this buy can pay in tips), `tips` every variant's tip, and `reqs[i]` path i's request for its own variant
         pub nonce: Option<NonceFan>,
+        /// dip62s: the CU price override it was built under (None: --cu-price-micro); its verify rebuilds it under the same
+        pub cu: Option<u64>,
     }
 
     /// NONCE: one durable-nonce variant of a buy: the tip it pays (None: tipless), the fan paths it goes to (indices into
@@ -6696,6 +6712,8 @@ mod fastfire {
         fn template(&self, tips: &[(Pk, u64)], spend: u64) -> Option<Arc<Template>> {
             let mut k: Vec<u64> = tips.iter().map(|t| t.1).collect();
             k.push(spend);
+            // dip62s: a template built under a CU price override has its own key (no override: the key is dip62r's)
+            if let Some(c) = cu_ovr() { k.push(u64::MAX); k.push(c); }
             if let Some(t) = self.templates.lock().unwrap().get(&k) { return t.clone(); }
             let t = self.make_template(tips, spend).map_err(|e| eprintln!("FAST: no template for tips + spend {k:?}: {e} (full compile for this shape)")).ok().map(Arc::new);
             self.templates.lock().unwrap().insert(k, t.clone());
@@ -6748,7 +6766,8 @@ mod fastfire {
 
         /// NONCE: the template of a variant shape (tip amount or none, spend), built once (None: no template, full compile)
         fn ntemplate(&self, tip: Option<u64>, spend: u64) -> Option<Arc<Template>> {
-            let k = (tip, spend);
+            // dip62s: the CU price override in force (None: dip62r's shapes)
+            let k = (tip, spend, cu_ovr());
             if let Some(t) = self.ntemplates.lock().unwrap().get(&k) { return t.clone(); }
             let t = make_nonce_template(self.user, tip, spend, SLOT_GUARD.get().map(|g| g.0))
                 .map_err(|e| eprintln!("FAST: no nonce template for tip {tip:?} + spend {spend}: {e} (full compile for this shape)")).ok().map(Arc::new);
@@ -6871,7 +6890,7 @@ mod fastfire {
             meta.tips = tips.iter().map(|t| t.1).sum();
             let roles = ix_roles(&raw);
             Ok(Prep { id: self.next_id.fetch_add(1, Ordering::Relaxed), launch: launch.clone(), slot, fan, fpi, meta, raw, sig, payload: Arc::new(payload), reqs, tips, jtok, bh, min_out,
-                bh_valid, deadline, roles, mo_off, ats, resign_ns: 0, fast_built, st: [t0, t1, t2, t3, t4, t5], made: Instant::now(), cr, spend, nonce: None })
+                bh_valid, deadline, roles, mo_off, ats, resign_ns: 0, fast_built, st: [t0, t1, t2, t3, t4, t5], made: Instant::now(), cr, spend, nonce: None, cu: cu_ovr() })
         }
 
         /// dip16 C5 (--dip-probe-lock-only on): a LOCK-ONLY landing probe through the route for the leader (or the forced paths): the
@@ -6916,7 +6935,7 @@ mod fastfire {
             meta.tips = tips.iter().map(|t| t.1).sum();
             Ok(Prep { id: self.next_id.fetch_add(1, Ordering::Relaxed), launch: launch.clone(), slot, fan, fpi, meta, raw, sig, payload: Arc::new(payload), reqs, tips, jtok, bh, min_out: 0,
                 bh_valid, deadline: None, roles: (None, None), mo_off: None, ats: Vec::new(), resign_ns: 0, fast_built: false, st: [t0, t1, t1, t2, t3, t4], made: Instant::now(), cr,
-                spend: 0, nonce: None })
+                spend: 0, nonce: None, cu: cu_ovr() })
         }
 
         /// NONCE (--nonce-fanout): `prepare_on` as a durable-nonce fan-out on `nonce` = (account, its current value). The
@@ -7005,7 +7024,7 @@ mod fastfire {
             let fast_built = nf.vars.iter().all(|v| v.fast_built);
             let roles = ix_roles(&raw);
             Ok(Prep { id: self.next_id.fetch_add(1, Ordering::Relaxed), launch: launch.clone(), slot, fan, fpi, meta, raw, sig, payload, reqs, tips, jtok, bh: nonce.1, min_out,
-                bh_valid: 0, deadline, roles, mo_off: None, ats: Vec::new(), resign_ns: 0, fast_built, st: [t0, t1, t2, t3, t4, t4], made: Instant::now(), cr, spend, nonce: Some(nf) })
+                bh_valid: 0, deadline, roles, mo_off: None, ats: Vec::new(), resign_ns: 0, fast_built, st: [t0, t1, t2, t3, t4, t4], made: Instant::now(), cr, spend, nonce: Some(nf), cu: cu_ovr() })
         }
 
         /// NONCE: the order fire() writes a fan in (Jito gRPC spawns, UDP, jito-h2, HTTP, then the async sends; fan order
@@ -7287,6 +7306,8 @@ mod fastfire {
 
         /// after the fire (or for a create that never fired): verify + trace, off the hot path
         pub fn trace_prep(&self, p: &Prep) {
+            // dip62s: the full compiles below under the buy's own CU price (None: nothing changes)
+            let _cu = cu_scope(p.cu);
             let ok = if self.verify && p.nonce.is_some() {
                 // NONCE: every sent variant against its own full compile, signature, payload, requests and tips
                 let (good, bad, why) = self.nonce_verify(p);

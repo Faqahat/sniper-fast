@@ -6098,6 +6098,10 @@ mod dip36_fpnb_tests;
 #[cfg(test)]
 #[path = "dip36_blocklist_tests.rs"]
 mod dip36_blocklist_tests;
+#[cfg(test)]
+// dip62s (12-04): the one-position rule from the pre-send side and the LR1 blocklist rule on the real probe (dip62s_ps_tests.rs)
+#[path = "dip62s_ps_tests.rs"]
+mod dip62s_ps_tests;
 
 // dip37 (11-04): the per-window priority-fee A/B on the pre-send attempts (psfeeab.rs; off by default = dip36's bytes and records)
 #[cfg(test)]

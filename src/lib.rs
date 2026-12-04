@@ -51,6 +51,9 @@ pub mod predl7m;
 pub mod hm1;
 // dip62q: the DX1 scorer (pure; the per-slot verdict of an armed DEVX window, predl7m::Core::clock)
 pub mod dx1;
+// dip62s LR1 (launch reaction): the create-slot trigger, the study's 35 inputs, the frozen model, the L1 rule, the paper (pure; the engine
+// wrapper is src/bin/snipe_engine/lr1ctl.rs)
+pub mod lr1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
