@@ -36,6 +36,9 @@ pub use regctl::rz_hook as reg_rz_hook;
 #[path = "lr1ctl.rs"]
 mod lr1ctl;
 pub use lr1ctl::rz_hook as lr1_rz_hook;
+// dip63: the send profile keys ("send_profiles", "send_<arm>", "send_<arm>_ab") and the snapshot the senders will read (part 1: none does)
+#[path = "sendctl.rs"]
+pub mod sendctl;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
@@ -611,6 +614,11 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     let mut lr1 = lr1ctl::Lr1::new(live && fast.is_some(), cap_lamports, user, pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()));
     lr1_emit(lr1.check(true), &log);
     let mut lr1_warm: Option<(u64, Option<u64>)> = None;
+    // dip63: the send profile keys (the same control file) and the profile file; the lanes = this run's [[send]] entries (enabled in the
+    // TOML and built). Part 1: the snapshot is published but no sender reads it (every arm on its dip62s path); nothing without the file
+    let mut sendc = sendctl::SendCtl::new(pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()),
+        sendctl::SendCtl::lanes_of(&probe.sends, |n| ALL_PATHS.get().is_some_and(|p| p.index(n).is_some())), true);
+    send_emit(sendc.check(true), &log);
     // dip43 A1 FEED-STALL WATCHDOG (ON by default as a line + record; its pre-send pause / dead-man only with their flags: pslive::ps43*)
     let mut stall43 = pslive::ps43_stall::Watch::new(pslive.as_ref().map_or_else(Default::default, |p| p.cfg.c43.stall));
     let mut stall43_at = 0u64;
@@ -695,6 +703,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 }
             }
         }
+        // dip63: the send keys and the profile file (every ~10 s on their mtimes; nothing without the control file)
+        if sendc.ctl.is_some() { send_emit(sendc.check(false), &log); }
         let wait = pslive.as_ref().and_then(|p| p.next_exit_in()).map_or(Duration::from_millis(500), |d| d.min(Duration::from_millis(500)));
         let ev = if busy {
             // B2 (--dip-busy-poll): the positions' messages first, then the feed channel (spun 1 ms at a time; 500 ms quiet = the timeout)
@@ -759,7 +769,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 // dip24 (each only when on)
                 // dip62r: the regular key's part ("" until a regular key was in the control file)
                 // dip62s: the LR1 part ("" until an LR1 key was in the control file)
-                format!("{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line()), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
+                // dip63: the send profiles' part ("" until a send key / a profile file with profiles)
+                format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
             let cutoff = Duration::from_secs_f64(max_age_s + 300.0);
             toks.retain(|m, t| t.t_created.elapsed() < cutoff || open.contains_key(m));
             if m2.is_some() { m2toks.retain(|m, _| toks.contains_key(m)); }
@@ -1285,6 +1296,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     if let Some(j) = reg.json() { re["regular_live"] = j; eprintln!("=== DIP{}", reg.line()); }
     // dip62s (only once an LR1 key was in the control file)
     if let Some(j) = lr1.json() { re["lr1"] = j; eprintln!("=== DIP{}", lr1.line()); }
+    // dip63 (only once a send key was in the control file or the profile file had profiles)
+    if let Some(j) = sendc.json() { re["send_profiles"] = j; eprintln!("=== DIP{}", sendc.line()); }
     if PL_ON.load(Ordering::Relaxed) { re["profit_lock"] = serde_json::json!({"peak": PL_PEAK.load(Ordering::Relaxed), "floor": PL_FLOOR.load(Ordering::Relaxed)}); }
     if let Some(o) = obs.as_mut() { let j = o.finish(Duration::from_secs(15)); eprintln!("=== DIP OBSERVATORY: {j}"); re["obs"] = j; }
     log.w(re);
@@ -1698,6 +1711,11 @@ fn reg_emit(outs: Vec<regctl::Out>, log: &DipLog) {
             tg::raise(arbx::alerts::Level::Warning, "dip_regular_budget", why, "⏸️", "REGULAR back to PAPER: a budget was reached", arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what), false);
         }
     }
+}
+
+/// dip63: the send keys' / profile file's records and lines
+fn send_emit(outs: Vec<sendctl::Out>, log: &DipLog) {
+    for o in outs { log.w(o.rec); eprintln!("{}", o.line); }
 }
 
 /// dip62s: LR1's records, lines and (a budget reached) its Telegram alert
