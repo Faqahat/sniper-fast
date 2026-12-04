@@ -257,3 +257,7 @@ fn dip62k_off_is_dip62j() {
     assert!(c.recs.iter().all(|r| !r["ev"].as_str().unwrap_or("").contains("pd7v")));
     assert!(c.p.fs_map().get("pd7v6").is_none() && !c.p.status().contains("DIP62K") && c.p.v62_finish().is_none());
 }
+
+// dip63: the pd7v6 / pd7v4 live exit hot keys (a child of this one: its helpers)
+#[path = "dip63_pd7v_tests.rs"]
+mod dip63_pd7v;

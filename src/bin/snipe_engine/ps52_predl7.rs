@@ -295,7 +295,8 @@ impl Pd7 {
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
     /// dip62k: a live position's slot timer: PD7's own (`exit_live`), a variant's fixed one
     /// dip62m: a SPLIT / DEVX position's own hot key
-    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v @ (1 | 2) => p7::V_EXIT[v as usize - 1], arbx::hm1::KIND => self.h.exit, v => self.m.exit[arbx::predl7m::ix(v)] } }
+    /// dip63: a pd7v6 / pd7v4 position's "pd7v6_exit_slots" / "pd7v4_exit_slots" (absent = the fixed p7::V_EXIT 1 / 2)
+    pub fn exit_of(&self, w: u64) -> u64 { match self.var_of(w) { 0 => self.exit_live, v @ (1 | 2) => self.v.exit[v as usize - 1], arbx::hm1::KIND => self.h.exit, v => self.m.exit[arbx::predl7m::ix(v)] } }
     /// dip62k: window `w`'s variant (0 = v1 / not a PD7 window)
     pub fn var_of(&self, w: u64) -> u8 { self.ids.get(&w).map_or(0, |x| x.3) }
     /// dip62k: the armed live windows of variant `var`

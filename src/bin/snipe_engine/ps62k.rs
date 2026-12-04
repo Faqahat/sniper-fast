@@ -21,6 +21,9 @@
 // live: log, plus a real PD7-style window; its tries, fill, exit and realized records carry "kind": "pd7v6" | "pd7v4" (their own
 //       P&L rows in the monitor), the REALIZED line ends with " [pd7v6]" / " [pd7v4]".
 // OFF (no flag) = every record, line, try and filter-state hash is dip62j's.
+// dip63 (owner 12-05: "a 1-slot hold on PD7V4"): hot keys "pd7v6_exit_slots" / "pd7v4_exit_slots" (1..=40) = a LIVE variant position's
+//   slot timer; absent = the fixed exits above (pd7v6 1, pd7v4 2). The paper keeps the fixed exits. A bad value: refused, the old one
+//   stays ("PRESEND LIVE LEDGER MODES dip63: ... REFUSED"); a change: a presend_live_ledger_mode {ok: true, dip63: {..}} record + a line.
 // =====================================================================================================================
 use super::*;
 use super::ps52_predl7::Mode;
@@ -32,6 +35,9 @@ pub const KEY_SIZE: &str = "pd7v_size";
 /// the human-facing names by variant (0 = PD7 itself)
 pub const NAMES: [&str; 3] = ["PD7", "PD7-V6", "PD7-V4"];
 pub const SIZE_MAX: u64 = 2_000_000_000;
+/// dip63: a LIVE variant position's slot timer, by variant (the order of KEYS: pd7v6, pd7v4); absent = p7::V_EXIT
+pub const KEYS_EXIT: [&str; 2] = ["pd7v6_exit_slots", "pd7v4_exit_slots"];
+pub const EXIT_MAX: u64 = 40;
 
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct VCfg { pub list: Option<String>, pub size: Option<u64> }
@@ -80,7 +86,9 @@ pub fn list_parse(b: &[u8]) -> std::result::Result<(FxHashSet<Pk>, serde_json::V
 
 /// the control file's keys (pure: unit-tested). Err: not a JSON object (nothing changes)
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: [Kv<Mode>; 2], pub size: Kv<u64>, pub errs: Vec<(&'static str, String)> }
+pub struct Ctl { pub mode: [Kv<Mode>; 2], pub size: Kv<u64>, pub errs: Vec<(&'static str, String)>,
+    /// dip63: "pd7v6_exit_slots" / "pd7v4_exit_slots" and their refusals (said with the dip63 tag)
+    pub exit: [Kv<u64>; 2], pub exit_errs: Vec<(&'static str, String)> }
 pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
@@ -100,7 +108,15 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
             None => { errs.push((KEY_SIZE, format!("\"{KEY_SIZE}\": {x} (SOL, above 0 and <= {})", hi as f64 / 1e9))); Kv::Bad }
         },
     };
-    Ok(Ctl { mode, size, errs })
+    let mut exit = [Kv::Absent, Kv::Absent];
+    let mut exit_errs = Vec::new();
+    for (i, k) in KEYS_EXIT.iter().enumerate() {
+        exit[i] = match o.get(*k).filter(|x| !x.is_null()) {
+            None => Kv::Absent,
+            Some(x) => match x.as_u64().filter(|n| (1..=EXIT_MAX).contains(n)) { Some(n) => Kv::Val(n), None => { exit_errs.push((*k, format!("\"{k}\": {x} (slots after the fill, an integer 1..{EXIT_MAX})"))); Kv::Bad } },
+        };
+    }
+    Ok(Ctl { mode, size, errs, exit, exit_errs })
 }
 
 /// one variant's counters
@@ -125,12 +141,14 @@ pub struct V62 {
     pub reloads: u64, pub list_errs: u64,
     pub st: [VStats; 2],
     pub ctl_changes: u64, pub ctl_errors: u64,
+    /// dip63: a LIVE variant position's slot timer now (by variant: pd7v6, pd7v4; the keys, else p7::V_EXIT)
+    pub exit: [u64; 2],
 }
 impl V62 {
     pub fn new(cfg: &VCfg, pd7_size: u64) -> V62 {
         let size = cfg.size.unwrap_or(pd7_size);
         V62 { cfg: cfg.clone(), mode: if cfg.on() { [Mode::Log; 2] } else { [Mode::Off; 2] }, held: [false; 2], first_done: false, size, size0: size, list_n: 0, list_meta: serde_json::Value::Null,
-            list_mt: None, list_at: None, reloads: 0, list_errs: 0, st: Default::default(), ctl_changes: 0, ctl_errors: 0 }
+            list_mt: None, list_at: None, reloads: 0, list_errs: 0, st: Default::default(), ctl_changes: 0, ctl_errors: 0, exit: p7::V_EXIT }
     }
     pub fn on(&self) -> bool { self.cfg.on() }
     /// the mode of variant `var` (1 | 2)
@@ -208,6 +226,8 @@ impl PsLive {
             self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip62k": true, "t": now}));
             self.line(format!("  PRESEND LIVE LEDGER MODES dip62k: \"{k}\" REFUSED ({e}): the old value stays"));
         }
+        // dip63: the variants' exit keys (their own record / line; nothing while absent)
+        self.v62_exit_apply(&c, path, now);
         let mut want = was;
         for i in 0..2 {
             let mut m = match c.mode[i] { Kv::Absent => Mode::Log, Kv::Val(m) => m, Kv::Bad => was[i] };
@@ -240,6 +260,27 @@ impl PsLive {
             if want.contains(&Mode::Live) { " | LIVE: real PD7-style windows for the live kind(s), with the price limit and the on-chain holder check" } else { "" }));
     }
 
+    /// dip63: "pd7v6_exit_slots" / "pd7v4_exit_slots" (absent: the fixed V_EXIT). Open positions follow at once (exit_of is read each tick)
+    fn v62_exit_apply(&mut self, c: &Ctl, path: &str, now: u64) {
+        for (k, e) in &c.exit_errs {
+            if let Some(d) = self.pd7.as_mut() { d.v.ctl_errors += 1; }
+            self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip63": true, "t": now}));
+            self.line(format!("  PRESEND LIVE LEDGER MODES dip63: \"{k}\" REFUSED ({e}): the old value stays"));
+        }
+        let Some(d) = self.pd7.as_mut() else { return };
+        let was = d.v.exit;
+        let mut want = was;
+        for i in 0..2 { want[i] = match c.exit[i] { Kv::Absent => p7::V_EXIT[i], Kv::Val(n) => n, Kv::Bad => was[i] }; }
+        if want == was { return; }
+        d.v.exit = want; d.v.ctl_changes += 1;
+        let ch: Vec<usize> = (0..2).filter(|i| want[*i] != was[*i]).collect();
+        let obj = |v: &[u64; 2]| serde_json::Value::Object(ch.iter().map(|i| (KEYS_EXIT[*i].to_string(), serde_json::json!(v[*i]))).collect());
+        self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip63": obj(&want), "was": {"dip63": obj(&was)}, "path": path, "t": now}));
+        let what = ch.iter().map(|i| format!("{} {} -> {} slots", KEYS_EXIT[*i], was[*i], want[*i])).collect::<Vec<_>>().join(", ");
+        let means = ch.iter().map(|i| format!("a LIVE {} position now sells {} slot(s) after its fill (paper keeps the fixed {})", KEYS[*i], want[*i], p7::V_EXIT[*i])).collect::<Vec<_>>().join("; ");
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip63: {what} ({path}) | {means}"));
+    }
+
     /// the filter state's part (None without the list flag: dip62j's state, its hash unchanged)
     pub(super) fn v62_fs(&self) -> Option<[(&'static str, serde_json::Value); 3]> {
         let d = self.pd7.as_ref().filter(|d| d.v.on())?;
@@ -251,7 +292,8 @@ impl PsLive {
         let v = &d.v;
         let one = |i: usize| { let s = &v.st[i]; format!("{} {}{}: arms {} results {{{}}} | paper row 10: {} fills {:+.4} (x0.8 {:+.4}) | live windows {} fills {} skips {{{}}}", NAMES[i + 1], v.mode[i].s().to_uppercase(),
             if v.held[i] { " (live HELD)" } else { "" }, s.arms, sorted(&s.results), s.paper_n, s.paper[0], s.paper[1], s.live_windows, s.live_fills, sorted(&s.live_skips)) };
-        format!(" | DIP62K list {} wallets (reloads {}{}), live size {:.3} SOL | {} | {}", v.list_n, v.reloads, if v.list_errs > 0 { format!(", list errors {}", v.list_errs) } else { String::new() }, v.size as f64 / 1e9, one(0), one(1))
+        format!(" | DIP62K list {} wallets (reloads {}{}), live size {:.3} SOL{} | {} | {}", v.list_n, v.reloads, if v.list_errs > 0 { format!(", list errors {}", v.list_errs) } else { String::new() }, v.size as f64 / 1e9,
+            if v.exit != p7::V_EXIT { format!(", live exits pd7v6 {} / pd7v4 {} slots (dip63 keys)", v.exit[0], v.exit[1]) } else { String::new() }, one(0), one(1))
     }
     /// run_end's part (None without the list flag)
     pub(super) fn v62_finish(&self) -> Option<serde_json::Value> {
@@ -259,7 +301,10 @@ impl PsLive {
         let v = &d.v;
         let one = |i: usize| { let s = &v.st[i]; serde_json::json!({"mode": v.mode[i].s(), "arms": s.arms, "results": map_json(&s.results), "tries": s.tries, "armed_slots": s.armed_slots,
             "paper_row10": {"fills": s.paper_n, "x1.0": s.paper[0], "x0.8": s.paper[1]}, "live_windows": s.live_windows, "live_fills": s.live_fills, "live_skips": map_json(&s.live_skips), "live_ends": map_json(&s.live_ends)}) };
-        Some(serde_json::json!({"cfg": v.cfg.json(), "list": v.list_meta, "list_n": v.list_n, "reloads": v.reloads, "list_errs": v.list_errs, "size": v.size, KEYS[0]: one(0), KEYS[1]: one(1),
-            "ctl_changes": v.ctl_changes, "ctl_errors": v.ctl_errors}))
+        let mut j = serde_json::json!({"cfg": v.cfg.json(), "list": v.list_meta, "list_n": v.list_n, "reloads": v.reloads, "list_errs": v.list_errs, "size": v.size, KEYS[0]: one(0), KEYS[1]: one(1),
+            "ctl_changes": v.ctl_changes, "ctl_errors": v.ctl_errors});
+        // dip63: the live exits, only when a key moved them (absent: dip62s's run_end)
+        if v.exit != p7::V_EXIT { j["exit_slots"] = serde_json::json!({KEYS_EXIT[0]: v.exit[0], KEYS_EXIT[1]: v.exit[1]}); }
+        Some(j)
     }
 }
