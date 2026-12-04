@@ -6199,6 +6199,12 @@ mod dip57_tests;
 #[path = "dip62_tests.rs"]
 mod dip62_tests;
 
+// dip63 (12-05): THE GOLDEN FIXTURE of the dip62s send bytes (pre-send tries of every arm kind, the sender thread itself, the reactive
+// buy template / fan / nonce fan-out): testdata/dip63/golden_*.json; with no dip63 key every transaction must stay byte-identical
+#[cfg(test)]
+#[path = "dip63_golden_tests.rs"]
+mod dip63_golden_tests;
+
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]
 #[path = "dip45_tests.rs"]

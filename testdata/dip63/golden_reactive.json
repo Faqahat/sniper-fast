@@ -1,0 +1,1684 @@
+{
+  "cases": [
+    {
+      "bytes": 999,
+      "deadline": 63000000001,
+      "fan": [
+        "nozomi",
+        "helius-swqos",
+        "0slot",
+        "staked-rpc"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "TEMPaMeCRFAS9EKF53Jd6KpHxgL47uWLcpFArU1Fanq",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE",
+              false,
+              true
+            ]
+          ],
+          "d": "02000000400d030000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6fQaVhYZA4w3MBSXjJ81Vf6W1EDYeUPXpgVQ6UQyU1Av",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02ecd50100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "buy_template_fan",
+      "raw": "0165c7fea8ad6c1c1414f0dece346f9dc409face55f15133966e73e911072c5a2c8702184f44230b297f0f6041caacc32784bdc93fc78893075121d783061008008001000c17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a998736706b8329a67829f20074af1de8ea3c77ab9cd9a89ee3685fff600e5ff69334ad62eee7b892a4ef8a44aabf970cc0e37eaf7267675170c1d699cd31274496c543f54212a1f1b9ed607816b37d789e3c64b4045360653d0428830fc182d252d7197492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c86900000000000000000000000000000000000000000000000000000000000000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c645a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0a0b0200010c0200000040420f00000000000b0200020c02000000400d0300000000000b0200030c0200000040420f00000000000c000502ecd501000c000903c0c62d00000000000d060004000e0b0f01010d06000500100b11010112000c0f000001b617ab0e000000051311140e100f1106070800040509150a0b161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "332WofAKpAuKmp69V8mFE78SgJdzLk51RfyTKeK7smZtKWXZZ8A8jT8MRtR65Y296VqUS1S8R3QRVCY2G2EmTGvs",
+      "spend": 200000000,
+      "tips": [
+        [
+          "TEMPaMeCRFAS9EKF53Jd6KpHxgL47uWLcpFArU1Fanq",
+          1000000
+        ],
+        [
+          "4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE",
+          200000
+        ],
+        [
+          "6fQaVhYZA4w3MBSXjJ81Vf6W1EDYeUPXpgVQ6UQyU1Av",
+          1000000
+        ]
+      ]
+    },
+    {
+      "bytes": 999,
+      "deadline": 63000000001,
+      "fan": [
+        "nozomi",
+        "helius-swqos",
+        "0slot",
+        "staked-rpc"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "noz3jAjPiHuBPqiSPkkugaJDkJscPuRhYnSpbi8UvC4",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "D2L6yPZ2FmmmTKPgzaMKdhu6EWZcTpLy1Vhx8uvZe7NZ",
+              false,
+              true
+            ]
+          ],
+          "d": "02000000400d030000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "4HiwLEP2Bzqj3hM2ENxJuzhcPCdsafwiet3oGkMkuQY4",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02ecd50100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "038038010000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "buy_template_lr1_cu_price",
+      "raw": "012e0166ffe8ad33a5b64e51da3ce888ec4a6a057e326cb1dd9308014479d8c0c6bd2dc1b24183f526e12bb5357454838a6a763a79729159eecf10dd17aaf9b8058001000c17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873670bbc42ca4f89a068d55e4736ec632a5afc46aea99debf1f03fc2b6e54391183db2a36c79049821fc24af13bf8b578de658719f3d6521a8025ed66bc548705d2230dbc5920e6937ab9a4638123e2c5f7dd3c49b983f9cc5650b4949979b6757d5492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c86900000000000000000000000000000000000000000000000000000000000000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c645a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0a0b0200010c0200000040420f00000000000b0200020c02000000400d0300000000000b0200030c0200000040420f00000000000c000502ecd501000c00090380380100000000000d060004000e0b0f01010d06000500100b11010112000c0f000001b617ab0e000000051311140e100f1106070800040509150a0b161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "vMCQT9RSmox3tcXoedHwPquZLuktvDZpPxFTHXVGXE5zZUV8RL5DpQyzF9jGsaJb8FMrm781ySee2QF3NYsXWVi",
+      "spend": 200000000,
+      "tips": [
+        [
+          "noz3jAjPiHuBPqiSPkkugaJDkJscPuRhYnSpbi8UvC4",
+          1000000
+        ],
+        [
+          "D2L6yPZ2FmmmTKPgzaMKdhu6EWZcTpLy1Vhx8uvZe7NZ",
+          200000
+        ],
+        [
+          "4HiwLEP2Bzqj3hM2ENxJuzhcPCdsafwiet3oGkMkuQY4",
+          1000000
+        ]
+      ]
+    },
+    {
+      "bytes": 999,
+      "deadline": 63000000001,
+      "fan": [
+        "nozomi",
+        "helius-swqos",
+        "0slot",
+        "staked-rpc"
+      ],
+      "ixs": [
+        {
+          "a": [],
+          "d": "02c0d40100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "buy_build_tx_fan",
+      "raw": "01713f41b4b367350f5634d9c0150b6a64db9483eed9f1ea6ce9b21591f8b3e2995777dc0e5ca7fbe8a002ceb598e1c1fc095a8f27deb71b815647f931a5c8d0098001000c17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873670bbc42cd9ff341aaa79fbb35251b119938f250f5851c9d9b322bfd63915ca3bb7fc73ca81eb4d24482e2c7ab5c415245e9d143227b5ad12e4674e08989c94a7b666af58fe05c39eb5c61e3b786c03836a74b68c8f47511e15171da0edebdfa80492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c86900000000000000000000000000000000000000000000000000000000000000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c645a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a0a0b0200010c0200000040420f00000000000b0200020c02000000400d0300000000000b0200030c0200000040420f00000000000c000502ecd501000c000903c0c62d00000000000d060004000e0b0f01010d06000500100b11010112000c0f000001b617ab0e000000051311140e100f1106070800040509150a0b161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "3GKgASEkjw2rqjJYURG8hcSqvR6NcrRw8SkvN5RHwjmfU7asJgM2RiyKCFw4yBW1yES27N4gtgDTEG9MVLNsG2CG",
+      "spend": 200000000,
+      "tips": [
+        [
+          "noz3str9KXfpKknefHji8L1mPgimezaiUyCHYMDv1GE",
+          1000000
+        ],
+        [
+          "9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta",
+          200000
+        ],
+        [
+          "7toBU3inhmrARGngC7z6SjyP85HgGMmCTEwGNRAcYnEK",
+          1000000
+        ]
+      ]
+    },
+    {
+      "bytes": 975,
+      "deadline": 63000000001,
+      "fan": [
+        "nozomi"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "6LbMJnnoiZTu29m6Tbmaz9yGHYcuD2En9Eeqc2YL2KUr",
+              false,
+              true
+            ],
+            [
+              "SysvarRecentB1ockHashes11111111111111111111",
+              false,
+              false
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ]
+          ],
+          "d": "04000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "noz6uoYCDijhu1V7cutCpwxNiSovEwLdRHPwmgCGDNo",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02c0d40100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "nonce_variant_0",
+      "raw": "01f68a301a30412302cfccffa6d44c0752142eb06bf6afccbfca274811e2c3d139611d20e2aa275e512d6acf25a683352ddc8a9eedfd43ac0a8e57b3bd64d3ce0f8001000d17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873674f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f0bbc43106eea57e103c15af9fe1f96ab8e025c151925c6b94c490087af5e9608492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c869000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea94000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c644e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e090a03010b0004040000000a0200020c0200000040420f00000000000c000502c0d401000c000903c0c62d00000000000d060003000e0a0f01010d06000400100a11010112000c0f000001b617ab0e000000051311140e100f110506070003040815090a161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "5vtZVtmS4CN91nC87FpFDjRzRfk4zCjbFyK9GSpVZhiN1CaCBFDWmDhLEz9AYb56nggMhAuDzrrfbKYKMmt8KkDk",
+      "spend": 200000000,
+      "tips": [
+        [
+          "noz6uoYCDijhu1V7cutCpwxNiSovEwLdRHPwmgCGDNo",
+          1000000
+        ]
+      ]
+    },
+    {
+      "bytes": 975,
+      "deadline": 63000000001,
+      "fan": [
+        "helius-swqos"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "6LbMJnnoiZTu29m6Tbmaz9yGHYcuD2En9Eeqc2YL2KUr",
+              false,
+              true
+            ],
+            [
+              "SysvarRecentB1ockHashes11111111111111111111",
+              false,
+              false
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ]
+          ],
+          "d": "04000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5VY91ws6B2hMmBFRsXkoAAdsPHBJwRfBht4DXox3xkwn",
+              false,
+              true
+            ]
+          ],
+          "d": "02000000400d030000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02c0d40100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "nonce_variant_1",
+      "raw": "01570b349dd858509cde861f66c661eb19f027cf9147ddc076bf35f67e5dc330d41f049cf1c104eab6bd2cb8a4ad694984f25652c36273ad04119953a6f6d796038001000d17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873674f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f42be37ec3a9fac5a12b7505280cff6ff422a8dad5031e7e7bb5853617f7a000d492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c869000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea94000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c644e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e090a03010b0004040000000a0200020c02000000400d0300000000000c000502c0d401000c000903c0c62d00000000000d060003000e0a0f01010d06000400100a11010112000c0f000001b617ab0e000000051311140e100f110506070003040815090a161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "2jwKFaAmuttrDJ3FnYL6YVLHNDVUs7nYy4UNCuj1q5SHBYscBx4ZW4SK8L2knkdTk7enFn5UYoneUDQtjnnuiHtn",
+      "spend": 200000000,
+      "tips": [
+        [
+          "5VY91ws6B2hMmBFRsXkoAAdsPHBJwRfBht4DXox3xkwn",
+          200000
+        ]
+      ]
+    },
+    {
+      "bytes": 975,
+      "deadline": 63000000001,
+      "fan": [
+        "0slot"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "6LbMJnnoiZTu29m6Tbmaz9yGHYcuD2En9Eeqc2YL2KUr",
+              false,
+              true
+            ],
+            [
+              "SysvarRecentB1ockHashes11111111111111111111",
+              false,
+              false
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ]
+          ],
+          "d": "04000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "8mR3wB1nh4D6J9RUCugxUpc6ya8w38LPxZ3ZjcBhgzws",
+              false,
+              true
+            ]
+          ],
+          "d": "0200000040420f0000000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02c0d40100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "nonce_variant_2",
+      "raw": "0177d45c0a8704f752080dcc0a8f9cb28af700f9dae0bd9e1c763d3f9ea5a73b78bc4f3e6d52b9f0a046fd58e1e1efadd2253f33b7284289439866e57a68c5140b8001000d17a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873674f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f73628ee4219930b05fc5820d20f322ab25b267263190ba099eb4585746eb980a492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c869000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea94000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c644e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e090a03010b0004040000000a0200020c0200000040420f00000000000c000502c0d401000c000903c0c62d00000000000d060003000e0a0f01010d06000400100a11010112000c0f000001b617ab0e000000051311140e100f110506070003040815090a161319e1f7501ed5b3848800c2eb0b00000000eb79018601000000000c0005040000000100",
+      "sig": "3PxPfgMTWfU8WoxK9SJKN2VtoAZ87CpoiccugquySrtavaWpm2VnQH9Wg8UXhtDhMgrfEkuXKeRDW5muYcFyAd5k",
+      "spend": 200000000,
+      "tips": [
+        [
+          "8mR3wB1nh4D6J9RUCugxUpc6ya8w38LPxZ3ZjcBhgzws",
+          1000000
+        ]
+      ]
+    },
+    {
+      "bytes": 926,
+      "deadline": 63000000001,
+      "fan": [
+        "staked-rpc"
+      ],
+      "ixs": [
+        {
+          "a": [
+            [
+              "6LbMJnnoiZTu29m6Tbmaz9yGHYcuD2En9Eeqc2YL2KUr",
+              false,
+              true
+            ],
+            [
+              "SysvarRecentB1ockHashes11111111111111111111",
+              false,
+              false
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ]
+          ],
+          "d": "04000000",
+          "p": "11111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "02c0d40100",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [],
+          "d": "03c0c62d0000000000",
+          "p": "ComputeBudget111111111111111111111111111111"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ]
+          ],
+          "d": "01",
+          "p": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+        },
+        {
+          "a": [],
+          "d": "0f000001b617ab0e00000005",
+          "p": "L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"
+        },
+        {
+          "a": [
+            [
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              false,
+              false
+            ],
+            [
+              "7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump",
+              false,
+              false
+            ],
+            [
+              "So11111111111111111111111111111111111111112",
+              false,
+              false
+            ],
+            [
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              false,
+              false
+            ],
+            [
+              "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+              false,
+              false
+            ],
+            [
+              "2HsrtwTMpLGqdXb9W2JXa6Cta6dD4y8rMjqoALaK33BJ",
+              false,
+              true
+            ],
+            [
+              "E7Ybq8JpT5rCsAcGxLVmGZrCPW6T18U1qFUybqPoKD2n",
+              false,
+              true
+            ],
+            [
+              "CV4d6vr7yLxFpuDWJ5dBtCMK2RA3rVj6ua5e4NSsJPsg",
+              false,
+              true
+            ],
+            [
+              "CJfRUQxyonG6B5mnztsNUqxknbFT89DJdrdrzV9F96mU",
+              true,
+              true
+            ],
+            [
+              "5vgdKfQeJc6knKWvgnHCDEAjBRVjm2Sw3mpbdUh2Aix3",
+              false,
+              true
+            ],
+            [
+              "6owNFCEL5bHTVcXeYJKV8YfXdHSGy7cDedFvA3pbwoxS",
+              false,
+              true
+            ],
+            [
+              "6AJCfwRA1db7YWp7fZMEa11z1s5jhrqmBQXPhxPZXMge",
+              false,
+              true
+            ],
+            [
+              "8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt",
+              false,
+              false
+            ],
+            [
+              "A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW",
+              false,
+              true
+            ],
+            [
+              "11111111111111111111111111111111",
+              false,
+              false
+            ],
+            [
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              false,
+              false
+            ],
+            [
+              "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+              false,
+              false
+            ]
+          ],
+          "d": "e1f7501ed5b3848800c2eb0b00000000eb7901860100000000",
+          "p": "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"
+        },
+        {
+          "a": [],
+          "d": "0400000001",
+          "p": "ComputeBudget111111111111111111111111111111"
+        }
+      ],
+      "min_out": 6543210987,
+      "name": "nonce_variant_3",
+      "raw": "010438c69cdaabab347424a04b96b05d4553e4900f5247c36b85298b8161734eabafcd7ee2fa28c6ec36cb783128a052102ad9589f5e6aa89891e9f8f6e4d95d008001000d16a7f6dfaf8f38b89ba8ce649b594f91e4d01fdc57f9c9493df43b5e50a99873674f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f4f492f560bae025ce42c3ee8bc1626e7c8075e4cf0be28377168e31b0e53a68b7456509fbef12fed03954bd1d648c6daf2a98c732284300c96b62210b4c03945f7132e7cddc663c41f917c85528d7011005df580ebff90373e95bb746939f5c0edc2d5254d5238353e8b6ab9c9fae82ef62301f502f8433fb3e60e37e67313e887aaa0ea2df046053d625dc0db80a5ef11cfbe02fdd6dd0df7bc880a01c6ad76bb4cac1c8520be7157b1bfb29674a55b384bbe22cac65a2755f2e7faba9d97e7fb8770157eebeb678a655db99b37f6b1326c7657db90cfb8a87abef8c7b6f2c869000000000000000000000000000000000000000000000000000000000000000006a7d517192c568ee08a845f73d29788cf035c3145b21ab344d8062ea94000000306466fe5211732ffecadba72c39be7bc8ce5bbc5f7126b2c439b3a400000008c97258f4e2489f1bb3d1029148e0d830b5a1399daff1084048e7bd8dbe9f859651936ace572af3c4c15df61c69cfd00e039924c66eb67cff88df3b6b301108f06ddf6e1ee758fde18425dbce46ccddab61afc4d83b90d27febdf928d8a18bfc069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f0000000000106ddf6e1d765a193d9cbe146ceeb79ac1cb485ed5f5b37913a8cf5857eff00a904dfad7962ffb1dd925d0a9fb5e6d00ce6195ba8bb3a91fd07ef9860c5e97bb80156e0f693665acf44db1568bf175baa5189cb97f5d2ff3b655d2bb6fd6d18b03a865e69ee0f5480cabcf66357e4dc2f18d58d45c1ea7489fb3723d9793c72a66f9ab4a4f1958dc0a9c94c3fb72c07995843eda485e3a24f10c69399f819940facf136eb01fc1c4e883d23c8b5844ab59a37f66add57c5e9ac3b53e059d35c644e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e080903010a0004040000000b000502c0d401000b000903c0c62d00000000000c060002000d090e01010c060003000f0910010111000c0f000001b617ab0e000000051211130d0f0e1004050600020307140809151219e1f7501ed5b3848800c2eb0b00000000eb79018601000000000b0005040000000100",
+      "sig": "5twoXh8XGCfYS8SrWCJamg7XvtoMwHkce428xVR7DzBjUPyxF6Ng8acgQ3SkT3ds2fRgEPVnJwzpqcNoVqmN4Vu",
+      "spend": 200000000,
+      "tips": []
+    }
+  ],
+  "engine": "dip62s 48ec9f3f",
+  "golden": "golden_reactive.json",
+  "note": "dip63 golden fixture: the exact dip62s send bytes; never regenerate on a later commit"
+}
