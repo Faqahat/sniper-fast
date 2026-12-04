@@ -45,6 +45,8 @@ pub mod poolrefresh;
 pub mod presend;
 pub mod presend_live;
 pub mod presend_quiet;
+// dip63: the lean try shape (pure; nothing sends it until a later dip63 part wires the "lean" send profiles)
+pub mod presend_lean;
 // dip52 PRE-DL7 v1: the frozen holder-dump arm rule (pure; the engine wrapper is src/bin/snipe_engine/ps52_predl7.rs)
 pub mod predl7;
 pub mod predl7m;

@@ -197,11 +197,18 @@ pub fn check_of(n: u32) -> &'static str { if n % 2 == 1 { "amount" } else { "clo
 /// roles after it move by one); every other window (`w` None, or sent unguarded): nothing is touched
 #[inline]
 pub fn add_holder(w: Option<&Pd7W>, n: u32, ixs: &mut Vec<build::Ix>, roles: &mut pl::Roles) {
-    let Some((acct, ceiling)) = w.and_then(|x| x.hold) else { return };
+    let Some(ix) = holder_ix(w, n) else { return };
     let Some(g) = roles.guard else { return };
-    let data = if check_of(n) == "amount" { p7::lh_token_amount_le(ceiling).to_vec() } else { p7::lh_account_closed().to_vec() };
-    ixs.insert(g as usize + 1, build::Ix { program: *LIGHTHOUSE, accounts: vec![build::Meta { key: acct, signer: false, writable: false }], data });
+    ixs.insert(g as usize + 1, ix);
     for r in [&mut roles.ata, &mut roles.buy, &mut roles.tip] { if let Some(i) = r.as_mut() { if *i > g { *i += 1; } } }
+}
+
+/// dip63: the holder check instruction try `n` of a predl7-family window carries (add_holder's; the lean shape places it itself,
+/// presend_lean::lean_attempt_ixs's `hold`); None: not such a window / sent unguarded
+pub fn holder_ix(w: Option<&Pd7W>, n: u32) -> Option<build::Ix> {
+    let (acct, ceiling) = w.and_then(|x| x.hold)?;
+    let data = if check_of(n) == "amount" { p7::lh_token_amount_le(ceiling).to_vec() } else { p7::lh_account_closed().to_vec() };
+    Some(build::Ix { program: *LIGHTHOUSE, accounts: vec![build::Meta { key: acct, signer: false, writable: false }], data })
 }
 
 /// a landed predl7 try that failed at its holder check (the instruction after the guard): its result. None: not that
