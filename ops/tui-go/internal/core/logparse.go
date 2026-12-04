@@ -60,7 +60,7 @@ var (
 var important = []string{"PRESEND LIVE FILL", "PRESEND LIVE EXIT", "PRESEND LIVE REALIZED", "REALIZED mint=", "DIP FIRE",
 	"DIP BUY", "DIP EXIT", "KILL", "SIGNAL", "STOPPED", "END CHECK", "QUIET", "START BALANCE", "DIP LIVE |", "=== DIP DONE",
 	"Error", "panicked", "UNHEALTHY", "UNSOLD", "SELL-FAIL", "SELL-GIVE", "SELL-STUCK", "refused", "DIP PRESEND LIVE",
-	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY", "REGULAR LIVE BUDGET"}
+	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY", "REGULAR LIVE BUDGET", "LR1 BUDGET", "LR1 PROBE FILLED", "DIP LR1 FIRE"}
 
 // pyFloat is Python's float() on a regex-matched number ("1.", ".5" ok; "." or "1.2.3" raise).
 func pyFloat(s string) (float64, bool) {
@@ -249,6 +249,9 @@ func (M *Model) logLine(s string) {
 		tgt = &M.lpend
 	}
 	S := M.lcur()
+	if (c0 == 'P' || c0 == 'L') && M.d62sLine(S, st) { // dip62s
+		return
+	}
 	if c0 == 'R' {
 		if strings.HasPrefix(st, "RUNTIME lag") {
 			if m := rxRT.FindStringSubmatch(st); m != nil {
