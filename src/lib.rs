@@ -79,6 +79,8 @@ pub mod rec;
 pub mod replay;
 pub mod rpc;
 pub mod runtime;
+// dip63: the send profile file (pure: parse / validate / ladders / lane plans / A/B cells; src/bin/snipe_engine/sendctl.rs reads it)
+pub mod sendprof;
 #[cfg(test)]
 mod scenarios;
 pub mod send;
