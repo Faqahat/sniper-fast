@@ -252,6 +252,9 @@ func (M *Model) logLine(s string) {
 	if (c0 == 'P' || c0 == 'S' || c0 == '=') && M.D52.d63Line(st, M.LogMin) { // dip63 (d63.go)
 		return
 	}
+	if (c0 == 'M' || c0 == 'D' || c0 == '=') && M.D52.d64Line(st, M.LogMin) { // dip64 (d64.go)
+		return
+	}
 	if (c0 == 'P' || c0 == 'L') && M.d62sLine(S, st) { // dip62s
 		return
 	}
