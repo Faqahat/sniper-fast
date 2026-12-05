@@ -67,6 +67,7 @@ impl Cnt63 {
         let mut g = self.m.lock().unwrap_or_else(|e| e.into_inner());
         match g.get_mut(key) { Some(v) => v[i] += n, None => { let mut v = [0u64; 5]; v[i] = n; g.insert(key.to_string(), v); } }
     }
+    #[allow(dead_code)]
     pub fn get(&self, key: &str, i: usize) -> u64 { self.m.lock().unwrap_or_else(|e| e.into_inner()).get(key).map_or(0, |v| v[i]) }
     pub fn is_empty(&self) -> bool { self.m.lock().unwrap_or_else(|e| e.into_inner()).is_empty() }
     pub fn json(&self) -> serde_json::Value {

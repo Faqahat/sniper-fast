@@ -2816,7 +2816,7 @@ pub enum Cmd {
     /// a CONFIRMED read of our token account of `mint` from a node at slot >= `min_slot`; `n` = reads of it so far
     Read { mint: Pk, min_slot: u64, why: Why, n: u32 },
     /// dip63: a lean window's setup tx's RPC status poll (the answer: PsMsg::Setup63)
-    Setup63 { w: u64, sig: [u8; 64], deadline: u64 },
+    Setup63 { #[allow(dead_code)] w: u64, sig: [u8; 64], deadline: u64 },
     /// close our (confirmed empty) token account of `mint`: the rent back
     Close { mint: Pk },
     /// a position's realized P&L from its transactions: every buy (sig, cost estimate when not found) and every sell

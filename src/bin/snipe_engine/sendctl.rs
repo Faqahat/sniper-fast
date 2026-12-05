@@ -41,6 +41,7 @@ pub const AB_MAX: usize = 8;
 pub const WIRED: bool = true;
 const HIST: usize = 20;
 
+#[allow(dead_code)]
 pub fn arm_ix(name: &str) -> Option<usize> { ARMS.iter().position(|a| *a == name) }
 
 /// dip63 part 2: an arm as the senders name it (ARMS' order). A new pre-send arm kind picks its profile with
@@ -76,6 +77,7 @@ impl Assign {
 
 /// THE SNAPSHOT the senders will read: the profile file in force and each arm's assignment (every name in it is in `file`)
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub struct SendState { pub file: Arc<ProfileFile>, pub path: String, pub assign: [Assign; NARMS], pub version: u64 }
 impl SendState {
     pub fn base() -> SendState { SendState { file: Arc::new(ProfileFile::empty()), path: PROFILES_DEF.into(), assign: std::array::from_fn(|_| Assign::Base), version: 0 }
