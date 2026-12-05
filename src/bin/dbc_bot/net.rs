@@ -200,7 +200,7 @@ async fn ytx_once(c: &Ctx, slots: bool) -> Result<()> {
 /// if that does not help either, the bot goes back to asking for them
 pub async fn feed_loop(spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>) {
     let c = Ctx { spec, out, st, got: AtomicU64::new(0), streaming: AtomicBool::new(false) };
-    let (mut backoff, mut slots, mut dry) = (1u64, c.spec.slots, 0u32);
+    let (mut backoff, mut slots, mut dry, mut switched) = (1u64, c.spec.slots, 0u32, false);
     loop {
         if STOP.load(Ordering::Relaxed) { return; }
         let start = now_ns();
@@ -222,7 +222,10 @@ pub async fn feed_loop(spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>) {
         if dry >= 2 && c.spec.slots && c.spec.kind != FeedKind::Entries {
             slots = !slots;
             dry = 0;
-            note = format!("{text}; two connections delivered nothing: next try {} slot statuses", if slots { "WITH" } else { "WITHOUT" });
+            // the first switch is always logged (the core lets "slot statuses" lines through); later ones at the usual rate
+            note = if !switched { format!("{text}; two connections delivered nothing: next try WITHOUT slot statuses (it goes on trying both ways)") }
+                else { format!("{text}; still nothing: next try {} the slot-status filter", if slots { "with" } else { "without" }) };
+            switched = true;
         }
         c.send(Msg::FeedNote { feed: c.spec.id, fault: true, text: note });
         if now_ns().saturating_sub(start) > 60_000_000_000 { backoff = 1; }
