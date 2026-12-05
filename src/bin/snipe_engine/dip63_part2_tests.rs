@@ -39,6 +39,8 @@ fn snap(lanes: &[LaneInfo], set: &[(ArmK, sct::Assign)], version: u64) -> Arc<Se
     let f = arbx::sendprof::parse(PROFILES.as_bytes(), lanes).unwrap();
     let mut s = SendState::base();
     s.file = Arc::new(f);
+    // dip63 part 3: the lean interlock open (these tests assume the lead's simulation of the lean shape passed)
+    s.lean_ok = true;
     for (a, x) in set { s.assign[*a as usize] = x.clone(); }
     s.version = version;
     Arc::new(s)
@@ -277,7 +279,7 @@ async fn dip63_ab_cell_resolved_once_and_held() {
     assert_eq!(arm_k(&wp), None, "an arm-time probe window is always base");
     // HELD: a non-base key at the run's FIRST read leaves the published snapshot all-base, so the sender keeps every window on base
     let mut ctl = sct::SendCtl::new(Some("ctl.json".into()), lanes.clone(), false);
-    let _ = ctl.tick(Some(sct::ctl_parse(br#"{"send_t2": "carp", "send_devx_ab": ["base", "lean6"]}"#)), "ctl.json", &mut |_p: &str| {
+    let _ = ctl.tick(Some(sct::ctl_parse(br#"{"send_t2": "carp", "send_devx_ab": ["base", "lean6"], "send_lean_ok": true}"#)), "ctl.json", &mut |_p: &str| {
         (Some(std::time::UNIX_EPOCH + Duration::from_secs(1)), move |_p: &str| sct::FileRead::Bytes(PROFILES.as_bytes().to_vec()))
     });
     assert!(ctl.held_one[ArmK::T2 as usize] && ctl.held_ab[ArmK::Devx as usize] && ctl.snap.all_base());
@@ -585,7 +587,7 @@ async fn dip63_reactive_profile_fan_and_one_signature() {
     // LR1's A/B by the mint: cell 0 = base (today's buy, tagged), cell 1 = the profile
     let mut seen = [false; 2];
     for i in 0..64u8 {
-        // (FNV-1a's multiplier is odd: % 2 = the parity of the key's odd bytes; real mints are random bytes)
+        // (dip63 part 3: splitmix64 over FNV-1a: cells mixed, not the parity of the key's odd bytes)
         let mut m = [0x22u8; 32]; m[0] = i;
         let x = sct::reactive_in(&s, ArmK::Lr1, &m, &paths.list).unwrap();
         let c = arbx::sendprof::ab_cell(&m, 2);

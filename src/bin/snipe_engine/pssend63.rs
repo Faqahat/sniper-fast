@@ -215,6 +215,8 @@ impl Snd63 {
             self.snap = s;
         }
     }
+    /// dip63 part 3: "send_lean_ok" in the snapshot in force (false: no lean intent / setup goes out)
+    pub fn lean_ok(&self) -> bool { self.snap.lean_ok }
     /// anything to do this pass (a non-base snapshot or windows resolved earlier)
     pub fn active(&self) -> bool { !self.snap.all_base() || !self.wins.is_empty() || self.pin }
     pub fn begin(&mut self) { self.seen.clear(); }
@@ -355,6 +357,8 @@ pub(super) fn send_setup(sh: &Shared, sc: &SCfg, s63: &mut Snd63, out: &crossbea
     if send_gate(sh, sc.cfg.one_position, w.spend).is_some() { return; }
     let Some(x) = s63.wins.get(&w.id) else { return };
     let Some(p) = x.prof.clone() else { return };
+    // dip63 part 3: THE LEAN INTERLOCK: no setup while "send_lean_ok" is not true (the window's lean intents are not sent either)
+    if !s63.lean_ok() { if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_done = true; if let Some(c) = &x.lean { c.st.store(LEAN_OFF, Ordering::Release); } } return; }
     let (arm, cell, file, name) = (x.arm, x.cell, x.file, x.name.clone());
     let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { return };
     if bh_age > Duration::from_secs(20) { return; }
@@ -410,10 +414,13 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
                    body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) {
     let w = x.w;
     let slot = x.slot;
+    let lean_ok = s63.lean_ok();
     let Some(spw) = s63.wins.get_mut(&w.id) else { return };
     let Some(p) = spw.prof.clone() else { return };
     let (arm, cell, file, name) = (spw.arm, spw.cell, spw.file, spw.name.clone());
     let key = cnt_key(arm, &name, cell);
+    // dip63 part 3: THE LEAN INTERLOCK: a window that resolved a lean profile sends nothing while "send_lean_ok" is not true
+    if p.shape == Shape::Lean && !lean_ok { skip_w(sh, w, "sp_lean_off"); return; }
     if spw.slot != slot { spw.slot = slot; spw.j = 0; }
     if spw.first.is_none() { spw.first = Some(slot); }
     let j = spw.j;

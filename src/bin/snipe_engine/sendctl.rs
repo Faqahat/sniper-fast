@@ -24,6 +24,11 @@
 // the window (resolve(.., arm, window id)); the reactive fire (dipmode.rs fire_exec) resolves per buy (resolve(.., regular | lr1, mint)).
 // "send_wf1" takes only "base": WF1 builds its own transaction (its guard first with the watched-wallet slices, v1 / legacy format),
 // so a profile could not shape it; a non-base value is REFUSED (the old value stays).
+// dip63 PART 3 (the lean interlock, part 2's review): "send_lean_ok": true | false (absent = false). Until it is true every profile with
+// shape "lean" (and with it the lean window's v3 + marker tries) is REFUSED for every arm ("... REFUSED (profile "x" has the lean shape
+// ...)"), because the lean shape's on-chain checks are not simulated yet (PART1.md section 3); written false while a lean profile is in
+// force, that arm goes back to base (the same REFUSED line says so) and the sender sends no more lean intent / setup on a window that
+// resolved a lean profile earlier (the snapshot's lean_ok; not sent "sp_lean_off").
 use super::pslive::ps55_mh1::Kv;
 use super::*;
 use arbx::sendprof::{self as sp, LaneInfo, Profile, ProfileFile, Use};
@@ -34,6 +39,8 @@ use std::sync::RwLock;
 pub const ARMS: [&str; 12] = ["t2", "rearm", "pd7", "split", "devx", "hm1", "mh1", "bt", "wf1", "pf1", "regular", "lr1"];
 pub const NARMS: usize = 12;
 pub const K_PROFILES: &str = "send_profiles";
+/// dip63 part 3: the lean interlock key
+pub const K_LEAN_OK: &str = "send_lean_ok";
 pub const PROFILES_DEF: &str = "/root/dip/send_profiles.json";
 pub const AB_MIN: usize = 2;
 pub const AB_MAX: usize = 8;
@@ -78,9 +85,11 @@ impl Assign {
 /// THE SNAPSHOT the senders will read: the profile file in force and each arm's assignment (every name in it is in `file`)
 #[derive(Clone, Debug)]
 #[allow(dead_code)]
-pub struct SendState { pub file: Arc<ProfileFile>, pub path: String, pub assign: [Assign; NARMS], pub version: u64 }
+pub struct SendState { pub file: Arc<ProfileFile>, pub path: String, pub assign: [Assign; NARMS], pub version: u64,
+    /// dip63 part 3: "send_lean_ok" in force (false: no lean profile is assigned, and the sender sends no lean intent / setup)
+    pub lean_ok: bool }
 impl SendState {
-    pub fn base() -> SendState { SendState { file: Arc::new(ProfileFile::empty()), path: PROFILES_DEF.into(), assign: std::array::from_fn(|_| Assign::Base), version: 0 }
+    pub fn base() -> SendState { SendState { file: Arc::new(ProfileFile::empty()), path: PROFILES_DEF.into(), assign: std::array::from_fn(|_| Assign::Base), version: 0, lean_ok: false }
     }
     pub fn all_base(&self) -> bool { self.assign.iter().all(|a| *a == Assign::Base) }
 }
@@ -153,7 +162,7 @@ fn publish(s: Arc<SendState>) {
 
 // ---- the keys ----------------------------------------------------------------------------------------------------------------------
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub path: Kv<String>, pub one: Vec<Kv<String>>, pub ab: Vec<Kv<Vec<String>>>, pub errs: Vec<(String, String)>, pub any: bool }
+pub struct Ctl { pub path: Kv<String>, pub one: Vec<Kv<String>>, pub ab: Vec<Kv<Vec<String>>>, pub lean_ok: Kv<bool>, pub errs: Vec<(String, String)>, pub any: bool }
 
 fn name_or_base(s: &str) -> bool { s == sp::BASE || sp::name_ok(s) }
 /// the control file's send keys (pure). Err: not a JSON object (nothing changes)
@@ -165,6 +174,10 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
     let path = match get(K_PROFILES) {
         None => Kv::Absent,
         Some(x) => match x.as_str().map(str::trim).filter(|s| !s.is_empty()) { Some(s) => Kv::Val(s.to_string()), None => { errs.push((K_PROFILES.to_string(), format!("\"{K_PROFILES}\": {x} (a file path)"))); Kv::Bad } },
+    };
+    let lean_ok = match get(K_LEAN_OK) {
+        None => Kv::Absent,
+        Some(x) => match x.as_bool() { Some(b) => Kv::Val(b), None => { errs.push((K_LEAN_OK.to_string(), format!("\"{K_LEAN_OK}\": {x} (true | false)"))); Kv::Bad } },
     };
     let mut one = Vec::with_capacity(NARMS);
     let mut ab = Vec::with_capacity(NARMS);
@@ -188,8 +201,8 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
             }
         });
     }
-    let any = get(K_PROFILES).is_some() || (0..NARMS).any(|i| get(&key_one(i)).is_some() || get(&key_ab(i)).is_some());
-    Ok(Ctl { path, one, ab, errs, any })
+    let any = get(K_PROFILES).is_some() || get(K_LEAN_OK).is_some() || (0..NARMS).any(|i| get(&key_one(i)).is_some() || get(&key_ab(i)).is_some());
+    Ok(Ctl { path, one, ab, lean_ok, errs, any })
 }
 
 /// one output: a record for the dip log and a line for the terminal
@@ -220,6 +233,8 @@ pub struct SendCtl {
     pub held_one: [bool; NARMS], pub held_ab: [bool; NARMS],
     /// a send key was in the control file (from then on the status line / run_end carry the block)
     pub used: bool,
+    /// dip63 part 3: "send_lean_ok" in force, and what an ABSENT key means (false in a run; the assignment tests set true)
+    pub lean_ok: bool, pub lean_default: bool,
     pub loads: u64, pub file_errors: u64, pub ctl_changes: u64, pub ctl_errors: u64,
     pub hist: VecDeque<String>,
     pub snap: Arc<SendState>,
@@ -231,7 +246,7 @@ impl SendCtl {
     pub fn new(ctl: Option<String>, lanes: Vec<LaneInfo>, global: bool) -> SendCtl {
         SendCtl { ctl: ctl.map(|p| (p, None, Instant::now())), first_done: false, lanes, path: PROFILES_DEF.into(), file: Arc::new(ProfileFile::empty()), file_at: None, pending: None,
             pending_why: None, file_err: None, want_one: Default::default(), want_ab: Default::default(), one: Default::default(), ab: Default::default(), held_one: [false; NARMS],
-            held_ab: [false; NARMS], used: false, loads: 0, file_errors: 0, ctl_changes: 0, ctl_errors: 0, hist: VecDeque::new(), snap: Arc::new(SendState::base()), global }
+            held_ab: [false; NARMS], used: false, lean_ok: false, lean_default: false, loads: 0, file_errors: 0, ctl_changes: 0, ctl_errors: 0, hist: VecDeque::new(), snap: Arc::new(SendState::base()), global }
     }
 
     /// the run's lanes from its [[send]] entries: enabled = enabled in the TOML and built (`built(name)`); "-ps" names are pre-send
@@ -246,7 +261,7 @@ impl SendCtl {
 
     /// every key's value in force (the change records' order)
     pub fn state(&self) -> Vec<(String, serde_json::Value)> {
-        let mut v = vec![(K_PROFILES.to_string(), self.path.clone().into())];
+        let mut v = vec![(K_PROFILES.to_string(), self.path.clone().into()), (K_LEAN_OK.to_string(), self.lean_ok.into())];
         for i in 0..NARMS {
             v.push((key_one(i), self.one[i].clone().unwrap_or_else(|| sp::BASE.into()).into()));
             v.push((key_ab(i), self.ab[i].clone().map_or(serde_json::Value::Null, |l| l.into())));
@@ -288,6 +303,7 @@ impl SendCtl {
                     line: format!("  PRESEND LIVE LEDGER MODES dip63: \"{k}\" REFUSED ({e}): the old value stays") });
             }
             self.path = match &c.path { Kv::Absent => PROFILES_DEF.into(), Kv::Val(p) => p.clone(), Kv::Bad => self.path.clone() };
+            self.lean_ok = match c.lean_ok { Kv::Absent => self.lean_default, Kv::Val(b) => b, Kv::Bad => self.lean_ok };
             for i in 0..NARMS {
                 // the hold (as lr1ctl's): a non-base value at the first read stays base until the key reads absent / "base"
                 match &c.one[i] {
@@ -377,9 +393,9 @@ impl SendCtl {
                     else { " [dip63 part 1: no sender reads the profiles yet: every arm still sends on its dip62s path]" }) });
         }
         // the snapshot (only when it moved)
-        let moved = self.file.id != was_id || installed || (0..NARMS).any(|i| self.assign(i) != was_assign[i]);
+        let moved = self.file.id != was_id || installed || (0..NARMS).any(|i| self.assign(i) != was_assign[i]) || self.lean_ok != self.snap.lean_ok;
         if moved {
-            let s = Arc::new(SendState { file: self.file.clone(), path: self.path.clone(), assign: std::array::from_fn(|i| self.assign(i)), version: self.snap.version + 1 });
+            let s = Arc::new(SendState { file: self.file.clone(), path: self.path.clone(), assign: std::array::from_fn(|i| self.assign(i)), version: self.snap.version + 1, lean_ok: self.lean_ok });
             self.snap = s.clone();
             if self.global { publish(s); }
         }
@@ -396,6 +412,8 @@ impl SendCtl {
             let Some(p) = f.get(n) else { return Err(format!("no profile \"{n}\" in the profile file {} (id {})", self.path, &f.id_hex()[..8])) };
             let want = if reactive(i) { Use::Reactive } else { Use::Presend };
             if p.use_ != want { return Err(format!("profile \"{n}\" is a {} profile; send_{} takes {} profiles", p.use_.s(), ARMS[i], want.s())); }
+            // dip63 part 3: THE LEAN INTERLOCK
+            if p.shape == sp::Shape::Lean && !self.lean_ok { return Err(lean_refused(n)); }
             Ok(())
         };
         let mut one = self.one.clone();
@@ -409,7 +427,14 @@ impl SendCtl {
                 None => ab[i] = None,
                 Some(l) => match l.iter().try_for_each(|n| ok(i, n)) { Ok(()) => ab[i] = Some(l.clone()), Err(e) => rf.push((key_ab(i), e)) },
             }
+            // a lean profile left in force while send_lean_ok is not true: that arm goes back to base (never "the old value stays")
+            if !self.lean_ok {
+                let lean = |n: &str| f.get(n).is_some_and(|p| p.shape == sp::Shape::Lean);
+                if one[i].as_deref().is_some_and(lean) { let n = one[i].take().unwrap_or_default(); rf.push((key_one(i), format!("{}; send_{} is on base now", lean_refused(&n), ARMS[i]))); }
+                if ab[i].as_ref().is_some_and(|v| v.iter().any(|n| lean(n))) { ab[i] = None; rf.push((key_ab(i), format!("{}; send_{}_ab is off (base) now", lean_refused("lean"), ARMS[i]))); }
+            }
         }
+        rf.dedup();
         (one, ab, rf)
     }
 
@@ -439,7 +464,7 @@ impl SendCtl {
         (self.used || !self.file.profiles.is_empty()).then(|| serde_json::json!({"path": self.path, "id": self.file.id_hex(), "names": self.file.names(),
             "assign": serde_json::Value::Object((0..NARMS).map(|i| (ARMS[i].to_string(), self.assign(i).json())).collect()),
             "held": (0..NARMS).filter(|i| self.held_one[*i] || self.held_ab[*i]).map(|i| ARMS[i]).collect::<Vec<_>>(), "loads": self.loads, "file_errors": self.file_errors,
-            "file_err": self.file_err, "ctl_changes": self.ctl_changes, "ctl_errors": self.ctl_errors, "hist": self.hist, "wired": WIRED,
+            "file_err": self.file_err, "lean_ok": self.lean_ok, "ctl_changes": self.ctl_changes, "ctl_errors": self.ctl_errors, "hist": self.hist, "wired": WIRED,
             "counts": super::pslive::pssend63::CNT.json()}))
     }
 }
@@ -452,6 +477,11 @@ fn cnt_part() -> String {
 
 /// a [[send]] kind's TOML name ("helius", "jito-bundle", "0slot", ...)
 pub fn kind_name(k: arbx::config::SendKind) -> String { serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default() }
+
+/// the lean interlock's refusal text
+pub fn lean_refused(n: &str) -> String {
+    format!("profile \"{n}\" has the lean shape: lean profiles are refused until \"{K_LEAN_OK}\": true (the lean shape's on-chain checks are not simulated yet: PART1.md section 3)")
+}
 
 fn held_out(key: &str, val: &str, path: &str, now: u64) -> Out {
     Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": key, "err": "held", "kept": sp::BASE, "path": path, "dip63": true, "t": now}),
@@ -481,7 +511,9 @@ mod tests {
     /// a SendCtl on an in-memory profile file: `file` = the bytes now (None = missing), `mt` = its "mtime" (moves = re-read)
     struct T { s: SendCtl, file: Option<String>, mt: u64, outs: Vec<Out> }
     impl T {
-        fn new() -> T { T { s: SendCtl::new(Some("ctl.json".into()), lanes(), false), file: Some(FILE1.into()), mt: 1, outs: Vec::new() } }
+        /// dip63 part 3: an absent "send_lean_ok" reads true here (these tests are about the assignments; the lean interlock has its
+        /// own test, sendctl_lean_interlock, with the run's default false)
+        fn new() -> T { let mut s = SendCtl::new(Some("ctl.json".into()), lanes(), false); s.lean_default = true; s.lean_ok = true; T { s, file: Some(FILE1.into()), mt: 1, outs: Vec::new() } }
         fn keys(&mut self, j: &str) -> Vec<Out> { self.round(Some(ctl_parse(j.as_bytes()))) }
         fn round(&mut self, got: Option<std::result::Result<Ctl, String>>) -> Vec<Out> {
             let (file, mt) = (self.file.clone(), self.mt);
@@ -494,6 +526,45 @@ mod tests {
         }
         fn set_file(&mut self, f: Option<&str>) { self.file = f.map(String::from); self.mt += 1; }
         fn lines(o: &[Out]) -> Vec<String> { o.iter().map(|x| x.line.clone()).collect() }
+    }
+
+    /// dip63 part 3: THE LEAN INTERLOCK: until "send_lean_ok" is true a lean profile is refused for every arm (single and A/B); written
+    /// false while one is in force, that arm goes back to base; v3 profiles never need it; the snapshot carries it for the sender
+    #[test]
+    fn sendctl_lean_interlock() {
+        let mut t = T::new();
+        t.s.lean_default = false; t.s.lean_ok = false;
+        let raw = |t: &mut T, j: &str| t.round(Some(ctl_parse(j.as_bytes())));
+        raw(&mut t, "{}");
+        assert!(!t.s.lean_ok && !t.s.snap.lean_ok);
+        let o = raw(&mut t, r#"{"send_t2": "lean12", "send_pf1_ab": ["pf1_base", "lean12"], "send_rearm": "pf1_base"}"#);
+        let l = T::lines(&o);
+        assert!(l.iter().any(|x| x.contains("\"send_t2\" REFUSED (profile \"lean12\" has the lean shape: lean profiles are refused until \"send_lean_ok\": true")), "{l:?}");
+        assert!(l.iter().any(|x| x.contains("\"send_pf1_ab\" REFUSED (profile \"lean12\" has the lean shape")), "{l:?}");
+        assert_eq!((t.s.assign(0), t.s.assign(9), t.s.assign(1)), (Assign::Base, Assign::Base, Assign::One("pf1_base".into())), "a v3 profile needs no interlock");
+        // open: the lean profiles apply
+        let o = raw(&mut t, r#"{"send_t2": "lean12", "send_pf1_ab": ["pf1_base", "lean12"], "send_rearm": "pf1_base", "send_lean_ok": true}"#);
+        assert!(T::lines(&o).iter().any(|x| x.contains("send_lean_ok false -> true")), "{:?}", T::lines(&o));
+        assert_eq!((t.s.assign(0), t.s.assign(9)), (Assign::One("lean12".into()), Assign::Ab(vec!["pf1_base".into(), "lean12".into()])));
+        assert!(t.s.snap.lean_ok && resolve(&t.s.snap, ArmK::T2, &1u64.to_le_bytes()).is_some());
+        // closed again (false, or the key removed): both arms back to base, said as a refusal
+        let o = raw(&mut t, r#"{"send_t2": "lean12", "send_pf1_ab": ["pf1_base", "lean12"], "send_rearm": "pf1_base", "send_lean_ok": false}"#);
+        let l = T::lines(&o);
+        assert!(l.iter().any(|x| x.contains("\"send_t2\" REFUSED") && x.contains("send_t2 is on base now")), "{l:?}");
+        assert!(l.iter().any(|x| x.contains("\"send_pf1_ab\" REFUSED") && x.contains("send_pf1_ab is off (base) now")), "{l:?}");
+        assert_eq!((t.s.assign(0), t.s.assign(9), t.s.assign(1)), (Assign::Base, Assign::Base, Assign::One("pf1_base".into())));
+        assert!(!t.s.snap.lean_ok && t.s.snap.all_base() == false);
+        assert!(resolve(&t.s.snap, ArmK::T2, &1u64.to_le_bytes()).is_none());
+        // a bad value: refused, the value in force stays (false)
+        let o = raw(&mut t, r#"{"send_lean_ok": "yes"}"#);
+        assert!(T::lines(&o)[0].contains("\"send_lean_ok\" REFUSED (\"send_lean_ok\": \"yes\" (true | false))"), "{:?}", T::lines(&o));
+        assert!(!t.s.lean_ok);
+        // a profile file whose v3 profile turns lean while assigned and the interlock closed: refused like a key
+        raw(&mut t, r#"{"send_t2": "pf1_base"}"#);
+        assert_eq!(t.s.assign(0), Assign::One("pf1_base".into()));
+        t.set_file(Some(&FILE1.replace(r#""pf1_base": {"cu_limit""#, r#""pf1_base": {"shape": "lean", "cu_limit""#)));
+        raw(&mut t, r#"{"send_t2": "pf1_base"}"#);
+        assert_eq!(t.s.assign(0), Assign::Base, "the lean pf1_base is refused while the interlock is closed");
     }
 
     #[test]
