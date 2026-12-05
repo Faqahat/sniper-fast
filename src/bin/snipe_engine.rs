@@ -2740,12 +2740,35 @@ struct CuScope(Option<u64>);
 impl Drop for CuScope { fn drop(&mut self) { CU_OVR.with(|c| c.set(self.0)); } }
 fn cu_scope(c: Option<u64>) -> CuScope { let was = cu_ovr(); if c.is_some() { CU_OVR.with(|x| x.set(c)); } CuScope(was) }
 
+// dip63 part 2: a REACTIVE SEND PROFILE's buy (dipmode fire_exec): its CU limit and its per-lane tips, set around one synchronous prepare
+// on the event loop's thread exactly as cu_scope (None / empty: the run's --cu-limit and every lane's own tip, as before dip63). The
+// templates built under them are cached under their own key (fastfire::template).
+thread_local! {
+    static CU_LIM_OVR: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static TIP_OVR: std::cell::RefCell<Option<Vec<(String, u64)>>> = const { std::cell::RefCell::new(None) };
+}
+/// the CU limit override in force on this thread (None: the run's --cu-limit)
+fn cu_lim_ovr() -> Option<u32> { CU_LIM_OVR.with(|c| c.get()) }
+/// the per-lane tip overrides in force on this thread (None: every lane's own tip)
+fn tip_ovr() -> Option<Vec<(String, u64)>> { TIP_OVR.with(|c| c.borrow().clone()) }
+/// dip63: a reactive profile's CU limit and lane tips on this thread until the guard drops (None: nothing changes)
+#[must_use]
+struct SpScope(Option<u32>, Option<Vec<(String, u64)>>);
+impl Drop for SpScope { fn drop(&mut self) { CU_LIM_OVR.with(|c| c.set(self.0)); let t = self.1.take(); TIP_OVR.with(|c| *c.borrow_mut() = t); } }
+fn sp_scope(cu_limit: Option<u32>, tips: Option<Vec<(String, u64)>>) -> SpScope {
+    let was = SpScope(cu_lim_ovr(), tip_ovr());
+    if cu_limit.is_some() { CU_LIM_OVR.with(|x| x.set(cu_limit)); }
+    if tips.is_some() { TIP_OVR.with(|x| *x.borrow_mut() = tips); }
+    was
+}
+
 /// `build_buy_spend` with the C1 limit given (None: dip15's list; the tests build both)
 fn build_buy_spend_ll(user: Pk, launch: &Launch, nonce: Option<(Pk, Pk)>, spend: u64, min_out: u64, ll: Option<u32>) -> (Vec<build::Ix>, u64) {
     let plan = BuyPlan {
         spend_lamports: spend,
         min_tokens_out: min_out,
-        cu_limit: arg_u64("--cu-limit", 120_000) as u32,
+        // dip63: a reactive profile's own CU limit inside an sp_scope (None: --cu-limit, unchanged)
+        cu_limit: cu_lim_ovr().unwrap_or_else(|| arg_u64("--cu-limit", 120_000) as u32),
         // Priority fee default = 3,000,000 micro-lamports. MEASURED (2026-10-14): this lands us at ~1.02x the floor
         // (vs 1.33x at 0, 1.08x at 2M) — intra-slot ordering is pure cu_price, and winners were paying ~1M+. 3M is the
         // knee of the curve (we're at the floor on normal launches; only whale-contested slots need more).
@@ -6205,6 +6228,36 @@ mod lat {
         tips
     }
 
+    /// dip63: `tips_for` with per-lane tip overrides (a reactive send profile's `tip`: that lane's amount instead of its own; a lane
+    /// without an override: its own, as tips_for)
+    pub fn tips_for_o(paths: &[Arc<send::Path>], ovr: &[(String, u64)]) -> Vec<(Pk, u64)> {
+        let mut tips: Vec<(Pk, u64)> = Vec::new();
+        for p in paths {
+            let Some((t, l)) = p.tip(0) else { continue };
+            let l = ovr.iter().find(|(n, _)| *n == p.name).map_or(l, |o| o.1);
+            if l == 0 { continue; }
+            let accts = p.tip_accounts();
+            match tips.iter_mut().find(|e| accts.contains(&e.0)) { Some(e) => e.1 = e.1.max(l), None => tips.push((t, l)) }
+        }
+        tips
+    }
+
+    /// dip63: `build_tx` with per-lane tip overrides (tips_for_o): ONE signed tx for the whole fan, the tips first
+    pub fn build_tx_o(key: &SigningKey, user: Pk, ixs: &[build::Ix], fan: &mut Vec<Arc<send::Path>>, blockhash: [u8; 32], ovr: &[(String, u64)]) -> Result<(Vec<u8>, Vec<(Pk, u64)>)> {
+        loop {
+            let tips = tips_for_o(fan, ovr);
+            let mut v: Vec<build::Ix> = Vec::with_capacity(ixs.len() + tips.len());
+            for (t, l) in &tips { v.push(build::transfer_ix(user, *t, *l)); }
+            v.extend_from_slice(ixs);
+            if tips.len() > 2 { bump_cu_limit(&mut v, 300 * (tips.len() as u32 - 2)); }
+            let msg = build::compile_v0(user, &v, blockhash, &[], &[]).map_err(|e| anyhow::anyhow!(e))?;
+            let raw = build::sign(&msg, key);
+            if raw.len() <= 1232 || fan.len() <= 1 { return Ok((raw, tips)); }
+            let d = fan.pop().unwrap();
+            eprintln!("  TX-SIZE {} bytes > 1232: dropped path {} from the fan-out", raw.len(), d.name);
+        }
+    }
+
     /// raise the SetComputeUnitLimit ix by `extra` units (each System tip transfer costs ~150 CU)
     pub fn bump_cu_limit(ixs: &mut [build::Ix], extra: u32) {
         for ix in ixs.iter_mut() {
@@ -6714,6 +6767,8 @@ mod fastfire {
             k.push(spend);
             // dip62s: a template built under a CU price override has its own key (no override: the key is dip62r's)
             if let Some(c) = cu_ovr() { k.push(u64::MAX); k.push(c); }
+            // dip63: and under a reactive profile's CU limit (the tips are in the key already)
+            if let Some(c) = cu_lim_ovr() { k.push(u64::MAX - 1); k.push(c as u64); }
             if let Some(t) = self.templates.lock().unwrap().get(&k) { return t.clone(); }
             let t = self.make_template(tips, spend).map_err(|e| eprintln!("FAST: no template for tips + spend {k:?}: {e} (full compile for this shape)")).ok().map(Arc::new);
             self.templates.lock().unwrap().insert(k, t.clone());
@@ -6821,7 +6876,9 @@ mod fastfire {
                 meta.route = format!("forced:{}", v.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("+"));
                 fan = v;
             }
-            let mut tips = lat::tips_for(&fan);
+            // dip63: a reactive profile's per-lane tips (sp_scope; none: every lane's own, as before)
+            let tovr = tip_ovr();
+            let mut tips = match &tovr { Some(o) => lat::tips_for_o(&fan, o), None => lat::tips_for(&fan) };
             if tipless { tips.clear(); meta.route.push_str(":tipless"); }
             // L2: the cached blockhash's age (refreshed every 300 ms): > 2 s is logged (refresher lagging), > 20 s or none
             // refuses the prepare (a buy on a dying blockhash cannot land; no fire, no budget used)
@@ -6862,7 +6919,7 @@ mod fastfire {
             } else {
                 let (ixs, _) = build_buy_spend(self.user, launch, None, spend, min_out);
                 let ixs = with_guard(ixs, deadline);
-                let (raw, t) = lat::build_tx(&self.key, self.user, &ixs, &mut fan, bh)?;
+                let (raw, t) = match &tovr { Some(o) => lat::build_tx_o(&self.key, self.user, &ixs, &mut fan, bh, o)?, None => lat::build_tx(&self.key, self.user, &ixs, &mut fan, bh)? };
                 tips = t;
                 let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
                 (raw, sig, t2)

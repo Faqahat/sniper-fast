@@ -845,7 +845,10 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             if let Some(p) = open.values_mut().find(|p| p.ours(&a.tx.sig) && p.buy_ok.is_none()) {
                 p.buy_ok = Some(false);
                 let var = p.adopt(&a.tx.sig);
-                log.w(with_var(serde_json::json!({"ev": "buy_failed", "mint": b58(&p.mint), "sig": p.buy_sig, "slot": a.slot, "t": a.t_rx}), var));
+                let mut r = with_var(serde_json::json!({"ev": "buy_failed", "mint": b58(&p.mint), "sig": p.buy_sig, "slot": a.slot, "t": a.t_rx}), var);
+                // dip63: a profile buy's fields and its landed count (nothing for every other buy)
+                pslive::pssend63::react_land(&p.mint, false, &mut r);
+                log.w(r);
                 // dip62s: an LR1 probe landed (it always fails): its block index from the executed feed's failed-tx side channel -> lr1_probe
                 if p.lr1.is_some_and(|l| l.probe && !l.logged) {
                     let k8 = u64::from_be_bytes(a.tx.sig[..8].try_into().unwrap());
@@ -915,9 +918,12 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                         p.land = Some((a.slot, x.index, a.t_rx)); p.tokens = e.tok; p.sol_in = e.sol; p.buy_ok = Some(true);
                         let cost = p.spend + x.fee + p.tips;
                         if let Some(pos) = p.pos.as_mut() { pos.landed(cost, a.slot); }
-                        log.w(reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&e.mint), "sig": sig, "slot": a.slot, "idx": x.index, "t": a.t_rx, "tokens": e.tok, "sol": e.sol,
+                        let mut r = reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&e.mint), "sig": sig, "slot": a.slot, "idx": x.index, "t": a.t_rx, "tokens": e.tok, "sol": e.sol,
                             "fee": x.fee, "slots_after_dump": a.slot as i64 - p.dump_slot as i64, "rx_ms_after_dump": (a.t_rx as i64 - p.t_dump_rx as i64) as f64 / 1e6,
-                            "vsol": e.vsol, "vtok": e.vtok}), var), p.kind()));
+                            "vsol": e.vsol, "vtok": e.vtok}), var), p.kind());
+                        // dip63: a profile buy's fields, its landed / fill counts (nothing for every other buy)
+                        pslive::pssend63::react_land(&e.mint, true, &mut r);
+                        log.w(r);
                         // dip62r: a hot live regular fill (its budget; not counted by --max-buys)
                         if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), &log); }
                         // dip62s: an LR1 fill (its budget; not counted by --max-buys); a probe can never fill: loud, sold by its exit
@@ -1569,14 +1575,20 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     let FireReq { a, idx, mint, launch, sig, min_out, spend: spend_p, fan, meta, keys, lat: [t_loop, t_d0, t_d1], score, vsol, vtok, dev, reg, lr1, line } = q;
     let (f, npool, log, user) = (e.f, e.npool, e.log, e.user);
     let probe = lr1.is_some_and(|l| l.probe);
-    // dip62s: an LR1 buy's own CU price for its prepare (None: --cu-price-micro, as every other buy)
-    let _cu = cu_scope(lr1.and_then(|l| l.cu));
+    // dip63: this buy's REACTIVE SEND PROFILE ("send_regular" / "send_lr1"; A/B by the mint): its lanes instead of the fan, its CU limit /
+    // fixed CU price / lane tips, ONE signed tx to all its lanes, no nonce variants. None (every arm on base: one snapshot load) = today's
+    let sp63 = sendctl::reactive_for(if lr1.is_some() { sendctl::ArmK::Lr1 } else { sendctl::ArmK::Regular }, &mint);
+    // dip62s: an LR1 buy's own CU price for its prepare (None: --cu-price-micro, as every other buy); dip63: a profile's price first
+    let _cu = cu_scope(sp63.as_ref().and_then(|s| s.prof.as_ref()).map(|p| p.copy_price(0, 0)).or_else(|| lr1.and_then(|l| l.cu)));
+    let _sp = sp63.as_ref().and_then(|s| s.prof.as_ref()).map(|p| sp_scope(Some(p.cu_limit), Some(p.lanes.iter().filter_map(|l| l.tip.map(|t| (l.lane.clone(), t))).collect())));
     let t0 = arbx::feeds::clock::now_ns();
     let cr = [a.t_rx, a.t_decoded, t0, t0, t0, t0];
     // NONCE (--nonce-fanout): a READY durable nonce (no I/O) -> one variant per send path, one tip each. None ready, or
     // its variants cannot be built -> this buy is today's multi-tip tx (NONCE-FALLBACK, logged after the writes)
-    let lease = npool.and_then(|np| np.take());
-    let mut nonce_fb: Option<String> = if npool.is_some() && lease.is_none() { Some("no nonce account ready".into()) } else { None };
+    // dip63: a profile buy is ONE signed tx to its lanes (never the nonce variants)
+    let sp_on = sp63.as_ref().is_some_and(|s| s.prof.is_some());
+    let lease = if sp_on { None } else { npool.and_then(|np| np.take()) };
+    let mut nonce_fb: Option<String> = if npool.is_some() && lease.is_none() && !sp_on { Some("no nonce account ready".into()) } else { None };
     let nprep = match &lease {
         // B2 (--dip-defer): the route computed above (same slot) instead of a second lookup
         Some(l) => match if e.defer { f.prepare_nonce_route(&launch, a.slot, min_out, cr, Some(spend_p), (l.key, l.value), fan.clone(), meta.clone(), keys) }
@@ -1588,8 +1600,9 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     if nprep.is_none() { if let (Some(np), Some(l)) = (npool, lease.as_ref()) { np.give_back(l); } }
     let mut prep = match nprep {
         Some(p) => p,
-        None => match f.prepare_on(&launch, a.slot, min_out, cr, None, Some(spend_p)) { Ok(p) => p, Err(err) => { eprintln!("  DIP prepare {} failed: {err:#}", b58(&mint)); return Err(()); } },
+        None => match f.prepare_on(&launch, a.slot, min_out, cr, sp63.as_ref().and_then(|s| s.fan.clone()), Some(spend_p)) { Ok(p) => p, Err(err) => { eprintln!("  DIP prepare {} failed: {err:#}", b58(&mint)); return Err(()); } },
     };
+    if let Some(p) = sp63.as_ref().and_then(|s| s.prof.as_ref()) { prep.meta.route = format!("sp:{}", p.name); }
     let t_p1 = arbx::feeds::clock::now_ns();
     let rec = f.fire(&mut prep);
     // ---- everything below runs after the writes ----
@@ -1597,7 +1610,11 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     e.held.flush(log);
     // NONCE: the account is out of rotation until its value changes (a variant landed / failed) or deadline + 150 slots
     if let (Some(np), Some(l)) = (npool, lease.as_ref()) { if prep.nonce.is_some() { np.fired(l, prep.deadline); } }
-    let pos = Pos::new(mint, spend_p, 5_000 + prep.meta.tips + arg_u64("--cu-limit", 120_000) * lr1.and_then(|l| l.cu).unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)) / 1_000_000, &prep.meta.sig);
+    let pos = match sp63.as_ref().and_then(|s| s.prof.as_ref()) {
+        // dip63: a profile buy's fee at its own CU limit / price
+        Some(p) => Pos::new(mint, spend_p, 5_000 + prep.meta.tips + p.cu_limit as u64 * p.copy_price(0, 0) / 1_000_000, &prep.meta.sig),
+        None => Pos::new(mint, spend_p, 5_000 + prep.meta.tips + arg_u64("--cu-limit", 120_000) * lr1.and_then(|l| l.cu).unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)) / 1_000_000, &prep.meta.sig),
+    };
     let t_fire = arbx::feeds::clock::now_ns();
     // NONCE: the variants sent (only a signed one can have been): per path its own signature and tip
     let vars: Vec<Var> = prep.variants().into_iter().map(|(sig, sig_b, tip, tip_acct, paths)| Var { sig, sig_b, tip, tip_acct, paths }).collect();
@@ -1624,6 +1641,8 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     if reg { fj["kind"] = "reg".into(); }
     // dip62s: an LR1 buy (its decision record lr1_decision has the same id; "dump_sig" is the trigger's signature) and its CU price
     if let Some(l) = lr1 { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+    // dip63: a profile buy's / a base A/B cell's fields (its landing record gets them too); counted per arm x profile / cell
+    if let Some(s) = &sp63 { s.fire(&mut fj, &prep.fan.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), &prep.tips, mint); }
     // dip16 (each only with its flag)
     if let Some(w) = win { fj["win"] = w; }
     if tag != 0 { fj["tag"] = serde_json::json!(tag); }
@@ -1819,7 +1838,9 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 p.land = Some((ls, u64::MAX, 0)); p.buy_ok = Some(true);
                 p.tokens = l.tokens.unwrap_or(p.min_out);
                 if let Some(pos) = p.pos.as_mut() { pos.landed(p.spend + 5_000 + p.tips, ls); }
-                log.w(reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&mint), "sig": p.buy_sig, "slot": ls, "via": "rpc_poll", "tokens": p.tokens}), var), p.kind()));
+                let mut r = reg_kind(with_var(serde_json::json!({"ev": "buy_land", "mint": b58(&mint), "sig": p.buy_sig, "slot": ls, "via": "rpc_poll", "tokens": p.tokens}), var), p.kind());
+                pslive::pssend63::react_land(&mint, true, &mut r);
+                log.w(r);
                 // dip62r: a hot live regular fill (its budget; not counted by --max-buys)
                 if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), log); }
                 // dip62s: an LR1 fill (its budget; not counted by --max-buys); a probe can never fill (min_out u64::MAX): loud, sold by its exit

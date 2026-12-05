@@ -566,3 +566,53 @@ fn dip63_setup_feed_failed_unseen() {
     assert_eq!((cell.st.load(Ordering::Acquire), p.st.fees - f2), (LEAN_OFF, 0));
     assert_eq!(p.sp63.st[3], 1, "one unseen");
 }
+
+// ---------------------------------------------------------------------------------------------------------------- reactive
+
+/// A REACTIVE PROFILE: its lanes (in its order) replace the fan; ONE signed tx to all of them, the tips first (one per lane, the profile's
+/// override where given); its CU limit / price inside the scopes; a base A/B cell = today's buy (prof None, the cell tagged); every arm on
+/// base or a lane not built = None (today's buy)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip63_reactive_profile_fan_and_one_signature() {
+    let paths = test_paths().await;
+    let lanes = lanes_of(&paths);
+    let s = snap(&lanes, &[(ArmK::Regular, one("react1")), (ArmK::Lr1, sct::Assign::Ab(vec!["base".into(), "react1".into()]))], 1);
+    let mint = [0x77u8; 32];
+    let r = sct::reactive_in(&s, ArmK::Regular, &mint, &paths.list).expect("regular on react1");
+    let fan = r.fan.clone().unwrap();
+    assert_eq!(fan.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), vec!["nozomi", "helius-swqos"], "the profile's lanes, in its order");
+    assert_eq!((r.prof.as_ref().map(|p| p.name.as_str()), r.cell, r.key()), (Some("react1"), None, "regular/react1".to_string()));
+    // LR1's A/B by the mint: cell 0 = base (today's buy, tagged), cell 1 = the profile
+    let mut seen = [false; 2];
+    for i in 0..64u8 {
+        // (FNV-1a's multiplier is odd: % 2 = the parity of the key's odd bytes; real mints are random bytes)
+        let mut m = [0x22u8; 32]; m[0] = i;
+        let x = sct::reactive_in(&s, ArmK::Lr1, &m, &paths.list).unwrap();
+        let c = arbx::sendprof::ab_cell(&m, 2);
+        assert_eq!((x.cell, x.prof.is_some(), x.fan.is_some()), (Some(c), c == 1, c == 1));
+        seen[c] = true;
+    }
+    assert!(seen[0] && seen[1]);
+    assert!(sct::reactive_in(&SendState::base(), ArmK::Regular, &mint, &paths.list).is_none(), "all base: today's buy");
+    let only_nozomi: Vec<Arc<send::Path>> = paths.list.iter().filter(|p| p.name == "nozomi").cloned().collect();
+    assert!(sct::reactive_in(&s, ArmK::Regular, &mint, &only_nozomi).is_none(), "a lane not built: today's buy, never a part fan");
+    // ONE signed tx to the whole fan: the tips first (nozomi's override 2,000,000; helius-swqos its own 200,000), every lane's check passes
+    let key = SigningKey::from_bytes(&[0x63; 32]);
+    let user = key.verifying_key().to_bytes();
+    let l = snipe_build::launch_from_target(pk("7oeUduY1zhUwQ3YdSP9CGDYF8nYzfRdhgqtc6wAbpump"), pk("3tNPvytXB9yTZLgh5RGdjrXVxHp89vGeCiwx9juqgp7q"));
+    let ovr: Vec<(String, u64)> = r.prof.as_ref().unwrap().lanes.iter().filter_map(|x| x.tip.map(|t| (x.lane.clone(), t))).collect();
+    assert_eq!(ovr, vec![("nozomi".to_string(), 2_000_000)]);
+    let (ixs, _) = { let _g = sp_scope(Some(77_000), None); build_buy_spend_ll(user, &l, None, 100_000_000, 1, None) };
+    assert_eq!(ixs[0].data, build::cu_limit_ix(77_000).data, "the profile's CU limit inside its scope");
+    let (ixs0, _) = build_buy_spend_ll(user, &l, None, 100_000_000, 1, None);
+    assert_ne!(ixs0[0].data, ixs[0].data, "outside the scope: the run's --cu-limit");
+    let mut f = fan.clone();
+    let (raw, tips) = lat::build_tx_o(&key, user, &ixs, &mut f, BH, &ovr).unwrap();
+    assert_eq!(raw[0], 1, "one signature");
+    assert_eq!(tips.iter().map(|t| t.1).collect::<Vec<_>>(), vec![2_000_000, 200_000]);
+    for p in &fan { p.check(&raw).unwrap_or_else(|e| panic!("{}: {e:#}", p.name)); }
+    let (tx, _) = arbx::tx::parse_wire(&raw).unwrap();
+    assert_eq!(tx.ixs.len(), ixs.len() + 2, "the two tips placed before the buy");
+    // no override: tips_for_o = tips_for (the amounts: each call rotates the lanes' tip accounts)
+    assert_eq!(lat::tips_for_o(&fan, &[]).iter().map(|t| t.1).collect::<Vec<_>>(), lat::tips_for(&fan).iter().map(|t| t.1).collect::<Vec<_>>());
+}
