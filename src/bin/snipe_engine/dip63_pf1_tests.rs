@@ -386,6 +386,68 @@ fn dip63_pf1_fee_budget_and_mode_change_end_windows() {
     assert_eq!((p.pf1.c.mode, r.iter().any(|x| x["ev"] == "pf1_budget" && x["budget"] == "fee_cap_day")), (pf1ctl::Mode::Log, true));
 }
 
+/// PART 4: A PF1 LEAN WINDOW's SETUP AND CLOSE FEES go to PF1's OWN failed-fee budgets (pf1_fee_cap_day / pf1_fee_cap; pssend63::fee63
+/// ArmK::Pf1 -> pf1_fee), never the run's 24 h budget: the setup registered as the sender does it (SpTry arm Pf1, setup), its RPC
+/// answer "landed" (its fee + its tip), the account closed by us (the close's fee at the run's CU price); the lifetime cap reached by
+/// the close -> PF1 BUDGET REACHED (fee_cap) -> log
+#[test]
+fn dip63_pf1_lean_setup_and_close_fees_in_pf1_budget() {
+    use super::super::super::sendctl::ArmK;
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let d = Dir::new("leanfee");
+    let fxv = fx();
+    let last = fxv["table"]["last_slot"].as_u64().unwrap();
+    let payer = arbx::pf1::pk_of(fxv["cases"][0]["payer"].as_str().unwrap()).unwrap();
+    let u = unix_hour(12);
+    let keys = serde_json::json!({"pf1": "log", "pf1_payers_max_age_s": 86_400, "pf1_tau": -50, "pf1_fee_cap": 0.002, "pf1_fee_cap_day": 100});
+    d.write(keys.clone());
+    let (mut p, atx, orx) = PsLive::for_test(cfg_of(Some(d.ctl())), USER);
+    let mut k = keys.clone(); k["pf1"] = "live".into(); d.write(k); reread(&mut p);
+    assert_eq!(p.pf1.c.mode, pf1ctl::Mode::Live);
+    let mint = [0x64u8; 32];
+    let mut c = Cx::new(payer, last + 10, u); c.mint = mint; c.feed(&mut p);
+    let w = *p.armed.get(&mint).expect("a live PF1 window");
+    assert!(p.sh.pf1.get(w).is_some());
+    let _ = outs(&orx);
+    // the numbers: the setup (fee + tip) leaves the lifetime cap 1 lamport short; the close's fee crosses it
+    let price = 90_000u64;
+    let close_fee = pssend63::fee_of(CLOSE_CU, p.cfg.cu_price);
+    let tip = 2_000_000 - pssend63::fee_of(pssend63::SETUP_CU, price) - 1;
+    let setup_fee = pssend63::fee_of(pssend63::SETUP_CU, price) + tip;
+    let run0 = (p.st.fees, p.fee_24h);
+    let pf0 = (p.pf1.c.fee_total, p.pf1.st.fee_failed);
+    assert_eq!(pf0, (0, 0));
+    // ---- the setup, as the sender hands it to the main loop (a lean profile on a PF1 window: ArmK::Pf1)
+    let st = pssend63::SpTry { arm: ArmK::Pf1, sp: Arc::from("lean12"), cell: Some(1), file: 7, intent: 0, copy: 0, shape: arbx::sendprof::Shape::Lean, cu_limit: pssend63::SETUP_CU,
+        cu_price: price, tip, tip_acct: None, lane: "staked-rpc".into(), base: false, setup: true, marker: false, lean: None };
+    let sig = [0x5Eu8; 64];
+    atx.send(Att { sp: Some(Arc::new(st)), w, n: 0, mint, sig, tag: pl::PS_TAG | 0x6304, path: "staked-rpc".into(), client: "AgaveBam".into(), slot: last + 11,
+        deadline: last + 11 + pssend63::SETUP_DL, lim: 0.0, min_out: 0, p_sign: 0.0, sign_pos: (last + 10, 40, 0), t_send: 0, roles: pl::Roles { guard: Some(2), ..Default::default() }, tip,
+        wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: 0, ..Default::default() }, rf: None, rg: None, rv7: None }).unwrap();
+    p.drain_atts();
+    assert_eq!(p.sp63.lean_mints.get(&mint).copied(), Some((w, ArmK::Pf1)), "PF1 pays the account's close");
+    assert_eq!(p.pf1.ids[&w].sent, 0, "a setup is not one of the window's tries");
+    // ---- the RPC: the setup landed -> its fee + tip into PF1's budgets (lifetime and today), not the run's
+    p.on_msg(PsMsg::Setup63(sig, Some((last + 11, true, String::new()))), &|_| false);
+    assert_eq!((p.pf1.c.fee_total, p.pf1.st.fee_failed, p.pf1.c.fee_day.1), (setup_fee, setup_fee, setup_fee), "the setup's fee + tip in PF1's budgets");
+    assert_eq!((p.st.fees, p.fee_24h), run0, "never the run's 24 h budget");
+    assert_eq!(p.pf1.c.mode, pf1ctl::Mode::Live, "1 lamport under the cap");
+    let (r, _) = outs(&orx);
+    let sl = r.iter().find(|x| x["ev"] == "presend_attempt_land" && x["kind"] == "setup").expect("the setup's land record");
+    assert_eq!((sl["res"].as_str(), sl["fee"].as_u64(), sl["sp"].as_str(), sl["setup"].as_bool()), (Some("ok"), Some(setup_fee), Some("lean12"), Some(true)), "{sl}");
+    // ---- the account closed by us (the dip19 close path's answer) -> the close's fee into PF1's budgets: the lifetime cap reached
+    assert!(p.atas.contains_key(&mint), "the account is ours from the setup");
+    p.on_msg(PsMsg::Closed(mint, "CLOSE64".into(), Some(last + 30), String::new()), &|_| false);
+    assert_eq!((p.pf1.c.fee_total, p.pf1.st.fee_failed), (setup_fee + close_fee, setup_fee + close_fee), "the close's fee in PF1's budget");
+    assert_eq!((p.st.fees, p.fee_24h), run0, "never the run's 24 h budget");
+    assert!(p.sp63.lean_mints.is_empty());
+    let (r, l) = outs(&orx);
+    assert!(l.iter().any(|x| x.starts_with("  PF1 BUDGET REACHED (fee_cap: failed-try / setup fees 0.002")), "{l:?}");
+    let b = r.iter().find(|x| x["ev"] == "pf1_budget").expect("the budget record");
+    assert_eq!((b["budget"].as_str(), b["fee_total"].as_u64()), (Some("fee_cap"), Some(setup_fee + close_fee)));
+    assert_eq!(p.pf1.c.mode, pf1ctl::Mode::Log, "back to log by itself");
+}
+
 /// THE REAL SENDER THREAD (dry) with PF1 windows: a base window (silent before its first slot; the run's CU limit / price even on a
 /// fee-tier leader; min_out = limit_min_out with pf1_drop; the plain Lighthouse deadline; kind "pf1"; PF1's own counts), a window on a
 /// profile (ArmK::Pf1 -> "pf1/carp"), then a PF1 position open: no more PF1 try; a lean profile with the interlock closed: nothing
@@ -478,7 +540,9 @@ async fn dip63_pf1_sender_base_profile_position_and_lean_interlock() {
     }
     // 802: the profile through ArmK::Pf1
     let pr = tries(802);
-    assert!(pr.len() >= 4 && pr.iter().all(|r| r["kind"] == "pf1" && r["sp"] == "carp" && r["cu_price"] == 70_000 && r["shape"] == "v3"), "{:?}", pr.first());
+    // part 4: the fixed 70,000 + the window's running copy index (distinct per copy)
+    assert!(pr.len() >= 4 && pr.iter().all(|r| r["kind"] == "pf1" && r["sp"] == "carp" && r["cu_price"].as_u64().is_some_and(|x| (70_000..71_000).contains(&x)) && r["shape"] == "v3"), "{:?}", pr.first());
+    assert_eq!(pr.iter().map(|r| r["cu_price"].as_u64().unwrap()).collect::<std::collections::HashSet<u64>>().len(), pr.len(), "every copy its own price");
     assert_eq!(pr.len() as u64, sh.sp63.cnt.get("pf1/carp", pssend63::C_TRIES));
     // 803: the lean profile with the interlock closed: no setup, no try
     assert!(tries(803).is_empty() && !recs.iter().any(|r| r["ev"] == "presend_live_setup"), "the lean interlock");
