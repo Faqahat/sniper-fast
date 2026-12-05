@@ -441,7 +441,8 @@ impl Core {
                 // one line a minute per feed at most; the rest are counted and said with the next line
                 let t = self.now();
                 let (last, left_out) = self.feed_notes[feed as usize];
-                if last != 0 && t.saturating_sub(last) < 60_000_000_000 { self.feed_notes[feed as usize].1 += 1; }
+                // (a change of the slot-status filter is always said)
+                if last != 0 && t.saturating_sub(last) < 60_000_000_000 && !text.contains("slot statuses") { self.feed_notes[feed as usize].1 += 1; }
                 else {
                     self.feed_notes[feed as usize] = (t.max(1), 0);
                     let name = self.feeds[feed as usize].name.clone();
