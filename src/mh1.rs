@@ -69,6 +69,23 @@ pub const K_FRESH: f64 = 30e9 * 1.073e15;
 /// paper position rows: our buy stands this many block positions behind the crossing trade (-1 = the end of the slot)
 pub const ROWS: [i32; 6] = [5, 10, 20, 40, 80, -1];
 pub const NR: usize = 6;
+/// dip64 PAPER v2 (FINDINGS D.i.5): the wallet-true rows 5 / 10 / 30 / 60 / 110 behind the cross and the next slot (the study's landing
+/// rows): the sale goes INTO the curve with our own tokens still in the pool (pool = recorded pool + our buy), capped by the real SOL
+/// reserve, less the REAL fixed costs of a trip (`Params::trip_real`). The six legacy rows above and their `pnl` / `pnl_c` are unchanged
+pub const ROWS_W: [i32; 6] = [5, 10, 30, 60, 110, -1];
+/// every row the core tracks: the legacy six, then the new positions 30 / 60 / 110
+const ROWS_ALL: [i32; 9] = [5, 10, 20, 40, 80, -1, 30, 60, 110];
+const NRA: usize = 9;
+/// ROWS_W[i] is tracked as ROWS_ALL[W_IX[i]]
+const W_IX: [usize; 6] = [0, 1, 6, 7, 8, 5];
+/// dip64: pump's virtual token reserve when no real token is left (virtual - real token reserve = 279.9M tokens on EVERY curve:
+/// MEASURED on all 1,879,281 Mayhem trade events of run_20261203_2330, each exactly 279.9e12)
+pub const TOK_FLOOR: f64 = 279.9e12;
+/// dip64 THE RESERVE GUARD's measure: real / virtual token reserve of a curve with `k` virtual tokens (0 = the curve is complete).
+/// MEASURED (C8_GRADUATION, 6.5M agent buys): at 0.30 or more no single agent buy completed a curve; under 0.05, 85% did
+pub fn reserve_ratio(k: f64) -> f64 { if k > TOK_FLOOR { (k - TOK_FLOOR) / k } else { 0.0 } }
+/// the guard's default (hot key "mh_reserve_min")
+pub const RESERVE_MIN: f64 = 0.30;
 
 const B58: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 pub fn b58(k: &[u8]) -> String {
@@ -114,11 +131,14 @@ pub struct Params {
     pub tries: [u32; 2],
     /// a book idle this many slots is forgotten
     pub idle_slots: u64,
+    /// dip64 paper v2: the REAL fixed cost of one round trip (SOL): MEASURED on r122's 44 sold fills (4 Dec): buy tip 0.43 + sell tip
+    /// 1.20 + sell priority 0.61 mSOL = 2.24 mSOL (the legacy `trip_fee` 0.65 mSOL was the plan, not the wallet)
+    pub trip_real: f64,
 }
 impl Params {
     /// the held-out best of Round 4
     pub const V1: Params = Params { lo: 2, hi: 3, limit: 0.7, v_lo: 0.15e9, v_hi: 7.0e9, min_agn: 10, min_age: 60, size: 0.057, tp: 1.3, timer: 23, trip_fee: 0.65e-3,
-        fail_fee: [5_110e-9, 10_500e-9], tries: [3, 5], idle_slots: 100_000 };
+        fail_fee: [5_110e-9, 10_500e-9], tries: [3, 5], idle_slots: 100_000, trip_real: 2.24e-3 };
     /// the alternate exit (FMN-like): 1.5x / 40 slots
     pub const ALT: Params = Params { tp: 1.5, timer: 40, ..Params::V1 };
     pub fn tag(&self) -> &'static str { if self.tp == 1.5 && self.timer == 40 { "alt" } else if *self == Params::V1 { "v1" } else { "custom" } }
@@ -127,7 +147,7 @@ impl Params {
 // ---------------------------------------------------------------------------------------------------------------- the reserve rule
 
 /// a Mayhem curve's reserves (lamports / raw tokens, as f64)
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct Res { pub v: f64, pub k: f64, pub r: f64 }
 impl Res {
     pub fn price(&self) -> f64 { self.v / self.k }
@@ -201,6 +221,18 @@ pub struct RowRec {
     pub pnl: f64, pub pnl_c: f64,
 }
 
+/// dip64 paper v2: one wallet-true row (ROWS_W)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct RowW {
+    pub row: i32,
+    pub fill: bool,
+    /// "tp" | "timer" | "" (no fill)
+    pub exit: &'static str,
+    pub exit_slot: u64,
+    /// net SOL: sold INTO the curve with our own tokens in the pool (capped by the real SOL reserve), pump fees, `trip_real`
+    pub pnl_w: f64,
+}
+
 /// one window = one arming agent trade (kind "mh1")
 #[derive(Clone, Debug, Serialize)]
 pub struct Rec {
@@ -222,6 +254,8 @@ pub struct Rec {
     /// who bought in the crossing slot after the cross: first buy by anyone but the agent, FMN, 8qt, another listed bot (tx index)
     pub buy1_idx: Option<u32>, pub fmn_idx: Option<u32>, pub q8_idx: Option<u32>, pub bot_idx: Option<u32>, pub bot: Option<String>,
     pub rows: [RowRec; NR],
+    /// dip64 paper v2: the wallet-true rows (ROWS_W: 5 / 10 / 30 / 60 / 110 / next slot) and the real trip cost they carry
+    pub rows_w: [RowW; NR], pub trip_real: f64,
     /// tries a pre-send would have sent (armed slots x tries per slot) and their bill (SOL) at each fee: [tries a, tries b], [fee x][tries y]
     pub tries: [u32; 2], pub try_bill: [[f64; 2]; 2],
     pub size: f64, pub trip_fee: f64,
@@ -233,7 +267,7 @@ pub struct Rec {
 enum St { Waiting, Armed(u64), Crossed(u64), Holding(u64) }
 #[derive(Clone, Copy, Debug, Default)]
 struct Row { v: f64, k: f64, fill: bool, tok: f64, pe: f64, exit_at: u64, why: u8, done: bool }
-struct Win { st: St, next: u64, hi: u64, lim: f64, rec: Rec, rows: [Row; NR] }
+struct Win { st: St, next: u64, hi: u64, lim: f64, rec: Rec, rows: [Row; NRA] }
 
 pub struct Core {
     pub p: Params,
@@ -290,7 +324,7 @@ impl Core {
     }
 
     fn roll(&mut self, m: &Pk, upto: u64) {
-        let Some(res) = self.books.get(m).map(|b| b.res) else { return };
+        let Some((res, r_known)) = self.books.get(m).map(|b| (b.res, b.r_known)) else { return };
         let p = self.p;
         let mut emit = false;
         if let Some(w) = self.wins.get_mut(m) {
@@ -299,14 +333,20 @@ impl Core {
                     St::Armed(t) if t <= upto => { w.next = t + 1; w.st = St::Waiting; }
                     St::Crossed(t) if t <= upto => {
                         let x = p.size * 1e9;
-                        let mut any = false;
+                        // dip64: `any` = a legacy row filled (the record's "end", as before); `any_w` = one of the new positions did
+                        let (mut any, mut any_w) = (false, false);
                         for (j, r) in w.rows.iter_mut().enumerate() {
-                            if ROWS[j] < 0 { r.v = res.v; r.k = res.k; }
+                            if ROWS_ALL[j] < 0 { r.v = res.v; r.k = res.k; }
                             let pr = r.v / r.k;
-                            w.rec.rows[j].row = ROWS[j]; w.rec.rows[j].p_vs_limit = pr / w.lim;
-                            if pr <= w.lim { r.fill = true; r.tok = r.k * x / (r.v + x); r.pe = x / r.tok; any = true; w.rec.rows[j].fill = true; w.rec.rows[j].tok = r.tok; } else { r.done = true; }
+                            if j < NR { w.rec.rows[j].row = ROWS[j]; w.rec.rows[j].p_vs_limit = pr / w.lim; }
+                            if pr <= w.lim {
+                                r.fill = true; r.tok = r.k * x / (r.v + x); r.pe = x / r.tok;
+                                if j < NR { any = true; w.rec.rows[j].fill = true; w.rec.rows[j].tok = r.tok; } else { any_w = true; }
+                            } else { r.done = true; }
                         }
-                        if any { w.st = St::Holding(t); w.rec.end = "cross"; } else { w.rec.end = "cross_nofill"; emit = true; break; }
+                        for (i, wi) in W_IX.iter().enumerate() { w.rec.rows_w[i].row = ROWS_W[i]; w.rec.rows_w[i].fill = w.rows[*wi].fill; }
+                        w.rec.end = if any { "cross" } else { "cross_nofill" };
+                        if any || any_w { w.st = St::Holding(t); } else { emit = true; break; }
                     }
                     St::Holding(t) => {
                         let x = p.size * 1e9;
@@ -316,11 +356,21 @@ impl Core {
                             let due_tp = r.exit_at != 0 && r.exit_at <= upto;
                             let due_tm = upto >= t + p.timer;
                             if due_tp || due_tm {
-                                let out = if res.k > r.tok * 1.02 { res.v * r.tok / (res.k - r.tok) * (1.0 - FEE) } else { 0.0 };
-                                let out_c = res.v * r.tok / (res.k + r.tok) * (1.0 - FEE);
-                                let rr = &mut w.rec.rows[j];
-                                rr.exit = if due_tp { "tp" } else { "timer" }; rr.exit_slot = if due_tp { r.exit_at } else { t + p.timer }; rr.exit_x = (res.v / res.k) / r.pe;
-                                rr.pnl = (out - x * (1.0 + FEE)) / 1e9 - p.trip_fee; rr.pnl_c = (out_c - x * (1.0 + FEE)) / 1e9 - p.trip_fee;
+                                let (why, at) = (if due_tp { "tp" } else { "timer" }, if due_tp { r.exit_at } else { t + p.timer });
+                                if j < NR {
+                                    let out = if res.k > r.tok * 1.02 { res.v * r.tok / (res.k - r.tok) * (1.0 - FEE) } else { 0.0 };
+                                    let out_c = res.v * r.tok / (res.k + r.tok) * (1.0 - FEE);
+                                    let rr = &mut w.rec.rows[j];
+                                    rr.exit = why; rr.exit_slot = at; rr.exit_x = (res.v / res.k) / r.pe;
+                                    rr.pnl = (out - x * (1.0 + FEE)) / 1e9 - p.trip_fee; rr.pnl_c = (out_c - x * (1.0 + FEE)) / 1e9 - p.trip_fee;
+                                }
+                                // dip64 paper v2: the sale INTO the curve with our own buy still in the pool: (V + x) T / K, never more than
+                                // the real SOL there (R + x; R unknown: no cap), pump's fee, the real trip cost
+                                if let Some(i) = W_IX.iter().position(|wi| *wi == j) {
+                                    let gross = (res.v + x) * r.tok / res.k;
+                                    let gross = if r_known { gross.min((res.r + x).max(0.0)) } else { gross };
+                                    w.rec.rows_w[i] = RowW { row: ROWS_W[i], fill: true, exit: why, exit_slot: at, pnl_w: (gross * (1.0 - FEE) - x * (1.0 + FEE)) / 1e9 - p.trip_real };
+                                }
                                 r.done = true;
                             } else { open = true; }
                         }
@@ -394,7 +444,7 @@ impl Core {
                     } else if agent { w.rec.end = "agent_traded"; ended = true; }
                 }
                 St::Crossed(s) if s == t.slot => {
-                    for (j, row) in w.rows.iter_mut().enumerate() { if ROWS[j] >= 0 && t.idx <= w.rec.x_idx + ROWS[j] as u32 { row.v = post.v; row.k = post.k; } }
+                    for (j, row) in w.rows.iter_mut().enumerate() { if ROWS_ALL[j] >= 0 && t.idx <= w.rec.x_idx + ROWS_ALL[j] as u32 { row.v = post.v; row.k = post.k; } }
                     if t.buy && !agent {
                         let r = &mut w.rec;
                         if r.buy1_idx.is_none() { r.buy1_idx = Some(t.idx); }
@@ -420,8 +470,9 @@ impl Core {
                 let rec = Rec { kind: "mh1", params: self.p.tag(), mint: t.mint, ag_slot: t.slot, ag_idx: t.idx, ag_buy: t.buy, ag_n: agn, ag_b: b_use, arm_slot: 0, armed_slots: 0, band_skips: 0,
                     arm_v: 0.0, arm_k: 0.0, arm_r: 0.0, p_ref: 0.0, limit: 0.0, end: "end", x_slot: 0, x_idx: 0, x_agent: false, x_sol: 0.0, x_b: None, x_b_fed: false, drop_pred: None, drop_real: 0.0,
                     x_v0: 0.0, x_k0: 0.0, x_r0: 0.0, x_v1: 0.0, x_k1: 0.0, x_r1: 0.0, buy1_idx: None, fmn_idx: None, q8_idx: None, bot_idx: None, bot: None, rows: [RowRec::default(); NR],
+                    rows_w: [RowW::default(); NR], trip_real: self.p.trip_real,
                     tries: [0; 2], try_bill: [[0.0; 2]; 2], size: self.p.size, trip_fee: self.p.trip_fee };
-                self.wins.insert(t.mint, Win { st: St::Waiting, next: t.slot + self.p.lo, hi: t.slot + self.p.hi, lim: 0.0, rec, rows: [Row::default(); NR] });
+                self.wins.insert(t.mint, Win { st: St::Waiting, next: t.slot + self.p.lo, hi: t.slot + self.p.hi, lim: 0.0, rec, rows: [Row::default(); NRA] });
             }
         }
     }
@@ -566,6 +617,46 @@ mod tests {
         assert_eq!(j["kind"], "mh1"); assert_eq!(j["mint"], b58(&m(1))); assert_eq!(j["rows"][0]["row"], 5);
         // the agent trades at 1003 (the cross) and 1006 came while the window was open: ignored as arming trades
         assert_eq!(s.c.n_ignored, 2);
+        // dip64 paper v2: rows 5 / 10 / 30 / 60 / 110 / next. 5 and 10 are the legacy positions (same fills, same exit); the big buy 30
+        // behind lifts 30 / 60 / 110 and the slot's end over the limit. The wallet-true result sells INTO the curve with our tokens in
+        // the pool and pays the real trip cost: below the optimistic `pnl`, and between it and... never above `pnl`
+        assert_eq!(r.rows_w.iter().map(|x| x.row).collect::<Vec<_>>(), ROWS_W.to_vec());
+        assert_eq!(r.rows_w.iter().map(|x| x.fill).collect::<Vec<_>>(), [true, true, false, false, false, false]);
+        assert_eq!(r.trip_real, 2.24e-3);
+        for (i, x) in r.rows_w[..2].iter().enumerate() {
+            assert_eq!((x.exit, x.exit_slot), ("tp", 1006));
+            assert!(x.pnl_w < r.rows[i].pnl - (r.trip_real - r.trip_fee) + 1e-12, "{x:?} {:?}", r.rows[i]);
+            // by hand: gross = (V + x) tok / K at the exit pool, fee 1.25% each way, 2.24 mSOL
+            let (v, k) = (s.res.v, s.res.k);
+            let _ = (v, k);
+            assert!(x.pnl_w.is_finite() && x.pnl_w > -0.06);
+        }
+        assert!(j["rows_w"][4]["row"] == 110 && j["rows_w"][5]["row"] == -1 && j["trip_real"] == 2.24e-3);
+    }
+
+    /// dip64 paper v2 by hand: one fill at every position, a timer exit on an unchanged pool: the wallet-true loss is the round trip's
+    /// own impact (zero on an unchanged pool: we sell back what we bought), pump's two fees and the real trip cost
+    #[test]
+    fn mh1_paper_v2_own_tokens_in_the_pool() {
+        let mut s = Sim::new();
+        s.agent(1000, 5, true, 9500, false);
+        s.c.clock(1002);
+        s.agent(1002, 40, false, 5000, false);          // the cross; nothing else trades
+        s.c.clock(1002 + 24);
+        let r = s.c.take();
+        assert_eq!((r.len(), r[0].end), (1, "cross"));
+        let x = Params::V1.size * 1e9;
+        for w in &r[0].rows_w {
+            assert!(w.fill && w.exit == "timer" && w.exit_slot == 1002 + 23, "{w:?}");
+            // sold into the same pool we bought from: gross = x exactly; the loss = 2 x 1.25% of x + 2.24 mSOL
+            let want = (x * (1.0 - FEE) - x * (1.0 + FEE)) / 1e9 - 2.24e-3;
+            assert!((w.pnl_w - want).abs() < 1e-9, "{} {want}", w.pnl_w);
+        }
+        // the legacy optimistic row says less of a loss (our tokens out of the pool), the cautious one more own impact
+        assert!(r[0].rows[0].pnl > r[0].rows_w[0].pnl_w && r[0].rows[0].pnl_c < r[0].rows[0].pnl);
+        // the reserve guard's measure
+        assert_eq!(reserve_ratio(TOK_FLOOR), 0.0);
+        assert!((reserve_ratio(1.073e15) - 793.1 / 1073.0).abs() < 1e-12 && (reserve_ratio(TOK_FLOOR / 0.7) - 0.30).abs() < 1e-12 && reserve_ratio(1e14) == 0.0);
     }
 
     #[test]

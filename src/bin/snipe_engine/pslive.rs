@@ -2455,6 +2455,8 @@ async fn close_ata(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::
             (Some(s), true) => {
                 let d = tx_payer(rpc, &l.sig, 8).await;
                 if let Some((v, _, _)) = d { ACCT.realized.fetch_add(v, Ordering::SeqCst); }
+                // dip64: a Mayhem arm's wallet ledger gets the rent back too (nothing for every other mint)
+                if let Some((v, _, _)) = d { mayhem_wallet_note(mint, v, "close"); }
                 let _ = out.send(Out::Rec(serde_json::json!({"ev": "presend_live_ata_close", "mint": b58(mint), "sig": l.sig, "slot": s, "ok": true, "delta": d.map(|x| x.0), "fee": d.map(|x| x.1)})));
                 let _ = out.send(Out::Line(format!("  PRESEND LIVE ATA CLOSED {} (slot {s}){}", b58(mint), d.map(|x| format!(": {:+.6} SOL back", x.0 as f64 / 1e9)).unwrap_or_default())));
                 (l.sig, Some(s), String::new())

@@ -705,6 +705,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         }
         // dip63: the send keys and the profile file (every ~10 s on their mtimes; nothing without the control file)
         if sendc.ctl.is_some() { send_emit(sendc.check(false), &log); }
+        // dip64: a position whose curve sells were stopped (6005 / the failed-sell cap): its record (one relaxed load otherwise)
+        for (m, st) in sell_stops_take() { log.w(sell_stop_json(&m, &st)); }
         let wait = pslive.as_ref().and_then(|p| p.next_exit_in()).map_or(Duration::from_millis(500), |d| d.min(Duration::from_millis(500)));
         let ev = if busy {
             // B2 (--dip-busy-poll): the positions' messages first, then the feed channel (spun 1 ms at a time; 500 ms quiet = the timeout)
@@ -902,6 +904,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         }
         // trades
         for (j, e) in x.trades.iter().enumerate() {
+            // dip64: a trade that leaves the curve at pump's floor completed it: no curve sell of that mint any more (one compare)
+            curve_complete_note(&e.mint, e.vtok);
             // B2 (--dip-defer): the previous trade's held records (a no-op without the flag)
             held.flush(&log);
             // dip24 REGULAR PAPER: the paper positions take every trade (their own book; nothing without --dip-regular paper)

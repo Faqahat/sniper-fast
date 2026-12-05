@@ -959,3 +959,7 @@ async fn dip55_sender_loop_dry() {
     assert!(sh.exited.load(Ordering::SeqCst));
     *BLOCKHASH_CACHE.lock().unwrap() = None;
 }
+
+// dip64: the MH1 safety fixes' tests (this file's harness)
+#[path = "dip64_mh1_tests.rs"]
+mod dip64_mh1_tests;

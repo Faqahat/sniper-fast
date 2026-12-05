@@ -90,6 +90,8 @@ pub enum Msg {
 struct Hour {
     key: String, windows: u64, ends: std::collections::BTreeMap<&'static str, u64>, armed_slots: u64, tries: [u64; 2], bill: [[f64; 2]; 2],
     row_n: [u64; m1::NR], pnl: [f64; m1::NR], pnl_c: [f64; m1::NR],
+    /// dip64 paper v2: the wallet-true rows' fills and sums (m1::ROWS_W)
+    row_w_n: [u64; m1::NR], pnl_w: [f64; m1::NR],
     slots: u64, free_sum: f64, win_slots: u64, served: [u64; 2], trades: u64, agent: u64, crosses_seen_first: u64, lead_ms_sum: f64,
 }
 
@@ -201,6 +203,7 @@ impl Work {
                 h.windows += 1; *h.ends.entry(r.end).or_default() += 1; h.armed_slots += r.armed_slots as u64;
                 for i in 0..2 { h.tries[i] += r.tries[i] as u64; for f in 0..2 { h.bill[f][i] += r.try_bill[f][i]; } }
                 for (j, row) in r.rows.iter().enumerate() { if row.fill { h.row_n[j] += 1; h.pnl[j] += row.pnl; h.pnl_c[j] += row.pnl_c; } }
+                for (j, row) in r.rows_w.iter().enumerate() { if row.fill { h.row_w_n[j] += 1; h.pnl_w[j] += row.pnl_w; } }
                 if let Some(l) = seen.as_ref().and_then(|s| s["lead_ms"].as_f64()) { h.crosses_seen_first += 1; h.lead_ms_sum += l; }
             }
             // dip55: the paper record to the main loop (it keeps those of its live windows; nothing without the interlock)
@@ -209,6 +212,8 @@ impl Work {
             let Ok(mut j) = serde_json::to_value(&r) else { continue };
             j["ev"] = "presend_live_mh1".into();
             j["t"] = now.into();
+            // dip64: the window's id shared by the paper and the live records ("<arming slot>:<its index>:<mint>")
+            j["wkey"] = ps55_mh1::wkey(&r.mint, r.ag_slot, r.ag_idx).into();
             if let Some(s) = seen { j["seen"] = s; }
             if let Some(s) = self.meta_json(&r.mint, r.ag_slot, r.ag_idx) { j["ag_seen"] = s; }
             let (fa, fx) = (self.free_at(r.arm_slot), self.free_at(r.x_slot));
@@ -223,6 +228,7 @@ impl Work {
         let rows: Vec<serde_json::Value> = m1::ROWS.iter().enumerate().map(|(j, r)| serde_json::json!({"row": r, "fills": h.row_n[j], "pnl": h.pnl[j], "pnl_c": h.pnl_c[j]})).collect();
         serde_json::json!({"windows": h.windows, "ends": h.ends, "armed_slots": h.armed_slots, "tries": h.tries, "try_bill": h.bill, "try_fee": self.core.p.fail_fee, "tries_per_slot": self.core.p.tries,
             "rows": rows, "size": self.core.p.size,
+            "rows_w": m1::ROWS_W.iter().enumerate().map(|(j, r)| serde_json::json!({"row": r, "fills": h.row_w_n[j], "pnl_w": h.pnl_w[j]})).collect::<Vec<_>>(), "trip_real": self.core.p.trip_real,
             "budget": {"slots": h.slots, "free_avg": if h.slots > 0 { h.free_sum / h.slots as f64 } else { 0.0 }, "window_slots": h.win_slots, "served": h.served,
                 "served_share": [if h.win_slots > 0 { h.served[0] as f64 / h.win_slots as f64 } else { 0.0 }, if h.win_slots > 0 { h.served[1] as f64 / h.win_slots as f64 } else { 0.0 }]},
             "trades": h.trades, "agent_trades": h.agent, "crosses_seen_before_exec": h.crosses_seen_first,
@@ -351,7 +357,10 @@ impl PsLive {
         // dip55: with the live interlock the keys are ps55's (the mode off | log | live, the sizes / caps / budgets)
         if let Some(l) = d.lv.as_ref() {
             let (cap, gcap) = (l.cfg.cap, l.cfg.gcap);
-            let got = match std::fs::read(&path) { Ok(b) => ps55_mh1::ctl_parse(&b, cap, gcap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ps55_mh1::ctl_parse(b"{}", cap, gcap), Err(e) => Err(e.to_string()) };
+            let bytes = std::fs::read(&path);
+            // dip64: the Mayhem arms' reserve guard ("mh_reserve_min"; an unreadable file changes nothing)
+            match &bytes { Ok(b) => self.mh1_reserve_ctl(ps55_mh1::reserve_parse(b), &path), Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.mh1_reserve_ctl(ps55_mh1::Kv::Absent, &path), Err(_) => {} }
+            let got = match bytes { Ok(b) => ps55_mh1::ctl_parse(&b, cap, gcap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ps55_mh1::ctl_parse(b"{}", cap, gcap), Err(e) => Err(e.to_string()) };
             return self.mh1_ctl55(got, &path, force);
         }
         let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None), Err(e) => Err(e.to_string()) };

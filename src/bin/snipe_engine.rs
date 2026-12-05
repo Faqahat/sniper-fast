@@ -5391,6 +5391,156 @@ fn sell_exact_ixs(user: Pk, launch: &Launch, qty: u64, cu: u32, price: u64, wrap
     v
 }
 
+// =====================================================================================================================
+// dip64 (FINDINGS D.i.1, owner OK 5 Dec 2026): A CURVE SELL THAT CAN NEVER WORK IS NOT RETRIED FOR EVER. r122 (4 Dec): an agent buy
+// completed a Mayhem curve 3 slots after our fill; 158 sells then failed with pump's 6005 BondingCurveComplete at 0.6-2.0 mSOL
+// each (-0.28 SOL of fees for a bag the curve can no longer take). Engine-wide, for EVERY sell loop (sell_until_zero_t and the
+// background UNSOLD retry built on it):
+//   * a sell that lands FAILED with custom error 6005, or a mint whose curve the feed has shown complete (virtual token reserve at
+//     pump's floor 279.9e12 = no real tokens left): the loop STOPS at once ("graduated");
+//   * at most SELL_FAIL_MAX (3) landed-failed sells, or SELL_FAIL_FEE (0.01 SOL) of their fees, per position ("failed_cap");
+//   * the position is then marked graduated / unsold in SELL_STOPS: no background retry is started for it, a line
+//     ("SELL-STOPPED"), a Telegram alert and (the dip loop drains `sell_stops_take`) a `sell_stopped` record; the bag is LEFT
+//     for a sale by hand (PumpSwap: about 0.6x the last curve price, C8_GRADUATION).
+// Nothing here changes the bytes of any transaction: it only stops sends that could not have sold anything.
+// =====================================================================================================================
+/// pump's custom error of a trade on a completed bonding curve
+pub const PUMP_CURVE_COMPLETE: u32 = 6005;
+/// pump's virtual token reserve when no real token is left (every CompleteEvent's trade has it: src/obs/book.rs)
+pub const PUMP_VTOK_FLOOR: u64 = 279_900_000_000_000;
+/// the per-position caps (defaults; `sell_cap_set` gives one mint its own)
+pub const SELL_FAIL_MAX: u32 = 3;
+pub const SELL_FAIL_FEE: u64 = 10_000_000;
+
+/// why a position's curve sells were stopped
+#[derive(Clone, Debug, PartialEq)]
+pub struct SellStop { pub why: &'static str, pub failed: u32, pub failed_fee: u64, pub code: Option<u32>, pub t: u64 }
+#[derive(Default)]
+struct SellStops {
+    /// landed-failed sells so far per mint (count, fees): across every sell loop of the position
+    fails: std::collections::HashMap<Pk, (u32, u64)>,
+    /// the stopped positions (kept: a later loop of the same mint stops before its first send)
+    stops: std::collections::HashMap<Pk, SellStop>,
+    /// stops not yet written as records
+    fresh: Vec<(Pk, SellStop)>,
+    /// mints whose curve the feed showed complete
+    complete: std::collections::HashSet<Pk>,
+    /// a mint's own caps (max failed sells, max failed-sell fees)
+    caps: std::collections::HashMap<Pk, (u32, u64)>,
+}
+static SELL_STOPS: std::sync::LazyLock<std::sync::Mutex<SellStops>> = std::sync::LazyLock::new(Default::default);
+static SELL_COMPLETE_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static SELL_FRESH_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// THE RULE (pure: unit-tested): after a landed-failed sell with custom error `code`, with `failed` failed sells and `failed_fee`
+/// lamports of their fees so far (this one included): stop? ("graduated": 6005; "failed_cap": a cap reached)
+pub fn sell_fail_verdict(code: Option<u32>, failed: u32, failed_fee: u64, max: u32, fee_cap: u64) -> Option<&'static str> {
+    if code == Some(PUMP_CURVE_COMPLETE) { return Some("graduated"); }
+    if failed >= max.max(1) || failed_fee >= fee_cap.max(1) { return Some("failed_cap"); }
+    None
+}
+/// the event loop: a pump trade left the curve at the floor = complete (one compare per trade; nothing kept otherwise)
+#[inline]
+pub fn curve_complete_note(mint: &Pk, vtok: u64) {
+    if vtok != PUMP_VTOK_FLOOR { return; }
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.complete.len() > 50_000 { g.complete.clear(); }
+    g.complete.insert(*mint);
+    SELL_COMPLETE_N.store(g.complete.len(), Ordering::Relaxed);
+}
+pub fn curve_is_complete(mint: &Pk) -> bool {
+    if SELL_COMPLETE_N.load(Ordering::Relaxed) == 0 { return false; }
+    SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner()).complete.contains(mint)
+}
+/// one mint's own caps (a Mayhem arm's hot keys); None: the defaults again
+pub fn sell_cap_set(mint: Pk, cap: Option<(u32, u64)>) {
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    match cap { Some(c) => { if g.caps.len() > 10_000 { g.caps.clear(); } g.caps.insert(mint, c); } None => { g.caps.remove(&mint); } }
+}
+/// a landed-failed sell of `mint` (its fee, its custom error): counted; Some = the position's sells stop now
+pub fn sell_fail_note(mint: &Pk, fee: u64, code: Option<u32>) -> Option<SellStop> {
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.fails.len() > 10_000 { g.fails.clear(); }
+    let (max, fee_cap) = g.caps.get(mint).copied().unwrap_or((SELL_FAIL_MAX, SELL_FAIL_FEE));
+    let e = g.fails.entry(*mint).or_default();
+    e.0 += 1; e.1 += fee;
+    let (n, f) = *e;
+    let why = sell_fail_verdict(code, n, f, max, fee_cap)?;
+    let st = SellStop { why, failed: n, failed_fee: f, code, t: arbx::feeds::clock::now_ns() };
+    if g.stops.len() > 10_000 { g.stops.clear(); }
+    g.stops.insert(*mint, st.clone());
+    g.fresh.push((*mint, st.clone()));
+    SELL_FRESH_N.store(g.fresh.len(), Ordering::Relaxed);
+    Some(st)
+}
+/// the feed showed the curve complete before a sell went out: the position's sells stop (no fee spent)
+pub fn sell_stop_complete(mint: &Pk) -> SellStop {
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(s) = g.stops.get(mint) { return s.clone(); }
+    let (n, f) = g.fails.get(mint).copied().unwrap_or((0, 0));
+    let st = SellStop { why: "graduated", failed: n, failed_fee: f, code: None, t: arbx::feeds::clock::now_ns() };
+    g.stops.insert(*mint, st.clone());
+    g.fresh.push((*mint, st.clone()));
+    SELL_FRESH_N.store(g.fresh.len(), Ordering::Relaxed);
+    st
+}
+/// the position's sells were stopped (graduated / failed cap)
+pub fn sell_stop_of(mint: &Pk) -> Option<SellStop> { SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner()).stops.get(mint).cloned() }
+/// the position was SOLD (a confirmed empty account): its failure counts and caps go (a later position of the mint starts fresh)
+pub fn sell_fail_clear(mint: &Pk) {
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    g.fails.remove(mint); g.stops.remove(mint); g.caps.remove(mint);
+}
+/// the stops since the last call (the dip loop writes one `sell_stopped` record each)
+pub fn sell_stops_take() -> Vec<(Pk, SellStop)> {
+    if SELL_FRESH_N.load(Ordering::Relaxed) == 0 { return Vec::new(); }
+    let mut g = SELL_STOPS.lock().unwrap_or_else(|e| e.into_inner());
+    SELL_FRESH_N.store(0, Ordering::Relaxed);
+    std::mem::take(&mut g.fresh)
+}
+
+// ---- dip64: the Mayhem arms' WALLET LEDGER side channel (FINDINGS D.i.4): wallet deltas of transactions on a Mayhem arm's mints
+// that the arm's own position path does not see: the background UNSOLD retry's sells, the close of a kept-open token account.
+// Only for mints an arm registered (`mayhem_wallet_watch`); each arm takes its own mints' entries (`mayhem_wallet_take`).
+#[derive(Default)]
+struct MayhemWallet { mints: std::collections::HashSet<Pk>, q: Vec<(Pk, i64, &'static str)> }
+static MAYHEM_WALLET: std::sync::LazyLock<std::sync::Mutex<MayhemWallet>> = std::sync::LazyLock::new(Default::default);
+static MAYHEM_WALLET_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// a Mayhem arm holds (held) a position on `mint`: its later wallet deltas are kept for the arm
+pub fn mayhem_wallet_watch(mint: Pk) {
+    let mut g = MAYHEM_WALLET.lock().unwrap_or_else(|e| e.into_inner());
+    if g.mints.len() > 50_000 { g.mints.clear(); }
+    g.mints.insert(mint);
+    MAYHEM_WALLET_N.store(g.mints.len(), Ordering::Relaxed);
+}
+/// a wallet delta (lamports; `what`: "unsold_retry" | "close") of a transaction on `mint` (nothing unless a Mayhem arm watches it)
+pub fn mayhem_wallet_note(mint: &Pk, delta: i64, what: &'static str) {
+    if delta == 0 || MAYHEM_WALLET_N.load(Ordering::Relaxed) == 0 { return; }
+    let mut g = MAYHEM_WALLET.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.mints.contains(mint) { return; }
+    if g.q.len() > 10_000 { g.q.clear(); }
+    g.q.push((*mint, delta, what));
+}
+/// the entries of the mints `own` says are the caller's (the others stay)
+pub fn mayhem_wallet_take(own: impl Fn(&Pk) -> bool) -> Vec<(Pk, i64, &'static str)> {
+    if MAYHEM_WALLET_N.load(Ordering::Relaxed) == 0 { return Vec::new(); }
+    let mut g = MAYHEM_WALLET.lock().unwrap_or_else(|e| e.into_inner());
+    if g.q.is_empty() { return Vec::new(); }
+    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut g.q).into_iter().partition(|x| own(&x.0));
+    g.q = rest;
+    mine
+}
+pub fn sell_stop_json(mint: &Pk, s: &SellStop) -> serde_json::Value {
+    serde_json::json!({"ev": "sell_stopped", "mint": b58(mint), "why": s.why, "failed_sells": s.failed, "failed_fee": s.failed_fee, "code": s.code, "t": s.t})
+}
+/// the line and the alert of a stop (the sell loop's)
+fn sell_stop_say(mint: &Pk, s: &SellStop) {
+    eprintln!("  SELL-STOPPED mint={} {}: {} failed sell(s), {:.6} SOL of failed-sell fees{} — the position is marked GRADUATED/UNSOLD and LEFT (no more curve sells, no background retry); sell the bag by hand (PumpSwap)",
+        b58(mint), s.why, s.failed, s.failed_fee as f64 / 1e9, s.code.map(|c| format!(", pump error {c}")).unwrap_or_default());
+    tg::raise(arbx::alerts::Level::Critical, "snipe_sell_stopped", &b58(mint), "🪦", "SELL STOPPED: position graduated / unsold, bag left", arbx::alerts::format::Body::new().raw(format!("mint {}", tg::mint_link(mint)))
+        .kv("why", s.why).kv("failed sells", s.failed.to_string()).kv("failed-sell fees", format!("{:.6} SOL", s.failed_fee as f64 / 1e9)).txt("no more curve sells; sell by hand (PumpSwap)").code("mint", b58(mint)), false);
+}
+
 /// H-1: UNSOLD positions keep retrying in the background (one round per --unsold-retry-s, default 5 s) until the exit
 static UNSOLD_BG: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static SELL_GIVEUP: AtomicBool = AtomicBool::new(false);
@@ -5404,6 +5554,8 @@ type UnsoldDone = Box<dyn FnOnce(bool) + Send + 'static>;
 #[allow(clippy::too_many_arguments)]
 fn spawn_unsold_retry(key: SigningKey, user: Pk, rpc: rpc::Rpc, path: Arc<send::Path>, launch: Launch, ata: Pk, land: u64, last_qty: (u64, bool), keep_ata: bool,
                       done: Option<UnsoldDone>) {
+    // dip64: a position whose curve sells were stopped (graduated / the failed-sell cap) is left: no background retry
+    if sell_stop_of(&launch.mint).is_some() { if let Some(f) = done { f(false); } return; }
     UNSOLD_BG.fetch_add(1, Ordering::SeqCst);
     tokio::spawn(async move {
         let every = Duration::from_secs(arg_u64("--unsold-retry-s", 5).max(1));
@@ -5415,6 +5567,8 @@ fn spawn_unsold_retry(key: SigningKey, user: Pk, rpc: rpc::Rpc, path: Arc<send::
         while !SELL_GIVEUP.load(Ordering::SeqCst) {
             tokio::time::sleep(every).await;
             if SELL_GIVEUP.load(Ordering::SeqCst) { break; }
+            // dip64: stopped meanwhile (6005 / the failed-sell cap, counted across the rounds): the bag is left
+            if sell_stop_of(&launch.mint).is_some() { break; }
             round += 1;
             let o = SellOpts { read_first: true, wait: every, deadline: Duration::from_secs(30), bg: true, t_decision: None, keep_ata };
             let out = sell_until_zero(&key, user, &rpc, &path, &launch, &ata, qty.1.then_some(qty.0), qty.0, land, o).await;
@@ -5433,6 +5587,8 @@ fn spawn_unsold_retry(key: SigningKey, user: Pk, rpc: rpc::Rpc, path: Arc<send::
         let mut back = 0i64;
         for (s, seen, _) in &sigs { if let Some(d) = tx_payer_delta(&rpc, s, if *seen { 6 } else { 2 }).await { back += d; } }
         if back != 0 { let run = ACCT.realized.fetch_add(back, Ordering::SeqCst) + back; eprintln!("  REALIZED (unsold retries) mint={} {:+.6} SOL run_realized={:+.6} SOL", b58(&launch.mint), back as f64 / 1e9, run as f64 / 1e9); }
+        // dip64: a Mayhem arm's wallet ledger gets these sells too (nothing for every other mint)
+        mayhem_wallet_note(&launch.mint, back, "unsold_retry");
         if let Some(f) = done { f(sold); }
         UNSOLD_BG.fetch_sub(1, Ordering::SeqCst);
     });
@@ -5546,6 +5702,8 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
     let mut awaiting: Option<Instant> = None;
     let mut first = !opts.read_first;
     let mut landed_logged = false;
+    // dip64: the position's curve sells were stopped (6005 / the failed-sell cap): no more sends, no UNSOLD retry
+    let mut stopped = false;
     loop {
         if opts.bg && SELL_GIVEUP.load(Ordering::SeqCst) { break; }
         if !first {
@@ -5555,6 +5713,8 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
                     // a landed hint (feed / status) but tokens still there at a node past the sell's slot: that sell FAILED
                     // (its tips reverted): N4 more CU, L-11 its error line
                     if awaiting.is_some() && qty.1 && sell_next_qty(h, keep) == qty.0 && out.last.as_ref().is_some_and(|l| l.via == "feed") {
+                        // dip64: counted as a failed sell of the position (its error is not known here: the cap alone can stop it)
+                        if let Some(st) = sell_fail_note(&launch.mint, 5_000 + cu as u64 * price / 1_000_000, None) { sell_stop_say(&launch.mint, &st); stopped = true; break; }
                         cu = (cu as u64 * 3 / 2).min(400_000) as u32;
                         if let Some(l) = &out.last {
                             let (r2, sig2, m) = (rpc.clone(), l.sig.clone(), launch.mint);
@@ -5578,6 +5738,9 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
         first = false;
         if Instant::now() >= deadline { break; }
         out.last_qty = qty;
+        // dip64: never a curve sell on a completed curve / for a stopped position (graduated, the failed-sell cap)
+        if sell_stop_of(&launch.mint).is_some() { stopped = true; break; }
+        if curve_is_complete(&launch.mint) { let st = sell_stop_complete(&launch.mint); sell_stop_say(&launch.mint, &st); stopped = true; break; }
         let fb = SELL_FALLBACK.get(); // M-5: from the first sell
         // dip19: an exact sell closes the base token account unless `keep_ata` (a pre-send sell: sell_exact_ixs)
         let ixs = if qty.1 { sell_exact_ixs(user, launch, qty.0, cu, price, has("--wrap"), opts.keep_ata) }
@@ -5606,6 +5769,14 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
                 match (l.land_slot, l.ok) {
                     (Some(s), true) => { need_slot = need_slot.max(s); awaiting = Some(Instant::now()); }
                     (Some(_), false) => {
+                        // dip64: counted per position; 6005 (the curve is complete) or the cap (3 failed sells / 0.01 SOL of their fees) ends
+                        // the position's curve sells for good
+                        if let Some(st) = sell_fail_note(&launch.mint, 5_000 + cu as u64 * price / 1_000_000, l.err.as_ref().and_then(build::custom_code)) {
+                            sell_stop_say(&launch.mint, &st);
+                            out.last = Some(l);
+                            stopped = true;
+                            break;
+                        }
                         // landed FAILED (each costs a fee): N4 more CU next time (a ComputeBudgetExceeded sell would repeat), back off;
                         // L-11: its program error is logged in the background (a completed curve cannot be sold here)
                         cu = (cu as u64 * 3 / 2).min(400_000) as u32;
@@ -5629,7 +5800,7 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
             }
         }
     }
-    if out.sold_at.is_none() && !(opts.bg && SELL_GIVEUP.load(Ordering::SeqCst)) {
+    if out.sold_at.is_none() && !stopped && !(opts.bg && SELL_GIVEUP.load(Ordering::SeqCst)) {
         let t = tok_read_retry(rpc, ata, "confirmed", need_slot, 6).await;
         match sell_done_at(t, keep) {
             Some(c) => out.sold_at = Some(c),
@@ -5645,6 +5816,8 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
         }
         if let Tok::Amount(a, _) = t { if a > 0 { out.last_qty = (a, true); } }
     }
+    // dip64: sold = the position's failure counts go (keep > 0: lot 1 only, the position goes on)
+    if out.sold_at.is_some() && keep == 0 { sell_fail_clear(&launch.mint); }
     if let Some(c) = out.sold_at {
         if keep > 0 { eprintln!("  SOLD[lot 1] mint={} token account confirmed <= {keep} tokens (the rest is lot 2's) at slot {c}", b58(&launch.mint)); }
         else { eprintln!("  SOLD mint={} token account confirmed {} at slot {c}", b58(&launch.mint), if qty.1 && !opts.keep_ata { "closed/0" } else if opts.keep_ata { "0 (kept open)" } else { "0" }); }

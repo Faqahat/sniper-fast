@@ -219,11 +219,25 @@ pub struct Mh1Sh {
     pub sent: AtomicU64, pub dry: AtomicU64,
     pub skips: Mutex<FxHashMap<&'static str, u64>>,
     pub cu_limit: Option<u32>, pub cu_price: Option<u64>, pub tip: Option<u64>, pub lanes: Option<Vec<String>>,
+    /// dip64 THE RESERVE GUARD (hot key "mh_reserve_min", bps of real / virtual token reserve; default 3000; 0 = off): no try when the
+    /// slot-start pool is under it
+    pub reserve_bps: AtomicU64,
+}
+/// dip64: the reserve guard's hot key (shared by the Mayhem arms MH1 and MH2) and its default in bps
+pub const K_RESERVE: &str = "mh_reserve_min";
+pub const RESERVE_BPS: u64 = 3_000;
+/// the control file's "mh_reserve_min" (pure): a number 0..0.95 (0 = off) -> bps
+pub fn reserve_parse(b: &[u8]) -> Kv<u64> {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(b) else { return Kv::Bad };
+    match v.get(K_RESERVE) {
+        None | Some(serde_json::Value::Null) => Kv::Absent,
+        Some(x) => match x.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && *f <= 0.95) { Some(f) => Kv::Val((f * 1e4).round() as u64), None => Kv::Bad },
+    }
 }
 impl Mh1Sh {
     pub fn new(c: &LiveCfg) -> Mh1Sh {
         Mh1Sh { live: AtomicBool::new(false), open_pos: AtomicU64::new(0), max_pos: AtomicU64::new(c.v.max_positions), tps: Mutex::new(bucket(c.v.tps)), sent: AtomicU64::new(0), dry: AtomicU64::new(0),
-            skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone() }
+            skips: Mutex::new(FxHashMap::default()), cu_limit: c.cu_limit, cu_price: c.cu_price, tip: c.tip, lanes: c.lanes.clone(), reserve_bps: AtomicU64::new(RESERVE_BPS) }
     }
     pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap().entry(why).or_default() += 1; }
     pub fn lane_ok(&self, name: &str) -> bool { self.lanes.as_ref().is_none_or(|l| l.iter().any(|x| x == name)) }
@@ -232,6 +246,8 @@ impl Mh1Sh {
         (self.cu_limit.unwrap_or(cu_limit), self.cu_price.unwrap_or(cu_price), path_tip.map(|(a, l)| (a, self.tip.unwrap_or(run_tip.unwrap_or(l)))))
     }
 }
+/// dip64: a window's id shared by its paper record (presend_live_mh1) and its live records (arm, fill, exit, realized, cmp)
+pub fn wkey(mint: &Pk, ag_slot: u64, ag_idx: u32) -> String { format!("{ag_slot}:{ag_idx}:{}", b58(mint)) }
 /// the tries-per-second bucket (a burst of a quarter second, as the global one)
 pub fn bucket(tps: u64) -> send::TokenBucket { send::TokenBucket::new(tps as f64, (tps as u32 / 4).max(1)) }
 
@@ -258,6 +274,10 @@ pub fn att_plan(m: &Mh1W, slot: u64, fr: f64, now: u64) -> std::result::Result<(
     let (v, k) = m.refs[(slot - m.lo) as usize];
     // the rule arms a slot only inside the band at its start
     if v < m.v_lo || v > m.v_hi || k == 0 { return Err("mh1_band"); }
+    // dip64 THE RESERVE GUARD: no buy while the pool's real / virtual token reserve is under the minimum (one agent buy can complete
+    // such a curve: r122's -0.34 SOL bag was bought at 5.7%)
+    let rb = m.sh.reserve_bps.load(Ordering::Relaxed);
+    if rb > 0 && m1::reserve_ratio(k as f64) * 1e4 < rb as f64 { return Err("mh1_reserve"); }
     let spend = mx::size_capped(m.size, v as f64, m.limit, CAP_FRAC, FLOOR);
     let Some((min_out, lim, vl)) = pl::limit_min_out(v, k, spend, fr, 1.0 - m.limit) else { return Err("untradeable") };
     if !m.sh.tps.lock().unwrap().peek(now) { return Err("mh1_cap_tps"); }
@@ -333,6 +353,13 @@ struct Stats {
     landed: std::collections::BTreeMap<String, u64>, per_path: std::collections::BTreeMap<String, [u64; 3]>,
     fills: u64, late_fills: u64, fee_failed: u64, fee_fills: u64, tips: u64, exits: FxHashMap<&'static str, u64>, closed: u64, unsold: u64,
     realized: i64, realized_n: u64, est: i64, wins: u64, cmp: u64, trips: u64, ctl_changes: u64, ctl_errors: u64,
+    /// dip64 THE WALLET LEDGER (the loss cap's source; FINDINGS D.i.4): `realized` above is each closed position's wallet deltas (its
+    /// buy and every sell of its sell loop, failed ones included: tx_payer); `fee_failed` the landed failed tries' fees; here the
+    /// rest: `w_extra` = wallet deltas outside the position's own loop (the closes' rent back, the background UNSOLD retry's sells),
+    /// `pend` = a closed position's placeholder until its wallet deltas are read (sold: the feed's estimate; UNSOLD: its whole cost)
+    w_extra: i64, w_extra_n: u64, pend: FxHashMap<u64, i64>,
+    /// dip64 the reserve guard: exits it forced
+    reserve_exits: u64,
 }
 
 /// the probe's MH1 LIVE state (None without the interlock flag)
@@ -357,6 +384,8 @@ pub struct Live {
     agent_user: Pk, fmn: Pk, q8: Pk, bots: FxHashSet<Pk>,
     st: Stats,
     started: bool,
+    /// dip64: the mints MH1 filled (the wallet ledger takes their closes / late sells)
+    fill_mints: FxHashSet<Pk>,
 }
 
 impl Live {
@@ -366,7 +395,7 @@ impl Live {
         let k = |s: &str| m1::pk(s).expect("a constant key");
         (Live { cfg: cfg.clone(), v: cfg.v, live: false, latch: None, live_since: None, test_live_min: 0, sh: Arc::new(Mh1Sh::new(cfg)), rx, wins: FxHashMap::default(), by_mint: FxHashMap::default(),
             ids: FxHashMap::default(), ids_q: VecDeque::new(), by_key: FxHashMap::default(), pend: VecDeque::new(), tok: FxHashMap::default(), rz_tx, rz_rx,
-            agent_user: k(m1::AGENT_USER), fmn: k(m1::BOT_FMN), q8: k(m1::BOT_8QT), bots: m1::BOTS_OTHER.iter().filter_map(|s| m1::pk(s)).collect(), st: Stats::default(), started: false }, tx)
+            agent_user: k(m1::AGENT_USER), fmn: k(m1::BOT_FMN), q8: k(m1::BOT_8QT), bots: m1::BOTS_OTHER.iter().filter_map(|s| m1::pk(s)).collect(), st: Stats::default(), started: false, fill_mints: FxHashSet::default() }, tx)
     }
     pub fn is_win(&self, w: u64) -> bool { self.ids.contains_key(&w) }
     pub fn mode(&self, m53: p53::Mode) -> M3 { if self.live { M3::Live } else if m53 == p53::Mode::Off { M3::Off } else { M3::Log } }
@@ -375,6 +404,11 @@ impl Live {
     pub fn fee_failed(&self) -> u64 { self.st.fee_failed }
     pub fn realized(&self) -> (i64, i64, u64) { (self.st.realized, self.st.est, self.st.realized_n) }
     pub fn trips(&self) -> u64 { self.st.trips }
+    /// dip64 THE WALLET LEDGER's net (lamports): the closed positions' wallet deltas + the closes / late sells - the failed tries' fees
+    /// + the placeholders of the positions whose deltas are not read yet
+    pub fn wallet_net(&self) -> i64 { self.st.realized + self.st.w_extra - self.st.fee_failed as i64 + self.st.pend.values().sum::<i64>() }
+    pub fn wallet_parts(&self) -> (i64, i64, u64, i64) { (self.st.realized, self.st.w_extra, self.st.fee_failed, self.st.pend.values().sum::<i64>()) }
+    pub fn reserve_exits(&self) -> u64 { self.st.reserve_exits }
     pub fn skips(&self) -> &FxHashMap<&'static str, u64> { &self.st.skips }
     pub fn ends(&self) -> &FxHashMap<&'static str, u64> { &self.st.ends }
     /// the realized task's handle: (window, pnl) back to the main loop
@@ -384,8 +418,12 @@ impl Live {
         let v = &self.v;
         if self.st.fills >= v.max_fills { return Some(("max_fills", format!("{} fills >= {}", self.st.fills, v.max_fills))); }
         if self.st.fee_failed >= v.fee_budget { return Some(("fee_budget", format!("failed-try fees {:.6} SOL >= {:.6}", self.st.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9))); }
-        let loss = -(self.st.realized.min(self.st.est));
-        if loss >= v.loss_cap as i64 { return Some(("loss_cap", format!("realized {:+.6} SOL (estimate {:+.6}) <= -{:.6}", self.st.realized as f64 / 1e9, self.st.est as f64 / 1e9, v.loss_cap as f64 / 1e9))); }
+        // dip64: the loss cap reads the WALLET LEDGER (buys, sells, rent, failed tries, failed sells), not the journal estimate
+        // (r122: the journal booked -0.088 for a position that cost the wallet -0.342)
+        let (rz, extra, ff, pend) = self.wallet_parts();
+        let loss = -self.wallet_net();
+        if loss >= v.loss_cap as i64 { return Some(("loss_cap", format!("wallet deltas {:+.6} SOL (positions {:+.6}, closes / late sells {:+.6}, failed tries -{:.6}, awaiting their read {:+.6}) <= -{:.6}",
+            -loss as f64 / 1e9, rz as f64 / 1e9, extra as f64 / 1e9, ff as f64 / 1e9, pend as f64 / 1e9, v.loss_cap as f64 / 1e9))); }
         if v.minutes > 0 { if let Some(t) = self.live_since { if t.elapsed().as_secs() / 60 + self.test_live_min >= v.minutes { return Some(("time_limit", format!("{} min live >= {}", t.elapsed().as_secs() / 60 + self.test_live_min, v.minutes))); } } }
         None
     }
@@ -419,7 +457,7 @@ impl PsLive {
     /// the realized record's tag of an MH1 window
     pub(super) fn mh1_tag(&self, w: u64) -> Option<serde_json::Value> {
         let s = self.lv()?.ids.get(&w)?;
-        Some(serde_json::json!({"ag_slot": s.ag_slot, "ag_idx": s.ag_idx, "armed": [s.lo, s.hi]}))
+        Some(serde_json::json!({"ag_slot": s.ag_slot, "ag_idx": s.ag_idx, "armed": [s.lo, s.hi], "wkey": wkey(&s.mint, s.ag_slot, s.ag_idx)}))
     }
     /// the realized task's handle for window `w` (None: not an MH1 window)
     pub(super) fn mh1_rz(&self, w: u64) -> Option<crossbeam_channel::Sender<(u64, i64)>> { self.lv().filter(|l| l.is_win(w)).map(|l| l.rz()) }
@@ -518,6 +556,28 @@ impl PsLive {
         if want == M3::Live { self.mh1_budget_check(); }
     }
 
+    /// dip64: the control file's "mh_reserve_min" (absent = 0.30; a bad value: the old one stays), for the sender and the hold rule
+    pub(super) fn mh1_reserve_ctl(&mut self, got: Kv<u64>, path: &str) {
+        let Some(l) = self.lv() else { return };
+        let was = l.sh.reserve_bps.load(Ordering::Relaxed);
+        let now = arbx::feeds::clock::now_ns();
+        let want = match got {
+            Kv::Absent => RESERVE_BPS,
+            Kv::Val(n) => n,
+            Kv::Bad => {
+                if let Some(l) = self.lv_mut() { l.st.ctl_errors += 1; }
+                self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": K_RESERVE, "err": "a number 0..0.95 (0 = off)", "kept": was as f64 / 1e4, "path": path, "dip64": true, "t": now}));
+                self.line(format!("  PRESEND LIVE LEDGER MODES dip64: \"{K_RESERVE}\" REFUSED (a number 0..0.95; 0 = off): stays {:.2}", was as f64 / 1e4));
+                return;
+            }
+        };
+        if want == was { return; }
+        if let Some(l) = self.lv_mut() { l.sh.reserve_bps.store(want, Ordering::Relaxed); l.st.ctl_changes += 1; }
+        self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip64": {K_RESERVE: want as f64 / 1e4}, "was": {"dip64": {K_RESERVE: was as f64 / 1e4}}, "path": path, "t": now}));
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip64: {K_RESERVE} {:.2} -> {:.2} ({path}) | MH1: no try while the pool's real / virtual token reserve is under it; a held MH1 position is sold at once when a trade leaves it under{}",
+            was as f64 / 1e4, want as f64 / 1e4, if want == 0 { " | 0 = THE GUARD IS OFF" } else { "" }));
+    }
+
     /// the mode now (`by`: a budget's name when MH1 switched itself back)
     fn mh1_set_mode(&mut self, want: M3, was: M3, path: &str, by: Option<&'static str>) {
         let now = arbx::feeds::clock::now_ns();
@@ -545,9 +605,10 @@ impl PsLive {
         let Some((why, what)) = l.budget_hit() else { return };
         let v = l.v;
         let (fills, fee, rz, est) = (l.st.fills, l.st.fee_failed, l.st.realized, l.st.est);
+        let (wnet, wparts) = (l.wallet_net(), l.wallet_parts());
         if let Some(l) = self.lv_mut() { l.latch = Some(why); l.st.trips += 1; }
         self.rec(serde_json::json!({"ev": "presend_live_mh1_budget", "kind": "mh1", "budget": why, "what": what, "fills": fills, "fee_failed": fee, "realized": rz, "realized_est": est, "limits": v.json(),
-            "t": arbx::feeds::clock::now_ns()}));
+            "wallet_net": wnet, "wallet": {"positions": wparts.0, "extra": wparts.1, "failed_tries": wparts.2, "awaiting": wparts.3}, "t": arbx::feeds::clock::now_ns()}));
         self.line(format!("  PRESEND LIVE MH1 BUDGET REACHED ({why}: {what}): MH1 goes back to LOG by itself; open MH1 positions finish their exit. To continue: raise that budget's key, write \"{KEY}\": \"log\", then \"live\""));
         self.mh1_set_mode(M3::Log, M3::Live, "budget", Some(why));
         self.alert(arbx::alerts::Level::Warning, "dip_mh1_budget", why, "⏸️", "MH1 back to LOG: a budget was reached", arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what)
@@ -637,6 +698,17 @@ impl PsLive {
                 });
                 if let Some(xv) = hit { let m = e.mint; self.exit(&m, "mh1-tp", a.slot, xv, a.t_rx); }
             }
+            // dip64 THE RESERVE GUARD while we hold: a trade that leaves real / virtual token reserve under the minimum -> sell now
+            // (no RPC; one agent buy can complete such a curve, and a completed curve cannot be sold)
+            let rb = self.lv().map_or(0, |l| l.sh.reserve_bps.load(Ordering::Relaxed));
+            if rb > 0 {
+                let ratio = m1::reserve_ratio(e.vtok as f64);
+                if ratio * 1e4 < rb as f64 && self.pos.get(&e.mint).is_some_and(|p| p.exit.is_none() && p.tokens > 0 && self.mh1_w(p.w)) {
+                    let m = e.mint;
+                    if let Some(l) = self.lv_mut() { l.st.reserve_exits += 1; }
+                    self.exit(&m, "mh1-reserve", a.slot, ratio, a.t_rx);
+                }
+            }
         }
     }
 
@@ -723,7 +795,7 @@ impl PsLive {
         self.wins.insert(id, Win { id, mint: p.mint, whale: agent, trig_slot: p.ag_slot, en_slot: p.hi, armed_at: Instant::now(), stop_at: None, sent: 0, resolved: 0, unseen: 0,
             last_deadline: 0, disarmed: None, filled: false, checked: false, quiet: 0, qj: None, qkey: None, q_others: None, dl: None, excl: Vec::new() });
         self.rec(serde_json::json!({"ev": "presend_live_mh1_arm", "kind": "mh1", "w": id, "mint": b58(&p.mint), "ag_slot": p.ag_slot, "ag_idx": p.ag_idx, "ag_buy": p.ag_buy, "armed": [p.lo, p.hi], "slot": slot,
-            "ref": {"vsol": rf.0, "vtok": rf.1}, "limit": par.limit, "size": v.size, "k": v.k, "fr": fr, "t": now}));
+            "ref": {"vsol": rf.0, "vtok": rf.1}, "limit": par.limit, "size": v.size, "k": v.k, "fr": fr, "wkey": wkey(&p.mint, p.ag_slot, p.ag_idx), "t": now}));
     }
 
     /// a T2 / wide trigger arms on `mint`, or a re-arm check runs on it: an armed MH1 window gives the token up ("superseded")
@@ -817,6 +889,9 @@ impl PsLive {
         let behind = cross.filter(|c| (t.s, t.i) > (c.0, c.1)).map(|c| self.mh1_behind(&t.mint, (c.0, c.1), (t.s, t.i)));
         let l = self.lv_mut()?;
         l.st.fills += 1; l.st.fee_fills += fee; l.st.tips += att.tip;
+        // dip64: this mint's later wallet deltas (its account's close, a background UNSOLD retry) go to MH1's wallet ledger
+        if l.fill_mints.len() > 20_000 { l.fill_mints.clear(); }
+        if l.fill_mints.insert(t.mint) { mayhem_wallet_watch(t.mint); }
         if !window_open { l.st.late_fills += 1; }
         let s = l.ids.get_mut(&att.w)?;
         let entry = t.sol as f64 / (t.tok as f64).max(1.0);
@@ -858,6 +933,9 @@ impl PsLive {
             if !sold { l.st.unsold += 1; }
             // an UNSOLD position counts at its whole cost until its realized result is in
             l.st.est += est.unwrap_or(-(p.sol_in() as i64));
+            // dip64 the wallet ledger: this position's placeholder until its wallet deltas are read (UNSOLD: its whole cost)
+            let whole = -((p.sol_in() + p.fees() + p.tips()) as i64);
+            l.st.pend.insert(p.w, if sold { est.unwrap_or(whole) } else { whole });
             if let Some(s) = l.ids.get_mut(&p.w) { s.close = Some(j); s.closed = Some(Instant::now()); }
         }
         self.mh1_pos_sync();
@@ -875,10 +953,23 @@ impl PsLive {
             while let Ok((w, pnl)) = l.rz_rx.try_recv() {
                 got = true;
                 l.st.realized += pnl; l.st.realized_n += 1;
+                // dip64: the position's wallet deltas are in: its placeholder goes
+                l.st.pend.remove(&w);
                 if pnl > 0 { l.st.wins += 1; }
                 if let Some(s) = l.ids.get_mut(&w) { s.realized = Some(s.realized.unwrap_or(0) + pnl); }
             }
         }
+        // dip64: the wallet deltas outside the positions' own sell loops (closes, background UNSOLD retries) of MH1's mints
+        let mut extra: Vec<serde_json::Value> = Vec::new();
+        if let Some(l) = self.lv_mut() {
+            if !l.fill_mints.is_empty() {
+                for (m, d, what) in mayhem_wallet_take(|m| l.fill_mints.contains(m)) {
+                    l.st.w_extra += d; l.st.w_extra_n += 1;
+                    extra.push(serde_json::json!({"ev": "presend_live_mh1_wallet", "kind": "mh1", "mint": b58(&m), "what": what, "delta": d, "extra_total": l.st.w_extra, "wallet_net": l.wallet_net(), "t": arbx::feeds::clock::now_ns()}));
+                }
+            }
+        }
+        for r in extra { self.rec(r); }
         self.mh1_pos_sync();
         let _ = got;
         self.mh1_budget_check();
@@ -912,7 +1003,7 @@ impl PsLive {
                     }
                     _ => None,
                 };
-                out.push(serde_json::json!({"ev": "presend_live_mh1_cmp", "kind": "mh1", "w": id, "mint": b58(&s.mint), "ag_slot": s.ag_slot, "ag_idx": s.ag_idx, "ag_buy": s.ag_buy, "armed": [s.lo, s.hi], "size": s.size, "k": s.k,
+                out.push(serde_json::json!({"ev": "presend_live_mh1_cmp", "kind": "mh1", "w": id, "wkey": wkey(&s.mint, s.ag_slot, s.ag_idx), "mint": b58(&s.mint), "ag_slot": s.ag_slot, "ag_idx": s.ag_idx, "ag_buy": s.ag_buy, "armed": [s.lo, s.hi], "size": s.size, "k": s.k,
                     "t_arm": s.t_arm, "end": s.end, "tries": {"sent": s.sent, "results": s.results, "lands": s.lands},
                     "cross": s.cross.map(|c| serde_json::json!({"slot": c.0, "idx": c.1, "agent": c.2, "limit_p": c.3})), "shred": s.shred.map(|x| serde_json::json!({"slot": x.0, "sell": x.1, "b": x.2, "stopped": x.3})),
                     "fill": s.fill, "exit": s.exit, "close": s.close, "realized": s.realized, "realized_sol": s.realized.map(|x| x as f64 / 1e9), "paper": paper, "paper_near": near, "t": arbx::feeds::clock::now_ns()}));
@@ -933,6 +1024,9 @@ impl PsLive {
             l.sh.sent.load(Ordering::Relaxed), l.sh.dry.load(Ordering::Relaxed), sorted(&l.sh.skips.lock().unwrap()), s.landed, s.fills, v.max_fills, l.sh.open_pos.load(Ordering::Relaxed), v.max_positions, sorted(&s.exits), s.closed, s.unsold,
             s.fee_failed as f64 / 1e9, v.fee_budget as f64 / 1e9, s.fee_fills as f64 / 1e9, s.tips as f64 / 1e9, s.realized as f64 / 1e9, s.realized_n, s.wins, s.est as f64 / 1e9, v.loss_cap as f64 / 1e9,
             if v.minutes > 0 { format!(", time limit {} min", v.minutes) } else { String::new() }, s.shred_stops, s.shreds, s.trips, if s.ctl_errors > 0 { format!(" (control errors {})", s.ctl_errors) } else { String::new() })
+            // dip64: the wallet ledger (the loss cap's source) and the reserve guard, after everything dip63 printed
+            + &format!(" | wallet ledger {:+.6} SOL (closes / late sells {:+.6}, awaiting {:+.6}) | reserve guard {:.2}: not-sent {} exits {}", l.wallet_net() as f64 / 1e9, s.w_extra as f64 / 1e9,
+                s.pend.values().sum::<i64>() as f64 / 1e9, l.sh.reserve_bps.load(Ordering::Relaxed) as f64 / 1e4, l.sh.skips.lock().unwrap().get("mh1_reserve").copied().unwrap_or(0), s.reserve_exits)
     }
 
     /// run_end's MH1 live totals (None without the interlock)
@@ -947,7 +1041,9 @@ impl PsLive {
             "crossed": s.crossed, "crossed_nofill": s.crossed_nofill, "tries": {"sent": l.sh.sent.load(Ordering::Relaxed), "dry": l.sh.dry.load(Ordering::Relaxed), "not_sent": map_json(&l.sh.skips.lock().unwrap()), "results": s.landed,
                 "per_path_sent_ok_failed": s.per_path}, "fills": s.fills, "late_fills": s.late_fills, "exits": map_json(&s.exits), "closed": s.closed, "unsold": s.unsold,
             "fee_failed": s.fee_failed, "fee_fills": s.fee_fills, "tips": s.tips, "realized": s.realized, "realized_sol": s.realized as f64 / 1e9, "realized_n": s.realized_n, "wins": s.wins, "realized_est": s.est,
-            "shreds": s.shreds, "shred_stops": s.shred_stops, "cmp_records": s.cmp, "budget_trips": s.trips, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors}))
+            "shreds": s.shreds, "shred_stops": s.shred_stops, "cmp_records": s.cmp, "budget_trips": s.trips, "ctl_changes": s.ctl_changes, "ctl_errors": s.ctl_errors,
+            "wallet_net": l.wallet_net(), "wallet": {"positions": s.realized, "extra": s.w_extra, "extra_n": s.w_extra_n, "failed_tries": s.fee_failed, "awaiting": s.pend.values().sum::<i64>()},
+            "reserve_min": l.sh.reserve_bps.load(Ordering::Relaxed) as f64 / 1e4, "reserve_exits": s.reserve_exits}))
     }
 
     /// the filter state's MH1 live part (only with the interlock)
