@@ -388,6 +388,8 @@ def main():
     P("3. REACH (MODELLED: a buy leaving at the decision would be seen at decision + L; the slot whose receive window holds that time is where it lands)"
       + (" [receive times synthetic: replay]" if replayed else ""))
     P("  one row per ASSUMED send-to-seen latency L; the stage-0 pass line is 70% in the creation slot or the next slot")
+    if replayed:
+        P("  REPLAY: the slot windows and receive times here are made up from the tape, so this table says NOTHING about our real reach")
     slots_sorted = np.array(slot_list, dtype=np.int64)
     last_arr = np.array([last[s] for s in slot_list], dtype=np.int64)
 
@@ -413,7 +415,7 @@ def main():
             n = len(k)
             c0, c1, c2 = sum(1 for o in k if o == 0), sum(1 for o in k if o == 1), sum(1 for o in k if o == 2)
             ok = (c0 + c1) / n if n else float("nan")
-            rows.append([f"{lat} ms", n, pct(c0, n), pct(c1, n), pct(c2, n), pct(n - c0 - c1 - c2, n), pct(c0 + c1, n), "-" if n == 0 else ("PASS" if ok >= 0.70 else "below"), len(offs) - n])
+            rows.append([f"{lat} ms", n, pct(c0, n), pct(c1, n), pct(c2, n), pct(n - c0 - c1 - c2, n), pct(c0 + c1, n), "-" if n == 0 else ("synthetic" if replayed else ("PASS" if ok >= 0.70 else "below")), len(offs) - n])
         table(rows, ["latency L", "n", "creation slot", "+1", "+2", "later", "slot 0 or +1", "70% line", "no timeline"])
 
     # ---------------------------------------------------------------- 4. Paper
