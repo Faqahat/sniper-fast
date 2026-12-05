@@ -167,9 +167,14 @@ func flatKV(m map[string]any, pre string) []string {
 // secD62L: the dip62i..l block (nil: none of their records).
 func (D *D52Acc) secD62L() *D43Section {
 	L := D.dl
+	ex, keyed := D.d63PD7Exits() // dip63: the PD7 variants' live exits (hot keys pd7v6_exit_slots / pd7v4_exit_slots)
 	if L == nil {
-		return nil
+		if !keyed {
+			return nil
+		}
+		L = (&D52Acc{}).d62l() // the exit keys alone: an empty block around their line
 	}
+	exits := "live exits pd7v6 " + Itoa(ex[0]) + " / pd7v4 " + Itoa(ex[1]) + " slots after the fill (dip63 keys; absent = 1 / 2; the paper keeps 1 / 2)"
 	s := &D43Section{Key: "d62l", Title: "dip62i..l (PD7 rival gate, value list, TOOLMARK filter; engine totals)", JSON: &JObj{}, Tones: map[int]string{}}
 	J := s.JSON
 	sep := " " + G.Sep + " "
@@ -200,8 +205,16 @@ func (D *D52Acc) secD62L() *D43Section {
 			s.Tones[len(s.Lines)] = "warn"
 		}
 		l += sep + "pd7v6 " + strings.ToUpper(mode("pd7v6", "log")) + ", pd7v4 " + strings.ToUpper(mode("pd7v4", "log")) + " (their P&L: the PD7V6 / PD7V4 rows)"
+		if keyed {
+			l += sep + exits
+		}
 		s.Lines = append(s.Lines, l)
 		J.Set("pd7v_list", (&JObj{}).Set("n", int64(L.listN)).Set("loads", L.listOK).Set("refused", L.listErr))
+	} else if keyed {
+		s.Lines = append(s.Lines, "PD7 VARIANTS: "+exits)
+	}
+	if keyed {
+		J.Set("pd7v_exit_slots", (&JObj{}).Set("pd7v6", ex[0]).Set("pd7v4", ex[1]))
 	}
 	if L.marks.Len()+L.would.Len()+L.tmFills.Len() > 0 || L.end["dip62l"] != nil {
 		tm := mode("toolmark", "log")

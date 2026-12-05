@@ -531,6 +531,7 @@ type D52Acc struct {
 	wf1l     *d62WF1           // dip62: WF1 LIVE (nil: no record of it)
 	dl       *d62L             // dip62i..l: rival gate, value list, toolmark, run_end parts (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
+	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
 	front    *OCounter         // dip51 DENSE FRONT: armed windows by kind and "slots:k"
 	bad      int64
@@ -673,6 +674,9 @@ func decodeLoose(line []byte, v any) bool {
 
 // feed: every record line (cheap for the ones that are not ours).
 func (D *D52Acc) feed(ev, line []byte) {
+	if D != nil && D.d63Feed(ev, line) { // dip63 (d63.go): send_profiles, pf1_*; the profile fields of tries / fills / realized (looked at)
+		return
+	}
 	if D == nil || len(ev) < 14 || ev[0] != 'p' {
 		if string(ev) == "run_end" {
 			D.runEnd(line)
@@ -911,6 +915,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d62End(o)  // dip62
 	D.d62lEnd(o) // dip62d..l
 	D.d57End(o)  // dip57
+	D.d63End(o)  // dip63
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1440,7 +1445,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63()}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1463,6 +1468,8 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secWF1Live())  // dip62
 	add(D.secD62L())     // dip62i..l
 	add(D.secD62O())     // dip62m..o
+	add(D.secSend63(M))  // dip63
+	add(D.secPF163())    // dip63
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

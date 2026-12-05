@@ -261,6 +261,7 @@ func (M *Model) d24Status(S *Sess, st string) {
 	}
 	d62rStatus(d, st)
 	M.d62sStatus(d, st)
+	M.D52.d63Status(st) // dip63 (d63.go): the send profiles' part, the lean setups, DIP62K's live exits
 	if i := strings.Index(st, "| OBS: "); i >= 0 {
 		o := &d.Obs
 		o.HasLine, o.Min = true, M.LogMin
