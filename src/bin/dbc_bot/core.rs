@@ -59,7 +59,7 @@ pub enum Msg {
     /// a Yellowstone slot status
     Status { feed: u16, slot: u64, status: i32, t: u64 },
     /// a feed connected, failed or fell back (text is already free of URLs and tokens)
-    FeedNote { feed: u16, t: u64, fault: bool, text: String },
+    FeedNote { feed: u16, fault: bool, text: String },
     Config(CfgAnswer),
     Leaders(Result<LeaderSched, String>),
     /// an RPC task's note for the log (already safe)
@@ -78,7 +78,7 @@ struct SlotRec { feeds: Vec<FeedSlot>, t_last: u64 }
 
 struct SeenTx { mask: u32, unexec_done: bool, exec_done: bool, is_create: bool, cfg_keys: Vec<Pk>, created: bool }
 
-enum CfgState { Known(Arc<Cfg>), Pending, Missing, Bad(&'static str) }
+enum CfgState { Known(Arc<Cfg>), Pending, Missing, Bad }
 
 #[derive(Debug, Clone)]
 struct DevBuy { name: &'static str, a0: u64, a1: u64, mode: u8, sysvar: bool, referral: bool }
@@ -162,6 +162,8 @@ pub struct Core {
     slot_ns: f64,
     last_slot_first: (u64, u64),
     feed_dbc: Vec<u64>,
+    /// per feed: when its last note was logged, and how many were left out since (a dead feed reconnects every 10 s)
+    feed_notes: Vec<(u64, u64)>,
 }
 
 fn sig_key(sig: &[u8; 64]) -> u128 { u128::from_le_bytes(sig[..16].try_into().unwrap()) }
@@ -179,7 +181,7 @@ impl Core {
         Core { rx, slots_f, ev: DayFile::new(&dir, "dbc1_events", "jsonl"), log: DayFile::new(&dir, "dbc1", "log"), cfg_store: None, vnow: 0, seen: FxHashMap::default(),
             seen_q: VecDeque::new(), slots: BTreeMap::new(), slot_done: 0, max_slot: 0, max_slot_unexec: 0, cfgs: FxHashMap::default(), waiting: FxHashMap::default(),
             pools: FxHashMap::default(), tracked: FxHashSet::default(), leaders: None, leaders_asked: 0, tape_on: true, last_disk: 0, last_status: 0, last_flush: 0, last_refresh: 0, t_start: 0,
-            slot_ns: 0.0, last_slot_first: (0, 0), feed_dbc: vec![0; n], counts: Counts::default(), cc, feeds, filter, planner, lane, fetcher }
+            slot_ns: 0.0, last_slot_first: (0, 0), feed_dbc: vec![0; n], feed_notes: vec![(0, 0); n], counts: Counts::default(), cc, feeds, filter, planner, lane, fetcher }
     }
 
     pub fn now(&self) -> u64 { if self.cc.replay { self.vnow } else { arbx::feeds::clock::real_ns() } }
@@ -427,7 +429,18 @@ impl Core {
             Msg::Tx(t) => self.on_tx(*t),
             Msg::Seen { feed, slot, t } => { if self.cc.replay { self.set_now(t); } self.note_seen(feed, slot, t); }
             Msg::Status { feed, slot, status, t } => { if self.cc.replay { self.set_now(t); } self.note_status(feed, slot, status, t); }
-            Msg::FeedNote { feed, t: _, fault, text } => { let name = self.feeds[feed as usize].name.clone(); self.say(fault, &format!("feed {name}: {text}")); }
+            Msg::FeedNote { feed, fault, text } => {
+                // one line a minute per feed at most; the rest are counted and said with the next line
+                let t = self.now();
+                let (last, left_out) = self.feed_notes[feed as usize];
+                if last != 0 && t.saturating_sub(last) < 60_000_000_000 { self.feed_notes[feed as usize].1 += 1; }
+                else {
+                    self.feed_notes[feed as usize] = (t.max(1), 0);
+                    let name = self.feeds[feed as usize].name.clone();
+                    let more = if left_out > 0 { format!(" (+{left_out} more like it since the last line)") } else { String::new() };
+                    self.say(fault, &format!("feed {name}: {text}{more}"));
+                }
+            }
             Msg::Config(a) => self.on_config(a),
             Msg::Leaders(Ok(l)) => {
                 let t = self.now();
@@ -623,7 +636,7 @@ impl Core {
             }
             None => {
                 self.counts.cfg_miss += 1;
-                reasons.push(match self.cfgs.get(&init.config) { Some(CfgState::Bad(_)) => "config_decode", Some(CfgState::Missing) => "config_missing", _ => "config_unknown" });
+                reasons.push(match self.cfgs.get(&init.config) { Some(CfgState::Bad) => "config_decode", Some(CfgState::Missing) => "config_missing", _ => "config_unknown" });
                 track.cfg_pending = true;
                 self.waiting.entry(init.config).or_default().push(init.pool);
                 if !matches!(self.cfgs.get(&init.config), Some(CfgState::Pending)) {
@@ -672,7 +685,8 @@ impl Core {
             "exec_idx": m.exec.as_ref().map(|x| x.index), "exec_ok": m.exec.as_ref().map(|x| x.ok),
             "dev_buy": dev.as_ref().map(|d| json!({ "ix": d.name, "amount_in": d.a0, "min_out": d.a1, "mode": d.mode, "sysvar": d.sysvar, "referral": d.referral })),
             "cfg_known": cfg.is_some(), "cfg": cfg.as_ref().map(|c| self.cfg_summary(c)), "class": cls.to_string(), "pass": pass, "reasons": reasons,
-            "state": state.map(|(sp, basis)| json!({ "sqrt_price": sp.to_string(), "basis": basis })),
+            "state": state.map(|(sp, basis)| json!({ "sqrt_price": sp.to_string(), "basis": basis,
+                "room": cfg.as_ref().and_then(|c| math::quote_room(c, sp).ok()) })),
             "t_core": t_core, "t_decoded": t_decoded, "t_decided": t_decided, "t_plan": t_plan, "max_slot_seen": self.max_slot_unexec,
             "plans": plans, "lane": self.lane.name(), "disposition": disposition });
         self.event(m.t_rx, v);
@@ -692,7 +706,7 @@ impl Core {
                     self.cfgs.insert(a.key, CfgState::Known(Arc::new(c)));
                     self.store_cfg(&a.key, d, a.t_done);
                 }
-                Err(why) => { self.counts.cfg_fetch_err += 1; note = Some(why.to_string()); self.cfgs.insert(a.key, CfgState::Bad(why)); }
+                Err(why) => { self.counts.cfg_fetch_err += 1; note = Some(why.to_string()); self.cfgs.insert(a.key, CfgState::Bad); }
             },
             None => {
                 if a.err.is_some() { self.counts.cfg_fetch_err += 1; } else { self.counts.cfg_fetch_notfound += 1; }

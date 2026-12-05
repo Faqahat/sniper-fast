@@ -3,7 +3,7 @@
 //! Nothing here sends a transaction. URLs and tokens never reach a log line: every error text goes through `safe`.
 use crate::core::{CfgAnswer, Exec, FeedKind, FeedStats, Fetcher, LeaderSched, Msg, TxMsg};
 use crate::ix;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use arbx::feeds::clock::real_ns as now_ns;
 use arbx::feeds::entries::parse_entries_poh;
 use arbx::feeds::grpc::*;
@@ -70,7 +70,7 @@ async fn grpc_client(url: &str) -> Result<tonic::client::Grpc<tonic::transport::
     Ok(g)
 }
 
-struct Ctx { spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>, got: AtomicU64 }
+struct Ctx { spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>, got: AtomicU64, streaming: AtomicBool }
 
 impl Ctx {
     fn send(&self, m: Msg) { if self.out.try_send(m).is_err() { self.st.drops.fetch_add(1, Ordering::Relaxed); } }
@@ -82,30 +82,63 @@ impl Ctx {
     }
 }
 
+/// One ShredStream entries message: the slot's arrival, and every non-vote transaction that names the DBC program among its
+/// static keys (a transaction that reaches DBC only through a lookup table is not seen on this feed)
+pub fn entries_msgs(feed: u16, slot: u64, entries: &[u8], t: u64, mut emit: impl FnMut(Msg)) {
+    emit(Msg::Seen { feed, slot, t });
+    let Some((txs, _, _)) = parse_entries_poh(entries) else { return };
+    let key = |k: &Pk| *k == *ix::DBC;
+    let table = |_: &Pk| false;
+    for r in txs.iter().filter(|r| !r.is_vote) {
+        let b = &entries[r.start..r.end];
+        if !arbx::tx::scan(b, &key, &table).is_some_and(|s| s.hit) { continue; }
+        let Some((tx, _)) = parse_wire(b) else { continue };
+        emit(Msg::Tx(Box::new(TxMsg { feed, slot, t_rx: t, tx, exec: None })));
+    }
+}
+
+/// One Yellowstone deshred update: a slot status and / or an unexecuted transaction
+pub fn deshred_msg(feed: u16, m: SubscribeUpdateDeshred, t: u64, mut emit: impl FnMut(Msg)) {
+    if let Some(s) = m.slot { emit(Msg::Status { feed, slot: s.slot, status: s.status, t }); }
+    let Some(d) = m.deshred_transaction else { return };
+    let Some(info) = d.transaction else { return };
+    let Some(pb) = info.transaction.as_ref() else { return };
+    let Some(tx) = tx_from_pb(&info.signature, info.is_vote, pb, &info.loaded_writable_addresses, &info.loaded_readonly_addresses) else { return };
+    if tx.is_vote { return; }
+    emit(Msg::Tx(Box::new(TxMsg { feed, slot: d.slot, t_rx: t, tx, exec: None })));
+}
+
+/// One Yellowstone transaction-stream update (processed): a slot status and / or an executed transaction with what its meta
+/// adds (block index, success, fee, error, inner instructions with the program's self-CPI events)
+pub fn ytx_msg(feed: u16, m: SubscribeUpdate, t: u64, mut emit: impl FnMut(Msg)) {
+    if let Some(s) = m.slot { emit(Msg::Status { feed, slot: s.slot, status: s.status, t }); }
+    let Some(u) = m.transaction else { return };
+    let Some(info) = u.transaction else { return };
+    let Some(pb) = info.transaction.as_ref() else { return };
+    let (lw, lr): (&[Vec<u8>], &[Vec<u8>]) = match &info.meta { Some(mt) => (&mt.loaded_writable_addresses, &mt.loaded_readonly_addresses), None => (&[], &[]) };
+    let Some(tx) = tx_from_pb(&info.signature, info.is_vote, pb, lw, lr) else { return };
+    if tx.is_vote { return; }
+    let exec = info.meta.as_ref().map(|mt| Exec { index: info.index, ok: mt.err.is_none(), fee: mt.fee, err: mt.err.as_ref().map(|e| arbx::rec::tx_error(&e.err)),
+        cu: mt.compute_units_consumed,
+        inner: mt.inner_instructions.iter().flat_map(|g| g.instructions.iter().map(move |i| (g.index, i.program_id_index as u8, i.accounts.clone(), i.data.clone(), i.stack_height.unwrap_or(2)))).collect() });
+    emit(Msg::Tx(Box::new(TxMsg { feed, slot: u.slot, t_rx: t, tx, exec })));
+}
+
 async fn entries_once(c: &Ctx) -> Result<()> {
     let mut grpc = grpc_client(&c.spec.url).await?;
+    c.streaming.store(true, Ordering::Relaxed);
     let mut req = tonic::Request::new(SubscribeEntriesRequest {});
     add_token(&mut req, c.spec.token.as_deref(), c.spec.token_header.as_deref())?;
     let codec: ProstCodec<SubscribeEntriesRequest, JitoEntry> = ProstCodec::default();
     let path = http::uri::PathAndQuery::from_static("/shredstream.ShredstreamProxy/SubscribeEntries");
     let mut st = grpc.server_streaming(req, path, codec).await?.into_inner();
-    let key = |k: &Pk| *k == *ix::DBC;
-    let table = |_: &Pk| false;
     loop {
         if STOP.load(Ordering::Relaxed) { return Ok(()); }
         let m = match tokio::time::timeout(idle(), st.message()).await { Ok(r) => r?, Err(_) => bail!("silent for {:?}", idle()) };
         let Some(m) = m else { bail!("stream ended") };
         let t = now_ns();
         c.mark(t);
-        c.send(Msg::Seen { feed: c.spec.id, slot: m.slot, t });
-        let Some((txs, _, _)) = parse_entries_poh(&m.entries) else { continue };
-        for r in txs.iter().filter(|r| !r.is_vote) {
-            let b = &m.entries[r.start..r.end];
-            // static keys only: a transaction that reaches DBC through a lookup table is not seen on this feed
-            if !arbx::tx::scan(b, &key, &table).is_some_and(|s| s.hit) { continue; }
-            let Some((tx, _)) = parse_wire(b) else { continue };
-            c.send(Msg::Tx(Box::new(TxMsg { feed: c.spec.id, slot: m.slot, t_rx: t, tx, exec: None })));
-        }
+        entries_msgs(c.spec.id, m.slot, &m.entries, t, |x| c.send(x));
     }
 }
 
@@ -138,53 +171,41 @@ fn slot_filter(on: bool) -> HashMap<String, FilterSlots> {
 
 async fn deshred_once(c: &Ctx, slots: bool) -> Result<()> {
     let mut grpc = grpc_client(&c.spec.url).await?;
+    c.streaming.store(true, Ordering::Relaxed);
     let filter = FilterDeshredTx { vote: Some(false), account_include: c.spec.account_include.clone(), ..Default::default() };
     let first = SubscribeDeshredRequest { deshred_transactions: HashMap::from([("dbc1".to_string(), filter)]), slots: slot_filter(slots), ..Default::default() };
     let ping = SubscribeDeshredRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     bidi(&mut grpc, "/geyser.Geyser/SubscribeDeshred", first, ping, c.spec.token.as_deref(), c.spec.token_header.as_deref(), |m: SubscribeUpdateDeshred| {
         let t = now_ns();
         c.mark(t);
-        if let Some(s) = m.slot { c.send(Msg::Status { feed: c.spec.id, slot: s.slot, status: s.status, t }); }
-        let Some(d) = m.deshred_transaction else { return };
-        let Some(info) = d.transaction else { return };
-        let Some(pb) = info.transaction.as_ref() else { return };
-        let Some(tx) = tx_from_pb(&info.signature, info.is_vote, pb, &info.loaded_writable_addresses, &info.loaded_readonly_addresses) else { return };
-        if tx.is_vote { return; }
-        c.send(Msg::Tx(Box::new(TxMsg { feed: c.spec.id, slot: d.slot, t_rx: t, tx, exec: None })));
+        deshred_msg(c.spec.id, m, t, |x| c.send(x));
     }).await
 }
 
 async fn ytx_once(c: &Ctx, slots: bool) -> Result<()> {
     let mut grpc = grpc_client(&c.spec.url).await?;
+    c.streaming.store(true, Ordering::Relaxed);
     let filt = FilterTx { vote: Some(false), failed: c.spec.failed, account_include: c.spec.account_include.clone(), ..Default::default() };
     let first = SubscribeRequest { transactions: HashMap::from([("dbc1".to_string(), filt)]), slots: slot_filter(slots), commitment: Some(0), ..Default::default() };
     let ping = SubscribeRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     bidi(&mut grpc, "/geyser.Geyser/Subscribe", first, ping, c.spec.token.as_deref(), c.spec.token_header.as_deref(), |m: SubscribeUpdate| {
         let t = now_ns();
         c.mark(t);
-        if let Some(s) = m.slot { c.send(Msg::Status { feed: c.spec.id, slot: s.slot, status: s.status, t }); }
-        let Some(u) = m.transaction else { return };
-        let Some(info) = u.transaction else { return };
-        let Some(pb) = info.transaction.as_ref() else { return };
-        let (lw, lr): (&[Vec<u8>], &[Vec<u8>]) = match &info.meta { Some(mt) => (&mt.loaded_writable_addresses, &mt.loaded_readonly_addresses), None => (&[], &[]) };
-        let Some(tx) = tx_from_pb(&info.signature, info.is_vote, pb, lw, lr) else { return };
-        if tx.is_vote { return; }
-        let exec = info.meta.as_ref().map(|mt| Exec { index: info.index, ok: mt.err.is_none(), fee: mt.fee, err: mt.err.as_ref().map(|e| arbx::rec::tx_error(&e.err)),
-            cu: mt.compute_units_consumed,
-            inner: mt.inner_instructions.iter().flat_map(|g| g.instructions.iter().map(move |i| (g.index, i.program_id_index as u8, i.accounts.clone(), i.data.clone(), i.stack_height.unwrap_or(2)))).collect() });
-        c.send(Msg::Tx(Box::new(TxMsg { feed: c.spec.id, slot: u.slot, t_rx: t, tx, exec })));
+        ytx_msg(c.spec.id, m, t, |x| c.send(x));
     }).await
 }
 
-/// One feed forever: connect, stream, reconnect with backoff (1 s .. 10 s). A Yellowstone provider that refuses the slot-status
-/// filter (two connections in a row that deliver nothing) is retried without it, and that is said once
+/// One feed forever: connect, stream, reconnect with backoff (1 s .. 10 s). A Yellowstone provider that takes the connection but
+/// delivers nothing twice in a row (it may refuse the slot-status filter) is retried without slot statuses, and that is said;
+/// if that does not help either, the bot goes back to asking for them
 pub async fn feed_loop(spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>) {
-    let c = Ctx { spec, out, st, got: AtomicU64::new(0) };
+    let c = Ctx { spec, out, st, got: AtomicU64::new(0), streaming: AtomicBool::new(false) };
     let (mut backoff, mut slots, mut dry) = (1u64, c.spec.slots, 0u32);
     loop {
         if STOP.load(Ordering::Relaxed) { return; }
         let start = now_ns();
         c.got.store(0, Ordering::Relaxed);
+        c.streaming.store(false, Ordering::Relaxed);
         let r = match c.spec.kind {
             FeedKind::Entries => entries_once(&c).await,
             FeedKind::Deshred => deshred_once(&c, slots).await,
@@ -195,13 +216,15 @@ pub async fn feed_loop(spec: FeedSpec, out: Sender<Msg>, st: Arc<FeedStats>) {
         c.st.reconnects.fetch_add(1, Ordering::Relaxed);
         let delivered = c.got.load(Ordering::Relaxed) > 0;
         let text = match r { Ok(()) => "stream closed".to_string(), Err(e) => { c.st.errors.fetch_add(1, Ordering::Relaxed); safe(&format!("{e:#}")) } };
-        if delivered { dry = 0; } else { dry += 1; }
+        // only a connection that was made and then gave nothing counts against the slot-status filter
+        if delivered { dry = 0; } else if c.streaming.load(Ordering::Relaxed) { dry += 1; }
         let mut note = format!("{text}; reconnecting in {backoff} s");
-        if !delivered && dry >= 2 && slots && c.spec.kind != FeedKind::Entries {
-            slots = false;
-            note = format!("{text}; two connections delivered nothing: retrying WITHOUT slot statuses (slots = false)");
+        if dry >= 2 && c.spec.slots && c.spec.kind != FeedKind::Entries {
+            slots = !slots;
+            dry = 0;
+            note = format!("{text}; two connections delivered nothing: next try {} slot statuses", if slots { "WITH" } else { "WITHOUT" });
         }
-        c.send(Msg::FeedNote { feed: c.spec.id, t: now_ns(), fault: true, text: note });
+        c.send(Msg::FeedNote { feed: c.spec.id, fault: true, text: note });
         if now_ns().saturating_sub(start) > 60_000_000_000 { backoff = 1; }
         tokio::time::sleep(Duration::from_secs(backoff)).await;
         backoff = (backoff * 2).min(10);
@@ -298,6 +321,17 @@ impl Fetcher for LiveFetcher {
     fn leaders(&mut self, _slot: u64) { let _ = self.0.send(Req::Leaders); }
 }
 
+/// hand a message to the core without blocking a runtime thread (the channel is large; a full one is waited out)
+async fn deliver(out: &Sender<Msg>, mut m: Msg) {
+    loop {
+        match out.try_send(m) {
+            Ok(()) => return,
+            Err(crossbeam_channel::TrySendError::Full(x)) => { m = x; tokio::time::sleep(Duration::from_millis(5)).await; }
+            Err(crossbeam_channel::TrySendError::Disconnected(_)) => return,
+        }
+    }
+}
+
 /// fetch one config with the retry ladder (ms after the request): a fresh config exists on the RPC only once its creation ran
 async fn fetch_config(rpc: RpcLite, key: Pk, why: &'static str, t_req: u64, ladder: Arc<Vec<u64>>, out: Sender<Msg>) {
     let t0 = tokio::time::Instant::now();
@@ -307,12 +341,12 @@ async fn fetch_config(rpc: RpcLite, key: Pk, why: &'static str, t_req: u64, ladd
         if i > 0 { tokio::time::sleep_until(t0 + Duration::from_millis(*ms)).await; }
         attempts += 1;
         match rpc.account(&key).await {
-            Ok(Some(d)) => { let _ = out.send(Msg::Config(CfgAnswer { key, why, t_req, t_done: now_ns(), attempts, data: Some(d), err: None })); return; }
+            Ok(Some(d)) => { deliver(&out, Msg::Config(CfgAnswer { key, why, t_req, t_done: now_ns(), attempts, data: Some(d), err: None })).await; return; }
             Ok(None) => last_err = None,
             Err(e) => last_err = Some(e),
         }
     }
-    let _ = out.send(Msg::Config(CfgAnswer { key, why, t_req, t_done: now_ns(), attempts, data: None, err: last_err }));
+    deliver(&out, Msg::Config(CfgAnswer { key, why, t_req, t_done: now_ns(), attempts, data: None, err: last_err })).await;
 }
 
 /// The RPC task: seed preload (getMultipleAccounts, 100 per call), then requests
@@ -327,19 +361,19 @@ pub async fn rpc_task(rpc: RpcLite, mut rx: tokio::sync::mpsc::UnboundedReceiver
             if r.is_err() { tokio::time::sleep(Duration::from_secs(2)).await; r = rpc.accounts(ch).await; }
             match r {
                 Ok(v) => for (k, d) in ch.iter().zip(v) {
-                    if let Some(d) = d { found += 1; let _ = out.send(Msg::Config(CfgAnswer { key: *k, why: "preload", t_req: t0, t_done: now_ns(), attempts: 1, data: Some(d), err: None })); }
+                    if let Some(d) = d { found += 1; deliver(&out, Msg::Config(CfgAnswer { key: *k, why: "preload", t_req: t0, t_done: now_ns(), attempts: 1, data: Some(d), err: None })).await; }
                 },
-                Err(e) => { failed += ch.len(); let _ = out.send(Msg::Note { fault: true, text: format!("config preload: a batch of {} failed: {e}", ch.len()) }); }
+                Err(e) => { failed += ch.len(); deliver(&out, Msg::Note { fault: true, text: format!("config preload: a batch of {} failed: {e}", ch.len()) }).await; }
             }
         }
-        let _ = out.send(Msg::Note { fault: failed > 0, text: format!("config preload done: {found} of {} seed configs fetched in {:.1} s ({failed} not asked: errors)", seed.len(),
-            (now_ns() - t0) as f64 / 1e9) });
+        deliver(&out, Msg::Note { fault: failed > 0, text: format!("config preload done: {found} of {} seed configs fetched in {:.1} s ({failed} not asked: errors)", seed.len(),
+            (now_ns() - t0) as f64 / 1e9) }).await;
     }
     while let Some(r) = rx.recv().await {
         if STOP.load(Ordering::Relaxed) { return; }
         match r {
             Req::Config(key, why, t_req) => { tokio::spawn(fetch_config(rpc.clone(), key, why, t_req, ladder.clone(), out.clone())); }
-            Req::Leaders => { let (rpc, out) = (rpc.clone(), out.clone()); tokio::spawn(async move { let _ = out.send(Msg::Leaders(rpc.leaders().await)); }); }
+            Req::Leaders => { let (rpc, out) = (rpc.clone(), out.clone()); tokio::spawn(async move { let m = Msg::Leaders(rpc.leaders().await); deliver(&out, m).await; }); }
         }
     }
 }

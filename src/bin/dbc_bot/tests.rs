@@ -258,6 +258,20 @@ fn plans_are_complete_and_consistent() {
             // a round trip with nobody else trading returns the size less two fees (and rounding): never more than was paid
             assert!(b.spent <= size && (b.mode == 1) == (b.spent < size));
             assert!(s.expected_out < b.spent && s.expected_out as f64 > b.spent as f64 * (1.0 - 2.0 * c.fee0() - 0.001), "round trip {} -> {}", b.spent, s.expected_out);
+            // the unsigned transaction a lane would sign parses back to the same instructions
+            let (wire, msg_at) = plan::compile_unsigned(&planner.payer, &b.ixs, &[9u8; 32]);
+            let (tx, used) = arbx::tx::parse_wire(&wire).expect("the compiled transaction parses");
+            assert_eq!((used, msg_at, tx.num_signers, tx.keys[0]), (wire.len(), 65, 1, planner.payer));
+            assert!(wire.len() <= 1232, "the buy fits one packet: {} bytes", wire.len());
+            assert_eq!(tx.ixs.len(), b.ixs.len());
+            for (got, want) in tx.ixs.iter().zip(&b.ixs) {
+                assert_eq!(tx.keys[got.program as usize], want.program);
+                assert_eq!(got.data, want.data);
+                let keys: Vec<Pk> = got.accounts.iter().map(|a| tx.keys[*a as usize]).collect();
+                assert_eq!(keys, want.accounts.iter().map(|m| m.key).collect::<Vec<_>>());
+                for (a, m) in got.accounts.iter().zip(&want.accounts) { assert!(!m.writable || tx.is_writable(*a as usize)); assert!(!m.signer || (*a as usize) < tx.num_signers as usize); }
+            }
+            assert_eq!((tx.cu_limit, tx.cu_price_micro), (Some(planner.cfg.cu_limit_buy), Some(planner.cfg.cu_price_micro)));
             // price moved up by the buy and back down by the sell
             assert!(b.next_sqrt > c.sqrt_start_price && s.next_sqrt < b.next_sqrt && s.next_sqrt >= c.sqrt_start_price);
         }
@@ -317,7 +331,7 @@ fn replay_finds_every_creation() {
     let feeds = vec![FeedInfo { name: "replay-deshred".into(), kind: FeedKind::Deshred, stats: Arc::new(FeedStats::default()) },
         FeedInfo { name: "replay-ytx".into(), kind: FeedKind::YTx, stats: Arc::new(FeedStats::default()) }];
     let sim = std::rc::Rc::new(std::cell::RefCell::new(replay::SimState::default()));
-    let mut core = Core::new(cc, feeds, Filter::new(FilterCfg::default()).unwrap(), Planner::new(PlanCfg { plan_all: true, ..Default::default() }).unwrap(), Box::new(LogLane { orders: 0 }),
+    let mut core = Core::new(cc, feeds, Filter::new(FilterCfg::default()).unwrap(), Planner::new(PlanCfg { plan_all: true, ..Default::default() }).unwrap(), Box::new(LogLane::default()),
         Box::new(replay::SimFetcher(sim.clone())));
     let raw = raw_configs();
     core.preload(raw.iter().map(|(k, d)| (*k, d.clone())).collect());
@@ -350,4 +364,101 @@ fn replay_finds_every_creation() {
     assert!(checks > 0 && bad_checks == 0);
     let _ = std::fs::remove_dir_all(&out);
     let _ = plan::Disposition::Logged;
+}
+
+/// The live feeds' message forms of the sample tape (Yellowstone protobuf for the deshred and transaction streams, bincode
+/// entries for ShredStream), encoded and decoded as on the wire, through the bot's own feed converters and the core: the same
+/// creations come out as from the replay path. (The network transport itself is not tested here.)
+#[test]
+fn feed_messages_decode_like_the_tape() {
+    use arbx::feeds::grpc::*;
+    use prost::Message;
+    let tape = dir().join("tape_sample.jsonl.gz");
+    let out = std::process::Command::new("gzip").arg("-dc").arg(&tape).output().expect("gzip");
+    let mut rows: Vec<(u64, u64, arbx::tx::Tx, crate::core::Exec)> = String::from_utf8(out.stdout).unwrap().lines().filter_map(|l| {
+        let v: Value = serde_json::from_str(l).ok()?;
+        let (tx, exec) = replay::convert(&v["tx"], true)?;
+        Some((v["tx"]["slot"].as_u64()?, exec.index, tx, exec))
+    }).collect();
+    rows.sort_by_key(|r| (r.0, r.1));
+    assert!(rows.len() > 50);
+    let cc = CoreCfg { out_dir: std::env::temp_dir().join(format!("dbc1_feedtest_{}_{}", std::process::id(), arbx::feeds::clock::real_ns())), track_slots: 300, min_free_bytes: 0,
+        status_every_ns: 60_000_000_000, slot_finish_ns: 3_000_000_000, seen_keep_ns: 180_000_000_000, replay: true, drop_on_create: false, quiet: true, version: "test".into(), cfg_refresh_ns: 0 };
+    std::fs::create_dir_all(&cc.out_dir).unwrap();
+    let out_dir = cc.out_dir.clone();
+    let feeds = vec![FeedInfo { name: "deshred".into(), kind: FeedKind::Deshred, stats: Arc::new(FeedStats::default()) }, FeedInfo { name: "entries".into(), kind: FeedKind::Entries, stats: Arc::new(FeedStats::default()) },
+        FeedInfo { name: "ytx".into(), kind: FeedKind::YTx, stats: Arc::new(FeedStats::default()) }];
+    let sim = std::rc::Rc::new(std::cell::RefCell::new(replay::SimState::default()));
+    let mut core = Core::new(cc, feeds, Filter::new(FilterCfg::default()).unwrap(), Planner::new(PlanCfg::default()).unwrap(), Box::new(LogLane::default()), Box::new(replay::SimFetcher(sim)));
+    core.preload(raw_configs().into_iter().collect());
+    let pb_of = |tx: &arbx::tx::Tx| PbTransaction { signatures: vec![tx.sig.to_vec()], message: Some(PbMessage {
+        header: Some(PbHeader { num_required_signatures: tx.num_signers as u32, num_readonly_signed_accounts: tx.num_ro_signed as u32, num_readonly_unsigned_accounts: tx.num_ro_unsigned as u32 }),
+        account_keys: tx.keys.iter().map(|k| k.to_vec()).collect(), recent_blockhash: vec![0; 32],
+        instructions: tx.ixs.iter().map(|i| PbIx { program_id_index: i.program as u32, accounts: i.accounts.clone(), data: i.data.clone() }).collect(), versioned: !tx.lookups.is_empty(),
+        address_table_lookups: tx.lookups.iter().map(|l| PbLookup { account_key: l.table.to_vec(), writable_indexes: l.writable.clone(), readonly_indexes: l.readonly.clone() }).collect(),
+        config: tx.v1.then(|| PbTxConfig { priority_fee: tx.cu_price_micro, compute_unit_limit: tx.cu_limit, loaded_accounts_data_size_limit: None, heap_size: None }) }) };
+    let (mut t, mut n_entries, mut n_wire) = (1_796_000_000_000_000_000u64, 0u64, 0u64);
+    let mut msgs = Vec::new();
+    for (slot, idx, tx, exec) in &rows {
+        t += 1_000_000;
+        let (lw, lr) = tx.loaded.clone().unwrap_or_default();
+        let (lw, lr): (Vec<Vec<u8>>, Vec<Vec<u8>>) = (lw.iter().map(|k| k.to_vec()).collect(), lr.iter().map(|k| k.to_vec()).collect());
+        // deshred: encode, decode, convert
+        let m = SubscribeUpdateDeshred { deshred_transaction: Some(DeshredTx { slot: *slot, transaction: Some(DeshredTxInfo { signature: tx.sig.to_vec(), is_vote: false, transaction: Some(pb_of(tx)),
+            loaded_writable_addresses: lw.clone(), loaded_readonly_addresses: lr.clone() }) }), ping: None, created_at: None, slot: Some(UpdateSlot { slot: *slot, parent: None, status: 3, dead_error: None, bank_id: None }) };
+        let m = SubscribeUpdateDeshred::decode(&m.encode_to_vec()[..]).unwrap();
+        net::deshred_msg(0, m, t, |x| msgs.push(x));
+        // entries: the wire transaction inside a bincode entry (legacy / v0 only: `to_wire` does not write v1)
+        if let Some(w) = arbx::tx::to_wire(tx) {
+            n_wire += 1;
+            let mut e = Vec::new();
+            e.extend(1u64.to_le_bytes()); e.extend(1u64.to_le_bytes()); e.extend([0u8; 32]); e.extend(1u64.to_le_bytes()); e.extend(&w);
+            let before = msgs.len();
+            net::entries_msgs(1, *slot, &e, t + 100, |x| msgs.push(x));
+            n_entries += msgs[before..].iter().filter(|m| matches!(m, crate::core::Msg::Tx(_))).count() as u64;
+        }
+        // transaction stream: with the meta (inner instructions grouped by outer instruction)
+        let mut groups: Vec<PbInnerIxs> = Vec::new();
+        for (outer, prog, accs, data, depth) in &exec.inner {
+            if groups.last().map(|g| g.index) != Some(*outer) { groups.push(PbInnerIxs { index: *outer, instructions: Vec::new() }); }
+            groups.last_mut().unwrap().instructions.push(PbInnerIx { program_id_index: *prog as u32, accounts: accs.clone(), data: data.clone(), stack_height: Some(*depth) });
+        }
+        let meta = PbMeta { err: (!exec.ok).then(|| PbTxError { err: vec![8, 0, 0, 0, 0, 25, 0, 0, 0, 113, 23, 0, 0] }), fee: exec.fee, inner_instructions: groups, loaded_writable_addresses: lw, loaded_readonly_addresses: lr,
+            compute_units_consumed: exec.cu, ..Default::default() };
+        let m = SubscribeUpdate { transaction: Some(UpdateTx { slot: *slot, bank_id: 0, transaction: Some(TxInfo { signature: tx.sig.to_vec(), is_vote: false, transaction: Some(pb_of(tx)), meta: Some(meta), index: *idx }) }),
+            ..Default::default() };
+        let m = SubscribeUpdate::decode(&m.encode_to_vec()[..]).unwrap();
+        net::ytx_msg(2, m, t + 300_000_000, |x| msgs.push(x));
+    }
+    for m in msgs {
+        match &m { crate::core::Msg::Tx(x) => core.set_now(x.t_rx), crate::core::Msg::Seen { t, .. } | crate::core::Msg::Status { t, .. } => core.set_now(*t), _ => {} }
+        core.handle(m);
+    }
+    core.finish("test");
+    let want = lines("creations.jsonl");
+    let (mut creates, mut rx_feeds, mut pexec, mut checks) = (FxHashMap::default(), rustc_hash::FxHashSet::default(), 0, 0);
+    for e in std::fs::read_dir(&out_dir).unwrap().flatten() {
+        if !e.file_name().to_string_lossy().starts_with("dbc1_events_") { continue; }
+        for l in std::fs::read_to_string(e.path()).unwrap().lines() {
+            let v: Value = serde_json::from_str(l).unwrap();
+            match v["ev"].as_str().unwrap() {
+                "create" => { creates.insert(v["sig"].as_str().unwrap().to_string(), v); }
+                "create_rx" => { rx_feeds.insert((v["sig"].as_str().unwrap().to_string(), v["feed"].as_str().unwrap().to_string())); }
+                "pooltx_exec" => pexec += 1,
+                "plan_check" => { checks += 1; assert_eq!(v["match"], true); }
+                _ => {}
+            }
+        }
+    }
+    for w in &want {
+        let g = creates.get(w["sig"].as_str().unwrap()).unwrap_or_else(|| panic!("creation {} not found through the feed converters", w["sig"]));
+        for k in ["pool", "config", "base_mint", "creator", "payer"] { assert_eq!(g[k], w[k]); }
+        assert_eq!(g["src"], "unexec");
+        assert!(rx_feeds.contains(&(w["sig"].as_str().unwrap().to_string(), "deshred".to_string())) && rx_feeds.contains(&(w["sig"].as_str().unwrap().to_string(), "ytx".to_string())));
+    }
+    assert_eq!(creates.len(), want.len());
+    assert!(n_entries > 0 && n_entries <= n_wire && pexec > 0 && checks > 0);
+    eprintln!("feed forms of the sample tape: {} txs as deshred + transaction-stream protobuf, {n_entries} of {n_wire} legacy/v0 txs found in entries (static DBC key), {} creations, {pexec} executed pool records, {checks} plan checks",
+        rows.len(), creates.len());
+    let _ = std::fs::remove_dir_all(&out_dir);
 }

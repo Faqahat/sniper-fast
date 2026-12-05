@@ -140,11 +140,12 @@ fn load_env(path: Option<&str>, wanted: &HashSet<String>) -> Result<Vec<String>>
     Ok(wanted.iter().filter_map(|k| std::env::var(k).ok()).map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string()).filter(|v| !v.is_empty()).collect())
 }
 
-struct Args { config: Option<String>, env_file: Option<String>, out: Option<String>, replay: Vec<String>, replay_configs: Option<String>, check: bool, quiet: bool }
+struct Args { config: Option<String>, env_file: Option<String>, out: Option<String>, replay: Vec<String>, replay_configs: Option<String>, check: bool, quiet: bool,
+    sim_config: Option<String>, sim_mint: Option<String>, sim_payer: Option<String>, sim_size: f64 }
 
 fn parse_args() -> Result<Args> {
     let a: Vec<String> = std::env::args().skip(1).collect();
-    let mut r = Args { config: None, env_file: None, out: None, replay: Vec::new(), replay_configs: None, check: false, quiet: false };
+    let mut r = Args { config: None, env_file: None, out: None, replay: Vec::new(), replay_configs: None, check: false, quiet: false, sim_config: None, sim_mint: None, sim_payer: None, sim_size: 0.1 };
     let mut i = 0;
     let val = |i: &mut usize, k: &str| -> Result<String> { *i += 1; a.get(*i).cloned().with_context(|| format!("{k} needs a value")) };
     while i < a.len() {
@@ -155,9 +156,13 @@ fn parse_args() -> Result<Args> {
             "--replay-configs" => r.replay_configs = Some(val(&mut i, "--replay-configs")?),
             "--replay" => { while i + 1 < a.len() && !a[i + 1].starts_with("--") { i += 1; r.replay.push(a[i].clone()); } if r.replay.is_empty() { bail!("--replay needs tape files"); } }
             "--check-config" => r.check = true,
+            "--sim-config" => r.sim_config = Some(val(&mut i, "--sim-config")?),
+            "--sim-mint" => r.sim_mint = Some(val(&mut i, "--sim-mint")?),
+            "--sim-payer" => r.sim_payer = Some(val(&mut i, "--sim-payer")?),
+            "--sim-size" => r.sim_size = val(&mut i, "--sim-size")?.parse().context("--sim-size is a number of SOL")?,
             "--quiet" => r.quiet = true,
             "--version" => { println!("{VERSION} (commit {}{})", option_env!("ARBX_GIT_COMMIT").unwrap_or("unknown"), if option_env!("ARBX_GIT_DIRTY") == Some("true") { ", dirty" } else { "" }); std::process::exit(0); }
-            "--help" | "-h" => { println!("dbc_bot {VERSION}: log-only Meteora DBC bot\n  --config FILE [--env-file FILE] [--out DIR] [--check-config] [--quiet]\n  --replay FILES... --replay-configs FILE --out DIR [--config FILE]"); std::process::exit(0); }
+            "--help" | "-h" => { println!("dbc_bot {VERSION}: log-only Meteora DBC bot\n  --config FILE [--env-file FILE] [--out DIR] [--check-config] [--quiet]\n  --replay FILES... --replay-configs FILE --out DIR [--config FILE]\n  --sim-config CONFIG --sim-mint MINT --sim-payer PUBKEY [--sim-size SOL] [--config FILE]   simulate a buy + sell plan on a live pool (RPC simulateTransaction, nothing is sent)"); std::process::exit(0); }
             x => bail!("unknown argument {x} (see --help)"),
         }
         i += 1;
@@ -186,6 +191,92 @@ fn read_cfg_file(path: &Path) -> Result<(Vec<(Pk, Vec<u8>)>, Vec<Pk>)> {
     Ok((known, keys))
 }
 
+/// The RPC URL: the env var `rpc_url_env` names, else `rpc_url` with `${NAME}` expanded, else the public RPC. Returns (url, what
+/// to call it in the log: never the URL itself)
+fn resolve_rpc(bc: &BotCfg, notes: &mut Vec<(bool, String)>) -> Result<(String, String)> {
+    Ok(match (&bc.rpc_url_env, &bc.rpc_url) {
+        (Some(k), _) if std::env::var(k).is_ok_and(|v| !v.trim().is_empty()) => (std::env::var(k).unwrap().trim().to_string(), format!("env var {k}")),
+        (_, Some(u)) => match arbx::config::expand(u) { Some(x) => (x, "the config's rpc_url".to_string()), None => bail!("rpc_url: an env var named in it is not set") },
+        (Some(k), None) => { notes.push((true, format!("rpc_url_env {k} is not set: using the public RPC"))); (PUBLIC_RPC.to_string(), "the public RPC (fallback)".to_string()) }
+        (None, None) => (PUBLIC_RPC.to_string(), "the public RPC (fallback)".to_string()),
+    })
+}
+
+fn url_secrets(url: &str, secrets: &mut Vec<String>) {
+    if url == PUBLIC_RPC { return; }
+    secrets.push(url.to_string());
+    if let Some(h) = url.split("://").nth(1) { secrets.push(h.split(['/', '?']).next().unwrap_or(h).to_string()); }
+}
+
+/// `--sim-config`: build the buy plan and the sell plan for a live pool from its accounts on the RPC and run them in ONE
+/// simulated transaction (simulateTransaction, sigVerify off, blockhash replaced; nothing is signed or sent). The program's own
+/// swap events in the simulation are compared with the plans' expected outputs.
+fn simulate(args: &Args, bc: &BotCfg) -> Result<()> {
+    use base64::Engine;
+    let mut plan_cfg = bc.plan.clone();
+    if let Some(p) = &args.sim_payer { plan_cfg.payer = Some(p.clone()); }
+    if plan_cfg.payer.is_none() { bail!("--sim-payer PUBKEY (or [plan] payer) is needed: a funded wallet's PUBLIC key"); }
+    plan_cfg.sizes_sol = vec![args.sim_size];
+    let planner = plan::Planner::new(plan_cfg)?;
+    let config = pk_of(args.sim_config.as_deref().unwrap_or("")).context("--sim-config is not a public key")?;
+    let mint = pk_of(args.sim_mint.as_deref().context("--sim-mint MINT is needed")?).context("--sim-mint is not a public key")?;
+    let mut wanted: HashSet<String> = bc.rpc_url_env.iter().cloned().collect();
+    if let Some(u) = &bc.rpc_url { wanted.extend(placeholders(u)); }
+    let mut secrets = load_env(args.env_file.as_deref().or(bc.env_file.as_deref()), &wanted)?;
+    let mut notes = Vec::new();
+    let (url, src) = resolve_rpc(bc, &mut notes)?;
+    url_secrets(&url, &mut secrets);
+    net::set_secrets(secrets);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    rt.block_on(async {
+        let rpc = net::RpcLite::new(url, bc.rpc_max_per_s.min(1.0));
+        let e = |s: String| anyhow::anyhow!(s);
+        let c = cfg::decode(&rpc.account(&config).await.map_err(e)?.context("no such config account")?).map_err(|w| anyhow::anyhow!("not a PoolConfig: {w}"))?;
+        let pool = ix::pool_pda(&config, &mint, &c.quote_mint);
+        let pd = rpc.account(&pool).await.map_err(e)?.context("no pool of this config and mint")?;
+        if pd.len() < 312 { bail!("the pool account is too short"); }
+        let u64_at = |o: usize| u64::from_le_bytes(pd[o..o + 8].try_into().unwrap());
+        let (sqrt_price, activation, quote_reserve, pool_type) = (u128::from_le_bytes(pd[280..296].try_into().unwrap()), u64_at(296), u64_at(240), pd[304]);
+        let slot = rpc.call("getSlot", serde_json::json!([{ "commitment": "processed" }])).await.map_err(e)?.as_u64().unwrap_or(0);
+        let point = if c.activation_type == 0 { slot } else { arbx::feeds::clock::real_ns() / 1_000_000_000 };
+        println!("rpc: {src}; pool {} of config {} (class {}), token type {}, fee {:.4}%, quote reserve {:.6} of {:.3} SOL threshold, slot {slot}", ix::b58(&pool), ix::b58(&config),
+            cfg::Filter::new(bc.filter.clone())?.class(&c), pool_type, c.fee0() * 100.0, quote_reserve as f64 / 1e9, c.mig_quote_thr as f64 / 1e9);
+        if quote_reserve >= c.mig_quote_thr { bail!("the curve is complete: nothing to simulate"); }
+        let view = plan::PoolView { cfg: &c, config_key: config, base_mint: mint, quote_mint: c.quote_mint, token2022: pool_type == 1, token_quote_program: *arbx::pda::TOKEN_PROGRAM,
+            sqrt_price, activation, point, points_per_slot: 0.0 };
+        let buy = planner.buy(&view, planner.sizes[0]).map_err(|x| anyhow::anyhow!("buy plan: {x:?}"))?;
+        let sell = planner.sell(&view, &buy).map_err(|x| anyhow::anyhow!("sell plan: {x:?}"))?;
+        // one transaction: the whole buy up to its swap, then the sell from its swap on (both closes at the end)
+        let mut ixs: Vec<ix::Instruction> = buy.ixs[..=buy.swap_index].to_vec();
+        ixs.extend_from_slice(&sell.ixs[sell.swap_index..]);
+        let (tx, _) = plan::compile_unsigned(&planner.payer, &ixs, &[0u8; 32]);
+        println!("plan: buy {} lamports -> expect {} tokens (min {}), sell them -> expect {} lamports; {} instructions, {} bytes", buy.amount_in, buy.expected_out, buy.min_out,
+            sell.expected_out, ixs.len(), tx.len());
+        let r = rpc.call("simulateTransaction", serde_json::json!([base64::engine::general_purpose::STANDARD.encode(&tx), { "sigVerify": false, "replaceRecentBlockhash": true,
+            "encoding": "base64", "commitment": "processed", "innerInstructions": true }])).await.map_err(e)?;
+        let v = &r["value"];
+        println!("simulation: err {}, units consumed {}", v["err"], v["unitsConsumed"]);
+        let mut outs = Vec::new();
+        for g in v["innerInstructions"].as_array().into_iter().flatten() {
+            for i in g["instructions"].as_array().into_iter().flatten() {
+                let Some(d) = i["data"].as_str().and_then(|d| bs58::decode(d).into_vec().ok()) else { continue };
+                if let Some(ix::Event::Swap(sw)) = ix::decode_event(&d) { outs.push(sw); }
+            }
+        }
+        for (i, sw) in outs.iter().enumerate() {
+            let want = if i == 0 { buy.expected_out } else { sell.expected_out };
+            println!("  swap event {}: dir {} in {} out {} fees {} -> plan expected {} ({})", i, sw.dir, sw.in_incl, sw.out, sw.trading_fee + sw.protocol_fee + sw.referral_fee, want,
+                if sw.out == want { "EXACT" } else { "DIFFERENT" });
+        }
+        if !v["err"].is_null() || outs.len() != 2 {
+            for l in v["logs"].as_array().into_iter().flatten().rev().take(14).collect::<Vec<_>>().into_iter().rev() { println!("  log: {}", l.as_str().unwrap_or("")); }
+        }
+        println!("result: {}", if v["err"].is_null() && outs.len() == 2 && outs[0].out == buy.expected_out && outs[1].out == sell.expected_out { "PLAN RUNS, outputs exact" }
+            else if v["err"].is_null() { "plan runs; outputs differ from the plan (the pool moved, or see the events)" } else { "simulation FAILED (see the logs)" });
+        Ok(())
+    })
+}
+
 fn main() {
     if let Err(e) = run() {
         eprintln!("dbc_bot: {}", net::safe(&format!("{e:#}")));
@@ -197,7 +288,7 @@ fn run() -> Result<()> {
     let args = parse_args()?;
     let bc: BotCfg = match &args.config {
         Some(p) => toml::from_str(&std::fs::read_to_string(p).with_context(|| format!("read {p}"))?).map_err(|e| anyhow::anyhow!("config {p}: {}", e.message()))?,
-        None if !args.replay.is_empty() => BotCfg::default(),
+        None if !args.replay.is_empty() || args.sim_config.is_some() => BotCfg::default(),
         None => bail!("--config FILE is required (see --help)"),
     };
     match bc.mode.as_str() {
@@ -214,12 +305,14 @@ fn run() -> Result<()> {
         cfg_refresh_ns: if replay || bc.config_refresh_s == 0 { 0 } else { bc.config_refresh_s.max(600) * 1_000_000_000 },
         version: format!("{VERSION} {}", option_env!("ARBX_GIT_COMMIT").map(|c| &c[..c.len().min(8)]).unwrap_or("unknown")) };
 
+    if args.sim_config.is_some() { return simulate(&args, &bc); }
+
     // ---------------- replay
     if !args.replay.is_empty() {
         let sim = std::rc::Rc::new(std::cell::RefCell::new(replay::SimState::default()));
         let feeds = vec![FeedInfo { name: "replay-deshred".into(), kind: FeedKind::Deshred, stats: Arc::new(FeedStats::default()) },
             FeedInfo { name: "replay-ytx".into(), kind: FeedKind::YTx, stats: Arc::new(FeedStats::default()) }];
-        let mut core = Core::new(cc(true, true), feeds, filter, planner, Box::new(plan::LogLane { orders: 0 }), Box::new(replay::SimFetcher(sim.clone())));
+        let mut core = Core::new(cc(true, true), feeds, filter, planner, Box::new(plan::LogLane::default()), Box::new(replay::SimFetcher(sim.clone())));
         let mut configs: FxHashMap<Pk, Vec<u8>> = FxHashMap::default();
         if let Some(p) = &args.replay_configs {
             let (known, _) = read_cfg_file(Path::new(p))?;
@@ -274,10 +367,10 @@ fn run() -> Result<()> {
         };
         secrets.push(url.clone());
         if let Some(h) = url.split("://").nth(1) { secrets.push(h.split('/').next().unwrap_or(h).to_string()); }
-        let mut include = f.account_include.clone();
-        if kind != FeedKind::Entries && !include.contains(&dbc) {
-            if !include.is_empty() { notes.push((false, format!("feed {}: account_include did not hold the DBC program; added", f.name))); }
-            include.push(dbc.clone());
+        // the subscription filter is the DBC program and nothing else, whatever the copied block lists
+        let include = if kind == FeedKind::Entries { Vec::new() } else { vec![dbc.clone()] };
+        if kind != FeedKind::Entries && !f.account_include.is_empty() && f.account_include != include {
+            notes.push((false, format!("feed {}: account_include replaced by the DBC program alone (dbc_bot watches nothing else)", f.name)));
         }
         if specs.len() >= 32 { bail!("at most 32 feeds"); }
         let st = Arc::new(FeedStats::default());
@@ -286,16 +379,8 @@ fn run() -> Result<()> {
             slots: f.slots.unwrap_or(true), failed: f.failed }, st));
     }
     if specs.is_empty() { bail!("no enabled feed of a supported kind (jito-entries, yellowstone-deshred, yellowstone-tx)"); }
-    let (rpc_url, rpc_src) = match (&bc.rpc_url_env, &bc.rpc_url) {
-        (Some(k), _) if std::env::var(k).is_ok_and(|v| !v.trim().is_empty()) => (std::env::var(k).unwrap().trim().to_string(), format!("env var {k}")),
-        (_, Some(u)) => match arbx::config::expand(u) { Some(x) => (x, "the config's rpc_url".to_string()), None => bail!("rpc_url: an env var named in it is not set") },
-        (Some(k), None) => { notes.push((true, format!("rpc_url_env {k} is not set: using the public RPC"))); (PUBLIC_RPC.to_string(), "the public RPC (fallback)".to_string()) }
-        (None, None) => (PUBLIC_RPC.to_string(), "the public RPC (fallback)".to_string()),
-    };
-    if rpc_url != PUBLIC_RPC {
-        secrets.push(rpc_url.clone());
-        if let Some(h) = rpc_url.split("://").nth(1) { secrets.push(h.split(['/', '?']).next().unwrap_or(h).to_string()); }
-    }
+    let (rpc_url, rpc_src) = resolve_rpc(&bc, &mut notes)?;
+    url_secrets(&rpc_url, &mut secrets);
     net::set_secrets(secrets);
     if bc.rpc_max_per_s <= 0.0 { bail!("rpc_max_per_s must be above 0"); }
 
@@ -322,7 +407,7 @@ fn run() -> Result<()> {
 
     let (tx, rx) = crossbeam_channel::bounded::<Msg>(1 << 17);
     let (req_tx, req_rx) = tokio::sync::mpsc::unbounded_channel::<net::Req>();
-    let mut core = Core::new(cc(false, args.quiet), infos, filter, planner, Box::new(plan::LogLane { orders: 0 }), Box::new(net::LiveFetcher(req_tx)));
+    let mut core = Core::new(cc(false, args.quiet), infos, filter, planner, Box::new(plan::LogLane::default()), Box::new(net::LiveFetcher(req_tx)));
     let n_known = core.preload(known);
     core.open_cfg_store();
     let seed: Vec<Pk> = { let mut seen = HashSet::new(); to_fetch.into_iter().filter(|k| !core.cfg_known(k) && seen.insert(*k)).collect() };

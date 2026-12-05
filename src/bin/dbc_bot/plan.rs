@@ -7,7 +7,7 @@
 use crate::cfg::Cfg;
 use crate::ix::{self, Instruction, SwapAccounts};
 use crate::math::{self, MathErr, SwapIn};
-use arbx::pda::{ata, TOKEN_PROGRAM};
+use arbx::pda::TOKEN_PROGRAM;
 use arbx::tx::Pk;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -123,10 +123,63 @@ pub trait Lane {
     fn submit(&mut self, order: &Order) -> Disposition;
 }
 
-pub struct LogLane { pub orders: u64 }
+/// The log lane: counts what it was handed and does nothing else
+#[derive(Default)]
+pub struct LogLane { pub orders: u64, pub plans: u64, pub last: Option<([u8; 64], Pk, u64, u64)> }
 impl Lane for LogLane {
     fn name(&self) -> &'static str { "log" }
-    fn submit(&mut self, _order: &Order) -> Disposition { self.orders += 1; Disposition::Logged }
+    fn submit(&mut self, order: &Order) -> Disposition {
+        self.orders += 1;
+        self.plans += (order.buys.len() + order.sells.len()) as u64;
+        self.last = Some((order.create_sig, order.pool, order.create_slot, order.t_decided));
+        Disposition::Logged
+    }
+}
+
+fn put_short(o: &mut Vec<u8>, mut n: usize) {
+    loop {
+        let b = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 { o.push(b); return; }
+        o.push(b | 0x80);
+    }
+}
+
+/// An UNSIGNED legacy transaction of `ixs` paid by `payer`: one zeroed signature, then the message (accounts in Solana's
+/// order: writable signers, readonly signers, writable others, readonly others). What a signer would sign is the message
+/// (`.1` = its offset). Used by the simulation check (sigVerify off) and by the tests; a live lane would sign it.
+pub fn compile_unsigned(payer: &Pk, ixs: &[Instruction], blockhash: &[u8; 32]) -> (Vec<u8>, usize) {
+    // (key, signer, writable), the payer first
+    let mut keys: Vec<(Pk, bool, bool)> = vec![(*payer, true, true)];
+    let mut note = |k: &Pk, s: bool, w: bool| match keys.iter_mut().find(|x| x.0 == *k) { Some(x) => { x.1 |= s; x.2 |= w; } None => keys.push((*k, s, w)) };
+    for i in ixs {
+        for m in &i.accounts { note(&m.key, m.signer, m.writable); }
+        note(&i.program, false, false);
+    }
+    let rank = |x: &(Pk, bool, bool)| match (x.1, x.2) { (true, true) => 0, (true, false) => 1, (false, true) => 2, (false, false) => 3 };
+    let mut ordered = vec![keys[0]];
+    for r in 0..4 { ordered.extend(keys[1..].iter().filter(|x| rank(x) == r)); }
+    let n_signers = ordered.iter().filter(|x| x.1).count();
+    let n_ro_signed = ordered.iter().filter(|x| x.1 && !x.2).count();
+    let n_ro_unsigned = ordered.iter().filter(|x| !x.1 && !x.2).count();
+    let idx = |k: &Pk| ordered.iter().position(|x| x.0 == *k).unwrap() as u8;
+    let mut o = Vec::with_capacity(1232);
+    put_short(&mut o, n_signers);
+    o.resize(o.len() + 64 * n_signers, 0);
+    let msg_at = o.len();
+    o.extend([n_signers as u8, n_ro_signed as u8, n_ro_unsigned as u8]);
+    put_short(&mut o, ordered.len());
+    for k in &ordered { o.extend_from_slice(&k.0); }
+    o.extend_from_slice(blockhash);
+    put_short(&mut o, ixs.len());
+    for i in ixs {
+        o.push(idx(&i.program));
+        put_short(&mut o, i.accounts.len());
+        for m in &i.accounts { o.push(idx(&m.key)); }
+        put_short(&mut o, i.data.len());
+        o.extend_from_slice(&i.data);
+    }
+    (o, msg_at)
 }
 
 fn less_bps(x: u64, bps: u32) -> u64 { (x as u128 * (10_000 - bps.min(10_000)) as u128 / 10_000) as u64 }
@@ -227,6 +280,5 @@ pub fn self_check(config: &Pk, base_mint: &Pk, quote_mint: &Pk, token2022: bool,
         Some(_) => (Some(ours[3].key == theirs.accs[3]), Some(ours[4].key == theirs.accs[4])),
         None => (None, None),
     };
-    let _ = ata;
     (diffs.is_empty(), diffs, ata_in, ata_out)
 }
