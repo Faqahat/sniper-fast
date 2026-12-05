@@ -71,15 +71,18 @@ pub async fn run_mh2_only(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<r
     if live && SLOT_GUARD.get().is_none() { bail!("--mh2-only --live needs --buy-max-slot-delta N: every copy carries the on-chain slot deadline, verified by simulation at the start (fail closed)"); }
     if live && fastfire::get().is_none() { eprintln!("MH2-ONLY WARNING: no --fast-send: the copies go out on the lanes' async sends (slower than the FAST connections)"); }
     let me = b58(&user);
-    eprintln!("\nMH2-ONLY {} | wallet {me} | control file {ctl} | every other arm's sending is OFF IN CODE | per-buy cap {} | kill switch {} | profit lock {} | {}",
+    eprintln!("\nMH2-ONLY {} | wallet {me} | control file {ctl} | every other arm's sending is OFF IN CODE | per-buy cap {} | kill switch {} | profit lock {} | {} | {}",
         if live { "LIVE (the MH2-R arm sends when its key says probe / live; HELD at the first read)" } else { "NO SENDS (started without --live: log only)" },
         if live { format!("{:.3} SOL", cap_lamports as f64 / 1e9) } else { "-".into() }, if live { format!("-{:.4} SOL from the start balance", loss_cap as f64 / 1e9) } else { "-".into() },
         profit_lock.map(|(m, f)| format!("give back max({:.3} SOL, {:.0}% of the peak)", m as f64 / 1e9, f * 100.0)).unwrap_or_else(|| "none".into()),
-        if minutes == 0 { "no time limit".to_string() } else { format!("{minutes} min") });
+        if minutes == 0 { "no time limit".to_string() } else { format!("{minutes} min") },
+        // dip64d: --loaded-data-limit is the run's own flag (not another arm's): what every MH2 copy and lane-probe try carries
+        match speed16::loaded_limit() { Some(b) => format!("loaded-data limit {b} B on every copy and lane-probe try ({} cost units)", speed16::ll_cost(b as u64)),
+            None => "NO loaded-data limit (--loaded-data-limit absent): every copy is charged the 64 MiB default (16,384 cost units) in the leader's ordering".to_string() });
     log.w(serde_json::json!({"ev": "run_start", "t": arbx::feeds::clock::now_ns(), "live": live, "wallet": me, "mh2_only": true, "control": ctl, "minutes": minutes,
         "limits": {"per_buy_cap": if live { serde_json::json!(cap_lamports) } else { serde_json::Value::Null }, "kill_switch": if live { serde_json::json!(loss_cap) } else { serde_json::Value::Null },
             "profit_lock": profit_lock.map(|(m, f)| serde_json::json!({"min_sol": m as f64 / 1e9, "frac": f}))},
-        "guard": SLOT_GUARD.get().is_some(), "fast": fastfire::get().is_some(), "rss_kb": rss_kb().0}));
+        "guard": SLOT_GUARD.get().is_some(), "fast": fastfire::get().is_some(), "rss_kb": rss_kb().0, "loaded_limit": speed16::loaded_limit()}));
 
     // the feeds (their own stop: the exits of open positions need the feed until the loop has closed every position)
     let interest = Arc::new(snipe::pump_interest());

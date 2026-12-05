@@ -14,6 +14,7 @@
 //
 // usage: mh2_sim --case copy       --payer P --mint M --spend LAMPORTS --min-out TOKENS --deadline SLOT [--cu-limit 100000] [--cu-price 350000] [--tip-kind KIND --tip LAMPORTS [--tip-n I]]
 //        mh2_sim --case lane_probe --payer P --mint M --slot SLOT [--cu-limit 90000] [--cu-price N] [--tip-kind KIND --tip LAMPORTS]
+//        (copy / lane_probe: [--ll BYTES] = the run's --loaded-data-limit: SetLoadedAccountsDataSizeLimit as the last instruction)
 //        mh2_sim --case sell       --payer HOLDER --mint M --amount TOKENS [--cu-limit 120000] [--cu-price 375000] [--keep]
 //        mh2_sim --case close      --payer HOLDER --mint M [--cu-price 1000000]
 //        mh2_sim --info --payer P --mint M          -> JSON: the wallet's token account, WSOL account, the curve, ...
@@ -37,14 +38,17 @@ fn guard_ix(deadline: u64) -> build::Ix {
     d.push(5);
     build::Ix { program: arbx::tx::pk("L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95"), accounts: vec![], data: d }
 }
-/// mh2arm::copy_ixs
+/// mh2arm::copy_ixs. `ll` (dip64d, the run's --loaded-data-limit): SetLoadedAccountsDataSizeLimit as the LAST instruction
+/// (speed16::add_ll = build::loaded_data_limit_ix pushed last)
 #[allow(clippy::too_many_arguments)]
-fn copy_ixs(user: Pk, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, tip: Option<(Pk, u64)>) -> (Vec<build::Ix>, pl::Roles) {
-    pl::attempt_ixs(user, &mh1_ix::launch_of(mint), spend, min_out, cu_limit, cu_price, guard_ix(deadline), tip)
+fn copy_ixs(user: Pk, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, tip: Option<(Pk, u64)>, ll: Option<u32>) -> (Vec<build::Ix>, pl::Roles) {
+    let (mut v, r) = pl::attempt_ixs(user, &mh1_ix::launch_of(mint), spend, min_out, cu_limit, cu_price, guard_ix(deadline), tip);
+    if let Some(b) = ll { v.push(build::loaded_data_limit_ix(b)); }
+    (v, r)
 }
 /// mh2arm::build_lane_probe's instructions
-fn lane_probe_ixs(user: Pk, mint: Pk, cu_limit: u32, cu_price: u64, slot: u64, tip: Option<(Pk, u64)>) -> (Vec<build::Ix>, pl::Roles) {
-    copy_ixs(user, mint, LP_SPEND, u64::MAX, cu_limit, cu_price, slot.saturating_sub(LP_PAST), tip)
+fn lane_probe_ixs(user: Pk, mint: Pk, cu_limit: u32, cu_price: u64, slot: u64, tip: Option<(Pk, u64)>, ll: Option<u32>) -> (Vec<build::Ix>, pl::Roles) {
+    copy_ixs(user, mint, LP_SPEND, u64::MAX, cu_limit, cu_price, slot.saturating_sub(LP_PAST), tip, ll)
 }
 /// snipe_engine.rs sell_exact_ixs (wrap false: the run has no --wrap)
 fn sell_ixs(user: Pk, mint: Pk, amount: u64, cu_limit: u32, cu_price: u64, keep_ata: bool) -> Vec<build::Ix> {
@@ -80,7 +84,7 @@ fn main() -> anyhow::Result<()> {
     }
     if let Some(e) = arg("--classify") {
         let tip = has("--tip").then_some(([9u8; 32], 1u64));
-        let (_, r) = copy_ixs([1; 32], [2; 32], 1, 1, 1, 1, 1, tip);
+        let (_, r) = copy_ixs([1; 32], [2; 32], 1, 1, 1, 1, 1, tip, None);
         println!("{}", pl::classify(&e, &r));
         return Ok(());
     }
@@ -102,9 +106,11 @@ fn main() -> anyhow::Result<()> {
         None => None,
     };
     let case = arg("--case").ok_or_else(|| anyhow::anyhow!("--case needed"))?;
+    // --ll BYTES: the run's --loaded-data-limit on a copy / a lane-probe try (absent: none, the 64 MiB default)
+    let ll = arg("--ll").and_then(|s| s.parse::<u32>().ok());
     let (ixs, roles) = match case.as_str() {
-        "copy" => { let (v, r) = copy_ixs(user, mint, num("--spend", 57_000_000), num("--min-out", 1), num("--cu-limit", 100_000) as u32, num("--cu-price", 350_000), num("--deadline", 0), tip); (v, Some(r)) }
-        "lane_probe" => { let (v, r) = lane_probe_ixs(user, mint, num("--cu-limit", 90_000) as u32, num("--cu-price", 350_000), num("--slot", 0), tip); (v, Some(r)) }
+        "copy" => { let (v, r) = copy_ixs(user, mint, num("--spend", 57_000_000), num("--min-out", 1), num("--cu-limit", 100_000) as u32, num("--cu-price", 350_000), num("--deadline", 0), tip, ll); (v, Some(r)) }
+        "lane_probe" => { let (v, r) = lane_probe_ixs(user, mint, num("--cu-limit", 90_000) as u32, num("--cu-price", 350_000), num("--slot", 0), tip, ll); (v, Some(r)) }
         "sell" => (sell_ixs(user, mint, num("--amount", 0), num("--cu-limit", 120_000) as u32, num("--cu-price", 375_000), has("--keep")), None),
         "close" => (close_ixs(user, mint, num("--cu-price", 1_000_000)), None),
         x => anyhow::bail!("unknown --case {x}"),
@@ -138,16 +144,30 @@ mod tests {
 
     #[test]
     fn sim_bytes_are_pinned() {
-        let copy = message(USER, &copy_ixs(USER, MINT, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, Some((TIP, 100_000))).0).unwrap();
-        let copy_notip = message(USER, &copy_ixs(USER, MINT, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, None).0).unwrap();
-        let probe = message(USER, &lane_probe_ixs(USER, MINT, 90_000, 400_000, 400_000_000, Some((TIP, 5_000))).0).unwrap();
+        let copy = message(USER, &copy_ixs(USER, MINT, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, Some((TIP, 100_000)), None).0).unwrap();
+        let copy_notip = message(USER, &copy_ixs(USER, MINT, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, None, None).0).unwrap();
+        let probe = message(USER, &lane_probe_ixs(USER, MINT, 90_000, 400_000, 400_000_000, Some((TIP, 5_000)), None).0).unwrap();
         let sell = message(USER, &sell_ixs(USER, MINT, 5_000_000_000, 120_000, 375_000, false)).unwrap();
         let sell_keep = message(USER, &sell_ixs(USER, MINT, 5_000_000_000, 120_000, 375_000, true)).unwrap();
         let close = message(USER, &close_ixs(USER, MINT, 3_000_000)).unwrap();
         let got = [h(&copy), h(&copy_notip), h(&probe), h(&sell), h(&sell_keep), h(&close)];
         if std::env::var("MH2_SIM_PRINT").is_ok() { for g in &got { println!("GOLDEN {g}"); } }
         assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), GOLDEN.to_vec());
+        // dip64d: with the run's --loaded-data-limit (16 MiB)
+        let ll = Some(16u32 << 20);
+        let got = [h(&message(USER, &copy_ixs(USER, MINT, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, Some((TIP, 100_000)), ll).0).unwrap()),
+            h(&message(USER, &copy_ixs(USER, MINT, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, None, ll).0).unwrap()),
+            h(&message(USER, &lane_probe_ixs(USER, MINT, 100_000, 400_000, 400_000_000, Some((TIP, 5_000)), ll).0).unwrap())];
+        if std::env::var("MH2_SIM_PRINT").is_ok() { for g in &got { println!("GOLDENLL {g}"); } }
+        assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), GOLDEN_LL.to_vec());
     }
+
+    /// with --ll 16777216: copy with a tip, copy without, lane probe at CU limit 100,000
+    pub const GOLDEN_LL: [&str; 3] = [
+        "02404d8652de8af20365138c36607aeab4701a02a56b4bb74baf2a29f69eca31",
+        "e2adb979f4e7a4e33b89c3a6674da199aca59cf4f9c0649eed2279692bab8f4e",
+        "1629a6617099dbdc2e3ce28932db1ab3702b88923b1fa2d7a9f832d2217bb1cb",
+    ];
 
     /// copy (tip), copy (no tip), lane probe, sell with the close inside, sell keeping the account, the separate close
     pub const GOLDEN: [&str; 6] = [

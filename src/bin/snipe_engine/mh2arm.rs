@@ -111,18 +111,25 @@ pub struct CopyTx { pub lane: String, pub raw: Vec<u8>, pub sig: [u8; 64], pub c
 /// one copy's instructions: the pre-send try's layout on a Mayhem curve (CU limit, CU price, the slot deadline, the NON-idempotent
 /// token-account create, the WSOL account, the buy, the tip last)
 #[allow(clippy::too_many_arguments)]
-pub fn copy_ixs(user: Pk, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, guard: GuardEnc, tip: Option<(Pk, u64)>) -> (Vec<build::Ix>, pl::Roles) {
-    pl::attempt_ixs(user, &mx::launch_of(mint), spend, min_out, cu_limit, cu_price, guard_ix_enc(guard, deadline), tip)
+/// dip64d: `ll` (the run's --loaded-data-limit, dip16 C1): SetLoadedAccountsDataSizeLimit as the LAST instruction, after the tip, as
+/// every other arm's buy carries it (speed16::add_ll): no instruction index moves (guard 2, account create 3, buy 5, tip 6 as
+/// without it), so the on-chain errors read the same. Without it the leader's ordering charges the copy for the 64 MiB default
+/// (16,384 cost units against 4,096 at 16 MiB). None: the bytes of dip64c
+#[allow(clippy::too_many_arguments)]
+pub fn copy_ixs(user: Pk, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, guard: GuardEnc, tip: Option<(Pk, u64)>, ll: Option<u32>) -> (Vec<build::Ix>, pl::Roles) {
+    let (mut ixs, roles) = pl::attempt_ixs(user, &mx::launch_of(mint), spend, min_out, cu_limit, cu_price, guard_ix_enc(guard, deadline), tip);
+    speed16::add_ll(&mut ixs, ll);
+    (ixs, roles)
 }
 
 /// THE COPIES OF ONE FIRE (pure): one separately signed transaction per lane, CU price `cu_price` + the copy's index (every copy a
 /// distinct transaction even on two tipless lanes), each with its own lane's tip
 #[allow(clippy::too_many_arguments)]
-pub fn build_copies(user: Pk, key: &SigningKey, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, guard: GuardEnc, bh: [u8; 32], lanes: &[LaneT]) -> std::result::Result<Vec<CopyTx>, String> {
+pub fn build_copies(user: Pk, key: &SigningKey, mint: Pk, spend: u64, min_out: u64, cu_limit: u32, cu_price: u64, deadline: u64, guard: GuardEnc, bh: [u8; 32], lanes: &[LaneT], ll: Option<u32>) -> std::result::Result<Vec<CopyTx>, String> {
     let mut out = Vec::with_capacity(lanes.len());
     for (i, l) in lanes.iter().enumerate() {
         let price = cu_price + i as u64;
-        let (ixs, roles) = copy_ixs(user, mint, spend, min_out, cu_limit, price, deadline, guard, l.tip);
+        let (ixs, roles) = copy_ixs(user, mint, spend, min_out, cu_limit, price, deadline, guard, l.tip, ll);
         let raw = build::sign(&build::compile_v0(user, &ixs, bh, &[], &[])?, key);
         if raw.len() > 1232 { return Err(format!("copy {i} is {} bytes", raw.len())); }
         let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
@@ -141,10 +148,10 @@ pub fn close_ixs(user: Pk, mint: Pk, price: u64) -> Vec<build::Ix> {
 /// before anything else runs), and its buy asks for u64::MAX tokens for LP_SPEND lamports (pump's 6042 even without the guard).
 /// Fees only: base + CU limit x CU price; the tip transfer reverts with it
 #[allow(clippy::too_many_arguments)]
-pub fn build_lane_probe(user: Pk, key: &SigningKey, mint: Pk, cu_limit: u32, cu_price: u64, slot: u64, guard: GuardEnc, bh: [u8; 32], lane: &LaneT) -> std::result::Result<CopyTx, String> {
+pub fn build_lane_probe(user: Pk, key: &SigningKey, mint: Pk, cu_limit: u32, cu_price: u64, slot: u64, guard: GuardEnc, bh: [u8; 32], lane: &LaneT, ll: Option<u32>) -> std::result::Result<CopyTx, String> {
     let deadline = slot.saturating_sub(LP_PAST);
     if deadline >= slot { return Err("the lane probe needs a slot above LP_PAST".into()); }
-    let (ixs, roles) = copy_ixs(user, mint, LP_SPEND, u64::MAX, cu_limit, cu_price, deadline, guard, lane.tip);
+    let (ixs, roles) = copy_ixs(user, mint, LP_SPEND, u64::MAX, cu_limit, cu_price, deadline, guard, lane.tip, ll);
     let raw = build::sign(&build::compile_v0(user, &ixs, bh, &[], &[])?, key);
     if raw.len() > 1232 { return Err(format!("the probe is {} bytes", raw.len())); }
     let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
@@ -266,6 +273,8 @@ pub struct Mh2 {
     pub q: Option<Vec<Cmd>>, pub sent: Vec<(String, Vec<u8>)>, pub recs: Vec<serde_json::Value>, pub lines: Vec<String>, pub test_recipe: Option<Recipe>, pub test_bh: Option<[u8; 32]>,
     /// no new fire (the run is stopping)
     pub stop_new: bool,
+    /// dip64d: the loaded-accounts data limit every copy and lane-probe try carries (the run's --loaded-data-limit; None: none)
+    pub ll: Option<u32>,
 }
 
 fn sig8(sig: &[u8; 64]) -> u64 { u64::from_be_bytes(sig[..8].try_into().unwrap()) }
@@ -286,7 +295,15 @@ impl Mh2 {
             started: false, preload_done: None, last_recipe_err: None, agent_exec: FxHashMap::default(), agent_exec_q: VecDeque::new(), lp: None, lp_done: 0,
             #[cfg(test)]
             lp_sigs: FxHashSet::default(),
-            q: None, sent: Vec::new(), recs: Vec::new(), lines: Vec::new(), test_recipe: None, test_bh: None, stop_new: false }
+            q: None, sent: Vec::new(), recs: Vec::new(), lines: Vec::new(), test_recipe: None, test_bh: None, stop_new: false,
+            // dip64d: the run's --loaded-data-limit (checked on chain at the start: speed16::ll_setup), read once
+            ll: speed16::loaded_limit() }
+    }
+    /// what the copies and the lane-probe tries carry as their loaded-accounts data limit (None: the 64 MiB default)
+    pub fn loaded_limit(&self) -> Option<u32> { self.ll }
+    fn ll_text(&self) -> String {
+        match self.ll { Some(b) => format!("loaded-data limit {b} B ({} cost units; every copy and probe try carries SetLoadedAccountsDataSizeLimit last)", speed16::ll_cost(b as u64)),
+            None => "loaded-data limit NONE (the 64 MiB default: 16,384 cost units in the leader's ordering; start with --loaded-data-limit 16777216)".to_string() }
     }
     /// the tests' arm: nothing is sent or spawned (queued in `q` / `sent`), records and lines kept
     #[cfg(test)]
@@ -349,7 +366,7 @@ impl Mh2 {
             let line = format!("DIP64 MH2-R (reactive Mayhem arm; nothing runs until its mode leaves off): trigger = an agent SELL seen before execution with a predicted drop >= {:.0}% from the slot-start price; pools {:.2}-{:.2} SOL after it, >= {} buys by others in {} slots, reserve >= {:.2}, seen >= {} slots, >= {} agent trades | buy {:.3} / {:.3} / {:.3} SOL by band, limit {:.2}x the slot-start price | exit: the agent's next buy at >= {}x entry, else {} slots | caps {} positions, {} fires/s | control key \"{}\": off | log | probe | live (probe / live at the first read HELD)",
                 k.p.drop * 100.0, k.p.v_lo / 1e9, k.p.v_hi / 1e9, k.p.act_min, k.p.act_slots, k.p.reserve_min, k.p.min_age, k.p.min_agn, solf(k.p.size[0] as i64), solf(k.p.size[1] as i64), solf(k.p.size[2] as i64),
                 k.p.limit, k.p.tp, k.p.exit_slots, k.max_pos, k.fps, mh2ctl::K_MODE);
-            self.rec(serde_json::json!({"ev": "mh2_start", "mode": self.ctl.mode.s(), "keys": self.ctl.keys_json(), "can_send": self.ctl.can_send, "guard": self.guard.is_some(), "mh2_only": mh2_only()}));
+            self.rec(serde_json::json!({"ev": "mh2_start", "mode": self.ctl.mode.s(), "keys": self.ctl.keys_json(), "can_send": self.ctl.can_send, "guard": self.guard.is_some(), "mh2_only": mh2_only(), "loaded_limit": self.ll}));
             self.line(line);
         }
         // the rule's values (the paper costs follow the recipe below)
@@ -392,10 +409,11 @@ impl Mh2 {
                 self.last_recipe_err = None;
                 let mut j = r.json();
                 j["ev"] = "mh2_recipe".into(); j["ok"] = true.into(); j["cost_fill"] = cf.into(); j["cost_nofill"] = cn.into(); j["sell_fee"] = sell_fee.into();
+                j["loaded_limit"] = self.ll.into();
                 self.rec(j);
-                self.line(format!("  MH2 SEND RECIPE: profile {} | {} copies on {} | CU limit {} x price {} (+ the copy's index) = {} lamports per failed copy | tips {} | deadline + {} slot(s){} | paper costs: a filled trip {:.6} SOL, a fire that does not fill {:.6} SOL",
+                self.line(format!("  MH2 SEND RECIPE: profile {} | {} copies on {} | CU limit {} x price {} (+ the copy's index) = {} lamports per failed copy | tips {} | deadline + {} slot(s) | {}{} | paper costs: a filled trip {:.6} SOL, a fire that does not fill {:.6} SOL",
                     r.name, r.lanes.len(), r.lanes.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join(" + "), r.cu_limit, r.cu_price, fail_fee(r.cu_limit, r.cu_price),
-                    r.lanes.iter().map(|l| l.tip.map_or("none".to_string(), |t| t.1.to_string())).collect::<Vec<_>>().join(" / "), r.deadline_slots,
+                    r.lanes.iter().map(|l| l.tip.map_or("none".to_string(), |t| t.1.to_string())).collect::<Vec<_>>().join(" / "), r.deadline_slots, self.ll_text(),
                     if r.dropped.is_empty() { String::new() } else { format!(" | LEFT OUT: {}", r.dropped.iter().map(|d| format!("{} ({})", d.0, d.1)).collect::<Vec<_>>().join(", ")) }, cf / 1e9, cn / 1e9));
             }
             Err(e) => {
@@ -519,7 +537,7 @@ impl Mh2 {
         if bal > 0 && bal < f.size + 10_000_000 + ACCT.reserved.load(Ordering::SeqCst) { return Err("balance"); }
         if !self.fps.take(arbx::fast::mono_ns()) { return Err("cap_fps"); }
         let deadline = a.slot + recipe.deadline_slots;
-        let copies = build_copies(self.user, &self.key, mint, f.size, f.min_out, recipe.cu_limit, recipe.cu_price, deadline, guard, bh, &recipe.lanes).map_err(|_| "build_error")?;
+        let copies = build_copies(self.user, &self.key, mint, f.size, f.min_out, recipe.cu_limit, recipe.cu_price, deadline, guard, bh, &recipe.lanes, self.ll).map_err(|_| "build_error")?;
         // registered BEFORE the writes: the event loop knows every signature before its landing can arrive
         let id = pn.id;
         for (i, c) in copies.iter().enumerate() { self.by_sig.insert(c.sig, Own::Copy(id, i as u8)); }
@@ -1098,7 +1116,7 @@ impl Mh2 {
 
     fn status_json(&self) -> serde_json::Value {
         let mut j = self.tot.json();
-        j["ev"] = "mh2_status".into(); j["mode"] = self.ctl.mode.s().into(); j["held"] = self.ctl.held.into(); j["latch"] = self.ctl.latch.into(); j["trips"] = self.ctl.trips.into();
+        j["ev"] = "mh2_status".into(); j["loaded_limit"] = self.ll.into(); j["mode"] = self.ctl.mode.s().into(); j["held"] = self.ctl.held.into(); j["latch"] = self.ctl.latch.into(); j["trips"] = self.ctl.trips.into();
         j["books"] = self.core.books.len().into(); j["shreds"] = self.st.shreds.into(); j["sells_seen"] = self.st.sells_seen.into(); j["exec_only"] = self.st.exec_only.into(); j["trig_exec"] = self.st.trig_exec.into();
         j["lead_ms_avg"] = if self.st.trig_exec > 0 { serde_json::json!(self.st.lead_ms_sum / self.st.trig_exec as f64) } else { serde_json::Value::Null };
         j["unseen"] = self.st.unseen.into(); j["dropped"] = self.st.dropped.into(); j["unresolved"] = self.st.unresolved.into(); j["results"] = serde_json::to_value(&self.st.results).unwrap_or_default();
@@ -1157,7 +1175,7 @@ impl Mh2 {
         if self.guard.is_none() { self.rec(serde_json::json!({"ev": "mh2_lane_probe_start", "ok": false, "err": "no on-chain slot guard (--buy-max-slot-delta)", "cfg": cfg.json()}));
             self.line("  MH2 LANE PROBE REFUSED: the run has no verified on-chain slot guard (--buy-max-slot-delta): a probe must fail at it".into()); return; }
         let ncell = cfg.lanes.len() * cfg.cu_prices.len();
-        self.rec(serde_json::json!({"ev": "mh2_lane_probe_start", "ok": true, "cfg": cfg.json(), "cells": ncell, "tries": ncell as u64 * cfg.n as u64, "bill_if_all_land": cfg.bill(), "deadline_slots_past": LP_PAST}));
+        self.rec(serde_json::json!({"ev": "mh2_lane_probe_start", "ok": true, "cfg": cfg.json(), "cells": ncell, "tries": ncell as u64 * cfg.n as u64, "bill_if_all_land": cfg.bill(), "deadline_slots_past": LP_PAST, "loaded_limit": self.ll}));
         self.line(format!("  MH2 LANE PROBE: {} tries per cell x {} lanes x {} CU prices = {} guard-failing tries (they can only fail: slot deadline {LP_PAST} slots in the past, min-out u64::MAX), one per agent sell seen, at most every {} ms; fees if all land {:.4} SOL, cap {:.4} SOL",
             cfg.n, cfg.lanes.len(), cfg.cu_prices.len(), ncell as u64 * cfg.n as u64, cfg.gap_ms, solf(cfg.bill() as i64), solf(cfg.fee_cap as i64)));
         self.lp = Some(Lp { lanes, sent: vec![0; ncell], next: 0, last_ns: 0, fees: 0, n_sent: 0, n_landed: 0, seq: 0, open: FxHashMap::default(), cells: vec![LpCell::default(); ncell], started: arbx::feeds::clock::now_ns(), cfg });
@@ -1179,7 +1197,7 @@ impl Mh2 {
         let (lane, price, cu_limit) = (lp.lanes[li].clone(), lp.cfg.cu_prices[pi], lp.cfg.cu_limit);
         // a rotated tip account per try (the lane's own tip: reverted with the failed try)
         let lane = match lane.path.as_ref() { Some(p) => LaneT { tip: p.tip(0), ..lane.clone() }, None => lane };
-        let Ok(c) = build_lane_probe(self.user, &self.key, mint, cu_limit, price, a.slot, guard, bh, &lane) else { return };
+        let Ok(c) = build_lane_probe(self.user, &self.key, mint, cu_limit, price, a.slot, guard, bh, &lane, self.ll) else { return };
         lp.next = (cell + 1) % ncell; lp.sent[cell] += 1; lp.last_ns = now; lp.n_sent += 1; lp.seq += 1;
         let seq = lp.seq;
         let t_send = arbx::feeds::clock::now_ns();

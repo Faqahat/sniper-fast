@@ -11,6 +11,8 @@ Nothing is signed, nothing is sent. Fee payers are PUBLIC addresses of third-par
   3  a lane-probe try: fails at the slot guard, per lane kind
   4  the sell with the close inside / keeping the account, and the separate CloseAccount
   5  a sell on a completed curve: pump's 6005
+  6  dip64d: a buy copy / a lane-probe try WITH the run's --loaded-data-limit (SetLoadedAccountsDataSizeLimit last): it loads and
+     fills at 16 MiB; the simulation's loadedAccountsDataSize; the refusal at a limit that is too small
 
 usage: python3 -I sim64.py --cands tape_cands.json --out sim_results.json [--only 1,2,3,4,5]"""
 import json, time, urllib.request, urllib.error, sys, os, struct, base64, subprocess, argparse, statistics
@@ -81,7 +83,8 @@ def sim(b64, post=None):
     if post: cfg["accounts"] = {"encoding": "base64", "addresses": post}
     r = rpc('simulateTransaction', [b64, cfg])
     v = (r or {}).get('value') or {}
-    return {'err': v.get('err'), 'cu': v.get('unitsConsumed'), 'logs': v.get('logs') or [], 'post': v.get('accounts'), 'slot': (r or {}).get('context', {}).get('slot'), 'none': r is None}
+    return {'err': v.get('err'), 'cu': v.get('unitsConsumed'), 'logs': v.get('logs') or [], 'post': v.get('accounts'), 'slot': (r or {}).get('context', {}).get('slot'), 'none': r is None,
+            'loaded': v.get('loadedAccountsDataSize')}
 
 def per_ix(logs):
     """the top-level programs' 'consumed N of M' lines, in order"""
@@ -181,11 +184,11 @@ def main():
     res['slot'] = slot
     print('slot %s' % slot, file=sys.stderr)
     def add(item, case, mint, payer, r, **kw):
-        e = dict(item=item, case=case, mint=mint, payer=payer, err=r['err'], err_text=err_text(r['err']), cu=r['cu'], sim_slot=r['slot'], per_ix=per_ix(r['logs']), **kw)
+        e = dict(item=item, case=case, mint=mint, payer=payer, err=r['err'], err_text=err_text(r['err']), cu=r['cu'], loaded=r.get('loaded'), sim_slot=r['slot'], per_ix=per_ix(r['logs']), **kw)
         if r['err'] is not None or kw.get('keep_logs'): e['logs'] = r['logs'][-14:]
         if r.get('post') is not None: e['post'] = [None if x is None else {'owner': x['owner'], 'lamports': x['lamports'], 'tok': tok_of(x)} for x in r['post']]
         res['cases'].append(e)
-        print('  [%s] %-22s %s payer %s -> %s CU %s %s' % (item, case, mint[:8], payer[:8], 'ok' if r['err'] is None else json.dumps(r['err']), r['cu'], ' '.join('%s=%s' % (k, v) for k, v in kw.items() if k in ('band', 'cu_limit', 'lane', 'amount', 'classified'))), file=sys.stderr)
+        print('  [%s] %-22s %s payer %s -> %s CU %s %s' % (item, case, mint[:8], payer[:8], 'ok' if r['err'] is None else json.dumps(r['err']), r['cu'], ' '.join('%s=%s' % (k, v) for k, v in dict(kw, loaded=r.get('loaded')).items() if k in ('band', 'cu_limit', 'lane', 'amount', 'classified', 'll', 'wallet', 'loaded'))), file=sys.stderr)
         json.dump(res, open(a.out, 'w'), indent=1)
         return e
     def tip_args(kind, tip): return [] if kind is None else ['--tip-kind', kind, '--tip', tip]
@@ -324,6 +327,41 @@ def main():
                 add('5', 'sell_complete_curve', m, w, sim(b64), amount=t['amount'], cu_limit=120_000, curve=cur[m], keep_logs=True)
                 n += 1
                 break
+    # ---- 6. dip64d: the copies with the run's --loaded-data-limit -----------------------------------------------------------------
+    if '6' in only:
+        LL = 16_777_216
+        fresh = '4ACfpUFoaSD9bfPdeu6DBt89gB6ENTeHBXCAi87NhDEE'   # a funded public system account that never traded pump: no WSOL account
+        t6 = [m for b in (1, 2, 3) for m in use[b][:2]][:5]
+        X = accounts([fresh, info(fresh, t6[0])['wsol_ata']] + [info(fresh, m)['ata'] for m in t6])
+        fresh_ok = X.get(fresh) and X[fresh]['owner'] == SYS and X.get(info(fresh, t6[0])['wsol_ata']) is None
+        def copy_ll(mint, payer, ll, cu_limit=100_000):
+            c = cur[mint]; spend = SIZE[band_of(c['vsol'])]
+            a6 = ['--case', 'copy', '--payer', payer, '--mint', mint, '--spend', spend, '--min-out', min_out(c, spend, -0.09), '--deadline', slot + 400, '--cu-limit', cu_limit, '--cu-price', 350_000, '--tip-kind', 'helius', '--tip', 100_000]
+            if ll: a6 += ['--ll', ll]
+            return tool(*a6)[0], spend
+        def go(case, m, w, ll, wallet, **kw):
+            b64, spend = copy_ll(m, w, ll)
+            return add('6', case, m, w, sim(b64), band=band_of(cur[m]['vsol']), spend=spend, cu_limit=100_000, ll=ll, wallet=wallet, keep_logs=True, **kw)
+        # a wallet WITH a WSOL account, on every token; one WITHOUT on two; the brand-new one on two
+        for m in t6:
+            free = [w for w in with_wsol if B.get(info(w, m)['ata']) is None]
+            if free: go('copy_ll', m, free[0], LL, 'wsol')
+        for m in t6[:2]:
+            fr = [w for w in no_wsol if B.get(info(w, m)['ata']) is None]
+            if fr: go('copy_ll', m, fr[0], LL, 'no_wsol')
+            if fresh_ok and X.get(info(fresh, m)['ata']) is None: go('copy_ll', m, fresh, LL, 'new')
+        m = t6[0]
+        w = ([w for w in no_wsol if B.get(info(w, m)['ata']) is None] or [w for w in with_wsol if B.get(info(w, m)['ata']) is None])[0]
+        wk = 'no_wsol' if w in no_wsol else 'wsol'
+        # the same copy without the instruction (the 64 MiB default); at the engine's floor (13 MiB); at limits that are too small
+        go('copy_no_ll', m, w, None, wk)
+        go('copy_ll_13MiB', m, w, 13 << 20, wk)
+        go('copy_ll_12MiB', m, w, 12 << 20, wk)
+        go('copy_ll_8MiB', m, w, 8 << 20, wk)
+        # the lane probe's try with the limit, at the real CU limit: still fails at the slot guard
+        b64, _ = tool('--case', 'lane_probe', '--payer', w, '--mint', m, '--slot', slot, '--cu-limit', 100_000, '--cu-price', 400_000, '--tip-kind', 'helius', '--ll', LL)
+        r = sim(b64)
+        add('6', 'lane_probe_ll', m, w, r, cu_limit=100_000, ll=LL, wallet=wk, classified=tool('--classify', err_text(r['err']), '--tip')[0], keep_logs=True)
     res['calls'] = CALLS; res['t1'] = time.time()
     json.dump(res, open(a.out, 'w'), indent=1)
     cus = [e['cu'] for e in res['cases'] if e['item'] == '1' and e['case'] == 'copy' and e['err'] is None]

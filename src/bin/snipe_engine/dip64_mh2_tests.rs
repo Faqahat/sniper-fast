@@ -591,15 +591,21 @@ fn dip64_sim_bytes_are_the_arm_bytes() {
     let msg = |ixs: &[build::Ix]| build::compile_v0(user, ixs, [0u8; 32], &[], &[]).unwrap().bytes;
     let ln = |t: Option<u64>| LaneT { name: "x".into(), tip: t.map(|l| (tip, l)), path: None };
     // a fire's copy (the signed transaction without its signature = the message), with and without a tip
-    let c = build_copies(user, &key(), mint, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, guard, [0u8; 32], &[ln(Some(100_000))]).unwrap();
-    let c2 = build_copies(user, &key(), mint, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, guard, [0u8; 32], &[ln(None)]).unwrap();
+    let c = build_copies(user, &key(), mint, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, guard, [0u8; 32], &[ln(Some(100_000))], None).unwrap();
+    let c2 = build_copies(user, &key(), mint, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, guard, [0u8; 32], &[ln(None)], None).unwrap();
     // the lane probe's try
-    let p = build_lane_probe(user, &key(), mint, 90_000, 400_000, 400_000_000, guard, [0u8; 32], &ln(Some(5_000))).unwrap();
+    let p = build_lane_probe(user, &key(), mint, 90_000, 400_000, 400_000_000, guard, [0u8; 32], &ln(Some(5_000)), None).unwrap();
     // the sell (the close inside / the account kept), the separate close
     let l = mx::launch_of(mint);
     let got = [h(&c[0].raw[65..]), h(&c2[0].raw[65..]), h(&p.raw[65..]), h(&msg(&crate::sell_exact_ixs(user, &l, 5_000_000_000, 120_000, 375_000, false, false))),
         h(&msg(&crate::sell_exact_ixs(user, &l, 5_000_000_000, 120_000, 375_000, false, true))), h(&msg(&close_ixs(user, mint, 3_000_000)))];
     assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), SIM_GOLDEN.to_vec());
+    // dip64d: the same copies and the probe's try WITH the run's --loaded-data-limit (16 MiB): SetLoadedAccountsDataSizeLimit last
+    let ll = Some(16u32 << 20);
+    let c = build_copies(user, &key(), mint, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, guard, [0u8; 32], &[ln(Some(100_000))], ll).unwrap();
+    let c2 = build_copies(user, &key(), mint, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, guard, [0u8; 32], &[ln(None)], ll).unwrap();
+    let p = build_lane_probe(user, &key(), mint, 100_000, 400_000, 400_000_000, guard, [0u8; 32], &ln(Some(5_000)), ll).unwrap();
+    assert_eq!([h(&c[0].raw[65..]), h(&c2[0].raw[65..]), h(&p.raw[65..])].iter().map(|s| s.as_str()).collect::<Vec<_>>(), SIM_GOLDEN_LL.to_vec());
     assert_eq!(crate::sell_cu_limit(), 120_000, "the sell CU limit the simulations ran at (--sell-cu-limit's default)");
 }
 /// = src/bin/mh2_sim.rs tests::GOLDEN (copy with a tip, copy without, lane probe, sell with the close inside, sell keeping the account, close)
@@ -611,6 +617,71 @@ const SIM_GOLDEN: [&str; 6] = [
     "7a894553f40b560138fcef7004fb9527ca46dc0865035e2eccfce1916003d3b8",
     "d1812a69713f888d360b3254976c39ec54642b7af39b5ac13066ea8ff970c4b3",
 ];
+
+/// = src/bin/mh2_sim.rs tests::GOLDEN_LL (with --ll 16777216: copy with a tip, copy without, lane probe at CU limit 100,000)
+const SIM_GOLDEN_LL: [&str; 3] = [
+    "02404d8652de8af20365138c36607aeab4701a02a56b4bb74baf2a29f69eca31",
+    "e2adb979f4e7a4e33b89c3a6674da199aca59cf4f9c0649eed2279692bab8f4e",
+    "1629a6617099dbdc2e3ce28932db1ab3702b88923b1fa2d7a9f832d2217bb1cb",
+];
+
+/// dip64d THE LOADED-DATA LIMIT (--loaded-data-limit, dip16 C1) ON EVERY COPY AND LANE-PROBE TRY: SetLoadedAccountsDataSizeLimit as
+/// the LAST instruction (after the tip), as the other arms' buys carry it; no other instruction moves; without the flag the bytes of
+/// dip64c; the recipe, the status and the start records say which limit
+#[test]
+fn dip64_mh2_copies_carry_the_loaded_data_limit() {
+    let cb = pk("ComputeBudget111111111111111111111111111111");
+    let sys = pk("11111111111111111111111111111111");
+    let fire = |ll: Option<u32>| -> (H, Vec<(String, Vec<u8>)>) {
+        let mut h = H::live(r#"{"mh2": "live"}"#);
+        h.m.ll = ll;
+        let t = h.token(1, T0);
+        h.shred(T0 + 1, t.mint, true, 6000);
+        let sent = h.m.sent.clone();
+        (h, sent)
+    };
+    let (mut h0, plain) = fire(None);
+    let (mut h1, with) = fire(Some(16 << 20));
+    assert_eq!((plain.len(), with.len()), (3, 3));
+    for (i, ((_, a), (_, b))) in plain.iter().zip(&with).enumerate() {
+        let (pa, da, _) = buy_fields(a);
+        let (pb, db, txb) = buy_fields(b);
+        // one more instruction, the LAST: ComputeBudget SetLoadedAccountsDataSizeLimit(16,777,216)
+        assert_eq!(pb.len(), pa.len() + 1, "copy {i}");
+        assert_eq!((pb[pb.len() - 1], db[db.len() - 1].clone()), (cb, [vec![4u8], (16u32 << 20).to_le_bytes().to_vec()].concat()));
+        // everything before it is the copy without the limit, instruction by instruction (guard 2, account create 3, buy 5, tip 6)
+        assert_eq!((&pb[..pa.len()], &db[..da.len()]), (&pa[..], &da[..]), "copy {i}: no instruction moved");
+        let tip = recipe3().lanes[i].tip;
+        assert_eq!(pa.len(), if tip.is_some() { 7 } else { 6 });
+        if tip.is_some() { assert_eq!(pb[6], sys, "the tip stays at 6, the limit after it"); }
+        assert!(b.len() <= 1232 && b.len() == a.len() + 8, "8 more bytes: {} -> {}", a.len(), b.len());
+        assert!(txb.ixs[pb.len() - 1].accounts.is_empty());
+    }
+    // the roles the landing reader uses are the same with and without it
+    let g = GuardEnc { disc: 15, op: 5, acct: false };
+    let (ia, ra) = copy_ixs(USER, mint(1), 1, 1, 100_000, 1, 1, g, Some(([3; 32], 1)), None);
+    let (ib, rb) = copy_ixs(USER, mint(1), 1, 1, 100_000, 1, 1, g, Some(([3; 32], 1)), Some(16 << 20));
+    assert_eq!((ra.guard, ra.ata, ra.buy, ra.tip), (rb.guard, rb.ata, rb.buy, rb.tip));
+    assert_eq!((ia.len(), ib.len()), (7, 8));
+    // the lane probe's try: the same rule
+    let pa = build_lane_probe(USER, &key(), mint(1), 100_000, 400_000, T0, g, BH, &lane("nozomi", Some(1_000_000)), None).unwrap();
+    let pb = build_lane_probe(USER, &key(), mint(1), 100_000, 400_000, T0, g, BH, &lane("nozomi", Some(1_000_000)), Some(16 << 20)).unwrap();
+    let ((qa, ea, _), (qb, eb, _)) = (buy_fields(&pa.raw), buy_fields(&pb.raw));
+    assert_eq!((qb.len(), &qb[..qa.len()], &eb[..ea.len()]), (qa.len() + 1, &qa[..], &ea[..]));
+    assert_eq!((qb[qb.len() - 1], eb[eb.len() - 1].clone()), (cb, [vec![4u8], (16u32 << 20).to_le_bytes().to_vec()].concat()));
+    assert_eq!(u64::from_le_bytes(eb[2][3..11].try_into().unwrap()), T0 - LP_PAST, "still a deadline in the past: it can only fail");
+    // said: the recipe's record and line, the status record, the arm's start record
+    h1.m.recipe_note();
+    h0.m.recipe_note();
+    assert_eq!((h1.ev("mh2_recipe").last().unwrap()["loaded_limit"].as_u64(), h0.ev("mh2_recipe").last().unwrap()["loaded_limit"].is_null()), (Some(16 << 20), true));
+    assert!(h1.lines_has("loaded-data limit 16777216 B (4096 cost units") && h0.lines_has("loaded-data limit NONE (the 64 MiB default: 16,384 cost units"));
+    h1.m.status(); h0.m.status();
+    assert_eq!((h1.ev("mh2_status").last().unwrap()["loaded_limit"].as_u64(), h0.ev("mh2_status").last().unwrap()["loaded_limit"].is_null()), (Some(16 << 20), true));
+    assert_eq!(h1.m.loaded_limit(), Some(16 << 20));
+    // the flag is the run's own, not another arm's: an --mh2-only run takes it
+    let argv: Vec<String> = ["snipe_engine", "--mh2-only", "--mh2-control", "x.json", "--live", "--loaded-data-limit", "16777216"].iter().map(|s| s.to_string()).collect();
+    assert!(mh2run::only_flags(&argv).is_ok());
+}
 
 /// THE SIMULATED ERRORS as the engine reads them (mainnet, 5 Dec, SIM.md; the err JSON is the RPC's): the sell loop's stop rule
 /// (build::custom_code -> sell_fail_verdict) and the arm's reading of a copy's failure (pl::classify on the executed feed's text)
@@ -634,7 +705,7 @@ fn dip64_simulated_errors_as_the_engine_reads_them() {
     }
     // 2 / 3. a copy's failures by the instruction that failed: 3 = the token-account create (IllegalOwner: the account exists),
     // 2 = the slot guard (Lighthouse 6001: the lane probe's try, a copy after its deadline), 5 = the buy (6042: the price did not fall)
-    let (_, r) = copy_ixs([1; 32], [2; 32], 1, 1, 90_000, 1, 1, GuardEnc { disc: 15, op: 5, acct: false }, Some(([3; 32], 1)));
+    let (_, r) = copy_ixs([1; 32], [2; 32], 1, 1, 90_000, 1, 1, GuardEnc { disc: 15, op: 5, acct: false }, Some(([3; 32], 1)), None);
     assert_eq!((r.guard, r.ata, r.buy, r.tip), (Some(2), Some(3), Some(5), Some(6)));
     assert_eq!((pl::classify("ix3:ie:IllegalOwner", &r), pl::classify("ix2:custom:0x1771", &r), pl::classify("ix5:custom:0x179a", &r), pl::classify("", &r)),
         ("ata_exists".to_string(), "deadline".to_string(), "6042".to_string(), "ok".to_string()));
@@ -854,7 +925,7 @@ fn dip64_mh2_caps() {
 fn dip64_lane_probe_can_never_fill() {
     // the builder
     let g = GuardEnc { disc: 15, op: 5, acct: false };
-    let c = build_lane_probe(USER, &key(), mint(1), 90_000, 400_000, T0, g, BH, &lane("nozomi", Some(1_000_000))).unwrap();
+    let c = build_lane_probe(USER, &key(), mint(1), 90_000, 400_000, T0, g, BH, &lane("nozomi", Some(1_000_000)), None).unwrap();
     let (progs, data, _) = buy_fields(&c.raw);
     assert_eq!(progs[2], *LIGHTHOUSE);
     let dl = u64::from_le_bytes(data[2][3..11].try_into().unwrap());
@@ -863,7 +934,7 @@ fn dip64_lane_probe_can_never_fill() {
     assert_eq!(progs[5], *snipe::PUMP);
     assert_eq!((u64::from_le_bytes(data[5][8..16].try_into().unwrap()), u64::from_le_bytes(data[5][16..24].try_into().unwrap())), (LP_SPEND, u64::MAX), "and its buy asks for u64::MAX tokens for 1,000 lamports");
     assert_eq!((data[1].clone(), c.cu_price, c.tip), ([vec![3u8], 400_000u64.to_le_bytes().to_vec()].concat(), 400_000, 1_000_000));
-    assert!(build_lane_probe(USER, &key(), mint(1), 90_000, 1_000, LP_PAST, g, BH, &lane("x", None)).is_ok() && build_lane_probe(USER, &key(), mint(1), 90_000, 1_000, 0, g, BH, &lane("x", None)).is_err(), "never a deadline at or above the slot");
+    assert!(build_lane_probe(USER, &key(), mint(1), 90_000, 1_000, LP_PAST, g, BH, &lane("x", None), None).is_ok() && build_lane_probe(USER, &key(), mint(1), 90_000, 1_000, 0, g, BH, &lane("x", None), None).is_err(), "never a deadline at or above the slot");
     // the run: 2 lanes x 2 CU prices x 2 tries, one per agent sell (gap 20 ms: the tests' sells come faster, so one probe per 20 ms)
     let mut h = H::new(r#"{"mh2": "log"}"#);
     h.m.apply(r#"{"mh2": "log", "mh2_lane_probe": {"n": 2, "lanes": ["helius", "tpu-direct"], "cu_prices": [1000, 10000000], "cu_limit": 90000, "gap_ms": 20, "fee_cap": 0.001}}"#);
