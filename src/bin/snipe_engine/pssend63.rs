@@ -12,7 +12,8 @@
 //     none (base), every other window (T2, wide / qf2) -> T2. A new pre-send arm adds its case to arm_k (PF1: ArmK::Pf1).
 //   * A PROFILE WINDOW (profile Some): its own pace (pl::Pace with `intents` per slot, `front` extra intents in its first slot); each
 //     due intent passes every gate of the window's kind (the sender's code before the lane pick, unchanged), then `copies` copies,
-//     each signed separately: CU price = the ladder level (intent x copies + copy) % levels of the intent's index in its slot, lane =
+//     each signed separately: CU price = the ladder level (intent x copies + copy) % levels of the intent's index in its slot + the
+//     window's running copy index in micro-lamports (part 4: Profile::signed_price; every copy a distinct tx), lane =
 //     the profile's weighted cycle at the window's running copy count (seed = the window id), CU limit / deadline_slots /
 //     loaded_data_limit from the profile, the lane's tip (or the profile's per-lane tip; never below the kind's minimum: sendprof).
 //     The deadline = slot + deadline_slots, capped by the window's last slot (MH1: its armed slot; BT: its own slot deadline).
@@ -450,9 +451,10 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     let nl = p.lanes.len();
     for c in 0..p.copies {
         let t1c = arbx::fast::mono_ns();
-        let price = p.copy_price(j, c);
         let Some(spw) = s63.wins.get_mut(&w.id) else { return };
         let li0 = if spw.cycle.is_empty() { 0 } else { spw.cycle[((w.id.wrapping_add(spw.m)) % spw.cycle.len() as u64) as usize] };
+        // dip63 part 4: the ladder level + the window's running copy index (micro-lamports): every copy of the window a distinct tx
+        let price = p.signed_price(j, c, spw.m);
         spw.m += 1;
         // RATE: the profile's own bucket, the arm's own tries/s token, then the lane walk (reserve + the three layers)
         let pb = s63.pb.entry((p.name.clone(), p.max_per_sec)).or_insert_with(|| send::TokenBucket::new(p.max_per_sec as f64, (p.max_per_sec / 4).max(1)));

@@ -122,11 +122,12 @@ async fn dip63_sender_profile_plan_rate_and_lean() {
     assert!(t2.len() >= 24, "about 3 intents x 4 copies per 400 ms for 1.3 s: {}", t2.len());
     assert_eq!(t2.len() as u64, sh.sp63.cnt.get("t2/carp", C_TRIES), "every try counted");
     let lv = arbx::sendprof::levels(&carp.cu_price);
-    for r in &t2 {
+    for (m, r) in t2.iter().enumerate() {
         let (j, c, slot) = (r["intent"].as_u64().unwrap() as u32, r["copy"].as_u64().unwrap() as u32, r["slot"].as_u64().unwrap());
         assert_eq!((r["sp"].as_str(), r["sp_cell"].is_null(), r["shape"].as_str(), r["cu_limit"].as_u64(), r["cu"].as_u64()), (Some("carp"), true, Some("v3"), Some(90_000), Some(90_000)), "{r}");
-        assert_eq!(r["cu_price"].as_u64(), Some(carp.copy_price(j, c)), "ladder level (intent x copies + copy) % levels: {r}");
-        assert_eq!(r["cu_price"].as_u64(), Some(lv[((j * 4 + c) % 6) as usize]));
+        // part 4: the ladder level (intent x copies + copy) % levels + the window's running copy index m (no rate_skip here)
+        assert_eq!(r["cu_price"].as_u64(), Some(carp.signed_price(j, c, m as u64)), "ladder level + copy index: {r}");
+        assert_eq!(r["cu_price"].as_u64(), Some(lv[((j * 4 + c) % 6) as usize] + m as u64));
         assert_eq!(r["deadline"].as_u64(), Some((slot + 2).min(SLOT + 10)), "slot + deadline_slots: {r}");
         let want_tip = match r["lane"].as_str().unwrap() { "helius-ps" => 100_000, "nozomi-ps" => 1_000_000, "zslot-ps" => 2_000_000, x => panic!("lane {x}") };
         assert_eq!((r["tip"].as_u64(), r["path"].as_str()), (Some(want_tip), r["lane"].as_str()), "the lane's tip / the profile's override: {r}");
@@ -163,7 +164,9 @@ async fn dip63_sender_profile_plan_rate_and_lean() {
     assert!(skip >= 15, "{skip} copies rate_skip");
     assert_eq!(ra.len() as u64, sh.sp63.cnt.get("rearm/tight", C_TRIES));
     assert!(sh.skips.lock().unwrap().get("sp_cap").copied().unwrap_or(0) >= skip, "the reason in the not-sent counts");
-    assert!(ra.iter().all(|r| r["kind"] == "rearm" && r["sp"] == "tight" && r["cu_price"] == 50_000));
+    // the fixed price + the window's running copy index (part 4: rate_skip copies count too, so the offsets are distinct, not 0..n)
+    assert!(ra.iter().all(|r| r["kind"] == "rearm" && r["sp"] == "tight" && r["cu_price"].as_u64().is_some_and(|x| (50_000..50_000 + 1_000).contains(&x))), "{ra:?}");
+    assert_eq!(ra.iter().map(|r| r["cu_price"].as_u64().unwrap()).collect::<std::collections::HashSet<u64>>().len(), ra.len());
 
     // ---- the PD7 window has no key: the base path's tries (no profile field), its own recipe
     let pd = tries(903);
@@ -185,6 +188,81 @@ async fn dip63_sender_profile_plan_rate_and_lean() {
     assert_eq!(sh.sp63.cnt.get("devx/lean6", C_SETUP), 1);
     // the windows left: their resolution and lean cells are gone
     assert!(sh.sp63.lean.lock().unwrap().is_empty());
+}
+
+/// PART 4: EVERY COPY A DISTINCT TRANSACTION (deterministic: send_intent driven directly, no sender thread, no clock in the plan): ONE
+/// FULL SLOT of a 3 x 12 profile on ONE lane with a 5-level ladder (fewer levels than copies: each level 7 or 8 times in the slot, the
+/// same lane, deadline, limit and blockhash for all) -> 36 copies, 36 distinct CU prices (the level kept + the window's running copy
+/// index), 36 distinct signatures = 36 distinct messages (ed25519 is deterministic: one message, one signature). Before part 4 the slot
+/// signed only the 5 ladder prices: two copies of a level on the same tip account were byte-identical (the flaky "every copy signed
+/// separately" of dip63_sender_profile_plan_rate_and_lean)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip63_profile_copies_all_distinct() {
+    let _g = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let paths = test_paths().await;
+    let lanes = lanes_of(&paths);
+    let mut cfg = gold::gold_cfg();
+    cfg.dry = true;
+    cfg.max_per_sec = 1_000;
+    cfg.path_max_per_sec = 1_000;
+    let key = SigningKey::from_bytes(&[0x64; 32]);
+    let user = key.verifying_key().to_bytes();
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
+    routes.insert("default".into(), paths.list.iter().filter(|p| p.name.ends_with("-ps")).map(|p| RouteP { path: p.clone(), fast: None, bucket: send::TokenBucket::new(1_000.0, 250) }).collect());
+    let (p, _atx, orx) = PsLive::for_test(cfg.clone(), user);
+    let sc = SCfg { cfg, user, key, guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None };
+    const C312: &str = r#"{"send_profiles": 1, "profiles": {"c312": {"cu_limit": 90000, "cu_price": {"ladder": {"min": 10000, "max": 600000, "levels": 5, "dist": "log"}},
+        "intents": 3, "copies": 12, "lanes": [{"lane": "nozomi-ps", "w": 1}], "deadline_slots": 2, "max_per_sec": 200}}}"#;
+    let f = arbx::sendprof::parse(C312.as_bytes(), &lanes).unwrap();
+    let prof = f.get("c312").unwrap().clone();
+    let mut st = SendState::base();
+    st.file = Arc::new(f);
+    st.assign[ArmK::T2 as usize] = one("c312");
+    st.version = 1;
+    *p.sh.sp63.over.lock().unwrap() = Some(Arc::new(st));
+    let sh = p.sh.clone();
+    *BLOCKHASH_CACHE.lock().unwrap() = Some((BH, Instant::now(), 1_000));
+    let mut s63 = Snd63::new(&sc);
+    // the sender's first pass takes the snapshot (windows armed while it leaves all-base stay on base), an empty pass ends the pin
+    s63.sync(&sh);
+    s63.begin();
+    s63.end(&sh);
+    let now = arbx::fast::mono_ns();
+    let mut w = gold::gold_win(931, false, None, 0);
+    w.st_ns = now; w.stop_ns = now + 10_000_000_000; w.en_slot = SLOT + 10;
+    s63.begin();
+    assert!(!s63.see(&w, &sh), "a v3 profile: no setup");
+    assert!(s63.is_prof(931), "resolved to c312");
+    let (out, atx) = (p.out.clone(), crossbeam_channel::unbounded::<Att>().0);
+    let mut global = send::TokenBucket::new(1_000.0, 250);
+    let (mut body, mut req, mut warned) = (Vec::new(), Vec::new(), FxHashMap::default());
+    // the slot's three intents (the sender's pace would space them ~133 ms apart: nothing in the tx depends on when)
+    for _ in 0..3 {
+        let x = Ix63 { w: &w, slot: SLOT, now: arbx::fast::mono_ns(), t0: now, leader: "L", client: "AgaveBam", lim: None, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None,
+            lead61: false, p61_i: 0 };
+        send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
+    }
+    *BLOCKHASH_CACHE.lock().unwrap() = None;
+    let mut recs: Vec<serde_json::Value> = Vec::new();
+    rx_recs(&orx, &mut recs);
+    let t: Vec<&serde_json::Value> = recs.iter().filter(|r| r["ev"] == "presend_attempt" && r["w"] == 931).collect();
+    assert_eq!(t.len(), 36, "a full slot: 3 intents x 12 copies, no rate_skip (not sent: {:?})", sh.skips.lock().unwrap());
+    let lv = arbx::sendprof::levels(&prof.cu_price);
+    assert_eq!(lv.len(), 5);
+    let ladder_only: std::collections::HashSet<u64> = (0..36u32).map(|m| prof.copy_price(m / 12, m % 12)).collect();
+    assert_eq!(ladder_only.len(), 5, "the ladder alone: 5 prices for the slot's 36 copies (each level 7 or 8 times)");
+    for (m, r) in t.iter().enumerate() {
+        let (j, c) = (r["intent"].as_u64().unwrap() as u32, r["copy"].as_u64().unwrap() as u32);
+        assert_eq!((j, c), ((m / 12) as u32, (m % 12) as u32), "intent j's copies back to back");
+        assert_eq!(r["cu_price"].as_u64(), Some(lv[m % 5] + m as u64), "the level kept + the running copy index: {r}");
+        assert_eq!(r["cu_price"].as_u64(), Some(prof.signed_price(j, c, m as u64)));
+        assert_eq!((r["lane"].as_str(), r["slot"].as_u64(), r["deadline"].as_u64(), r["lim"].as_f64(), r["cu_limit"].as_u64()),
+            (Some("nozomi-ps"), Some(SLOT), Some(SLOT + 2), t[0]["lim"].as_f64(), Some(90_000)), "one lane, one deadline, one limit: {r}");
+    }
+    let prices: std::collections::HashSet<u64> = t.iter().map(|r| r["cu_price"].as_u64().unwrap()).collect();
+    let sigs: std::collections::HashSet<&str> = t.iter().map(|r| r["sig"].as_str().unwrap()).collect();
+    assert_eq!((prices.len(), sigs.len()), (36, 36), "every copy its own price and its own message");
+    assert_eq!(sh.sp63.cnt.get("t2/c312", C_TRIES), 36);
 }
 
 /// THE RATE RULE's pure parts: the reserve (half of the lane's and the global bucket's burst, half of the lane's [[send]] budget) and

@@ -99,6 +99,12 @@ impl Profile {
         let lv = levels(&self.cu_price);
         lv[((intent as usize) * self.copies as usize + copy as usize) % lv.len()]
     }
+    /// dip63 part 4: THE PRICE A COPY IS SIGNED WITH: its ladder level (`copy_price`) + `m` micro-lamports, `m` = the window's running
+    /// copy index (0, 1, 2, ... over every copy the window planned, a rate_skip included). Two copies of one window never sign the same
+    /// message: a slot with more copies than ladder levels (or a fixed price) repeats a level, and two such copies on the same lane, the
+    /// same tip account and the same limit were byte-identical (one signature, one try lost). The level is kept (a few micro-lamports on
+    /// a ladder whose levels are thousands apart; the top share is unchanged: the price only rises)
+    pub fn signed_price(&self, intent: u32, copy: u32, m: u64) -> u64 { self.copy_price(intent, copy).saturating_add(m) }
     /// the highest CU price any copy pays (the lean setup tx's price)
     pub fn top_price(&self) -> u64 { levels(&self.cu_price).last().copied().unwrap_or(0) }
     pub fn json(&self) -> Value {
@@ -220,7 +226,7 @@ pub fn lane_cycle(p: &Profile) -> Vec<usize> {
 }
 
 /// dip63 part 2: one copy of a slot's plan: intent `intent` (0.. in the slot), copy `copy` of it, its CU price (the ladder level
-/// (intent x copies + copy) % levels), its offset from the slot's first intent (ns; an intent's copies go back to back)
+/// (intent x copies + copy) % levels; the sender signs it at `Profile::signed_price`: + the window's running copy index), its offset from the slot's first intent (ns; an intent's copies go back to back)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PlanCopy { pub intent: u32, pub copy: u32, pub price: u64, pub at_ns: u64 }
 
