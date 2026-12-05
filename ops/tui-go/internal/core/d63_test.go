@@ -277,7 +277,11 @@ func TestD63PF1(t *testing.T) {
 
 // a dip62s run (no dip63 line or record): no SEND PROFILES / PF1 block, the PD7 line, the snapshot and the JSON as before
 func TestD63Absent(t *testing.T) {
-	M := d63Model(t, append(append([]string{}, r36Start...), r36Status, d62sStatusProbe), d62lRecs)
+	// + a dip62q HM1 fill: its own "tx_behind" inside the "hm1" part (r123's records), and its realized: not dip63's
+	recs := append(append([]string{}, d62lRecs[:len(d62lRecs)-1]...),
+		`{"ev":"presend_live_fill","hm1":{"read_class":"whole","sale":[477466825,263],"sale_seen":true,"size":400000000,"tx_behind":262},"idx":525,"kind":"hm1","mint":"MintH","sol_in":400000000,"spend":400000000,"t":1795012360000000000,"w":77}`,
+		`{"ev":"presend_live_realized","kind":"hm1","mint":"MintH","pnl":-20000000,"w":77}`, d62lRecs[len(d62lRecs)-1])
+	M := d63Model(t, append(append([]string{}, r36Start...), r36Status, d62sStatusProbe), recs)
 	v, ctx := d52View(M)
 	if M.D52.d63 != nil {
 		t.Fatalf("dip63 state without its lines: %+v", M.D52.d63)
@@ -296,7 +300,7 @@ func TestD63Absent(t *testing.T) {
 		}
 	}
 	// the dip62s-only model renders the same text whether or not dip63's code looked at its lines (a second model fed the same)
-	M2 := d63Model(t, append(append([]string{}, r36Start...), r36Status, d62sStatusProbe), d62lRecs)
+	M2 := d63Model(t, append(append([]string{}, r36Start...), r36Status, d62sStatusProbe), recs)
 	v2, ctx2 := d52View(M2)
 	if SnapshotText(v2, ctx2, 200) != snap {
 		t.Error("not deterministic")

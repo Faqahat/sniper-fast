@@ -425,7 +425,7 @@ type d63Rec struct {
 	Res      string   `json:"res"`
 	Fee      float64  `json:"fee"`
 	Setup    bool     `json:"setup"`
-	TxBehind *float64 `json:"tx_behind"`
+	TxBehind json.RawMessage `json:"tx_behind"` // absent (nil) / null (next slot or no trigger) / a number
 	Trig     *struct {
 		Slot float64 `json:"slot"`
 	} `json:"trig"`
@@ -471,6 +471,21 @@ func (D *D52Acc) d63Feed(ev, line []byte) bool {
 	var r d63Rec
 	if !decodeLoose(line, &r) {
 		return false
+	}
+	// the substrings can sit in a nested object (dip62q's HM1 fill part has its own "tx_behind"): the top-level fields decide
+	switch string(ev) {
+	case "presend_live_fill":
+		if r.Sp == nil && r.TxBehind == nil {
+			return false
+		}
+	case "presend_live_realized":
+		if _, ok := D.d63.send.winKey[int64(numOr(r.W, -1))]; !ok && r.Sp == nil {
+			return false
+		}
+	default:
+		if r.Sp == nil {
+			return false
+		}
 	}
 	S := D.d63a().sendS()
 	S.recsSeen = true
@@ -524,10 +539,11 @@ func (D *D52Acc) d63Feed(ev, line []byte) bool {
 		x := S.row(k)
 		x.hasSp = x.hasSp || r.Sp != nil
 		x.fills++
+		var tb float64
 		switch {
-		case r.TxBehind != nil:
+		case len(r.TxBehind) > 0 && string(r.TxBehind) != "null" && json.Unmarshal(r.TxBehind, &tb) == nil:
 			if len(x.tb) < 100000 {
-				x.tb = append(x.tb, int64(*r.TxBehind))
+				x.tb = append(x.tb, int64(tb))
 			}
 		case r.Trig != nil:
 			x.next++
@@ -767,6 +783,13 @@ func (D *D52Acc) d63End(o map[string]any) {
 }
 
 // ---------------------------------------------------------------------------------------------------------- the blocks
+
+func numOr(p *float64, def float64) float64 {
+	if p == nil {
+		return def
+	}
+	return *p
+}
 
 func d63Med(v []int64) (int64, bool) {
 	if len(v) == 0 {
