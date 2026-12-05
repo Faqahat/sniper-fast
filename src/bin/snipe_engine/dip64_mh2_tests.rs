@@ -519,6 +519,127 @@ fn dip64_mh2_exit_rules() {
     assert!(h.m.status().contains("graduated 1 unsold 0"));
 }
 
+/// A SALE WORTH MORE THAN THE POOL'S REAL SOL (simulated on mainnet, SIM.md: pump reverts the FULL sale with 6024 Overflow, the part
+/// under the real SOL sells): the exit sells the part that fits and leaves the rest; that is not a failed sell and trips nothing
+#[test]
+fn dip64_mh2_sells_the_part_the_real_sol_pays() {
+    let sold = |h: &mut H, m: Pk| { let id = h.m.test_pos(&m).unwrap().0;
+        h.m.on_msg(Up::Sold { mint: m, id, out: SellOut { sold_at: Some(T0 + 30), sigs: vec![("SELLPART".into(), true, 0)], last: None, attempts: 1, last_qty: (0, true), first_send_us: None } }); };
+    // 1. the pool's real SOL has fallen to 0.02 SOL (the book follows the events' own reserve); our tokens are worth more
+    let mut h = H::live(r#"{"mh2": "live"}"#);
+    let mut t = h.token(1, T0);
+    let tok = h.fill(&mut t, T0 + 1, 0, 5);
+    h.m.test_take_cmds();
+    let (v, k) = { let b = h.m.core.books.get_mut(&t.mint).unwrap(); b.res.r = 20_000_000.0; (b.res.v, b.res.k) };
+    assert!(tok as f64 * v / (k + tok as f64) > 30_000_000.0, "the whole position is worth more than the pool's real SOL");
+    h.m.tick(T0 + 24);
+    let ex = h.ev("mh2_exit");
+    let left = ex[0]["left"].as_u64().expect("a part sale says what it leaves");
+    assert_eq!((ex[0]["why"].as_str(), ex[0]["sell"].as_u64(), ex[0]["pool_real_sol"].as_f64()), (Some("timer"), Some(tok - left), Some(20_000_000.0)));
+    let cmds = h.m.test_take_cmds();
+    let (tokens, keep) = cmds.iter().find_map(|c| match c { Cmd::Sell { tokens, keep, .. } => Some((*tokens, *keep)), _ => None }).expect("the part's sell");
+    assert_eq!((tokens, keep), (tok, left), "the sell loop is given the balance and what to leave");
+    let part = (tok - left) as f64;
+    let out = part * v / (k + part);
+    assert!(out <= 20_000_000.0 && out >= 0.96 * 20_000_000.0, "the part is worth just under the real SOL: {out}");
+    assert!(h.lines_has("the pool's real SOL pays only"));
+    // the part is sold: the rest is LEFT and said (a warning, not the bag alarm); no background retry (it would sell the whole balance)
+    sold(&mut h, t.mint);
+    let cmds = h.m.test_take_cmds();
+    assert!(cmds.iter().all(|c| !matches!(c, Cmd::Unsold { .. } | Cmd::Sell { .. })));
+    assert!(cmds.iter().any(|c| matches!(c, Cmd::Alert { kind: "dip_mh2_unsold", level: arbx::alerts::Level::Warning, .. })) && cmds.iter().any(|c| matches!(c, Cmd::Deltas { close: false, .. })));
+    let u = h.ev("mh2_unsold");
+    assert_eq!((u.len(), u[0]["why"].as_str(), u[0]["tokens"].as_u64(), u[0]["failed_sells"].as_u64()), (1, Some("real_sol_cap"), Some(left), Some(0)));
+    assert!(h.lines_has("MH2 REST LEFT"));
+    assert_eq!(h.m.ctl.mode, mh2ctl::Mode::Live, "not a failed sell: no budget is touched");
+    assert!(h.ev("mh2_budget").is_empty());
+
+    // 2. what fits is dust (under 3 sell fees): nothing is sold, the position is left
+    let mut h = H::live(r#"{"mh2": "live"}"#);
+    let mut t = h.token(2, T0);
+    let tok = h.fill(&mut t, T0 + 1, 0, 5);
+    h.m.test_take_cmds();
+    h.m.core.books.get_mut(&t.mint).unwrap().res.r = 100_000.0;
+    h.m.tick(T0 + 24);
+    assert_eq!(h.ev("mh2_exit")[0]["left"].as_u64(), Some(tok));
+    assert!(h.m.test_take_cmds().iter().all(|c| !matches!(c, Cmd::Sell { .. })));
+    let u = h.ev("mh2_unsold");
+    assert_eq!((u[0]["why"].as_str(), u[0]["tokens"].as_u64()), (Some("real_sol_cap"), Some(tok)));
+
+    // 3. the usual exit (the sale fits; or the pool's real SOL is not known): everything, as before
+    for known in [true, false] {
+        let mut h = H::live(r#"{"mh2": "live"}"#);
+        let mut t = h.token(3, T0);
+        let tok = h.fill(&mut t, T0 + 1, 0, 5);
+        h.m.test_take_cmds();
+        if !known { let b = h.m.core.books.get_mut(&t.mint).unwrap(); b.r_known = false; b.res.r = 0.0; }
+        h.m.tick(T0 + 24);
+        assert!(h.ev("mh2_exit")[0].get("left").is_none());
+        assert!(h.m.test_take_cmds().iter().any(|c| matches!(c, Cmd::Sell { tokens, keep: 0, .. } if *tokens == tok)));
+    }
+}
+
+/// THE SIMULATED TRANSACTIONS ARE THE ARM'S: src/bin/mh2_sim.rs (the offline half of the mainnet simulations, SIM.md) builds its
+/// messages from the lib's builders; this pins the arm's own functions to the same bytes (the same fixed inputs, the same hashes:
+/// mh2_sim.rs GOLDEN)
+#[test]
+fn dip64_sim_bytes_are_the_arm_bytes() {
+    use sha2::{Digest, Sha256};
+    let h = |b: &[u8]| -> String { Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() };
+    let (user, mint, tip): (Pk, Pk, Pk) = ([0x11; 32], [0x22; 32], [0x33; 32]);
+    let guard = GuardEnc { disc: 15, op: 5, acct: false };
+    let msg = |ixs: &[build::Ix]| build::compile_v0(user, ixs, [0u8; 32], &[], &[]).unwrap().bytes;
+    let ln = |t: Option<u64>| LaneT { name: "x".into(), tip: t.map(|l| (tip, l)), path: None };
+    // a fire's copy (the signed transaction without its signature = the message), with and without a tip
+    let c = build_copies(user, &key(), mint, 57_000_000, 123_456_789, 100_000, 350_001, 400_000_001, guard, [0u8; 32], &[ln(Some(100_000))]).unwrap();
+    let c2 = build_copies(user, &key(), mint, 20_000_000, 987_654, 90_000, 350_002, 400_000_001, guard, [0u8; 32], &[ln(None)]).unwrap();
+    // the lane probe's try
+    let p = build_lane_probe(user, &key(), mint, 90_000, 400_000, 400_000_000, guard, [0u8; 32], &ln(Some(5_000))).unwrap();
+    // the sell (the close inside / the account kept), the separate close
+    let l = mx::launch_of(mint);
+    let got = [h(&c[0].raw[65..]), h(&c2[0].raw[65..]), h(&p.raw[65..]), h(&msg(&crate::sell_exact_ixs(user, &l, 5_000_000_000, 120_000, 375_000, false, false))),
+        h(&msg(&crate::sell_exact_ixs(user, &l, 5_000_000_000, 120_000, 375_000, false, true))), h(&msg(&close_ixs(user, mint, 3_000_000)))];
+    assert_eq!(got.iter().map(|s| s.as_str()).collect::<Vec<_>>(), SIM_GOLDEN.to_vec());
+    assert_eq!(crate::sell_cu_limit(), 120_000, "the sell CU limit the simulations ran at (--sell-cu-limit's default)");
+}
+/// = src/bin/mh2_sim.rs tests::GOLDEN (copy with a tip, copy without, lane probe, sell with the close inside, sell keeping the account, close)
+const SIM_GOLDEN: [&str; 6] = [
+    "f84bf2dded96799182c6048a790f21be326283e19c612a3858c616ff48772d83",
+    "0eadf501999e1e5f8076452afd824d805fd7ded781b914a0d7013599feebe5b5",
+    "5f15fcf6a0cd2d052d3aed68951bd0910814b727cb53e655113244209a269745",
+    "7f62bf15e7202baebbc88c66fe4c7faf5b75a68b389498aa3cab67897b239cb1",
+    "7a894553f40b560138fcef7004fb9527ca46dc0865035e2eccfce1916003d3b8",
+    "d1812a69713f888d360b3254976c39ec54642b7af39b5ac13066ea8ff970c4b3",
+];
+
+/// THE SIMULATED ERRORS as the engine reads them (mainnet, 5 Dec, SIM.md; the err JSON is the RPC's): the sell loop's stop rule
+/// (build::custom_code -> sell_fail_verdict) and the arm's reading of a copy's failure (pl::classify on the executed feed's text)
+#[test]
+fn dip64_simulated_errors_as_the_engine_reads_them() {
+    // 5. a sell on a completed Mayhem curve (4FiojQRD..., 67pfZaui...): pump's 6005 -> the FIRST such sell ends the position's sells
+    let e: serde_json::Value = serde_json::from_str(r#"{"InstructionError":[2,{"Custom":6005}]}"#).unwrap();
+    let code = build::custom_code(&e);
+    assert_eq!(code, Some(crate::PUMP_CURVE_COMPLETE));
+    assert_eq!(crate::sell_fail_verdict(code, 1, 50_000, crate::SELL_FAIL_MAX, crate::SELL_FAIL_FEE), Some("graduated"));
+    let m = [0xD7u8; 32];
+    let st = crate::sell_fail_note(&m, 50_000, code).expect("stopped at the first");
+    assert_eq!((st.why, st.failed, st.code), ("graduated", 1, Some(6005)));
+    assert_eq!(sell_stop_of(&m).map(|s| s.why), Some("graduated"));
+    // the other sell errors seen (6024 Overflow: the sale is worth more than the pool's real SOL; 6023: the tokens are gone; 6004: a
+    // USDC-quoted curve): not a stop by themselves; the third failed sell is
+    for c in [6024u32, 6023, 6004] {
+        let e = serde_json::json!({"InstructionError": [2, {"Custom": c}]});
+        assert_eq!(crate::sell_fail_verdict(build::custom_code(&e), 1, 50_000, crate::SELL_FAIL_MAX, crate::SELL_FAIL_FEE), None);
+        assert_eq!(crate::sell_fail_verdict(build::custom_code(&e), 3, 150_000, crate::SELL_FAIL_MAX, crate::SELL_FAIL_FEE), Some("failed_cap"));
+    }
+    // 2 / 3. a copy's failures by the instruction that failed: 3 = the token-account create (IllegalOwner: the account exists),
+    // 2 = the slot guard (Lighthouse 6001: the lane probe's try, a copy after its deadline), 5 = the buy (6042: the price did not fall)
+    let (_, r) = copy_ixs([1; 32], [2; 32], 1, 1, 90_000, 1, 1, GuardEnc { disc: 15, op: 5, acct: false }, Some(([3; 32], 1)));
+    assert_eq!((r.guard, r.ata, r.buy, r.tip), (Some(2), Some(3), Some(5), Some(6)));
+    assert_eq!((pl::classify("ix3:ie:IllegalOwner", &r), pl::classify("ix2:custom:0x1771", &r), pl::classify("ix5:custom:0x179a", &r), pl::classify("", &r)),
+        ("ata_exists".to_string(), "deadline".to_string(), "6042".to_string(), "ok".to_string()));
+}
+
 /// THE POSITION'S RECORD AND THE WALLET LEDGER: both legs' wallet deltas read from the chain, the exit reason, slots held; the net
 #[test]
 fn dip64_mh2_position_record_and_wallet_ledger() {

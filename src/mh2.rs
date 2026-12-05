@@ -199,6 +199,10 @@ pub struct RowRec {
     pub out: f64,
     /// net SOL: the sale - the size - cost_fill; a row that did not fill: - cost_nofill
     pub pnl: f64,
+    /// the sale of ALL the row's tokens was worth more than the real SOL in the pool: `out` is the part the real SOL pays.
+    /// MEASURED by simulation (5 Dec, SIM.md): on chain such a FULL sale reverts with pump's 6024 Overflow, it is not paid capped;
+    /// the engine sells the part the real SOL pays (mh2::sellable) and leaves the rest
+    pub cap: bool,
 }
 
 /// one paper window = one trigger that passed every stateless filter (kind "mh2")
@@ -341,12 +345,14 @@ impl Core {
                     if due_x || due_tm {
                         let (why, at) = if due_x { (match r.why { W_TP => "tp", W_RESERVE => "reserve", _ => "graduated" }, r.exit_at) } else { ("timer", r.fill_slot + p.exit_slots) };
                         // the sale INTO the curve with our own buy still in the pool: (V + x) n / K, never more than the real SOL there
+                        let mut cap = false;
                         let gross = if why == "graduated" || res.k <= m1::TOK_FLOOR { 0.0 } else {
                             let g = (res.v + w.x) * r.tok / res.k;
-                            if r_known { g.min((res.r + w.x).max(0.0)) } else { g }
+                            if r_known { let c = (res.r + w.x).max(0.0); cap = g > c; g.min(c) } else { g }
                         };
                         let out = gross * (1.0 - w.fr);
                         let rr = &mut w.rec.rows[j];
+                        rr.cap = cap;
                         rr.exit = why; rr.exit_slot = at; rr.held = at.saturating_sub(r.fill_slot); rr.out = out / 1e9;
                         rr.pnl = (out - w.rec.size - p.cost_fill) / 1e9;
                         r.done = true;
@@ -496,6 +502,23 @@ pub fn exit_on_trade(pos: &Pos, p: &Params, slot: u64, idx: u32, agent_buy: bool
     if agent_buy && slot > pos.trig_slot && (slot, idx) > (pos.fill_slot, pos.fill_idx) && (v / k) / pos.pe() >= p.tp { return Some("tp"); }
     None
 }
+/// THE PART OF A POSITION A SALE CAN TAKE OUT NOW. Pump's sell pays n V / (K + n) lamports out of the curve's REAL SOL and REVERTS
+/// (6024 Overflow) when that is more than the real SOL there: it is never paid capped. MEASURED by simulation on mainnet, 5 Dec
+/// (SIM.md: two holders on two Mayhem tokens: the full sale 6024, the part below the real SOL fine). The tape day's paper has such an
+/// exit on 3 of 3,390 fills, all at the agent's buy (our tokens then worth more than everything in the pool).
+/// -> `tokens` when the whole sale fits (or the pool is not known: as before), else SELL_PART x the largest amount that fits
+/// (R K / (V - R)); 0 = what fits is worth under `dust` lamports (not worth a sell's fee)
+pub const SELL_PART: f64 = 0.97;
+pub fn sellable(tokens: u64, v: f64, k: f64, r: Option<f64>, dust: f64) -> u64 {
+    let Some(r) = r else { return tokens };
+    if !(v > 0.0 && k > 0.0 && r >= 0.0 && v > r) { return tokens; }
+    let n = tokens as f64;
+    if n * v / (k + n) <= r { return tokens; }
+    let part = (r * k / (v - r) * SELL_PART).floor().max(0.0).min(n);
+    if part * v / (k + part) < dust { return 0; }
+    part as u64
+}
+
 /// THE TIMER: `exit_slots` slots after the fill
 pub fn exit_on_clock(pos: &Pos, p: &Params, slot_now: u64) -> bool { slot_now >= pos.fill_slot + p.exit_slots }
 
@@ -938,6 +961,32 @@ mod tests {
         assert!(!exit_on_clock(&late, &p, 523) && exit_on_clock(&late, &p, 524));
         // a higher target is a hot key
         assert_eq!(exit_on_trade(&pos, &Params { tp: 1.3, ..p }, 502, 3, true, pe * k * 1.2, k), None);
+    }
+
+    /// a sale worth more than the pool's real SOL: only the part that fits (the numbers of the simulated case, SIM.md: token 5M7M8uSZ)
+    #[test]
+    fn mh2_sellable_part_at_the_real_sol() {
+        // the simulated pool: virtual SOL 1.7515..., the holder's 5,967,137,442,028 tokens worth 10,452,911 lamports, real SOL 6,830,816
+        let (r, n) = (6_830_816.0f64, 5_967_137_442_028u64);
+        // a pool that prices n at 10,452,911: V / (K + n) = 10,452,911 / n
+        let k = 1.0e15f64;
+        let v = 10_452_911.0 * (k + n as f64) / n as f64;
+        assert!((n as f64 * v / (k + n as f64) - 10_452_911.0).abs() < 1.0);
+        let part = sellable(n, v, k, Some(r), 150_000.0);
+        assert!(part > 0 && part < n, "a part only: {part}");
+        let out = part as f64 * v / (k + part as f64);
+        assert!(out <= r && out >= r * 0.96, "the part's SOL {out} is just under the real SOL {r}");
+        // the whole sale fits: all of it; exactly at the real SOL: all of it
+        assert_eq!(sellable(n, v, k, Some(10_452_911.5), 150_000.0), n);
+        assert_eq!(sellable(n, v, k, Some(20_000_000.0), 150_000.0), n);
+        // the pool's real SOL is not known: as before (all of it)
+        assert_eq!(sellable(n, v, k, None, 150_000.0), n);
+        assert_eq!(sellable(n, 0.0, k, Some(r), 150_000.0), n);
+        // what fits is dust: nothing is sold
+        assert_eq!(sellable(n, v, k, Some(100_000.0), 150_000.0), 0);
+        assert_eq!(sellable(n, v, k, Some(0.0), 150_000.0), 0);
+        // a real SOL reserve at / above the virtual one cannot be (unknown pool): all
+        assert_eq!(sellable(n, 1_000.0, k, Some(2_000.0), 0.0), n);
     }
 
     #[test]

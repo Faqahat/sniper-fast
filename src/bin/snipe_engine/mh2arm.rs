@@ -131,6 +131,12 @@ pub fn build_copies(user: Pk, key: &SigningKey, mint: Pk, spend: u64, min_out: u
     Ok(out)
 }
 
+/// the separate close of a token account the sell kept open: CU limit 20,000, the run's sell CU price (at most 1,000,000), the
+/// Token-2022 CloseAccount (rent to the wallet). SIMULATED on mainnet (SIM.md): 1,766 CU
+pub fn close_ixs(user: Pk, mint: Pk, price: u64) -> Vec<build::Ix> {
+    vec![build::cu_limit_ix(20_000), build::cu_price_ix(price.min(1_000_000)), build::close_account_ix(pda::ata(&user, &mint, &pda::TOKEN_2022), user, user, *pda::TOKEN_2022)]
+}
+
 /// A LANE PROBE'S TRY (pure): a copy that CAN ONLY FAIL: its slot deadline is LP_PAST slots before `slot` (the guard fails on chain
 /// before anything else runs), and its buy asks for u64::MAX tokens for LP_SPEND lamports (pump's 6042 even without the guard).
 /// Fees only: base + CU limit x CU price; the tip transfer reverts with it
@@ -166,6 +172,9 @@ struct Exit { why: &'static str, slot: u64, src: &'static str, t: u64 }
 /// a real position
 struct LPos { id: u64, mint: Pk, pos: mh2::Pos, deadline: u64, size: u64, lane: String, buy_sig: String, fee: u64, tip: u64, est_buy: i64, probe: bool, opened: Instant,
     exit: Option<Exit>, keep_ata: bool,
+    /// tokens the exit's sale LEAVES in the account (0 = the whole position is sold): the sale of all of them was worth more than
+    /// the pool's real SOL (mh2::sellable; on chain that sale reverts with pump's 6024)
+    left: u64,
     /// the agent buy the exit answered / our sell's landing, as the executed feed showed them: (slot, block index[, SOL out])
     exit_ref: Option<(u64, u64)>, sell_land: Option<(u64, u64, u64)>,
     sells: Vec<(String, bool, u64)>, bg: bool, done: Option<&'static str> }
@@ -177,7 +186,8 @@ enum Own { Copy(u64, u8), Lp(u64) }
 /// the chain work (queued in the tests, spawned on the runtime in a run); every answer comes back as an `Up`
 #[derive(Debug)]
 pub enum Cmd {
-    Sell { mint: Pk, id: u64, tokens: u64, land_slot: u64, keep_ata: bool, cu_price: u64, low_tip: Option<u64>, slot: u64 },
+    /// `tokens`: the account's balance; `keep`: the tokens of it the sale leaves (0 = all sold)
+    Sell { mint: Pk, id: u64, tokens: u64, keep: u64, land_slot: u64, keep_ata: bool, cu_price: u64, low_tip: Option<u64>, slot: u64 },
     Unsold { mint: Pk, id: u64, land_slot: u64, last_qty: (u64, bool), keep_ata: bool },
     /// the wallet deltas of a finished position's transactions; `close`: close its kept-open token account first
     Deltas { mint: Pk, id: u64, buy_sig: String, sells: Vec<(String, bool)>, close: bool },
@@ -471,7 +481,7 @@ impl Mh2 {
         let Some((post, ..)) = m1::predict(&bk.res, true, b) else { return };
         // a buy still in the shreds comes after everything executed so far: after our fill
         if let Some(why) = mh2::exit_on_trade(&p.pos, &self.ctl.k.p, a.slot, u32::MAX, true, post.v, post.k) {
-            if why != "graduated" { self.exit(&mint, why, a.slot, "shred"); }
+            if why != "graduated" { self.exit_at(&mint, why, a.slot, "shred", Some(post)); }
         }
     }
 
@@ -723,7 +733,7 @@ impl Mh2 {
             "est_buy_delta": est, "open_now": self.pos.len() + 1});
         // the run's balance kill switch counts open positions at cost (balance + open against the start balance): ours too
         if self.q.is_none() { ACCT.open.fetch_add((-est).max(0) as u64, Ordering::SeqCst); acct_bump(); acct_slot(slot); }
-        self.pos.insert(mint, LPos { id, mint, pos, deadline, size, lane, buy_sig: sig, fee, tip, est_buy: est, probe, opened: Instant::now(), exit: None, keep_ata: false, exit_ref: None, sell_land: None, sells: Vec::new(),
+        self.pos.insert(mint, LPos { id, mint, pos, deadline, size, lane, buy_sig: sig, fee, tip, est_buy: est, probe, opened: Instant::now(), exit: None, keep_ata: false, left: 0, exit_ref: None, sell_land: None, sells: Vec::new(),
             bg: false, done: None });
         self.rec(fill);
         self.line(format!("  MH2 FILL {} {:.4} SOL{} | {} | slot {slot}{} | positions {}/{}", b58(&mint), solf(sol_in as i64), if probe { " [probe]" } else { "" },
@@ -744,9 +754,13 @@ impl Mh2 {
     }
 
     /// THE EXIT of the position on `mint`: recorded, then sold at once (no RPC before the first send)
-    fn exit(&mut self, mint: &Pk, why: &'static str, slot: u64, src: &'static str) {
+    fn exit(&mut self, mint: &Pk, why: &'static str, slot: u64, src: &'static str) { self.exit_at(mint, why, slot, src, None) }
+    /// `pool`: the pool the sale will meet when it is not the book's (an agent buy seen before execution: its predicted pool)
+    fn exit_at(&mut self, mint: &Pk, why: &'static str, slot: u64, src: &'static str, pool: Option<m1::Res>) {
         let slot_now = self.exec_slot.max(self.shred_slot).max(slot);
         let (sell_fee, sell_tip) = (self.ctl.k.sell_fee, self.ctl.k.sell_tip);
+        // the pool's real SOL when the book knows it (the events' own reserve): a sale worth more than it reverts on chain
+        let pool: Option<(m1::Res, bool)> = self.core.books.get(mint).map(|b| (pool.unwrap_or(b.res), b.r_known));
         let Some(p) = self.pos.get_mut(mint) else { return };
         if p.exit.is_some() { return; }
         let t = arbx::feeds::clock::now_ns();
@@ -754,14 +768,22 @@ impl Mh2 {
         // the token account's close goes INSIDE the sell only when no buy copy can land any more (its slot deadline is over):
         // a close before that would let a late copy create the account again and buy a second time
         p.keep_ata = slot_now <= p.deadline;
-        let (id, tokens, fill_slot, keep_ata) = (p.id, p.pos.tokens, p.pos.fill_slot, p.keep_ata);
+        // THE PART THE POOL'S REAL SOL PAYS (mh2::sellable; SIM.md): the whole position but in the rare exit where our tokens are worth
+        // more than everything in the pool. What fits under 3 sell fees: nothing is sold
+        let sell = match pool { Some((r, known)) if why != "graduated" => mh2::sellable(p.pos.tokens, r.v, r.k, known.then_some(r.r), 3.0 * sell_fee as f64), _ => p.pos.tokens };
+        p.left = p.pos.tokens - sell.min(p.pos.tokens);
+        let (id, tokens, left, fill_slot, keep_ata) = (p.id, p.pos.tokens, p.left, p.pos.fill_slot, p.keep_ata);
         *self.st.exits.entry(why).or_default() += 1;
         if why == "reserve" { self.st.reserve_exits += 1; }
-        self.rec(serde_json::json!({"ev": "mh2_exit", "id": id, "mint": b58(mint), "why": why, "src": src, "slot": slot, "slots_held": slot as i64 - fill_slot as i64, "keep_ata": keep_ata, "t": t}));
-        self.line(format!("  MH2 EXIT {} {why} ({src}) slot {slot} (held {} slots)", b58(mint), slot as i64 - fill_slot as i64));
+        let mut j = serde_json::json!({"ev": "mh2_exit", "id": id, "mint": b58(mint), "why": why, "src": src, "slot": slot, "slots_held": slot as i64 - fill_slot as i64, "keep_ata": keep_ata, "t": t});
+        if left > 0 { j["left"] = left.into(); j["sell"] = (tokens - left).into(); j["pool_real_sol"] = pool.map(|x| x.0.r).into(); }
+        self.rec(j);
+        self.line(format!("  MH2 EXIT {} {why} ({src}) slot {slot} (held {} slots){}", b58(mint), slot as i64 - fill_slot as i64,
+            if left > 0 { format!(" | the pool's real SOL pays only {} of {tokens} tokens: {left} are LEFT", tokens - left) } else { String::new() }));
         if why == "graduated" { self.abandon(mint, "graduated"); return; }
+        if left == tokens { self.abandon(mint, "real_sol_cap"); return; }
         let cu_price = sell_fee.saturating_sub(BASE_FEE) * 1_000_000 / sell_cu_limit() as u64;
-        self.exec(Cmd::Sell { mint: *mint, id, tokens, land_slot: fill_slot, keep_ata, cu_price, low_tip: sell_tip.or(SELL_TIP.get().copied()), slot });
+        self.exec(Cmd::Sell { mint: *mint, id, tokens, keep: left, land_slot: fill_slot, keep_ata, cu_price, low_tip: sell_tip.or(SELL_TIP.get().copied()), slot });
     }
 
     /// the position on `mint` is LEFT (graduated / its sells stopped): marked, alerted, its wallet deltas read
@@ -770,7 +792,8 @@ impl Mh2 {
         let Some(p) = self.pos.get_mut(mint) else { return };
         if p.done.is_some() { return; }
         p.done = Some(why);
-        let (id, tokens, sol_in, buy_sig, sells) = (p.id, p.pos.tokens, p.pos.sol_in, p.buy_sig.clone(), p.sells.iter().map(|s| (s.0.clone(), s.1)).collect::<Vec<_>>());
+        // a part sale's rest ("real_sol_cap"): the tokens it left
+        let (id, tokens, sol_in, buy_sig, sells) = (p.id, if p.left > 0 { p.left } else { p.pos.tokens }, p.pos.sol_in, p.buy_sig.clone(), p.sells.iter().map(|s| (s.0.clone(), s.1)).collect::<Vec<_>>());
         if why == "graduated" { self.st.graduated += 1; } else { self.st.unsold += 1; }
         if self.bags.len() > 20_000 { self.bags.clear(); }
         self.bags.insert(*mint);
@@ -778,8 +801,13 @@ impl Mh2 {
         self.sell_failed_max = self.sell_failed_max.max(failed);
         self.rec(serde_json::json!({"ev": "mh2_unsold", "id": id, "mint": b58(mint), "why": why, "tokens": tokens, "sol_in": sol_in, "failed_sells": failed, "failed_sell_fee": stop.as_ref().map(|s| s.failed_fee),
             "pump_code": stop.as_ref().and_then(|s| s.code)}));
-        self.line(format!("  MH2 GRADUATED/UNSOLD {} ({why}): {tokens} tokens bought for {:.4} SOL are LEFT in the wallet (no more curve sells); sell by hand (PumpSwap)", b58(mint), solf(sol_in as i64)));
-        self.exec(Cmd::Alert { level: arbx::alerts::Level::Critical, kind: "dip_mh2_unsold", key: b58(mint), icon: "🪦", title: "MH2 position graduated / unsold: bag left".into(),
+        if why == "real_sol_cap" {
+            self.line(format!("  MH2 REST LEFT {} (real_sol_cap): {tokens} tokens of a position bought for {:.4} SOL are LEFT in the wallet: the pool's real SOL paid for the rest only; sell by hand when the pool has SOL again", b58(mint), solf(sol_in as i64)));
+        } else {
+            self.line(format!("  MH2 GRADUATED/UNSOLD {} ({why}): {tokens} tokens bought for {:.4} SOL are LEFT in the wallet (no more curve sells); sell by hand (PumpSwap)", b58(mint), solf(sol_in as i64)));
+        }
+        self.exec(Cmd::Alert { level: if why == "real_sol_cap" { arbx::alerts::Level::Warning } else { arbx::alerts::Level::Critical }, kind: "dip_mh2_unsold", key: b58(mint), icon: "🪦",
+            title: if why == "real_sol_cap" { "MH2: the pool's real SOL paid for a part only: the rest is left".into() } else { "MH2 position graduated / unsold: bag left".into() },
             body: vec![("mint".into(), b58(mint)), ("why".into(), why.to_string()), ("bought for".into(), format!("{:.4} SOL", solf(sol_in as i64))), ("failed sells".into(), failed.to_string())] });
         self.exec(Cmd::Deltas { mint: *mint, id, buy_sig, sells, close: false });
         self.budget_check();
@@ -792,13 +820,13 @@ impl Mh2 {
         let (Some(rpc), Some(path), Some(mtx)) = (self.rpc.clone(), self.path.clone(), self.mtx.clone()) else { return };
         let (key, user) = (self.key.clone(), self.user);
         match c {
-            Cmd::Sell { mint, id, tokens, land_slot, keep_ata, cu_price, low_tip, slot } => {
+            Cmd::Sell { mint, id, tokens, keep, land_slot, keep_ata, cu_price, low_tip, slot } => {
                 tokio::spawn(async move {
                     let ata = pda::ata(&user, &mint, &pda::TOKEN_2022);
                     let mut o = SellOpts::main();
                     o.keep_ata = keep_ata;
                     o.t_decision = Some((Instant::now(), slot));
-                    let out = sell_until_zero_t(&key, user, &rpc, &path, &mx::launch_of(mint), &ata, Some(tokens), tokens, land_slot, o, Some(SellX { keep: 0, cu_price: Some(cu_price), lot: 0 }), low_tip).await;
+                    let out = sell_until_zero_t(&key, user, &rpc, &path, &mx::launch_of(mint), &ata, Some(tokens), tokens, land_slot, o, Some(SellX { keep, cu_price: Some(cu_price), lot: 0 }), low_tip).await;
                     let _ = mtx.send(Msg::Mh2(Up::Sold { mint, id, out }));
                 });
             }
@@ -810,8 +838,7 @@ impl Mh2 {
                 tokio::spawn(async move {
                     // the kept-open token account first (its deadline is over: no copy can land any more): CloseAccount, rent back
                     let cl = if close {
-                        let ixs = vec![build::cu_limit_ix(20_000), build::cu_price_ix(arg_u64("--sell-cu-price-micro", arg_u64("--cu-price-micro", 3_000_000)).min(1_000_000)),
-                            build::close_account_ix(pda::ata(&user, &mint, &pda::TOKEN_2022), user, user, *pda::TOKEN_2022)];
+                        let ixs = close_ixs(user, mint, arg_u64("--sell-cu-price-micro", arg_u64("--cu-price-micro", 3_000_000)));
                         match send_and_poll(&key, user, &rpc, sp(&path), &ixs, Duration::from_secs(8)).await {
                             Ok(l) if l.land_slot.is_some() => { let d = tx_payer(&rpc, &l.sig, 8).await; Some((l.sig, d)) }
                             Ok(l) => Some((l.sig, None)),
@@ -851,7 +878,11 @@ impl Mh2 {
             Up::Sold { mint, id, out } => {
                 let Some(p) = self.pos.get_mut(&mint).filter(|p| p.id == id) else { return };
                 p.sells.extend(out.sigs.iter().cloned());
-                if out.sold_at.is_some() { self.sold(&mint); }
+                let left = p.left;
+                // a part sale (the pool's real SOL paid for a part): done either way; its rest is left, never retried in the background
+                // (a retry sells the whole balance: the sale that cannot work)
+                if left > 0 && sell_stop_of(&mint).is_none() { self.abandon(&mint, "real_sol_cap"); }
+                else if out.sold_at.is_some() { self.sold(&mint); }
                 else if sell_stop_of(&mint).is_some() { let why = sell_stop_of(&mint).map_or("failed_cap", |s| s.why); self.abandon(&mint, why); }
                 else {
                     // not confirmed sold within the sell loop's deadline: the engine's background retry (it stops itself on 6005 / the cap)
@@ -912,7 +943,7 @@ impl Mh2 {
             "buy_fee": p.fee, "buy_tip": p.tip,
             "sell_land": p.sell_land.map(|s| serde_json::json!({"slot": s.0, "idx": s.1, "sol_out": s.2})), "slots_held_to_sale": p.sell_land.map(|s| s.0 as i64 - p.pos.fill_slot as i64),
             "buy_delta": buy_delta, "buy_src": if exact { "rpc" } else { "est" }, "sells": sj, "sell_delta": sell_delta, "failed_sells": failed_n, "failed_sell_fee": failed_fee,
-            "close": close.as_ref().map(|c| serde_json::json!({"sig": c.0, "delta": c.1.map(|d| d.0)})), "close_delta": close_delta, "kept_ata": p.keep_ata,
+            "close": close.as_ref().map(|c| serde_json::json!({"sig": c.0, "delta": c.1.map(|d| d.0)})), "close_delta": close_delta, "kept_ata": p.keep_ata, "left": p.left,
             "net": net_all, "net_sol": solf(net_all), "held_s": p.opened.elapsed().as_secs_f64(), "background_retry": p.bg, "wallet_day_net": self.led.cur.net()}));
         self.line(format!("  MH2 POSITION {} {} | wallet deltas: buy {:+.6} sells {:+.6}{}{} = {:+.6} SOL{} | day net {:+.6} SOL", b58(&mint), p.done.unwrap_or("?"), solf(buy_delta), solf(sell_delta),
             if close_delta != 0 { format!(" close {:+.6}", solf(close_delta)) } else { String::new() }, if failed_fee > 0 { format!(" failed sells -{:.6}", solf(failed_fee as i64)) } else { String::new() }, solf(net_all),
