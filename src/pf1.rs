@@ -193,22 +193,24 @@ pub fn live_counts(r: &Row, c: u64, seen: &[u64]) -> Live {
     Live { p_n: n, p_n1h: win(SLOT_H), p_n6h: win(6 * SLOT_H), p_n24h: win(24 * SLOT_H), p_gap_h: gap }
 }
 
-/// THE CREATES SEEN LIVE (failed create txs too): per fee payer, (slot, tx index) of every create the engine saw, kept KEEP slots
+/// THE CREATES SEEN LIVE (failed create txs too): per fee payer, (slot, tx index, mint) of every create the engine saw, kept KEEP slots.
+/// One entry per MINT, as the study's registry (pf1_features.update_launches: "the latest line wins": a failed create retried with the
+/// same mint is one launch, at the retry's slot): a later create of the same mint moves its entry, and a create never counts its own mint
 #[derive(Default, Debug)]
-pub struct Seen { by: FxHashMap<Pk, Vec<(u64, u32)>>, pub n: u64, pruned: u64 }
+pub struct Seen { by: FxHashMap<Pk, Vec<(u64, u32, Pk)>>, pub n: u64, pruned: u64 }
 impl Seen {
     /// kept this many slots (the 24 h count reaches 216,000 back; a table can lag hours at a collector handover)
     pub const KEEP: u64 = 400_000;
-    /// a create of `payer` at (slot, index) (a repeat of the same (slot, index) is not counted twice)
-    pub fn note(&mut self, payer: Pk, slot: u64, idx: u32) {
+    /// a create of `payer` at (slot, index) of `mint` (the same mint again: its entry moves to the later create)
+    pub fn note(&mut self, payer: Pk, slot: u64, idx: u32, mint: Pk) {
         let v = self.by.entry(payer).or_default();
-        if v.contains(&(slot, idx)) { return; }
-        v.push((slot, idx));
         self.n += 1;
+        if let Some(e) = v.iter_mut().find(|e| e.2 == mint) { if (slot, idx) > (e.0, e.1) { e.0 = slot; e.1 = idx; } return; }
+        v.push((slot, idx, mint));
     }
-    /// the slots of `payer`'s creates after `last_slot` and strictly before (c, ci)
-    pub fn earlier(&self, payer: &Pk, last_slot: u64, c: u64, ci: u32) -> Vec<u64> {
-        self.by.get(payer).map_or_else(Vec::new, |v| v.iter().filter(|(s, i)| *s > last_slot && (*s, *i) < (c, ci)).map(|x| x.0).collect())
+    /// the slots of `payer`'s creates after `last_slot`, strictly before (c, ci), of another mint than `mint`
+    pub fn earlier(&self, payer: &Pk, last_slot: u64, c: u64, ci: u32, mint: &Pk) -> Vec<u64> {
+        self.by.get(payer).map_or_else(Vec::new, |v| v.iter().filter(|(s, i, m)| *s > last_slot && (*s, *i) < (c, ci) && m != mint).map(|x| x.0).collect())
     }
     /// creates older than KEEP slots before `slot` leave (a full sweep, at most once per 1,000 slots: ~10k entries)
     pub fn prune(&mut self, slot: u64) {
@@ -507,11 +509,11 @@ mod tests {
             let cf = create_of(&c["create"]);
             // the seen book gives the same slots (creates after last_slot, before this one)
             let mut sb = Seen::default();
-            for (i, s) in seen.iter().enumerate() { sb.note(payer, *s, i as u32); }
-            sb.note(payer, t.last_slot, 9);          // in the table already: not counted again
-            sb.note(payer, slot, 5);                 // this create itself: not earlier
-            sb.note([7; 32], slot - 1, 0);           // another payer
-            let got_seen = sb.earlier(&payer, t.last_slot, slot, 5);
+            for (i, s) in seen.iter().enumerate() { sb.note(payer, *s, i as u32, [0x40 + i as u8; 32]); }
+            sb.note(payer, t.last_slot, 9, [0x50; 32]);  // in the table already: not counted again
+            sb.note(payer, slot, 5, [0x51; 32]);         // this create itself: not earlier
+            sb.note([7; 32], slot - 1, 0, [0x52; 32]);   // another payer
+            let got_seen = sb.earlier(&payer, t.last_slot, slot, 5, &[0x51; 32]);
             assert_eq!(got_seen, seen, "case {k}: the seen creates");
             let ask = Ask { payer, slot, idx: 5, mayhem: false, quote_sol: true, create: cf, min_dev: 0.0, model: Some(&m), table: Some(&t), bind: Some(&b),
                 now_unix: c["unix"].as_u64().unwrap(), max_age_s: 1 << 40, tau: m.tau, seen: got_seen };
@@ -555,14 +557,23 @@ mod tests {
         // the seen book: failed creates count like any create; strictly earlier (slot, index); repeats once; prune
         let mut sb = Seen::default();
         let p = [1u8; 32];
-        sb.note(p, 100, 3); sb.note(p, 100, 3); sb.note(p, 100, 7); sb.note(p, 101, 0); sb.note(p, 50, 1);
-        assert_eq!(sb.n, 4);
-        assert_eq!(sb.earlier(&p, 60, 100, 7), vec![100], "(100, 3) only: (100, 7) is this one");
-        assert_eq!(sb.earlier(&p, 60, 101, 0), vec![100, 100]);
-        assert_eq!(sb.earlier(&p, 99, 102, 0).len(), 3);
-        assert_eq!(sb.earlier(&p, 0, 102, 0).len(), 4);
+        let m = |x: u8| [x; 32];
+        let z = m(0xEE);
+        sb.note(p, 100, 3, m(1)); sb.note(p, 100, 3, m(1)); sb.note(p, 100, 7, m(2)); sb.note(p, 101, 0, m(3)); sb.note(p, 50, 1, m(4));
+        assert_eq!(sb.n, 5);
+        assert_eq!(sb.earlier(&p, 60, 100, 7, &z), vec![100], "(100, 3) only: (100, 7) is this one");
+        assert_eq!(sb.earlier(&p, 60, 101, 0, &z), vec![100, 100]);
+        assert_eq!(sb.earlier(&p, 99, 102, 0, &z).len(), 3);
+        assert_eq!(sb.earlier(&p, 0, 102, 0, &z).len(), 4);
+        // one entry per MINT (the study's registry: the latest create of a mint wins): a failed create retried later moves; never its own mint
+        sb.note(p, 101, 9, m(4));
+        assert_eq!(sb.earlier(&p, 0, 102, 0, &z), vec![100, 100, 101, 101], "mint 4 moved from slot 50 to 101");
+        assert_eq!(sb.earlier(&p, 0, 102, 0, &m(2)).len(), 3, "a create does not count its own mint");
+        sb.note(p, 50, 1, m(4));
+        assert_eq!(sb.earlier(&p, 0, 102, 0, &z).len(), 4, "an older line of a mint does not move it back");
+        sb.note(p, 50, 2, m(5));
         sb.prune(50 + Seen::KEEP + 1);
-        assert_eq!(sb.earlier(&p, 0, 102, 0).len(), 3, "slot 50 left");
+        assert_eq!(sb.earlier(&p, 0, 102, 0, &z).len(), 4, "slot 50 left");
         sb.prune(2_000 + Seen::KEEP);
         assert_eq!(sb.payers(), 0);
     }

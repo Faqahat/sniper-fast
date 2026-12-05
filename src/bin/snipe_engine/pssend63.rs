@@ -225,7 +225,8 @@ impl Snd63 {
     pub(super) fn see(&mut self, w: &SWin, sh: &Shared) -> bool {
         self.seen.insert(w.id);
         if let Some(x) = self.wins.get(&w.id) { return x.lean.is_some() && !x.setup_done; }
-        let arm = arm_k(w);
+        // dip63 part 3: a live PF1 window (its values by id: SWin has no PF1 field) -> ArmK::Pf1
+        let arm = if sh.pf1.get(w.id).is_some() { Some(ArmK::Pf1) } else { arm_k(w) };
         let (prof, cell) = match arm {
             Some(a) if !self.pin => {
                 let k = w.id.to_le_bytes();
@@ -347,6 +348,7 @@ pub(super) struct Ix63<'a> {
 
 /// a not-sent reason into the window kind's own counts (as the sender's skp: MH1 / BT their own, the rest Shared's)
 fn skip_w(sh: &Shared, w: &SWin, why: &'static str) {
+    if sh.pf1.get(w.id).is_some() { return sh.pf1.skip(why); }
     match (&w.mh1, &w.bt) { (Some(m), _) => m.sh.skip(why), (_, Some(b)) => b.sh.skip(why), _ => sh.skip(why) }
 }
 
@@ -395,6 +397,7 @@ pub(super) fn send_setup(sh: &Shared, sc: &SCfg, s63: &mut Snd63, out: &crossbea
     let mut rec = serde_json::json!({"ev": "presend_live_setup", "w": w.id, "mint": b58(&w.mint), "sig": bs58::encode(&sig).into_string(), "tag": seq, "path": a.path, "client": client,
         "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": deadline, "cu": SETUP_CU, "cu_price": price, "tip": tip_l, "fee": fee_of(SETUP_CU, price) + tip_l,
         "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "bytes": raw.len(), "kind": kind_s(w)});
+    if sh.pf1.get(w.id).is_some() { rec["kind"] = "pf1".into(); }
     st.put(&mut rec);
     let _ = out.send(Out::Rec(rec));
 }
@@ -426,6 +429,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     let j = spw.j;
     spw.j += 1;
     let lean_st = spw.lean.as_ref().map(|c| c.st.load(Ordering::Acquire));
+    // dip63 part 3: a live PF1 window (its limit came in x.lim; no snipe-guard floors / curve band; its own counts)
+    let p1 = sh.pf1.get(w.id);
     let lean_on = lean_st == Some(LEAN_ON);
     let marker = lean_st == Some(LEAN_WAIT);
     // the deadline: slot + the profile's, capped by the window's last slot (MH1: its armed slot; BT: its own slot deadline)
@@ -437,7 +442,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     if bh_age > Duration::from_secs(20) { skip_w(sh, w, "blockhash_old"); return; }
     // an HM1 try never goes out without its holder check
     if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && ps52_predl7::holder_ix(w.pd7.as_ref(), w.n).is_none() { skip_w(sh, w, "hm1_no_check"); return; }
-    let band = sc.cfg.g43.as_ref().and_then(|g| g.curve_deep).filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && w.launch.assoc_bonding_curve != [0u8; 32] && w.vtok > 0)
+    let band = sc.cfg.g43.as_ref().and_then(|g| g.curve_deep).filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && w.launch.assoc_bonding_curve != [0u8; 32] && w.vtok > 0)
         .map(|d| (w.launch.assoc_bonding_curve, ps43_guard::curve_hi(w.vtok, d)));
     let band_live = band.filter(|_| !sh.g43.curve_log.load(Ordering::Relaxed));
     let nofloors = psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_FLOORS, w.id);
@@ -470,7 +475,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let Some(r) = s63.lanes.get_mut(&lane.lane) else { continue };
         let tip = r.path.tip(0).map(|(acct, l)| (acct, lane.tip.unwrap_or(l)));
         let lr: std::cell::Cell<Option<plean::LeanRoles>> = std::cell::Cell::new(None);
-        let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none()), w.id, w.rearm, nofloors, &w.g43, x.t0, sc.user, deadline, bh, band_live,
+        let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()), w.id, w.rearm, nofloors, &w.g43, x.t0, sc.user, deadline, bh, band_live,
             |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, p.cu_limit, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
         let (ixs, roles) = (&gt.ixs, gt.roles);
         if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && !pshm1::has_check(ixs, w.pd7.as_ref().and_then(|x| x.hold).map(|h| h.0)) { skip_w(sh, w, "hm1_no_check"); continue; }
@@ -493,9 +498,9 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if !sc.cfg.dry {
             let _ = atx.send(a.clone());
             a.wst = if sc.cfg.b43.single_token { ps43_b::send_one_prepaid(r, &raw, tag, &sc.handle, body, req) } else { send_one(r, &raw, tag, &sc.handle, body, req) };
-            if let Some(m) = &w.mh1 { m.sh.sent.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.sent[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else { sh.sent.fetch_add(1, Ordering::Relaxed); }
-        } else if let Some(m) = &w.mh1 { m.sh.dry.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.dry[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else { sh.dry.fetch_add(1, Ordering::Relaxed); }
-        if w.mh1.is_none() && w.bt.is_none() { ps43::acct_sent(&sh.g43); }
+            if let Some(m) = &w.mh1 { m.sh.sent.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.sent[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if p1.is_some() { sh.pf1.sent.fetch_add(1, Ordering::Relaxed); } else { sh.sent.fetch_add(1, Ordering::Relaxed); }
+        } else if let Some(m) = &w.mh1 { m.sh.dry.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.dry[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if p1.is_some() { sh.pf1.dry.fetch_add(1, Ordering::Relaxed); } else { sh.dry.fetch_add(1, Ordering::Relaxed); }
+        if w.mh1.is_none() && w.bt.is_none() && p1.is_none() { ps43::acct_sent(&sh.g43); }
         if let Some(why) = x.leak43 { ps43::leak_note(&sh.g43, &a.sig, why); }
         sh.sp63.cnt.add(&key, C_TRIES, 1);
         let t2 = arbx::fast::mono_ns();
@@ -506,12 +511,13 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t1c) as f64 / 1e3, "write_us": (t2 - t1) as f64 / 1e3,
             "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len()});
         kind_rec(&mut rec, w, slot, deadline, x.lead61, x.p61_i);
-        if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
+        if let Some(p) = p1 { rec["kind"] = "pf1".into(); rec["pf1"] = serde_json::json!({"first_slot": p.lo, "drop": p.drop, "size": w.spend}); }
+        else if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
         if let (Some(v), Some(g)) = (x.bdv, sc.cfg.bd.as_ref()) { rec["botdepth"] = v.json(g); }
         if let Some(v) = x.rfv { rec["rearm_fleet"] = v.json(); }
         if let Some(v) = x.rgv { rec["rival_gate"] = v.json(); }
         if let Some(v) = x.rv7 { rec["pd7_rival"] = v.json(); }
-        if let Some(g) = sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none()) {
+        if let Some(g) = sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()) {
             let mut j = if gt.l_arm { serde_json::json!({"mode": "deadline", "arm": "L", "n_floors": 0}) }
                 else if gt.rearm_nf { serde_json::json!({"mode": "deadline", "arm": "R", "n_floors": 0, "why": "rearm_no_floors"}) }
                 else { g.rec(gt.used, &w.g43, gt.nf, gt.dropped, &gt.ixs[roles.guard.unwrap_or(2) as usize], x.t0) };
@@ -585,6 +591,8 @@ impl PsLive {
     fn fee63(&mut self, arm: ArmK, w: u64, fee: u64, t: u64) {
         match arm {
             ArmK::Mh1 => self.mh1_failed(fee),
+            // dip63 part 3: a PF1 window's setup / close: PF1's own fee budgets
+            ArmK::Pf1 => self.pf1_fee(fee, t),
             // a BT window the BT book still knows (a close long after its window: the run's budget below)
             ArmK::Bt if self.bt_w(w) => self.bt_failed(w, fee),
             _ => {

@@ -405,6 +405,12 @@ pub mod ps55_mh1;
 // dip63 part 2: the send profiles on the pre-send sender (nothing of it runs while every arm is on "base")
 #[path = "pssend63.rs"]
 pub mod pssend63;
+// dip63 part 3: PF1 (payer, first dump) at the create: its hot keys / files / budgets and the arm itself (nothing of it runs until a PF1
+// key is in the ledger control file)
+#[path = "pf1ctl.rs"]
+pub mod pf1ctl;
+#[path = "ps63_pf1.rs"]
+pub mod ps63_pf1;
 /// dip55 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55FLAGS: [&str; 16] = ["--presend-live-mh1-live-allow", "--presend-live-mh1-size-sol", "--presend-live-mh1-k", "--presend-live-mh1-max-windows", "--presend-live-mh1-max-positions",
     "--presend-live-mh1-max-per-sec", "--presend-live-mh1-max-fills", "--presend-live-mh1-fee-budget-sol", "--presend-live-mh1-loss-cap-sol", "--presend-live-mh1-minutes", "--presend-live-mh1-cu-limit",
@@ -1618,6 +1624,8 @@ struct Shared {
     rv7: ps62i::ShRv,
     /// dip63: the send profiles' sender <-> main loop part (idle while every arm is on base)
     sp63: pssend63::Sh63,
+    /// dip63 part 3: the live PF1 windows' values by window id, PF1's open positions and send counts (empty while PF1 has no live window)
+    pf1: ps63_pf1::Sh1,
 }
 
 impl Shared {
@@ -1733,6 +1741,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if w.bt.as_ref().is_some_and(|b| slot < b.lo || slot > b.hi) { continue; }
                 // dip62: a WF1 window is silent outside its armed slot (one slot of grace keeps it for the token's next armed slot)
                 if w.wf1.as_ref().is_some_and(|x| slot != x.slot) { continue; }
+                // dip63 part 3: a PF1 window is silent before its create slot + 1 (one relaxed load while PF1 has no live window)
+                if sh.pf1.get(w.id).is_some_and(|p| slot < p.lo) { continue; }
                 // dip61: a BT window in gap mode paces by its own burst rule (gap 0 / every other window: the pace, as before)
                 // dip63: a profile window by its profile's pace (intents per slot); every other window as before
                 let sp_due = if act63 { s63.due(w.id, now) } else { None };
@@ -1794,7 +1804,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
             }
             let w = w;
-            let skp = |sh: &Shared, probe: Option<&'static str>, why: &'static str| match (&w.mh1, &w.bt, &w.wf1) { (Some(m), _, _) => m.sh.skip(why), (_, Some(b), _) => b.sh.skip(why), (_, _, Some(x)) => x.sh.skip(why), _ => skp(sh, probe, why) };
+            // dip63 part 3: a live PF1 window's values (None for every other window: one relaxed load while PF1 has none)
+            let p1 = sh.pf1.get(w.id);
+            let skp = |sh: &Shared, probe: Option<&'static str>, why: &'static str| if p1.is_some() { sh.pf1.skip(why) } else { match (&w.mh1, &w.bt, &w.wf1) { (Some(m), _, _) => m.sh.skip(why), (_, Some(b), _) => b.sh.skip(why), (_, _, Some(x)) => x.sh.skip(why), _ => skp(sh, probe, why) } };
             // dip46: Some(filter) = this try is a PROBE (an arm-time probe window's, or a real window's try a live filter withheld below):
             // built as the real try, signed with min_out u64::MAX (never a fill); `ab46` = the A/B'd filters this real try bypasses
             let mut probe: Option<&'static str> = w.p46;
@@ -1805,9 +1817,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip62i PD7 rival gate: this try's verdict (None: off / not a PD7 window / a probe)
             let mut rv7: Option<ps62i::Rv7> = None;
             // dip43 A8 (--presend-live-acct on; nothing otherwise): this window's due try (its refusals are charged by Shared::skip)
-            if probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() { ps43::cur_set(&sh.g43, w.id, slot); }
+            if probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() { ps43::cur_set(&sh.g43, w.id, slot); }
             // why not now (each counted); dip26: the same gate for every window (send_gate: unit-tested), at the window's own spend
             if let Some(why) = send_gate(&sh, sc.cfg.one_position, w.spend) { skp(&sh, probe, why); continue; }
+            // dip63 part 3: one PF1 position at a time (a PF1 position open: no PF1 try); its own limit (pf1_drop from the latest curve)
+            if p1.is_some() && sh.pf1.open_pos.load(Ordering::Relaxed) > 0 { skp(&sh, probe, "pf1_position_open"); continue; }
+            let lim63 = match p1 { None => None, Some(p) => match att_limit(&w, p.drop) { Some(v) => Some(v), None => { skp(&sh, probe, "untradeable"); continue; } } };
             // dip52 PRE-DL7 (None for every other window: nothing): the rule's own limit, decided before any rate token is taken (its cap, a
             // dump too small now: not sent, counted)
             let lim52 = match &w.pd7 { None => None, Some(x) => match ps52_predl7::att_limit(x, w.vsol, w.vtok, w.spend, w.fr) { Ok(v) => Some(v), Err(why) => { skp(&sh, probe, why); continue; } } };
@@ -1874,7 +1889,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip39 BOT DEPTH: fewer than MIN listed bot wallets traded the mint in the last SLOTS slots (the window's copy, kept by the main
                 // loop: a count over <= 16 slots here) -> withheld (live) or counted (log); no good list: fail open (counted). Nothing with it off
-                bdv = sc.cfg.bd.as_ref().filter(|_| w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none()).map(|g| psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm));
+                bdv = sc.cfg.bd.as_ref().filter(|_| w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()).map(|g| psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm));
                 if let Some(v) = bdv.filter(|v| v.ok && v.block) {
                     let first = psbd::rec_due(&mut bd_last, w.id, slot);
                     if first == Some(true) { let c = if v.live { &sh.bd.wins_held } else { &sh.bd.wins_would }; c.fetch_add(1, Ordering::Relaxed); }
@@ -1904,7 +1919,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip49 T2 RIVAL GATE (T2 windows' real tries only): no / few rivals failing on the mint (and a young dev) -> withheld (live) /
             // counted (log); fail open on a stale fail stream / a blind feed. Lock-free: the window's copy + 5 relaxed loads
             // dip57: never a BT window's (the main loop refreshes `rg` on any armed window of a mint a rival failed on)
-            rgv = psrival49::gate(&sh.rg, &w.rg, probe.is_some() || w.bt.is_some() || w.wf1.is_some(), slot, now);
+            rgv = psrival49::gate(&sh.rg, &w.rg, probe.is_some() || w.bt.is_some() || w.wf1.is_some() || p1.is_some(), slot, now);
             if let Some(v) = rgv { srg.note(w.id, w.mint, &v, now); if v.withhold() { sh.skip("rival_gate_withheld"); continue 'due; } }
             // dip62i PD7 RIVAL GATE (PD7 windows' real tries only; nothing with its flag off): rivals <= max on the mint -> counted (log) /
             // withheld (live, by the hot key only); fail open on a stale fail stream / a blind feed. Lock-free: the window's copy + 4 relaxed loads
@@ -1923,7 +1938,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if sc.cfg.b43.skip_client(&client) { skp(&sh, probe, "skip_client"); continue; }
             // dip63: a profile window's intent: its copies (own lanes, prices, rate, shape); a probe (and every other window) goes on below
             if probe.is_none() && act63 && s63.is_prof(w.id) {
-                let x = pssend63::Ix63 { w: &w, slot, now, t0, leader: &leader, client: &client, lim: lim52.or(lim55).or(lim57).or(lim62), ab46, leak43, bdv, rfv, rgv, rv7, lead61, p61_i: p61.i(w.id) };
+                let x = pssend63::Ix63 { w: &w, slot, now, t0, leader: &leader, client: &client, lim: lim52.or(lim55).or(lim57).or(lim62).or(lim63), ab46, leak43, bdv, rfv, rgv, rv7, lead61, p61_i: p61.i(w.id) };
                 pssend63::send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
                 continue;
             }
@@ -1954,6 +1969,11 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
                     Ok(i) => { b.sh.tps.lock().unwrap().try_take(now); at(i) }
                     Err(why) => { skp(&sh, probe, why); continue; } }
+            } else if p1.is_some() {
+                // dip63 part 3: a base PF1 try takes a lane only with room ABOVE the T2 / re-arm reserve (lane and global bucket); every lane of the
+                // class's route in order from the planned one
+                match ps63_pf1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; ps63_pf1::rate_ok(&global, &r.bucket, now)?; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
+                    Ok(i) => at(i), Err(why) => { skp(&sh, probe, why); continue; } }
             } else if let Some(x) = &w.wf1 {
                 // dip62: a WF1 try the same way (its lanes, room above the reserve in the lane and the global bucket, then its own tps token)
                 match ps62_wf1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; if !x.sh.lane_ok(&r.path.name) { return Err("wf1_lane"); } ps62_wf1::rate_ok(&global, &r.bucket, now)?;
@@ -1966,7 +1986,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let r = &mut rs[ri];
             // dip28: the deeper limit while another big holder is in (off: dip27's drop)
             let drop = att_drop(&w, &sc.cfg);
-            let Some((min_out, lim, _)) = lim52.or(lim55).or(lim57).or(lim62).or_else(|| att_limit(&w, drop)) else { skp(&sh, probe, "untradeable"); continue };
+            let Some((min_out, lim, _)) = lim52.or(lim55).or(lim57).or(lim62).or(lim63).or_else(|| att_limit(&w, drop)) else { skp(&sh, probe, "untradeable"); continue };
             // dip46: a probe signs the impossible min_out (the real try's stays in its record as would_min_out)
             let min_sig = if probe.is_some() { psprobe46::PROBE_MIN_OUT } else { min_out };
             // dip37: this attempt's CU limit / price / tip: its window's fee arm, the client rule on this attempt's leader (off: the run's own)
@@ -1980,7 +2000,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 _ => psfeeab::att_fee(&sc.cfg, w.fab, &client, r.path.tip(0)),
             };
             // dip43 B2: the fee tier (off: the values above unchanged)
-            let (cu_price, fa, tier) = if w.mh1.is_some() || w.bt.is_some() || w.wf1.is_some() { (cu_price, fa, None) } else { ps43_b::tier_apply(&sc.cfg.b43, &mut tctr, w.id, slot, &client, cu_price, fa) };
+            let (cu_price, fa, tier) = if w.mh1.is_some() || w.bt.is_some() || w.wf1.is_some() || p1.is_some() { (cu_price, fa, None) } else { ps43_b::tier_apply(&sc.cfg.b43, &mut tctr, w.id, slot, &client, cu_price, fa) };
             // dip61: a re-arm try's own CU price ("rearm_cu_price" not set: nothing)
             let (cu_price, fa, over61) = ps61::rearm_fee(&sh.f47.rearm_cu, w.rearm, cu_price, fa);
             // dip62p: a DEVX try's own CU price on a fee-tier leader ("devx_cu_price" not set: nothing, dip62o's bytes)
@@ -1993,13 +2013,13 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip16 C1 (--loaded-data-limit): the limit LAST (the roles' guard / ATA / buy / tip indices stay dip15's); nothing without it
             // dip43d: the CURVE band (live: on every window's try; "log" by the control key: the bound only recorded; off without the flag)
             // dip55: never on an MH1 try (a deep dump of the pool is what it buys behind)
-            let band = sc.cfg.g43.as_ref().and_then(|g| g.curve_deep).filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && w.launch.assoc_bonding_curve != [0u8; 32] && w.vtok > 0)
+            let band = sc.cfg.g43.as_ref().and_then(|g| g.curve_deep).filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && w.launch.assoc_bonding_curve != [0u8; 32] && w.vtok > 0)
                 .map(|d| (w.launch.assoc_bonding_curve, ps43_guard::curve_hi(w.vtok, d)));
             let band_live = band.filter(|_| !sh.g43.curve_log.load(Ordering::Relaxed));
             // dip46 A/B (holder_floors A/B'd): odd windows carry snipe-guard deadline + band, no floors (off: try_ixs_k exactly)
             let nofloors = psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_FLOORS, w.id);
             // dip55: an MH1 try carries the plain Lighthouse deadline (guard config None: no snipe-guard, no holder floors)
-            let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none()), w.id, w.rearm, nofloors, &w.g43, t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
+            let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()), w.id, w.rearm, nofloors, &w.g43, t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
                 let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
                 // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
                 ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
@@ -2039,10 +2059,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 let _ = atx.send(a.clone());
                 // dip43 B1 --presend-live-single-token on: the async send takes no second rate token (off: dip42's send_one)
                 a.wst = if sc.cfg.b43.single_token { ps43_b::send_one_prepaid(r, &raw, tag, &sc.handle, &mut body, &mut req) } else { send_one(r, &raw, tag, &sc.handle, &mut body, &mut req) };
-                if let Some(m) = &w.mh1 { m.sh.sent.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.sent[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if let Some(x) = &w.wf1 { x.sh.sent.fetch_add(1, Ordering::Relaxed); } else if probe.is_none() { sh.sent.fetch_add(1, Ordering::Relaxed); } else { sh.p46.sent.fetch_add(1, Ordering::Relaxed); }
-            } else if let Some(m) = &w.mh1 { m.sh.dry.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.dry[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if let Some(x) = &w.wf1 { x.sh.dry.fetch_add(1, Ordering::Relaxed); } else if probe.is_none() { sh.dry.fetch_add(1, Ordering::Relaxed); } else { sh.p46.dry.fetch_add(1, Ordering::Relaxed); }
+                if let Some(m) = &w.mh1 { m.sh.sent.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.sent[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if let Some(x) = &w.wf1 { x.sh.sent.fetch_add(1, Ordering::Relaxed); } else if p1.is_some() { sh.pf1.sent.fetch_add(1, Ordering::Relaxed); } else if probe.is_none() { sh.sent.fetch_add(1, Ordering::Relaxed); } else { sh.p46.sent.fetch_add(1, Ordering::Relaxed); }
+            } else if let Some(m) = &w.mh1 { m.sh.dry.fetch_add(1, Ordering::Relaxed); } else if let Some(b) = &w.bt { b.sh.dry[(b.kind & 1) as usize].fetch_add(1, Ordering::Relaxed); } else if let Some(x) = &w.wf1 { x.sh.dry.fetch_add(1, Ordering::Relaxed); } else if p1.is_some() { sh.pf1.dry.fetch_add(1, Ordering::Relaxed); } else if probe.is_none() { sh.dry.fetch_add(1, Ordering::Relaxed); } else { sh.p46.dry.fetch_add(1, Ordering::Relaxed); }
             // dip43 (nothing with their flags off): A8 the window's try went out; A10 its would-hold (never a probe's)
-            if probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() { ps43::acct_sent(&sh.g43); }
+            if probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() { ps43::acct_sent(&sh.g43); }
             if let (Some(why), None) = (leak43, probe) { ps43::leak_note(&sh.g43, &a.sig, why); }
             let t2 = arbx::fast::mono_ns();
             sh.build_us.lock().unwrap().add(((t1 - t0) as f64 / 1e3) as f32);
@@ -2071,8 +2091,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if let Some(x) = &w.wf1 { rec["kind"] = "wf1".into();
                 rec["wf1"] = serde_json::json!({"armed_slot": x.slot, "last_valid": deadline, "ref_vsol": x.rf.0, "ref_vtok": x.rf.1, "B": x.b, "T": x.t, "fr": x.fr, "size": x.size, "try": slice62, "of": x.slices.len(),
                     "watched": x.slices.get(slice62).map_or(0, |v| v.len()), "active_try": x.active && slice62 + 1 == x.slices.len(), "format": if x.legacy { "legacy" } else { "v1" }}); }
+            // dip63 part 3: a PF1 window's try says so, with its first slot and its own drop
+            if let Some(p) = p1 { rec["kind"] = "pf1".into(); rec["pf1"] = serde_json::json!({"first_slot": p.lo, "drop": p.drop, "size": w.spend}); }
             // dip28: the drop used, only with the deeper limit on
-            if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
+            else if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
             // dip37: only with the fee A/B on
             if let Some(f) = &a.fa { f.put(&mut rec, a.tip); }
             // dip39: the bot depth verdict (only with the gate on; "ok": false = no list, sent)
@@ -2086,7 +2108,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
             if let Some(t) = tier { rec["tier"] = t.json(); }
             // dip43 C2: which guard, floors carried / why none (only with --presend-live-guard deadline | holders)
-            if let Some(g) = sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none()) {
+            if let Some(g) = sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()) {
                 let mut j = if gt.l_arm { serde_json::json!({"mode": "deadline", "arm": "L", "n_floors": 0}) }
                     else if gt.rearm_nf { serde_json::json!({"mode": "deadline", "arm": "R", "n_floors": 0, "why": "rearm_no_floors"}) }
                     else { g.rec(gt.used, &w.g43, gt.nf, gt.dropped, &gt.ixs[roles.guard.unwrap_or(2) as usize], t0) };
@@ -3096,6 +3118,8 @@ pub struct PsLive {
     r62: ps62n::R62,
     /// dip63: the send profiles' main-loop side (setups, lean accounts, the PF1 trigger hook; empty while every arm is on base)
     sp63: pssend63::Main63,
+    /// dip63 part 3: PF1 (idle until a PF1 key is in the control file)
+    pf1: ps63_pf1::Pf1,
 }
 
 impl PsLive {
@@ -3142,7 +3166,7 @@ impl PsLive {
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::run() });
+            sp63: pssend63::Sh63::run(), pf1: Default::default() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let bd = cfg.bd.map(|g| psbd::Bd::open(g, cfg.bd_list.as_deref(), cfg.bd_state.as_deref(), &user));
@@ -3351,7 +3375,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3405,6 +3429,8 @@ impl PsLive {
         p.tm62_start();
         p.tm62_ctl = p.cfg.ledger_ctl.clone().map(|x| (x, None, Instant::now()));
         p.tm62_ctl_check(true);
+        // dip63 part 3: PF1's first read of the control file (nothing without a PF1 key in it; a "live" there is HELD)
+        p.pf1_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3460,13 +3486,13 @@ impl PsLive {
             if let Some(w) = self.wins.get_mut(&a.w) { w.sent += 1; w.last_deadline = w.last_deadline.max(a.deadline); }
             // dip47 (log only): the window's first try's group at its signing (nothing with the flag off)
             // dip57: a BT try (about 100,000 a day when live) takes none of the T2 / re-arm per-try logs below
-            let bt_att = self.bt_w(a.w) || self.wf1l_w(a.w);
+            let bt_att = self.bt_w(a.w) || self.wf1l_w(a.w) || self.pf1_w(a.w);
             if self.cfg.grpsign && !bt_att { self.g47_att(&a); }
             let e = self.last_deadline.entry(a.mint).or_default(); *e = (*e).max(a.deadline);
             let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline);
             // dip55: an MH1 try goes to MH1's own counts (the T2 per-path / per-client tables never see it)
             // dip57: a BT try to BT's own counts
-            if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else {
+            if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else if self.pf1_w(a.w) { self.pf1_att(&a); } else {
             cnt_add(&mut self.st.per_path, &a.path, 0);
             cnt_add(&mut self.st.per_client, &a.client, 0);
             }
@@ -3545,6 +3571,8 @@ impl PsLive {
         // dip57 BT: our slot clock's changes; the executed feed entering a new slot (nothing without the flags)
         if self.bt.is_some() { self.bt_arrival(a, slot_now); }
         self.last_t = self.last_t.max(a.t_rx);
+        // dip63 part 3: a FAILED create tx's creates count in PF1's live counts (nothing without a PF1 key / a control file)
+        if a.executed == Some(false) { if let Some(x) = a.exec.as_ref().filter(|x| !x.creates.is_empty()) { self.pf1_failed_create(a, x); } }
         // dip63: a lean window's setup executed OK (no pump event: only here; nothing while no setup is in flight)
         if a.executed == Some(true) && !self.sp63.setups.is_empty() && a.tx.keys.first() == Some(&self.user) {
             self.drain_atts();
@@ -3573,6 +3601,8 @@ impl PsLive {
         // dip62: a failed WF1 try the same way (its own fee budget); its result is the guard's error class
         let wf = !mh && !bt && self.wf1l_w(att.w);
         let ff = if mh { self.mh1_fail_fee() } else if bt { self.bt_fail_fee() } else if wf { self.wf1l_fail_fee() } else { ff };
+        // dip63 part 3: a failed PF1 try: its own fee budgets (never the run's 24 h budget)
+        let pf = !mh && !bt && !wf && self.pf1_w(att.w);
         let (idx, fee, err) = match &of { Some(f) => (Some(f.index), f.fee, f.err.clone()), None => (None, ff, "?".to_string()) };
         let res = if of.is_some() { if wf { arbx::wf1_live::classify(&err, &att.roles).to_string() } else { pl::classify(&err, &att.roles) } } else { "failed_unknown".to_string() };
         // dip63: a lean try's result by its own instruction indices (every other try: unchanged)
@@ -3581,6 +3611,12 @@ impl PsLive {
             self.resolve(&att, &res);
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
             self.wf1l_failed(fee);
+            return;
+        }
+        if pf {
+            self.resolve(&att, &res);
+            self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
+            self.pf1_fee(fee, a.t_rx);
             return;
         }
         if mh {
@@ -3659,6 +3695,7 @@ impl PsLive {
         if self.mh1_w(att.w) { return self.mh1_resolved(att, res); }
         if self.bt_w(att.w) { return self.bt_resolved(att, res); }
         if self.wf1l_w(att.w) { return self.wf1l_resolved(att, res); }
+        if self.pf1_w(att.w) { return self.pf1_resolved(att, res); }
         let i = match res { "ok" => 1, "6042" => 2, "deadline" => 3, "ata_exists" => 4, "unseen" => 6, _ => 5 };
         cnt_add(&mut self.st.per_path, &att.path, i);
         cnt_add(&mut self.st.per_client, &att.client, i);
@@ -3711,8 +3748,10 @@ impl PsLive {
         let bt = self.bt_end(id, why);
         // dip62: a live WF1 window's end goes to WF1's own counters
         let wf = self.wf1l_end(id, why);
+        // dip63 part 3: a live PF1 window's end (its pf1_window_end record)
+        let pf = self.pf1_end(id, why);
         let Some(w) = self.wins.get(&id) else { return };
-        let is_re = re.is_some() || pd.is_some() || mh.is_some() || bt.is_some() || wf.is_some();
+        let is_re = re.is_some() || pd.is_some() || mh.is_some() || bt.is_some() || wf.is_some() || pf.is_some();
         if !is_re { *self.st.disarms.entry(why).or_default() += 1; }
         let mut r = serde_json::json!({"ev": "presend_live_disarm", "w": id, "mint": b58(&w.mint), "why": why, "t": arbx::feeds::clock::now_ns(), "trig_slot": w.trig_slot, "en_slot": w.en_slot,
             "slot": self.sh.slot.load(Ordering::Relaxed), "armed_ms": w.armed_at.elapsed().as_secs_f64() * 1e3, "attempts": w.sent, "filled": w.filled});
@@ -3721,6 +3760,7 @@ impl PsLive {
         if let Some(x) = mh { r["kind"] = "mh1".into(); r["mh1"] = x; }
         if let Some((k, x)) = bt { r["kind"] = k.into(); r["bt"] = x; }
         if let Some(x) = wf { r["kind"] = "wf1".into(); r["wf1"] = x; }
+        if let Some(x) = pf { r["kind"] = "pf1".into(); r["pf1"] = x; }
         // dip41: a wide window's end
         if let Some((k, v)) = self.wd.as_ref().and_then(|d| d.wins.get(&id)) { r["kind"] = k.key().into(); r[k.field()] = v.json(*k); }
         // dip29: a window that ran under the deeper limit and never filled: what the normal limit would have done (approx: the deepest
@@ -3792,6 +3832,8 @@ impl PsLive {
         for (j, e) in x.trades.iter().enumerate() {
             let t = pl::Trade { mint: e.mint, s: a.slot, i: x.index as u32, j: j as i32, sig: a.tx.sig, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok,
                 fbps: e.fbps, cbps: e.cbps, t_rx: a.t_rx };
+            // dip63 part 3: PF1's paper tapes and the creator's first sell (one branch while PF1 follows no token)
+            self.pf1_trade(a.slot, x.index as u32, e);
             // our own trades: a pre-sent attempt filled / our pre-send sell landed
             if e.user == self.user {
                 if e.buy {
@@ -3883,7 +3925,7 @@ impl PsLive {
                         if !self.p46.by_mint.is_empty() { self.p46_whale_sell(&e.mint, &whale); }
                         // dip26: never a re-arm window's (its own stops: rearm_trade)
                         // dip52: nor a PRE-DL7 window's (its holder's sells are the rule's own: the window stops at half sold)
-                        if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.rearm_w(*id) && !self.pd7_w(*id) && !self.mh1_w(*id) && !self.bt_w(*id) && !self.wf1l_w(*id)) {
+                        if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.rearm_w(*id) && !self.pd7_w(*id) && !self.mh1_w(*id) && !self.bt_w(*id) && !self.wf1l_w(*id) && !self.pf1_w(*id)) {
                             if let Some(w) = self.wins.get_mut(&id) {
                                 if w.whale == whale && w.stop_at.is_none() {
                                     let at = Instant::now() + Duration::from_millis(WHALE_SELL_MS);
@@ -3903,7 +3945,7 @@ impl PsLive {
             // dip27 (log-only) / dip28 (the deeper limit): the armed window's largest other holder after this trade (the next attempt's `ob6`)
             // dip57: not a BT window's (none of these is in its try; its tokens trade every slot)
             if self.cfg.ann || self.cfg.deep_drop > 0.0 {
-                if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.bt_w(*id) && !self.wf1l_w(*id)) {
+                if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.bt_w(*id) && !self.wf1l_w(*id) && !self.pf1_w(*id)) {
                     let o6 = self.wins.get(&id).map_or(0.0, |w| ob6_pct(&self.det, true, &e.mint, &w.whale, &self.user));
                     // dip29: the window's deeper-limit trace (its end line says what the 0.88x limit would have done)
                     if self.cfg.deep_drop > 0.0 {
@@ -3923,7 +3965,7 @@ impl PsLive {
                 }
             }
             // dip47 (log only): the armed window's group as of this trade (the next try signs with this state; nothing with the flag off)
-            if self.cfg.grpsign { if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.bt_w(*id) && !self.wf1l_w(*id)) { self.g47_snap(id, &e.mint, t.pos(), t.s); } }
+            if self.cfg.grpsign { if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.bt_w(*id) && !self.wf1l_w(*id) && !self.pf1_w(*id)) { self.g47_snap(id, &e.mint, t.pos(), t.s); } }
             // dip26 RE-ARM: this trade for the re-arm (its windows' stops and QUIET count, a new candidate; nothing without it)
             if self.rm.is_some() { self.rearm_trade(&t); }
             // dip23 v2 (log-only): the ring takes the trade AFTER its trigger decision (the features of a trigger see only the trades
@@ -3938,7 +3980,9 @@ impl PsLive {
                         // dip57: nor a BT position (timer only)
                         && !self.bt.as_ref().is_some_and(|d| d.is_win(p.w))
                         // dip62: nor a WF1 position (the paper's 2-slot timer only)
-                        && !self.wf1l.as_ref().is_some_and(|l| l.is_win(p.w)) {
+                        && !self.wf1l.as_ref().is_some_and(|l| l.is_win(p.w))
+                        // dip63 part 3: nor a PF1 position (its slot timer only)
+                        && !self.pf1.is_win(p.w) {
                         let v = pl::value(e.vsol, e.vtok, p.tokens, t.fr(), p.spend);
                         // dip47: the position's take-profit / stop-loss at its opening (the start's without a tp / sl key)
                         let (_, tp, sl) = self.f47.px.get(&p.pid).copied().unwrap_or((self.cfg.exit_ms, self.cfg.tp, self.cfg.sl));
@@ -3964,6 +4008,8 @@ impl PsLive {
         if self.bt.is_some() { self.bt_exec(a, x, &launch_of, reactive_open); }
         // dip62 WF1 LIVE: the wf1 thread's plans and trigger summaries (nothing without the interlock)
         if self.wf1l.is_some() { self.wf1l_exec(x, &launch_of, reactive_open); }
+        // dip63 part 3: PF1 scores this tx's creates (after its trades went through; nothing without a PF1 key)
+        if !x.creates.is_empty() { self.pf1_creates(a, x, &launch_of, reactive_open); }
         self.tick(slot_now, first);
         self.st.us.add((t0.elapsed().as_secs_f64() * 1e6) as f32);
     }
@@ -4330,9 +4376,9 @@ impl PsLive {
         self.fill_inner(t, fee, reactive_on_mint);
         // dip38 (log-only): the anti-bait stage "fill" (the holders at our landing; the detector has not taken our buy yet)
         // dip57: never a BT fill (the anti-bait ledgers learn from T2 / re-arm fills only)
-        if let (Some(w), true) = (w_fp.filter(|w| !self.bt_w(*w) && !self.wf1l_w(*w)), self.l38_on()) { self.l38_fill(w, t.mint, t.s, t.t_rx); }
+        if let (Some(w), true) = (w_fp.filter(|w| !self.bt_w(*w) && !self.wf1l_w(*w) && !self.pf1_w(*w)), self.l38_on()) { self.l38_fill(w, t.mint, t.s, t.t_rx); }
         // dip36 (log-only): FP-NOBOT's decided send (t = fill slot - 1) for this fill (nothing without the flag)
-        if let (Some(w), true) = (w_fp.filter(|w| !self.mh1_w(*w) && !self.bt_w(*w) && !self.wf1l_w(*w)), self.fp.is_some()) {
+        if let (Some(w), true) = (w_fp.filter(|w| !self.mh1_w(*w) && !self.bt_w(*w) && !self.wf1l_w(*w) && !self.pf1_w(*w)), self.fp.is_some()) {
             let pid = self.pos.get(&t.mint).map(|p| p.pid);
             if let Some(f) = self.fp.as_ref() { f.send(pslog36::FpMsg::Fill { w, pid, mint: t.mint, slot: t.s }); }
         }
@@ -4353,7 +4399,9 @@ impl PsLive {
         let btk = self.bt_kind(att.w);
         // dip62: a WF1 fill counts in WF1's own totals too
         let wfk = self.wf1l_w(att.w);
-        let own = mh || btk.is_some() || wfk;
+        // dip63 part 3: a PF1 fill counts in PF1's own totals too (its budget after the records below)
+        let pfk = self.pf1_w(att.w);
+        let own = mh || btk.is_some() || wfk || pfk;
         if self.bt.is_some() && btk.is_none() { self.bt_our_fill(&t.mint, t.s, att.w); }
         if !own {
         self.st.fills += 1;
@@ -4375,6 +4423,7 @@ impl PsLive {
         let mh_fill = self.mh1_fill(&att, t, fee, window_open);
         let bt_fill = self.bt_fill(&att, t, fee, window_open);
         let wf_fill = self.wf1l_fill(&att, t, fee, window_open);
+        let pf_fill = self.pf1_fill(&att, t, fee, window_open);
         if let Some(w) = self.wins.get_mut(&att.w) { w.filled = true; }
         self.disarm(att.w, "filled");
         // every fill created our token account (its NON-idempotent create passed): the ATA rent is in its cost
@@ -4407,12 +4456,13 @@ impl PsLive {
         // dip57: a BT window's fill (its size, its state, where it stands behind the crossing sell)
         if let Some((k, j)) = bt_fill { rec["kind"] = k.into(); rec["spend"] = spend.into(); rec["bt"] = j; }
         if let Some(j) = wf_fill { rec["kind"] = "wf1".into(); rec["spend"] = spend.into(); rec["wf1"] = j; }
+        if let Some(j) = pf_fill { rec["kind"] = "pf1".into(); rec["spend"] = spend.into(); rec["pf1"] = j; }
         // dip38 PSM12-S1 (log only): the window's verdict at its arm (nothing with the log off)
         if let Some(j) = self.s1_fill(att.w, true) { rec["s1"] = j; }
         // dip39 (only with the gate on): the filling attempt's verdict at its send, the depth at the fill's slot
         if let Some(j) = self.bd_fill_json(att.bd, &t.mint, t.s) { rec["botdepth"] = j; }
         // dip42 (log-only; only with the flag on): the 2NUM family on the token before our fill (kept for the realized record)
-        if btk.is_none() { if let Some(j) = self.f2_fill_json(att.w, t) { rec["fam2"] = j; } }
+        if btk.is_none() && !pfk { if let Some(j) = self.f2_fill_json(att.w, t) { rec["fam2"] = j; } }
         // dip37: the filling attempt's fee arm and values (only with the A/B on)
         if let Some(f) = &att.fa { f.put(&mut rec, att.tip); }
         // dip46: the window's A/B arms and the bypassed filters that would have blocked it (only with --presend-live-filter-ab)
@@ -4423,7 +4473,7 @@ impl PsLive {
         // dip28: the fill's try used the deeper limit (only with it on)
         if self.cfg.deep_drop > 0.0 { rec["deep"] = (att.ob6 >= DEEP_OB6).into(); }
         // dip57: the T2 annotations and their counters are not a BT fill's (its own story is in "bt" / presend_live_bt_cmp)
-        if self.cfg.ann && btk.is_none() {
+        if self.cfg.ann && btk.is_none() && !pfk {
             let depth = if att.p_sign > 0.0 { 1.0 - t.p_pre() / att.p_sign } else { 0.0 };
             let ctx85 = !rearm && att.ob6 >= 6.0 && depth < 0.15;
             if ctx85 { self.st.ann_ctx85 += 1; }
@@ -4459,15 +4509,15 @@ impl PsLive {
                 "pct": h.bal as f64 / pl::SUPPLY * 100.0, "age": h.age, "n": h.n, "p25": h.p25, "p50": h.p50, "p75": h.p75, "h3": h.h3, "risk": h.risk, "hz3": h.hz3})).collect::<Vec<_>>()});
         }
         // dip34 (--presend-live-eqgrp-log, log-only): equal-size holder groups at our landing (the window's whale / dumper out)
-        if self.cfg.eqgrp_log && btk.is_none() {
+        if self.cfg.eqgrp_log && btk.is_none() && !pfk {
             let wh = self.wins.get(&att.w).map_or(self.user, |w| w.whale);
             self.eqgrp_fill(&mut rec, &t.mint, &wh);
         }
         // dip43 (each only with its flag): A5 cascade, A6 mint ledger, A4 fan-out, A10 shadows, A7 the exit shadow's start
         // dip57: none of them for a BT fill (the mint ledger, the shadows' counts and the exit shadow are T2 / re-arm inputs)
-        if btk.is_none() { self.fill43(&mut rec, &att, t); }
+        if btk.is_none() && !pfk { self.fill43(&mut rec, &att, t); }
         // dip47 (log only): the filling try's group at its signing (nothing with the flag off)
-        if btk.is_none() { if let Some(j) = self.g47_fill(&att) { rec["grpsign"] = j; } }
+        if btk.is_none() && !pfk { if let Some(j) = self.g47_fill(&att) { rec["grpsign"] = j; } }
         // dip47: the filling re-arm try's fleet verdict (only with the rule on)
         if let Some(v) = att.rf { rec["rearm_fleet"] = v.json(); }
         // dip49: the filling T2 try's rival-gate verdict (only with the gate on)
@@ -4475,9 +4525,9 @@ impl PsLive {
         // dip48: the window's fresh-holders verdict at its arm (only with the skip's flag)
         if let Some(j) = self.f47.fresh_w.get(&att.w) { rec["fresh_skip"] = j.clone(); }
         // dip47 FUNDER-CLUSTER log (log only; nothing with it off)
-        if btk.is_none() { if let Some(j) = self.fu47_event(att.w, &t.mint, "fill", t.s) { rec["funder"] = j; } }
+        if btk.is_none() && !pfk { if let Some(j) = self.fu47_event(att.w, &t.mint, "fill", t.s) { rec["funder"] = j; } }
         // dip48 FOLLOWER-FLOW log (log only; nothing with it off)
-        if btk.is_none() { self.fl48_fill(att.w, t); }
+        if btk.is_none() && !pfk { self.fl48_fill(att.w, t); }
         // dip63: every fill's tx_behind / trigger; a profile try's fields
         self.fill63(&mut rec, &att, t);
         self.rec(rec);
@@ -4523,7 +4573,7 @@ impl PsLive {
                 self.f47_pos_open(self.pid);
                 // dip55: an MH1 position never pauses the other kinds' tries (its own cap counts it)
                 // dip57: nor a BT position
-                if mh { self.mh1_pos_sync(); } else if btk.is_some() { self.bt_pos_sync(); } else if wfk { self.wf1l_pos_sync(); } else { self.sh.pause_pos.store(true, Ordering::Relaxed); }
+                if mh { self.mh1_pos_sync(); } else if btk.is_some() { self.bt_pos_sync(); } else if wfk { self.wf1l_pos_sync(); } else if pfk { self.pf1_pos_sync(); } else { self.sh.pause_pos.store(true, Ordering::Relaxed); }
                 self.tapes.entry(t.mint).or_insert_with(|| (VecDeque::new(), 0));
             }
         }
@@ -4541,10 +4591,11 @@ impl PsLive {
         self.line(format!("  PRESEND LIVE FILL w{} {} {:.3} SOL -> {} tokens | slot {} (+{} after the send, {:.0} ms send->seen) | path {} ({}) | fills {}/{}{}", att.w, b58(&t.mint),
             t.sol as f64 / 1e9, t.tok, t.s, t.s.saturating_sub(att.slot), (t.t_rx as i64 - att.t_send as i64) as f64 / 1e6, att.path, att.client, if mh { self.mh1.as_ref().and_then(|d| d.lv.as_ref()).map_or(0, |l| l.fills()) } else if let Some(k) = btk { self.bt.as_ref().map_or(0, |d| d.fills((k == "bt2") as usize)) } else { self.st.fills },
             if mh { self.mh1.as_ref().and_then(|d| d.lv.as_ref()).map_or(0, |l| l.v.max_fills) } else if btk.is_some() { self.bt.as_ref().map_or(0, |d| d.v.max_fills) } else { self.cfg.max_fills },
-            if rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else { String::new() }));
+            if rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { " [pf1]".to_string() } else { String::new() }));
         if mh { self.mh1_budget_check(); return; }
         if btk.is_some() { self.bt_budget_check(); return; }
         if wfk { self.wf1l_budget_check(); return; }
+        if pfk { self.pf1_fill_budget(); return; }
         if self.cfg.max_fills > 0 && self.st.fills >= self.cfg.max_fills { self.stop("max_fills"); }
     }
 
@@ -4576,20 +4627,24 @@ impl PsLive {
         // dip62: a WF1 position's exit says so; its sell is the plain sell round too
         let wfk = self.wf1l.as_ref().is_some_and(|l| l.is_win(p.w));
         if wfk { r["kind"] = "wf1".into(); }
+        // dip63 part 3: a PF1 position's exit says so; its sell is the plain sell round
+        let pfk = self.pf1.is_win(p.w);
+        if pfk { r["kind"] = "pf1".into(); }
         let (pid, pw, held) = (p.pid, p.w, slot as i64 - p.land.0 as i64);
         let l = format!("  PRESEND LIVE EXIT {} {why} slot {slot} (held {} slots){}{}", b58(mint), slot as i64 - p.land.0 as i64, if val.is_nan() { String::new() } else { format!(" value x{val:.3}") },
-            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else { String::new() });
+            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else if pfk { " [pf1]".to_string() } else { String::new() });
         if mh { self.mh1_exit_note(pw, why, slot, val, held); }
         if btk.is_some() { self.bt_exit_note(pw, why, slot, val, held); }
         if wfk { self.wf1l_exit_note(pw, why, slot, val, held); }
+        if pfk { self.pf1_exit_note(pw, why); }
         // dip43 B3 / B4: lot 1 of a two-lot exit / a cheap timer sell (false with their flags off: dip42's sell_round)
-        if mh { let x = self.mh1_sell_x(); self.sell_round_x(mint, x); } else if btk.is_some() { let x = self.bt_sell_x(); self.sell_round_x(mint, x); } else if wfk { let x = self.wf1l_sell_x(); self.sell_round_x(mint, x); } else if !self.b43_exit(mint, why, slot, &mut r) { self.sell_round(mint); }
+        if mh { let x = self.mh1_sell_x(); self.sell_round_x(mint, x); } else if btk.is_some() { let x = self.bt_sell_x(); self.sell_round_x(mint, x); } else if wfk { let x = self.wf1l_sell_x(); self.sell_round_x(mint, x); } else if pfk { self.sell_round(mint); } else if !self.b43_exit(mint, why, slot, &mut r) { self.sell_round(mint); }
         // dip55: the decision for the sell landing stats; the record's "sell_tip" (nothing without the sell flags)
-        if self.ss55.is_some() { let kind = if mh { "mh1" } else if let Some(k) = btk { k } else if self.rearm_w(pw) { "rearm" } else if self.pd7_w(pw) { self.pd7_kind(pw) } else { "t2" }; self.ss55_exit(pid, pw, kind, why, slot, t, &mut r); }
+        if self.ss55.is_some() { let kind = if mh { "mh1" } else if let Some(k) = btk { k } else if pfk { "pf1" } else if self.rearm_w(pw) { "rearm" } else if self.pd7_w(pw) { self.pd7_kind(pw) } else { "t2" }; self.ss55_exit(pid, pw, kind, why, slot, t, &mut r); }
         self.rec(r);
         self.line(l);
         // dip43 A7 (shadow exit on): the real exit and the stop shadow
-        if btk.is_none() { self.exit43(mint, why, slot, val, t, pid); }
+        if btk.is_none() && !pfk { self.exit43(mint, why, slot, val, t, pid); }
     }
 
     /// dip19 (fix 1/2): the position's next sell round: every buy no round covers yet, sold as one (exact tokens; confirmed reads from
@@ -4720,7 +4775,8 @@ impl PsLive {
         // dip57: a BT position's close goes to its kind's own counts
         let btk = self.bt_kind(p.w);
         let wfk = self.wf1l_w(p.w);
-        if !mh && btk.is_none() && !wfk { self.st.closed += 1; }
+        let pfk = self.pf1_w(p.w);
+        if !mh && btk.is_none() && !wfk && !pfk { self.st.closed += 1; }
         // dip26: the re-arm's own count
         if p.rearm { if let Some(rm) = self.rm.as_mut() { rm.st.closed += 1; } }
         let sold = out.sold_at.is_some();
@@ -4744,18 +4800,20 @@ impl PsLive {
         if p.rearm { r["kind"] = "rearm".into(); }
         if mh { r["kind"] = "mh1".into(); }
         if let Some(k) = btk { r["kind"] = k.into(); }
+        if pfk { r["kind"] = "pf1".into(); }
         self.rec(r);
         self.line(format!("  PRESEND LIVE CLOSED {} {} via {why}; curve PnL {}{}{}", b58(&mint), if sold { "sold" } else { "UNSOLD (retrying in the background)" },
             feed_pnl.map(|v| format!("{:+.4} SOL", v as f64 / 1e9)).unwrap_or("?".into()),
             if p.buys.len() > 1 || p.round > 1 { format!(" ({} buys, {} sell round(s), every one in the P&L)", p.buys.len(), p.round) } else { String::new() },
-            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else { String::new() }));
+            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { " [pf1]".to_string() } else { String::new() }));
         if mh { self.mh1_close(&p, sold); }
         if btk.is_some() { self.bt_close(&p, sold); }
         if wfk { self.wf1l_close(&p, sold); }
+        if pfk { self.pf1_close(&p, sold); }
         if !sold { self.exec(Cmd::Unsold { mint, launch: p.launch.clone(), land_slot: last, last_qty: out.last_qty }); }
         // dip32 the creator gate: the position's creator and whether another wallet followed us (the token's tape), into its history
         // dip57: never a BT position's result (the creator gate's history stays T2 / re-arm / PD7 / MH1 as before)
-        let cr = (self.cfg.cr_on() && btk.is_none()).then(|| self.det.creator_bal(&mint).map(|c| c.0)).flatten().map(|c| {
+        let cr = (self.cfg.cr_on() && btk.is_none() && !pfk).then(|| self.det.creator_bal(&mint).map(|c| c.0)).flatten().map(|c| {
             let (wh, ex) = self.wins.get(&p.w).map(|w| (Some(w.whale), w.excl.clone())).unwrap_or((None, Vec::new()));
             let first = p.buys.iter().map(|b| (b.slot, b.idx)).min().unwrap_or((p.land.0, p.land.1));
             let lastl = p.sell_lands.iter().map(|x| (x.0, x.1)).max().unwrap_or((first.0 + 3, u64::MAX));
@@ -4764,7 +4822,7 @@ impl PsLive {
         });
         // dip34 QUIET4 (--presend-live-q4-log, log-only): the position's whale / dumper, followed (dip32's rule, the same hold window) and
         // its hold tape's sellers into the rolling maps (nothing without the flag)
-        if self.cfg.q4_log && btk.is_none() {
+        if self.cfg.q4_log && btk.is_none() && !pfk {
             let (wh, ex) = self.wins.get(&p.w).map(|w| (Some(w.whale), w.excl.clone())).unwrap_or((None, Vec::new()));
             let first = p.buys.iter().map(|b| (b.slot, b.idx)).min().unwrap_or((p.land.0, p.land.1));
             let lastl = p.sell_lands.iter().map(|x| (x.0, x.1)).max().unwrap_or((first.0 + 3, u64::MAX));
@@ -4776,10 +4834,10 @@ impl PsLive {
         }
         // dip43 A6 / A7 (their flags on): the landing's result into the mint ledger, the exit shadow may finish
         // dip57: never a BT position's (the mint ledger is a T2 / re-arm filter input)
-        if btk.is_none() { self.close43(p.pid, mint, feed_pnl, p.fees(), p.tips()); }
+        if btk.is_none() && !pfk { self.close43(p.pid, mint, feed_pnl, p.fees(), p.tips()); }
         // dip36 (log-only): the position into FP-NOBOT's own-result book (its P&L follows; nothing without the flag)
         // dip55: never an MH1 position (FP-NOBOT's own-result inputs stay T2 / re-arm / PD7 only)
-        if !mh && btk.is_none() { self.fpnb_close(&p); }
+        if !mh && btk.is_none() && !pfk { self.fpnb_close(&p); }
         self.realized(&p, cr);
     }
 
@@ -4898,7 +4956,7 @@ impl PsLive {
             sell_lands: Vec::new(), sells: Vec::new(), round: 0, selling: false, opened: Instant::now(), acct, merged: 0, late: 0, via: "rpc_read", rearm });
         self.f47_pos_open(self.pid);
         self.ata_held(mint, ctx);
-        if self.mh1_w(w) { self.mh1_pos_sync(); } else if self.bt_w(w) { self.bt_pos_sync(); } else if self.wf1l_w(w) { self.wf1l_pos_sync(); } else { self.sh.pause_pos.store(true, Ordering::Relaxed); }
+        if self.mh1_w(w) { self.mh1_pos_sync(); } else if self.bt_w(w) { self.bt_pos_sync(); } else if self.wf1l_w(w) { self.wf1l_pos_sync(); } else if self.pf1_w(w) { self.pf1_pos_sync(); } else { self.sh.pause_pos.store(true, Ordering::Relaxed); }
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
         let s = self.sh.slot.load(Ordering::Relaxed);
         self.exit(&mint, "orphan", s, f64::NAN, now_ns);
@@ -4910,7 +4968,7 @@ impl PsLive {
         let buys: Vec<(String, u64)> = p.buys.iter().map(|b| (b.sig.clone(), b.cost)).collect();
         // dip37: the position's arm (its filling attempt's; an orphan's: its window's, group "other"); None with the A/B off
         // dip57: never a BT position (no fee arm)
-        let ab = self.fab.as_ref().filter(|_| !self.bt_w(p.w) && !self.wf1l_w(p.w)).and_then(|fs| match p.att.as_ref().and_then(|a| a.fa.map(|f| (f, a.tip))) {
+        let ab = self.fab.as_ref().filter(|_| !self.bt_w(p.w) && !self.wf1l_w(p.w) && !self.pf1_w(p.w)).and_then(|fs| match p.att.as_ref().and_then(|a| a.fa.map(|f| (f, a.tip))) {
             Some((f, tip)) => Some(psfeeab::RzAb { arm: f.arm, grp: f.grp, fee: Some(f), tip }),
             None => fs.arm_of(p.w).map(|arm| psfeeab::RzAb { arm, grp: 2, fee: None, tip: 0 }),
         });
@@ -4932,6 +4990,8 @@ impl PsLive {
         let wd = wd.or_else(|| self.bt_tag(p.w));
         // dip62: a WF1 window's position ("kind": "wf1")
         let wd = wd.or_else(|| self.wf1l_tag(p.w));
+        // dip63 part 3: a PF1 window's position ("kind": "pf1")
+        let wd = wd.or_else(|| self.pf1_tag(p.w));
         // dip42 (log-only): the fill's family view (None with the flag off)
         let f2 = self.f2_realized(p.w);
         // dip63: the opening fill's profile fields (None: a base try)
@@ -4999,13 +5059,13 @@ impl PsLive {
                 // dip26: the realized split by kind (only with the re-arm on)
                 let rz = self.rz();
                 // dip36 (log-only): the P&L to FP-NOBOT's book (None without the flag)
-                let fpx = self.fp.as_ref().filter(|_| !self.mh1_w(w) && !self.bt_w(w) && !self.wf1l_w(w)).and_then(|f| f.tx.clone());
+                let fpx = self.fp.as_ref().filter(|_| !self.mh1_w(w) && !self.bt_w(w) && !self.wf1l_w(w) && !self.pf1_w(w)).and_then(|f| f.tx.clone());
                 // dip37: the realized split by fee arm x group (None with the A/B off); the whale ledger's split
                 let frz = self.fab.as_ref().map(|f| f.rz.clone());
                 let whsplit = self.cfg.wh_split;
                 // dip55: an MH1 position's result back to the main loop (its own totals, its loss cap; None for every other window)
                 // dip57: a BT position's likewise
-                let mhz = self.mh1_rz(w).or_else(|| self.bt_rz(w)).or_else(|| self.wf1l_rz(w));
+                let mhz = self.mh1_rz(w).or_else(|| self.bt_rz(w)).or_else(|| self.wf1l_rz(w)).or_else(|| self.pf1_rz(w));
                 // dip55: the result into its sell arms' totals (None with the sell stats off)
                 let ssz = self.ss55_rz();
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
@@ -5122,12 +5182,14 @@ impl PsLive {
         // dip55: an MH1 position has no ms timer (its exits: the agent's buy, the slot timer): it never shortens the feed wait (held past
         // the run's exit ms it would otherwise turn the wait into a zero-wait spin for the rest of its 23 slots)
         // dip56: nor a PD7 position (its exit is its slot timer: with a hold longer than the run's exit ms the wait became a zero-wait spin)
-        self.pos.values().filter(|p| p.exit.is_none() && self.mh1_exit(p.w).is_none() && self.pd7_exit(p.w).is_none() && self.bt_exit(p.w).is_none() && self.wf1l_exit(p.w).is_none()).filter_map(|p| { let ms = self.rx62_exit(p.pid).map_or_else(|| self.b43_exit_ms(p.pid), |x| x.1); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
+        self.pos.values().filter(|p| p.exit.is_none() && self.mh1_exit(p.w).is_none() && self.pd7_exit(p.w).is_none() && self.bt_exit(p.w).is_none() && self.wf1l_exit(p.w).is_none() && self.pf1_exit(p.w).is_none()).filter_map(|p| { let ms = self.rx62_exit(p.pid).map_or_else(|| self.b43_exit_ms(p.pid), |x| x.1); (ms > 0).then(|| Duration::from_millis(ms).saturating_sub(p.opened.elapsed())) }).min()
     }
 
     /// the clock: windows end, positions' time exits, attempts never seen, landing records whose tape is complete. `first`: the
     /// first sighting of a signature on any feed (sig8 -> rx ns, feed), when the caller has it
     pub fn tick(&mut self, slot_now: u64, first: Option<&FxHashMap<u64, (u64, u16)>>) {
+        // dip63 part 3: PF1's control file / files / realized results / paper (nothing without a control file)
+        if self.pf1.c.ctl.is_some() { self.pf1_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
         if self.bd.is_some() { self.bd_tick(slot_now); }
         // dip41: the dumper ledger's prunes and its state (nothing with it off)
@@ -5169,10 +5231,10 @@ impl PsLive {
             // dip55: an MH1 position's own slot timer (the rule's 23 / 40 slots, no ms timer) and its own wall-clock backstop
             // dip57: a BT position's own slot timer (6 slots, no ms timer) and its own wall-clock backstop
             // dip62f: a re-arm position's own slot / ms timer when one was set at its opening (ps62f.rs; else the run's, as before)
-            let (xs, xms) = self.pd7_exit(p.w).or_else(|| self.mh1_exit(p.w)).or_else(|| self.bt_exit(p.w)).or_else(|| self.wf1l_exit(p.w)).or_else(|| self.rx62_exit(p.pid))
+            let (xs, xms) = self.pd7_exit(p.w).or_else(|| self.mh1_exit(p.w)).or_else(|| self.bt_exit(p.w)).or_else(|| self.wf1l_exit(p.w)).or_else(|| self.pf1_exit(p.w)).or_else(|| self.rx62_exit(p.pid))
                 // dip62m: the slot timer of the position's opening when "t2_exit_slots" had moved it (else the run's, as before)
                 .unwrap_or_else(|| (self.f47.pxs.get(&p.pid).copied().unwrap_or(self.cfg.exit_slots), self.b43_exit_ms(p.pid)));
-            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).or_else(|| self.pd7_wall(p.w)).or_else(|| self.bt_wall(p.w)).or_else(|| self.wf1l_wall(p.w)).or_else(|| self.rx62_wall(p.pid))
+            time_exit_due_w(slot_now, p.land.0, xs, p.opened.elapsed().as_millis() as u64, xms, self.mh1_wall(p.w).or_else(|| self.pd7_wall(p.w)).or_else(|| self.bt_wall(p.w)).or_else(|| self.wf1l_wall(p.w)).or_else(|| self.pf1_wall(p.w)).or_else(|| self.rx62_wall(p.pid))
                 // dip62m: a longer own hold is not sold early by the run's wall-clock backstop
                 .or_else(|| self.f47.pxs.get(&p.pid).map(|s| ps52_predl7::pd7_wall_ms(wall, *s, self.d43.deadman_live))).unwrap_or(wall)).map(|w| (p.mint, w))
         }).collect();
@@ -5203,7 +5265,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.land_rec63(&mut r, &l); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.land_rec63(&mut r, &l); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -5633,6 +5695,8 @@ impl PsLive {
 
     /// the 60 s status line's part
     pub fn status(&mut self) -> String {
+        // dip63 part 3: PF1's own status line ("PF1 status: ..."; nothing until a PF1 key was in the control file)
+        self.pf1_status();
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
@@ -5734,6 +5798,8 @@ impl PsLive {
     /// the run's end: the sender stopped, unresolved attempts resolved as unseen, the records written; the totals (run_end)
     pub fn finish(&mut self, slot_now: u64, first: Option<&FxHashMap<u64, (u64, u16)>>) -> serde_json::Value {
         self.stop("run_end");
+        // dip63 part 3: PF1's paper windows still open are written with the tape so far
+        self.pf1_finish();
         // dip37: the whale ledger for the next run (and its counts for run_end)
         let whj = self.wh_finish();
         let hlj = self.hl_finish();
@@ -6037,7 +6103,7 @@ impl PsLive {
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
             build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::test() });
+            sp63: pssend63::Sh63::test(), pf1: Default::default() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let mut det = pl::Detector::new(cfg.whale_pct);
         // dip27: the hold clocks only with the annotations on (as a run)
@@ -6059,7 +6125,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6096,6 +6162,8 @@ impl PsLive {
         p.tm62_start();
         p.tm62_ctl = p.cfg.ledger_ctl.clone().map(|x| (x, None, Instant::now()));
         p.tm62_ctl_check(true);
+        // dip63 part 3: PF1's first read of the control file (nothing without a PF1 key in it; a "live" there is HELD)
+        p.pf1_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -6378,7 +6446,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         {
             let mut g = sh.cr.lock().unwrap();
@@ -6438,7 +6506,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
         let m = 60_000_000_000u64;
         let t0 = 1_000 * m;
         assert_eq!(breaker_note(&sh, &b, -300_000_000, t0), None, "one big loss: not yet");
@@ -6453,7 +6521,7 @@ mod tests {
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
         assert!(breaker_paused(&sh2));
         sh2.brk_until.store(arbx::fast::mono_ns().saturating_sub(1), Ordering::SeqCst);
         assert!(!breaker_paused(&sh2));

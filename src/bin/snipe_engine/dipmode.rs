@@ -1293,6 +1293,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     }
     if let Some(ps) = &presend { let mut j = ps.stats_json(); j["timing"] = ps_time.json(); re["presend"] = j; }
     if let Some(j) = ps_live_end { re["presend_live"] = j; }
+    // dip63 part 3: PF1's totals (only once a PF1 key was in the control file)
+    if let Some(j) = pslive.as_ref().and_then(|p| p.pf1_json()) { re["pf1"] = j; }
     if let Some(sf) = shred.as_ref() { re["shred"] = sf.json(); eprintln!("=== DIP SHRED:{}", sf.line()); }
     // dip24: why the run stopped first; the paper book's totals; the observatory's last records and totals (each only when on)
     re["stop_why"] = DIP_STOP_WHY.get().copied().unwrap_or("feeds_closed").into();

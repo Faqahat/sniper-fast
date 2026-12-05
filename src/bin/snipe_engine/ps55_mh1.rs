@@ -427,7 +427,9 @@ impl PsLive {
     /// dip57: nor BT's (with neither kind live: any open position, dip54)
     pub(super) fn mh1_other_pos_open(&self) -> bool {
         // dip62: nor WF1's (without its interlock: dip61's line below)
-        if self.wf1l.is_some() { return self.pos.values().any(|p| !self.mh1_w(p.w) && !self.bt_w(p.w) && !self.wf1l_w(p.w)); }
+        if self.wf1l.is_some() { return self.pos.values().any(|p| !self.mh1_w(p.w) && !self.bt_w(p.w) && !self.wf1l_w(p.w) && !self.pf1_w(p.w)); }
+        // dip63 part 3: nor PF1's (no PF1 window ever: dip62s's line below)
+        if self.pf1_any() { return self.pos.values().any(|p| !self.mh1_w(p.w) && !self.bt_w(p.w) && !self.pf1_w(p.w)); }
         match (self.lv(), self.bt.as_ref()) { (None, None) => !self.pos.is_empty(), (l, b) => self.pos.values().any(|p| !l.is_some_and(|l| l.is_win(p.w)) && !b.is_some_and(|b| b.is_win(p.w))) } }
     /// MH1's tries sent so far (the log mode's free-budget sample counts them)
     pub(super) fn mh1_sent(&self) -> u64 { self.lv().map_or(0, |l| l.sh.sent.load(Ordering::Relaxed)) }
