@@ -1019,3 +1019,32 @@ fn dip64_monitor_sample() {
         std::fs::write(format!("{stem}.log"), h.m.lines.join("\n") + "\n").unwrap();
     }
 }
+
+/// dip64c, 5 Dec (found live on Frankfurt, run 94): the agent's transactions name most of their accounts through a lookup table (12
+/// of the sell's 21, MEASURED on chain): the instruction's account indexes are into the FULL list, so the mint is found only with
+/// the feed-resolved addresses. With the static keys alone the arm read another account as the mint and never triggered.
+#[test]
+fn dip64_agent_ix_accounts_through_a_lookup_table() {
+    let mut h = H::new(r#"{"mh2": "log"}"#);
+    let t = h.token(1, T0);
+    // the sell of agent_shred_arrival, but only the signer, one filler and the program are static keys: the mint is LOADED
+    let mut a = mh2run::agent_shred_arrival(T0 + 1, 5, [9u8; 64], t.mint, true, 6000);
+    let keys = a.tx.keys.clone();                                   // 0 signer, 1..3 fillers, 4 the mint, 5 the program
+    a.tx.keys = vec![keys[0], keys[1], keys[5]];                    // static: signer, filler 1, program
+    a.tx.ixs[0].program = 2;
+    // the full list = static (0, 1, 2) + loaded writable (3, 4: fillers 2 and 3) + loaded readonly (5: the mint)
+    a.tx.lookups = vec![arbx::tx::Lookup { table: [0x77; 32], writable: vec![0, 1], readonly: vec![2] }];
+    a.tx.loaded = Some((vec![keys[2], keys[3]], vec![t.mint]));
+    a.tx.ixs[0].accounts = vec![0, 1, 3, 4, 5, 1, 3, 4, 1, 3];      // a Sell names the mint at account 4
+    h.m.on_arrival(&a, &|_| None);
+    let tr = h.ev("mh2_trigger");
+    assert_eq!(tr.len(), 1, "the trigger is found through the loaded addresses");
+    assert_eq!((tr[0]["mint"].as_str(), tr[0]["src"].as_str(), tr[0]["b"].as_u64(), tr[0]["pass"].as_bool()), (Some(b58(&t.mint).as_str()), Some("shred"), Some(6000), Some(true)));
+    // the same tx from a feed that did NOT resolve its table: no guess at the accounts, no trigger, counted
+    let mut u = mh2run::agent_shred_arrival(T0 + 1, 6, [10u8; 64], t.mint, true, 6000);
+    u.tx.keys = a.tx.keys.clone(); u.tx.ixs[0].program = 2; u.tx.lookups = a.tx.lookups.clone(); u.tx.loaded = None; u.tx.ixs[0].accounts = a.tx.ixs[0].accounts.clone();
+    h.m.on_arrival(&u, &|_| None);
+    assert_eq!(h.ev("mh2_trigger").len(), 1);
+    let _ = h.m.status();
+    assert_eq!(h.ev("mh2_status").last().unwrap()["unresolved"].as_u64(), Some(1));
+}

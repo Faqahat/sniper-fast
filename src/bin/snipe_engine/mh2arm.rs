@@ -227,6 +227,8 @@ impl Hour {
 #[derive(Default)]
 struct Stats {
     shreds: u64, sells_seen: u64, triggers: u64, pass: u64, would: u64, exec_only: u64, trig_exec: u64, lead_ms_sum: f64,
+    /// agent txs seen before execution whose lookup tables the feed had not resolved (their accounts are unknown: not parsed)
+    unresolved: u64,
     fires: u64, copies: u64, landed: u64, fills: u64, unseen: u64, dropped: u64, results: BTreeMap<String, u64>, per_lane: BTreeMap<String, [u64; 4]>,
     skips: BTreeMap<&'static str, u64>, not_sent: BTreeMap<&'static str, u64>, exits: BTreeMap<&'static str, u64>, reserve_skips: u64, reserve_exits: u64,
     closed: u64, unsold: u64, graduated: u64, positions_net: i64, wins: u64, rpc_fills: u64,
@@ -427,8 +429,13 @@ impl Mh2 {
     fn agent_shred(&mut self, a: &arbx::feeds::Arrival, blocked: &dyn Fn(&Pk) -> Option<&'static str>) {
         if self.seen.contains_key(&a.tx.sig) { return; }
         let prog = self.program;
+        // dip64c (found live on Frankfurt, 5 Dec, run 94: 15,052 agent sells seen, 0 triggers): the agent's transactions name most of
+        // their accounts through a lookup table (12 of the sell's 21, MEASURED), so the instruction's account indexes are into the
+        // FULL list (static keys, then the feed-resolved addresses), never the static keys alone: the static keys alone gave another
+        // account as "the mint", no book, no trigger. A tx whose tables the feed did not resolve is counted and left alone (no guess)
+        let Some(all) = a.tx.resolve(|_| None) else { self.st.unresolved += 1; return };
         let ag = a.tx.ixs.iter().filter(|ix| a.tx.keys.get(ix.program as usize) == Some(&prog)).find_map(|ix| {
-            let accs: Vec<Pk> = ix.accounts.iter().filter_map(|i| a.tx.keys.get(*i as usize).copied()).collect();
+            let accs: Vec<Pk> = ix.accounts.iter().map(|i| all.get(*i as usize).copied()).collect::<Option<_>>()?;
             m1::parse_agent_ix(&ix.data, &accs)
         });
         let Some(x) = ag else { return };
@@ -1094,7 +1101,7 @@ impl Mh2 {
         j["ev"] = "mh2_status".into(); j["mode"] = self.ctl.mode.s().into(); j["held"] = self.ctl.held.into(); j["latch"] = self.ctl.latch.into(); j["trips"] = self.ctl.trips.into();
         j["books"] = self.core.books.len().into(); j["shreds"] = self.st.shreds.into(); j["sells_seen"] = self.st.sells_seen.into(); j["exec_only"] = self.st.exec_only.into(); j["trig_exec"] = self.st.trig_exec.into();
         j["lead_ms_avg"] = if self.st.trig_exec > 0 { serde_json::json!(self.st.lead_ms_sum / self.st.trig_exec as f64) } else { serde_json::Value::Null };
-        j["unseen"] = self.st.unseen.into(); j["dropped"] = self.st.dropped.into(); j["results"] = serde_json::to_value(&self.st.results).unwrap_or_default();
+        j["unseen"] = self.st.unseen.into(); j["dropped"] = self.st.dropped.into(); j["unresolved"] = self.st.unresolved.into(); j["results"] = serde_json::to_value(&self.st.results).unwrap_or_default();
         j["per_lane"] = serde_json::Value::Object(self.st.per_lane.iter().map(|(k, v)| (k.clone(), serde_json::json!({"landed": v[0], "fills": v[1], "failed": v[2], "not_seen": v[3]}))).collect());
         j["skips"] = map_json(&self.st.skips); j["not_sent"] = map_json(&self.st.not_sent); j["exits"] = map_json(&self.st.exits);
         j["reserve_min"] = self.ctl.k.p.reserve_min.into(); j["reserve_skips"] = self.st.reserve_skips.into(); j["reserve_exits"] = self.st.reserve_exits.into();
