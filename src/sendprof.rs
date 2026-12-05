@@ -25,7 +25,7 @@
 // The file's id = FNV-1a 64 of its bytes (records and lines carry it as 16 hex digits; the line shows the first 8).
 //
 // Plans: `ladder` (the CU price of each copy in a slot: copy c of intent j takes level (j x copies + c) % levels), `lane_plan`
-// (smooth weighted rotation: over any full cycle of sum(w) copies each lane gets exactly its weight), `ab_cell` (FNV-1a 64 % n of a
+// (smooth weighted rotation: over any full cycle of sum(w) copies each lane gets exactly its weight), `ab_cell` (splitmix64(FNV-1a 64) % n of a
 // window id / mint: stable across restarts and builds).
 // =====================================================================================================================
 use serde_json::{Map, Value};
@@ -148,8 +148,17 @@ pub fn fnv1a64(b: &[u8]) -> u64 {
     h
 }
 
-/// a window's / mint's A/B cell among `n` (stable: FNV-1a 64 of the key, mod n; n 0 -> 0)
-pub fn ab_cell(key: &[u8], n: usize) -> usize { if n == 0 { 0 } else { (fnv1a64(key) % n as u64) as usize } }
+/// splitmix64's finalizer (a 64-bit mixer: every input bit moves every output bit)
+pub fn mix64(x: u64) -> u64 {
+    let mut z = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+/// a window's / mint's A/B cell among `n` (stable: splitmix64 of the FNV-1a 64 of the key, mod n; n 0 -> 0). dip63 part 3: FNV alone made
+/// a 2-cell A/B of window ids (8 LE bytes, high bytes 0) almost exactly the id's parity (FNV's multiplier is odd); the finalizer mixes it
+pub fn ab_cell(key: &[u8], n: usize) -> usize { if n == 0 { 0 } else { (mix64(fnv1a64(key)) % n as u64) as usize } }
 
 /// a profile / A/B name: [a-z0-9_]{1,24}, not "base"
 pub fn name_ok(s: &str) -> bool { !s.is_empty() && s.len() <= NAME_MAX && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_') }
@@ -595,8 +604,15 @@ mod tests {
         assert_eq!(fnv1a64(b""), 0xcbf29ce484222325);
         assert_eq!(fnv1a64(b"a"), 0xaf63dc4c8601ec8c);
         assert_eq!(fnv1a64(b"foobar"), 0x85944171f73967e8);
-        // a key's cell never moves (pinned values: the A/B of a window id / a mint is the same in every run and build)
-        assert_eq!(ab_cell(b"foobar", 3), (0x85944171f73967e8u64 % 3) as usize);
+        // splitmix64's finalizer: its published first output for seed 0 (0xE220A8397B1DCDAF)
+        assert_eq!(mix64(0), 0xe220a8397b1dcdaf);
+        assert_eq!(mix64(0x85944171f73967e8), 0x5df295413403de4f);
+        // a key's cell never moves (pinned values: the A/B of a window id / a mint is the same in every run and build); dip63 part 3: mixed
+        assert_eq!(ab_cell(b"foobar", 3), 2);
+        assert_eq!((1..=10u64).map(|id| ab_cell(&id.to_le_bytes(), 2)).collect::<Vec<_>>(), vec![1, 1, 1, 1, 0, 1, 0, 0, 0, 1]);
+        // WELL MIXED: a 2-cell A/B of consecutive window ids is not their parity (FNV alone: ~100% equal to id % 2)
+        let same = (0..20_000u64).filter(|id| ab_cell(&id.to_le_bytes(), 2) == (*id % 2) as usize).count();
+        assert!((9_500..=10_500).contains(&same), "{same}");
         assert_eq!(ab_cell(&42u64.to_le_bytes(), 2), ab_cell(&42u64.to_le_bytes(), 2));
         assert_eq!(ab_cell(b"x", 0), 0);
         assert_eq!(ab_cell(b"x", 1), 0);
