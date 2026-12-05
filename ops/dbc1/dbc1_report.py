@@ -67,10 +67,16 @@ def parse_t(s):
 # ------------------------------------------------------------------------------------------------ journal
 
 def load_journal(d, t_from, t_to):
+    """events by kind. The bulky kinds the report does not read are skipped (pooltx_exec, track_end, cfg_rx); of `pooltx` only
+    the first receive time per signature is kept (ev["_pooltx_t"])"""
     ev = collections.defaultdict(list)
+    ptx = {}
     files = sorted(glob.glob(os.path.join(d, "dbc1_events_*.jsonl")))
     for f in files:
         for line in open(f):
+            head = line[:24]
+            if '"pooltx_exec"' in head or '"track_end"' in head or '"cfg_rx"' in head:
+                continue
             try:
                 e = json.loads(line)
             except Exception:
@@ -78,7 +84,12 @@ def load_journal(d, t_from, t_to):
             t = e.get("t", 0) / 1e9
             if (t_from and t < t_from) or (t_to and t >= t_to):
                 continue
+            if e["ev"] == "pooltx":
+                ptx.setdefault(e["sig"], e["t"])
+                ev["pooltx_n"] = ev.get("pooltx_n", 0) + 1 if isinstance(ev.get("pooltx_n", 0), int) else 1
+                continue
             ev[e["ev"]].append(e)
+    ev["_pooltx_t"] = ptx
     return ev, files
 
 
@@ -215,7 +226,9 @@ def main():
     ev, jfiles = load_journal(a.journal, t_from, t_to)
     if not ev:
         sys.exit("no journal events in the range")
-    all_t = [e["t"] / 1e9 for k in ev for e in ev[k]]
+    ptx = ev.pop("_pooltx_t")
+    ev.pop("pooltx_n", None)
+    all_t = [e["t"] / 1e9 for k in ev for e in ev[k]] + [t / 1e9 for t in list(ptx.values())[:1]]
     j0, j1 = min(all_t), max(all_t)
     lo, hi = t_from or j0, t_to or j1
     first, last, leader, feeds = load_slots(a.journal, lo, hi)
@@ -250,7 +263,11 @@ def main():
     # the bot's up-time windows: from each start to the last record before the next start
     starts = sorted(e["t"] / 1e9 for e in ev["start"]) or [j0]
     # tape creations inside the journal window
-    tc = [c for c in tape["creations"] if lo <= c["bt"] < hi + 1 and j0 - 1 <= c["bt"] <= j1 + 1]
+    st_all = sorted(e["t"] / 1e9 for k in ("status", "start", "summary") for e in ev[k])
+    down = [(x, y) for x, y in zip(st_all, st_all[1:]) if y - x > 150]
+    in_window = [c for c in tape["creations"] if lo <= c["bt"] < hi + 1 and j0 - 1 <= c["bt"] <= j1 + 1]
+    tc = [c for c in in_window if not any(x + 1 < c["bt"] < y - 1 for x, y in down)]
+    n_down = len(in_window) - len(tc)
     seen = [c for c in tc if c["sig"] in creates]
     seen_unexec = [c for c in seen if creates[c["sig"]]["src"] == "unexec"]
 
@@ -259,6 +276,8 @@ def main():
     P("1. SIGHT (MEASURED: bot journal vs recorder tape)" + (" [receive times synthetic: replay]" if replayed else ""))
     P(f"  creations on the tape while the bot ran: {len(tc)}; in the bot's journal: {len(seen)} ({pct(len(seen), len(tc))}); seen on an unexecuted feed: {len(seen_unexec)}"
       f" ({pct(len(seen_unexec), len(tc))}); seen only executed (made by another program, CPI): {len(seen) - len(seen_unexec)}; missed: {len(tc) - len(seen)}")
+    if n_down:
+        P(f"  creations on the tape while the bot was DOWN (no status record for over 150 s; left out of every table): {n_down}")
     extra = [s for s in creates if s not in set(c["sig"] for c in tape["creations"])]
     failed = sum(1 for s in extra if s in exec_ok and exec_ok[s].get("ok") is False)
     P(f"  journal creations not on the tape as successful: {len(extra)} (of them {failed} failed on chain; the rest outside the tape's range)")
@@ -332,9 +351,6 @@ def main():
     # ---------------------------------------------------------------- 2. Rivals
     P()
     P("2. RIVALS (MEASURED: tape says who bought and where; the bot's journal says when we received it)" + (" [receive times synthetic: replay]" if replayed else ""))
-    ptx = {}
-    for e in ev["pooltx"]:
-        ptx.setdefault(e["sig"], e["t"])
     riv_rows, riv_wallets, n_launch, no_rx = collections.defaultdict(list), collections.Counter(), 0, 0
     riv_pass = collections.defaultdict(list)
     for c in seen_unexec:

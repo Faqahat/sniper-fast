@@ -151,6 +151,9 @@ pub struct FilterCfg {
     pub reject_dynamic_fee: bool,
     /// R5: no Token-2022 transfer fee
     pub reject_transfer_fee: bool,
+    /// NOT in the study's filter (default false): refuse a config with a buy-size rate limiter (base fee mode 2 with a non-zero
+    /// limiter). The study counts such a fee as flat; while the limiter runs, a buy above its reference amount pays more
+    pub reject_rate_limiter: bool,
     /// refuse a creation whose instruction was only seen executed (made by another program, CPI): we could not have acted
     pub reject_exec_only: bool,
 }
@@ -161,7 +164,7 @@ impl Default for FilterCfg {
             quote_mint: "So11111111111111111111111111111111111111112".into(), usdc_mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v".into(),
             usdc_sol_price: 55.4, class_a_max_thr_sol: 0.01, class_b_max_fee: 0.0101, class_b_max_thr_sol: 21.0, class_b_min_free_lp_pct: 50,
             classes: vec!["C".into()], require_flat_fee: true, max_flat_fee: 0.05, reject_mint_suffix: vec!["BAGS".into()], require_spl_token: true,
-            reject_dynamic_fee: true, reject_transfer_fee: true, reject_exec_only: true,
+            reject_dynamic_fee: true, reject_transfer_fee: true, reject_rate_limiter: false, reject_exec_only: true,
         }
     }
 }
@@ -208,6 +211,7 @@ impl Filter {
         if self.cfg.require_spl_token && (c.token_type != 0 || ix_token2022) { why.push("token2022"); }
         if self.cfg.reject_dynamic_fee && c.dyn_init != 0 { why.push("dynamic_fee"); }
         if self.cfg.reject_transfer_fee && c.transfer_fee_bps != 0 { why.push("transfer_fee"); }
+        if self.cfg.reject_rate_limiter && c.base_fee_mode == 2 && (c.first_factor != 0 || c.second_factor != 0 || c.third_factor != 0) { why.push("rate_limiter"); }
         if c.hook { why.push("transfer_hook"); }
         if (c.token_type != 0) != ix_token2022 { why.push("token_type_mismatch"); }
         (cls, why)

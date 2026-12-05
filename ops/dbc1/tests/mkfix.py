@@ -2,7 +2,7 @@
  swaps.jsonl     one line per successful DBC swap whose pre-swap state is known: inputs, the on-chain event (truth), the study's
                  Python reference (curve.py / feemodel.py) for the same swap
  ixs.jsonl       recorded top-level swap / swap2 instructions (data + account metas with the transaction's signer/writable flags)
- creations.jsonl every pool creation dbc.py finds on the tape
+ creations_all.jsonl every pool creation dbc.py finds on the tape
  class_ref.jsonl config -> class A/B/C as t04_census.py (pools2.parquet), with the study's fee0 / fee_end / flat
  filter_ref.jsonl launch -> universe + R5 as t22_snipe_select.py (launches.parquet)
  configs_ref.jsonl cfg.dec_config of every raw config
@@ -58,7 +58,7 @@ rows.sort(key=lambda x: (x[0], x[1]))
 print("tape txs", len(rows))
 SYSVAR_IX = "Sysvar1nstructions1111111111111111111111111"
 state = {}          # pool -> dict(s=sqrt price, act=activation point, has_swap, config)
-fs = open(f"{OUT}/swaps.jsonl", "w"); fi = open(f"{OUT}/ixs.jsonl", "w"); fc = open(f"{OUT}/creations.jsonl", "w")
+fs = open(f"{OUT}/swaps.jsonl", "w"); fi = open(f"{OUT}/ixs.jsonl", "w"); fc = open(f"{OUT}/creations_all.jsonl", "w")
 ns = ni = nc = 0
 for slot, idx, r in rows:
     t = r["tx"]; msg = t["transaction"]["message"]; meta = t["meta"] or {}

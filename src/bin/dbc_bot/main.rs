@@ -103,7 +103,7 @@ struct FeedCfg {
     #[serde(default)] account_include: Vec<String>,
     /// yellowstone kinds: also subscribe slot statuses (default true; the bot falls back to false if the provider refuses)
     slots: Option<bool>,
-    /// yellowstone-tx: Some(false) = successful transactions only; default both
+    /// yellowstone-tx: false = successful transactions only; true or absent = failed ones too
     failed: Option<bool>,
     // engine keys with no meaning here
     #[serde(default)] #[allow(dead_code)] bind: Option<String>,
@@ -376,7 +376,9 @@ fn run() -> Result<()> {
         let st = Arc::new(FeedStats::default());
         infos.push(FeedInfo { name: f.name.clone(), kind, stats: st.clone() });
         specs.push((net::FeedSpec { id: specs.len() as u16, name: f.name.clone(), kind, url, token, token_header: f.token_header.clone(), account_include: include,
-            slots: f.slots.unwrap_or(true), failed: f.failed }, st));
+            slots: f.slots.unwrap_or(true),
+            // Yellowstone: Some(false) = successful only, Some(true) = FAILED only; the bot wants both unless told "successful only"
+            failed: if f.failed == Some(false) { Some(false) } else { None } }, st));
     }
     if specs.is_empty() { bail!("no enabled feed of a supported kind (jito-entries, yellowstone-deshred, yellowstone-tx)"); }
     let (rpc_url, rpc_src) = resolve_rpc(&bc, &mut notes)?;
@@ -436,11 +438,20 @@ fn run() -> Result<()> {
 
     // the core loop (this thread)
     let mut last_tick = std::time::Instant::now();
+    let mut panics = 0u32;
+    // a message that makes the core panic is skipped and said as a fault; the run goes on (it stops after 100 of them)
+    let handle = |core: &mut Core, m: Msg, panics: &mut u32| {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| core.handle(m))).is_err() {
+            *panics += 1;
+            core.say(true, &format!("internal error while handling a message (skipped; {} so far)", *panics));
+        }
+    };
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(m) => {
-                core.handle(m);
-                for _ in 0..512 { match rx.try_recv() { Ok(m) => core.handle(m), Err(_) => break } }
+                handle(&mut core, m, &mut panics);
+                for _ in 0..512 { match rx.try_recv() { Ok(m) => handle(&mut core, m, &mut panics), Err(_) => break } }
+                if panics >= 100 { core.say(true, "100 internal errors: stopping"); break; }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,

@@ -69,6 +69,7 @@ pub struct Swap {
 }
 
 impl Swap {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn config(&self) -> &Pk { &self.accs[1] }
     pub fn pool(&self) -> &Pk { &self.accs[2] }
     pub fn in_acc(&self) -> &Pk { &self.accs[3] }
@@ -290,7 +291,8 @@ pub fn swap2_ix(a: &SwapAccounts, amount_0: u64, amount_1: u64, mode: u8) -> Ins
     Instruction { program: *DBC, accounts: a.metas(), data }
 }
 
-/// the older `swap` (amount_in, minimum_amount_out): exact in
+/// the older `swap` (amount_in, minimum_amount_out): exact in (the plans use `swap2`; kept for the builder test)
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn swap_ix(a: &SwapAccounts, amount_in: u64, min_out: u64) -> Instruction {
     let mut data = Vec::with_capacity(24);
     data.extend_from_slice(&disc("global", "swap"));

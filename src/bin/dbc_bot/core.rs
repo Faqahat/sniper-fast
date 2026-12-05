@@ -252,7 +252,7 @@ impl Core {
                 "class_b_max_fee": self.filter.cfg.class_b_max_fee, "class_b_max_thr_sol": self.filter.cfg.class_b_max_thr_sol, "class_b_min_free_lp_pct": self.filter.cfg.class_b_min_free_lp_pct,
                 "usdc_sol_price": self.filter.cfg.usdc_sol_price, "require_flat_fee": self.filter.cfg.require_flat_fee, "max_flat_fee": self.filter.cfg.max_flat_fee,
                 "reject_mint_suffix": self.filter.cfg.reject_mint_suffix, "require_spl_token": self.filter.cfg.require_spl_token, "reject_dynamic_fee": self.filter.cfg.reject_dynamic_fee,
-                "reject_transfer_fee": self.filter.cfg.reject_transfer_fee, "reject_exec_only": self.filter.cfg.reject_exec_only },
+                "reject_transfer_fee": self.filter.cfg.reject_transfer_fee, "reject_rate_limiter": self.filter.cfg.reject_rate_limiter, "reject_exec_only": self.filter.cfg.reject_exec_only },
             "configs_known": self.cfg_count(), "extra": extra });
         self.event(t, v);
         self.say(false, &format!("dbc1 {} started in LOG mode (nothing is signed or sent): {} feeds, {} configs cached, output {}", self.cc.version, self.feeds.len(),
