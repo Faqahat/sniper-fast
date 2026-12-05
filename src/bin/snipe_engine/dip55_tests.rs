@@ -72,7 +72,7 @@ impl Ctx {
     /// a try of window `id` registered as the sender does (signed in slot `slot` for that slot)
     fn att(&mut self, id: u64, m: Pk, slot: u64, n: u32) -> [u8; 64] {
         let mut sg = self.sig(); sg[9] = 0xA7;
-        self.atx.send(Att { w: id, n, mint: m, sig: sg, tag: pl::PS_TAG | 0x55, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot, lim: 0.7 * V0 as f64 / K0 as f64, min_out: 1,
+        self.atx.send(Att { sp: None, w: id, n, mint: m, sig: sg, tag: pl::PS_TAG | 0x55, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot, lim: 0.7 * V0 as f64 / K0 as f64, min_out: 1,
             p_sign: V0 as f64 / K0 as f64, sign_pos: (slot, 0, 0), t_send: 1_700_000_000_000_000_000 + slot * 400_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: None }, tip: 0, wst: "written",
             ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: 57_000_000, ..Default::default() }, rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();

@@ -224,7 +224,7 @@ fn dip62i_window_copy_records_and_keys() {
     assert_eq!((c.p.d62i.mode, c.p.d62i.max, c.p.sh.rv7.live.load(Ordering::Relaxed)), (RMode::Log, 4, false));
     // the fill: its try's verdict on the fill record and on the realized record
     let mut sg = [0u8; 64]; sg[0] = 0xD6; sg[1] = 0x62;
-    c.atx.send(Att { w: id, n: 2, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 0x62, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1012, deadline: 1013,
+    c.atx.send(Att { sp: None, w: id, n: 2, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 0x62, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1012, deadline: 1013,
         lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (1012, 0, 0), t_send: 1012 * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
         tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: Some(v) }).unwrap();
     c.p.drain_atts(); c.pump();

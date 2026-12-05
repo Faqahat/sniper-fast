@@ -158,6 +158,15 @@ impl Budget {
         !open_waiters(&s) && s.recent.len() < self.per_sec
     }
 
+    /// dip63: the free slots in the rolling second now (0 while a send waits), nothing taken (a profile copy leaves half for the base sends)
+    pub fn room_now(&self) -> usize {
+        let mut s = self.st.lock().unwrap();
+        let now = Instant::now();
+        forget_abandoned(&mut s, now);
+        while s.recent.front().is_some_and(|t| now.duration_since(*t) >= WINDOW) { s.recent.pop_front(); }
+        if open_waiters(&s) { 0 } else { self.per_sec.saturating_sub(s.recent.len()) }
+    }
+
     /// sends waiting for a slot now (status `exec.queue_now`)
     pub fn waiting(&self) -> usize { self.st.lock().unwrap().waiting.iter().filter(|w| !w.done.is_closed()).count() }
 

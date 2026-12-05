@@ -960,6 +960,8 @@ impl Path {
     pub fn fast_budget(&self) -> bool { self.budget.as_ref().map_or(true, |b| b.try_now()) }
     /// --sell-fanout: a rate slot is free now (nothing taken); true when the path has no limit
     pub fn budget_free(&self) -> bool { self.budget.as_ref().map_or(true, |b| b.free_now()) }
+    /// dip63: (free rate slots now, the limit per second) of the path's [[send]] budget, nothing taken; None: no limit
+    pub fn budget_room(&self) -> Option<(usize, usize)> { self.budget.as_ref().map(|b| (b.room_now(), b.per_sec())) }
     pub fn fast_udp_ok(&self) -> bool { self.udp.is_some() }
     /// dip18: the datagrams per tx copy of a UDP path (LandX: LANDX_UDP_COPIES, default 2; falcon-udp: FALCON_UDP_COPIES,
     /// default 1, read once at start); 0 = not a UDP path

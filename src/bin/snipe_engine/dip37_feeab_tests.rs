@@ -84,7 +84,7 @@ impl Ctx {
         self.seq += 1;
         let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&self.seq.to_be_bytes()); sg[8] = 0xD3; sg[9] = 0x7A;
         let (_, _, tip, fa) = att_fee(&self.p.cfg, self.swin(w).fab, client, Some((helius()[0], 200_000)));
-        self.atx.send(Att { w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD37A << 32) | self.seq, path: "helius-ps".into(), client: client.into(), slot, deadline: slot + 1,
+        self.atx.send(Att { sp: None, w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD37A << 32) | self.seq, path: "helius-ps".into(), client: client.into(), slot, deadline: slot + 1,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (slot, 0, 0), t_send: slot * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
             tip: tip.map_or(0, |t| t.1), wst: "written", ob6: 0.0, grd: Grd::default(), fa, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();

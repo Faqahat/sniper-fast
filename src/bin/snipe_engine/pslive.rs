@@ -402,6 +402,9 @@ pub const D55SFLAGS: [&str; 3] = ["--sell-tip-lamports", "--sell-tip-mode", "--s
 // dip55 MH1 LIVE: the real trade path of the Mayhem rule behind an interlock (nothing of it runs without --presend-live-mh1-live-allow on)
 #[path = "ps55_mh1.rs"]
 pub mod ps55_mh1;
+// dip63 part 2: the send profiles on the pre-send sender (nothing of it runs while every arm is on "base")
+#[path = "pssend63.rs"]
+pub mod pssend63;
 /// dip55 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55FLAGS: [&str; 16] = ["--presend-live-mh1-live-allow", "--presend-live-mh1-size-sol", "--presend-live-mh1-k", "--presend-live-mh1-max-windows", "--presend-live-mh1-max-positions",
     "--presend-live-mh1-max-per-sec", "--presend-live-mh1-max-fills", "--presend-live-mh1-fee-budget-sol", "--presend-live-mh1-loss-cap-sol", "--presend-live-mh1-minutes", "--presend-live-mh1-cu-limit",
@@ -1613,6 +1616,8 @@ struct Shared {
     rg: psrival49::ShRg,
     /// dip62i: the PD7 rival gate's values for the sender (ps62i.rs; spec 0 = off)
     rv7: ps62i::ShRv,
+    /// dip63: the send profiles' sender <-> main loop part (idle while every arm is on base)
+    sp63: pssend63::Sh63,
 }
 
 impl Shared {
@@ -1623,6 +1628,8 @@ impl Shared {
 /// one sent (or dry) attempt, as the main loop registers it
 #[derive(Clone, Debug)]
 pub struct Att {
+    /// dip63: a profile window's try / setup, or a base A/B cell's try (its records carry the fields); None: every other try
+    pub sp: Option<Arc<pssend63::SpTry>>,
     pub w: u64, pub n: u32, pub mint: Pk, pub sig: [u8; 64], pub tag: u64, pub path: String, pub client: String, pub slot: u64, pub deadline: u64, pub lim: f64,
     pub min_out: u64, pub p_sign: f64, pub sign_pos: (u64, u32, i32), pub t_send: u64, pub roles: pl::Roles, pub tip: u64, pub wst: &'static str,
     /// dip27 (log-only, --presend-live-ann on; else 0): the window's largest holding of a wallet but its whale and ours at signing (% of supply)
@@ -1696,6 +1703,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     // dip62g: each route lane's "lanes_off" bit (the bit order = the routes' lane names sorted; read only while a lane is off)
     let names62g = ps62g::names_of(&ps62g::routes_of(&sc.cfg.routes));
     let bits62g: FxHashMap<String, Vec<u64>> = sc.routes.iter().map(|(c, v)| (c.clone(), v.iter().map(|r| ps62g::bit(&names62g, &r.path.name)).collect())).collect();
+    // dip63: the send profiles (idle while every arm is on base: one version load per pass)
+    let mut s63 = pssend63::Snd63::new(&sc);
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1706,11 +1715,17 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         let slot = sh.cur_slot();
         let mut due: Vec<SWin> = Vec::new();
         let mut any = false;
+        // dip63: the snapshot in force; while any arm is off base, every window is resolved at its first sight (lean setups due after the lock)
+        s63.sync(&sh);
+        let act63 = s63.active();
+        let mut setups63: Vec<SWin> = Vec::new();
+        if act63 { s63.begin(); }
         {
             let mut g = sh.wins.lock().unwrap();
             for w in g.iter_mut() {
                 if w.done { continue; }
                 any = true;
+                if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
                 if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot { continue; }
                 // dip55: an MH1 window is silent until its first armed slot (its first try goes the moment the slot clock reaches it)
                 if w.mh1.as_ref().is_some_and(|m| slot < m.lo) { continue; }
@@ -1719,13 +1734,20 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 // dip62: a WF1 window is silent outside its armed slot (one slot of grace keeps it for the token's next armed slot)
                 if w.wf1.as_ref().is_some_and(|x| slot != x.slot) { continue; }
                 // dip61: a BT window in gap mode paces by its own burst rule (gap 0 / every other window: the pace, as before)
-                let is_due = match w.bt.as_ref().map(|b| (b, b.sh.t61.gap_ns())) {
+                // dip63: a profile window by its profile's pace (intents per slot); every other window as before
+                let sp_due = if act63 { s63.due(w.id, now) } else { None };
+                let is_due = if let Some(d) = sp_due { d } else { match w.bt.as_ref().map(|b| (b, b.sh.t61.gap_ns())) {
                     Some((b, gap)) if gap > 0 => match p61.due(w.id, b.s, slot, now, gap, b.sh.t61.k(b.kind as usize), ps57_bt::ref_open(b, slot, now)) {
                         ps61::Due::Yes => true, ps61::Due::No => false, ps61::Due::RefWait => { b.sh.skip("bt_ref_wait"); false } },
                     _ => w.pace.due(now),
-                };
+                } };
                 if is_due { w.n += 1; due.push(w.clone()); }
             }
+        }
+        // dip63: windows gone leave; a lean window's setup at its first sight (the send gate first: a paused sender tries again next pass)
+        if act63 {
+            s63.end(&sh);
+            for w in &setups63 { pssend63::send_setup(&sh, &sc, &mut s63, &out, &atx, w, slot, &mut body, &mut req, &mut warned); }
         }
         // dip55: MH1's due tries LAST in the pass (nothing moves when none is due: every other kind's order is dip54's)
         // dip57: with a BT try due: T2 / re-arm / PD7 first (their order), then BT, then MH1 (no BT try due: exactly the dip55 order below)
@@ -1899,6 +1921,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let (leader, client) = lat::leader_of(slot).unwrap_or_default();
             // dip43 B1: no pre-send try for a listed leader client (empty list: never)
             if sc.cfg.b43.skip_client(&client) { skp(&sh, probe, "skip_client"); continue; }
+            // dip63: a profile window's intent: its copies (own lanes, prices, rate, shape); a probe (and every other window) goes on below
+            if probe.is_none() && act63 && s63.is_prof(w.id) {
+                let x = pssend63::Ix63 { w: &w, slot, now, t0, leader: &leader, client: &client, lim: lim52.or(lim55).or(lim57).or(lim62), ab46, leak43, bdv, rfv, rgv, rv7, lead61, p61_i: p61.i(w.id) };
+                pssend63::send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
+                continue;
+            }
             let class = lat::class(&client);
             let rkey = if sc.routes.contains_key(class) { class } else { "default" };
             let Some(rs) = sc.routes.get_mut(rkey) else { skp(&sh, probe, "no_route"); continue };
@@ -2000,7 +2028,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let t_send = arbx::feeds::clock::now_ns();
             let t1 = arbx::fast::mono_ns();
             let x46 = psprobe46::X46 { probe, ab: ab46, spend: w.spend, fr: w.fr, sv: w.vsol, st: w.vtok, min: min_out };
-            let mut a = Att { w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim, min_out: min_sig, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
+            // dip63: a base cell of an A/B carries its cell (None: every other try, dip62s's record)
+            let sp63 = if act63 && probe.is_none() { s63.base_tag(w.id) } else { None };
+            let mut a = Att { sp: sp63, w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim, min_out: min_sig, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
                 sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv, rv7 };
             // registered BEFORE the write: the main loop knows the signature before its landing can arrive
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
@@ -2068,6 +2098,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             }
             // dip46: a real try that bypassed A/B'd filters says which; a PROBE's record is presend_live_probe (the real try's limit and min_out kept)
             if ab46 != 0 { rec["ab46"] = psprobe46::ab_names(ab46).into(); }
+            // dip63: a base A/B cell's try (nothing for every other try)
+            if let Some(st) = &a.sp { st.put(&mut rec); sh.sp63.cnt.add(&st.key(), pssend63::C_TRIES, 1); }
             if let Some(p) = probe {
                 rec["ev"] = "presend_live_probe".into(); rec["filter"] = p.into(); rec["kind"] = (if w.rearm { "rearm" } else { "T2" }).into();
                 rec["would_limit"] = lim.into(); rec["would_min_out"] = min_out.into(); rec["min_out"] = psprobe46::PROBE_MIN_OUT.into();
@@ -2756,6 +2788,8 @@ pub enum PsMsg {
     Status(Box<ps43::StatusRes>),
     /// dip43c: a largest-accounts read answered
     Largest(Box<ps43::LargestRes>),
+    /// dip63: a setup's RPC status poll answered: Some((slot, ok, err)) / None (not seen by its deadline)
+    Setup63([u8; 64], Option<(u64, bool, String)>),
 }
 
 /// dip19: what a token-account read is for
@@ -2781,6 +2815,8 @@ pub enum Cmd {
         tip55: Option<u64> },
     /// a CONFIRMED read of our token account of `mint` from a node at slot >= `min_slot`; `n` = reads of it so far
     Read { mint: Pk, min_slot: u64, why: Why, n: u32 },
+    /// dip63: a lean window's setup tx's RPC status poll (the answer: PsMsg::Setup63)
+    Setup63 { w: u64, sig: [u8; 64], deadline: u64 },
     /// close our (confirmed empty) token account of `mint`: the rent back
     Close { mint: Pk },
     /// a position's realized P&L from its transactions: every buy (sig, cost estimate when not found) and every sell
@@ -2800,7 +2836,9 @@ pub enum Cmd {
         /// dip41: a WIDE-DUMPER / QF2 window's position: (kind, field, the whale's ledger values) for the realized record (None: neither)
         wd: Option<(&'static str, &'static str, serde_json::Value)>,
         /// dip42 (log-only): the position's fill "fam2" object for the realized record (None: the flag off / no fill kept)
-        f2: Option<serde_json::Value> },
+        f2: Option<serde_json::Value>,
+        /// dip63: the opening fill's profile fields for the realized record (None: a base try)
+        sp: Option<serde_json::Value> },
     /// the background UNSOLD retry of a position (its sells keep the account open; PsMsg::UnsoldDone at its end)
     Unsold { mint: Pk, launch: Launch, land_slot: u64, last_qty: (u64, bool) },
     /// a Telegram alert (the tests keep its title; a run raises it at once, never through this)
@@ -3056,6 +3094,8 @@ pub struct PsLive {
     hm1_q: Vec<pshm1::WOut>,
     /// dip62m: the kill switch's / profit lock's hot keys (ps62n.rs)
     r62: ps62n::R62,
+    /// dip63: the send profiles' main-loop side (setups, lean accounts, the PF1 trigger hook; empty while every arm is on base)
+    sp63: pssend63::Main63,
 }
 
 impl PsLive {
@@ -3101,7 +3141,8 @@ impl PsLive {
         let (atx, arx) = crossbeam_channel::unbounded::<Att>();
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
-            slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
+            slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
+            sp63: pssend63::Sh63::run() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let bd = cfg.bd.map(|g| psbd::Bd::open(g, cfg.bd_list.as_deref(), cfg.bd_state.as_deref(), &user));
@@ -3310,7 +3351,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3411,6 +3452,8 @@ impl PsLive {
     /// the attempts the sender registered
     fn drain_atts(&mut self) {
         while let Ok(a) = self.arx.try_recv() {
+            // dip63: a lean window's setup tx (not a try: its own book; nothing while every arm is on base)
+            if a.sp.as_ref().is_some_and(|s| s.setup) { self.setup_reg63(a); continue; }
             // dip46: a probe goes to its own book (none of the real tries' counts, quiet slots, accounting); a real try's A/B bypasses tag its window
             if a.x46.probe.is_some() { self.p46_reg(a); continue; }
             if a.x46.ab != 0 { self.p46_ab_send(a.w, a.x46.ab); }
@@ -3502,6 +3545,11 @@ impl PsLive {
         // dip57 BT: our slot clock's changes; the executed feed entering a new slot (nothing without the flags)
         if self.bt.is_some() { self.bt_arrival(a, slot_now); }
         self.last_t = self.last_t.max(a.t_rx);
+        // dip63: a lean window's setup executed OK (no pump event: only here; nothing while no setup is in flight)
+        if a.executed == Some(true) && !self.sp63.setups.is_empty() && a.tx.keys.first() == Some(&self.user) {
+            self.drain_atts();
+            self.setup_seen63(&a.tx.sig, a.slot, a.exec.as_ref().map_or(0, |x| x.index), a.t_rx);
+        }
         if a.executed != Some(false) || a.tx.keys.first() != Some(&self.user) { return; }
         self.drain_atts();
         // dip62: a WF1 lane probe try's landing (its own book; nothing without the probe flags)
@@ -3510,6 +3558,8 @@ impl PsLive {
         if !self.p46.atts.is_empty() && self.p46_arrival(a) { return; }
         let Some((att, done)) = self.atts.get_mut(&a.tx.sig) else { return };
         if *done { return; }
+        // dip63: a failed setup (its own book)
+        if att.sp.as_ref().is_some_and(|s| s.setup) { let of = arbx::feeds::own_fail_take(&a.tx.sig); self.setup_failed63(&a.tx.sig, of, a.slot, a.t_rx); return; }
         *done = true;
         let att = att.clone();
         let of = arbx::feeds::own_fail_take(&a.tx.sig);
@@ -3525,6 +3575,8 @@ impl PsLive {
         let ff = if mh { self.mh1_fail_fee() } else if bt { self.bt_fail_fee() } else if wf { self.wf1l_fail_fee() } else { ff };
         let (idx, fee, err) = match &of { Some(f) => (Some(f.index), f.fee, f.err.clone()), None => (None, ff, "?".to_string()) };
         let res = if of.is_some() { if wf { arbx::wf1_live::classify(&err, &att.roles).to_string() } else { pl::classify(&err, &att.roles) } } else { "failed_unknown".to_string() };
+        // dip63: a lean try's result by its own instruction indices (every other try: unchanged)
+        let res = if of.is_some() { Self::res63(&att, &err, res) } else { res };
         if wf {
             self.resolve(&att, &res);
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
@@ -3703,6 +3755,8 @@ impl PsLive {
     pub fn on_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, slot_now: u64, launch_of: impl Fn(&Pk) -> Option<Launch>,
                    reactive_open: &dyn Fn(&Pk) -> bool, first: Option<&FxHashMap<u64, (u64, u16)>>) {
         let t0 = Instant::now();
+        // dip63: the executed feed's slot (an RPC-landed setup flips once the feed passed its slot; nothing while none waits)
+        if a.slot > self.sp63.exec_slot { self.exec_slot63(a.slot); }
         // dip45 (log-only): the watched tokens' trades to the fleet shadow, before anything decides on this tx (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.exec(a, x); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
@@ -4424,6 +4478,8 @@ impl PsLive {
         if btk.is_none() { if let Some(j) = self.fu47_event(att.w, &t.mint, "fill", t.s) { rec["funder"] = j; } }
         // dip48 FOLLOWER-FLOW log (log only; nothing with it off)
         if btk.is_none() { self.fl48_fill(att.w, t); }
+        // dip63: every fill's tx_behind / trigger; a profile try's fields
+        self.fill63(&mut rec, &att, t);
         self.rec(rec);
         let sig = bs58::encode(&t.sig).into_string();
         let buy = Buy { sig: sig.clone(), w: att.w, slot: t.s, idx: t.i as u64, t_rx: t.t_rx, tokens: t.tok, sol_in: t.sol, fee, tip: att.tip, cost, round: 0, via: "feed" };
@@ -4591,6 +4647,7 @@ impl PsLive {
             PsMsg::Largest(r) => self.largest_done(*r),
             PsMsg::Fund(o) => self.l38_fund(*o),
             PsMsg::Status(r) => self.on_status43(*r),
+            PsMsg::Setup63(sig, r) => self.setup_polled63(sig, r),
             PsMsg::UnsoldDone(mint, sold) => {
                 // the background retry ended: sold = an empty account (closed later, as any), else (given up at the run's end) left to the end check
                 if self.pos.contains_key(&mint) { return; }
@@ -4759,6 +4816,7 @@ impl PsLive {
             crate::Tok::Closed(c) => {
                 // closed already (the reactive bot's sell closes it; a close of ours landed though its answer was missed)
                 self.atas.remove(&mint);
+                self.closed63(&mint, false);
                 self.rec(serde_json::json!({"ev": "presend_live_ata", "mint": b58(&mint), "state": "closed", "ctx_slot": c}));
             }
             crate::Tok::Amount(0, c) => {
@@ -4787,6 +4845,8 @@ impl PsLive {
                 // a position on it since (it would need the account closed in between): it holds the new one
                 if held { a.st = AtaSt::Held; } else { self.atas.remove(&mint); }
                 self.st.ata_closed += 1;
+                // dip63: a lean window's account: its close's fee to the window's arm
+                self.closed63(&mint, true);
                 self.rec(serde_json::json!({"ev": "presend_live_ata", "mint": b58(&mint), "state": "closed_by_us", "sig": sig, "slot": s}));
             }
             None => {
@@ -4874,7 +4934,9 @@ impl PsLive {
         let wd = wd.or_else(|| self.wf1l_tag(p.w));
         // dip42 (log-only): the fill's family view (None with the flag off)
         let f2 = self.f2_realized(p.w);
-        self.exec(Cmd::Realized { pid: p.pid, w: p.w, mint: p.mint, buys, sells: p.sells.clone(), rearm: p.rearm, cr, ab, wh, hl, l38, s1, wd, f2 });
+        // dip63: the opening fill's profile fields (None: a base try)
+        let sp = p.att.as_ref().and_then(|a| a.sp.as_ref()).map(|s| s.json());
+        self.exec(Cmd::Realized { pid: p.pid, w: p.w, mint: p.mint, buys, sells: p.sells.clone(), rearm: p.rearm, cr, ab, wh, hl, l38, s1, wd, f2, sp });
     }
 
     /// dip19: a Telegram alert (the tests keep its title instead: no raise while another test traps them)
@@ -4912,6 +4974,13 @@ impl PsLive {
                     tasks.fetch_sub(1, Ordering::SeqCst);
                 });
             }
+            Cmd::Setup63 { w: _, sig, deadline } => {
+                let (rpc, mtx) = (self.rpc.clone(), self.mtx.clone());
+                tokio::spawn(async move {
+                    let r = pssend63::setup_poll(&rpc, sig, deadline).await;
+                    let _ = mtx.send(Msg::Ps(PsMsg::Setup63(sig, r)));
+                });
+            }
             Cmd::Close { mint } => {
                 let Some(path) = self.path.clone() else { return };
                 let (key, rpc, mtx, out, price) = (self.key.clone(), self.rpc.clone(), self.mtx.clone(), self.out.clone(), self.cfg.cu_price);
@@ -4922,7 +4991,7 @@ impl PsLive {
                     tasks.fetch_sub(1, Ordering::SeqCst);
                 });
             }
-            Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2 } => {
+            Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2, sp } => {
                 let (rpc, out) = ((*self.rpc).clone(), self.out.clone());
                 // dip31: the circuit breaker sees every realized P&L (off: nothing)
                 // dip62j: the rule in force now (the start flag, then the hot key "breaker_spec")
@@ -4960,6 +5029,8 @@ impl PsLive {
                     if let Some((k, f, j)) = wd { rec["kind"] = k.into(); rec[f] = j; }
                     // dip42 (log-only): the fill's family view
                     if let Some(j) = f2 { rec["fam2"] = j; }
+                    // dip63: the opening fill's profile fields
+                    if let Some(serde_json::Value::Object(m)) = sp { for (k, v) in m { rec[k] = v; } }
                     // dip37 (nothing with the fee A/B off)
                     if let (Some(z), Some(a)) = (&frz, &ab) { z.add(a.arm, a.grp, pnl); a.put(&mut rec); }
                     // dip37 the whale / dumper ledger: this position into its arm wallet's history (nothing with the ledger off)
@@ -5119,6 +5190,8 @@ impl PsLive {
             self.order.pop_front();
             let Some((att, done)) = self.atts.get_mut(&sig) else { continue };
             if *done { continue; }
+            // dip63: a setup never seen by its deadline + 3 (its own book)
+            if att.sp.as_ref().is_some_and(|s| s.setup) { self.setup_unseen63(&sig); continue; }
             *done = true;
             let att = att.clone();
             self.resolve(&att, "unseen");
@@ -5130,7 +5203,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.land_rec63(&mut r, &l); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -5563,7 +5636,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5690,9 +5763,11 @@ impl PsLive {
         self.drain_atts();
         let pend: Vec<[u8; 64]> = self.atts.iter().filter(|(_, (_, d))| !*d).map(|(k, _)| *k).collect();
         for sig in pend {
+            // dip63: a setup left over: its own book
+            if self.atts.get(&sig).is_some_and(|(a, _)| a.sp.as_ref().is_some_and(|s| s.setup)) { self.setup_unseen63(&sig); continue; }
             if let Some((att, done)) = self.atts.get_mut(&sig) { *done = true; let att = att.clone(); self.resolve(&att, "unseen"); self.lands.push(Land { att, res: "unseen".into(), err: String::new(), fee: 0, slot: 0, idx: None, t_rx: 0, at: Instant::now() }); }
         }
-        for l in std::mem::take(&mut self.lands) { let r = self.land_rec(&l, first); self.rec(r); }
+        for l in std::mem::take(&mut self.lands) { let mut r = self.land_rec(&l, first); self.land_rec63(&mut r, &l); self.rec(r); }
         // dip46: the probes' last records (nothing with its flags off)
         self.p46_flush();
         self.parity_sweep(u64::MAX);
@@ -5708,6 +5783,8 @@ impl PsLive {
                 "ata_closed": self.st.ata_closed, "ata_reads": self.st.ata_reads, "ata_close_fail": self.st.ata_close_fail}});
         // dip62e: dust orphans, only when one was seen (the record is dip62d's otherwise)
         if self.st.dust > 0 { fin["dip19"]["dust"] = self.st.dust.into(); }
+        // dip63: only once a profile / A/B try or a setup went out
+        if let Some(j) = self.json63() { fin["send63"] = j; }
         // dip20: only with QUIET (dip19's totals otherwise)
         // dip21: the journal's last records and stop marker; the writer drains and exits (up to 3 s: the run's end never waits longer)
         let jr = self.qt.as_mut().filter(|q| q.jtx.is_some()).map(|q| q.close_journal(Duration::from_secs(3)));
@@ -5959,7 +6036,8 @@ impl PsLive {
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
-            build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() });
+            build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
+            sp63: pssend63::Sh63::test() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let mut det = pl::Detector::new(cfg.whale_pct);
         // dip27: the hold clocks only with the annotations on (as a run)
@@ -5981,7 +6059,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6232,7 +6310,7 @@ mod tests {
         let (mut p, atx, _orx) = PsLive::for_test(cfg, user);
         let mut sg = [0u8; 64]; sg[0] = 0xD1; sg[1] = 0x5F;
         let roles = pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) };
-        atx.send(Att { w: 999, n: 1, mint: [7u8; 32], sig: sg, tag: pl::PS_TAG | 1, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 100, deadline: 101,
+        atx.send(Att { sp: None, w: 999, n: 1, mint: [7u8; 32], sig: sg, tag: pl::PS_TAG | 1, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 100, deadline: 101,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (100, 0, 0), t_send: 0, roles, tip: 0, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         p.drain_atts();
         assert!(!p.idle(), "an unresolved attempt keeps the probe busy");
@@ -6300,7 +6378,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         {
             let mut g = sh.cr.lock().unwrap();
@@ -6360,7 +6438,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
         let m = 60_000_000_000u64;
         let t0 = 1_000 * m;
         assert_eq!(breaker_note(&sh, &b, -300_000_000, t0), None, "one big loss: not yet");
@@ -6375,7 +6453,7 @@ mod tests {
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default() };
         assert!(breaker_paused(&sh2));
         sh2.brk_until.store(arbx::fast::mono_ns().saturating_sub(1), Ordering::SeqCst);
         assert!(!breaker_paused(&sh2));
@@ -6648,7 +6726,7 @@ mod tests {
                 for (m, w) in armed {
                     seq += 1;
                     let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&seq.to_be_bytes()); sg[8] = 0xA7; sg[9] = fills_on as u8;
-                    let att = Att { w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1, lim: 1.0,
+                    let att = Att { sp: None, w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1, lim: 1.0,
                         min_out: 1, p_sign: 1.0, sign_pos: (*s, *idx as u32, 0), t_send: *s * 1_000_000, roles, tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None };
                     atx.send(att).unwrap();
                     assert!(p.blocks_reactive(&m).is_some(), "an armed token is not for the reactive bot");

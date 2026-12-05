@@ -105,7 +105,7 @@ fn dip36_fpnb_end_to_end() {
         tx(&mut p, 1005, 50, None, w(0xEE), vec![wh], vec![], &l);
         // an attempt at slot 1006 (the sender's registration), the feed moves on, a bot buys in 1006
         let mut sg = [0u8; 64]; sg[0] = 0x36; sg[1] = 0xA7;
-        atx.send(Att { w: 1, n: 1, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 1, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1006, deadline: 1007,
+        atx.send(Att { sp: None, w: 1, n: 1, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 1, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1006, deadline: 1007,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (1006, 0, 0), t_send: 1006 * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
             tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         p.drain_atts();
@@ -350,7 +350,7 @@ fn dip36_fpnb_gate_live_and_control_file() {
     assert!(gate_withhold(&g, &gs, 1008, false));
     // an attempt still goes out later (the window stays armed) and fills: the fill record says how many were withheld
     let mut sg = [0u8; 64]; sg[0] = 0x37; sg[1] = 0xA7;
-    atx.send(Att { w: 1, n: 9, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 9, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1008, deadline: 1009,
+    atx.send(Att { sp: None, w: 1, n: 9, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 9, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1008, deadline: 1009,
         lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (1008, 0, 0), t_send: 1008 * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
         tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
     p.drain_atts();

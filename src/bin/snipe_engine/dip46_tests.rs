@@ -52,7 +52,7 @@ fn whale(p: &mut PsLive, slot: u64, l: &Launch, tag: u8) {
 /// a try as the sender registers it (`probe`: a probe's x46)
 fn att(w: u64, mint: Pk, sig: [u8; 64], slot: u64, probe: Option<&'static str>) -> Att {
     let x46 = psprobe46::X46 { probe, ab: 0, spend: 400_000_000, fr: 0.0125, sv: 38_692_888_509, st: 831_935_821_811_615, min: 9_524_401_719_354 };
-    Att { w, n: 1, mint, sig, tag: pl::PS_TAG | (0xD46 << 8) | sig[0] as u64, path: "helius-ps".into(), client: "AgaveBam".into(), slot, deadline: slot + 1, lim: 0.000041,
+    Att { sp: None, w, n: 1, mint, sig, tag: pl::PS_TAG | (0xD46 << 8) | sig[0] as u64, path: "helius-ps".into(), client: "AgaveBam".into(), slot, deadline: slot + 1, lim: 0.000041,
         min_out: if probe.is_some() { psprobe46::PROBE_MIN_OUT } else { 9_524_401_719_354 }, p_sign: 0.0000466, sign_pos: (slot - 1, 34, 0), t_send: slot * 1_000_000,
         roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46, rf: None, rg: None, rv7: None }
 }

@@ -113,13 +113,23 @@ impl Profile {
     }
 }
 
-/// a [[send]] lane as the run has it: name, a pre-send ("-ps") lane, enabled in the TOML, its kind's minimum tip
+/// a [[send]] lane as the run has it: name, a pre-send ("-ps") lane, enabled in the TOML, its kind's minimum tip, its kind (the
+/// TOML's `kind`, e.g. "helius", "jito-bundle"; "" = not known: never refused for its kind)
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LaneInfo { pub name: String, pub ps: bool, pub enabled: bool, pub min_tip: u64 }
+pub struct LaneInfo { pub name: String, pub ps: bool, pub enabled: bool, pub min_tip: u64, pub kind: String }
 impl LaneInfo {
     /// a lane named "<x>-ps" is a pre-send lane (the engine's convention: parse_routes refuses the reactive lanes for pre-send tries)
-    pub fn of(name: &str, enabled: bool, min_tip: u64) -> LaneInfo { LaneInfo { name: name.to_string(), ps: name.ends_with("-ps"), enabled, min_tip } }
+    pub fn of(name: &str, enabled: bool, min_tip: u64) -> LaneInfo { LaneInfo::of_kind(name, enabled, min_tip, "") }
+    /// dip63 part 2: with the lane's kind (the run's lanes: sendctl::SendCtl::lanes_of)
+    pub fn of_kind(name: &str, enabled: bool, min_tip: u64, kind: &str) -> LaneInfo {
+        LaneInfo { name: name.to_string(), ps: name.ends_with("-ps"), enabled, min_tip, kind: kind.to_string() }
+    }
+    /// a bundle lane (a profile sends single transactions: refused in any profile, as a copy lane or the setup lane)
+    pub fn bundle(&self) -> bool { BUNDLE_KINDS.contains(&self.kind.as_str()) }
 }
+
+/// dip63 part 2: the [[send]] kinds that take bundles, never a profile's lane (`send_one` frames every JSON lane as sendTransaction)
+pub const BUNDLE_KINDS: [&str; 2] = ["jito-bundle", "harmonic-bundle"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProfileFile { pub id: u64, pub profiles: BTreeMap<String, Arc<Profile>> }
@@ -191,6 +201,29 @@ pub fn lane_plan(p: &Profile, n: usize, seed: u64) -> Vec<usize> {
     }
     let off = (seed % total as u64) as usize;
     (0..n).map(|i| cycle[(off + i) % cycle.len()]).collect()
+}
+
+/// dip63 part 2: the lane plan's full cycle (sum(w) copies, seed 0): copy m of a window with seed s goes to cycle[(s + m) % len]
+/// (= lane_plan(p, n, s)[m]: one allocation per window, none per copy)
+pub fn lane_cycle(p: &Profile) -> Vec<usize> {
+    let total: u64 = p.lanes.iter().map(|l| l.w.max(1) as u64).sum();
+    lane_plan(p, total as usize, 0)
+}
+
+/// dip63 part 2: one copy of a slot's plan: intent `intent` (0.. in the slot), copy `copy` of it, its CU price (the ladder level
+/// (intent x copies + copy) % levels), its offset from the slot's first intent (ns; an intent's copies go back to back)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanCopy { pub intent: u32, pub copy: u32, pub price: u64, pub at_ns: u64 }
+
+/// dip63 part 2: THE PLAN OF ONE ARMED SLOT (pure; the sender's pace keeps the same spacing): `intents` intents (+ `front` in the
+/// window's first armed slot) spread evenly over `slot_ns` (intent j at j x slot_ns / n), each with `copies` copies
+pub fn slot_plan(p: &Profile, first: bool, slot_ns: u64) -> Vec<PlanCopy> {
+    let n = p.intents + if first { p.front } else { 0 };
+    let mut v = Vec::with_capacity((n * p.copies) as usize);
+    for j in 0..n {
+        for c in 0..p.copies { v.push(PlanCopy { intent: j, copy: c, price: p.copy_price(j, c), at_ns: slot_ns * j as u64 / n.max(1) as u64 }); }
+    }
+    v
 }
 
 // ---------------------------------------------------------------------------------------------------------------- parse
@@ -269,6 +302,7 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
         let w = match eo.get("w") { None => 1, Some(x) => int_in(x, &format!("lane \"{lane}\" \"w\""), 1, WEIGHT_MAX as u64)? as u32 };
         let info = lanes.iter().find(|l| l.name == lane).ok_or_else(|| format!("lane \"{lane}\" is not a [[send]] lane of this run"))?;
         if !info.enabled { return Err(format!("lane \"{lane}\" is not enabled in this run's TOML")); }
+        if info.bundle() { return Err(format!("lane \"{lane}\" is a bundle lane (kind {}): a profile sends single transactions, never bundles", info.kind)); }
         match use_ {
             Use::Presend if !info.ps => return Err(format!("lane \"{lane}\" is a reactive lane (a pre-send profile takes only \"-ps\" lanes)")),
             Use::Reactive if info.ps => return Err(format!("lane \"{lane}\" is a pre-send lane (a reactive profile takes only reactive lanes)")),
@@ -289,6 +323,7 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
     if shape == Shape::Lean || given.is_some() {
         let info = lanes.iter().find(|l| l.name == setup_lane).ok_or_else(|| format!("\"setup_lane\" \"{setup_lane}\" is not a [[send]] lane of this run"))?;
         if !info.enabled { return Err(format!("\"setup_lane\" \"{setup_lane}\" is not enabled in this run's TOML")); }
+        if info.bundle() { return Err(format!("\"setup_lane\" \"{setup_lane}\" is a bundle lane (kind {}): the setup is one plain transaction", info.kind)); }
     }
     Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane })
 }
@@ -507,6 +542,51 @@ mod tests {
         assert_eq!(lane_plan(&one, 4, 9), vec![0, 0, 0, 0]);
         let mut none = one.clone(); none.lanes.clear();
         assert!(lane_plan(&none, 4, 9).is_empty());
+    }
+
+    /// dip63 part 2: a bundle lane (jito-bundle / harmonic-bundle) is refused in any profile, as a copy lane or as the setup lane;
+    /// a lane of unknown kind ("" from LaneInfo::of) is not
+    #[test]
+    fn sendprof_bundle_lanes_refused() {
+        let mut ls = lanes();
+        ls.push(LaneInfo::of_kind("jito-ps", true, 1_000, "jito-bundle"));
+        ls.push(LaneInfo::of_kind("harmonic-ps", true, 0, "harmonic-bundle"));
+        ls.push(LaneInfo::of_kind("jito-bundle", true, 1_000, "jito-bundle"));
+        ls.push(LaneInfo::of_kind("helius-tx-ps", true, 5_000, "helius"));
+        assert!(ls[ls.len() - 4].bundle() && ls[ls.len() - 3].bundle() && !ls[ls.len() - 1].bundle() && !ls[0].bundle());
+        let rf = |s: String, want: &str| match parse(s.as_bytes(), &ls) { Ok(_) => panic!("accepted: {s}"), Err(e) => assert!(e.contains(want), "{e}") };
+        rf(with("lean12", |p| p["lanes"][0]["lane"] = "jito-ps".into()), "lane \"jito-ps\" is a bundle lane (kind jito-bundle)");
+        rf(with("carpet36", |p| p["lanes"][4]["lane"] = "harmonic-ps".into()), "lane \"harmonic-ps\" is a bundle lane (kind harmonic-bundle)");
+        rf(with("react_fast", |p| p["lanes"][0]["lane"] = "jito-bundle".into()), "is a bundle lane");
+        rf(with("lean12", |p| p["setup_lane"] = "jito-bundle".into()), "\"setup_lane\" \"jito-bundle\" is a bundle lane");
+        assert!(parse(with("lean12", |p| p["lanes"][0]["lane"] = "helius-tx-ps".into()).as_bytes(), &ls).is_ok(), "a plain kind passes");
+    }
+
+    /// dip63 part 2: one armed slot's plan: intents (+ front in the first slot) x copies copies, the intents evenly spaced over the
+    /// slot and an intent's copies back to back, the ladder levels by (intent x copies + copy) % levels; the lane cycle's weights
+    #[test]
+    fn sendprof_slot_plan() {
+        let f = parse(EXAMPLE.as_bytes(), &lanes()).unwrap();
+        let c = f.get("carpet36").unwrap();
+        let pl = slot_plan(c, false, 400_000_000);
+        assert_eq!(pl.len(), 36);
+        assert_eq!(pl.iter().filter(|x| x.copy == 0).map(|x| x.at_ns).collect::<Vec<_>>(), vec![0, 133_333_333, 266_666_666], "3 intents, evenly");
+        assert!(pl.iter().all(|x| x.at_ns == pl[(x.intent * 12) as usize].at_ns), "copies back to back");
+        let lv = levels(&c.cu_price);
+        for x in &pl { assert_eq!(x.price, lv[((x.intent * 12 + x.copy) % 12) as usize]); }
+        assert_eq!(pl.iter().filter(|x| x.price >= 280_000).count(), 9, "the top quarter of 36");
+        // front:2 adds two intents to the first armed slot only
+        let mut fr = (**c).clone(); fr.intents = 2; fr.copies = 12; fr.front = 2;
+        assert_eq!((slot_plan(&fr, true, 400_000_000).len(), slot_plan(&fr, false, 400_000_000).len()), (48, 24));
+        assert_eq!(slot_plan(&fr, true, 400_000_000).iter().filter(|x| x.copy == 0).map(|x| x.at_ns).collect::<Vec<_>>(), vec![0, 100_000_000, 200_000_000, 300_000_000]);
+        // lean12: 12 intents x 1 copy, one price
+        let l = f.get("lean12").unwrap();
+        let pl = slot_plan(l, true, 400_000_000);
+        assert_eq!((pl.len(), pl[1].at_ns, pl.iter().all(|x| x.price == 90_000 && x.copy == 0)), (12, 33_333_333, true));
+        // the lane cycle = lane_plan with seed 0; any seed is a rotation of it
+        let cy = lane_cycle(c);
+        assert_eq!(cy.len(), 35);
+        for seed in [0u64, 3, 40] { let lp = lane_plan(c, 70, seed); for m in 0..70 { assert_eq!(lp[m], cy[((seed + m as u64) % 35) as usize]); } }
     }
 
     #[test]

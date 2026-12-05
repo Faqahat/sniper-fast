@@ -158,7 +158,7 @@ fn dip48_on_the_probe() {
     p.on_exec(&a, &x, n, move |m: &Pk| (*m == l2.mint).then(|| l2.clone()), &|_| false, None);
     let id = *p.armed.get(&l.mint).expect("armed");
     let mut sig = [0x47u8; 64]; sig[1] = 50;
-    atx.send(Att { w: id, n: 1, mint: l.mint, sig, tag: pl::PS_TAG | 0x48, path: "helius-ps".into(), client: "AgaveBam".into(), slot: n + 1, deadline: n + 2, lim: 1.0, min_out: 1,
+    atx.send(Att { sp: None, w: id, n: 1, mint: l.mint, sig, tag: pl::PS_TAG | 0x48, path: "helius-ps".into(), client: "AgaveBam".into(), slot: n + 1, deadline: n + 2, lim: 1.0, min_out: 1,
         p_sign: 1.0, sign_pos: (n, 34, 0), t_send: n * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 200_000, wst: "written",
         ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
     p.drain_atts();

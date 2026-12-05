@@ -104,7 +104,7 @@ impl Ctx {
     /// an attempt of window `id` at `slot` (the sender's registration)
     fn att(&mut self, id: u64, mint: Pk, slot: u64) -> [u8; 64] {
         let mut sg = [0u8; 64]; sg[0] = 0xD4; sg[1] = 0x42; sg[3] = slot as u8;
-        self.atx.send(Att { w: id, n: 1, mint, sig: sg, tag: pl::PS_TAG | 0x42, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
+        self.atx.send(Att { sp: None, w: id, n: 1, mint, sig: sg, tag: pl::PS_TAG | 0x42, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (slot, 0, 0), t_send: slot * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
             tip: 200_000, wst: "written", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();
@@ -840,7 +840,7 @@ fn dip42_log_only_changes_no_other_record() {
     // the same windows, the same chain work (the realized's own fam2 aside), the same lines but the logs' own, nothing sent
     assert_eq!(wins0, wins1);
     let dbg = |v: &[Cmd]| v.iter().map(|x| match x.clone() {
-        Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, .. } => format!("{:?}", Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2: None }),
+        Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, .. } => format!("{:?}", Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2: None, sp: None }),
         o => format!("{o:?}") }).collect::<Vec<_>>();
     assert_eq!(dbg(&c0.cmds), dbg(&c1.cmds));
     assert!(matches!(rz1, Cmd::Realized { f2: Some(_), .. }));

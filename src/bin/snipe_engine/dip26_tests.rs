@@ -120,6 +120,8 @@ fn gcmd(c: &Cmd) -> String {
         // dip43 A2 (only with --presend-live-deadman live)
         Cmd::Status(q) => format!("status {} w {}", bs58::encode(&q.sig).into_string(), q.w),
         Cmd::Largest(q) => format!("largest w {} {}", q.w, b58(&q.mint)),
+        // dip63 (only with a lean send profile)
+        Cmd::Setup63 { w, sig, deadline } => format!("setup63 w {w} {} deadline {deadline}", bs58::encode(sig).into_string()),
     }
 }
 
@@ -163,7 +165,7 @@ pub(super) fn golden_pass(tag: u8, extra: &[&str], ps: arbx::presend::Params, fi
             let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&seq.to_be_bytes()); sg[8] = 0xD6; sg[9] = tag;
             // one lock for both fields (two in one struct literal keep the first guard alive: a std Mutex deadlock)
             let (o6, gd) = p.sh.wins.lock().unwrap().iter().find(|x| x.id == w).map_or((0.0, pslive::Grd::default()), |x| (x.ob6, x.grd));
-            atx.send(Att { w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | (0xD26 << 32) | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1,
+            atx.send(Att { sp: None, w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | (0xD26 << 32) | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1,
                 lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (*s, *idx as u32, 0), t_send: *s * 1_000_000, roles, tip: 200_000, wst: "written",
                 // dip27: the window's other holder, as the sender copies it (0 with the annotations off: the golden records unchanged)
                 ob6: o6, grd: gd, fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
@@ -343,7 +345,7 @@ impl Ctx {
     fn attempt(&mut self, w: u64, mint: Pk, slot: u64) -> [u8; 64] {
         self.seq += 1;
         let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&self.seq.to_be_bytes()); sg[8] = 0xD6; sg[9] = 0xA7;
-        self.atx.send(Att { w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD26A << 32) | self.seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
+        self.atx.send(Att { sp: None, w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD26A << 32) | self.seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
             lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (slot, 0, 0), t_send: slot * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
             tip: 200_000, wst: "written", ob6: 0.0, grd: pslive::Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();
@@ -1075,7 +1077,7 @@ fn t2_pass(extra: &[&str]) -> Option<(Vec<String>, serde_json::Value, u64)> {
         for (m, w) in armed {
             seq += 1;
             let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&seq.to_be_bytes()); sg[8] = 0xD6; sg[9] = 0x77;
-            atx.send(Att { w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | (0xD26B << 32) | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1,
+            atx.send(Att { sp: None, w, n: 1, mint: m, sig: sg, tag: pl::PS_TAG | (0xD26B << 32) | seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot: *s, deadline: *s + 1,
                 lim: 1.0, min_out: 1, p_sign: 1.0, sign_pos: (*s, *idx as u32, 0), t_send: *s * 1_000_000, roles, tip: 200_000, wst: "written", ob6: 0.0, grd: pslive::Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
             if seq % 7 == 0 {
                 let (wv, wt) = p.sh.wins.lock().unwrap().iter().find(|x| x.id == w).map(|x| (x.vsol, x.vtok)).unwrap();
@@ -1303,7 +1305,7 @@ impl Ctx {
         let (p_sign, ob6) = { let g = self.p.sh.wins.lock().unwrap(); g.iter().find(|s| s.id == w).map(|s| (s.vsol as f64 / s.vtok.max(1) as f64, s.ob6)).unwrap() };
         self.seq += 1;
         let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&self.seq.to_be_bytes()); sg[8] = 0xD7; sg[9] = 0xA7;
-        self.atx.send(Att { w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD27A << 32) | self.seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
+        self.atx.send(Att { sp: None, w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD27A << 32) | self.seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
             lim: p_sign * 0.88, min_out: 1, p_sign, sign_pos: (slot, 0, 0), t_send: slot * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) },
             tip: 200_000, wst: "written", ob6, grd: pslive::Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
         self.p.drain_atts();
@@ -1651,7 +1653,7 @@ fn dip47_rearm_fleet_rule() {
     c.drain();
     let v = gate(&c.p.sh.rf, true, false, &s, 1011, now).unwrap();
     let mut sg = [0u8; 64]; sg[0] = 0xF7;
-    c.atx.send(Att { w, n: 1, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 0xF7, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1011, deadline: 1012, lim: 1.0, min_out: 1, p_sign: 1.0,
+    c.atx.send(Att { sp: None, w, n: 1, mint: tk.mint, sig: sg, tag: pl::PS_TAG | 0xF7, path: "helius-ps".into(), client: "JitoLabs".into(), slot: 1011, deadline: 1012, lim: 1.0, min_out: 1, p_sign: 1.0,
         sign_pos: (1011, 0, 0), t_send: 1011 * 1_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 200_000, wst: "written", ob6: 0.0,
         grd: pslive::Grd::default(), fa: None, bd: None, x46: Default::default(), rf: Some(v), rg: None, rv7: None }).unwrap();
     c.p.drain_atts();

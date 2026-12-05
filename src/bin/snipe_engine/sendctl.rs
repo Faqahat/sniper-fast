@@ -20,8 +20,10 @@
 // send_profiles {ok: true, id, names, path, profiles}.
 // Nothing at all (no line, no record) without --presend-live-ledger-control.
 // ===================================================================================================================
-// dip63 part 1: resolve / snapshot / cell_of / SNAP_VER are for the sender wiring (part 2): nothing reads them yet
-#![allow(dead_code)]
+// dip63 PART 2 (WIRED): the pre-send sender (pslive.rs sender + pssend63.rs) resolves each window's profile ONCE when it first sees
+// the window (resolve(.., arm, window id)); the reactive fire (dipmode.rs fire_exec) resolves per buy (resolve(.., regular | lr1, mint)).
+// "send_wf1" takes only "base": WF1 builds its own transaction (its guard first with the watched-wallet slices, v1 / legacy format),
+// so a profile could not shape it; a non-base value is REFUSED (the old value stays).
 use super::pslive::ps55_mh1::Kv;
 use super::*;
 use arbx::sendprof::{self as sp, LaneInfo, Profile, ProfileFile, Use};
@@ -35,11 +37,22 @@ pub const K_PROFILES: &str = "send_profiles";
 pub const PROFILES_DEF: &str = "/root/dip/send_profiles.json";
 pub const AB_MIN: usize = 2;
 pub const AB_MAX: usize = 8;
-/// dip63 part 1: no sender reads the snapshot yet (a later part sets this when it wires them)
-pub const WIRED: bool = false;
+/// dip63 part 2: the senders read the snapshot (pre-send windows at their first sight, reactive buys per fire)
+pub const WIRED: bool = true;
 const HIST: usize = 20;
 
 pub fn arm_ix(name: &str) -> Option<usize> { ARMS.iter().position(|a| *a == name) }
+
+/// dip63 part 2: an arm as the senders name it (ARMS' order). A new pre-send arm kind picks its profile with
+/// `resolve(&snap, ArmK::Pf1, &window_id.to_le_bytes())` like the others (pssend63::arm_k maps a window to its ArmK)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum ArmK { T2 = 0, Rearm = 1, Pd7 = 2, Split = 3, Devx = 4, Hm1 = 5, Mh1 = 6, Bt = 7, Wf1 = 8, Pf1 = 9, Regular = 10, Lr1 = 11 }
+impl ArmK {
+    pub const ALL: [ArmK; NARMS] = [ArmK::T2, ArmK::Rearm, ArmK::Pd7, ArmK::Split, ArmK::Devx, ArmK::Hm1, ArmK::Mh1, ArmK::Bt, ArmK::Wf1, ArmK::Pf1, ArmK::Regular, ArmK::Lr1];
+    pub fn name(self) -> &'static str { ARMS[self as usize] }
+    pub fn of(i: usize) -> Option<ArmK> { ArmK::ALL.get(i).copied() }
+}
+impl From<ArmK> for usize { fn from(a: ArmK) -> usize { a as usize } }
 /// regular and lr1 take reactive profiles; every other arm pre-send ones
 pub fn reactive(arm: usize) -> bool { ARMS[arm] == "regular" || ARMS[arm] == "lr1" }
 pub fn key_one(arm: usize) -> String { format!("send_{}", ARMS[arm]) }
@@ -72,16 +85,58 @@ impl SendState {
 
 /// arm `arm`'s profile for the window / mint `key` (pre-send: the window id's bytes; reactive: the mint): None = base (the arm's dip62s
 /// path); Some((profile, cell)): cell = the A/B cell (None: a single profile)
-pub fn resolve(s: &SendState, arm: usize, key: &[u8]) -> Option<(Arc<Profile>, Option<usize>)> {
-    match &s.assign[arm] {
+pub fn resolve(s: &SendState, arm: impl Into<usize>, key: &[u8]) -> Option<(Arc<Profile>, Option<usize>)> {
+    match &s.assign[arm.into()] {
         Assign::Base => None,
         Assign::One(n) => s.file.get(n).cloned().map(|p| (p, None)),
         Assign::Ab(v) => { let c = sp::ab_cell(key, v.len()); if v[c] == sp::BASE { None } else { s.file.get(&v[c]).cloned().map(|p| (p, Some(c))) } }
     }
 }
 /// the A/B cell of `key` for arm `arm` (also when that cell is "base"; None: no A/B on the arm) — for the records of base cells
-pub fn cell_of(s: &SendState, arm: usize, key: &[u8]) -> Option<usize> {
-    match &s.assign[arm] { Assign::Ab(v) => Some(sp::ab_cell(key, v.len())), _ => None }
+pub fn cell_of(s: &SendState, arm: impl Into<usize>, key: &[u8]) -> Option<usize> {
+    match &s.assign[arm.into()] { Assign::Ab(v) => Some(sp::ab_cell(key, v.len())), _ => None }
+}
+
+// ---- dip63 part 2: a REACTIVE buy's profile (dipmode fire_exec) ---------------------------------------------------------------------
+/// a reactive buy's send profile: Some(prof) with its fan (the profile's lanes in its order, every one built), or a base A/B cell (prof
+/// None: the buy is today's, its records carry the cell)
+#[derive(Clone)]
+pub struct React63 { pub arm: ArmK, pub prof: Option<Arc<Profile>>, pub cell: Option<usize>, pub file: u64, pub fan: Option<Vec<Arc<send::Path>>> }
+impl React63 {
+    pub fn key(&self) -> String { super::pslive::pssend63::cnt_key(self.arm, self.prof.as_ref().map_or(sp::BASE, |p| p.name.as_str()), self.cell) }
+    /// the fire record's fields (INTERFACES 4; a base cell: sp + sp_cell), counted as a try; remembered for the buy's landing record
+    pub fn fire(&self, fj: &mut serde_json::Value, lanes: &[String], tips: &[(Pk, u64)], mint: Pk) {
+        let mut j = serde_json::json!({"sp": self.prof.as_ref().map_or(sp::BASE, |p| p.name.as_str()), "sp_cell": self.cell});
+        if let Some(p) = &self.prof {
+            j["sp_file"] = format!("{:016x}", self.file).into();
+            j["intent"] = 0.into(); j["copy"] = 0.into(); j["shape"] = "v3".into(); j["cu_limit"] = p.cu_limit.into(); j["cu_price"] = p.copy_price(0, 0).into();
+            j["tip"] = tips.iter().map(|t| t.1).sum::<u64>().into(); j["tip_acct"] = tips.first().map_or(serde_json::Value::Null, |t| b58(&t.0).into());
+            j["tip_accts"] = tips.iter().map(|t| serde_json::json!([b58(&t.0), t.1])).collect::<Vec<_>>().into(); j["lane"] = lanes.join("+").into();
+        }
+        if let serde_json::Value::Object(m) = &j { for (k, v) in m { fj[k] = v.clone(); } }
+        let key = self.key();
+        super::pslive::pssend63::CNT.add(&key, super::pslive::pssend63::C_TRIES, 1);
+        super::pslive::pssend63::react_note(mint, key, j);
+    }
+}
+/// THE REACTIVE RESOLVE (pure but for `paths`): arm `arm`'s profile for `mint` in snapshot `s`. None = base (today's buy; no A/B)
+pub fn reactive_in(s: &SendState, arm: ArmK, mint: &Pk, paths: &[Arc<send::Path>]) -> Option<React63> {
+    if s.all_base() { return None; }
+    match resolve(s, arm, mint) {
+        Some((p, cell)) => {
+            // every lane built (the file was checked against the run's built lanes; a missing one: today's buy, never a part fan)
+            let fan: Option<Vec<Arc<send::Path>>> = p.lanes.iter().map(|l| paths.iter().find(|x| x.name == l.lane).cloned()).collect();
+            fan.map(|f| React63 { arm, prof: Some(p), cell, file: s.file.id, fan: Some(f) })
+        }
+        None => cell_of(s, arm, mint).map(|c| React63 { arm, prof: None, cell: Some(c), file: s.file.id, fan: None }),
+    }
+}
+/// a run's: the published snapshot, the built paths
+pub fn reactive_for(arm: ArmK, mint: &Pk) -> Option<React63> {
+    if SNAP_VER.load(Ordering::Acquire) == 0 { return None; }
+    let s = snapshot();
+    if s.all_base() { return None; }
+    reactive_in(&s, arm, mint, ALL_PATHS.get().map_or(&[][..], |p| &p.list[..]))
 }
 
 // ---- the snapshot a run publishes (one lock-free version load per try for a reader that caches it) ------------------------------
@@ -179,7 +234,7 @@ impl SendCtl {
 
     /// the run's lanes from its [[send]] entries: enabled = enabled in the TOML and built (`built(name)`); "-ps" names are pre-send
     pub fn lanes_of(sends: &[arbx::config::SendPath], built: impl Fn(&str) -> bool) -> Vec<LaneInfo> {
-        sends.iter().map(|s| LaneInfo::of(&s.name, s.enabled && built(&s.name), s.kind.min_tip())).collect()
+        sends.iter().map(|s| LaneInfo::of_kind(&s.name, s.enabled && built(&s.name), s.kind.min_tip(), &kind_name(s.kind))).collect()
     }
 
     /// an arm's assignment in force
@@ -316,7 +371,8 @@ impl SendCtl {
             self.note_hist(&what);
             out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip63": obj(&now_s), "was": {"dip63": obj(&was)}, "path": ctl_path, "t": now}),
                 line: format!("  PRESEND LIVE LEDGER MODES dip63: {what} ({ctl_path}){}{}", if arms.is_empty() { String::new() } else { format!(" | {}", arms.join("; ")) },
-                    if WIRED || arms.is_empty() { "" } else { " [dip63 part 1: no sender reads the profiles yet: every arm still sends on its dip62s path]" }) });
+                    if arms.is_empty() { "" } else if WIRED { " [LIVE: a pre-send window takes its profile when the sender first sees it and keeps it to its end; a reactive buy takes it at its fire]" }
+                    else { " [dip63 part 1: no sender reads the profiles yet: every arm still sends on its dip62s path]" }) });
         }
         // the snapshot (only when it moved)
         let moved = self.file.id != was_id || installed || (0..NARMS).any(|i| self.assign(i) != was_assign[i]);
@@ -334,6 +390,7 @@ impl SendCtl {
         let mut rf = Vec::new();
         let ok = |i: usize, n: &str| -> std::result::Result<(), String> {
             if n == sp::BASE { return Ok(()); }
+            if i == ArmK::Wf1 as usize { return Err(format!("WF1 builds its own transaction (its guard first with the watched-wallet slices, v1 / legacy format): dip63 gives WF1 no send profile; send_wf1 takes only \"base\" (not \"{n}\")")); }
             let Some(p) = f.get(n) else { return Err(format!("no profile \"{n}\" in the profile file {} (id {})", self.path, &f.id_hex()[..8])) };
             let want = if reactive(i) { Use::Reactive } else { Use::Presend };
             if p.use_ != want { return Err(format!("profile \"{n}\" is a {} profile; send_{} takes {} profiles", p.use_.s(), ARMS[i], want.s())); }
@@ -373,16 +430,26 @@ impl SendCtl {
         let held: Vec<&str> = (0..NARMS).filter(|i| self.held_one[*i] || self.held_ab[*i]).map(|i| ARMS[i]).collect();
         format!(" | SEND dip63: profiles {} id {}{} | arms {}{}{}", self.file.profiles.len(), &self.file.id_hex()[..8], self.file_err.as_ref().map(|e| format!(" (last file REFUSED: {e})")).unwrap_or_default(),
             if arms.is_empty() { "all base".to_string() } else { arms.join(", ") }, if held.is_empty() { String::new() } else { format!(" | HELD {}", held.join(", ")) },
-            if WIRED { "" } else { " (not wired: dip63 part 1)" })
+            if WIRED { "" } else { " (not wired: dip63 part 1)" }) + &cnt_part()
     }
     /// run_end's part (None until a send key was in the control file or profiles were loaded)
     pub fn json(&self) -> Option<serde_json::Value> {
         (self.used || !self.file.profiles.is_empty()).then(|| serde_json::json!({"path": self.path, "id": self.file.id_hex(), "names": self.file.names(),
             "assign": serde_json::Value::Object((0..NARMS).map(|i| (ARMS[i].to_string(), self.assign(i).json())).collect()),
             "held": (0..NARMS).filter(|i| self.held_one[*i] || self.held_ab[*i]).map(|i| ARMS[i]).collect::<Vec<_>>(), "loads": self.loads, "file_errors": self.file_errors,
-            "file_err": self.file_err, "ctl_changes": self.ctl_changes, "ctl_errors": self.ctl_errors, "hist": self.hist, "wired": WIRED}))
+            "file_err": self.file_err, "ctl_changes": self.ctl_changes, "ctl_errors": self.ctl_errors, "hist": self.hist, "wired": WIRED,
+            "counts": super::pslive::pssend63::CNT.json()}))
     }
 }
+
+/// dip63 part 2: the run's per arm x profile / cell counts (pre-send tries and reactive fires; "" before any)
+fn cnt_part() -> String {
+    let c = &super::pslive::pssend63::CNT;
+    if c.is_empty() { String::new() } else { format!(" | tries/rate_skip/landed/fills {}", c.line()) }
+}
+
+/// a [[send]] kind's TOML name ("helius", "jito-bundle", "0slot", ...)
+pub fn kind_name(k: arbx::config::SendKind) -> String { serde_json::to_value(k).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default() }
 
 fn held_out(key: &str, val: &str, path: &str, now: u64) -> Out {
     Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": key, "err": "held", "kept": sp::BASE, "path": path, "dip63": true, "t": now}),
@@ -470,7 +537,7 @@ mod tests {
         let o = t.keys(r#"{"send_t2": "lean12", "send_pf1_ab": ["pf1_base", "lean12"]}"#);
         assert_eq!(t.s.assign(0), Assign::One("lean12".into()));
         let l = T::lines(&o);
-        assert!(l.len() == 1 && l[0].contains("send_t2 \"base\" -> \"lean12\" (ctl.json) | t2 lean12 (lean, k 12 = 12x1, 3 lane(s))") && l[0].contains("no sender reads the profiles yet"), "{l:?}");
+        assert!(l.len() == 1 && l[0].contains("send_t2 \"base\" -> \"lean12\" (ctl.json) | t2 lean12 (lean, k 12 = 12x1, 3 lane(s))") && l[0].contains("[LIVE: a pre-send window takes its profile when the sender first sees it"), "{l:?}");
         assert_eq!(o[0].rec["dip63"], serde_json::json!({"send_t2": "lean12"}));
         assert_eq!(o[0].rec["was"], serde_json::json!({"dip63": {"send_t2": "base"}}));
         // removing the key releases the A/B's hold too
@@ -532,21 +599,21 @@ mod tests {
         let mut cells = [0u32; 2];
         for id in 0..2000u64 {
             let k = id.to_le_bytes();
-            let c = cell_of(&s, 0, &k).unwrap();
+            let c = cell_of(&s, 0usize, &k).unwrap();
             assert_eq!(c, sp::ab_cell(&k, 2), "stable: the hash of the key");
             cells[c] += 1;
-            match resolve(&s, 0, &k) { None => assert_eq!(c, 0, "cell 0 = base"), Some((p, cell)) => { assert_eq!((p.name.as_str(), cell), ("lean12", Some(1))); } }
+            match resolve(&s, 0usize, &k) { None => assert_eq!(c, 0, "cell 0 = base"), Some((p, cell)) => { assert_eq!((p.name.as_str(), cell), ("lean12", Some(1))); } }
         }
         assert!(cells.iter().all(|n| *n > 900), "{cells:?}");
-        let (p, cell) = resolve(&s, 10, b"mint").unwrap();
+        let (p, cell) = resolve(&s, 10usize, b"mint").unwrap();
         assert_eq!((p.name.as_str(), cell, p.use_), ("react1", None, Use::Reactive));
-        assert!(resolve(&s, 1, b"x").is_none() && cell_of(&s, 1, b"x").is_none());
+        assert!(resolve(&s, 1usize, b"x").is_none() && cell_of(&s, 1usize, b"x").is_none());
         // the A/B removed: the single key applies
         t.keys(r#"{"send_t2": "pf1_base", "send_regular": "react1"}"#);
         assert_eq!(t.s.assign(0), Assign::One("pf1_base".into()));
         assert!(t.s.line().contains("arms t2 pf1_base, regular react1"), "{}", t.s.line());
         let j = t.s.json().unwrap();
-        assert_eq!((j["assign"]["t2"].clone(), j["assign"]["rearm"].clone(), j["wired"].clone()), (serde_json::json!("pf1_base"), serde_json::json!("base"), serde_json::json!(false)));
+        assert_eq!((j["assign"]["t2"].clone(), j["assign"]["rearm"].clone(), j["wired"].clone()), (serde_json::json!("pf1_base"), serde_json::json!("base"), serde_json::json!(true)));
         assert!(t.s.snap.version >= 3);
     }
 
@@ -593,8 +660,31 @@ mod tests {
                          toml_of("name = \"0slot-ps\"\nkind = \"0slot\"\nurl = \"http://x\"\nenabled = false\n"),
                          toml_of("name = \"nozomi\"\nkind = \"nozomi\"\nurl = \"http://x\"\n")];
         let l = SendCtl::lanes_of(&sends, |n| n != "nozomi");
-        assert_eq!(l, vec![LaneInfo { name: "flashblock-ps".into(), ps: true, enabled: true, min_tip: 100_000 }, LaneInfo { name: "0slot-ps".into(), ps: true, enabled: false, min_tip: 1_000_000 },
-                           LaneInfo { name: "nozomi".into(), ps: false, enabled: false, min_tip: 1_000_000 }]);
+        assert_eq!(l, vec![LaneInfo { name: "flashblock-ps".into(), ps: true, enabled: true, min_tip: 100_000, kind: "flash-block".into() },
+                           LaneInfo { name: "0slot-ps".into(), ps: true, enabled: false, min_tip: 1_000_000, kind: "0slot".into() },
+                           LaneInfo { name: "nozomi".into(), ps: false, enabled: false, min_tip: 1_000_000, kind: "nozomi".into() }]);
+        // dip63 part 2: the kind's TOML name (a bundle kind is refused in any profile: sendprof)
+        assert_eq!((kind_name(arbx::config::SendKind::JitoBundle), kind_name(arbx::config::SendKind::HarmonicBundle)), ("jito-bundle".to_string(), "harmonic-bundle".to_string()));
         assert_eq!((arm_ix("pf1"), arm_ix("x"), reactive(10), reactive(11), reactive(0)), (Some(9), None, true, true, false));
+        // dip63 part 2: ArmK is ARMS' order
+        for (i, a) in ArmK::ALL.iter().enumerate() { assert_eq!((*a as usize, a.name(), ArmK::of(i)), (i, ARMS[i], Some(*a))); }
+    }
+
+    /// dip63 part 2: WF1 builds its own transaction: "send_wf1" / "send_wf1_ab" take only "base" (a profile is REFUSED, the old value
+    /// stays); resolve takes an ArmK like an index
+    #[test]
+    fn sendctl_wf1_base_only_and_armk() {
+        let mut t = T::new();
+        t.keys("{}");
+        let o = t.keys(r#"{"send_wf1": "lean12", "send_t2": "lean12"}"#);
+        let l = T::lines(&o);
+        assert!(l.iter().any(|x| x.contains("\"send_wf1\" REFUSED (WF1 builds its own transaction") && x.ends_with("the old value stays")), "{l:?}");
+        assert_eq!((t.s.assign(ArmK::Wf1 as usize), t.s.assign(ArmK::T2 as usize)), (Assign::Base, Assign::One("lean12".into())));
+        let o = t.keys(r#"{"send_wf1_ab": ["base", "lean12"], "send_t2": "lean12"}"#);
+        assert!(T::lines(&o).iter().any(|x| x.contains("\"send_wf1_ab\" REFUSED (WF1 builds")), "{:?}", T::lines(&o));
+        assert!(t.keys(r#"{"send_wf1": "base", "send_t2": "lean12"}"#).is_empty(), "base is fine");
+        let s = t.s.snap.clone();
+        assert_eq!(resolve(&s, ArmK::T2, b"w").map(|x| x.0.name.clone()), Some("lean12".into()));
+        assert!(resolve(&s, ArmK::Wf1, b"w").is_none() && resolve(&s, ArmK::Pf1, b"w").is_none());
     }
 }
