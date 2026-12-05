@@ -190,8 +190,16 @@ impl Core {
 
     // ---------------------------------------------------------------- output
 
-    fn event(&mut self, t: u64, v: Value) {
-        let line = v.to_string();
+    /// one journal line: `ev` and `t` first (for grep and for readers that skip kinds), the other fields in name order
+    fn event(&mut self, t: u64, mut v: Value) {
+        let line = match v.as_object_mut() {
+            Some(o) => {
+                let (ev, tt) = (o.remove("ev").unwrap_or(Value::Null), o.remove("t").unwrap_or(Value::Null));
+                let rest = Value::Object(std::mem::take(o)).to_string();
+                if rest.len() > 2 { format!("{{\"ev\":{ev},\"t\":{tt},{}", &rest[1..]) } else { format!("{{\"ev\":{ev},\"t\":{tt}}}") }
+            }
+            None => v.to_string(),
+        };
         if !self.ev.line(t, &line) { self.counts.faults += 1; }
     }
 

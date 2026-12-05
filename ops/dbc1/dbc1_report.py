@@ -74,8 +74,8 @@ def load_journal(d, t_from, t_to):
     files = sorted(glob.glob(os.path.join(d, "dbc1_events_*.jsonl")))
     for f in files:
         for line in open(f):
-            head = line[:24]
-            if '"pooltx_exec"' in head or '"track_end"' in head or '"cfg_rx"' in head:
+            head = line[:26]
+            if head.startswith('{"ev":"pooltx_exec"') or head.startswith('{"ev":"track_end"') or head.startswith('{"ev":"cfg_rx"'):
                 continue
             try:
                 e = json.loads(line)
