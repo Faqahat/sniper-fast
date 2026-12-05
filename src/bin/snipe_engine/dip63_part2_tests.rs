@@ -181,7 +181,9 @@ async fn dip63_sender_profile_plan_rate_and_lean() {
     let (before, after): (Vec<&serde_json::Value>, Vec<&serde_json::Value>) = dx.iter().partition(|r| r["shape"] == "v3");
     assert!(before.len() >= 4 && after.len() >= 4, "v3 then lean: {} / {}", before.len(), after.len());
     assert!(before.iter().all(|r| r["marker"] == true && r["kind"] == "devx" && r["predl7"]["check"].is_string()), "{}", before[0]);
-    assert!(after.iter().all(|r| r["shape"] == "lean" && r.get("marker").is_none() && r["cu_limit"] == 60_000));
+    // dip63 part 5: the v3 + marker tries carry the ATA creates: the run's CU limit (110,000), never the lean profile's 60,000
+    assert!(before.iter().all(|r| r["cu_limit"] == 110_000 && r["cu"] == 110_000), "{}", before[0]);
+    assert!(after.iter().all(|r| r["shape"] == "lean" && r.get("marker").is_none() && r["cu_limit"] == 60_000 && r["cu"] == 60_000));
     let last_v3 = before.iter().map(|r| r["t"].as_u64().unwrap()).max().unwrap();
     assert!(after.iter().all(|r| r["t"].as_u64().unwrap() > last_v3), "no v3 try after the first lean one");
     assert!(after[0]["bytes"].as_u64() < before[0]["bytes"].as_u64(), "the lean try has no ATA creates: {} vs {}", after[0]["bytes"], before[0]["bytes"]);
@@ -263,6 +265,69 @@ async fn dip63_profile_copies_all_distinct() {
     let sigs: std::collections::HashSet<&str> = t.iter().map(|r| r["sig"].as_str().unwrap()).collect();
     assert_eq!((prices.len(), sigs.len()), (36, 36), "every copy its own price and its own message");
     assert_eq!(sh.sp63.cnt.get("t2/c312", C_TRIES), 36);
+}
+
+/// PART 5 (THE SIMULATION, SIMULATION.md): A LEAN WINDOW'S V3-SHAPED TRIES TAKE THE RUN'S CU LIMIT. On mainnet a v3 try with the marker
+/// set (the ATA creates inside) used 79,337 CU filled and ran out of compute at the buy under the lean profile's 60,000
+/// (ProgramFailedToComplete): before the setup landed (v3 + marker) and after a failed / unseen setup (plain v3) a lean window's tries go
+/// at max(the profile's cu_limit, --presend-live-cu-limit); its lean tries keep the profile's 60,000 (51.8k used filled). Deterministic:
+/// send_intent driven directly in each lean-cell state; the tx's own SetComputeUnitLimit checked through copy_ixs, as send_intent calls it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip63_lean_window_v3_tries_take_the_run_cu_limit() {
+    let _g = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let paths = test_paths().await;
+    let lanes = lanes_of(&paths);
+    let mut cfg = gold::gold_cfg();
+    cfg.dry = true;
+    cfg.max_per_sec = 1_000;
+    cfg.path_max_per_sec = 1_000;
+    assert_eq!(cfg.cu_limit, 110_000, "r123's --presend-live-cu-limit");
+    let key = SigningKey::from_bytes(&[0x65; 32]);
+    let user = key.verifying_key().to_bytes();
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
+    routes.insert("default".into(), paths.list.iter().filter(|p| p.name.ends_with("-ps")).map(|p| RouteP { path: p.clone(), fast: None, bucket: send::TokenBucket::new(1_000.0, 250) }).collect());
+    let (p, _atx, orx) = PsLive::for_test(cfg.clone(), user);
+    let sc = SCfg { cfg, user, key, guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None };
+    *p.sh.sp63.over.lock().unwrap() = Some(snap(&lanes, &[(ArmK::T2, one("lean6"))], 1));
+    let sh = p.sh.clone();
+    *BLOCKHASH_CACHE.lock().unwrap() = Some((BH, Instant::now(), 1_000));
+    let mut s63 = Snd63::new(&sc);
+    s63.sync(&sh);
+    s63.begin();
+    s63.end(&sh);
+    let now = arbx::fast::mono_ns();
+    let mut w = gold::gold_win(941, false, None, 0);
+    w.st_ns = now; w.stop_ns = now + 10_000_000_000; w.en_slot = SLOT + 10;
+    s63.begin();
+    assert!(s63.see(&w, &sh), "a lean window: its setup is due");
+    let cell = sh.sp63.lean.lock().unwrap().get(&941).cloned().unwrap();
+    let (out, atx) = (p.out.clone(), crossbeam_channel::unbounded::<Att>().0);
+    let mut global = send::TokenBucket::new(1_000.0, 250);
+    let (mut body, mut req, mut warned) = (Vec::new(), Vec::new(), FxHashMap::default());
+    let mut recs: Vec<serde_json::Value> = Vec::new();
+    // one intent (2 copies) per lean-cell state: WAIT (v3 + marker), OFF (plain v3: the setup failed / unseen), ON (lean)
+    for (st, slot) in [(LEAN_WAIT, SLOT), (LEAN_OFF, SLOT + 1), (LEAN_ON, SLOT + 2)] {
+        cell.st.store(st, Ordering::Release);
+        let x = Ix63 { w: &w, slot, now: arbx::fast::mono_ns(), t0: now, leader: "L", client: "AgaveBam", lim: None, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None,
+            lead61: false, p61_i: 0 };
+        send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
+        rx_recs(&orx, &mut recs);
+    }
+    *BLOCKHASH_CACHE.lock().unwrap() = None;
+    let t: Vec<&serde_json::Value> = recs.iter().filter(|r| r["ev"] == "presend_attempt" && r["w"] == 941).collect();
+    assert_eq!(t.len(), 6, "2 copies x 3 states (not sent: {:?})", sh.skips.lock().unwrap());
+    for r in &t[..2] { assert_eq!((r["shape"].as_str(), r["marker"].as_bool(), r["cu_limit"].as_u64(), r["cu"].as_u64()), (Some("v3"), Some(true), Some(110_000), Some(110_000)), "WAIT: {r}"); }
+    for r in &t[2..4] { assert_eq!((r["shape"].as_str(), r.get("marker").is_none(), r["cu_limit"].as_u64(), r["cu"].as_u64()), (Some("v3"), true, Some(110_000), Some(110_000)), "OFF: {r}"); }
+    for r in &t[4..] { assert_eq!((r["shape"].as_str(), r.get("marker").is_none(), r["cu_limit"].as_u64(), r["cu"].as_u64()), (Some("lean"), true, Some(60_000), Some(60_000)), "ON: {r}"); }
+    // the pure rule, and the instruction itself: copy_ixs at v3_cu's value puts it in the tx's SetComputeUnitLimit
+    let f = arbx::sendprof::parse(PROFILES.as_bytes(), &lanes).unwrap();
+    let (lean6, carp) = (f.get("lean6").unwrap().clone(), f.get("carp2").unwrap().clone());
+    assert_eq!((v3_cu(&lean6, 110_000), v3_cu(&lean6, 50_000), v3_cu(&carp, 110_000)), (110_000, 60_000, 80_000), "a lean profile: max(its own, the run's); a v3 profile: its own");
+    let g = guard_ix_enc(GuardEnc { disc: 15, op: 5, acct: false }, SLOT + 1);
+    let (vm, _, _) = copy_ixs(user, &w, 7, v3_cu(&lean6, 110_000), 90_000, g.clone(), None, None, false, true);
+    assert_eq!(vm[0].data, build::cu_limit_ix(110_000).data);
+    let (ln, _, _) = copy_ixs(user, &w, 7, lean6.cu_limit, 90_000, g, None, None, true, false);
+    assert_eq!(ln[0].data, build::cu_limit_ix(60_000).data);
 }
 
 /// THE RATE RULE's pure parts: the reserve (half of the lane's and the global bucket's burst, half of the lane's [[send]] budget) and

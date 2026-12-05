@@ -37,8 +37,8 @@ use arbx::sendprof::{self as spf, Profile, Shape};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicU8;
 
-/// the setup tx's CU limit (two idempotent ATA creates + the guard)
-pub const SETUP_CU: u32 = 60_000;
+/// the setup tx's CU limit (two idempotent ATA creates + the guard): presend_lean's (part 5 moved the setup's composition there)
+pub const SETUP_CU: u32 = plean::SETUP_CU;
 /// the setup tx's slot deadline: valid through its send slot + SETUP_DL (a late setup can never re-open a closed account)
 pub const SETUP_DL: u64 = 8;
 /// a transaction's base fee (one signature)
@@ -293,11 +293,8 @@ pub fn pick(n: usize, i0: usize, mut take: impl FnMut(usize) -> std::result::Res
 }
 
 /// a v3 try of a lean window before its setup landed: the marker set (Approve to MARKER) right after the buy, the tip / limit after it
-pub fn mark_v3(ixs: &mut Vec<build::Ix>, roles: &mut pl::Roles, ata: Pk, user: Pk) {
-    let Some(b) = roles.buy else { return };
-    ixs.insert(b as usize + 1, plean::marker_set_ix(ata, user, *pda::TOKEN_2022));
-    if let Some(t) = roles.tip.as_mut() { if *t > b { *t += 1; } }
-}
+/// (presend_lean::mark_v3: part 5 moved the body to the lib unchanged, for the simulation bin dip63_sim)
+pub fn mark_v3(ixs: &mut Vec<build::Ix>, roles: &mut pl::Roles, ata: Pk, user: Pk) { plean::mark_v3(ixs, roles, ata, user) }
 
 /// a landed lean try's result in the base vocabulary (the per-path tables, the land record's "res"): marker check -> "ata_exists"
 /// (= already filled, as a v3 try's ATA create), the holder check -> PD7's own words, the Approve -> "lean_marker_set"
@@ -328,13 +325,14 @@ pub(super) fn copy_ixs(user: Pk, w: &SWin, min_out: u64, cu_limit: u32, price: u
     (ixs, roles, None)
 }
 
+/// dip63 part 5: the CU limit of a profile window's V3-SHAPED try (pure): a LEAN profile's v3 tries (its window before the setup landed, or
+/// after a failed / unseen setup) carry today's ATA creates (79.3k CU filled in simulation vs the lean try's 51.8k): at least `run_cu` (the
+/// run's --presend-live-cu-limit), so they can fill; a v3 profile keeps its own cu_limit (the owner's number)
+pub fn v3_cu(p: &Profile, run_cu: u32) -> u32 { if p.shape == Shape::Lean { p.cu_limit.max(run_cu) } else { p.cu_limit } }
+
 /// the setup tx (pure): CU limit SETUP_CU, CU price `price`, the slot deadline guard, the two idempotent creates, the lane's tip last
-pub fn setup_tx_ixs(user: Pk, mint: Pk, price: u64, guard: build::Ix, tip: Option<(Pk, u64)>) -> Vec<build::Ix> {
-    let mut v = vec![build::cu_limit_ix(SETUP_CU), build::cu_price_ix(price), guard];
-    v.extend(plean::setup_ixs(user, mint, *pda::TOKEN_2022));
-    if let Some((to, l)) = tip { v.push(build::transfer_ix(user, to, l)); }
-    v
-}
+/// (presend_lean::setup_tx_ixs: part 5 moved the body to the lib unchanged, for the simulation bin dip63_sim)
+pub fn setup_tx_ixs(user: Pk, mint: Pk, price: u64, guard: build::Ix, tip: Option<(Pk, u64)>) -> Vec<build::Ix> { plean::setup_tx_ixs(user, mint, price, guard, tip) }
 /// a landed tx's fee (one signature, `cu_limit` x `price` micro-lamports, rounded up)
 pub fn fee_of(cu_limit: u32, price: u64) -> u64 { BASE_FEE + (cu_limit as u64 * price).div_ceil(1_000_000) }
 
@@ -449,6 +447,10 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     let nofloors = psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_FLOORS, w.id);
     let ll = p.loaded_data_limit.or_else(speed16::loaded_limit);
     let nl = p.lanes.len();
+    // dip63 part 5 (the simulation, SIMULATION.md): a lean window's v3 tries (before its setup landed: v3 + marker; after a failed / unseen
+    // setup: plain v3) carry the ATA creates: 79.3k CU filled in simulation, so at the lean profile's own 60,000 every one ran out of compute
+    // at the buy (ProgramFailedToComplete, measured): they take the run's pre-send CU limit when it is larger (v3_cu)
+    let cu_lim = if lean_on { p.cu_limit } else { v3_cu(&p, sc.cfg.cu_limit) };
     for c in 0..p.copies {
         let t1c = arbx::fast::mono_ns();
         let Some(spw) = s63.wins.get_mut(&w.id) else { return };
@@ -478,7 +480,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let tip = r.path.tip(0).map(|(acct, l)| (acct, lane.tip.unwrap_or(l)));
         let lr: std::cell::Cell<Option<plean::LeanRoles>> = std::cell::Cell::new(None);
         let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()), w.id, w.rearm, nofloors, &w.g43, x.t0, sc.user, deadline, bh, band_live,
-            |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, p.cu_limit, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
+            |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
         let (ixs, roles) = (&gt.ixs, gt.roles);
         if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && !pshm1::has_check(ixs, w.pd7.as_ref().and_then(|x| x.hold).map(|h| h.0)) { skip_w(sh, w, "hm1_no_check"); continue; }
         let raw = match build::compile_v0(sc.user, ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skip_w(sh, w, "build_error"); warn_once(out, warned, "sp_build", &e); continue; } };
@@ -491,7 +493,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let t_send = arbx::feeds::clock::now_ns();
         let t1 = arbx::fast::mono_ns();
         let shape = if lean_on { Shape::Lean } else { Shape::V3 };
-        let st = Arc::new(SpTry { arm, sp: name.clone(), cell, file, intent: j, copy: c, shape, cu_limit: p.cu_limit, cu_price: price, tip: tip.map_or(0, |t| t.1), tip_acct: tip.map(|t| t.0),
+        let st = Arc::new(SpTry { arm, sp: name.clone(), cell, file, intent: j, copy: c, shape, cu_limit: cu_lim, cu_price: price, tip: tip.map_or(0, |t| t.1), tip_acct: tip.map(|t| t.0),
             lane: r.path.name.clone(), base: false, setup: false, marker: marker && !lean_on, lean: lr.get() });
         let x46 = psprobe46::X46 { probe: None, ab: x.ab46, spend: w.spend, fr: w.fr, sv: w.vsol, st: w.vtok, min: min_out };
         let mut a = Att { sp: Some(st.clone()), w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: x.client.to_string(), slot, deadline, lim, min_out,
@@ -509,7 +511,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         sh.build_us.lock().unwrap().add(((t1 - t1c) as f64 / 1e3) as f32);
         let mut rec = serde_json::json!({"ev": "presend_attempt", "w": a.w, "n": a.n, "mint": b58(&a.mint), "sig": bs58::encode(&a.sig).into_string(), "tag": seq,
             "path": a.path, "client": a.client, "leader": x.leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": deadline, "en_slot": w.en_slot,
-            "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": lim, "min_out": min_out, "spend": w.spend, "tip": a.tip, "cu": p.cu_limit, "cu_price": price,
+            "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": lim, "min_out": min_out, "spend": w.spend, "tip": a.tip, "cu": cu_lim, "cu_price": price,
             "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t1c) as f64 / 1e3, "write_us": (t2 - t1) as f64 / 1e3,
             "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len()});
         kind_rec(&mut rec, w, slot, deadline, x.lead61, x.p61_i);

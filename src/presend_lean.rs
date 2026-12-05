@@ -102,6 +102,27 @@ pub fn lean_attempt_ixs(user: Pk, l: &Launch, spend: u64, min_out: u64, cu_limit
     (v, LeanRoles { guard: guard_i, marker, hold: hold_i, buy, set, tip: tip_i, ll: ll_i })
 }
 
+/// the setup tx's CU limit (two idempotent ATA creates + the guard + the tip; part 5: measured in simulation, SIMULATION.md)
+pub const SETUP_CU: u32 = 60_000;
+
+/// THE SETUP TX (pure; the engine's sender builds exactly this: pssend63::send_setup): CU limit SETUP_CU, CU price `price`, the slot
+/// deadline guard, the two idempotent creates (setup_ixs), the lane's tip last. (dip63 part 5: moved here from pssend63 unchanged, so
+/// the read-only simulation bin dip63_sim builds the engine's own composition.)
+pub fn setup_tx_ixs(user: Pk, mint: Pk, price: u64, guard: Ix, tip: Option<(Pk, u64)>) -> Vec<Ix> {
+    let mut v = vec![build::cu_limit_ix(SETUP_CU), build::cu_price_ix(price), guard];
+    v.extend(setup_ixs(user, mint, *pda::TOKEN_2022));
+    if let Some((to, l)) = tip { v.push(build::transfer_ix(user, to, l)); }
+    v
+}
+
+/// a v3 try of a lean window before its setup landed (pure; pssend63::copy_ixs): the marker set (Approve to MARKER) right after the
+/// buy, the tip / limit after it. (dip63 part 5: moved here from pssend63 unchanged.)
+pub fn mark_v3(ixs: &mut Vec<Ix>, roles: &mut pl::Roles, ata: Pk, user: Pk) {
+    let Some(b) = roles.buy else { return };
+    ixs.insert(b as usize + 1, marker_set_ix(ata, user, *pda::TOKEN_2022));
+    if let Some(t) = roles.tip.as_mut() { if *t > b { *t += 1; } }
+}
+
 /// a landed lean try's result from its tx error (rec::tx_error text, as presend_live::classify): "ok", "deadline", "filled" (the
 /// marker check failed: the window already filled), "holder" (the arm's own guard failed), "6042" / "buy_<code>" (the buy), "marker_set"
 /// (the Approve failed), "other"
