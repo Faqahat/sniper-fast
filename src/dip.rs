@@ -244,7 +244,31 @@ fn trade_event(raw: &[u8]) -> Option<TradeEvent> {
     let u = |o: usize| u64::from_le_bytes(raw[o..o + 8].try_into().unwrap());
     let pk = |o: usize| -> Pk { raw[o..o + 32].try_into().unwrap() };
     let (fbps, cbps) = if raw.len() >= 217 { (u(161), u(209)) } else { (0, 0) };
+    // dip64 (one relaxed load; nothing kept unless the MH2 arm turned it on): the event's real SOL reserve, by the pool it left
+    if RSOL_ON.load(std::sync::atomic::Ordering::Relaxed) && raw.len() >= 121 { rsol_note(u64::from_le_bytes(raw[8..16].try_into().unwrap()), u(97), u(105), u(113)); }
     Some(TradeEvent { mint: pk(8), sol: u(40), tok: u(48), buy: raw[56] == 1, user: pk(57), vsol: u(97), vtok: u(105), fbps, cbps })
+}
+
+// ---- dip64: THE REAL SOL RESERVE of a pump TradeEvent (offset 113), a SIDE CHANNEL for the Mayhem arm MH2-R. The agent's trade is
+// floor(R x (10000 - b) / 10000) SOL of the curve's REAL SOL R (src/mh1.rs), so predicting a sell needs R exactly; `TradeEvent` does
+// not carry it (140 constructors would change), and a book that keeps R by the trades' SOL alone is wrong for ever after one missed
+// trade. OFF until `rsol_on()`; then every decoded event notes (mint's first 8 bytes, post virtual SOL, post virtual tokens) -> R,
+// bounded (the oldest go past RSOL_MAX); the reader takes it by the same key from the event it is handling.
+static RSOL_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+type RsolMap = (rustc_hash::FxHashMap<(u64, u64, u64), u64>, std::collections::VecDeque<(u64, u64, u64)>);
+static RSOL: std::sync::LazyLock<std::sync::Mutex<RsolMap>> = std::sync::LazyLock::new(Default::default);
+pub const RSOL_MAX: usize = 16_384;
+pub fn rsol_on() { RSOL_ON.store(true, std::sync::atomic::Ordering::Relaxed); }
+fn rsol_note(m8: u64, vsol: u64, vtok: u64, rsol: u64) {
+    let mut g = RSOL.lock().unwrap_or_else(|e| e.into_inner());
+    let (m, o) = &mut *g;
+    if m.insert((m8, vsol, vtok), rsol).is_none() { o.push_back((m8, vsol, vtok)); }
+    while o.len() > RSOL_MAX { if let Some(k) = o.pop_front() { m.remove(&k); } }
+}
+/// the real SOL reserve after the trade `e` (None: the side channel is off, or the event went past the bound)
+pub fn rsol_of(e: &TradeEvent) -> Option<u64> {
+    if !RSOL_ON.load(std::sync::atomic::Ordering::Relaxed) { return None; }
+    RSOL.lock().unwrap_or_else(|e| e.into_inner()).0.get(&(u64::from_le_bytes(e.mint[..8].try_into().unwrap()), e.vsol, e.vtok)).copied()
 }
 
 /// pump's CreateEvent (Anchor `sha256("event:CreateEvent")[..8]`): name, symbol, uri (u32-prefixed strings), then mint,

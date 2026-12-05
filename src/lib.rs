@@ -63,6 +63,8 @@ pub mod gbt;
 pub mod pf1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
+// dip64 MH2-R: the reactive Mayhem arm, the rule (pure; the engine wrapper is src/bin/snipe_engine/mh2arm.rs; src/bin/mh2_replay.rs)
+pub mod mh2;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
 pub mod mh1_ix;
 /// dip56: per-token rolling counters for arm rules (WF1 first)
