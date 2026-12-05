@@ -39,6 +39,17 @@ pub use lr1ctl::rz_hook as lr1_rz_hook;
 // dip63: the send profile keys ("send_profiles", "send_<arm>", "send_<arm>_ab") and the snapshot the senders will read (part 1: none does)
 #[path = "sendctl.rs"]
 pub mod sendctl;
+// dip64: the MH2-R arm (reactive Mayhem): its hot keys / HELD / budget latch (mh2ctl.rs), the engine side (mh2arm.rs: the trigger on the
+// agent's sell seen before execution, the copies, the positions, the wallet ledger, the lane probe, the --mh2-only run); the rule:
+// src/mh2.rs. Nothing of it runs while no MH2 key is in the control file
+#[path = "mh2ctl.rs"]
+pub mod mh2ctl;
+#[path = "mh2arm.rs"]
+pub mod mh2arm;
+pub use mh2arm::mh2_only;
+// dip64: --mh2-only (a run that is only the MH2-R arm; every other arm's sending off in code) and --mh2-only-replay (the arm over a tape)
+#[path = "mh2run.rs"]
+pub mod mh2run;
 use std::collections::{HashMap, HashSet};
 use std::io::Write as _;
 
@@ -118,7 +129,9 @@ fn with_var(mut j: serde_json::Value, var: Option<serde_json::Value>) -> serde_j
     j
 }
 
-enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg) }
+enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg),
+    /// dip64: the MH2-R arm's chain work answers
+    Mh2(mh2arm::Up) }
 
 const TXC: f64 = 0.0008;    // the replay's per-tx cost (value math for TP / SL, as the study)
 /// dip15: the run ends this long after the pre-send stop even if its bookkeeping never goes idle (AMS run 17, 10-25: 9 attempts
@@ -619,6 +632,11 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     let mut sendc = sendctl::SendCtl::new(pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()),
         sendctl::SendCtl::lanes_of(&probe.sends, |n| ALL_PATHS.get().is_some_and(|p| p.index(n).is_some())), true);
     send_emit(sendc.check(true), &log);
+    // dip64: the MH2-R arm's hot keys (the same control file; nothing runs until an MH2 key is in it). The first read now (a "probe" /
+    // "live" / lane probe in the file now is HELD); probe / live only in a run that sends WITH the verified on-chain slot guard
+    let mut mh2 = mh2arm::Mh2::new(live, cap_lamports, user, key_arc.clone(), Some(rpc.clone()), Some(path.clone()), Some(log.clone()), Some(mtx.clone()), SLOT_GUARD.get().map(|g| g.0),
+        pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()));
+    mh2.check(true);
     // dip43 A1 FEED-STALL WATCHDOG (ON by default as a line + record; its pre-send pause / dead-man only with their flags: pslive::ps43*)
     let mut stall43 = pslive::ps43_stall::Watch::new(pslive.as_ref().map_or_else(Default::default, |p| p.cfg.c43.stall));
     let mut stall43_at = 0u64;
@@ -654,7 +672,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             let _ = DIP_STOP_WHY.set(why);
         }
         // PRE-SEND LIVE: its positions finish their exit and its attempts resolve before the run ends
-        if stopping && open.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) {
+        // dip64: an MH2 position / fire finishes first (nothing without an MH2 key)
+        if stopping { mh2.stop_new = true; }
+        if stopping && open.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) && mh2.idle() {
             if let Some(p) = pslive.as_ref().filter(|p| !p.idle()) {
                 eprintln!("  PRESEND LIVE: run end {} s after the stop with state left: {} (finish() resolves the attempts as unseen)", PS_END_GRACE.as_secs(), p.not_idle_why());
             }
@@ -707,6 +727,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         if sendc.ctl.is_some() { send_emit(sendc.check(false), &log); }
         // dip64: a position whose curve sells were stopped (6005 / the failed-sell cap): its record (one relaxed load otherwise)
         for (m, st) in sell_stops_take() { log.w(sell_stop_json(&m, &st)); }
+        // dip64: the MH2-R arm's keys (every ~10 s), its timer exits, unseen copies, day / hour, budgets (one compare without a key)
+        mh2.tick(slot_now);
         let wait = pslive.as_ref().and_then(|p| p.next_exit_in()).map_or(Duration::from_millis(500), |d| d.min(Duration::from_millis(500)));
         let ev = if busy {
             // B2 (--dip-busy-poll): the positions' messages first, then the feed channel (spun 1 ms at a time; 500 ms quiet = the timeout)
@@ -721,7 +743,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 }
             }
             if let Some(m) = msg {
-                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } } m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1) }
+                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k) || mh2.holds(k)); } } Msg::Mh2(u) => mh2.on_msg(u), m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1) }
                 continue;
             }
             if closed {
@@ -739,7 +761,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         } else { tokio::select! {
             m = mrx.recv() => {
                 match m {
-                    Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
+                    Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k) || mh2.holds(k)); } }
+                    Some(Msg::Mh2(u)) => mh2.on_msg(u),
                     Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1),
                     None => {}
                 }
@@ -773,6 +796,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 // dip62s: the LR1 part ("" until an LR1 key was in the control file)
                 // dip63: the send profiles' part ("" until a send key / a profile file with profiles)
                 format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
+            // dip64: the MH2-R arm's own line and its mh2_status record (nothing until an MH2 key was in the control file)
+            { let l = mh2.status(); if !l.is_empty() { eprintln!("{l}"); } }
             let cutoff = Duration::from_secs_f64(max_age_s + 300.0);
             toks.retain(|m, t| t.t_created.elapsed() < cutoff || open.contains_key(m));
             if m2.is_some() { m2toks.retain(|m, _| toks.contains_key(m)); }
@@ -861,6 +886,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         }
         // PRE-SEND LIVE: our failed attempts (no pump event, so no ExecInfo) and the feed's slot for the sender
         if let Some(p) = pslive.as_mut() { p.on_arrival(&a, slot_now); }
+        // dip64 MH2-R (one compare while no MH2 key was ever in the control file): the agent's txs seen before execution (the trigger,
+        // the exit), our copies' landings, the Mayhem books. A token another arm holds or has armed is never fired on
+        mh2.on_arrival(&a, &|m| if open.contains_key(m) { Some("reactive_position") } else { pslive.as_ref().and_then(|p| p.blocks_reactive(m)) });
         // SHRED FIRE (dip14): an executed arrival confirms its tx (no longer pending on its tokens); a shred arrival is classified once
         // and its dump decided for every tx index; a pick fires here (live) or is logged (shadow), with the executed path's checks
         if shred.is_some() {
@@ -1222,7 +1250,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         // our fills, its positions' exits
         if let Some(p) = pslive.as_mut() {
             p.reactive_open(open.len());
-            p.on_exec(&a, &x, slot_now, |m| toks.get(m).and_then(|t| t.launch.clone()), &|m| open.contains_key(m), Some(&first_seen));
+            // dip64: a token the MH2-R arm holds or has a fire in flight on counts as taken by a reactive position (false while MH2 is off)
+            p.on_exec(&a, &x, slot_now, |m| toks.get(m).and_then(|t| t.launch.clone()), &|m| open.contains_key(m) || mh2.holds(m), Some(&first_seen));
         }
         // PRE-SEND SHADOW: this tx's creates and trades go in only now, after every IMIT1 decision, send and exit of the tx
         if let Some(ps) = presend.as_mut() {
@@ -1310,6 +1339,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     if let Some(j) = lr1.json() { re["lr1"] = j; eprintln!("=== DIP{}", lr1.line()); }
     // dip63 (only once a send key was in the control file or the profile file had profiles)
     if let Some(j) = sendc.json() { re["send_profiles"] = j; eprintln!("=== DIP{}", sendc.line()); }
+    // dip64 (only once an MH2 key was in the control file)
+    { let l = mh2.status(); if let Some(j) = mh2.finish() { re["mh2"] = j; eprintln!("=== DIP{l}"); } }
     if PL_ON.load(Ordering::Relaxed) { re["profit_lock"] = serde_json::json!({"peak": PL_PEAK.load(Ordering::Relaxed), "floor": PL_FLOOR.load(Ordering::Relaxed)}); }
     if let Some(o) = obs.as_mut() { let j = o.finish(Duration::from_secs(15)); eprintln!("=== DIP OBSERVATORY: {j}"); re["obs"] = j; }
     log.w(re);
@@ -1831,6 +1862,8 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
     match m {
         // PRE-SEND LIVE: routed to the probe by the event loop (never here)
         Msg::Ps(_) => {}
+        // dip64: routed to the MH2-R arm by the event loop (never here)
+        Msg::Mh2(_) => {}
         Msg::Land(mint, l) => {
             let Some(p) = open.get_mut(&mint) else { return };
             log.w(serde_json::json!({"ev": "land_poll", "mint": b58(&mint), "sig": l.sig, "ok": l.ok, "land_slot": l.land_slot, "via": l.via, "err": l.err}));

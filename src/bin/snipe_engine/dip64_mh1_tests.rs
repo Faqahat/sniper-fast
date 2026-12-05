@@ -194,3 +194,17 @@ fn dip64_mh1_loss_cap_from_wallet_deltas() {
     let st = c.p.status();
     assert!(st.contains("wallet ledger -0.01"), "{st}");
 }
+
+/// --mh2-only: THE PRE-SEND SENDER'S GATE refuses every try and setup of every pre-send arm (T2, re-arm, the PD7 family, SPLIT, DX1,
+/// HM1, MH1, BT, WF1, PF1 and the send profiles all pass send_gate before any rate token)
+#[test]
+fn dip64_mh2_only_blocks_the_presend_sender() {
+    let mut c = Ctx::new(&LIVE);
+    let _ = &mut c;
+    assert_ne!(send_gate(&c.p.sh, true, 350_000_000), Some("mh2_only"));
+    super::super::super::mh2arm::MH2_ONLY_TEST.with(|x| x.set(Some(true)));
+    assert_eq!(send_gate(&c.p.sh, true, 350_000_000), Some("mh2_only"));
+    assert_eq!(send_gate(&c.p.sh, false, 1), Some("mh2_only"));
+    super::super::super::mh2arm::MH2_ONLY_TEST.with(|x| x.set(None));
+    assert_ne!(send_gate(&c.p.sh, true, 350_000_000), Some("mh2_only"));
+}

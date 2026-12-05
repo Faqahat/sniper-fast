@@ -2396,6 +2396,8 @@ fn f3_fresh(det: &pl::Detector, mint: &Pk, user: &Pk, not: &Pk, slot: u64) -> (f
 /// spend: a re-arm window's size) + 0.03 SOL + what is reserved. The sender's own order (dip25's code, moved here unchanged)
 #[inline]
 fn send_gate(sh: &Shared, one_position: bool, spend: u64) -> Option<&'static str> {
+    // dip64 --mh2-only: every pre-send arm's sending is off in code (one relaxed load; false in every other run)
+    if mh2_only() { return Some("mh2_only"); }
     if sh.stop.load(Ordering::Relaxed) || DIP_NO_FIRE.load(Ordering::Relaxed) { Some("stopped") }
     else if one_position && sh.pause_reactive.load(Ordering::Relaxed) { Some("paused_reactive_position") }
     else if one_position && sh.pause_pos.load(Ordering::Relaxed) { Some("paused_presend_position") }

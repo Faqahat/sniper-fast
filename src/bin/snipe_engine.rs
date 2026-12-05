@@ -568,7 +568,7 @@ fn poll_err(what: &str, e: &anyhow::Error) {
 ///  * integer flags = every flag read with arg_u64 / arg_u64_opt; number flags = every flag read with arg_f64, plus the
 ///    ones parsed from arg() directly (--fill-cap, --max-create-ms, --race-min/max-bundle-sol).
 const ENGINE_SRC: &str = concat!(include_str!("snipe_engine/dipmode.rs"), include_str!("snipe_engine/pslive.rs"), include_str!("snipe_engine/shredfire.rs"),
-    include_str!("snipe_engine/speed16.rs"), include_str!("snipe_engine.rs"));
+    include_str!("snipe_engine/speed16.rs"), include_str!("snipe_engine/mh2run.rs"), include_str!("snipe_engine.rs"));
 
 /// flag names after each occurrence of `prefix` (e.g. `arg_u64("`) in the source
 fn src_flags(prefix: &str) -> std::collections::BTreeSet<String> {
@@ -1731,6 +1731,9 @@ fn router_launch(tx: &arbx::tx::Tx) -> Option<Launch> {
 }
 
 fn main() -> Result<()> {
+    // dip64 --mh2-only-replay DIR: the MH2-R arm over a collector tape day in log mode, then exit. An offline tool: handled BEFORE the
+    // env file is read (no secret, no wallet, no feed, no send path)
+    if let Some(d) = arg("--mh2-only-replay") { check_safety_flags()?; return dipmode::mh2run::replay(&d); }
     // provider secrets (e.g. CONSTANTK_TOKEN) into the process env, so a [[send]] url with ${...} expands.
     let envf = arg("--env-file").unwrap_or_else(|| "/root/sniper/deploy/.env".to_string());
     let _ = dotenvy::from_filename(&envf).or_else(|_| dotenvy::dotenv());
@@ -1757,7 +1760,7 @@ fn main() -> Result<()> {
     let transfer = has("--transfer-sol");
     let live = has("--live");
     if !warm_probe && !shadow && !round_trip && !snipe_once && !simulate && !paper_trade && !unwrap && !transfer && !has("--sell-held") && !has("--ack-probe")
-        && !has("--landed-via-probe") && !has("--jito-poll-probe") && !has("--dip") && !has("--create-nonces") && !has("--close-nonces") {
+        && !has("--landed-via-probe") && !has("--jito-poll-probe") && !has("--dip") && !has("--mh2-only") && !has("--create-nonces") && !has("--close-nonces") {
         bail!("pick a mode: --warm-probe (latency), --shadow (observe launches), --round-trip (gated buy+sell on --mint), --snipe-once (gated: auto-detect a fresh launch + round-trip it), --simulate (ZERO-COST: simulateTransaction a v3 buy, no send), --paper-trade (ZERO-COST: forward paper-trade the filter+exit-ladder on live launches, no send), --unwrap (gated: close the WSOL ATA back to native SOL), optionally with --live for real txs (gated)");
     }
 
@@ -2165,6 +2168,13 @@ async fn run(probe: &Probe, key: SigningKey, user: Pk, rpc: Arc<rpc::Rpc>, warm_
     }
     if has("--transfer-sol") {
         run_transfer(&key, user, &rpc, &path, live).await?;
+        stop.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    // dip64 --mh2-only: a run that is ONLY the MH2-R arm (mh2run.rs): the dip engine and the pre-send probe are never started
+    if has("--mh2-only") {
+        let h = tokio::runtime::Handle::current();
+        tokio::task::block_in_place(|| h.block_on(dipmode::mh2run::run_mh2_only(probe, &key, user, &rpc, &path, live, &stop)))?;
         stop.store(true, Ordering::Relaxed);
         return Ok(());
     }
@@ -7385,10 +7395,38 @@ mod fastfire {
             Ok(())
         }
 
+        /// dip64 (the MH2-R arm's copies and lane probes): write ONE already signed transaction to ONE lane now, on the hot path's own
+        /// connection of that lane (our HTTP connection: one syscall on this thread; the UDP socket), else the lane's async send (a lane
+        /// without a fast form, a connection that is down). Never blocks on the network; a bundle lane takes no single transaction.
+        /// -> (the write's kind, its status)
+        pub fn write_raw(&self, path: &Arc<send::Path>, raw: &[u8], tag: u64) -> (&'static str, &'static str) {
+            let slow = |h: &tokio::runtime::Handle| { let (p, raw) = (path.clone(), raw.to_vec()); h.spawn(async move { let _ = p.send(&raw, send::Prio::default(), None).await; }); };
+            if matches!(path.kind, SendKind::JitoBundle | SendKind::HarmonicBundle) { return ("bundle", "refused_bundle_lane"); }
+            match self.fps.iter().find(|f| f.path.name == path.name).map(|f| &f.kind) {
+                Some(Kind::Http { conn, json }) => {
+                    if !path.fast_budget() { return ("http", "over_rate"); }
+                    let (mut body, mut req) = (Vec::with_capacity(2048), Vec::with_capacity(2400));
+                    if *json { fast::json_send_body(raw, &mut body); conn.frame(&body, &mut req); } else { conn.frame(raw, &mut req); }
+                    if conn.write_req(&req, tag).is_ok() { return ("http", "written"); }
+                    slow(&self.handle);
+                    ("http", "conn_down_async")
+                }
+                Some(Kind::Udp) => {
+                    if !path.fast_budget() { return ("udp", "over_rate"); }
+                    let mut b = Vec::with_capacity(1300);
+                    match path.fast_udp(raw, &mut b, path.udp_copies().max(1)) { Some(Ok(())) => ("udp", "written"), _ => ("udp", "udp_error") }
+                }
+                Some(Kind::Jito) | Some(Kind::JitoH2 { .. }) => ("bundle", "refused_bundle_lane"),
+                _ => { slow(&self.handle); ("async", "spawned") }
+            }
+        }
+
         /// HOT PATH: write every path (the decision has been taken). Never blocks on the network.
         /// NONCE: each path is written with its OWN variant; a variant not signed at prepare is signed (and its paths'
         /// requests framed) right before its first write, so the first write waits for one signature only
         pub fn fire(&self, p: &mut Prep) -> FireRec {
+            // dip64 --mh2-only: every other arm's sending is off in code: this fire writes NOTHING (the MH2-R arm sends through write_raw)
+            if dipmode::mh2arm::fast_fire_blocked() { return FireRec { t_fire0: fast::mono_ns(), t_end: fast::mono_ns(), w: p.fan.iter().map(|x| (x.name.clone(), "-", 0, 0, "mh2_only")).collect() }; }
             let t_fire0 = fast::mono_ns();
             let mut w: Vec<(String, &'static str, u64, u64, &'static str)> = Vec::with_capacity(p.fan.len());
             // 1. Jito first: its write happens on the runtime, so it overlaps with the writes below
