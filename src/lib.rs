@@ -56,6 +56,11 @@ pub mod dx1;
 // dip62s LR1 (launch reaction): the create-slot trigger, the study's 35 inputs, the frozen model, the L1 rule, the paper (pure; the engine
 // wrapper is src/bin/snipe_engine/lr1ctl.rs)
 pub mod lr1;
+// dip63: one generic tree-ensemble evaluator over a slice (PF1's; LR1 / DX1 / HM1 keep their own)
+pub mod gbt;
+// dip63 PF1 (payer, first dump): the model file, the payer table, the live counts, the create facts, the decision, the window, the paper
+// (pure; the engine wrapper is src/bin/snipe_engine/ps63_pf1.rs + pf1ctl.rs, the replay src/bin/pf1_replay.rs)
+pub mod pf1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
