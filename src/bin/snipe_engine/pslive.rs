@@ -6351,6 +6351,12 @@ mod dip62_tests;
 #[path = "dip63_golden_tests.rs"]
 mod dip63_golden_tests;
 
+// dip65 (12-07): the RUG GUARD (rule A re-arm fleet skip, rule B small-holder floor log, rule C no-history log) and its golden
+// (written on dip63 4be3ee44 before any dip65 change: no dip65 key = dip63's records)
+#[cfg(test)]
+#[path = "dip65_tests.rs"]
+mod dip65_tests;
+
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]
 #[path = "dip45_tests.rs"]
