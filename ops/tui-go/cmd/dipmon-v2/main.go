@@ -280,7 +280,7 @@ func main() {
 		die("%s not found", ctx.Src.JSONL)
 	}
 	L := mon2.NewLoader(ctx, mopt)
-	normal(ctx, &o2)
+	normal(ctx, &o2, mopt.CacheDir)
 	if *snapshot || *screens != "" || *screen != "" {
 		t0 := time.Now()
 		duty := *loadDuty
@@ -353,17 +353,24 @@ func main() {
 }
 
 // normal: the previous runs' win rate from the run list's cache (the NOW line's "normal").
-func normal(ctx *core.Ctx, o *ui2.Options) {
+func normal(ctx *core.Ctx, o *ui2.Options, cacheDir string) {
 	if !ctx.Src.HasRun {
 		return
 	}
-	d := filepath.Dir(ctx.Src.JSONL)
-	c := ui2.NewSumCache(d, "")
-	if c == nil {
-		return
+	var dirs []string
+	if cacheDir != "" && cacheDir != "off" {
+		dirs = append(dirs, cacheDir)
 	}
-	if r, n, ok := c.Normal(ctx.Src.Region, ctx.Src.Run); ok {
-		o.Extras.Normal, o.Extras.NormalN, o.Extras.HasNormal = r, n, true
+	dirs = append(dirs, "")
+	for _, cd := range dirs {
+		c := ui2.NewSumCache(filepath.Dir(ctx.Src.JSONL), cd)
+		if c == nil {
+			continue
+		}
+		if r, n, ok := c.Normal(ctx.Src.Region, ctx.Src.Run); ok {
+			o.Extras.Normal, o.Extras.NormalN, o.Extras.HasNormal = r, n, true
+			return
+		}
 	}
 }
 
@@ -414,7 +421,7 @@ func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd f
 		}
 		L := mon2.NewLoader(ctx, mopt)
 		oo := o2
-		normal(ctx, &oo)
+		normal(ctx, &oo, mopt.CacheDir)
 		ui2.Run(ctx, L, oo)
 	}
 }
