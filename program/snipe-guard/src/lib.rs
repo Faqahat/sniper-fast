@@ -1,4 +1,4 @@
-//! snipe-guard v0.3 (dip43 Builder C: v0.2; dip62: + the WF1 instruction). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
+//! snipe-guard v0.4 (dip43 Builder C: v0.2; dip62: + the WF1 instruction = v0.3; dip68: + a 4th compiled wallet = v0.4). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
 //! built ELF carries no text (checked by `program/snipe-guard-svm`: strings scan, syscall audit).
 //!
 //! ONE assert-only instruction the engine places in a pre-sent pump.fun buy BEFORE the pump instruction of the same transaction
@@ -46,6 +46,11 @@
 //!   the old answer. With 20 or fewer accounts op 0x57 is an unknown op (DATA / op) as before: the old instructions' path is the
 //!   old code, instruction for instruction (their compute units did not change). A WF1 caller with fewer than 21 accounts (the
 //!   legacy try: 9 watched + 2) appends repeats of one of its accounts up to 21: accounts past the ones read are ignored.
+//!
+//! v0.4 (dip68): ONE data change, no logic change: `logic::COMPILED` gets a 4th wallet (the AMS trading wallet of Dec 2026,
+//! EPykqBmD…), so its ASSERT (deadline + k-of-n floors in the pre-sent buy) passes AUTH without the allowlist PDA. In the ELF the
+//! unrolled key compare grows by one key (8 instructions). The other three entries, every op, check, code and the WF1 path are
+//! unchanged (ops/guard/UPGRADE_V04.md).
 #![cfg_attr(target_os = "solana", no_std)]
 
 pub mod logic {
@@ -78,11 +83,13 @@ pub mod logic {
     /// floors are in whole tokens (pump tokens have 6 decimals)
     pub const UNIT: u64 = 1_000_000;
 
-    /// our wallets, raw keys (AMS EgxfYgEb…, FRA 2g7rYv7y…, FRZ FRZh63L6…; pinned by the host test `compiled_allowlist_is_ours`)
-    pub const COMPILED: [[u8; 32]; 3] = [
+    /// our wallets, raw keys (AMS EgxfYgEb…, FRA 2g7rYv7y…, FRZ FRZh63L6…, v0.4: AMS2 EPykqBmD…; pinned by the host test
+    /// `compiled_allowlist_is_ours`). AUTH compares in this order: a later entry costs a few CU more (the SVM CU table)
+    pub const COMPILED: [[u8; 32]; 4] = [
         [0xcb, 0x64, 0x85, 0x91, 0x40, 0xb2, 0x4d, 0x3e, 0x1f, 0xfa, 0xca, 0x5d, 0x10, 0xd4, 0x6f, 0x30, 0x77, 0x13, 0x42, 0x19, 0x8b, 0x25, 0x39, 0x49, 0x53, 0x04, 0x48, 0x7c, 0xb1, 0x3b, 0xf5, 0x4e],
         [0x18, 0xe1, 0x16, 0xb3, 0xab, 0x2d, 0xe3, 0x75, 0x41, 0x7e, 0xb5, 0xf6, 0x60, 0x35, 0xfa, 0xd6, 0xa9, 0xcd, 0x6f, 0x26, 0x35, 0x00, 0xef, 0x8f, 0x12, 0x64, 0xdd, 0xe3, 0x94, 0xfd, 0xe7, 0xdb],
         [0xd6, 0x4e, 0x85, 0x38, 0x65, 0x15, 0xb3, 0xe5, 0xfe, 0x13, 0x5c, 0x0c, 0xdc, 0xbb, 0x39, 0x05, 0xf4, 0x10, 0x64, 0x57, 0x82, 0xd5, 0xd6, 0xc2, 0xa9, 0x36, 0x97, 0x33, 0xbb, 0x79, 0x7e, 0x13],
+        [0xc7, 0x0a, 0xe1, 0xb8, 0x6e, 0x0f, 0xff, 0x73, 0x52, 0x89, 0xbc, 0xa4, 0x5d, 0xbb, 0x38, 0x8d, 0x47, 0xa1, 0xa6, 0x0e, 0xdd, 0x1a, 0x47, 0x20, 0x2a, 0x66, 0x98, 0xf7, 0x13, 0xf5, 0xac, 0xd5],
     ];
     /// the allowlist PDA's seed (raw bytes, no text): address = create_program_address([AL_SEED, [bump]], program id)
     pub const AL_SEED: [u8; 8] = [0xce, 0xb5, 0xc3, 0xbb, 0x6e, 0x5a, 0x49, 0x90];

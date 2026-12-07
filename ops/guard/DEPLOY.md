@@ -2,6 +2,8 @@
 
 PRIVATE. The program source is `program/snipe-guard/`, the tool is `sg_ops` (`src/bin/sg_ops.rs`, wrapper `ops/guard/sg-ops.sh`),
 the private error-code table is `ops/guard/codes.md`, the engine flags are `ops/guard/r76_guard_flags.md`.
+Upgrades since this deploy: v0.3 (the WF1 instruction) `ops/guard/UPGRADE_WF1.md`; v0.4 (dip68: a 4th compiled wallet, the AMS
+wallet EPykqBmD…) `ops/guard/UPGRADE_V04.md`.
 
 ## What gets deployed
 

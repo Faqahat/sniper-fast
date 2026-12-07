@@ -7,6 +7,8 @@ fn k(b: u8) -> [u8; 32] { [b; 32] }
 const AMS: &str = "EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR";
 const FRA: &str = "2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE";
 const FRZ: &str = "FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS";
+/// v0.4: the AMS trading wallet of Dec 2026
+const AMS2: &str = "EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x";
 
 /// base58 (no crate on the host side of the program)
 fn b58(k: &[u8]) -> String {
@@ -30,7 +32,9 @@ fn run(g: &Guard, slot: u64, amounts: &[u64]) -> Result<[u8; 3], Fail> {
 
 #[test]
 fn compiled_allowlist_is_ours() {
-    assert_eq!([b58(&COMPILED[0]), b58(&COMPILED[1]), b58(&COMPILED[2])], [AMS, FRA, FRZ]);
+    // v0.4: exactly these four, in this order (the first three are v0.2 / v0.3's, unchanged)
+    assert_eq!(COMPILED.iter().map(|k| b58(k)).collect::<Vec<_>>(), [AMS, FRA, FRZ, AMS2]);
+    assert!(COMPILED.iter().all(|k| is_compiled(k)) && !is_compiled(&k(9)) && !is_compiled(&[0u8; 32]));
     assert_eq!(b58(&LOADER_V3), "BPFLoaderUpgradeab1e11111111111111111111111");
     assert_eq!(b58(&TOKEN), "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA");
     assert_eq!(b58(&TOKEN_2022), "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb");

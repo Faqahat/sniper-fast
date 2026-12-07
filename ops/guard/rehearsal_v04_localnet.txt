@@ -1,0 +1,62 @@
+== solana program show
+Error: Dynamic program error: No default signer found, run "solana-keygen new -o /home/it/sniper-studies/sniper-dip68-build/guard/localnet/.config/solana/id.json" to create a new one
+== dump + sha of the first 17616 bytes
+17616 bytes
+58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52  -
+0
+== verify v0.4
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 0, 17616 bytes, 0.123811 SOL)
+  build    sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (17616 bytes)
+  on chain sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (first 17616 bytes)
+  upgrade authority 7RbmHNNHMvByKUyzJAy8xSpo4Getk7iUDm4RW7H6Ln9T
+VERIFY PASS
+== verify against v0.3 must FAIL
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 0, 17616 bytes, 0.123811 SOL)
+  build    sha256 6837a5fbaf960e01a42d1fd7c8fbef51589520e9bec3eee4329e77c26c40ac57 (17520 bytes)
+  on chain sha256 b4679182a92ebd41873d921dcb5f727c9d6c92b933e002f096a3ce29f7e8caad (first 17520 bytes), 96 trailing bytes NOT ZERO
+  upgrade authority 7RbmHNNHMvByKUyzJAy8xSpo4Getk7iUDm4RW7H6Ln9T
+sg_ops: VERIFY FAIL: the on-chain program is NOT this build
+(failed as expected)
+== smoke --wallet EPykqB (payer = the wallet; the not-signing case is paid by EgxfYgEb)
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, slot 41)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 858 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      499 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      874 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            282 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+== smoke default wallet AMS EgxfYgEb
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999 (simulation only; wallet EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR, payer EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR, slot 41)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 852 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      493 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      868 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  FAIL ABORT our wallet not signing                            0 CU "AccountNotFound" 
+sg_ops: SMOKE FAIL: 1 case(s)
+== smoke --wallet FRZ --payer EPykqB
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999 (simulation only; wallet FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS, payer EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, slot 41)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 857 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      498 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      873 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            282 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+== smoke a stranger as the wallet must FAIL its pass case
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999 (simulation only; wallet 7RbmHNNHMvByKUyzJAy8xSpo4Getk7iUDm4RW7H6Ln9T, payer EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, slot 41)
+  FAIL PASS deadline +50, 2 floors of 0 on empty accounts, echo 425 CU {"InstructionError":[1,{"Custom":3050737371}]} auth list_owner (0xb5d68edb)
+  FAIL ABORT deadline -50                                      297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  FAIL ABORT 2 of 2 holders gone (G-A: more than 1 below)      425 CU {"InstructionError":[1,{"Custom":3050737371}]} auth list_owner (0xb5d68edb)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            282 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+sg_ops: SMOKE FAIL: 3 case(s)
+(refused as expected)
+== smoke-wf1
+SMOKE-WF1 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18999 (simulation only; payer EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, slot 41)
+  ok   ABORT 40 watched slots + own + curve, none exists (a failed try) 1073 CU wf1 no_watched_holder (0x59c1c183)
+  ok   ABORT 3 watched accounts (padded to 21), none exists           651 CU wf1 no_watched_holder (0x59c1c183)
+  ok   ABORT n = 0 (bad data)                                         1011 CU wf1 bad_data (0x15671773)
+SMOKE-WF1 PASS (WF1 codes: 1 = 0x59c1c183, 2 = 0x9aa0b053, 3 = 0xdb7f9f23, 4 = 0x15671773, 5 = 0x56460643, 6 = 0x9724f513)
+== allow-list
+allowlist PDA GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp (bump 254)
+  not initialized (only the compiled wallets AMS/FRA/FRZ can use the program)
+  compiled in: AMS EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR FRA 2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE FRZ FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS
