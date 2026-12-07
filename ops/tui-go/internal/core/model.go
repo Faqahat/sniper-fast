@@ -642,6 +642,8 @@ type Model struct {
 	D52 *D52Acc
 	// v5: the dip46 / dip47 records, the hours / big trades / landing panels (v5.go)
 	V5 *V5Acc
+	// dipmon v2 (lean.go): which accumulators a record skips (Lean* bits); nil = every accumulator (dipmon v1, unchanged)
+	Lean func(ev []byte) uint8
 }
 
 type armRec struct {
@@ -716,6 +718,15 @@ var jsonEvents = map[string]bool{"run_start": true, "run_end": true, "fire": tru
 
 var evKey = []byte(`"ev":"`)
 
+// Lean bits (dipmon v2): the accumulators a record type skips. A screen that never shows an accumulator's sections can leave
+// it unfed; the run P&L, the trades and every other accumulator are fed exactly as without Lean.
+const (
+	LeanNoSkips uint8 = 1 << iota // the Trades table's skip rows (skips.go)
+	LeanNoAdd                     // the ADDED WINDOWS (added.go)
+	LeanNoD43                     // the dip43 sections (d43.go)
+	LeanNoV5                      // the v5 sections (v5.go)
+)
+
 // FeedJSONL parses record lines (the cheap ones by substring, the rest as JSON).
 func (M *Model) FeedJSONL(lines [][]byte) {
 	for _, line := range lines {
@@ -748,12 +759,24 @@ func (M *Model) feedOne(line, ev []byte) {
 			M.Bad++
 		}
 	}()
-	M.Skips.feed(ev, line) // v5.1: the Trades table's skip rows
-	M.Filt.feed(ev, line)  // the Filters tab (its own presend_* records, before the model ignores the shadow's)
-	M.Add.feed(ev, line)   // v4: the added windows (dip41 / dip42)
-	M.D43.feed(ev, line)   // v4: the dip43 records (guard, CURVE band, true balances, fee tier, exits, shadows)
+	var lean uint8
+	if M.Lean != nil {
+		lean = M.Lean(ev)
+	}
+	if lean&LeanNoSkips == 0 {
+		M.Skips.feed(ev, line) // v5.1: the Trades table's skip rows
+	}
+	M.Filt.feed(ev, line) // the Filters tab (its own presend_* records, before the model ignores the shadow's)
+	if lean&LeanNoAdd == 0 {
+		M.Add.feed(ev, line) // v4: the added windows (dip41 / dip42)
+	}
+	if lean&LeanNoD43 == 0 {
+		M.D43.feed(ev, line) // v4: the dip43 records (guard, CURVE band, true balances, fee tier, exits, shadows)
+	}
 	M.V5.tr.curT = M.CurT
-	M.V5.feed(ev, line)  // v5: dip46 probes / A/B, dip47 filter state / pause / re-arm cap / fleet / GRPSIGN / funder; hours, landing
+	if lean&LeanNoV5 == 0 {
+		M.V5.feed(ev, line) // v5: dip46 probes / A/B, dip47 filter state / pause / re-arm cap / fleet / GRPSIGN / funder; hours, landing
+	}
 	M.D52.feed(ev, line) // dip52: an arm kind's paper records (PD7), the control modes
 	switch string(ev) {
 	case "presend_live_sell_land": // v3 only: a landed pre-send sell (ignored by the Python v1)

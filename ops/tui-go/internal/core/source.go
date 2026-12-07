@@ -61,6 +61,8 @@ type Source struct {
 	Loaded      bool
 	Resets      int
 	tLastGrowth time.Time
+	// dipmon v2: every complete record line passes through Filter before the model (drop / shorten / keep a copy); nil = as read
+	Filter func(lines [][]byte) [][]byte
 }
 
 // NewSource: log "" = the .jsonl's name with .log.
@@ -103,6 +105,9 @@ func (s *Source) Step(maxBytes int64) int64 {
 		s.reset()
 		return 0
 	}
+	if len(lj) > 0 && s.Filter != nil {
+		lj = s.Filter(lj)
+	}
 	if len(lj) > 0 {
 		s.Model.FeedJSONL(lj)
 	}
@@ -120,7 +125,11 @@ func (s *Source) Step(maxBytes int64) int64 {
 		s.tLastGrowth = time.Now()
 	} else if len(s.TJ.Buf) > 0 && time.Since(s.tLastGrowth) > 3*time.Second {
 		if b := s.TJ.FlushPartialJSON(); b != nil { // a record whose newline never came (an engine killed mid-write)
-			s.Model.FeedJSONL([][]byte{b})
+			lb := [][]byte{b}
+			if s.Filter != nil {
+				lb = s.Filter(lb)
+			}
+			s.Model.FeedJSONL(lb)
 		}
 	}
 	return n
@@ -130,7 +139,9 @@ func (s *Source) reset() {
 	s.Resets++
 	s.TJ = NewTail(s.JSONL)
 	s.TL = NewTail(s.Log)
+	lean := s.Model.Lean
 	s.Model = NewModel(s.FailBuyFee, s.LogKeep)
+	s.Model.Lean = lean
 	s.Loaded = false
 }
 

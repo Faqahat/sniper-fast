@@ -226,6 +226,9 @@ type Explorer struct {
 	mouse  bool
 	scanAt time.Time
 	err    string
+	// dipmon v2 (v2export.go): a summary cache and the runs' loader (nil = dipmon v1's own full load, no cache)
+	Cache  SumCache
+	NewCtx func(path string, price *core.Price) *core.Ctx
 }
 
 // NewExplorer: the explorer of dir.
@@ -295,7 +298,11 @@ func (e *Explorer) Compute(r RunEntry) {
 	e.busy = r.Tag
 	e.mu.Unlock()
 	if ctx == nil {
-		ctx = newRunCtx(r.JSONL, e.Price)
+		if e.NewCtx != nil {
+			ctx = e.NewCtx(r.JSONL, e.Price)
+		} else {
+			ctx = newRunCtx(r.JSONL, e.Price)
+		}
 		ctx.FixedNow = e.Fixed
 		ctx.Engine.Scan(true)
 		ctx.Src.LoadAll(core.LoadChunk, e.Duty, nil)
@@ -315,6 +322,9 @@ func (e *Explorer) Compute(r RunEntry) {
 	ctx.Engine.Sample()
 	s := Summarize(ctx)
 	s.Key = runKey(r)
+	if e.Cache != nil && !(r.Running && s.Status != "ENDED") {
+		e.Cache.Put(r, s)
+	}
 	e.mu.Lock()
 	e.sums[r.Tag] = s
 	e.busy = ""
