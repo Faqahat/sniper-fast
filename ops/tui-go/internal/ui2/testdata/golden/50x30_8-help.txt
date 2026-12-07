@@ -19,10 +19,10 @@
 │ row 10 x0.8 minus the would-send tries (MH1: … │
 │ T2 / RA paper = their shadow on every trigger… │
 │ RA: the .obs.jsonl re-arm windows, --obs-file… │
+│ SCH (dip69) paper = its would-windows' net at… │
 │                                                │
 │ KEYS  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end… │
 ╰────────────────────────────────────────────────╯
-
 
 
 

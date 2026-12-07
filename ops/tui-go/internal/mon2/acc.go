@@ -32,6 +32,7 @@ type Acc struct {
 	Present  map[string]int64     // later arms by their records' prefix (mc1, pf2, crowdexit, mh3): record counts
 	Paper    map[string]*PaperAcc // the log arms' paper records over the run (arms.go)
 	Sh       Shadow               // the T2 shadow's windows (shadow.go)
+	Sch      *SchAcc              // dip69 SCH's own records (sch.go; nil = none)
 	LastT    int64                // the newest record time seen by the parsers above
 	MH3      map[string]any       // the newest mh3_status (an FRA journal)
 	MH3T0    int64
@@ -198,7 +199,7 @@ func (A *Acc) Feed(ev, line []byte) {
 			break
 		}
 	}
-	if A.paperFeed(e, line) || A.shadowFeed(e, line) {
+	if A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) {
 		return
 	}
 	switch e {
@@ -401,11 +402,17 @@ func (A *Acc) fill(line []byte) {
 			N     *int64 `json:"n"`
 		} `json:"botdepth"`
 		Crowd json.RawMessage `json:"crowdexit"`
+		Sch   *struct {
+			TxBehind *int64 `json:"tx_behind"`
+		} `json:"sch"`
 	}
 	if json.Unmarshal(line, &o) != nil || o.W == nil {
 		return
 	}
 	A.seeT(o.T)
+	if o.TxBehind == nil && o.Sch != nil { // dip69 SCH: its fill part's tx_behind (the top level's from dip63 on)
+		o.TxBehind = o.Sch.TxBehind
+	}
 	f := &FillInfo{Sess: int64(A.Sess), W: *o.W, Mint: o.Mint, Sig: o.Sig, Kind: o.Kind, T: o.T, Slot: o.Slot, Idx: o.Idx, SlotsSend: o.SAS,
 		Path: o.Path, Client: o.Client, SolIn: o.SolIn, Spend: o.Spend}
 	if f.Kind == "" {

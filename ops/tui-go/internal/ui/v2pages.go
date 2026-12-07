@@ -28,6 +28,7 @@ type V2 struct {
 	armKey  string                 // TRADES: only this arm's positions (the ARMS tab's enter)
 	armName string
 	noSpark bool // ARMS: the list without its money lines (s)
+	short   bool // ARMS: the SCH view on a short screen (compact cards)
 }
 
 // NewV2: the page renderer of ctx's run (the same context dipmon v2 loads).
@@ -239,10 +240,7 @@ func (x *V2) heroExtra(cw int) []string {
 		ph = int64(v.PerHour)
 	}
 	out := []string{m.kv("per hour", 10, m.money(ph, v.HasPerHour, 4))}
-	t2 := v.PS
-	if v.RA.On {
-		t2 = v.T2
-	}
+	t2 := t2Of(v)
 	t2s := t.Lbl.Render("off")
 	if t2.Active {
 		t2s = t.Money(t2.Net, true, false).Render(core.SolS(t2.Net))
@@ -301,6 +299,24 @@ func (x *V2) runPanelLines(cw int) []string {
 	return out
 }
 
+// t2Of: T2's own pre-send figures: with the re-arm on, v1's split (all - re-arm - every tagged kind); without it, the pre-send
+// minus every tagged kind (SCH, MH1, PF1, ...: v1's P&L BY ARM KIND row "t2"), so another kind's fills never count as T2's.
+func t2Of(v *core.View) core.AggPS {
+	if v.RA.On || len(v.Kinds) == 0 {
+		if v.RA.On {
+			return v.T2
+		}
+		return v.PS
+	}
+	t2 := v.PS
+	if kr, _ := v.KindRows(); len(kr) > 0 && kr[0].Kind == "t2" {
+		k := kr[0]
+		t2.FeesCnt -= t2.Fees - k.Fees
+		t2.Fills, t2.Wins, t2.NReal, t2.Real, t2.Rent, t2.Fees, t2.FeeN, t2.Net, t2.Sent = k.Fills, k.Wins, k.NReal, k.Real, k.Rent, k.Fees, k.FeeN, k.Net, k.Sent
+	}
+	return t2
+}
+
 // t2Lines: v1's LIVE lines of T2 (fills, W, avg), its windows and the re-arm (the first cells of the ARMS strip).
 func (x *V2) t2Lines(cw int) []string {
 	m := x.m
@@ -311,10 +327,8 @@ func (x *V2) t2Lines(cw int) []string {
 	if !ps.Active {
 		return []string{m.kv("T2", 10, t.Lbl.Render("off"))}
 	}
+	ps = t2Of(v)
 	sent := ps.Sent
-	if v.RA.On {
-		ps, sent = v.T2, v.T2.Sent
-	}
 	l := t.Val.Render(fmt.Sprintf("%d fills", ps.Fills)) + sep + t.Val.Render(fmt.Sprintf("%d W", ps.Wins))
 	if ps.NReal > 0 {
 		l += t.Lbl.Render(fmt.Sprintf(" %.0f%%", float64(ps.Wins)/float64(ps.NReal)*100))
@@ -373,7 +387,7 @@ func (x *V2) armCells() []string {
 			val = t.Money(int64(a.Paper*core.LAM), true, false).Render(core.FS(a.Paper, 3)) + t.Dim.Render("p")
 		}
 		c := icon + " " + t.Val.Render(padRight(a.Name, 5)) + t.Lbl.Render(padLeft(cnt, 6)) + " " + val
-		if strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to") {
+		if strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to") || strings.HasPrefix(a.Status, "HELD") {
 			c += t.Warn.Render(" " + m.g("▲", "!"))
 		}
 		out = append(out, c)

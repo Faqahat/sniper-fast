@@ -1,0 +1,30 @@
+    ams · run 128 · dip37+   ● NO END RECORD  ·  12:21:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
+╭─ ARMS ──────────────────────────────────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live    paper  money                                          │
+│  ● T2        +0.021        —  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⠉⠉ ▲                               │
+│ ▸● SCH       +0.020   +0.012  ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠴⣆⡏⠉ ▲                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ SCH · scheduled dumper ──────────────────────────────────────────── ● LIVE ─╮
+│ buys inside a ledger wallet's scheduled dump window (its clock)              │
+│ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/slot · T2's exit                  │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER ──────────────────────────────╮
+│ fills   3  2 W · 1 L                │ │ would-arms 48 · ended 48             │
+│ win     67%                         │ │ would-fill 23 · win 70%              │
+│ net     +0.0201 ◎  +0.005/h         │ │ paper      +0.0124 ◎ at 0.10         │
+│ real    +0.0142 ◎ rent +0.0061      │ │ T2 size    +0.4344 ◎ at 0.85         │
+│ failed  -0.0003 ◎ · 50 tries        │ │ per fill   +0.5 · +18.9 mSOL         │
+│ armed   4 of 48 would-arms          │ │                                      │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭─ LIMITS · STAGE ─────────────────────────────────────────────────────────────╮
+│ fills                   ━─────────────────────────────  3 / 150              │
+│ failed-try fees today   ──────────────────────────────  0.000 / 0.300 ◎      │
+│ realized loss           ──────────────────────────────  0.000 / 0.150 ◎      │
+│ ◌ stop: (realized − fees)/fill +4.7 mSOL · 3 fills (< -2 from 60)            │
+│ ◌ stop: median tx_behind 44 · 3 fills in 2 h (> 110 with ≥5)                 │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · s money lines · M mouse       ♪ off  1s

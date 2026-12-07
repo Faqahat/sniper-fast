@@ -292,12 +292,12 @@ func (b *Board) market() {
 
 // ---------------------------------------------------------------------------------------------------------- arms
 
-var armOrder = []string{"t2", "rearm", "gd", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf1", "pf2",
+var armOrder = []string{"t2", "rearm", "sch", "gd", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf1", "pf2",
 	"mc1", "crowdexit", "mh3"}
 
 var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "mh1": "mayhem", "lr1": "launch-rush", "devx": "dev exit", "split": "split sell",
 	"bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
-	"pf1": "payer first", "pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit"}
+	"pf1": "payer first", "pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper"}
 
 func armName(k string) string {
 	switch k {
@@ -349,6 +349,17 @@ func ctlModes(v *core.View) map[string]string {
 	}
 	for _, k := range jkeys(jget(c, "kinds")) {
 		if s := jstr(c, "kinds", k, "mode"); s != "" {
+			if strings.HasPrefix(s, "{") { // dip69: the key's value is its whole state ({"sch": "log", "sch_size": 0.1, ...})
+				var o map[string]any
+				x, ok := "", false
+				if json.Unmarshal([]byte(s), &o) == nil {
+					x, ok = o[k].(string)
+				}
+				if !ok {
+					continue
+				}
+				s = x
+			}
 			if _, ok := m[k]; !ok {
 				m[k] = s
 			}
@@ -533,6 +544,9 @@ func (b *Board) arms(v *core.View, A *Acc) {
 				r.Status = fmt.Sprintf("back to %s after %d live fills", strings.ToLower(r.Mode), r.Fills)
 			}
 		}
+	}
+	if A.Sch != nil && A.Sch.N > 0 { // dip69 SCH: its own records say its mode, hold, budget (after the control state's guess)
+		b.schRow(get("sch"), A)
 	}
 	var out []ArmRow
 	for _, r := range rows {
@@ -1383,7 +1397,8 @@ func (b *Board) needs(v *core.View, A *Acc) {
 		add("warn", fmt.Sprintf("engine refused %d control value(s): %s", len(M.Refused), cut(M.Refused[len(M.Refused)-1], 70)))
 	}
 	for _, r := range b.Arms {
-		if (strings.HasPrefix(r.Status, "stopped") || strings.HasPrefix(r.Status, "back to")) && r.Key != "t2" {
+		if (strings.HasPrefix(r.Status, "stopped") || strings.HasPrefix(r.Status, "back to") || strings.HasPrefix(r.Status, "HELD") ||
+			(r.Key == "sch" && strings.HasPrefix(r.Status, "ledger NOT"))) && r.Key != "t2" {
 			add("warn", r.Name+" "+r.Status)
 		}
 	}

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r128              +0.0413 SOL
+  1   2   3 ARMS   4   5   6
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live    paper  money            │
+│  ● T2        +0.021        —  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⠉⠉ ▲ │
+│ ▸● SCH       +0.020   +0.012  ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠴⣆⡏⠉ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ SCH · scheduled dumper ────────────── ● LIVE ─╮
+│ buys inside a ledger wallet's scheduled dump … │
+│ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/sl… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER ───────────────╮
+│ fills   3  2 W · 1 L │ │ would-arms 48 · ende… │
+│ win     67%          │ │ would-fill 23 · win … │
+│ net     +0.0201 ◎  … │ │ paper      +0.0124 ◎… │
+│ real    +0.0142 ◎ r… │ │ T2 size    +0.4344 ◎… │
+│ failed  -0.0003 ◎ ·… │ │ per fill   +0.5 · +1… │
+│ armed   4 of 48 wou… │ │                       │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ LIMITS · STAGE ───────────────────────────────╮
+│ fills                   ──────────  3 / 150    │
+│ failed-try fees today   ──────  0.000 / 0.300… │
+│ realized loss           ──────  0.000 / 0.150… │
+│ ◌ stop: (realized − fees)/fill +4.7 mSOL · 3 … │
+│ ◌ stop: median tx_behind 44 · 3 fills in 2 h … │
+│ ✗ stage 0: would-arms 288/day (pass 300-400) … │
+│ ✓ stage 0: W's ≥50% sell in window 69% (pass … │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

@@ -217,6 +217,7 @@ func (m *Model) help(w, bh int) string {
 		t.Lbl.Render("row 10 x0.8 minus the would-send tries (MH1: pnl x0.8 - 6 tries @ 10,500; BT: row 20 net; WF1: row 15 net; LR1: S30 cal; GD: row s30)"),
 		t.Lbl.Render("T2 / RA paper = their shadow on every trigger, row c, after the tip + 2 tx and the failed tries (T2: the journal's presend_* records;"),
 		t.Lbl.Render("RA: the .obs.jsonl re-arm windows, --obs-file); armed live = the windows live armed too; live ÷ paper on those, paper sized to live"),
+		t.Lbl.Render("SCH (dip69) paper = its would-windows' net at its size and at T2's; stage 0 / stage 1 lines from its sch_status, else counted"),
 		"",
 		t.AccB.Render("KEYS") + t.Lbl.Render("  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · M mouse · q quit"),
 	}

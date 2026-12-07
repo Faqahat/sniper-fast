@@ -299,6 +299,14 @@ type Stage struct {
 	Value  float64 `json:"value"`
 	Target float64 `json:"target"`
 	Pass   bool    `json:"pass"`
+	Wait   bool    `json:"wait,omitempty"`   // not judged yet (too few fills)
+	NoBar  bool    `json:"no_bar,omitempty"` // a stop line: no progress bar
+}
+
+// Note: a plain line under an arm's limits / stage lines (SCH: the ledger, the budget that sent it back).
+type Note struct {
+	Text string `json:"text"`
+	Warn bool   `json:"warn,omitempty"`
 }
 
 // Recent: a live fill or a paper record of an arm.
@@ -334,6 +342,9 @@ type ArmView struct {
 	Budgets  []Budget `json:"budgets"`
 	Recent   []Recent `json:"recent"`
 	Stage    *Stage   `json:"stage,omitempty"`
+	Stages   []Stage  `json:"stages,omitempty"` // more stage lines (SCH: stage 0's three pass lines, stage 1's stops)
+	Notes    []Note   `json:"notes,omitempty"`
+	Sch      *SchView `json:"sch,omitempty"` // dip69 SCH's card numbers (sch.go)
 	Empty    string   `json:"empty,omitempty"`
 	// T2 / RA: the shadow's paper (shadow.go), split by what live did with each trigger
 	Shadow    bool    `json:"shadow,omitempty"`
@@ -358,6 +369,7 @@ var armLines = map[string]string{
 	"pd7v6": "pre-dump v6: the stricter value-list variant of PD7", "wf1": "wallet follow: copies listed wallets' buys",
 	"pf1": "payer first: buys a new token's first dump by a known payer", "pf2": "payer first, stage 2 of PF1",
 	"mc1": "copies MCMC5fP2's dump-rebound trades", "crowdexit": "the crowd-exit verdict on our fills", "mh3": "FRA: one cheap copy after another wallet's Mayhem dump",
+	"sch": "buys inside a ledger wallet's scheduled dump window (its clock)",
 }
 
 // paperRule: how an arm's paper SOL is made (one muted line).
@@ -375,6 +387,8 @@ func paperRule(k string) string {
 		return "paper = row s30 at the arm's size, +100 slots"
 	case "pf1", "pf2":
 		return "paper = row 10, followers x0.8"
+	case "sch":
+		return "paper = the engine's would-windows: T2's exit after the tip + 2 tx and the failed tries"
 	}
 	return "paper = row 10, followers x0.8, minus the would-send tries"
 }
@@ -388,7 +402,7 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 	}
 	for _, a := range b.Arms {
 		av := ArmView{ArmRow: a, Line: armLines[a.Key]}
-		av.Held = strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to")
+		av.Held = strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to") || strings.HasPrefix(a.Status, "HELD")
 		// live: the arm's closed positions in time
 		trs := byArm[a.Key]
 		sort.SliceStable(trs, func(i, j int) bool { return trs[i].T < trs[j].T })
@@ -472,6 +486,15 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		av.Stage = armStage(a.Key, v)
 		if av.LiveN == 0 && av.PaperN == 0 && !a.HasPaper && !a.HasLive {
 			av.Empty = "no records yet: it starts logging after the next restart with its key on"
+		}
+		if a.Key == "sch" && A.Sch != nil { // dip69: its own cards, limits, stage lines, ledger
+			av.sch(A, b, v, hours)
+			if p := A.Paper["sch"]; p != nil && p.First > 0 && (av.Since == 0 || p.First < av.Since) {
+				av.Since = p.First
+			}
+			if t0 := A.Sch.Run.T0; t0 > 0 && (av.Since == 0 || t0 < av.Since) {
+				av.Since = t0
+			}
 		}
 		if av.Since == 0 {
 			av.Since = int64(b.NowNS - b.Up*1e9)

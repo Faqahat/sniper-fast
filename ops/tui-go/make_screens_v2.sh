@@ -5,6 +5,8 @@
 #   r120-log/  the LOG tab on AMS r120 (a local copy WITH its .log; r126's copy has no .log)
 #   r48-ra/    ARMS with RA and T2 selected on AMS r48 (a local copy WITH its .obs.jsonl: the re-arm paper; r126's copy has none)
 #   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
+#   sch/       dip69 SCH on the repo's SYNTHETIC fixtures (internal/ui2/testdata/sch_log.jsonl / sch_live.jsonl as runs 127 / 128):
+#              ARMS with SCH selected (log, live) at 150x45 120x40 80x30 50x30, NOW at 150x45
 # OUT=dir (default screens/v2), CACHE=dir|off (the runs' checkpoints; a list cache there gives NOW its "normal"),
 # LISTCACHE=dir (the list's summary cache)
 set -e
@@ -39,4 +41,16 @@ if [ -d "$RUNS" ]; then
   "$BIN" --view --dir "$RUNS" --cache "$LISTCACHE" --usd 59.79 --no-usd --load-duty 0 --now "$NOW" --screen 50x30 > "$OUT/list/50x30_runs.txt"
   "$BIN" --view --dir "$RUNS" --cache "$LISTCACHE" --usd 59.79 --no-usd --load-duty 0 --list > "$OUT/list/runs_list.txt"
 fi
+mkdir -p "$OUT/sch"
+for f in log:127:1796710860 live:128:1796714460; do
+  name=${f%%:*}; rest=${f#*:}; run=${rest%%:*}; now=${rest#*:}
+  j="$OUT/sch/dip_ams_r$run.jsonl"
+  cp "internal/ui2/testdata/sch_$name.jsonl" "$j"
+  touch -d "@$((now - 7200))" "$j" # an old copy at its --now (no engine)
+  for sz in 150x45 120x40 80x30 50x30; do
+    "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen "$sz" --tab 3 --page arm:sch > "$OUT/sch/${sz}_sch-${name}_3-arms.txt"
+  done
+  "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen 150x45 --tab 1 > "$OUT/sch/150x45_sch-${name}_1-now.txt"
+  rm -f "$j"
+done
 ls -R "$OUT" | grep -c -E '\.(txt|ans)$'

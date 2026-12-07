@@ -367,3 +367,140 @@ func TestArmsSparkToggle(t *testing.T) {
 		t.Fatal("s again: no money column")
 	}
 }
+
+// ---- dip69 SCH (the SYNTHETIC fixtures of testdata/make_sch_fixture.py)
+
+// schLoaded: an SCH fixture as dip_ams_r<run>.jsonl, loaded at now (its last records + 1 min); extra lines appended.
+func schLoaded(t testing.TB, src, run string, now float64, extra ...string) (*core.Ctx, *mon2.Loader, Options) {
+	t.Helper()
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extra) > 0 {
+		b = append(b, []byte(strings.Join(extra, "\n")+"\n")...)
+	}
+	p := filepath.Join(t.TempDir(), "dip_ams_r"+run+".jsonl")
+	if err := os.WriteFile(p, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Unix(int64(now)-7200, 0)
+	os.Chtimes(p, old, old)
+	ctx := mon2.NewCtx(p, "", "", core.NewPrice(59.79, false), false, 3000)
+	ctx.FixedNow = now
+	L := mon2.NewLoader(ctx, mon2.Options{CacheDir: "off"})
+	L.LoadAll(mon2.Chunk, 0)
+	return ctx, L, Options{Golden: true, Sound: "off", Version: "2.0", Extras: mon2.Extras{Normal: 0.49, NormalN: 120, HasNormal: true}}
+}
+
+const (
+	schLogNow  = 1796710860.0 // 8 Dec 2026 11:21 AM PKT: the log fixture's last status + 1 min
+	schLiveNow = 1796714460.0 // 12:21 PM: the live fixture's
+)
+
+// golden screens of SCH: ARMS in log and live, NOW with SCH live (its cell, T2 / other split)
+func TestSchScreensGolden(t *testing.T) {
+	type run struct {
+		name, src, num string
+		now            float64
+		pages          [][2]string
+	}
+	runs := []run{{"sch-log", "testdata/sch_log.jsonl", "127", schLogNow, [][2]string{{"3-arms", "2"}}},
+		{"sch-live", "testdata/sch_live.jsonl", "128", schLiveNow, [][2]string{{"3-arms", "2"}, {"1-now", "0"}}}}
+	for _, r := range runs {
+		ctx, L, o := schLoaded(t, r.src, r.num, r.now)
+		for _, sz := range [][2]int{{200, 50}, {120, 40}, {80, 30}, {50, 30}} {
+			for _, pg := range r.pages {
+				name := fmt.Sprintf("%dx%d_%s_%s.txt", sz[0], sz[1], r.name, pg[0])
+				tab := int(pg[1][0] - '0')
+				page := ""
+				if tab == 2 {
+					page = "arm:sch"
+				}
+				got := RenderScreen(ctx, L, o, sz[0], sz[1], tab, page, false)
+				ls := strings.Split(strings.TrimRight(got, "\n"), "\n")
+				if len(ls) != sz[1] {
+					t.Errorf("%s: %d lines, want %d", name, len(ls), sz[1])
+				}
+				for i, l := range ls {
+					if w := sw(l); w > sz[0] {
+						t.Errorf("%s line %d: %d cells > %d", name, i, w, sz[0])
+					}
+				}
+				gp := filepath.Join("testdata/golden", name)
+				if *update {
+					if err := os.WriteFile(gp, []byte(got), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				want, err := os.ReadFile(gp)
+				if err != nil {
+					t.Fatalf("%s: %v (go test -run TestSchScreensGolden -update)", name, err)
+				}
+				if string(want) != got {
+					t.Errorf("%s differs from the golden screen", name)
+				}
+			}
+		}
+	}
+}
+
+// the SCH view: log (stage 0, ledger, paper card), live (its live card, budgets, stops), back to log on a budget, HELD
+func TestSchArmsContent(t *testing.T) {
+	ctx, L, o := schLoaded(t, "testdata/sch_log.jsonl", "127", schLogNow)
+	s := RenderScreen(ctx, L, o, 150, 45, 2, "arm:sch", false)
+	for _, want := range []string{"▸◐ SCH", "SCH · scheduled dumper", "◐ LOG", "scheduled dump window", "0.10 ◎ · 12 tries/slot · T2's exit", "not live in this run",
+		"would-arms 42 · ended 42", "would-fill", "at 0.10", "at 0.85", "mSOL", "STAGE", "✓ stage 0: would-arms 336/day (pass 300-400)",
+		"stage 0: W's ≥50% sell in window", "◌ stage 0: paper", "n 20/150", "ledger 812 wallets · 640 pass", "RECENT PAPER", "┅ paper (its records)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("SCH log lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"LIMITS", "stop:", "fills   "} {
+		if strings.Contains(s, gone) {
+			t.Errorf("SCH log shows %q", gone)
+		}
+	}
+	ctx, L, o = schLoaded(t, "testdata/sch_live.jsonl", "128", schLiveNow)
+	s = RenderScreen(ctx, L, o, 150, 45, 2, "arm:sch", false)
+	for _, want := range []string{"▸● SCH", "● LIVE", "fills   3  2 W · 1 L", "win     67%", "net     +0.0201 ◎", "real    +0.0142 ◎ rent +0.0061",
+		"failed  -0.0003 ◎ · 50 tries", "armed   4 of 48 would-arms", "LIMITS · STAGE", "fills ", "3 / 150", "failed-try fees today", "0.300 ◎",
+		"realized loss", "0.150 ◎", "stop: (realized − fees)/fill", "stop: median tx_behind 44", "RECENT FILLS", "landed 44 tx behind"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("SCH live lacks %q", want)
+		}
+	}
+	n := RenderScreen(ctx, L, o, 150, 45, 0, "", false)
+	for _, want := range []string{"● SCH", "3f 2W", "split", "T2 +0.0212", "other +0.0201", "T2        1 fills", "SCH  zje6Jb5J"} {
+		if !strings.Contains(n, want) {
+			t.Errorf("NOW (SCH live) lacks %q", want)
+		}
+	}
+	tr := RenderScreen(ctx, L, o, 150, 45, 1, "", false)
+	if strings.Count(tr, " SCH ") < 3 {
+		t.Errorf("TRADES: the SCH fills are not typed SCH:\n%s", tr)
+	}
+	// back to log on a budget: ▲, the budget line first, NEEDS YOU
+	bud := []string{`{"ev":"sch_budget","name":"SCH","why":"sch_fee_cap","what":"failed-try fees today (12-08) 0.3012 >= 0.3000 SOL","stage1_stop":false,"fills":3,"t":1796714520000000000}`,
+		`{"ev":"presend_live_ledger_mode","ok":true,"dip69":{"sch":{"sch":"log"}},"was":{"dip69":{"sch":{"sch":"live"}}},"budget":"sch_fee_cap","t":1796714520000000000}`,
+		`{"ev":"dump","mint":"X","slot":1,"t":1796714520000001000}`}
+	ctx, L, o = schLoaded(t, "testdata/sch_live.jsonl", "129", schLiveNow+60, bud...)
+	s = RenderScreen(ctx, L, o, 150, 45, 2, "arm:sch", false)
+	for _, want := range []string{"▸▲ SCH", "▲ LOG  back to log: budget fee_cap", "▲ BUDGET REACHED: sch_fee_cap · failed-try fees today (12-08) 0.3012"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("SCH budget lacks %q", want)
+		}
+	}
+	if n := RenderScreen(ctx, L, o, 150, 45, 0, "", false); !strings.Contains(n, "SCH back to log: budget fee_cap") || !strings.Contains(n, "◐ SCH") {
+		t.Error("NOW: no NEEDS YOU line / log cell for the SCH budget")
+	}
+	// phones: the SCH view keeps its limits / stage lines (compact cards, before the recent rows)
+	ctx, L, o = schLoaded(t, "testdata/sch_live.jsonl", "128", schLiveNow)
+	p := RenderScreen(ctx, L, o, 50, 30, 2, "arm:sch", false)
+	for _, want := range []string{"LIMITS · STAGE", "fills", "3 / 150", "stop: (realized"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("SCH at 50x30 lacks %q", want)
+		}
+	}
+}

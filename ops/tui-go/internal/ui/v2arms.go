@@ -305,6 +305,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	case a.HasPaper:
 		headline, hl = a.Paper, "PAPER "+m.g("◎", "SOL")
 	}
+	x.short = a.Sch != nil && h < 30 // SCH on a short screen: compact cards, its limits / stage lines first
 	liveC := x.liveCard(a, 34)
 	paperC := x.paperCard(a, 34)
 	ch := max(len(liveC), len(paperC))
@@ -352,8 +353,13 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
 			m.panel(paperT, "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
 	}
-	// the budgets and the stage line
+	// the budgets and the stage line (an alert note first: SCH's budget / stop / hold)
 	var bud []string
+	for _, n := range a.Notes {
+		if n.Warn {
+			bud = append(bud, cut(t.Warn.Render(m.g("▲", "!")+" "+n.Text), w-4))
+		}
+	}
 	for _, b := range a.Budgets {
 		frac := 0.0
 		if b.Cap > 0 {
@@ -370,16 +376,34 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		bw := max(6, min(30, w-4-ansi.StringWidth(label)-ansi.StringWidth(txt)-4))
 		bud = append(bud, t.Lbl.Render(label)+m.usageBar(frac, bw)+"  "+txt)
 	}
-	if s := a.Stage; s != nil {
+	stages := a.Stages
+	if a.Stage != nil {
+		stages = append([]mon2.Stage{*a.Stage}, stages...)
+	}
+	for _, s := range stages {
 		icon := t.Bad.Render(m.g("✗", "x"))
-		if s.Pass {
+		switch {
+		case s.Pass && s.Wait:
+			icon = t.Dim.Render(m.g("◌", "~")) // not judged yet
+		case s.Pass:
 			icon = t.Good.Render(m.g("✓", "+"))
+		case s.Wait:
+			icon = t.Warn.Render(m.g("◌", "~"))
 		}
 		frac := 0.0
 		if s.Target > 0 {
-			frac = math.Min(1, s.Value/s.Target)
+			frac = math.Max(0, math.Min(1, s.Value/s.Target))
 		}
-		bud = append(bud, icon+" "+t.Val.Render(s.Text)+"  "+m.bar(frac, max(6, min(24, w-ansi.StringWidth(s.Text)-12)), t.Pink, t.Violet, t.Indigo))
+		l := icon + " " + t.Val.Render(s.Text)
+		if !s.NoBar {
+			l += "  " + m.bar(frac, max(6, min(24, w-ansi.StringWidth(s.Text)-12)), t.Pink, t.Violet, t.Indigo)
+		}
+		bud = append(bud, l)
+	}
+	for _, n := range a.Notes {
+		if !n.Warn {
+			bud = append(bud, cut(t.Lbl.Render(n.Text), w-4))
+		}
 	}
 	// the recent fills / paper records
 	var rec []string
@@ -420,12 +444,15 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		chartH = min(chartH, 18)
 		add(x.armChart(a, w, chartH))
 	}
+	if room := h - used; budH > room && len(a.Stages) > 0 && room >= 3 { // SCH: its lines before the recent rows, cut to what fits
+		bud, budH = bud[:room-2], room
+	}
 	if budH > 0 && h-used >= budH {
 		bt := "LIMITS"
 		switch {
-		case a.Stage != nil && len(a.Budgets) == 0:
+		case len(stages) > 0 && len(a.Budgets) == 0:
 			bt = "STAGE"
-		case a.Stage != nil:
+		case len(stages) > 0:
 			bt = "LIMITS · STAGE"
 		}
 		add(m.panel(bt, "", strings.Join(bud, "\n"), w, budH))
@@ -445,6 +472,9 @@ func (x *V2) liveCard(a mon2.ArmView, iw int) []string {
 	m := x.m
 	t := m.th
 	if !a.HasLive && a.LiveN == 0 {
+		if s := a.Sch; s != nil && s.Mode == "live" {
+			return []string{t.Lbl.Render("LIVE: no window armed yet"), t.Dim.Render(cut(core.IC(s.WouldArms)+" would-arms so far", max(10, iw)))}
+		}
 		return []string{t.Lbl.Render("not live in this run")}
 	}
 	var out []string
@@ -455,8 +485,21 @@ func (x *V2) liveCard(a mon2.ArmView, iw int) []string {
 	}
 	out = append(out, m.kv("net", 8, t.Money(a.Live, true, true).Render(core.Sol(a.Live, true, 4, true)+" "+m.g("◎", "SOL"))+t.Lbl.Render("  ")+
 		t.Money(int64(a.PerH*core.LAM), true, false).Render(core.FS(a.PerH, 3)+"/h")))
-	if a.LiveW+a.LiveL > 0 {
+	if a.LiveW+a.LiveL > 0 && !x.short {
 		out = append(out, m.kv("avg", 8, t.Pos.Render(core.FS(a.AvgWin, 3))+t.Lbl.Render(" / ")+t.Neg.Render(core.FS(a.AvgLoss, 3))))
+	}
+	if s := a.Sch; s != nil { // dip69 SCH: the parts of its NET, its windows
+		out = append(out, m.kv("real", 8, t.Money(s.Real, true, false).Render(core.Sol(s.Real, true, 4, true)+" "+m.g("◎", "SOL"))+
+			t.Lbl.Render(" rent ")+t.Money(s.Rent, true, false).Render(core.Sol(s.Rent, true, 4, true))))
+		out = append(out, m.kv("failed", 8, t.Money(-s.Fees, true, false).Render(core.Sol(-s.Fees, true, 4, true)+" "+m.g("◎", "SOL"))+
+			t.Lbl.Render(" · "+core.IC(s.FeeN)+" tries")))
+		out = append(out, m.kv("armed", 8, t.Val.Render(core.IC(s.WouldLive))+t.Lbl.Render(" of "+core.IC(s.WouldArms)+" would-arms")))
+		if s.NotArmed != "" && !x.short {
+			out = append(out, t.Dim.Render(cut("not armed: "+s.NotArmed, max(10, iw))))
+		}
+		if x.short {
+			return out
+		}
 	}
 	for _, l := range core.WrapText("realized + rent - failed tries", max(10, iw), 0) {
 		out = append(out, t.Dim.Render(l))
@@ -495,6 +538,27 @@ func (x *V2) paperCard(a mon2.ArmView, iw int) []string {
 	wr := t.Dim.Render(m.g("—", "-"))
 	if a.PFills > 0 {
 		wr = t.Val.Render(fmt.Sprintf("%.0f%%", float64(a.PWins)/float64(a.PFills)*100))
+	}
+	if s := a.Sch; s != nil { // dip69 SCH: its would-windows' paper at its size and at T2's
+		const lw = 11
+		perFill := func(net float64, n int64) string {
+			if n == 0 {
+				return m.g("—", "-")
+			}
+			return fmt.Sprintf("%+.1f", net/float64(n)*1e3)
+		}
+		out = append(out, m.kv("would-arms", lw, t.Val.Render(core.IC(s.WouldArms))+t.Lbl.Render(" · ended "+core.IC(s.Ended))))
+		out = append(out, m.kv("would-fill", lw, t.Val.Render(core.IC(s.WouldFills))+t.Lbl.Render(" · win ")+wr))
+		out = append(out, m.kv("paper", lw, pmoney(s.Paper, 4)+t.Lbl.Render(" at "+core.F(s.Size, 2))))
+		if s.SizeT2 > 0 {
+			out = append(out, m.kv("T2 size", lw, pmoney(s.PaperT2, 4)+t.Lbl.Render(" at "+core.F(s.SizeT2, 2))))
+		}
+		out = append(out, m.kv("per fill", lw, violet.Render(perFill(s.Paper, s.PaperN))+t.Lbl.Render(" · ")+violet.Render(perFill(s.PaperT2, s.PaperNT2))+t.Lbl.Render(" mSOL")))
+		if x.short {
+			return out
+		}
+		out = append(out, m.kv("per hour", lw, violet.Render(core.FS(a.PPerH, 3)+"/h")))
+		return append(out, wrap(a.PaperWhy, 2)...)
 	}
 	if a.Shadow { // T2 / RA: the engine's shadow on every trigger, split by what live did with it
 		const lw = 12
