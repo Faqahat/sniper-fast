@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29      ▲ no end record
+  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
+LOG important  (0)                       following
+no log lines marked important yet (f: show all)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ f all/important · w wrap · ↑/↓ scroll · end fol…

@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+ LIVE               blocked    saved ◎        blocking (saved = calibrated pape…
+  ✓ CREATESLOT           53     +0.036 cal   whale bought in the first slot
+  ✓ LONEWHALE            15     +0.030 cal   lone whale, token > 10 s
+  ✓ BOTDEPTH             35     +0.007 cal   < 3 known bots traded it
+  ~ QUIET                18     +0.002 cal   no bot follow-up on the whale's du…
+  ~ AGE-1                 8          —       token 1 slot old
+  ~ MINTLEDGER            1          —       we lost on this token
+  ~ HOLDERLOSS           10          —       a holder who cost us is in
+  ~ RIVALGATE             2          —       no rivals bidding
+  ~ FLEETSHIELD           1          —       re-arm fleet skip (rule A)
+  ✗ BLOCKLIST            15     -0.017 cal   a listed wallet holds
+
+ LOG                blocked    saved ◎        would block, scored on real fills
+  ✓ GA-FLOORS             3     +0.234 real  2+ top holders left before we land…
+  ✓ CTX85                 3     +0.109 real  context score
+  ✓ QUIET3A               1     +0.096 real  dead token + new whale
+  ✓ TOP5GUARD             2     +0.080 real  a top-5 holder left before we land…
+  ~ FRESHWHALE            1          —       re-arm on a whale with no history …
+  ✗ HOLDFLOOR             1     -0.017 real  small holders' floor at landing (r…
+  ✗ GRPSIGN               4     -0.035 real  fast sellers in at signing
+  ✗ FLEETFLOW-OLD         2     -0.044 real  re-arm waits for the fleet (dip47)
+
+  nothing blocked yet: BREAKER, CREATORLOSS, CRUNFOLLOWED, WHALELOSS,
+    DUMPERLOSS, M2UNSEEN, NOBOT, BADCREATOR, SELLTIMER, GROUPRISK, FRESH35,
+    SKIP2, WHALEMEAN, FANOUT, LANDGUARD
+
+  ▼ 2 more (↓ / pgdown)
+ 1-5 tabs · ↑/↓ scroll · ? help · q quit

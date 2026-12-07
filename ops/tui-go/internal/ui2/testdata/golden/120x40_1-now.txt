@@ -1,0 +1,40 @@
+ AMS r126 · dip37+ · up 1h29                                                     ▲ no end record · 9:50 PM · SOL $59.79
+  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+  NET  +0.118 ◎   +0.080/h            win 62% of 13   (normal 49%)                                          market ● ok
+  kill switch  0.62 ◎ away    ·    profit lock  0.62 ◎ away    ·    peak +0.438
+
+ NEEDS YOU   ▲ 1
+   ▲ T2 GX52MhZL -15%: 9 sellers in one burst (6.44 ◎) (attack check)
+
+ ARMS               mode     this run            live ◎    paper ◎   status
+  T2                ● LIVE   8 fills 4W          -0.152          —
+  RA re-arm         ● LIVE   5 fills 4W          +0.270          —
+  GD grad-dump      ◐ LOG    1 would                  —     +0.004   16 events/day
+  HM1 holder model  ◐ LOG    14 would                 —     +0.125
+  MH1 mayhem        ◐ LOG    450 would                —     +0.529
+  LR1 launch-rush   ◐ LOG    0 would                  —     -0.018
+  DX1 dev exit      ◐ LOG    45 would                 —     +0.291
+  SPLIT split sell  ◐ LOG    7 would                  —     +0.017
+  BT1 busy token    ◐ LOG    90 would                 —     +0.538
+  BT2 busy token    ◐ LOG    47 would                 —     +0.398
+  PD7 pre-dump      ◐ LOG    11 would                 —     +0.057
+  PD7V4 pre-dump v4 ◐ LOG    9 would                  —     -0.009
+  PD7V6 pre-dump v6 ◐ LOG    4 would                  —     -0.002
+  WF1 wallet follow ◐ LOG    26 would                 —     +1.003
+  ○ off, no records: MC1, PF2
+
+ LAST TRADES                                  why
+   9:50  T2  GX52MhZL     -0.130  -15%   ▲ 9 sellers in one burst (6.44 ◎)
+   9:45  T2  pB3x3cnU     +0.070   +8%   2.63 ◎ bought behind us
+   9:42  T2  9CodPqeA     -0.096  -11%   2.81 ◎ sold into our hold
+   9:14  T2  FAhXgZvX     -0.016   -2%   +1.70 bought · −1.50 sold
+   9:10  T2  FJfxY37x     -0.154  -18%   ▲ 6 sellers in one burst (5.00 ◎)
+   9:07  RA  6B3i5YVd     +0.229  +31%   8.13 ◎ bought behind us
+   9:00  RA  BHk5WQ3r     +0.045   +6%   2.71 ◎ bought behind us
+   9:00  T2  E63fyuus     +0.141  +17%   7.82 ◎ bought behind us
+   8:56  RA  8D1Ma74z     +0.033   +4%   2.08 ◎ bought behind us
+   8:37  T2  BdVYJjLT     +0.006   +1%   0.62 ◎ bought behind us
+   8:30  T2  3MsYfAPp     +0.017   +2%   0.99 ◎ bought behind us
+   8:30  RA  7jR4qmPb     +0.012   +2%   2.63 ◎ bought behind us
+
+ 1-5 tabs · ↑/↓ scroll · ? help · q quit

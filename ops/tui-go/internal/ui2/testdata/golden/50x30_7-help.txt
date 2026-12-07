@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29      ▲ no end record
+  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
+ dipmon v2  2.0 · read-only
+
+ TABS
+  1 NOW      NET (realized + rent back - failed t…
+  2 TRADES   every position: ↑/↓ select, enter de…
+  3 FILTERS  LIVE filters (blocking) and LOG filt…
+  4 OTHER    send lanes, FRA, FLASH, the payout b…
+  5 LOG      the engine log (dipmon v1's tab: f a…
+
+ ICONS
+  ● live   ◐ log / paper   ○ off   ▲ needs you   …
+
+ PAPER ◎
+  log arms: the paper at row 10 with followers x0…
+  WF1: row 15 net; LR1: the S30 cal sum; GD: row …
+
+ KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end sc…
+
+
+
+
+
+
+
+
+
+
+ any key closes

@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+  NET  +0.118 ◎   +0.080/h    win 62% of 13   (normal 49%)    market ● ok
+  kill switch  0.62 ◎ away    ·    profit lock  0.62 ◎ away    ·    peak +0.438
+
+ NEEDS YOU   ▲ 1
+   ▲ T2 GX52MhZL -15%: 9 sellers in one burst (6.44 ◎) (attack check)
+
+ ARMS  live ◎ · log arms: paper fills (w) and paper ◎
+  ● T2     8 fills 4W          -0.152
+  ● RA     5 fills 4W          +0.270
+  ◐ GD        1w  +0.004  ◐ HM1      14w  +0.125  ◐ MH1     450w  +0.529
+  ◐ LR1       0w  -0.018  ◐ DX1      45w  +0.291  ◐ SPLIT     7w  +0.017
+  ◐ BT1      90w  +0.538  ◐ BT2      47w  +0.398  ◐ PD7      11w  +0.057
+  ◐ PD7V4     9w  -0.009  ◐ PD7V6     4w  -0.002  ◐ WF1      26w  +1.003
+  ○ off: MC1, PF2
+
+ LAST TRADES                                  why
+   9:50  T2  GX52MhZL     -0.130  -15%   ▲ 9 sellers in one burst (6.44 ◎)
+   9:45  T2  pB3x3cnU     +0.070   +8%   2.63 ◎ bought behind us
+   9:42  T2  9CodPqeA     -0.096  -11%   2.81 ◎ sold into our hold
+   9:14  T2  FAhXgZvX     -0.016   -2%   +1.70 bought · −1.50 sold
+   9:10  T2  FJfxY37x     -0.154  -18%   ▲ 6 sellers in one burst (5.00 ◎)
+   9:07  RA  6B3i5YVd     +0.229  +31%   8.13 ◎ bought behind us
+   9:00  RA  BHk5WQ3r     +0.045   +6%   2.71 ◎ bought behind us
+   9:00  T2  E63fyuus     +0.141  +17%   7.82 ◎ bought behind us
+   8:56  RA  8D1Ma74z     +0.033   +4%   2.08 ◎ bought behind us
+   8:37  T2  BdVYJjLT     +0.006   +1%   0.62 ◎ bought behind us
+  ▼ 2 more (↓ / pgdown)
+ 1-5 tabs · ↑/↓ scroll · ? help · q quit

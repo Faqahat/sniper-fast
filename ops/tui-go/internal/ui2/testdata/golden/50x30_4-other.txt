@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29      ▲ no end record
+  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
+ LANES        tries   land   tx fill       ◎
+  flashblock    165  99.5% 31.5    6  +0.146
+  speedland     129   100%   28    7  -0.045
+  bolt           14   100%    —    0       —
+  landed = tries seen on chain · tx behind = medi…
+
+ PRELOADS  fresh at start: fpnb, hm1, pd7
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ 1-5 tabs · ↑/↓ scroll · ? help · q quit

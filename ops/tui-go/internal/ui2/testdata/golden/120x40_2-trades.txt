@@ -1,0 +1,40 @@
+ AMS r126 · dip37+ · up 1h29                                                     ▲ no end record · 9:50 PM · SOL $59.79
+  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+ TRADES  13  sorted by time
+   time     arm   token             ◎     %  lane         tx  whale       n    net ◎   why
+ ▸ 9:50 PM  T2    GX52MhZL     -0.130  -15%  speedland     5  3qd5qxYR    1   -0.130   ▲ 9 sellers in one burst (6.44 ◎)
+   9:45 PM  T2    pB3x3cnU     +0.070   +8%  speedland     6  DF7eRXHn    5   +0.124   2.63 ◎ bought behind us
+   9:42 PM  T2    9CodPqeA     -0.096  -11%  flashblock   30  3uGgCfDi    1   -0.096   2.81 ◎ sold into our hold
+   9:14 PM  T2    FAhXgZvX     -0.016   -2%  speedland    28  3JD7zrZV   18   +0.364   +1.70 bought · −1.50 sold
+   9:10 PM  T2    FJfxY37x     -0.154  -18%  speedland    37  3crj9TB2    9   -0.073   ▲ 6 sellers in one burst (5.00 ◎)
+   9:07 PM  RA    6B3i5YVd     +0.229  +31%  flashblock   36  CysQdg6P    1   +0.229   8.13 ◎ bought behind us
+   9:00 PM  RA    BHk5WQ3r     +0.045   +6%  flashblock   28  BatoJyE6   17   +0.249   2.71 ◎ bought behind us
+   9:00 PM  T2    E63fyuus     +0.141  +17%  speedland    36  3crj9TB2    8   +0.081   7.82 ◎ bought behind us
+   8:56 PM  RA    8D1Ma74z     +0.033   +4%  speedland    13  9VhXEPw3    3   +0.105   2.08 ◎ bought behind us
+   8:37 PM  T2    BdVYJjLT     +0.006   +1%  flashblock   18  3JD7zrZV   17   +0.379   0.62 ◎ bought behind us
+   8:30 PM  T2    3MsYfAPp     +0.017   +2%  flashblock   33  HNzLMbdX    2   +0.020   0.99 ◎ bought behind us
+   8:30 PM  RA    7jR4qmPb     +0.012   +2%  speedland    95  dKMjeGJ4  114   +1.730   2.63 ◎ bought behind us
+   8:22 PM  RA    F7avLaTW     -0.055   -7%  flashblock   41  bwamJzzt  220   +3.779   ▲ 6 sellers in one burst (1.03 ◎)
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM
+  setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%
+  our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer
+  after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)
+  result   -0.1297 ◎ (-15.3%) · exit time-ms
+  filters  none flagged it
+  holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%
+  whale    first trade with us
+
+ ↑/↓ select · enter details · o sort (time) · f filter (all) · / find · c copy · ? help · q quit

@@ -1,0 +1,30 @@
+ AMS r126 · dip37+ · up 1h29      ▲ no end record
+  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
+ NET  +0.118 ◎   +0.080/h
+ win 62% of 13   (normal 49%)  market ● ok
+  kill 0.62 away · lock 0.62 away · peak +0.438
+
+ NEEDS YOU   ▲ 1
+   ▲ T2 GX52MhZL -15%: 9 sellers in one burst (6…
+
+ ARMS  w = paper fills
+  ● T2     8 fills 4W          -0.152
+  ● RA     5 fills 4W          +0.270
+  ◐ GD      1w +0.004  ◐ HM1    14w +0.125
+  ◐ MH1   450w +0.529  ◐ LR1     0w -0.018
+  ◐ DX1    45w +0.291  ◐ SPLIT   7w +0.017
+  ◐ BT1    90w +0.538  ◐ BT2    47w +0.398
+  ◐ PD7    11w +0.057  ◐ PD7V4   9w -0.009
+  ◐ PD7V6   4w -0.002  ◐ WF1    26w +1.003
+  ○ off: MC1, PF2
+
+ LAST TRADES
+  9:50 T2 GX52Mh   -0.130 ▲ 9 sellers in one burs…
+  9:45 T2 pB3x3c   +0.070 2.63 ◎ bought behind us
+  9:42 T2 9CodPq   -0.096 2.81 ◎ sold into our ho…
+  9:14 T2 FAhXgZ   -0.016 +1.70 bought · −1.50 so…
+  9:10 T2 FJfxY3   -0.154 ▲ 6 sellers in one burs…
+  9:07 RA 6B3i5Y   +0.229 8.13 ◎ bought behind us
+  9:00 RA BHk5WQ   +0.045 2.71 ◎ bought behind us
+  ▼ 5 more (↓ / pgdown)
+ 1-5 tabs · ↑/↓ scroll · ? help · q quit
