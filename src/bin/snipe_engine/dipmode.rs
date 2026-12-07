@@ -44,6 +44,9 @@ pub mod sendctl;
 // src/mh2.rs. Nothing of it runs while no MH2 key is in the control file
 #[path = "mh2ctl.rs"]
 pub mod mh2ctl;
+// dip66: the MH3-O arm's hot keys (its engine side is mh2arm.rs's child mh3arm.rs)
+#[path = "mh3ctl.rs"]
+pub mod mh3ctl;
 #[path = "mh2arm.rs"]
 pub mod mh2arm;
 pub use mh2arm::mh2_only;
@@ -1340,7 +1343,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     // dip63 (only once a send key was in the control file or the profile file had profiles)
     if let Some(j) = sendc.json() { re["send_profiles"] = j; eprintln!("=== DIP{}", sendc.line()); }
     // dip64 (only once an MH2 key was in the control file)
-    { let l = mh2.status(); if let Some(j) = mh2.finish() { re["mh2"] = j; eprintln!("=== DIP{l}"); } }
+    { let l = mh2.status(); if let Some(j) = mh2.finish() { re["mh2"] = j; eprintln!("=== DIP{l}"); } if let Some(j) = mh2.finish3() { if re.get("mh2").is_none() { eprintln!("=== DIP{l}"); } re["mh3"] = j; } }
     if PL_ON.load(Ordering::Relaxed) { re["profit_lock"] = serde_json::json!({"peak": PL_PEAK.load(Ordering::Relaxed), "floor": PL_FLOOR.load(Ordering::Relaxed)}); }
     if let Some(o) = obs.as_mut() { let j = o.finish(Duration::from_secs(15)); eprintln!("=== DIP OBSERVATORY: {j}"); re["obs"] = j; }
     log.w(re);

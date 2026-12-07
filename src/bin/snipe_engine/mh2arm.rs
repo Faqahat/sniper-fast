@@ -28,6 +28,14 @@
 // ===================================================================================================================
 use super::mh2ctl::{self, LaneProbe, Mode};
 use super::*;
+// dip66: the MH3-O arm (another wallet's executed dump) lives inside this arm: its keys mh3ctl.rs, its engine side mh3arm.rs (a child
+// module: it uses this arm's books, fires, copies, positions, exits, sells and wallet deltas with its own ledger, budgets and records)
+#[path = "mh3arm.rs"]
+pub mod mh3arm;
+use mh3arm::{arm_of, M3};
+/// which arm a fire / position belongs to (dip66; mh3arm::arm_of: MH3's ids carry mh3arm::M3_BIT)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arm { Mh2, Mh3 }
 use arbx::mh1 as m1;
 use arbx::mh1_ix as mx;
 use arbx::mh2;
@@ -167,11 +175,15 @@ struct Seen { t_rx: u64, feed: u16, phase_ms: f32, id: Option<u64> }
 #[derive(Clone, Debug)]
 struct CopyS { lane: String, sig: [u8; 64], cu_price: u64, tip: u64, roles: pl::Roles, t_send: u64, w: &'static str,
     /// (result, slot, block index, fee, t seen): None = not seen yet
-    res: Option<(String, u64, Option<u64>, u64, u64)>, emitted: bool }
+    res: Option<(String, u64, Option<u64>, u64, u64)>, emitted: bool,
+    /// dip66 (MH3): buys by other wallets between the dump and this copy's landing (0 for MH2)
+    buys: u32 }
 /// one fire (its id = the trigger's)
 struct Fire { mint: Pk, slot: u64, deadline: u64, size: u64, min_out: u64, probe: bool, cu_limit: u32, copies: Vec<CopyS>,
     /// the agent sell's execution (slot, block index)
-    x: Option<(u64, u64)>, filled: bool, swept: bool, t_fire: u64 }
+    x: Option<(u64, u64)>, filled: bool, swept: bool, t_fire: u64,
+    /// dip66 (MH3): buys by other wallets on the token since the dump while a copy is unresolved
+    buys: u32 }
 
 /// an exit decision
 #[derive(Clone, Copy, Debug)]
@@ -275,6 +287,8 @@ pub struct Mh2 {
     pub stop_new: bool,
     /// dip64d: the loaded-accounts data limit every copy and lane-probe try carries (the run's --loaded-data-limit; None: none)
     pub ll: Option<u32>,
+    /// dip66: the MH3-O arm (silent until "mh3" first leaves off)
+    pub m3: M3,
 }
 
 fn sig8(sig: &[u8; 64]) -> u64 { u64::from_be_bytes(sig[..8].try_into().unwrap()) }
@@ -288,6 +302,7 @@ impl Mh2 {
     pub(super) fn new(can_send: bool, cap: u64, user: Pk, key: Arc<SigningKey>, rpc: Option<Arc<rpc::Rpc>>, path: Option<Arc<send::Path>>, log: Option<Arc<DipLog>>, mtx: Option<tokio::sync::mpsc::UnboundedSender<Msg>>,
                guard: Option<GuardEnc>, ctl: Option<String>) -> Mh2 {
         let k = |s: &str| m1::pk(s).expect("a constant key");
+        let m3 = M3::new(can_send && guard.is_some(), cap, ctl.clone());
         Mh2 { ctl: mh2ctl::State::new(can_send && guard.is_some(), cap, ctl), core: mh2::Core::new(mh2::Params::V1), user, key, rpc, path, log, mtx, guard,
             agent_signer: k(m1::AGENT_SIGNER), agent_user: k(m1::AGENT_USER), program: k(m1::MAYHEM_PROGRAM), seen: FxHashMap::default(), seen_q: VecDeque::new(), slot_first: (0, 0), exec_slot: 0, shred_slot: 0,
             fires: FxHashMap::default(), by_sig: FxHashMap::default(), inflight: FxHashMap::default(), pos: FxHashMap::default(), bags: FxHashSet::default(), my_mints: FxHashSet::default(),
@@ -297,7 +312,7 @@ impl Mh2 {
             lp_sigs: FxHashSet::default(),
             q: None, sent: Vec::new(), recs: Vec::new(), lines: Vec::new(), test_recipe: None, test_bh: None, stop_new: false,
             // dip64d: the run's --loaded-data-limit (checked on chain at the start: speed16::ll_setup), read once
-            ll: speed16::loaded_limit() }
+            ll: speed16::loaded_limit(), m3 }
     }
     /// what the copies and the lane-probe tries carry as their loaded-accounts data limit (None: the 64 MiB default)
     pub fn loaded_limit(&self) -> Option<u32> { self.ll }
@@ -314,7 +329,10 @@ impl Mh2 {
     }
     /// MH2 follows the tape (log, probe, live) or has something left to finish
     #[inline]
-    pub fn active(&self) -> bool { self.ctl.used && (self.ctl.on() || self.lp.is_some() || !self.pos.is_empty() || !self.fires.is_empty()) }
+    pub fn active(&self) -> bool { self.mh2_active() || self.m3_active() }
+    /// dip66: MH2-R's own part of `active` (the dip64d rule)
+    #[inline]
+    pub fn mh2_active(&self) -> bool { self.ctl.used && (self.ctl.on() || self.lp.is_some() || !self.pos.is_empty() || !self.fires.is_empty()) }
     /// nothing of ours is open (the run may end)
     pub fn idle(&self) -> bool { self.pos.is_empty() && self.fires.is_empty() }
     pub fn open_positions(&self) -> usize { self.pos.len() }
@@ -323,6 +341,7 @@ impl Mh2 {
     fn rec(&mut self, mut v: serde_json::Value) {
         // (the arm's own records carry "kind": "mh2"; the control file's change records keep the engine's shape)
         if v.get("kind").is_none() && v["ev"].as_str().is_some_and(|e| e.starts_with("mh2_")) { v["kind"] = "mh2".into(); }
+        if v.get("kind").is_none() && v["ev"].as_str().is_some_and(|e| e.starts_with("mh3_")) { v["kind"] = "mh3".into(); }
         if v.get("t").is_none() { v["t"] = arbx::feeds::clock::now_ns().into(); }
         match &self.log { Some(l) => l.w(v), None => self.recs.push(v) }
     }
@@ -342,6 +361,8 @@ impl Mh2 {
 
     /// the control file (every ~10 s on its mtime; `force`: now), then what the keys in force need
     pub fn check(&mut self, force: bool) {
+        // dip66: MH3's keys first (silent until "mh3" first leaves off)
+        self.m3_check(force);
         if !force && !self.ctl.due() { return; }
         let was = (self.ctl.mode, self.ctl.k.clone());
         let outs = self.ctl.check(force);
@@ -350,6 +371,7 @@ impl Mh2 {
     }
     /// the tests: the keys as a parsed control file
     pub fn apply(&mut self, text: &str) {
+        self.m3_apply(text);
         let was = (self.ctl.mode, self.ctl.k.clone());
         let outs = self.ctl.apply(mh2ctl::ctl_parse(text.as_bytes(), self.ctl.cap), "test");
         self.emit(outs);
@@ -432,15 +454,19 @@ impl Mh2 {
     /// EVERY ARRIVAL OF EVERY FEED (one compare while no MH2 key was ever in the control file)
     #[inline]
     pub fn on_arrival(&mut self, a: &arbx::feeds::Arrival, blocked: &dyn Fn(&Pk) -> Option<&'static str>) {
-        if !self.ctl.used { return; }
+        if !self.ctl.used && !self.m3.ctl.used { return; }
         if !self.active() { return; }
         if a.slot > self.slot_first.0 { self.slot_first = (a.slot, a.t_rx); }
         match a.executed {
-            None => { if a.tx.keys.first() == Some(&self.agent_signer) { self.agent_shred(a, blocked); } }
+            None => {
+                // dip66: every unexecuted tx's first sighting (the MH3 trigger's lead_ms)
+                if self.m3.ctl.on() { self.m3.seen_note(&a.tx.sig, a.t_rx, a.feed); }
+                if a.tx.keys.first() == Some(&self.agent_signer) { self.agent_shred(a, blocked); }
+            }
             Some(false) if a.exec.is_none() => { if !self.by_sig.is_empty() && self.by_sig.contains_key(&a.tx.sig) { self.own_failed(a); } }
             _ => {}
         }
-        if let Some(x) = a.exec.as_ref() { if x.ok { self.on_exec(a, x); } }
+        if let Some(x) = a.exec.as_ref() { if x.ok { self.on_exec(a, x, blocked); } }
     }
 
     /// an agent tx seen BEFORE execution: its Mayhem instruction (any instruction of the program is taken)
@@ -500,12 +526,15 @@ impl Mh2 {
 
     /// an agent BUY seen before execution on a token we hold: the exit rule on the predicted pool
     fn agent_buy_seen(&mut self, a: &arbx::feeds::Arrival, mint: Pk, b: u16) {
-        if !self.ctl.k.exit_shred { return; }
+        // dip66: an MH3 position follows MH3's keys (its own "mh3_exit_shred", tp, reserve guard)
+        let m3p = self.pos.get(&mint).is_some_and(|p| arm_of(p.id) == Arm::Mh3);
+        if !(if m3p { self.m3.ctl.k.exit_shred } else { self.ctl.k.exit_shred }) { return; }
         let Some(p) = self.pos.get(&mint).filter(|p| p.exit.is_none()) else { return };
         let Some(bk) = self.core.books.get(&mint) else { return };
         let Some((post, ..)) = m1::predict(&bk.res, true, b) else { return };
+        let par = if m3p { self.m3.xp } else { self.ctl.k.p };
         // a buy still in the shreds comes after everything executed so far: after our fill
-        if let Some(why) = mh2::exit_on_trade(&p.pos, &self.ctl.k.p, a.slot, u32::MAX, true, post.v, post.k) {
+        if let Some(why) = mh2::exit_on_trade(&p.pos, &par, a.slot, u32::MAX, true, post.v, post.k) {
             if why != "graduated" { self.exit_at(&mint, why, a.slot, "shred", Some(post)); }
         }
     }
@@ -546,7 +575,7 @@ impl Mh2 {
         let mut cs = Vec::with_capacity(copies.len());
         for (i, c) in copies.iter().enumerate() {
             let w = self.write(&recipe.lanes[i], &c.raw, id.wrapping_mul(16) + i as u64);
-            cs.push(CopyS { lane: c.lane.clone(), sig: c.sig, cu_price: c.cu_price, tip: c.tip, roles: c.roles, t_send, w, res: None, emitted: false });
+            cs.push(CopyS { lane: c.lane.clone(), sig: c.sig, cu_price: c.cu_price, tip: c.tip, roles: c.roles, t_send, w, res: None, emitted: false, buys: 0 });
         }
         let t_done = arbx::feeds::clock::now_ns();
         let probe = self.ctl.mode == Mode::Probe;
@@ -556,7 +585,7 @@ impl Mh2 {
             "pool": {"v_after": f.v1 / 1e9, "v0": f.v0 / 1e9, "r0": f.r0 / 1e9, "rtv": f.rtv}, "drop": f.drop, "act": f.act, "band": f.band, "size": f.size, "min_out": f.min_out, "limit_p": f.limit_p, "deadline": deadline,
             "sp": recipe.name, "sp_file": format!("{:016x}", recipe.file), "cu_limit": recipe.cu_limit,
             "copies": cs.iter().enumerate().map(|(i, c)| serde_json::json!({"copy": i, "lane": c.lane, "cu_price": c.cu_price, "tip": c.tip, "tip_acct": copies[i].tip_acct.map(|a| b58(&a)), "sig": s58(&c.sig), "w": c.w, "bytes": copies[i].raw.len()})).collect::<Vec<_>>()});
-        self.fires.insert(id, Fire { mint, slot: a.slot, deadline, size: f.size, min_out: f.min_out, probe, cu_limit: recipe.cu_limit, copies: cs, x: None, filled: false, swept: false, t_fire: t_send });
+        self.fires.insert(id, Fire { mint, slot: a.slot, deadline, size: f.size, min_out: f.min_out, probe, cu_limit: recipe.cu_limit, copies: cs, x: None, filled: false, swept: false, t_fire: t_send, buys: 0 });
         self.led.fire();
         self.st.fires += 1; self.st.copies += n as u64;
         for h in [&mut self.hour, &mut self.tot] { h.fires += 1; h.copies += n as u64; }
@@ -600,8 +629,26 @@ impl Mh2 {
         let Some(c) = f.copies.get_mut(ci as usize) else { return };
         if c.res.is_some() { return; }
         c.res = Some((res.clone(), slot, idx, fee, t));
+        c.buys = f.buys;
         let (probe, lane, ok) = (f.probe, c.lane.clone(), res == "ok");
         if ok { f.filled = true; }
+        // dip66: an MH3 fire's copy books into MH3's own stats, ledger and hours; its paper window learns the actual landing
+        if arm_of(id) == Arm::Mh3 {
+            let st = &mut self.m3.st;
+            *st.results.entry(res.clone()).or_default() += 1;
+            let pl_ = st.per_lane.entry(lane).or_default();
+            if res == "unseen" || res == "dropped" { pl_[3] += 1; } else { pl_[0] += 1; if ok { pl_[1] += 1; } else { pl_[2] += 1; } }
+            if res == "unseen" { st.unseen += 1; } else if res == "dropped" { st.dropped += 1; } else { st.landed += 1; }
+            if !ok && fee > 0 && res != "unseen" && res != "dropped" {
+                self.m3.led.failed_try(fee);
+                for h in [&mut self.m3.hour, &mut self.m3.tot] { h.failed_fees += fee; }
+            }
+            if !ok && res != "unseen" && res != "dropped" && res != "ok_no_tokens" { if let Some(i) = idx { self.m3.paper.land_fail(id, slot, i as u32, &res); } }
+            self.copies_emit(id, false);
+            self.fire_close(id);
+            self.budget_check();
+            return;
+        }
         *self.st.results.entry(res.clone()).or_default() += 1;
         let pl_ = self.st.per_lane.entry(lane).or_default();
         if res == "unseen" || res == "dropped" { pl_[3] += 1; } else { pl_[0] += 1; if ok { pl_[1] += 1; } else { pl_[2] += 1; } }
@@ -623,10 +670,24 @@ impl Mh2 {
         if let Some(f) = self.fires.get_mut(&id) {
             if f.x.is_none() && !all { return; }
             let (x, mint, slot0) = (f.x, f.mint, f.slot);
+            let m3 = arm_of(id) == Arm::Mh3;
             for (i, c) in f.copies.iter_mut().enumerate() {
                 let Some((res, slot, idx, fee, t)) = c.res.clone() else { continue };
                 if c.emitted { continue; }
                 c.emitted = true;
+                if m3 {
+                    // dip66: MH3's copy: the reference is the dump (it executed before the fire), the contest before our landing
+                    let landed = res != "unseen" && res != "dropped";
+                    let (same, behind) = match (x, idx, landed) { (Some(x), Some(i), true) => mh2::landing((x.0, x.1 as u32), (slot, i as u32)), (Some(x), None, true) => (slot == x.0, None), _ => (false, None) };
+                    if landed { lands.push((same, behind, res == "ok")); }
+                    let (leader, client) = if landed { lat::leader_of(slot).unzip() } else { (None, None) };
+                    out.push(serde_json::json!({"ev": "mh3_copy", "id": id, "mint": b58(&mint), "copy": i, "lane": c.lane, "cu_price": c.cu_price, "tip": c.tip, "sig": s58(&c.sig), "res": res, "w": c.w,
+                        "slot": if landed { Some(slot) } else { None }, "idx": idx, "fee": if landed { Some(fee) } else { None }, "dump_slot": x.map(|x| x.0), "dump_idx": x.map(|x| x.1),
+                        "same_slot": if landed && x.is_some() { Some(same) } else { None }, "tx_behind": behind, "slots_after": if landed { Some(slot as i64 - slot0 as i64) } else { None },
+                        "buys_before": if landed { Some(c.buys) } else { None },
+                        "ms_send_to_seen": if landed { Some((t as i64 - c.t_send as i64) as f64 / 1e6) } else { None }, "leader": leader.map(|l| l.chars().take(8).collect::<String>()), "client": client, "t_send": c.t_send}));
+                    continue;
+                }
                 let landed = res != "unseen" && res != "dropped";
                 let (same, behind) = match (x, idx, landed) { (Some(x), Some(i), true) => mh2::landing((x.0, x.1 as u32), (slot, i as u32)), (Some(x), None, true) => (slot == x.0, None), _ => (false, None) };
                 if landed { lands.push((same, behind, res == "ok")); }
@@ -637,9 +698,11 @@ impl Mh2 {
                     "ms_send_to_seen": if landed { Some((t as i64 - c.t_send as i64) as f64 / 1e6) } else { None }, "leader": leader.map(|l| l.chars().take(8).collect::<String>()), "client": client, "t_send": c.t_send}));
             }
         }
+        let hs: [&mut Hour; 2] = if arm_of(id) == Arm::Mh3 { [&mut self.m3.hour, &mut self.m3.tot] } else { [&mut self.hour, &mut self.tot] };
+        let [h0, h1] = hs;
         for (same, behind, ok) in lands {
             let b = mh2::hist_bucket(same, behind);
-            for h in [&mut self.hour, &mut self.tot] {
+            for h in [&mut *h0, &mut *h1] {
                 h.landed += 1; h.hist[b] += 1;
                 if same { h.same_slot += 1; if let Some(x) = behind { if h.behind.len() < 20_000 { h.behind.push(x); } } }
                 if ok { h.fill_hist[b] += 1; }
@@ -657,15 +720,17 @@ impl Mh2 {
         for c in &f.copies { self.by_sig.remove(&c.sig); }
         if self.inflight.get(&f.mint) == Some(&id) { self.inflight.remove(&f.mint); }
         let res: Vec<&str> = f.copies.iter().map(|c| c.res.as_ref().map_or("", |r| r.0.as_str())).collect();
-        self.rec(serde_json::json!({"ev": "mh2_fire_end", "id": id, "mint": b58(&f.mint), "filled": f.filled, "results": res, "agent_slot": f.x.map(|x| x.0), "agent_idx": f.x.map(|x| x.1),
+        // dip66: an MH3 fire that ends without a landing the feed showed: its paper window closes on its rows alone
+        if arm_of(id) == Arm::Mh3 { self.m3.paper.land_none(id); }
+        self.rec(serde_json::json!({"ev": if arm_of(id) == Arm::Mh3 { "mh3_fire_end" } else { "mh2_fire_end" }, "id": id, "mint": b58(&f.mint), "filled": f.filled, "results": res, "agent_slot": f.x.map(|x| x.0), "agent_idx": f.x.map(|x| x.1),
             "ms": (arbx::feeds::clock::now_ns() as i64 - f.t_fire as i64) as f64 / 1e6}));
     }
 
     /// ONE EXECUTED TX with pump events
-    fn on_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
-        if a.slot > self.exec_slot { self.exec_slot = a.slot; self.core.clock(a.slot); }
+    fn on_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, blocked: &dyn Fn(&Pk) -> Option<&'static str>) {
+        if a.slot > self.exec_slot { self.exec_slot = a.slot; self.core.clock(a.slot); if self.m3.ctl.used { self.m3.paper.clock(a.slot); } }
         // a Mayhem launch: its fresh curve (real SOL 0, known)
-        if x.mayhem && self.ctl.on() {
+        if x.mayhem && (self.ctl.on() || self.m3.ctl.on()) {
             for c in &x.creates { if !self.core.books.contains_key(&c.mint) { self.core.preload(c.mint, mh2::Book::new(m1::Res { v: m1::S_FRESH, k: 1.073e15, r: 0.0 }, true, a.slot, a.slot, 0, 0)); } }
         }
         if x.trades.is_empty() { return; }
@@ -687,15 +752,20 @@ impl Mh2 {
                     self.rec(trigger_json(pn.id, &e.mint, "exec", &pn.d, false, "not_seen_before_execution", self.ctl.mode, false, None, None, a, 0.0, a.t_rx));
                 }
             }
+            // dip66 MH3-O: another wallet's executed SELL: the rule on the book BEFORE it takes the trade (and the fire, at once)
+            let t3 = if self.m3.ctl.on() && !agent && !ours && !e.buy { self.mh3_sell(a, x, e, blocked) } else { None };
             let out = self.core.trade(&mh2::Tr { slot: a.slot, idx: x.index as u32, mint: e.mint, agent, ours, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, rsol: arbx::dip::rsol_of(e),
                 fr: arbx::presend::fee_rate(e.fbps, e.cbps) });
             if !out.known { continue; }
+            if let Some(t) = t3 { self.mh3_after(t, a, x, e, &out); }
+            if self.m3.ctl.used { self.mh3_paper_trade(a, x, e, agent, ours, &out); }
             if let Some((id, d, _)) = out.trig { self.trig_exec(id, a, x.index, seen, &d, &out); }
             if ours {
                 if e.buy { self.own_buy(a, x, e); } else { self.own_sell(a, x, e); }
             } else if let Some(p) = self.pos.get_mut(&e.mint) {
                 if p.exit.is_none() {
-                    if let Some(why) = mh2::exit_on_trade(&p.pos, &self.ctl.k.p, a.slot, x.index as u32, agent && e.buy, e.vsol as f64, e.vtok as f64) {
+                    let par = if arm_of(p.id) == Arm::Mh3 { &self.m3.xp } else { &self.ctl.k.p };
+                    if let Some(why) = mh2::exit_on_trade(&p.pos, par, a.slot, x.index as u32, agent && e.buy, e.vsol as f64, e.vtok as f64) {
                         if agent && e.buy { p.exit_ref = Some((a.slot, x.index)); }
                         let m = e.mint;
                         self.exit(&m, why, a.slot, "exec");
@@ -704,6 +774,7 @@ impl Mh2 {
             }
         }
         if !self.core.out.is_empty() { for r in self.core.take() { self.paper_done(r); } }
+        if !self.m3.paper.out.is_empty() { for r in self.m3.paper.take() { self.m3_paper_done(r); } }
     }
 
     /// the pending trigger's agent sell executed at block index `idx`
@@ -730,7 +801,8 @@ impl Mh2 {
         self.copy_done(id, ci, "ok".into(), a.slot, Some(x.index), x.fee, a.t_rx);
         // the reserve guard right behind our own buy (it takes tokens out of the pool)
         if let Some(p) = self.pos.get(&e.mint) {
-            if let Some(why) = mh2::exit_on_trade(&p.pos, &self.ctl.k.p, a.slot, x.index as u32, false, e.vsol as f64, e.vtok as f64) { let m = e.mint; self.exit(&m, why, a.slot, "exec"); }
+            let par = if arm_of(p.id) == Arm::Mh3 { &self.m3.xp } else { &self.ctl.k.p };
+            if let Some(why) = mh2::exit_on_trade(&p.pos, par, a.slot, x.index as u32, false, e.vsol as f64, e.vtok as f64) { let m = e.mint; self.exit(&m, why, a.slot, "exec"); }
         }
     }
 
@@ -738,6 +810,9 @@ impl Mh2 {
     #[allow(clippy::too_many_arguments)]
     fn open_pos(&mut self, id: u64, ci: usize, mint: Pk, tokens: u64, sol_in: u64, slot: u64, idx: Option<u64>, fee: u64, fr: f64, via: &'static str, sig: String) {
         if self.pos.contains_key(&mint) { return; }
+        // dip66: an MH3 fire's fill opens an MH3 position (its own ledger, stats, keys and records)
+        if arm_of(id) == Arm::Mh3 { self.m3_open_pos(id, ci, mint, tokens, sol_in, slot, idx, fee, fr, via, sig); return; }
+        if !self.m3.mints.is_empty() { self.m3.mints.remove(&mint); }
         // the fire may be closed already (this copy was its last): its facts were taken before
         let (trig_slot, deadline, size, min_out, probe, lane, tip, x, cu_price) = match self.fires.get(&id) {
             Some(f) => { let c = &f.copies[ci.min(f.copies.len() - 1)]; (f.slot, f.deadline, f.size, f.min_out, f.probe, c.lane.clone(), c.tip, f.x, c.cu_price) }
@@ -773,7 +848,7 @@ impl Mh2 {
         p.sell_land = Some((a.slot, x.index, e.sol));
         let (id, r, ex) = (p.id, p.exit_ref, p.exit);
         let (same, behind) = match r { Some(r) => mh2::landing((r.0, r.1 as u32), (a.slot, x.index as u32)), None => (false, None) };
-        self.rec(serde_json::json!({"ev": "mh2_sell_land", "id": id, "mint": b58(&e.mint), "sig": s58(&a.tx.sig), "slot": a.slot, "idx": x.index, "sol_out": e.sol, "tokens": e.tok, "fee": x.fee,
+        self.rec(serde_json::json!({"ev": if arm_of(id) == Arm::Mh3 { "mh3_sell_land" } else { "mh2_sell_land" }, "id": id, "mint": b58(&e.mint), "sig": s58(&a.tx.sig), "slot": a.slot, "idx": x.index, "sol_out": e.sol, "tokens": e.tok, "fee": x.fee,
             "exit": ex.map(|x| x.why), "exit_slot": ex.map(|x| x.slot), "slots_after_exit": ex.map(|x| a.slot as i64 - x.slot as i64), "agent_buy_slot": r.map(|r| r.0), "agent_buy_idx": r.map(|r| r.1),
             "same_slot_as_agent_buy": if r.is_some() { Some(same) } else { None }, "tx_behind_agent_buy": behind}));
     }
@@ -783,7 +858,9 @@ impl Mh2 {
     /// `pool`: the pool the sale will meet when it is not the book's (an agent buy seen before execution: its predicted pool)
     fn exit_at(&mut self, mint: &Pk, why: &'static str, slot: u64, src: &'static str, pool: Option<m1::Res>) {
         let slot_now = self.exec_slot.max(self.shred_slot).max(slot);
-        let (sell_fee, sell_tip) = (self.ctl.k.sell_fee, self.ctl.k.sell_tip);
+        // dip66: an MH3 position sells at MH3's own sell fee / tip
+        let m3 = self.pos.get(mint).is_some_and(|p| arm_of(p.id) == Arm::Mh3);
+        let (sell_fee, sell_tip) = if m3 { (self.m3.ctl.k.sell_fee, self.m3.ctl.k.sell_tip) } else { (self.ctl.k.sell_fee, self.ctl.k.sell_tip) };
         // the pool's real SOL when the book knows it (the events' own reserve): a sale worth more than it reverts on chain
         let pool: Option<(m1::Res, bool)> = self.core.books.get(mint).map(|b| (pool.unwrap_or(b.res), b.r_known));
         let Some(p) = self.pos.get_mut(mint) else { return };
@@ -798,12 +875,13 @@ impl Mh2 {
         let sell = match pool { Some((r, known)) if why != "graduated" => mh2::sellable(p.pos.tokens, r.v, r.k, known.then_some(r.r), 3.0 * sell_fee as f64), _ => p.pos.tokens };
         p.left = p.pos.tokens - sell.min(p.pos.tokens);
         let (id, tokens, left, fill_slot, keep_ata) = (p.id, p.pos.tokens, p.left, p.pos.fill_slot, p.keep_ata);
-        *self.st.exits.entry(why).or_default() += 1;
-        if why == "reserve" { self.st.reserve_exits += 1; }
-        let mut j = serde_json::json!({"ev": "mh2_exit", "id": id, "mint": b58(mint), "why": why, "src": src, "slot": slot, "slots_held": slot as i64 - fill_slot as i64, "keep_ata": keep_ata, "t": t});
+        let st = if m3 { &mut self.m3.st } else { &mut self.st };
+        *st.exits.entry(why).or_default() += 1;
+        if why == "reserve" { st.reserve_exits += 1; }
+        let mut j = serde_json::json!({"ev": if m3 { "mh3_exit" } else { "mh2_exit" }, "id": id, "mint": b58(mint), "why": why, "src": src, "slot": slot, "slots_held": slot as i64 - fill_slot as i64, "keep_ata": keep_ata, "t": t});
         if left > 0 { j["left"] = left.into(); j["sell"] = (tokens - left).into(); j["pool_real_sol"] = pool.map(|x| x.0.r).into(); }
         self.rec(j);
-        self.line(format!("  MH2 EXIT {} {why} ({src}) slot {slot} (held {} slots){}", b58(mint), slot as i64 - fill_slot as i64,
+        self.line(format!("  {} EXIT {} {why} ({src}) slot {slot} (held {} slots){}", if m3 { "MH3" } else { "MH2" }, b58(mint), slot as i64 - fill_slot as i64,
             if left > 0 { format!(" | the pool's real SOL pays only {} of {tokens} tokens: {left} are LEFT", tokens - left) } else { String::new() }));
         if why == "graduated" { self.abandon(mint, "graduated"); return; }
         if left == tokens { self.abandon(mint, "real_sol_cap"); return; }
@@ -819,20 +897,23 @@ impl Mh2 {
         p.done = Some(why);
         // a part sale's rest ("real_sol_cap"): the tokens it left
         let (id, tokens, sol_in, buy_sig, sells) = (p.id, if p.left > 0 { p.left } else { p.pos.tokens }, p.pos.sol_in, p.buy_sig.clone(), p.sells.iter().map(|s| (s.0.clone(), s.1)).collect::<Vec<_>>());
-        if why == "graduated" { self.st.graduated += 1; } else { self.st.unsold += 1; }
+        let m3 = arm_of(id) == Arm::Mh3;
+        let st = if m3 { &mut self.m3.st } else { &mut self.st };
+        if why == "graduated" { st.graduated += 1; } else { st.unsold += 1; }
         if self.bags.len() > 20_000 { self.bags.clear(); }
         self.bags.insert(*mint);
         let failed = stop.as_ref().map_or(0, |s| s.failed);
-        self.sell_failed_max = self.sell_failed_max.max(failed);
-        self.rec(serde_json::json!({"ev": "mh2_unsold", "id": id, "mint": b58(mint), "why": why, "tokens": tokens, "sol_in": sol_in, "failed_sells": failed, "failed_sell_fee": stop.as_ref().map(|s| s.failed_fee),
+        if m3 { self.m3.sell_failed_max = self.m3.sell_failed_max.max(failed); } else { self.sell_failed_max = self.sell_failed_max.max(failed); }
+        self.rec(serde_json::json!({"ev": if m3 { "mh3_unsold" } else { "mh2_unsold" }, "id": id, "mint": b58(mint), "why": why, "tokens": tokens, "sol_in": sol_in, "failed_sells": failed, "failed_sell_fee": stop.as_ref().map(|s| s.failed_fee),
             "pump_code": stop.as_ref().and_then(|s| s.code)}));
+        let an = if m3 { "MH3" } else { "MH2" };
         if why == "real_sol_cap" {
-            self.line(format!("  MH2 REST LEFT {} (real_sol_cap): {tokens} tokens of a position bought for {:.4} SOL are LEFT in the wallet: the pool's real SOL paid for the rest only; sell by hand when the pool has SOL again", b58(mint), solf(sol_in as i64)));
+            self.line(format!("  {an} REST LEFT {} (real_sol_cap): {tokens} tokens of a position bought for {:.4} SOL are LEFT in the wallet: the pool's real SOL paid for the rest only; sell by hand when the pool has SOL again", b58(mint), solf(sol_in as i64)));
         } else {
-            self.line(format!("  MH2 GRADUATED/UNSOLD {} ({why}): {tokens} tokens bought for {:.4} SOL are LEFT in the wallet (no more curve sells); sell by hand (PumpSwap)", b58(mint), solf(sol_in as i64)));
+            self.line(format!("  {an} GRADUATED/UNSOLD {} ({why}): {tokens} tokens bought for {:.4} SOL are LEFT in the wallet (no more curve sells); sell by hand (PumpSwap)", b58(mint), solf(sol_in as i64)));
         }
-        self.exec(Cmd::Alert { level: if why == "real_sol_cap" { arbx::alerts::Level::Warning } else { arbx::alerts::Level::Critical }, kind: "dip_mh2_unsold", key: b58(mint), icon: "🪦",
-            title: if why == "real_sol_cap" { "MH2: the pool's real SOL paid for a part only: the rest is left".into() } else { "MH2 position graduated / unsold: bag left".into() },
+        self.exec(Cmd::Alert { level: if why == "real_sol_cap" { arbx::alerts::Level::Warning } else { arbx::alerts::Level::Critical }, kind: if m3 { "dip_mh3_unsold" } else { "dip_mh2_unsold" }, key: b58(mint), icon: "🪦",
+            title: if why == "real_sol_cap" { format!("{an}: the pool's real SOL paid for a part only: the rest is left") } else { format!("{an} position graduated / unsold: bag left") },
             body: vec![("mint".into(), b58(mint)), ("why".into(), why.to_string()), ("bought for".into(), format!("{:.4} SOL", solf(sol_in as i64))), ("failed sells".into(), failed.to_string())] });
         self.exec(Cmd::Deltas { mint: *mint, id, buy_sig, sells, close: false });
         self.budget_check();
@@ -942,6 +1023,8 @@ impl Mh2 {
         // out of the kill switch's open-at-cost sum (sold: the balance has it back; left: the loss is the balance's now)
         if self.q.is_none() { let c = (-p.est_buy).max(0) as u64; let mut o = ACCT.open.load(Ordering::SeqCst); while let Err(x) = ACCT.open.compare_exchange(o, o.saturating_sub(c), Ordering::SeqCst, Ordering::SeqCst) { o = x; } acct_bump(); }
         let abandoned = p.done != Some("sold");
+        // dip66: an MH3 position settles in MH3's own ledger
+        if arm_of(id) == Arm::Mh3 { self.m3_settle(mint, p, buy, sells, close, abandoned); return; }
         if let Some((d, _, _)) = buy { self.led.buy_exact(id, d); }
         let (mut sell_delta, mut failed_fee, mut failed_n) = (0i64, 0u64, 0u32);
         let mut sj = Vec::new();
@@ -1006,14 +1089,18 @@ impl Mh2 {
     /// the event loop's tick (every loop pass is fine: cheap): the slot clock's exits, the unseen copies, the day / hour, the budgets
     pub fn tick(&mut self, slot_now: u64) {
         self.check(false);
-        if !self.ctl.used || !self.active() { return; }
+        if !(self.ctl.used || self.m3.ctl.used) || !self.active() { return; }
         let slot = slot_now.max(self.exec_slot);
         // the timer exits; the wall-clock backstop (a blind feed)
         if !self.pos.is_empty() {
             let p = self.ctl.k.p;
             let wall = Duration::from_millis(p.exit_slots * 450 + 3_000);
+            // dip66: an MH3 position's timer is MH3's ("mh3_exit_slots")
+            let p3 = self.m3.xp;
+            let wall3 = Duration::from_millis(p3.exit_slots * 450 + 3_000);
             let due: Vec<(Pk, &'static str)> = self.pos.values().filter(|x| x.exit.is_none()).filter_map(|x| {
-                if mh2::exit_on_clock(&x.pos, &p, slot) { Some((x.mint, "timer")) } else if x.opened.elapsed() >= wall { Some((x.mint, "timer_wall")) } else { None } }).collect();
+                let (p, wall) = if arm_of(x.id) == Arm::Mh3 { (&p3, wall3) } else { (&p, wall) };
+                if mh2::exit_on_clock(&x.pos, p, slot) { Some((x.mint, "timer")) } else if x.opened.elapsed() >= wall { Some((x.mint, "timer_wall")) } else { None } }).collect();
             for (m, why) in due { self.exit(&m, why, slot, "clock"); }
         }
         // the copies the feed never showed: asked once over RPC
@@ -1036,9 +1123,22 @@ impl Mh2 {
             let mine = &self.my_mints;
             let got = mayhem_wallet_take(|m| mine.contains(m));
             for (m, d, what) in got {
+                // dip66: an MH3 mint's late deltas go to MH3's ledger
+                if self.m3.mints.contains(&m) {
+                    match self.pos.get(&m).map(|p| p.id) { Some(id) if what == "unsold_retry" && self.m3.led.is_open(id) => self.m3.led.sell(id, d), _ => self.m3.led.late(d, what == "close") }
+                    self.rec(serde_json::json!({"ev": "mh3_wallet", "mint": b58(&m), "what": what, "delta": d, "wallet_run_net": self.m3.led.total.net()}));
+                    continue;
+                }
                 match self.pos.get(&m).map(|p| p.id) { Some(id) if what == "unsold_retry" && self.led.is_open(id) => self.led.sell(id, d), _ => self.led.late(d, what == "close") }
                 self.rec(serde_json::json!({"ev": "mh2_wallet", "mint": b58(&m), "what": what, "delta": d, "wallet_day_net": self.led.cur.net()}));
             }
+        }
+        // dip66: MH2's own part of the tick (its paper clock, day, hour, lane probe, budgets) only while MH2 follows the tape
+        if !self.mh2_active() {
+            let pslot = slot.saturating_sub(1).max(self.exec_slot);
+            if pslot > self.core.cur_slot { self.core.clock(pslot); }
+            if self.m3.ctl.used { self.m3_tick(slot); }
+            return;
         }
         // the paper windows' clock (a quiet feed still ends them): never ahead of the executed feed by more than the newest slot - 1
         // (the shreds run a slot ahead: a slot's last executed trades must reach the rows before the slot is closed)
@@ -1058,6 +1158,7 @@ impl Mh2 {
         }
         self.lp_tick();
         self.budget_check();
+        if self.m3.ctl.used { self.m3_tick(slot); }
     }
 
     fn hour_rec(&mut self) {
@@ -1080,6 +1181,8 @@ impl Mh2 {
 
     /// THE BUDGETS (after a fill, a failed copy, a settled position, a key change, every tick): reached -> back to LOG by itself
     pub fn budget_check(&mut self) {
+        // dip66: MH3's own budgets (nothing while MH3 does not send)
+        self.m3_budget_check();
         if !self.ctl.mode.sends() { return; }
         let Some((why, what)) = mh2::budget_hit(&self.ctl.k.bud, self.ctl.mode == Mode::Probe, self.fills, &self.led, self.probe_fees, self.sell_failed_max) else { return };
         let facts = serde_json::json!({"fills": self.fills, "wallet_day": self.led.cur, "wallet_day_net": self.led.cur.net(), "failed_fees_day": self.led.cur.failed_fees(), "probe_fees": self.probe_fees,
@@ -1092,7 +1195,12 @@ impl Mh2 {
 
     /// the "MH2 status:" line and its mh2_status record (every status tick; "" until an MH2 key was in the control file)
     pub fn status(&mut self) -> String {
-        if !self.ctl.used { return String::new(); }
+        // dip66: MH2's line (dip64d) then MH3's (each only once its arm was used)
+        let l2 = if self.ctl.used { self.status2() } else { String::new() };
+        let l3 = self.m3_status();
+        match (l2.is_empty(), l3.is_empty()) { (_, true) => l2, (true, false) => l3, _ => format!("{l2}\n{l3}") }
+    }
+    fn status2(&mut self) -> String {
         let j = self.status_json();
         let (t, k) = (&self.tot, &self.ctl.k);
         let mut b = t.behind.clone();
@@ -1325,3 +1433,7 @@ mod dip64_mh2_tests;
 #[cfg(test)]
 #[path = "dip66_golden_tests.rs"]
 mod dip66_golden_tests;
+
+#[cfg(test)]
+#[path = "dip66_mh3_tests.rs"]
+mod dip66_mh3_tests;

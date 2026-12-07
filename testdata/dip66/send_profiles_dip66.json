@@ -1,0 +1,7 @@
+{"send_profiles": 1,
+ "note": "dip66 (7 Dec 2026): mh2_free2 = run 96's stage-1 profile, unchanged; mh3_one = MH3-O's single cheap copy (MH3_SPEC.md: staked-rpc, CU limit 100,000, CU price 1,000 = 5,100 lamports a copy, no tip, deadline the dump's slot + 2)",
+ "profiles": {
+  "mh2_free2": {"use": "reactive", "cu_limit": 100000, "cu_price": {"fixed": 400000}, "intents": 1, "copies": 1,
+                "lanes": [{"lane": "staked-rpc"}, {"lane": "tpu-direct"}], "deadline_slots": 1, "max_per_sec": 50},
+  "mh3_one": {"use": "reactive", "cu_limit": 100000, "cu_price": {"fixed": 1000}, "intents": 1, "copies": 1,
+              "lanes": [{"lane": "staked-rpc"}], "deadline_slots": 2, "max_per_sec": 50}}}

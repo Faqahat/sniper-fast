@@ -178,7 +178,7 @@ pub async fn run_mh2_only(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<r
         if sendc.ctl.is_some() { send_emit(sendc.check(false), &log); }
         for (m, st) in sell_stops_take() { log.w(sell_stop_json(&m, &st)); }
         mh2.tick(slot_now);
-        OPEN_COST.store(mh2.led.open_cost(), Ordering::Relaxed);
+        OPEN_COST.store(mh2.led.open_cost() + mh2.m3_open_cost(), Ordering::Relaxed);
         if last_status.elapsed() > Duration::from_secs(60) {
             last_status = Instant::now();
             let (rss, hwm) = rss_kb();
@@ -207,6 +207,7 @@ pub async fn run_mh2_only(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<r
     let mut re = serde_json::json!({"ev": "run_end", "t": arbx::feeds::clock::now_ns(), "mh2_only": true, "stop_why": DIP_STOP_WHY.get().copied().unwrap_or("feeds_closed"), "arrivals": n_ev, "executed": n_exec,
         "slot": slot_now, "rss_kb": rss, "rss_peak_kb": hwm, "balance": ACCT.bal.load(Ordering::Relaxed), "start_balance": start_bal});
     if let Some(j) = mh2.finish() { re["mh2"] = j; eprintln!("=== MH2-ONLY{l}"); }
+    if let Some(j) = mh2.finish3() { if re.get("mh2").is_none() { eprintln!("=== MH2-ONLY{l}"); } re["mh3"] = j; }
     if let Some(j) = sendc.json() { re["send_profiles"] = j; }
     log.w(re);
     SELL_GIVEUP.store(true, Ordering::SeqCst);
@@ -309,6 +310,7 @@ pub fn replay(dir: &str) -> Result<()> {
     let mut re = serde_json::json!({"ev": "run_end", "t": arbx::feeds::clock::now_ns(), "mh2_only": true, "replay": dir, "stop_why": "replay_end", "txs": n_tx, "trades": n_ev, "slot": slot_now, "rss_kb": rss, "rss_peak_kb": hwm,
         "seconds": t0.elapsed().as_secs_f64()});
     if let Some(j) = mh2.finish() { re["mh2"] = j; }
+    if let Some(j) = mh2.finish3() { re["mh3"] = j; }
     log.w(re);
     eprintln!("{l}");
     eprintln!("MH2-ONLY REPLAY done: {n_tx} txs, {n_ev} trades, {:.0} s | resident memory now {:.1} MB, PEAK {:.1} MB", t0.elapsed().as_secs_f64(), rss as f64 / 1024.0, hwm as f64 / 1024.0);
