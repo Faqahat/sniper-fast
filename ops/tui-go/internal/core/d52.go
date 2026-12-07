@@ -531,6 +531,7 @@ type D52Acc struct {
 	wf1l     *d62WF1           // dip62: WF1 LIVE (nil: no record of it)
 	dl       *d62L             // dip62i..l: rival gate, value list, toolmark, run_end parts (nil: none)
 	d65      *d65Acc           // dip65: the RUG GUARD's fields / records (nil: none)
+	d67      *d67Acc           // dip67: GRAD-DUMP's gd_* records (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
@@ -679,6 +680,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d65Feed(ev, line) { // dip65 (d65.go): rearm_fleetra_tipmap; the rug guard's fields of arms / skips / fills / realized (looked at)
+		return
+	}
+	if D != nil && D.d67Feed(ev, line) { // dip67 (d67.go): GRAD-DUMP's gd_* records (consumed)
 		return
 	}
 	if D == nil || len(ev) < 14 || ev[0] != 'p' {
@@ -921,6 +925,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d57End(o)  // dip57
 	D.d63End(o)  // dip63
 	D.d65End(o)  // dip65
+	D.d67End(o)  // dip67
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1476,6 +1481,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secSend63(M))  // dip63
 	add(D.secPF163())    // dip63
 	add(D.secD65())      // dip65
+	add(D.secD67())      // dip67
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())
