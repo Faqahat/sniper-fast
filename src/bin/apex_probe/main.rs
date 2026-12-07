@@ -457,7 +457,11 @@ fn main() -> Result<()> {
         bail!("REFUSED: the lanes recipe sends one copy per lane: live it needs --nonce-accounts FILE (the shared nonce is what lets at most one copy land)");
     }
     if live && a.nonce_accounts.is_some() && dip_engine_running() {
-        bail!("REFUSED: a snipe_engine (dip engine) runs on this server: its durable-nonce accounts may be the same; stop it first");
+        let nf = a.nonce_accounts.as_deref().unwrap_or("");
+        if engine_uses_nonces(nf) {
+            bail!("REFUSED: a snipe_engine (dip engine) runs on this server with a nonce option or this nonce file: its durable-nonce accounts may be the same; stop it first");
+        }
+        eprintln!("NOTE: a snipe_engine runs on this server but names no nonce option and not {nf}: the probe's nonce accounts are its own");
     }
     let cfg_path = a.config.clone().context("--config is required (wallet, rpc_url, [[feed]], [[send]])")?;
     let cfg: Cfg = toml::from_str(&std::fs::read_to_string(&cfg_path).with_context(|| format!("reading {cfg_path}"))?)
@@ -1315,6 +1319,41 @@ fn dip_engine_running() -> bool {
     let me = std::process::id().to_string();
     rd.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) && e.file_name().to_string_lossy() != me)
         .any(|e| std::fs::read(e.path().join("cmdline")).map(|c| String::from_utf8_lossy(&c).split('\0').next().unwrap_or("").contains("snipe_engine")).unwrap_or(false))
+}
+
+/// 7 Dec 2026: a running snipe_engine blocks a live nonce run only when it can touch durable-nonce accounts: its command line
+/// names a nonce option (--nonce, --nonce-file, --nonces, --nonce-accounts, --create-nonces ...) or our own nonce file. A dip
+/// engine without any nonce option (the FRA MH2 / MH3 engine) never advances a nonce, so the probe's copies cannot collide.
+fn engine_uses_nonces(nonce_file: &str) -> bool {
+    let Ok(rd) = std::fs::read_dir("/proc") else { return true };
+    let me = std::process::id().to_string();
+    rd.filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().chars().all(|c| c.is_ascii_digit()) && e.file_name().to_string_lossy() != me)
+        .filter_map(|e| std::fs::read(e.path().join("cmdline")).ok())
+        .map(|c| String::from_utf8_lossy(&c).split('\0').map(|s| s.to_string()).collect::<Vec<_>>())
+        .filter(|args| args.first().map_or(false, |a| a.contains("snipe_engine")))
+        .any(|args| cmdline_uses_nonces(&args, nonce_file))
+}
+
+fn cmdline_uses_nonces(args: &[String], nonce_file: &str) -> bool {
+    args.iter().skip(1).any(|a| a.contains("nonce") || (!nonce_file.is_empty() && a.contains(nonce_file)))
+}
+
+#[cfg(test)]
+mod nonce_guard_tests {
+    use super::cmdline_uses_nonces;
+    fn v(s: &[&str]) -> Vec<String> { s.iter().map(|x| x.to_string()).collect() }
+    #[test]
+    fn mh3_engine_without_nonce_is_allowed() {
+        let a = v(&["/root/sniper-dip/snipe_engine_dip66", "--config", "/root/prod/mh2_fra.toml", "--mh2-only", "--fast-send", "--dip-log", "/root/prod/runs/dip_r97.jsonl"]);
+        assert!(!cmdline_uses_nonces(&a, "/root/prod/nonce_fra.txt"));
+    }
+    #[test]
+    fn engine_with_nonce_option_or_same_file_is_refused() {
+        assert!(cmdline_uses_nonces(&v(&["snipe_engine", "--nonce", "/root/prod/nonce_fra.txt"]), "/root/prod/nonce_fra.txt"));
+        assert!(cmdline_uses_nonces(&v(&["snipe_engine_dip65", "--nonce-file", "/x/other.txt"]), "/root/prod/nonce_fra.txt"));
+        assert!(cmdline_uses_nonces(&v(&["snipe_engine", "--create-nonces", "8"]), ""));
+        assert!(cmdline_uses_nonces(&v(&["snipe_engine", "--whatever", "/root/prod/nonce_fra.txt"]), "/root/prod/nonce_fra.txt"));
+    }
 }
 
 fn spawn_send(sh: &Arc<Shared>, id: u64, p: Arc<send::Path>, raw: Vec<u8>, t_dec0: u64) {
