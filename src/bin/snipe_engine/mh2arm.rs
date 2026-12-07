@@ -1321,3 +1321,7 @@ fn trigger_json(id: u64, mint: &Pk, src: &'static str, d: &mh2::Decision, would:
 #[cfg(test)]
 #[path = "dip64_mh2_tests.rs"]
 mod dip64_mh2_tests;
+
+#[cfg(test)]
+#[path = "dip66_golden_tests.rs"]
+mod dip66_golden_tests;
