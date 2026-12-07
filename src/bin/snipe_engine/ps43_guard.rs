@@ -347,8 +347,9 @@ fn ata_cached(w: &Pk, mint: &Pk) -> Pk {
 pub fn reclassify(g: Option<&G43>, w: u64, res: String, err: &str) -> (String, Option<serde_json::Value>) { reclassify_sg(g, w, false, res, err) }
 /// dip43d: `sg_l` = this Lighthouse-arm try carried snipe-guard (the band): decoded like a guard-arm try
 pub fn reclassify_sg(g: Option<&G43>, w: u64, sg_l: bool, res: String, err: &str) -> (String, Option<serde_json::Value>) {
-    let Some(g) = g else { return (res, None) };
-    if !(g.uses(w) || sg_l) || res != "deadline" { return (res, None); }
+    // dip68: a CROWDEXIT try (noted like a band try) carried snipe-guard without --presend-live-guard: decoded too
+    if g.is_none() && !sg_l { return (res, None); }
+    if !(g.is_some_and(|g| g.uses(w)) || sg_l) || res != "deadline" { return (res, None); }
     let code = err.split(":custom:0x").nth(1).and_then(|h| u32::from_str_radix(h.trim(), 16).ok());
     match code {
         None => ("guard_other".into(), Some(serde_json::json!({"raw": err}))),

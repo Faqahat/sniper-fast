@@ -479,7 +479,10 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let Some(r) = s63.lanes.get_mut(&lane.lane) else { continue };
         let tip = r.path.tip(0).map(|(acct, l)| (acct, lane.tip.unwrap_or(l)));
         let lr: std::cell::Cell<Option<plean::LeanRoles>> = std::cell::Cell::new(None);
-        let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()), w.id, w.rearm, nofloors, &w.g43, x.t0, sc.user, deadline, bh, band_live,
+        // dip68 CROWDEXIT live (as the base sender): a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors
+        let cx68 = if sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() { ps68_cx::live_set(w.id) } else { None };
+        let nofloors = nofloors && cx68.is_none();
+        let gt = ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
             |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
         let (ixs, roles) = (&gt.ixs, gt.roles);
         if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && !pshm1::has_check(ixs, w.pd7.as_ref().and_then(|x| x.hold).map(|h| h.0)) { skip_w(sh, w, "hm1_no_check"); continue; }
@@ -488,6 +491,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
         if let Err(e) = r.path.check(&raw) { skip_w(sh, w, "path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); continue; }
         if gt.l_arm { ps43_guard::sg_l_note(&sig); }
+        if cx68.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
         let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let tag = pl::PS_TAG | seq;
         let t_send = arbx::feeds::clock::now_ns();
@@ -529,6 +533,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             if gt.ab_nf { j["ab46"] = "bypass".into(); j["n_floors"] = 0.into(); j["reason"] = "ab46_bypass".into(); }
             rec["guard"] = j;
         }
+        if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }
         st.put(&mut rec);
         let _ = out.send(Out::Rec(rec));

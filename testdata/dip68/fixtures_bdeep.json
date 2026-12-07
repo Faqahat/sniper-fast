@@ -1,0 +1,297 @@
+[
+ {
+  "run": 116,
+  "w": 8525,
+  "pid": 503,
+  "kind": "rearm",
+  "mint": "HxV65vnh6EZu2JFwcwvtToNsEgyPyksjqb8UPBzi7Ssg",
+  "pnl": -0.420851654,
+  "set": [
+   {
+    "w": "CyaE1VxvBrahnPWkqm5VsdCvyS2QmNht2UFrKJHga54o",
+    "sign_pct": 2.5816,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "5vtKBLSaNLLcMLrhHPWVCzMApEZazZAb1vLXgpHmGWKn",
+    "sign_pct": 2.5652,
+    "land_pct": 2.5652,
+    "below": false
+   },
+   {
+    "w": "haqq6qnVBCZt97amh9VUFZRFCkD6NJxoYifacCuqqqq",
+    "sign_pct": 1.7932,
+    "land_pct": 1.7932,
+    "below": false
+   },
+   {
+    "w": "G2iEwMQJnK59EELn1QsUdjXMMzsyU3wfWn4x6tVUeVhc",
+    "sign_pct": 1.6382,
+    "land_pct": 1.6382,
+    "below": false
+   },
+   {
+    "w": "6VrxYLVWmUuoDrTXEqBgiQqp4U381pwoMGZTLJ69uJZ5",
+    "sign_pct": 1.4552,
+    "land_pct": 1.4552,
+    "below": false
+   },
+   {
+    "w": "7PedQZmcjFdgTxA2L94JhY9r6swfRrysCxpnPeJ1SwR7",
+    "sign_pct": 1.0324,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "sssssDdMNAWKingjpEojkTNdVuZrBe7FsJLaGtexe7d",
+    "sign_pct": 0.9759,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "2YprUs8nVsxuMNjVFvt8JEEUJmuSwTWy9rch2SxgwQPR",
+    "sign_pct": 0.8327,
+    "land_pct": 0.8327,
+    "below": false
+   }
+  ],
+  "expected": "abort"
+ },
+ {
+  "run": 124,
+  "w": 499,
+  "pid": 36,
+  "kind": "rearm",
+  "mint": "6jM9wUP6VXK2HWfEZtE6yte6LWovTewaFpDsYaAspump",
+  "pnl": -0.278282114,
+  "set": [
+   {
+    "w": "DgvDhz2KFzgcM1MKunGXYBqhCvAWd1xPfVu9BGbdXfpq",
+    "sign_pct": 1.842,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "5AmyoLECixWHB7GW348pvYeU8L5pWAeH65BmDLbU3yNh",
+    "sign_pct": 1.6722,
+    "land_pct": 1.6722,
+    "below": false
+   },
+   {
+    "w": "CUpab3qJYZuDEQEQZKFMWS78Rif6c1h3PXLGZQwCCRke",
+    "sign_pct": 1.6045,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "DNNF17xCtTGcWoTKqXNee8iSv24WAd7uwfdEqJcgWr2y",
+    "sign_pct": 1.5495,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "6zG4MwEPZqVmiSynMo5B2o3ufdbymBdYMtQ1CRZMSihn",
+    "sign_pct": 1.5266,
+    "land_pct": 1.5266,
+    "below": false
+   },
+   {
+    "w": "CyDuBTw6ZmSAEPqZFWTk5hmspYCbuFEcWkbeV4uy5j86",
+    "sign_pct": 1.3492,
+    "land_pct": 1.3492,
+    "below": false
+   },
+   {
+    "w": "6euSXsxb5yb3NqLbz3b7BdJSFf28ZhmqTzJXqCmXbped",
+    "sign_pct": 1.3482,
+    "land_pct": 1.3482,
+    "below": false
+   },
+   {
+    "w": "3KPJQVjpWVGtC8eAVAbRewd5xoabXaR7SucQkhD9umPa",
+    "sign_pct": 1.2426,
+    "land_pct": 1.2426,
+    "below": false
+   }
+  ],
+  "expected": "abort"
+ },
+ {
+  "run": 124,
+  "w": 2049,
+  "pid": 151,
+  "kind": "rearm",
+  "mint": "2kaEQASWn799farL51QqU7d8s6DCvW73XE9Np9T3pump",
+  "pnl": -0.361134076,
+  "set": [
+   {
+    "w": "5ybxxmpdgopo5coDDeEGYs67EwNR4qphJWBXUybJBnu5",
+    "sign_pct": 1.7235,
+    "land_pct": 1.7235,
+    "below": false
+   },
+   {
+    "w": "6EoyZMKJHQvxn2xDWuY1UHzqciNeaf44TJeNhkk7FYrG",
+    "sign_pct": 1.6384,
+    "land_pct": 1.6384,
+    "below": false
+   },
+   {
+    "w": "DgvDhz2KFzgcM1MKunGXYBqhCvAWd1xPfVu9BGbdXfpq",
+    "sign_pct": 1.6028,
+    "land_pct": 1.6028,
+    "below": false
+   },
+   {
+    "w": "Fuku2dgqFFH1j3Bz2ZYxgmJ6TwFmYGLcPHyF65HcJNkA",
+    "sign_pct": 1.5568,
+    "land_pct": 1.5568,
+    "below": false
+   },
+   {
+    "w": "GRqZc5x8DhUwVyd8XZi2HZn5ZXCLjPr8RSAkUBL6Bvuo",
+    "sign_pct": 1.4622,
+    "land_pct": 1.4622,
+    "below": false
+   },
+   {
+    "w": "A3eEE29mQXJ33cLvfbWJk441Hmnoaxp5AhEgYXGu4kth",
+    "sign_pct": 1.4308,
+    "land_pct": 1.4308,
+    "below": false
+   },
+   {
+    "w": "6h5gH44QUfy2Mr1DGvRREvX8xFn28rwPHK2zQXJtbzq5",
+    "sign_pct": 1.4228,
+    "land_pct": 1.4228,
+    "below": false
+   },
+   {
+    "w": "A9kp4XUpxuBpXtaYer1pjmxcThXHuSSmv4F8jph1BtwB",
+    "sign_pct": 1.3992,
+    "land_pct": 1.3992,
+    "below": false
+   }
+  ],
+  "expected": "pass"
+ },
+ {
+  "run": 125,
+  "w": 15,
+  "pid": 3,
+  "kind": "rearm",
+  "mint": "28Ziu137WQET1Ev8eNjMF2EF2eiHQzcxtiUjJWBRpump",
+  "pnl": -0.111677023,
+  "set": [
+   {
+    "w": "8zqsUMtyZUyX6W5MXs4WumXnnGa5sUuHQhqXRB9d8mMc",
+    "sign_pct": 2.9358,
+    "land_pct": 2.9358,
+    "below": false
+   },
+   {
+    "w": "FDhoU1DEGR2ts3Dza2srrFahYtzPXUeCNTK615BwVWTM",
+    "sign_pct": 2.3104,
+    "land_pct": 2.3104,
+    "below": false
+   },
+   {
+    "w": "FBqH63Jvg6Edc3xv5C7JNehwmrLcaKCQ4CevKCzMJQ1Y",
+    "sign_pct": 1.5323,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "HDUApJgLvgydExUht2MpEwfGmB1z8ifBHm2HjRF2d7Ce",
+    "sign_pct": 1.4366,
+    "land_pct": 1.4366,
+    "below": false
+   },
+   {
+    "w": "DzXGF2LfPD65hiB5bB1Gu9R9rPUvLUMDHncwfVnxhAHz",
+    "sign_pct": 1.3913,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "53cRXEoEcFvy5LVBkWz6sJnehMxZhjeFzvBs7qMxsJAr",
+    "sign_pct": 1.1614,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "9xAASAbWCvUntSDbeFxciQqm138vNCwxkArNR3boSyoV",
+    "sign_pct": 1.0678,
+    "land_pct": 1.0678,
+    "below": false
+   },
+   {
+    "w": "CzAzndSP4tMg4kBj2wMtvHmJRycmvMi4EtDGogUBsYRo",
+    "sign_pct": 1.0254,
+    "land_pct": 1.0254,
+    "below": false
+   }
+  ],
+  "expected": "abort"
+ },
+ {
+  "run": 100,
+  "w": 248,
+  "pid": 28,
+  "kind": "t2",
+  "mint": "9de5C3eguVZZdDrwaSRMsQjX8325BRBPP9fAXzXKpump",
+  "pnl": 0.11145704,
+  "set": [
+   {
+    "w": "C1Emyn5o9wat4Yjv4zfVdYZ4xLxvgpPxwaFQim4mVjSt",
+    "sign_pct": 2.8411,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "B18kmBTmHvbG622aw2t22N3sfwBr8cQaNNkQNiM2EEjc",
+    "sign_pct": 2.6803,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "CJabdymjAGB3LdYsWcFAygcKcKABuK12AAncv2uRavmQ",
+    "sign_pct": 2.6073,
+    "land_pct": 0.0,
+    "below": true
+   },
+   {
+    "w": "HDs9r5HGSLCnzzypirceQV2pqDTE1hNvyYX2uAtom1rH",
+    "sign_pct": 1.3253,
+    "land_pct": 1.3253,
+    "below": false
+   },
+   {
+    "w": "GxhMzqiA6T3Hauh4uQWYBEaxHsKhXGpa9pcj4UZcbt7c",
+    "sign_pct": 1.2922,
+    "land_pct": 1.2922,
+    "below": false
+   },
+   {
+    "w": "FxPeUcKhAst5dTyELKk7aMHKLLP1BCxw6eynCKRQJfzx",
+    "sign_pct": 0.9411,
+    "land_pct": 0.9411,
+    "below": false
+   },
+   {
+    "w": "AZ45pUnDKayDSsqxASohrqTaAWSLRwwfTzTpdNoqAQSx",
+    "sign_pct": 0.5835,
+    "land_pct": 0.5835,
+    "below": false
+   },
+   {
+    "w": "4cHSLHM8TXLXjjaJ3d9wEcCZANtpmVunqRohGatw3X5W",
+    "sign_pct": 0.5751,
+    "land_pct": 1.0269,
+    "below": false
+   }
+  ],
+  "expected": "abort"
+ }
+]

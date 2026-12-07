@@ -418,6 +418,9 @@ pub mod ps65_rg;
 // dip67 GRAD-DUMP: the PumpSwap pool arm (its keys, its own feed thread, its sends; src/gd.rs is the pure part)
 #[path = "gd67.rs"]
 pub mod gd67;
+// dip68 CROWDEXIT: the small-holder crowd floors (log, and live = our snipe-guard on chain; src/crowdexit.rs is the pure part)
+#[path = "ps68_cx.rs"]
+pub mod ps68_cx;
 /// dip55 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55FLAGS: [&str; 16] = ["--presend-live-mh1-live-allow", "--presend-live-mh1-size-sol", "--presend-live-mh1-k", "--presend-live-mh1-max-windows", "--presend-live-mh1-max-positions",
     "--presend-live-mh1-max-per-sec", "--presend-live-mh1-max-fills", "--presend-live-mh1-fee-budget-sol", "--presend-live-mh1-loss-cap-sol", "--presend-live-mh1-minutes", "--presend-live-mh1-cu-limit",
@@ -2026,7 +2029,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip46 A/B (holder_floors A/B'd): odd windows carry snipe-guard deadline + band, no floors (off: try_ixs_k exactly)
             let nofloors = psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_FLOORS, w.id);
             // dip55: an MH1 try carries the plain Lighthouse deadline (guard config None: no snipe-guard, no holder floors)
-            let gt = ps43_guard::try_ixs_k46(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none()), w.id, w.rearm, nofloors, &w.g43, t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
+            // dip68 CROWDEXIT live: a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors (None: today's try, one atomic)
+            let cx68 = if sc.cfg.g43.is_none() && probe.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() { ps68_cx::live_set(w.id) } else { None };
+            let nofloors = nofloors && cx68.is_none();
+            let gt = ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
                 let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
                 // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
                 ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
@@ -2050,6 +2056,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if let Err(e) = r.path.check(&raw) { skp(&sh, probe, "path_check"); warn_once(&out, &mut warned, &r.path.name, &format!("{e:#}")); continue; }
             // dip43d: a Lighthouse-arm try carrying snipe-guard (the band): noted before it is registered, so its guard failure is decoded
             if gt.l_arm { ps43_guard::sg_l_note(&sig); }
+            // dip68: a CROWDEXIT try's guard failure is decoded at its landing (as the band's)
+            if cx68.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
             let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
             let tag = pl::PS_TAG | seq;
             let t_send = arbx::feeds::clock::now_ns();
@@ -2125,6 +2133,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if gt.ab_nf { j["ab46"] = "bypass".into(); j["n_floors"] = 0.into(); j["reason"] = "ab46_bypass".into(); }
                 rec["guard"] = j;
             }
+            // dip68 CROWDEXIT live: the guard this try carried (nothing for any other try)
+            if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
             // dip46: a real try that bypassed A/B'd filters says which; a PROBE's record is presend_live_probe (the real try's limit and min_out kept)
             if ab46 != 0 { rec["ab46"] = psprobe46::ab_names(ab46).into(); }
             // dip63: a base A/B cell's try (nothing for every other try)
@@ -3131,6 +3141,8 @@ pub struct PsLive {
     rg65: ps65_rg::Rg65,
     /// dip67 GRAD-DUMP (nothing while "gd" was never in the control file)
     pub(crate) gd67: gd67::Gd67,
+    /// dip68 CROWDEXIT (nothing until a crowdexit key is in the control file)
+    pub(crate) cx68: ps68_cx::Cx68,
 }
 
 impl PsLive {
@@ -3386,7 +3398,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3445,6 +3457,7 @@ impl PsLive {
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
         p.gd67_start();
+        p.cx68_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3521,6 +3534,8 @@ impl PsLive {
             self.order.push_back((a.deadline, a.sig, Instant::now()));
             // dip43 A5 (--presend-live-cascade on): the try's holder set at its signing
             if self.cfg.c43.cascade && !bt_att { self.sign43(&a); }
+            // dip68 CROWDEXIT: the try's set at its signing (nothing with it off)
+            if !bt_att && self.cx68.on() { self.cx68_sign(&a); }
             self.atts.insert(a.sig, (a, false));
         }
     }
@@ -3651,6 +3666,8 @@ impl PsLive {
         }
         // dip43 A5 (cascade on): a later try failing ata_exists gets its own set's verdict at its position
         self.land_note43(&a.tx.sig, &att.mint, &res);
+        // dip68 CROWDEXIT: a later try failing ata_exists (live: a try the guard aborted) gets its own set's verdict at its position
+        if self.cx68.on() { self.cx68_land_note(&a.tx.sig, &att.mint, &res, &err); }
         // dip43 C2: a snipe-guard try's failure at the guard, decoded ("deadline" stays; any other kind "guard_abort"; nothing with it off)
         let (res, _) = ps43_guard::reclassify_sg(self.cfg.g43.as_ref(), att.w, ps43_guard::sg_l_has(&att.sig), res, &err);
         // dip52b: a PRE-DL7 try that failed at its holder check (nothing for any other try)
@@ -4019,6 +4036,8 @@ impl PsLive {
         }
         // dip43 A3 (--presend-live-tbal on): this tx's creates and post balances into the book (after its trades: a fill saw the state before it)
         if self.d43.book.is_some() { self.book43(a, x); }
+        // dip68 CROWDEXIT: the armed T2 / re-arm windows of this tx's mints take their set now (nothing with it off)
+        if self.cx68.on() { self.cx68_exec(x); }
         // dip52 PRE-DL7: the rule on this tx, AFTER T2 / wide / re-arm decided on it (nothing without the flag / with the key "off")
         if self.pd7.is_some() { self.pd7_exec(a, x, &launch_of, reactive_open); }
         // dip53 MH1 (log only): this tx's Mayhem trades queued for the mh1 thread (a set lookup per trade; nothing without the flag)
@@ -4370,6 +4389,8 @@ impl PsLive {
         if let Some(j) = self.fan_json43(&t.mint, None) { r["fanout"] = j; }
         if !would43.is_empty() { r["would43"] = would43.into(); }
         if self.cfg.c43.cascade { self.wset43(id, &t.mint); }
+        // dip68 CROWDEXIT: the window's first set (nothing with it off)
+        self.cx68_wset(id, &t.mint);
         self.wh_arm(id, whale);
         self.hl_arm(id, &t.mint, &whale);
         if let Some(h) = &hlg { self.hl_note(&t.mint, h, false, false); }
@@ -4539,6 +4560,8 @@ impl PsLive {
         if btk.is_none() && !pfk { self.fill43(&mut rec, &att, t); }
         // dip65 (only with its keys): rule B's small_floor (a T2 / re-arm fill with a cascade verdict), a re-arm fill's rule A verdict at its arm
         self.rg65_fill(&mut rec, att.w, rearm);
+        // dip68 CROWDEXIT: the filling T2 / re-arm try's verdict at our buy's position (nothing with it off)
+        if btk.is_none() && !pfk { self.cx68_fill(&mut rec, &att, &t.mint); }
         // dip47 (log only): the filling try's group at its signing (nothing with the flag off)
         if btk.is_none() && !pfk { if let Some(j) = self.g47_fill(&att) { rec["grpsign"] = j; } }
         // dip47: the filling re-arm try's fleet verdict (only with the rule on)
@@ -5217,6 +5240,7 @@ impl PsLive {
         if self.rg65.ctl.is_some() { self.rg65_tick(slot_now); }
         // dip67: GRAD-DUMP's control file / feed / slot clock / exits / status (nothing without a control file)
         if self.gd67.ctl.is_some() { self.gd67_tick(slot_now); }
+        if self.cx68.ctl.is_some() { self.cx68_tick(); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
         if self.bd.is_some() { self.bd_tick(slot_now); }
         // dip41: the dumper ledger's prunes and its state (nothing with it off)
@@ -5292,7 +5316,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -5727,7 +5751,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -5960,6 +5984,7 @@ impl PsLive {
         if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
         // dip65: the rug guard's totals (only once a dip65 key was in the control file)
         if let Some(j) = self.rg65_finish() { fin["dip65"] = j; }
+        if let Some(j) = self.cx68_finish() { fin["dip68_crowdexit"] = j; }
         if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
         // dip62m: only with a SPLIT / DEVX list flag
         if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
@@ -6155,7 +6180,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6197,6 +6222,7 @@ impl PsLive {
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
         p.gd67_start();
+        p.cx68_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0

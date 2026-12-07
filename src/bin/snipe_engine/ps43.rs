@@ -693,6 +693,7 @@ impl PsLive {
         }
         // dip43 merge: the guard's holder floors from this snapshot at once (holders mode only)
         self.g43_refresh(&req.mint);
+        self.cx68_mint(&req.mint);
         let n = self.cfg.c43.fanout? as usize;
         let flag = recv_n >= n;
         self.d43.fan_w.insert(req.w, (recv_n, flag));
@@ -1009,6 +1010,7 @@ impl PsLive {
                 if let Some(b) = self.d43.book.as_mut() { b.snapshot_top(q.mint, q.curve, hold, *slot, arbx::fast::mono_ns()); }
                 if self.cfg.c43.cascade { if let Some(&id) = self.armed.get(&q.mint) { self.wset43(id, &q.mint); } }
                 self.g43_refresh(&q.mint);
+                self.cx68_mint(&q.mint);
             }
         }
         self.rec(rec);
