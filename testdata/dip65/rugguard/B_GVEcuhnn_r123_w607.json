@@ -1,0 +1,84 @@
+{
+ "rule": "B SMALL-FLOOR",
+ "mint": "GVEcuhnncFAGFyhqejE3vGrRf7izqGwWyptc8ahApump",
+ "run": 123,
+ "w": 607,
+ "kind": "t2",
+ "note": "control: winner the guard gives up",
+ "buy_sig": "4cmoMBGSZKjzpkxFe3y5h2apYL9FkCkGp6qtqA3gmqYDjxsW6eRXkXa5F2eFUVXegNJEboh5bGLBkYd54Yoy9Zu3",
+ "fill_slot": 477565196,
+ "fill_idx": 523,
+ "signing_set": [
+  {
+   "wallet": "24ATE6AQw7G3GHJJtWJCk3GofPjdNysqeQj46KgVRosU",
+   "sign_pct": 7.5797,
+   "land_pct": 7.5797,
+   "is_trigger": true,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "GEPiePuVYQcbShk7ACa2YASeLuRHqvcSZpS89keWZecG",
+   "sign_pct": 4.7864,
+   "land_pct": 4.7864,
+   "is_trigger": false,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "S2XVoysKgsZ8ZPaUApxMCdYMjW2SFt8MjLCPwghb5VT",
+   "sign_pct": 4.5433,
+   "land_pct": 4.5433,
+   "is_trigger": false,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "8b8KVQs22oUF21EyhFqKYK7MdEmsQ9ZuWL8yqvhGQg5P",
+   "sign_pct": 3.5943,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "DWE9UDzyaUqSLedeBYgEhGcDujwkTS8vhwHVY6NRvUa5",
+   "sign_pct": 2.8395,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": true,
+   "below": true
+  },
+  {
+   "wallet": "zrixqcevsNsHZmbSVEHbvP1gntUCGNubGy9J9uZV2uW",
+   "sign_pct": 2.811,
+   "land_pct": 2.811,
+   "is_trigger": false,
+   "floored": true,
+   "below": false
+  },
+  {
+   "wallet": "H6WSQu6EwQnTv8ax6goxsfsnbNnNVxZhQYa1AnfFyiRJ",
+   "sign_pct": 2.5659,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": true,
+   "below": true
+  },
+  {
+   "wallet": "28bothwD63p2Ax3r5iRqeMn8kBriwRY1smacjwCbfwn7",
+   "sign_pct": 2.3845,
+   "land_pct": 2.3845,
+   "is_trigger": false,
+   "floored": true,
+   "below": false
+  }
+ ],
+ "expected": {
+  "small_below": 2,
+  "decision": "abort"
+ },
+ "outcome": {
+  "pnl_sol": 0.094117
+ }
+}

@@ -1,0 +1,14 @@
+{
+ "note": "MEASURED 7 Dec 2026 from the engine journals /home/it/sniper-data/runs/ams_rNN/dip_ams_rNN.jsonl: the re-arm arm record's ann.creator (= the engine's CreateEvent creator, which the study used); the A fixtures do not carry it",
+ "creators": {
+  "A_2kaEQASW_r124_w2049.json": "4cXJKqD42daLweo4kGb8X8ZPW8RZK8ZxqGqCNXBhqHAJ",
+  "A_6jM9wUP6_r124_w499.json": "CzEp7ZtCNwMBMgLLzKVWUJbKWF5r52VCvVJippJu1D7i",
+  "A_CGGzjY1w_r121_w517.json": "EVAvavdF5RGeqamQBpcwoJ5S3c3sxxUSQ54LqB8Cos2n",
+  "A_HxV65vnh_r116_w8525.json": "3zEoC1wnqVdhDEd5uzqJvxdhrHbvxXvHykYRpaqsVfKK",
+  "A_UeRYqvbc_r121_w1787.json": "3xRZdUNMssHnyBLQrSGuXrnHpJ1kHQBC2BxGnYiz1HfB",
+  "A_AiYmXWD4_r124_w1853.json": "DrZGKk6H3iGG1LYW7dGw59YKvVNUcr4movBp38Hucp92",
+  "A_FqNmLS3s_r121_w508.json": "86TiQKVa9RUWUSfyEjP1DDKxdroaepaajauFMR5vV26R",
+  "A_HSChH4xC_r121_w459.json": "ApDQ6e8hFJrWTQFxAheA3bVe7CHVYiZVHsqtjNtrBypd",
+  "A_5bq9YXBq_r124_w1880.json": "3EQ1JF5cMyUovB5B6kMsSQ2Uy1qkqWfLvQ3UpCpwD5Tw"
+ }
+}

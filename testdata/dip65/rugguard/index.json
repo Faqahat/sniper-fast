@@ -1,0 +1,230 @@
+[
+ [
+  "A",
+  "A_2kaEQASW_r124_w2049.json",
+  "2kaEQASWn799farL51QqU7d8s6DCvW73XE9Np9T3pump",
+  "r124 w2049",
+  14,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  true,
+  "skip",
+  -0.361,
+  "tonight's rug: operator fleet, dumper is its launch wallet"
+ ],
+ [
+  "A",
+  "A_6jM9wUP6_r124_w499.json",
+  "6jM9wUP6VXK2HWfEZtE6yte6LWovTewaFpDsYaAspump",
+  "r124 w499",
+  29,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  true,
+  "skip",
+  -0.278,
+  "5 Dec rug: operator fleet 29 wallets"
+ ],
+ [
+  "A",
+  "A_CGGzjY1w_r121_w517.json",
+  "CGGzjY1w8tjYMUsEEyXf9Lbu4iHjrwp29pX4872fpump",
+  "r121 w517",
+  10,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  true,
+  "skip",
+  -0.219,
+  "4 Dec: exactly at the threshold (10), same operator"
+ ],
+ [
+  "A",
+  "A_HxV65vnh_r116_w8525.json",
+  "HxV65vnh6EZu2JFwcwvtToNsEgyPyksjqb8UPBzi7Ssg",
+  "r116 w8525",
+  14,
+  [
+   100000,
+   null,
+   null
+  ],
+  false,
+  "skip",
+  -0.421,
+  "30 Nov: a second fleet, fingerprint CU 100,000 and no tip (14 wallets), -0.421"
+ ],
+ [
+  "A",
+  "A_UeRYqvbc_r121_w1787.json",
+  "UeRYqvbcn2LFS8CCkEJvH2q6oWSBeXkG7Jvn6gXpump",
+  "r121 w1787",
+  18,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  true,
+  "skip",
+  0.028,
+  "operator fleet present, a small WIN that the rule gives up"
+ ],
+ [
+  "A",
+  "A_AiYmXWD4_r124_w1853.json",
+  "AiYmXWD4ugPuRcHbdFSxSfGU6D2yDMF9X5ZVqSWnpump",
+  "r124 w1853",
+  7,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  true,
+  "skip",
+  0.05,
+  "operator present but FGN 7: dumper IS a launch wallet -> skip by the second leg"
+ ],
+ [
+  "A",
+  "A_FqNmLS3s_r121_w508.json",
+  "FqNmLS3sJcwJGRBGNkB3V1PeDGW4tfcuegYr6Brpump",
+  "r121 w508",
+  6,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  false,
+  "arm",
+  0.281,
+  "operator present (6 wallets), dumper is NOT a launch wallet: +0.281 kept"
+ ],
+ [
+  "A",
+  "A_HSChH4xC_r121_w459.json",
+  "HSChH4xCKDzmqF4nTx73wn1ExASeCe1gqpN3cjoopump",
+  "r121 w459",
+  6,
+  [
+   50000,
+   "astralane",
+   1000000
+  ],
+  false,
+  "arm",
+  0.155,
+  "operator present (6), not flagged: +0.155 kept"
+ ],
+ [
+  "A",
+  "A_5bq9YXBq_r124_w1880.json",
+  "5bq9YXBqtM4vqVXefGAHg3m1virLZxWe6r8jNZG5tU4j",
+  "r124 w1880",
+  1,
+  [
+   10000,
+   "helius",
+   5000
+  ],
+  false,
+  "arm",
+  0.065,
+  "negative control: ordinary winning re-arm"
+ ],
+ [
+  "B",
+  "B_6jM9wUP6_r124_w499.json",
+  "6jM9wUP6VXK2HWfEZtE6yte6LWovTewaFpDsYaAspump",
+  "r124 w499",
+  3,
+  null,
+  null,
+  "abort",
+  -0.278,
+  "5 Dec rug: 3 small holders already sold when we landed"
+ ],
+ [
+  "B",
+  "B_2kaEQASW_r124_w2049.json",
+  "2kaEQASWn799farL51QqU7d8s6DCvW73XE9Np9T3pump",
+  "r124 w2049",
+  0,
+  null,
+  null,
+  "pass",
+  -0.361,
+  "tonight: nobody small had sold yet, the guard PASSES (not caught)"
+ ],
+ [
+  "B",
+  "B_9JRPw2ht_r116_w4996.json",
+  "9JRPw2htj1ZUK8vjAkj39FscByuKRdw3zVeDQi9g2ZAj",
+  "r116 w4996",
+  2,
+  null,
+  null,
+  "abort",
+  -0.16,
+  "T2 loss -0.160: 2 small holders gone"
+ ],
+ [
+  "B",
+  "B_ArXfKFq4_r123_w15.json",
+  "ArXfKFq4s1Cjwtv7bgBJETojaFCs43HZ9X5ar3ohpump",
+  "r123 w15",
+  1,
+  null,
+  null,
+  "pass",
+  -0.228,
+  "T2 loss -0.228: one small + one big gone: PASS (needs 2 small)"
+ ],
+ [
+  "B",
+  "B_5EjEayeV_r124_w178.json",
+  "5EjEayeVdk7HPPNri1DF7xCRXYtEHzKhoEicDAMcUHay",
+  "r124 w178",
+  0,
+  null,
+  null,
+  "pass",
+  0.087,
+  "control: ordinary winner, passes"
+ ],
+ [
+  "B",
+  "B_GVEcuhnn_r123_w607.json",
+  "GVEcuhnncFAGFyhqejE3vGrRf7izqGwWyptc8ahApump",
+  "r123 w607",
+  2,
+  null,
+  null,
+  "abort",
+  0.094,
+  "control: winner the guard gives up"
+ ],
+ [
+  "B",
+  "B_DS3TWDbC_r120_w243.json",
+  "DS3TWDbCbCgrSpGfNWrPazsdVTk6zoq6Rgvazu4Xe648",
+  "r120 w243",
+  3,
+  null,
+  null,
+  "abort",
+  -0.057,
+  "control: loser caught"
+ ]
+]

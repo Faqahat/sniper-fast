@@ -1,0 +1,84 @@
+{
+ "rule": "B SMALL-FLOOR",
+ "mint": "6jM9wUP6VXK2HWfEZtE6yte6LWovTewaFpDsYaAspump",
+ "run": 124,
+ "w": 499,
+ "kind": "rearm",
+ "note": "5 Dec rug: 3 small holders already sold when we landed",
+ "buy_sig": "36iMp3BWUaCybRRAJX24FC5taXsr5Hfzrb7c6US3C877iVkWNtiSH2dRd7z9sz1Seetpmdp7L6wgDYHpEdqX3xRr",
+ "fill_slot": 477882191,
+ "fill_idx": 524,
+ "signing_set": [
+  {
+   "wallet": "3BWpDnZ9U67pxvp9781RbC53ipDmEijFGcKqjdpr3yGH",
+   "sign_pct": 6.5586,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "3S62XyCxx9siyv3rdtzdNMTKw7RUndZUd4YpHc9zdtLH",
+   "sign_pct": 2.9051,
+   "land_pct": 0.0,
+   "is_trigger": true,
+   "floored": false,
+   "below": false
+  },
+  {
+   "wallet": "DgvDhz2KFzgcM1MKunGXYBqhCvAWd1xPfVu9BGbdXfpq",
+   "sign_pct": 1.842,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": true,
+   "below": true
+  },
+  {
+   "wallet": "5AmyoLECixWHB7GW348pvYeU8L5pWAeH65BmDLbU3yNh",
+   "sign_pct": 1.6722,
+   "land_pct": 1.6722,
+   "is_trigger": false,
+   "floored": true,
+   "below": false
+  },
+  {
+   "wallet": "CUpab3qJYZuDEQEQZKFMWS78Rif6c1h3PXLGZQwCCRke",
+   "sign_pct": 1.6045,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": true,
+   "below": true
+  },
+  {
+   "wallet": "DNNF17xCtTGcWoTKqXNee8iSv24WAd7uwfdEqJcgWr2y",
+   "sign_pct": 1.5495,
+   "land_pct": 0.0,
+   "is_trigger": false,
+   "floored": true,
+   "below": true
+  },
+  {
+   "wallet": "6zG4MwEPZqVmiSynMo5B2o3ufdbymBdYMtQ1CRZMSihn",
+   "sign_pct": 1.5266,
+   "land_pct": 1.5266,
+   "is_trigger": false,
+   "floored": true,
+   "below": false
+  },
+  {
+   "wallet": "CyDuBTw6ZmSAEPqZFWTk5hmspYCbuFEcWkbeV4uy5j86",
+   "sign_pct": 1.3492,
+   "land_pct": 1.3492,
+   "is_trigger": false,
+   "floored": true,
+   "below": false
+  }
+ ],
+ "expected": {
+  "small_below": 3,
+  "decision": "abort"
+ },
+ "outcome": {
+  "pnl_sol": -0.278282
+ }
+}

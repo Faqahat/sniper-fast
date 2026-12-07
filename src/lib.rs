@@ -61,6 +61,9 @@ pub mod gbt;
 // dip63 PF1 (payer, first dump): the model file, the payer table, the live counts, the create facts, the decision, the window, the paper
 // (pure; the engine wrapper is src/bin/snipe_engine/ps63_pf1.rs + pf1ctl.rs, the replay src/bin/pf1_replay.rs)
 pub mod pf1;
+// dip65 RUG GUARD: rule A (re-arm fleet / launch-wallet skip), B (small-holder floor, log), C (no history, log): the pure state and rules
+// (the engine wrapper is src/bin/snipe_engine/ps65_rg.rs, the parity replay src/bin/rugguard_replay.rs)
+pub mod rugguard;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions

@@ -1,0 +1,715 @@
+{
+"mint": "CEGuxvK9bG7dR3iGsefdMeJqoPxeTXTaCk7K4Woepump",
+"creator": "C7dbXbgrRiLkhvtQDCJkiLj1NShARZGrQ21Rz2DwtqW1",
+"creation_slot": 475122491,
+"decision": {
+"slot": 475122498,
+"idx": null,
+"rule": "all trades with slot <= slot"
+},
+"note": "NEGATIVE, r116 rearm at arm: largest non-mass group has 9 wallets (below the threshold of 10); not flagged, pnl -0.019",
+"supply_raw": 1000000000000000,
+"our_wallets": [
+"EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x",
+"EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR"
+],
+"expected": {
+"age": 7,
+"nbuy": 26,
+"nsell": 7,
+"nbuyers": 26,
+"F1": 25.197609,
+"F3": 19,
+"F4": 0.730769,
+"F5": 2.714286,
+"F2a": 17.234442,
+"F2a_n": 9,
+"F2a_ever": 9,
+"F2a_key": [
+null,
+"jito",
+10000000
+],
+"FGN": 9,
+"FGP": 17.234442,
+"FG_key": [
+null,
+"jito",
+10000000
+],
+"FG_ever": 9,
+"F2r": 17.234442,
+"F2r_n": 9,
+"F2r_ever": 9,
+"F2r_key": [
+null,
+"jito",
+10000000
+],
+"F2b": 17.234442,
+"F2b_n": 9,
+"P10": 0.0,
+"N10": 0,
+"big_n": 2,
+"big_pct": 13.521289,
+"F2a_nd": 9,
+"F2a_pd": 17.234442,
+"F2r_nd": 9,
+"F2r_pd": 17.234442
+},
+"n_trades": 34,
+"trades": [
+{
+"slot": 475122491,
+"idx": 88,
+"sig12": "3P3keCq5QYax",
+"type": "create",
+"fee_payer": "C7dbXbgrRiLkhvtQDCJkiLj1NShARZGrQ21Rz2DwtqW1"
+},
+{
+"slot": 475122491,
+"idx": 90,
+"sig12": "Fs1zcsdyHNms",
+"type": "buy",
+"user": "3pDHoZBjQhAf9w5zTWsVyys7NxiQdewbjj6jnZcKP9ya",
+"fee_payer": "3pDHoZBjQhAf9w5zTWsVyys7NxiQdewbjj6jnZcKP9ya",
+"sol_lamports": 2666666666,
+"tokens_raw": 77592907629343,
+"fee_lamports": 1343158,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+2000000
+],
+"tip_account8": "DfXygSm4",
+"ours": false
+},
+{
+"slot": 475122491,
+"idx": 218,
+"sig12": "3mWcZFYQL1Kq",
+"type": "buy",
+"user": "Ca9uop1Qmobv8wizP5aM9ampmpGciEpikQ3NpBPcrFS5",
+"fee_payer": "Ca9uop1Qmobv8wizP5aM9ampmpGciEpikQ3NpBPcrFS5",
+"sol_lamports": 790123456,
+"tokens_raw": 20746183675996,
+"fee_lamports": 1405000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"astralane",
+5000000
+],
+"tip_account8": "AstrABAu",
+"ours": false
+},
+{
+"slot": 475122491,
+"idx": 619,
+"sig12": "3kAss9G4KwE5",
+"type": "buy",
+"user": "7VJZmgmCLXnoX8eBEeNCuCy2kTbn9ML43CzhqSShb7j4",
+"fee_payer": "7VJZmgmCLXnoX8eBEeNCuCy2kTbn9ML43CzhqSShb7j4",
+"sol_lamports": 98621370,
+"tokens_raw": 2524679929703,
+"fee_lamports": 2079513,
+"cu_price": 33949967,
+"cu_limit": 61105,
+"tip": [
+"helius",
+236514
+],
+"tip_account8": "4TQLFNWK",
+"ours": false
+},
+{
+"slot": 475122492,
+"idx": 93,
+"sig12": "4SsFrKq2uQiV",
+"type": "buy",
+"user": "BAPmK1azZVmszJPVSw5YeGMySiJAP37QQFN4DWJ44M4P",
+"fee_payer": "BAPmK1azZVmszJPVSw5YeGMySiJAP37QQFN4DWJ44M4P",
+"sol_lamports": 1204938271,
+"tokens_raw": 29750892064208,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "Cw8CFyM9",
+"ours": false
+},
+{
+"slot": 475122492,
+"idx": 94,
+"sig12": "4JQu6GCsANXE",
+"type": "buy",
+"user": "GTE5MvByBiBdmymLffyVhRHp9dqmQpjTbNYGvoNajuF1",
+"fee_payer": "GTE5MvByBiBdmymLffyVhRHp9dqmQpjTbNYGvoNajuF1",
+"sol_lamports": 1155555555,
+"tokens_raw": 26753184443256,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "ADuUkR4v",
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 66,
+"sig12": "3vdrCJnCPYSz",
+"type": "buy",
+"user": "5s6uFP2D5DQPEQ6LGundmx95Z2ELhQSyY5r4kgNrzHMQ",
+"fee_payer": "5s6uFP2D5DQPEQ6LGundmx95Z2ELhQSyY5r4kgNrzHMQ",
+"sol_lamports": 869135801,
+"tokens_raw": 19070383816017,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "DttWaMuV",
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 68,
+"sig12": "3Wu51LgSXwQx",
+"type": "buy",
+"user": "4KBNgezYo1LBLfr8Ygs8y5UeqQEf4FEZhMEuMXXsriXd",
+"fee_payer": "4KBNgezYo1LBLfr8Ygs8y5UeqQEf4FEZhMEuMXXsriXd",
+"sol_lamports": 760493826,
+"tokens_raw": 15998153187017,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "96gYZGLn",
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 252,
+"sig12": "5Qmmuoankqk9",
+"type": "buy",
+"user": "7nYkc6EMbu9kURy7vywjMra7PfDG9Gm9H1r3e16jgqzD",
+"fee_payer": "7nYkc6EMbu9kURy7vywjMra7PfDG9Gm9H1r3e16jgqzD",
+"sol_lamports": 2469135801,
+"tokens_raw": 47944966516550,
+"fee_lamports": 5005000,
+"cu_price": 75713982,
+"cu_limit": 66038,
+"tip": [
+"speedlanding",
+1000000
+],
+"tip_account8": "SpeeDy3G",
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 256,
+"sig12": "3f5S3gmKLrMa",
+"type": "buy",
+"user": "GzaKKjTUpe3ng4552j2H1YU7p7sQagwnCmFi5m9KtF5V",
+"fee_payer": "GzaKKjTUpe3ng4552j2H1YU7p7sQagwnCmFi5m9KtF5V",
+"sol_lamports": 246913579,
+"tokens_raw": 4486032171469,
+"fee_lamports": 17000,
+"cu_price": 100000,
+"cu_limit": 120000,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 319,
+"sig12": "REzuhmJkcsaM",
+"type": "buy",
+"user": "howAc9FrLY46GVcroTaMMFtNAcZT775TedYD6w1nttk",
+"fee_payer": "howAc9FrLY46GVcroTaMMFtNAcZT775TedYD6w1nttk",
+"sol_lamports": 275531695,
+"tokens_raw": 4944428303573,
+"fee_lamports": 95000,
+"cu_price": 1000000,
+"cu_limit": 90000,
+"tip": [
+"speedlanding",
+1000000
+],
+"tip_account8": "SpeedLdT",
+"ours": false
+},
+{
+"slot": 475122493,
+"idx": 335,
+"sig12": "29XeMbwNKZXG",
+"type": "sell",
+"user": "7VJZmgmCLXnoX8eBEeNCuCy2kTbn9ML43CzhqSShb7j4",
+"fee_payer": "7VJZmgmCLXnoX8eBEeNCuCy2kTbn9ML43CzhqSShb7j4",
+"sol_lamports": 141137424,
+"tokens_raw": 2524679929703,
+"fee_lamports": 13320,
+"cu_price": 133603,
+"cu_limit": 62272,
+"tip": [
+"helius",
+5324
+],
+"tip_account8": "3KCKozbA",
+"ours": false
+},
+{
+"slot": 475122494,
+"idx": 124,
+"sig12": "4vECuSh42moy",
+"type": "buy",
+"user": "61LyvXjFvzo6TDWqRCL5mDpLjm3oMV9semQXEiJrHAN6",
+"fee_payer": "61LyvXjFvzo6TDWqRCL5mDpLjm3oMV9semQXEiJrHAN6",
+"sol_lamports": 977777777,
+"tokens_raw": 17152850096305,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "96gYZGLn",
+"ours": false
+},
+{
+"slot": 475122494,
+"idx": 126,
+"sig12": "2c85EqJFyHzQ",
+"type": "sell",
+"user": "C8qCb6smwarmisb89kUejVsd8uHHj96AXWT2Ex1XD33i",
+"fee_payer": "C8qCb6smwarmisb89kUejVsd8uHHj96AXWT2Ex1XD33i",
+"sol_lamports": 4097287330,
+"tokens_raw": 77592907629343,
+"fee_lamports": 1432192,
+"cu_price": 11881385,
+"cu_limit": 120120,
+"tip": [
+"jito",
+97186
+],
+"tip_account8": "ADuUkR4v",
+"ours": false
+},
+{
+"slot": 475122494,
+"idx": 243,
+"sig12": "4m5ok3HJv24K",
+"type": "buy",
+"user": "2maW7x2X4shMK3bNc3bGNvRpweindJXzujgdszgp3Zfb",
+"fee_payer": "2maW7x2X4shMK3bNc3bGNvRpweindJXzujgdszgp3Zfb",
+"sol_lamports": 2962962962,
+"tokens_raw": 57619980135820,
+"fee_lamports": 5005000,
+"cu_price": 78740157,
+"cu_limit": 63500,
+"tip": [
+"nozomi",
+5000000
+],
+"tip_account8": "nozFrhfn",
+"ours": false
+},
+{
+"slot": 475122494,
+"idx": 245,
+"sig12": "4zjPYn1y8t7i",
+"type": "buy",
+"user": "5PS8GxTtEUDBEMUQsovYFamj5iDi1tHSY6A14QEa4BP8",
+"fee_payer": "5PS8GxTtEUDBEMUQsovYFamj5iDi1tHSY6A14QEa4BP8",
+"sol_lamports": 938271604,
+"tokens_raw": 16595968879761,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "ADuUkR4v",
+"ours": false
+},
+{
+"slot": 475122494,
+"idx": 279,
+"sig12": "jNPK7tq6zAGc",
+"type": "buy",
+"user": "haqq6qnVBCZt97amh9VUFZRFCkD6NJxoYifacCuqqqq",
+"fee_payer": "haqq6qnVBCZt97amh9VUFZRFCkD6NJxoYifacCuqqqq",
+"sol_lamports": 740740739,
+"tokens_raw": 12600662967651,
+"fee_lamports": 124993,
+"cu_price": 1863261,
+"cu_limit": 64399,
+"tip": [
+"nozomi",
+1000000
+],
+"tip_account8": "nozrhjhk",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 260,
+"sig12": "62ebQi9oZxm9",
+"type": "buy",
+"user": "AmL9CAYGMuZvn6wZHoXgDjLC8otGYNXC6n98JxXYEgnT",
+"fee_payer": "AmL9CAYGMuZvn6wZHoXgDjLC8otGYNXC6n98JxXYEgnT",
+"sol_lamports": 1155555555,
+"tokens_raw": 18829208505265,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "HFqU5x63",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 266,
+"sig12": "2q8yQP4beBo2",
+"type": "buy",
+"user": "854fL3prxwsFHHZcfrKk4C9kU72LxMbc2KfgDPYHdvuy",
+"fee_payer": "854fL3prxwsFHHZcfrKk4C9kU72LxMbc2KfgDPYHdvuy",
+"sol_lamports": 977777777,
+"tokens_raw": 15193610054814,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "Cw8CFyM9",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 351,
+"sig12": "31zZX5EdMaJ8",
+"type": "buy",
+"user": "54CjYyESVYjD5cEfKAfyYFbCdnWxDUCAQwfnq5oxKPw9",
+"fee_payer": "54CjYyESVYjD5cEfKAfyYFbCdnWxDUCAQwfnq5oxKPw9",
+"sol_lamports": 928395060,
+"tokens_raw": 13840354972555,
+"fee_lamports": 6011001,
+"cu_price": 44488890,
+"cu_limit": 135000,
+"tip": [
+"nozomi",
+3003000
+],
+"tip_account8": "nozFrhfn",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 354,
+"sig12": "5RFuqNVDBBYr",
+"type": "buy",
+"user": "9tYFSP8XQD3XPGPXqgxQEbWnnVZfGHDskrJBJoXAqWRr",
+"fee_payer": "9tYFSP8XQD3XPGPXqgxQEbWnnVZfGHDskrJBJoXAqWRr",
+"sol_lamports": 908641975,
+"tokens_raw": 13025756482420,
+"fee_lamports": 6011001,
+"cu_price": 44488890,
+"cu_limit": 135000,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 393,
+"sig12": "3pBKJC16uuVr",
+"type": "buy",
+"user": "3qvuM3U5UZPVagL1spxmgVgUvzT3h49gyJZyagxRtqKr",
+"fee_payer": "3qvuM3U5UZPVagL1spxmgVgUvzT3h49gyJZyagxRtqKr",
+"sol_lamports": 461539820,
+"tokens_raw": 6428687141231,
+"fee_lamports": 305044,
+"cu_price": 4250998,
+"cu_limit": 70582,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 409,
+"sig12": "4nF6dkQKyiGD",
+"type": "buy",
+"user": "2Dd3TRSdNwVzPQHR7tKSxq3ABg9QiQsF1EL4Zqi5aegn",
+"fee_payer": "2Dd3TRSdNwVzPQHR7tKSxq3ABg9QiQsF1EL4Zqi5aegn",
+"sol_lamports": 134562661,
+"tokens_raw": 1851228409065,
+"fee_lamports": 81000,
+"cu_price": 500000,
+"cu_limit": 152000,
+"tip": [
+"0slot",
+100000
+],
+"tip_account8": "ENxTEjSQ",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 412,
+"sig12": "3c2mQmnCxhMU",
+"type": "sell",
+"user": "zAnr3GphY5t6xPahAaCQKPNBSxhYEtvV41JTqPFqmbb",
+"fee_payer": "zAnr3GphY5t6xPahAaCQKPNBSxhYEtvV41JTqPFqmbb",
+"sol_lamports": 324797898,
+"tokens_raw": 4486032171469,
+"fee_lamports": 105001,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"astralane",
+1000000
+],
+"tip_account8": "AStrAJv2",
+"ours": false
+},
+{
+"slot": 475122495,
+"idx": 426,
+"sig12": "5KXArjxo4XAv",
+"type": "buy",
+"user": "6BxpWLQorrdRhQCobXqX5q3sZjyu4nLKqjuQPdC3Y29K",
+"fee_payer": "6BxpWLQorrdRhQCobXqX5q3sZjyu4nLKqjuQPdC3Y29K",
+"sol_lamports": 238955981,
+"tokens_raw": 3306263018476,
+"fee_lamports": 130000,
+"cu_price": 1421655,
+"cu_limit": 87925,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122497,
+"idx": 169,
+"sig12": "5MYsD8aXSCC3",
+"type": "sell",
+"user": "2Dd3TRSdNwVzPQHR7tKSxq3ABg9QiQsF1EL4Zqi5aegn",
+"fee_payer": "2Dd3TRSdNwVzPQHR7tKSxq3ABg9QiQsF1EL4Zqi5aegn",
+"sol_lamports": 134086810,
+"tokens_raw": 1851228409065,
+"fee_lamports": 64000,
+"cu_price": 500000,
+"cu_limit": 118000,
+"tip": [
+"0slot",
+100000
+],
+"tip_account8": "FCjUJZ1q",
+"ours": false
+},
+{
+"slot": 475122497,
+"idx": 338,
+"sig12": "52YdAkG7DS5e",
+"type": "sell",
+"user": "6BxpWLQorrdRhQCobXqX5q3sZjyu4nLKqjuQPdC3Y29K",
+"fee_payer": "6BxpWLQorrdRhQCobXqX5q3sZjyu4nLKqjuQPdC3Y29K",
+"sol_lamports": 237635795,
+"tokens_raw": 3306263018476,
+"fee_lamports": 130000,
+"cu_price": 2444682,
+"cu_limit": 51131,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 95,
+"sig12": "3U49BrTSNbCx",
+"type": "buy",
+"user": "5Hi7QJbSRpDm2wxfjwkfAP7edofQG4C83i3TK4WSxefS",
+"fee_payer": "5Hi7QJbSRpDm2wxfjwkfAP7edofQG4C83i3TK4WSxefS",
+"sol_lamports": 948148147,
+"tokens_raw": 13000171630603,
+"fee_lamports": 1005000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"jito",
+10000000
+],
+"tip_account8": "Cw8CFyM9",
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 98,
+"sig12": "5gYxHDeS2QVh",
+"type": "sell",
+"user": "Ca9uop1Qmobv8wizP5aM9ampmpGciEpikQ3NpBPcrFS5",
+"fee_payer": "Ca9uop1Qmobv8wizP5aM9ampmpGciEpikQ3NpBPcrFS5",
+"sol_lamports": 1495821218,
+"tokens_raw": 20746183675996,
+"fee_lamports": 15000,
+"cu_price": null,
+"cu_limit": null,
+"tip": [
+"astralane",
+1000000
+],
+"tip_account8": "astraEJ2",
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 245,
+"sig12": "2soFM4HHZuFu",
+"type": "sell",
+"user": "7nYkc6EMbu9kURy7vywjMra7PfDG9Gm9H1r3e16jgqzD",
+"fee_payer": "7nYkc6EMbu9kURy7vywjMra7PfDG9Gm9H1r3e16jgqzD",
+"sol_lamports": 3130063374,
+"tokens_raw": 47944966516550,
+"fee_lamports": 505000,
+"cu_price": 5000000,
+"cu_limit": 100000,
+"tip": [
+"astralane",
+1000000
+],
+"tip_account8": "astra9xW",
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 268,
+"sig12": "5rXpaJf5NCSh",
+"type": "buy",
+"user": "FrontRUNnCQVpJF6AvjbGFkbGHWeERpvyi4SeH9Fcf5T",
+"fee_payer": "FrontRUNnCQVpJF6AvjbGFkbGHWeERpvyi4SeH9Fcf5T",
+"sol_lamports": 592592592,
+"tokens_raw": 9590099508123,
+"fee_lamports": 10003,
+"cu_price": 50027,
+"cu_limit": 100000,
+"tip": [
+"helius",
+5000
+],
+"tip_account8": "4TQLFNWK",
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 295,
+"sig12": "2VW68Mf13FQ9",
+"type": "buy",
+"user": "AuxMA5bid4PqRDqxyBdzEVEX3gjTdQqnyEpzkP6UoY72",
+"fee_payer": "AuxMA5bid4PqRDqxyBdzEVEX3gjTdQqnyEpzkP6UoY72",
+"sol_lamports": 221711000,
+"tokens_raw": 3523256735629,
+"fee_lamports": 6101,
+"cu_price": null,
+"cu_limit": null,
+"tip": null,
+"tip_account8": null,
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 304,
+"sig12": "9VeADVZphanB",
+"type": "buy",
+"user": "MCMC5fP21WjKE7PUGZ78gBvUc63yRGjwviUk1s8FZEh",
+"fee_payer": "MCMC5fP21WjKE7PUGZ78gBvUc63yRGjwviUk1s8FZEh",
+"sol_lamports": 493827159,
+"tokens_raw": 7724404815357,
+"fee_lamports": 6703,
+"cu_price": 12000,
+"cu_limit": 141860,
+"tip": [
+"helius",
+5000
+],
+"tip_account8": "4ACfpUFo",
+"ours": false
+},
+{
+"slot": 475122498,
+"idx": 319,
+"sig12": "4xvYUByztTGA",
+"type": "buy",
+"user": "G9PvVCC9SDb2rKmN7scaH9B5UDFKggJeAL9NZRRzsk4F",
+"fee_payer": "G9PvVCC9SDb2rKmN7scaH9B5UDFKggJeAL9NZRRzsk4F",
+"sol_lamports": 225244521,
+"tokens_raw": 3467985660425,
+"fee_lamports": 5066,
+"cu_price": null,
+"cu_limit": null,
+"tip": null,
+"tip_account8": null,
+"ours": false
+}
+],
+"expected_rule": {
+"feature": "FGN (wallets in the largest-by-count non-mass fee-fingerprint group of bought-once-never-sold wallets)",
+"FGN": 9,
+"FGP_pct_supply": 17.234442,
+"FG_key": [
+null,
+"jito",
+10000000
+],
+"threshold": 10,
+"skip_arm": false
+},
+"mass_fingerprints": [
+[
+null,
+"helius",
+10000
+],
+[
+null,
+"helius",
+1000000
+],
+[
+null,
+"helius",
+100000
+],
+[
+null,
+"lunar",
+1000000
+],
+[
+500,
+null,
+null
+]
+]
+}
