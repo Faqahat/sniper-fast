@@ -788,7 +788,7 @@ func (m *Model) help(w, bh int) string {
 		"",
 		" " + t.AccB.Render("KEYS") + t.Lbl.Render("  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end scroll · M mouse · q quit"),
 	}
-	if ck := m.L.Checkpoint(); ck != nil {
+	if ck := m.L.Checkpoint(); ck != nil && ck.Path != "" {
 		s := "  " + t.Dim.Render("checkpoint "+ck.Path)
 		if m.L.Resumed {
 			s += t.Dim.Render(fmt.Sprintf(" · resumed at %s MB (%d ms)", core.FC(float64(m.L.ResumeAt)/1e6, 0), ck.LoadMs))

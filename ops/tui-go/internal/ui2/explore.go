@@ -35,6 +35,15 @@ func NewSumCache(runsDir, override string) *SumCache {
 	return &SumCache{Dir: d}
 }
 
+// ExistingSumCache: the cache of a runs directory when it exists (read-only lookups: nothing is created).
+func ExistingSumCache(runsDir, override string) *SumCache {
+	d := mon2.ExistingCacheDir(filepath.Join(runsDir, "x.jsonl"), override)
+	if d == "" {
+		return nil
+	}
+	return &SumCache{Dir: d}
+}
+
 func (c *SumCache) path(tag string) string { return filepath.Join(c.Dir, tag+".sum.json") }
 
 // Get: the run's summary when its files did not change since it was computed.

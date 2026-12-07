@@ -65,9 +65,10 @@ type ckMeta struct {
 
 // Checkpoint: one run's snapshot file.
 type Checkpoint struct {
-	Path     string
+	Path     string // "" until a directory exists for it (it is created by the first save)
 	jsonl    string
 	log      string
+	override string
 	lastOff  int64
 	lastSave time.Time
 	Err      string // the last save / load problem ("" = none)
@@ -106,6 +107,34 @@ func CacheDir(journal, override string) string {
 	return ""
 }
 
+// ExistingCacheDir: the directory CacheDir would use, only when it already exists (never creates one; "" = none).
+func ExistingCacheDir(journal, override string) string {
+	isDir := func(d string) bool {
+		st, err := os.Stat(d)
+		return err == nil && st.IsDir()
+	}
+	if override != "" {
+		if isDir(override) {
+			return override
+		}
+		return ""
+	}
+	abs, err := filepath.Abs(journal)
+	if err != nil {
+		return ""
+	}
+	if d := filepath.Join(filepath.Dir(abs), ".dipmon2"); isDir(d) {
+		return d
+	}
+	if uc, err := os.UserCacheDir(); err == nil {
+		h := sha256.Sum256([]byte(filepath.Dir(abs)))
+		if d := filepath.Join(uc, "dipmon2", hex.EncodeToString(h[:6])); isDir(d) {
+			return d
+		}
+	}
+	return ""
+}
+
 func writable(d string) bool {
 	f, err := os.CreateTemp(d, ".w*")
 	if err != nil {
@@ -117,14 +146,17 @@ func writable(d string) bool {
 	return true
 }
 
-// OpenCheckpoint: the checkpoint of a run (nil when no directory is usable).
+// OpenCheckpoint: the checkpoint of a run (nothing is created until the first save).
 func OpenCheckpoint(jsonl, log, dir string) *Checkpoint {
-	d := CacheDir(jsonl, dir)
-	if d == "" {
-		return nil
+	c := &Checkpoint{jsonl: jsonl, log: log, override: dir}
+	if d := ExistingCacheDir(jsonl, dir); d != "" {
+		c.Path = filepath.Join(d, c.base())
 	}
-	base := strings.TrimSuffix(filepath.Base(jsonl), ".jsonl")
-	return &Checkpoint{Path: filepath.Join(d, base+".v2state"), jsonl: jsonl, log: log}
+	return c
+}
+
+func (c *Checkpoint) base() string {
+	return strings.TrimSuffix(filepath.Base(c.jsonl), ".jsonl") + ".v2state"
 }
 
 func fileID(p string) (dev, ino uint64, size int64, ok bool) {
@@ -216,6 +248,13 @@ func (c *Checkpoint) Save(L *Loader) error {
 	if !ok {
 		return errors.New("checkpoint: cannot read the files")
 	}
+	if c.Path == "" {
+		d := CacheDir(c.jsonl, c.override)
+		if d == "" {
+			return errors.New("checkpoint: no writable directory")
+		}
+		c.Path = filepath.Join(d, c.base())
+	}
 	st := &ckState{Model: src.Model, Acc: L.Acc, JOff: src.TJ.Off, JBuf: src.TJ.Buf, LOff: src.TL.Off, LBuf: src.TL.Buf}
 	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".tmp-*.v2state")
 	if err != nil {
@@ -269,6 +308,9 @@ func (c *Checkpoint) Save(L *Loader) error {
 // Load reads the snapshot when it matches the files.
 func (c *Checkpoint) Load() (*ckState, bool) {
 	t0 := time.Now()
+	if c.Path == "" {
+		return nil, false
+	}
 	f, err := os.Open(c.Path)
 	if err != nil {
 		return nil, false

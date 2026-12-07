@@ -363,7 +363,7 @@ func normal(ctx *core.Ctx, o *ui2.Options, cacheDir string) {
 	}
 	dirs = append(dirs, "")
 	for _, cd := range dirs {
-		c := ui2.NewSumCache(filepath.Dir(ctx.Src.JSONL), cd)
+		c := ui2.ExistingSumCache(filepath.Dir(ctx.Src.JSONL), cd)
 		if c == nil {
 			continue
 		}
