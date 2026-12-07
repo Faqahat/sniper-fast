@@ -121,63 +121,88 @@ fn main() {
     let wins: Vec<serde_json::Value> = std::fs::read_to_string(arg(&a, "--windows").expect("--windows FILE")).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let outp = arg(&a, "--out").expect("--out FILE");
     let t0 = std::time::Instant::now();
-    // the chunk index of the tape runs that hold a window: (first slot, path)
     let rs = runs(&root);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&outp).unwrap());
+    // one engine run at a time (bounded memory): its windows, the chunks around them, its mints' records
+    let mut by_run: BTreeMap<i64, Vec<serde_json::Value>> = BTreeMap::new();
+    for w in wins { by_run.entry(w["run"].as_i64().unwrap_or(-1)).or_default().push(w); }
+    let mut n_out = 0usize;
+    for (run, ws) in by_run {
+        n_out += batch(&rs, &ws, &tm, workers, &mut out, &t0);
+        out.flush().unwrap();
+        eprintln!("run {run}: {} windows ({:.0} s)", ws.len(), t0.elapsed().as_secs_f64());
+    }
+    eprintln!("DONE: {n_out} windows judged -> {outp} ({:.0} s)", t0.elapsed().as_secs_f64());
+}
+
+/// one batch of windows: the chunk index around them, the chunks read (only the needed mints' own events, only in their slot range: the
+/// earliest dump - 400 to the last arm slot), every window judged at its decision point -> windows written
+fn batch(rs: &[(u64, PathBuf, Vec<PathBuf>)], wins: &[serde_json::Value], tm: &rg::TipMap, workers: usize, out: &mut impl Write, t0: &std::time::Instant) -> usize {
     let lo = wins.iter().filter_map(|w| w["dump_slot"].as_u64()).min().unwrap_or(0).saturating_sub(5_000);
     let hi = wins.iter().filter_map(|w| w["arm_slot"].as_u64()).max().unwrap_or(0) + 5_000;
     let mut idx: Vec<(u64, PathBuf)> = Vec::new();
-    for (k, (s0, d, ch)) in rs.iter().enumerate() {
+    for (k, (s0, _d, ch)) in rs.iter().enumerate() {
         let s1 = rs.get(k + 1).map_or(u64::MAX, |x| x.0);
         if s1 < lo || *s0 > hi { continue; }
-        eprintln!("indexing {} ({} chunks)", d.display(), ch.len());
-        for p in ch { if let Some(s) = first_slot(p) { idx.push((s, p.clone())); } }
+        for p in ch {
+            // the run dirs overlap a little (a day's tail): a chunk whose first slot is far outside is not read for its slot
+            if let Some(s) = first_slot(p) { if s + 20_000 >= lo && s <= hi + 20_000 { idx.push((s, p.clone())); } }
+        }
     }
     idx.sort();
-    eprintln!("chunk index: {} chunks in {:.0} s", idx.len(), t0.elapsed().as_secs_f64());
-    // per chunk: the mints it must give
+    // per mint: its slot range; per chunk: the mints it must give
+    let mut range: HashMap<String, (u64, u64)> = HashMap::new();
     let mut need: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for w in &wins {
+    for w in wins {
         let (Some(m), Some(ds), Some(as_)) = (w["mint"].as_str(), w["dump_slot"].as_u64(), w["arm_slot"].as_u64()) else { continue };
+        let r = range.entry(m.to_string()).or_insert((u64::MAX, 0));
+        r.0 = r.0.min(ds.saturating_sub(400)); r.1 = r.1.max(as_);
         let from = ds.saturating_sub(300);
         let i0 = idx.partition_point(|x| x.0 <= from).saturating_sub(2);
         let i1 = (idx.partition_point(|x| x.0 <= as_) + 1).min(idx.len());
         for i in i0..i1 { let v = need.entry(i).or_default(); if !v.iter().any(|x| x == m) { v.push(m.to_string()); } }
     }
-    eprintln!("{} windows, {} chunks to read", wins.len(), need.len());
-    // read the chunks (workers threads), keep every record of a needed mint
     let jobs: Vec<(usize, Vec<String>)> = need.into_iter().collect();
     let next = std::sync::atomic::AtomicUsize::new(0);
     let recs: std::sync::Mutex<HashMap<String, Vec<Rec>>> = std::sync::Mutex::new(HashMap::new());
-    let lines_n = std::sync::atomic::AtomicU64::new(0);
     std::thread::scope(|sc| {
         for wk in 0..workers {
-            let (jobs, next, recs, idx, tm, lines_n, t0) = (&jobs, &next, &recs, &idx, &tm, &lines_n, &t0);
+            let (jobs, next, recs, idx, range) = (&jobs, &next, &recs, &idx, &range);
             sc.spawn(move || {
                 let tmp = std::env::temp_dir().join(format!("rugguard_replay_{}_{wk}.pat", std::process::id()));
                 loop {
                     let j = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some((ci, ms)) = jobs.get(j) else { break };
                     let mut got: Vec<(String, Rec)> = Vec::new();
-                    let n = read_chunk(&idx[*ci].1, ms, &tmp, |l| {
+                    read_chunk(&idx[*ci].1, ms, &tmp, |l| {
+                        let ms_in: Vec<&String> = ms.iter().filter(|m| memfind(l, m.as_bytes())).collect();
+                        if ms_in.is_empty() { return; }
                         let Some(r) = rec_of(l, tm) else { return };
-                        for m in ms { if memfind(l, m.as_bytes()) { got.push((m.clone(), r.clone())); } }
+                        for m in ms_in {
+                            let (a, b) = range[m];
+                            if r.s < a || r.s > b { continue; }
+                            let Some(mk) = pk_of(m) else { continue };
+                            // this mint's own events only (a multi-mint tx keeps one record per mint)
+                            let mut x = Rec { s: r.s, i: r.i, ok: r.ok, mayhem: r.mayhem, fp: r.fp, creates: Vec::new(), trades: Vec::new() };
+                            x.creates = r.creates.iter().filter(|c| c.mint == mk).cloned().collect();
+                            x.trades = r.trades.iter().filter(|e| e.mint == mk).cloned().collect();
+                            if x.creates.is_empty() && x.trades.is_empty() { continue; }
+                            got.push((m.clone(), x));
+                        }
                     });
-                    lines_n.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
                     let mut g = recs.lock().unwrap();
                     for (m, r) in got { g.entry(m).or_default().push(r); }
-                    if j % 50 == 0 { eprintln!("  chunk {j}/{} ({:.0} s)", jobs.len(), t0.elapsed().as_secs_f64()); }
                 }
                 let _ = std::fs::remove_file(&tmp);
             });
         }
     });
     let mut recs = recs.into_inner().unwrap();
-    eprintln!("read: {} matching lines, {} mints, {:.0} s", lines_n.load(std::sync::atomic::Ordering::Relaxed), recs.len(), t0.elapsed().as_secs_f64());
+    eprintln!("  {} windows, {} chunks read, {} mints ({:.0} s)", wins.len(), jobs.len(), recs.len(), t0.elapsed().as_secs_f64());
     // per mint: its records in order, its windows judged at their decision points
-    let mut by_mint: HashMap<String, Vec<&serde_json::Value>> = HashMap::new();
-    for w in &wins { if let Some(m) = w["mint"].as_str() { by_mint.entry(m.to_string()).or_default().push(w); } }
+    let mut by_mint: BTreeMap<String, Vec<&serde_json::Value>> = BTreeMap::new();
+    for w in wins { if let Some(m) = w["mint"].as_str() { by_mint.entry(m.to_string()).or_default().push(w); } }
     let p = rg::Params::default();
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&outp).unwrap());
     let mut n_out = 0;
     for (m, mut ws) in by_mint {
         let Some(mint) = pk_of(&m) else { continue };
@@ -193,7 +218,7 @@ fn main() {
             let j = serde_json::json!({"run": w["run"], "w": w["w"], "mint": m, "arm_slot": w["arm_slot"], "dumper": w["dumper"], "cov": vd.cov, "fgn": vd.fgn, "fgp": vd.fgp,
                 "key": vd.key.map(|k| k.json()), "dumper_launch": vd.dumper_launch, "a1": vd.a1, "a2": vd.a2, "would_skip": vd.would_skip(), "q": vd.q, "n_wal": vd.n_wal, "recs_before": n_before,
                 "cslot": c.m.get(&mint).map(|s| s.cslot), "creator": c.m.get(&mint).map(|s| b58(&s.creator))});
-            serde_json::to_writer(&mut out, &j).unwrap(); out.write_all(b"\n").unwrap();
+            serde_json::to_writer(&mut *out, &j).unwrap(); out.write_all(b"\n").unwrap();
         };
         for (ri, r) in v.iter().enumerate() {
             while k < ws.len() && r.s >= ws[k]["arm_slot"].as_u64().unwrap_or(0) { judge(&c, ws[k], ri); k += 1; n_out += 1; }
@@ -202,11 +227,11 @@ fn main() {
             if r.trades.is_empty() { continue; }
             c.begin_tx();
             let fp = r.fp;
-            for e in &r.trades { if e.mint == mint { c.trade(&e.mint, &e.user, e.buy, e.tok, r.s, &mut || (fp, true)); } }
+            for e in &r.trades { c.trade(&e.mint, &e.user, e.buy, e.tok, r.s, &mut || (fp, true)); }
         }
         while k < ws.len() { judge(&c, ws[k], v.len()); k += 1; n_out += 1; }
     }
-    eprintln!("DONE: {n_out} windows judged -> {outp} ({:.0} s)", t0.elapsed().as_secs_f64());
+    n_out
 }
 
 fn memfind(h: &[u8], n: &[u8]) -> bool { !n.is_empty() && h.windows(n.len()).any(|w| w == n) }
