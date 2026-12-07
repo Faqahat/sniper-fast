@@ -39,10 +39,10 @@ func TestD65Records(t *testing.T) {
 		t.Fatalf("no d65 section")
 	}
 	txt := strings.Join(sec.Lines, "\n")
-	for _, w := range []string{"A LIVE (FGN >= 10 or launch-wallet dumper)", "re-arm arms judged 2, would skip A1 0 / A2 0 / both 1", "SKIPPED LIVE A1 0 / A2 1 / both 0",
+	for _, w := range []string{"FLEETSHIELD LIVE (FGN >= 10 or launch-wallet dumper)", "re-arm arms judged 2, would skip A1 0 / A2 0 / both 1", "SKIPPED LIVE A1 0 / A2 1 / both 0",
 		"re-arm fills: flagged 1 realized -0.3610 (1)", "not flagged 1 realized +0.0650 (1)", "tip map 300 accounts / 29 families",
-		"B LOG", "fills would_abort 1 realized -0.1600 (1)", "pass 2 realized -0.2960 (2)", "failed tries with a verdict 1, would_abort 1",
-		"C LOG", "arms 2, would skip 1 (no r5: 0)", "fills on them 1 realized -0.3610 (1)", "engine's run_end dip65:"} {
+		"HOLDFLOOR LOG", "fills would_abort 1 realized -0.1600 (1)", "pass 2 realized -0.2960 (2)", "failed tries with a verdict 1, would_abort 1",
+		"FRESHWHALE LOG", "arms 2, would skip 1 (no r5: 0)", "fills on them 1 realized -0.3610 (1)", "engine's run_end dip65:"} {
 		if !strings.Contains(txt, w) {
 			t.Errorf("lacks %q:\n%s", w, txt)
 		}
@@ -59,7 +59,7 @@ func TestD65Records(t *testing.T) {
 		t.Fatalf("rearm row %+v", ra)
 	}
 	ctl := strings.Join(d52Sec(R, "control").Lines, "\n")
-	for _, w := range []string{"rearm_fleetra", "small_floor"} {
+	for _, w := range []string{`FLEETSHIELD (key "rearm_fleetra")`, `HOLDFLOOR (key "small_floor")`, `FRESHWHALE (key "rearm_nohist")`} {
 		if !strings.Contains(ctl, w) {
 			t.Errorf("CONTROL lacks %q:\n%s", w, ctl)
 		}

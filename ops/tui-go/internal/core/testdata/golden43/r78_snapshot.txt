@@ -40,9 +40,9 @@ filters   dip_ams_r78.jsonl: 15 positions realized +0.120 SOL; LIVE = changed wh
           no-bot filter              LIVE      26 |    0     +0.000 |    1     -0.016 |    +0.016   (paper; 2189 sends withheld; 26 windows never filled, 0 filled later (real P&L +0.000); stale-hold withheld 311; paper-scored 1/26 (no value: 3 re-arm = no shadow, 22 T2 shadow never filled))
           bot depth (live)           LIVE      48 |    2     +0.041 |    2     -0.032 |    -0.009   (paper; 249 sends withheld; 48 windows never filled, 3 filled later (real P&L +0.098); paper-scored 4/48 (no value: 15 re-arm = no shadow, 29 T2 shadow never filled))
           bad creator (run only)     LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; no ledger seed: this run's own fills only)
-          safe sell timer            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
-          ctx85 (deeper limit, log)  LOG        3 |    1     +0.003 |    2     -0.048 |    +0.045   (real fills)
-          group risk (new)           LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; risky holders of any size summed >= 6%)
+          SELLTIMER                  LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
+          CTX85 (DEEPLIMIT, log)     LOG        3 |    1     +0.003 |    2     -0.048 |    +0.045   (real fills)
+          GROUPRISK (new)            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; risky holders of any size summed >= 6%)
           holder clock (approx)      LOG        1 |    1     +0.048 |    0     +0.000 |    -0.048   (real fills)
           QUIET3-A (log)             LOG        1 |    0     +0.000 |    1     -0.042 |    +0.042   (real fills; T2 quiet token + whale with <= 3 dumps)
           fresh holders >= 35% (log) LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; attack guard (TAIL G3))
@@ -58,7 +58,7 @@ filters   dip_ams_r78.jsonl: 15 positions realized +0.120 SOL; LIVE = changed wh
           mint ledger (log)          LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; MINT-LEDGER: an earlier landing on the mint at or below the ledger's loss (would have skipped the trigger))
           fan-out (log)              LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; FANOUT: the arm's fam read found >= N plain-transfer recipients (would have disarmed))
           FP strict (log)            LOG        3 |    3     +0.108 |    0     +0.000 |    -0.108   (real fills; FP-NOBOT strict: the window had a T2 slot the strict threshold blocked (the frozen one passed))
-          landing guard (new)        LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
+          LANDGUARD (new)            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
           CALIBRATED (gatecheck 11-11): paper is ~2x optimistic; decide on cal. LIVE rows' windows -> expected live P&L:
             QUIET                      cal W    3     +0.023 | L    5     -0.032 | net saved    +0.010 (cal)   paper -0.053
             create-slot skip           cal W    4     +0.035 | L   18     -0.186 | net saved    +0.150 (cal)   paper +0.235

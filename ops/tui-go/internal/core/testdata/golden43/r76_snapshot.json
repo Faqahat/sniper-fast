@@ -684,7 +684,7 @@
    },
    {
     "key": "st",
-    "name": "safe sell timer",
+    "name": "SELLTIMER",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -697,7 +697,7 @@
    },
    {
     "key": "ctx85",
-    "name": "ctx85 (deeper limit, log)",
+    "name": "CTX85 (DEEPLIMIT, log)",
     "type": "LOG",
     "blocked": 1,
     "win_n": 1,
@@ -710,7 +710,7 @@
    },
    {
     "key": "grp",
-    "name": "group risk (new)",
+    "name": "GROUPRISK (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -931,7 +931,7 @@
    },
    {
     "key": "guard",
-    "name": "landing guard (new)",
+    "name": "LANDGUARD (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -1131,7 +1131,7 @@
     "rules": [
      "ctx85"
     ],
-    "name": "ctx85",
+    "name": "CTX85",
     "kind": "T2",
     "mint": "22G2CVmadUB2gVH3k35kHeSvqCLTAUhAFbFoUkqppump",
     "w": 124,

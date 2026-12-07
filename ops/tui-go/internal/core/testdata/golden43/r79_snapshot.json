@@ -700,7 +700,7 @@
    },
    {
     "key": "st",
-    "name": "safe sell timer",
+    "name": "SELLTIMER",
     "type": "LOG",
     "blocked": 1,
     "win_n": 1,
@@ -713,7 +713,7 @@
    },
    {
     "key": "ctx85",
-    "name": "ctx85 (deeper limit, log)",
+    "name": "CTX85 (DEEPLIMIT, log)",
     "type": "LOG",
     "blocked": 3,
     "win_n": 2,
@@ -726,7 +726,7 @@
    },
    {
     "key": "grp",
-    "name": "group risk (new)",
+    "name": "GROUPRISK (new)",
     "type": "LOG",
     "blocked": 1,
     "win_n": 1,
@@ -947,7 +947,7 @@
    },
    {
     "key": "guard",
-    "name": "landing guard (new)",
+    "name": "LANDGUARD (new)",
     "type": "LOG",
     "blocked": 1,
     "win_n": 1,
@@ -1635,7 +1635,7 @@
      "wh_logmode",
      "h2"
     ],
-    "name": "ctx85, whale loss (log), HYBRID-2",
+    "name": "CTX85, whale loss (log), HYBRID-2",
     "kind": "T2",
     "mint": "5AW6jCUhJFnc7kBRFFRgHqJqiS6qrRZRBMjHqnjFpump",
     "w": 76,
@@ -1780,7 +1780,7 @@
      "skip2",
      "guard"
     ],
-    "name": "safe sell timer, ctx85, group risk, holder clock, skip2 per-send, landing guard",
+    "name": "SELLTIMER, CTX85, GROUPRISK, holder clock, skip2 per-send, LANDGUARD",
     "kind": "T2",
     "mint": "KH7GoqWBZpPRSLBk5R4p7GV6sQpJv9d9VeVqY9GM2Hi",
     "w": 56,
@@ -2028,7 +2028,7 @@
     "rules": [
      "ctx85"
     ],
-    "name": "ctx85",
+    "name": "CTX85",
     "kind": "T2",
     "mint": "E7Ps1cAcn8s8Bx14ZbCgbimnmRCRjjiUkXpNYCNCpump",
     "w": 12,

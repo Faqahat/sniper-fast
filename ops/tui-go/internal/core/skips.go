@@ -231,8 +231,8 @@ var skipNames = map[string]string{
 	"rearm_blocked_live_armed": "busy: window armed", "rearm_blocked_rearm_armed": "busy: re-arm armed",
 	"rearm_blocked_position": "busy: position open", "rearm_blocked_ata_open": "busy: ATA open",
 	// the per-try gates' windows (Filters keys)
-	"rgate_live": "rival gate", "botdepth_live": "bot depth", "fpnb_live": "FP-NOBOT", "rfleet_live": "re-arm fleet",
-	"skip2_live": "SKIP-2", "deeper": "deeper limit",
+	"rgate_live": "rival gate", "botdepth_live": "bot depth", "fpnb_live": "FP-NOBOT", "rfleet_live": "FLEETFLOW-OLD",
+	"skip2_live": "SKIP-2", "deeper": "DEEPLIMIT",
 }
 
 func skipCat(why string) string {

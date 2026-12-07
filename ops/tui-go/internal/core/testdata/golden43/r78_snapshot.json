@@ -694,7 +694,7 @@
    },
    {
     "key": "st",
-    "name": "safe sell timer",
+    "name": "SELLTIMER",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -707,7 +707,7 @@
    },
    {
     "key": "ctx85",
-    "name": "ctx85 (deeper limit, log)",
+    "name": "CTX85 (DEEPLIMIT, log)",
     "type": "LOG",
     "blocked": 3,
     "win_n": 1,
@@ -720,7 +720,7 @@
    },
    {
     "key": "grp",
-    "name": "group risk (new)",
+    "name": "GROUPRISK (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -928,7 +928,7 @@
    },
    {
     "key": "guard",
-    "name": "landing guard (new)",
+    "name": "LANDGUARD (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -1277,7 +1277,7 @@
      "q3a",
      "h2"
     ],
-    "name": "ctx85, QUIET3-A, HYBRID-2",
+    "name": "CTX85, QUIET3-A, HYBRID-2",
     "kind": "T2",
     "mint": "Aue9FEQipfvG5LUMvW8jMKfjY1VLgRDB9XctPh9ppump",
     "w": 60,
@@ -1343,7 +1343,7 @@
      "ga",
      "gd"
     ],
-    "name": "ctx85, HYBRID-2, G-A floors, guards top-5",
+    "name": "CTX85, HYBRID-2, G-A floors, guards top-5",
     "kind": "T2",
     "mint": "BYXtUZRmKLG49e7i2PQSznyUEBu4z1mHC4815sWypump",
     "w": 48,
@@ -1619,7 +1619,7 @@
     "rules": [
      "ctx85"
     ],
-    "name": "ctx85",
+    "name": "CTX85",
     "kind": "T2",
     "mint": "Aut36MJJ8P8kZu7xZAWpRPZCqgd71VXvmVBg53tvpump",
     "w": 2,

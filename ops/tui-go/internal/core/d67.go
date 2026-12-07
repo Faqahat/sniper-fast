@@ -207,7 +207,7 @@ func (D *D52Acc) secD67() *D43Section {
 	if A == nil {
 		A = (&D52Acc{}).d67a()
 	}
-	s := &D43Section{Key: "d67", Title: "GRAD-DUMP (dip67: buy behind the fleet's pool sell after a graduation; PumpSwap)", JSON: &JObj{}, Tones: map[int]string{}}
+	s := &D43Section{Key: "d67", Title: "GD (dip67 grad-dump: buy behind the fleet's pool sell after a graduation; PumpSwap)", JSON: &JObj{}, Tones: map[int]string{}}
 	J := s.JSON
 	sep := " " + G.Sep + " "
 	st := A.status

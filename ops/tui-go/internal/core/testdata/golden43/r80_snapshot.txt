@@ -40,9 +40,9 @@ filters   dip_ams_r80.jsonl: 7 positions realized -0.500 SOL; LIVE = changed wha
           no-bot filter              LIVE       0 |    0     +0.000 |    0     +0.000 |    +0.000   (paper; 0 sends withheld; 0 windows never filled, 0 filled later (real P&L +0.000); stale-hold withheld 0)
           bot depth (live)           LIVE      11 |    2     +0.223 |    1     -0.008 |    -0.215   (paper; 84 sends withheld; 11 windows never filled, 2 filled later (real P&L -0.407); paper-scored 3/11 (no value: 1 re-arm = no shadow, 7 T2 shadow never filled))
           bad creator (run only)     LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; no ledger seed: this run's own fills only)
-          safe sell timer            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
-          ctx85 (deeper limit, log)  LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills)
-          group risk (new)           LOG        1 |    0     +0.000 |    1     -0.055 |    +0.055   (real fills; risky holders of any size summed >= 6%)
+          SELLTIMER                  LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
+          CTX85 (DEEPLIMIT, log)     LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills)
+          GROUPRISK (new)            LOG        1 |    0     +0.000 |    1     -0.055 |    +0.055   (real fills; risky holders of any size summed >= 6%)
           holder clock (approx)      LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills)
           QUIET3-A (log)             LOG        2 |    0     +0.000 |    2     -0.407 |    +0.407   (real fills; T2 quiet token + whale with <= 3 dumps)
           fresh holders >= 35% (log) LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; attack guard (TAIL G3))
@@ -58,7 +58,7 @@ filters   dip_ams_r80.jsonl: 7 positions realized -0.500 SOL; LIVE = changed wha
           guards top-5 (log)         LOG        2 |    0     +0.000 |    2     -0.220 |    +0.220   (real fills; CASCADE guards: >= 2 of the top-5 non-trigger holders (>= 0.5%) below 90% just before our buy)
           mint ledger (log)          LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; MINT-LEDGER: an earlier landing on the mint at or below the ledger's loss (would have skipped the trigger))
           fan-out (log)              LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; FANOUT: the arm's fam read found >= N plain-transfer recipients (would have disarmed))
-          landing guard (new)        LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
+          LANDGUARD (new)            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
           CALIBRATED (gatecheck 11-11): paper is ~2x optimistic; decide on cal. LIVE rows' windows -> expected live P&L:
             QUIET                      cal W    0     +0.000 | L    2     -0.056 | net saved    +0.056 (cal)   paper +0.060
             create-slot skip           cal W    0     +0.000 | L    2     -0.064 | net saved    +0.064 (cal)   paper +0.149
@@ -78,7 +78,7 @@ filters   dip_ams_r80.jsonl: 7 positions realized -0.500 SOL; LIVE = changed wha
           latest LOG blocks (would have been blocked by):
             2:30:48 AM  RA  89GTMqUPRQwsg4CKQP58eaKMjMwTZmkJwhFfbTsepump  LOSE -0.1800  skip2 per-send, whale other rule, whale loss (log)
             2:30:27 AM  T2  6qSqHRFxx8tniT5nAMFzTKQdnbnVDtA4wRnWk3Twpump  LOSE -0.1974  QUIET3-A, HYBRID-2
-            2:27:38 AM  T2  CJBMfFDauuK3iUh1hvCgdDQC85wbTJ9ms46RCbxepump  LOSE -0.0554  group risk, HYBRID-2
+            2:27:38 AM  T2  CJBMfFDauuK3iUh1hvCgdDQC85wbTJ9ms46RCbxepump  LOSE -0.0554  GROUPRISK, HYBRID-2
             2:22:51 AM  RA  8MeLMYyAhnEajvbcbmHbLq1U6aSsoAueDbgvDnsnitch  LOSE -0.0106  HYBRID-2, G-A floors, guards top-5
             2:16:27 AM  T2  5qtMq8onqj64aua1MQgXjn1PowH1UMzo5zvRZWM2pump  LOSE -0.2099  QUIET3-A, fam, HYBRID-2, G-A floors, guards top-5
 dip43     GUARD (snipe-guard A/B)

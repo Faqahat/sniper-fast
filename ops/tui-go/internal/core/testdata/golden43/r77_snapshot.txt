@@ -40,9 +40,9 @@ filters   dip_ams_r77.jsonl: 14 positions realized +0.108 SOL; LIVE = changed wh
           no-bot filter              LIVE      14 |    0     +0.000 |    1     -0.007 |    +0.007   (paper; 1075 sends withheld; 14 windows never filled, 1 filled later (real P&L +0.032); stale-hold withheld 173; paper-scored 1/14 (no value: 4 re-arm = no shadow, 9 T2 shadow never filled))
           bot depth (live)           LIVE      46 |    5     +0.200 |    2     -0.014 |    -0.186   (paper; 286 sends withheld; 46 windows never filled, 3 filled later (real P&L +0.032); paper-scored 7/46 (no value: 16 re-arm = no shadow, 23 T2 shadow never filled))
           bad creator (run only)     LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; no ledger seed: this run's own fills only)
-          safe sell timer            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
-          ctx85 (deeper limit, log)  LOG        4 |    2     +0.040 |    2     -0.062 |    +0.022   (real fills)
-          group risk (new)           LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; risky holders of any size summed >= 6%)
+          SELLTIMER                  LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills (needs the safe on-chain check to be real))
+          CTX85 (DEEPLIMIT, log)     LOG        4 |    2     +0.040 |    2     -0.062 |    +0.022   (real fills)
+          GROUPRISK (new)            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; risky holders of any size summed >= 6%)
           holder clock (approx)      LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills)
           QUIET3-A (log)             LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; T2 quiet token + whale with <= 3 dumps)
           fresh holders >= 35% (log) LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; attack guard (TAIL G3))
@@ -58,7 +58,7 @@ filters   dip_ams_r77.jsonl: 14 positions realized +0.108 SOL; LIVE = changed wh
           mint ledger (log)          LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; MINT-LEDGER: an earlier landing on the mint at or below the ledger's loss (would have skipped the trigger))
           fan-out (log)              LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; FANOUT: the arm's fam read found >= N plain-transfer recipients (would have disarmed))
           FP strict (log)            LOG        2 |    2     +0.040 |    0     +0.000 |    -0.040   (real fills; FP-NOBOT strict: the window had a T2 slot the strict threshold blocked (the frozen one passed))
-          landing guard (new)        LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
+          LANDGUARD (new)            LOG        0 |    0     +0.000 |    0     +0.000 |    +0.000   (real fills; the signing-time set still holding at landing)
           CALIBRATED (gatecheck 11-11): paper is ~2x optimistic; decide on cal. LIVE rows' windows -> expected live P&L:
             QUIET                      cal W    1     +0.013 | L    6     -0.051 | net saved    +0.038 (cal)   paper +0.016
             create-slot skip           cal W    7     +0.058 | L   30     -0.285 | net saved    +0.226 (cal)   paper +0.203
@@ -80,10 +80,10 @@ filters   dip_ams_r77.jsonl: 14 positions realized +0.108 SOL; LIVE = changed wh
           Q1 (log)                   LOG       23 | +4:  18W/  5L    +2.073 | +9:  17W/  6L    +2.924   (paper 0.50 SOL, nothing sent; triggers in the warm-up 0; outcomes 23 / 23)
           family present / absent    REAL present    2     +0.018 | absent   12     +0.090   (real positions by the 2NUM family on the token in the 300 slots before the dump; fam2 log)
           latest LOG blocks (would have been blocked by):
-            10:41:49 PM  T2  21surbfduifjUGWSx7MszigLeYB6MparF5KDm18Hpump  LOSE -0.0326  ctx85
-            10:38:46 PM  T2  9TbsR82s9BYhaTScDtUhKFH8jYHtJc9Fht5PSznmpump  WIN  +0.0074  ctx85, skip2 per-send, HYBRID-2, FP strict
+            10:41:49 PM  T2  21surbfduifjUGWSx7MszigLeYB6MparF5KDm18Hpump  LOSE -0.0326  CTX85
+            10:38:46 PM  T2  9TbsR82s9BYhaTScDtUhKFH8jYHtJc9Fht5PSznmpump  WIN  +0.0074  CTX85, skip2 per-send, HYBRID-2, FP strict
             10:34:51 PM  T2  HTaBmiNnLkMZEcgmpAFU76LG3akLKPSfJxfXu3pffork  WIN  +0.0450  HYBRID-2
-            10:22:11 PM  T2  JAJZtB5yoaN7fH2URwDfMYydjFmjjnnDhsGvjwYvpump  WIN  +0.0325  ctx85, HYBRID-2, G-A floors, guards top-5, FP strict
+            10:22:11 PM  T2  JAJZtB5yoaN7fH2URwDfMYydjFmjjnnDhsGvjwYvpump  WIN  +0.0325  CTX85, HYBRID-2, G-A floors, guards top-5, FP strict
             10:15:56 PM  T2  ANfWmhM4wte6aiA7WW81uRuXGWpCruoeRRy8XRhzpump  WIN  +0.0291  whale loss (log), HYBRID-2
 dip43     GUARD (snipe-guard A/B)
           guard     mode holders 6:0.9:1:1 (top N : floor : max leavers : min %) · A/B by window parity: odd G snipe-guard, even L Lighthouse

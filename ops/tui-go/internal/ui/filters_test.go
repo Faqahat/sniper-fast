@@ -218,7 +218,7 @@ func TestTradesFlagDot(t *testing.T) {
 			drive(m, keyMsg("down"))
 		}
 		out = drive(m, keyMsg("x"))
-		for _, w := range []string{"safe sell timer (holder AAAAAAAA 7.5%, hz3 0.91)", "group risk (11.1% = AAAAAAAA 7.5% + CCCCCCCC 3.6%)", "holder clock (holder AAAAAAAA 7.5%, h3 0.90)"} {
+		for _, w := range []string{"SELLTIMER (holder AAAAAAAA 7.5%, hz3 0.91)", "GROUPRISK (11.1% = AAAAAAAA 7.5% + CCCCCCCC 3.6%)", "holder clock (holder AAAAAAAA 7.5%, h3 0.90)"} {
 			if !strings.Contains(strings.Join(strings.Fields(ansi.Strip(out)), " "), w) {
 				t.Errorf("ascii=%v x panel misses %q:\n%s", ascii, w, out)
 			}
@@ -330,20 +330,20 @@ func TestFiltersVerdicts(t *testing.T) {
 		return i
 	}
 	if !(pos("create-slot skip") < pos("age-1 skip") && pos("age-1 skip") < pos("QUIET") && pos("QUIET") < pos("bad creator") &&
-		pos("bad creator") < pos("group risk") && pos("group risk") < pos("3 DISMISSED")) {
+		pos("bad creator") < pos("GROUPRISK") && pos("GROUPRISK") < pos("3 DISMISSED")) {
 		t.Errorf("row order:\n%s", table)
 	}
-	for _, s := range []string{"safe sell timer", "holder clock (approx)", "landing guard"} {
+	for _, s := range []string{"SELLTIMER", "holder clock (approx)", "LANDGUARD"} {
 		if strings.Contains(table, s+" ") && !strings.Contains(table, "DISMISSED  d show") {
 			t.Errorf("%s shown while folded", s)
 		}
 	}
-	if strings.Contains(table, "\u25cf  safe sell timer") {
+	if strings.Contains(table, "\u25cf  SELLTIMER") {
 		t.Errorf("dismissed rows shown by default:\n%s", table)
 	}
 	out = ansi.Strip(drive(m, keyMsg("d")))
 	table = strings.Split(out, "SKIPPED / BLOCKED")[0]
-	if !strings.Contains(table, "\u25cf  safe sell timer") || !strings.Contains(table, "DISMISSED  d hide") || !strings.Contains(table, "\u25cf  holder clock") {
+	if !strings.Contains(table, "\u25cf  SELLTIMER") || !strings.Contains(table, "DISMISSED  d hide") || !strings.Contains(table, "\u25cf  holder clock") {
 		t.Errorf("d: the dismissed rows are not shown:\n%s", table)
 	}
 	for _, sz := range [][2]int{{200, 45}, {120, 40}, {100, 30}, {99, 30}, {80, 30}, {76, 24}, {75, 24}, {50, 30}, {49, 20}, {40, 20}, {36, 12}} {

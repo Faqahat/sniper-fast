@@ -33,6 +33,18 @@ import (
 // kindNames: the arm kinds' display names; any other kind shows as its raw string upper-cased.
 var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1"}
 
+// ctlNames: the display names of control keys that are filters, not arm kinds (dipmon-go-68, the owner's new names: the dip65
+// rug guard's rules A / B / C); any other key shows as its KindName.
+var ctlNames = map[string]string{"rearm_fleetra": "FLEETSHIELD", "small_floor": "HOLDFLOOR", "rearm_nohist": "FRESHWHALE"}
+
+// ctlName: a control key's display name in CONTROL STATE.
+func ctlName(k string) string {
+	if n, ok := ctlNames[k]; ok {
+		return n
+	}
+	return KindName(k)
+}
+
 // KindName is an arm kind's display name ("" = T2).
 func KindName(k string) string {
 	if k == "" {
@@ -533,6 +545,8 @@ type D52Acc struct {
 	d65      *d65Acc           // dip65: the RUG GUARD's fields / records (nil: none)
 	d67      *d67Acc           // dip67: GRAD-DUMP's gd_* records (nil: none)
 	d68      *d68Acc           // dip68: PF2's honest landing (pf1_window_end "land"; nil: none)
+	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
+	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
@@ -684,6 +698,12 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d67Feed(ev, line) { // dip67 (d67.go): GRAD-DUMP's gd_* records (consumed)
+		return
+	}
+	if D != nil && D.d68cxFeed(ev, line) { // dip68 (d68cx.go): CROWDEXIT's crowdexit_live (consumed); its fields of fills / tries / landings (looked at)
+		return
+	}
+	if D != nil && D.d68mc1Feed(ev, line) { // dip68 (d68mc1.go): MC1's mc1_* records (consumed); its kind's tries / realized (looked at)
 		return
 	}
 	if D == nil || len(ev) < 14 || ev[0] != 'p' {
@@ -869,6 +889,9 @@ func (D *D52Acc) ledgerMode(line []byte) {
 		if json.Unmarshal(raw, &m) != nil {
 			continue
 		}
+		if dk == "dip68" { // dip68 MC1: its keys as one object {"mc1": {"mc1": mode, "mc1_thr": ..}} (d68mc1.go; taken out of m)
+			D.d68Nested(t, m, was[dk])
+		}
 		for k, v := range m {
 			val := fsVal(v)
 			D.ctl[k] = d52Ctl{Val: val, Src: dk, T: t}
@@ -918,15 +941,17 @@ func (D *D52Acc) runEnd(line []byte) {
 	if pl, ok := o["presend_live"].(map[string]any); ok {
 		look(pl)
 	}
-	D.mh1End(o)  // dip53
-	D.d55End(o)  // dip55
-	D.d56End(o)  // dip56
-	D.d62End(o)  // dip62
-	D.d62lEnd(o) // dip62d..l
-	D.d57End(o)  // dip57
-	D.d63End(o)  // dip63
-	D.d65End(o)  // dip65
-	D.d67End(o)  // dip67
+	D.mh1End(o)    // dip53
+	D.d55End(o)    // dip55
+	D.d56End(o)    // dip56
+	D.d62End(o)    // dip62
+	D.d62lEnd(o)   // dip62d..l
+	D.d57End(o)    // dip57
+	D.d63End(o)    // dip63
+	D.d65End(o)    // dip65
+	D.d67End(o)    // dip67
+	D.d68cxEnd(o)  // dip68 CROWDEXIT
+	D.d68mc1End(o) // dip68 MC1
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1378,7 +1403,7 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 				mode, src, t = rawStr(r), "filter state", A.fsT
 			}
 		}
-		l := KindName(k) + " (key \"" + k + "\"): " + strings.ToUpper(orQ(mode))
+		l := ctlName(k) + " (key \"" + k + "\"): " + strings.ToUpper(orQ(mode))
 		if t != 0 {
 			l += " " + G.Sep + " since " + T12(float64(t), true) + " (" + src + ")"
 		}
@@ -1484,6 +1509,8 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD65())      // dip65
 	add(D.secD67())      // dip67
 	add(D.secD68())      // dip68
+	add(D.secD68CX())    // dip68
+	add(D.secD68MC1())   // dip68
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

@@ -1,5 +1,27 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip68 (12-07): dipmon-go-68
+
+Three dip68 blocks (each absent without its records / fields / keys; an older journal's figures unchanged) and the owner's new names.
+
+- **PF2** (`d68.go`): the honest landing of the live PF1 windows (`pf1_window_end` "land").
+- **CROWDEXIT** (`d68cx.go`, the study's B-deep, key `crowdexit`): mode (HELD / verifying the guard / ON CHAIN / REFUSED), k of the
+  top n in the band, floor; the T2 / re-arm fills judged: would_abort vs pass and their realized SOL (joined by window to
+  `presend_live_realized`, as HOLDFLOOR's), the losers saved / winners given up if aborted, the 2x2 against HOLDFLOOR on the same
+  fills, the later tries' landings judged; live: tries that carried our guard, floors per try, dropped floors, guard aborts, the
+  guard checks (`crowdexit_live`); run_end.dip68_crowdexit.
+- **MC1** (`d68mc1.go`, the MCMC5fP2 copy, key `mc1`; its ledger keys come as one nested object, flattened into CONTROL STATE: the
+  mode always, other keys when changed): mode / hold / budget, the preload, thr and tiers, the scorer's counts, windows per day,
+  PAPER per PKT day (dumps, expected fills, gross at our measured landing), the STAGE 0 line (paper per expected fill, the count
+  toward 500 would-fills); live: arms / not armed by reason, tries / landings / fills by tier, landed per armed slot, realized vs the
+  paper of the same windows, the budgets; run_end.dip68_mc1.
+
+New names (labels only; keys and numbers unchanged): rule A re-arm fleet fingerprint = **FLEETSHIELD**, rule B small_floor =
+**HOLDFLOOR**, rule C rearm_nohist = **FRESHWHALE** (the dip65 block, CONTROL STATE rows), the dip47 re-arm fleet rule =
+**FLEETFLOW-OLD**, group risk = **GROUPRISK**, landing guard = **LANDGUARD**, safe sell timer = **SELLTIMER**, deeper limit =
+**DEEPLIMIT**, ctx85 = **CTX85**, GRAD-DUMP = **GD**. Build: `OUT=/home/it/sniper-handoff/dip68/dipmon-go-68 sh build.sh` (the
+vendor directory copied from dip67).
+
 ## dip57 (11-20): dipmon-go-57
 
 `internal/core/d57.go` (+ `d57_test.go`, `testdata/dip57/`): two blocks for the engine's arm kinds `bt1` / `bt2` (busy-token dip

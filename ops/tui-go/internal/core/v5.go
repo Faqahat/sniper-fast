@@ -1612,7 +1612,7 @@ func (A *V5Acc) secFleet(R *V5Report) *D43Section {
 	if mode == "" && len(A.fleets) > 0 {
 		mode = A.fleets[len(A.fleets)-1].Mode
 	}
-	s := &D43Section{Key: "rearm_fleet", Title: "RE-ARM FLEET RULE (dip47: re-arm tries need fleet tries on the mint)", JSON: &JObj{}}
+	s := &D43Section{Key: "rearm_fleet", Title: "FLEETFLOW-OLD (dip47 re-arm fleet rule: re-arm tries need fleet tries on the mint)", JSON: &JObj{}}
 	spec := rawStr(A.fsCur["rearm_fleet_spec"])
 	s.Lines = append(s.Lines, fmt.Sprintf("mode %s · spec %s (N fleet tries in the SLOTS before signing)", strings.ToUpper(orDash(mode)), orDash(spec)))
 	var wins, wPassed, wWith, wWould, wOpen int64

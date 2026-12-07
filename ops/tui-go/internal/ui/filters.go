@@ -35,7 +35,7 @@ func fltShort(key, name string) string {
 	case "lone_whale":
 		return "10-sec skip"
 	case "deeper":
-		return "deeper limit"
+		return "DEEPLIMIT"
 	case "botdepth_live":
 		return "bot depth"
 	case "gcr":
@@ -44,15 +44,15 @@ func fltShort(key, name string) string {
 		}
 		return "bad creator"
 	case "st":
-		return "safe timer"
+		return "SELLTIMER"
 	case "ctx85":
-		return "ctx85"
+		return "CTX85"
 	case "grp":
-		return "group risk"
+		return "GROUPRISK"
 	case "hc":
 		return "holder clock"
 	case "guard":
-		return "landing guard"
+		return "LANDGUARD"
 	case "breaker":
 		return "breaker"
 	case "cr_loss":
@@ -366,8 +366,8 @@ var fltVerdicts = map[string]fltVerdict{
 	"hl_logmode":    {vgLog, "LOG", "holder ledger in log mode"},
 	"m2_unseen":     {vgLive, "LIVE new", "no M2 dump before (dip37)"},
 	"h2":            {vgDism, "DISMISSED", "HYBRID-2 arm rule (dip37)"},
-	"st":            {vgDism, "DISMISSED", "within group risk"},
-	"hc":            {vgDism, "DISMISSED", "dup of group risk"},
+	"st":            {vgDism, "DISMISSED", "within GROUPRISK"},
+	"hc":            {vgDism, "DISMISSED", "dup of GROUPRISK"},
 	"guard":         {vgDism, "DISMISSED", "flagged did better"},
 	"ctx85":         {vgDism, "DISMISSED", "attack-only gain"},
 	"grp_t2":        {vgLive, "LIVE new", "group at signing (dip47)"},
@@ -377,7 +377,7 @@ var fltVerdicts = map[string]fltVerdict{
 	"rgate_live":    {vgLive, "LIVE new", "rival gate T2 (dip49)"},
 	"rearm_cap":     {vgLive, "LIVE new", "re-arm fills per mint (dip47)"},
 	"pause_window":  {vgLive, "LIVE new", "PKT pause window (dip47)"},
-	"rfleet_live":   {vgLive, "LIVE new", "re-arm fleet rule (dip47)"},
+	"rfleet_live":   {vgLive, "LIVE new", "FLEETFLOW-OLD (dip47)"},
 }
 
 // fltVerdictOf: the row's verdict; a filter the study did not judge (the deeper limit) keeps its type's group, "—".
@@ -832,7 +832,7 @@ func (m *Model) scrFilters(w, bh int) string {
 	if R == nil || !R.Any {
 		m.fltRows = nil
 		m.fltRowY = 0
-		return m.rule("FILTERS", "", w) + "\n" + t.Lbl.Render("no filter records in this run (pre-send skips, deeper-limit tries, annotations)")
+		return m.rule("FILTERS", "", w) + "\n" + t.Lbl.Render("no filter records in this run (pre-send skips, DEEPLIMIT tries, annotations)")
 	}
 	if m.fltOpen != "" {
 		return m.scrFilterPage(w, bh)

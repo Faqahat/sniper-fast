@@ -172,8 +172,8 @@ var _ = func() bool {
 				}
 				return true, fmt.Sprintf("group %.1f%% at signing (whale %s) >= %.1f%%", p, whale, thr)
 			}},
-		LogRule{Key: "rfleet", Code: "RF", Name: "re-arm fleet (log)", Short: "re-arm fleet", ModeKey: "rearm_fleet", Verdict: "LOG new", Why: "REARM FLEET (dip47)",
-			Note:    "measured (real fills); RE-ARM FLEET: the filling re-arm try saw fewer fleet tries than the rule's N (it would have been withheld; fail-open tries not counted)",
+		LogRule{Key: "rfleet", Code: "RF", Name: "FLEETFLOW-OLD (log)", Short: "FLEETFLOW-OLD", ModeKey: "rearm_fleet", Verdict: "LOG new", Why: "FLEETFLOW-OLD (dip47)",
+			Note:    "measured (real fills); FLEETFLOW-OLD: the filling re-arm try saw fewer fleet tries than the rule's N (it would have been withheld; fail-open tries not counted)",
 			Present: func(_ *RuleState, f map[string]any) bool { return mObj(f, "rearm_fleet") != nil },
 			Flag: func(_ *RuleState, f map[string]any) (bool, string) {
 				r := mObj(f, "rearm_fleet")

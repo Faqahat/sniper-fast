@@ -103,6 +103,29 @@ func filtView(t testing.TB, path, seed string) *View {
 	return BuildView(ctx, -1)
 }
 
+// pyRenames: filters_report.py's row names -> the owner's new names (dipmon-go-68: labels only, every number the same).
+var pyRenames = [][2]string{{"ctx85 (deeper limit, log)", "CTX85 (DEEPLIMIT, log)"}, {"deeper limit", "DEEPLIMIT"}, {"safe sell timer", "SELLTIMER"},
+	{"group risk (new)", "GROUPRISK (new)"}, {"landing guard (new)", "LANDGUARD (new)"}, {"re-arm fleet (live)", "FLEETFLOW-OLD (live)"}}
+
+func pyRenamed(name string) string {
+	for _, r := range pyRenames {
+		if name == r[0] {
+			return r[1]
+		}
+	}
+	return name
+}
+
+// pyRenamedLine: a table line of the script with its row name renamed, the columns kept (the names are padded to one width).
+func pyRenamedLine(l string) string {
+	for _, r := range pyRenames {
+		if strings.HasPrefix(l, r[0]+" ") {
+			return r[1] + strings.Repeat(" ", len(r[0])-len(r[1])) + l[len(r[0]):]
+		}
+	}
+	return l
+}
+
 func checkFilt(t *testing.T, R *FiltReport, ref refRep) {
 	t.Helper()
 	const eps = 1e-9
@@ -125,7 +148,7 @@ func checkFilt(t *testing.T, R *FiltReport, ref refRep) {
 	}
 	for i, w := range ref.Rows {
 		g := rows[i]
-		name := w.Name
+		name := pyRenamed(w.Name)
 		if name == "bad creator" && g.Name == "bad creator (run only)" { // no seed: labelled so
 			name = g.Name
 		}
@@ -135,7 +158,7 @@ func checkFilt(t *testing.T, R *FiltReport, ref refRep) {
 		if math.Abs(g.WinSol-w.WinSol) > eps || math.Abs(g.LoseSol-w.LoseSol) > eps || math.Abs(g.Net()-w.Net) > eps {
 			t.Errorf("row %s: win %.12f lose %.12f net %.12f, want %.12f %.12f %.12f", g.Name, g.WinSol, g.LoseSol, g.Net(), w.WinSol, w.LoseSol, w.Net)
 		}
-		if g.Type == "LIVE" || name == w.Name {
+		if g.Type == "LIVE" || name == pyRenamed(w.Name) {
 			if stripScored(g.Note) != w.Note && !(strings.HasPrefix(g.Note, "real fills; no ledger seed")) {
 				t.Errorf("row %s note %q, want %q", g.Name, g.Note, w.Note)
 			}
@@ -143,6 +166,9 @@ func checkFilt(t *testing.T, R *FiltReport, ref refRep) {
 	}
 	// the script's own text lines (header + rows) = TableLines, character for character (with a seed: same names)
 	pl := strings.Split(strings.TrimRight(ref.Text, "\n"), "\n")[1:]
+	for i, l := range pl {
+		pl[i] = pyRenamedLine(l)
+	}
 	for i, l := range pl { // the script's unique-total lines (10-31) follow the rows
 		if strings.HasPrefix(l, "LIVE total (unique") {
 			pl = pl[:i]
@@ -151,7 +177,7 @@ func checkFilt(t *testing.T, R *FiltReport, ref refRep) {
 	}
 	var gl []string
 	for _, l := range R.TableLines() {
-		if !strings.HasPrefix(l, "landing guard") {
+		if !strings.HasPrefix(l, "LANDGUARD") {
 			gl = append(gl, stripScored(l))
 		}
 	}
@@ -377,7 +403,7 @@ func TestFiltersF36(t *testing.T) {
 	if it == nil {
 		t.Fatal("F36E6Xcs not listed after its realized record")
 	}
-	if it.Name != "safe sell timer, group risk, holder clock" || strings.Join(it.Rules, ",") != "st,grp,hc" || it.Kind != "T2" ||
+	if it.Name != "SELLTIMER, GROUPRISK, holder clock" || strings.Join(it.Rules, ",") != "st,grp,hc" || it.Kind != "T2" ||
 		math.Abs(it.Sol-(-0.120771)) > 0.0005 || !it.Has("hc") || it.Has("gcr") {
 		t.Errorf("F36E6Xcs: %+v", *it)
 	}
@@ -425,7 +451,7 @@ func TestFiltersLandingGuard(t *testing.T) {
 			t.Error("MintC (guard not blocking) listed")
 		}
 	}
-	if a == nil || a.Name != "safe sell timer, landing guard" || a.GuardPct != 7.25 || b == nil || b.Name != "group risk, landing guard" {
+	if a == nil || a.Name != "SELLTIMER, LANDGUARD" || a.GuardPct != 7.25 || b == nil || b.Name != "GROUPRISK, LANDGUARD" {
 		t.Errorf("items %+v %+v", a, b)
 	}
 	if R.Log.Net != func() float64 {
@@ -439,7 +465,7 @@ func TestFiltersLandingGuard(t *testing.T) {
 	}() {
 		t.Error("LOG total")
 	}
-	if !strings.Contains(strings.Join(R.TableLines(), "\n"), "landing guard (new)") {
+	if !strings.Contains(strings.Join(R.TableLines(), "\n"), "LANDGUARD (new)") {
 		t.Error("table lines lack the guard")
 	}
 	// a run before dip30: the same records without "guard" -> n/a, nothing counted
@@ -553,11 +579,11 @@ func TestFiltersUniqueHand(t *testing.T) {
 	if !ok || strings.Join(it.Rules, ",") != "st,grp,hc" {
 		t.Fatalf("M1 flag %+v", it)
 	}
-	want := "safe sell timer (holder AAAAAAAA 7.5%, hz3 0.91) · group risk (11.1% = AAAAAAAA 7.5% + CCCCCCCC 3.6%) · holder clock (holder AAAAAAAA 7.5%, h3 0.90)"
+	want := "SELLTIMER (holder AAAAAAAA 7.5%, hz3 0.91) · GROUPRISK (11.1% = AAAAAAAA 7.5% + CCCCCCCC 3.6%) · holder clock (holder AAAAAAAA 7.5%, h3 0.90)"
 	if it.Info() != want {
 		t.Errorf("info:\n got %s\nwant %s", it.Info(), want)
 	}
-	if it, ok := R.Flag(11, "M2"); !ok || it.Info() != "landing guard (guard set 15.5% at landing)" {
+	if it, ok := R.Flag(11, "M2"); !ok || it.Info() != "LANDGUARD (guard set 15.5% at landing)" {
 		t.Errorf("M2 %+v %v", it, ok)
 	}
 	if _, ok := R.Flag(12, "M3"); ok {

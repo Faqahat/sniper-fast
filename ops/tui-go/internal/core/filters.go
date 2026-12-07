@@ -1183,19 +1183,19 @@ func LogRuleName(key string) string {
 	case "gcr":
 		return "bad creator"
 	case "st":
-		return "safe sell timer"
+		return "SELLTIMER"
 	case "ctx85":
-		return "ctx85"
+		return "CTX85"
 	case "q3a":
 		return "QUIET3-A"
 	case "fresh":
 		return "fresh holders"
 	case "grp":
-		return "group risk"
+		return "GROUPRISK"
 	case "hc":
 		return "holder clock"
 	case "guard":
-		return "landing guard"
+		return "LANDGUARD"
 	case "fpnb":
 		return "no-bot filter"
 	case "skip2":
@@ -1688,7 +1688,7 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 			Note: fmt.Sprintf("counted; arms skipped inside the pause (no record per trigger: no value); %d in ended pauses", F.pauseSkips)})
 	}
 	if len(F.rfWin) > 0 {
-		row := FiltRow{Key: "rfleet_live", Name: "re-arm fleet (live)", Type: "LIVE"}
+		row := FiltRow{Key: "rfleet_live", Name: "FLEETFLOW-OLD (live)", Type: "LIVE"}
 		later, laterSol := 0, 0.0
 		for _, g := range F.rfWin {
 			if F.fills[g.k.W] {
@@ -1804,7 +1804,7 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 	if len(F.deepW) > 0 {
 		R.Deep = true
 		R.DeepWindows = len(F.deepW)
-		row := FiltRow{Key: "deeper", Name: "deeper limit", Type: "LIVE"}
+		row := FiltRow{Key: "deeper", Name: "DEEPLIMIT", Type: "LIVE"}
 		for _, w := range F.deepOrd {
 			if F.fills[w] {
 				continue
@@ -1976,11 +1976,11 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		}
 		return out
 	}
-	logrule("st", "safe sell timer", pick(func(a *fAnn) bool { return fTruthy(a.StBlock) }), "real fills (needs the safe on-chain check to be real)")
+	logrule("st", "SELLTIMER", pick(func(a *fAnn) bool { return fTruthy(a.StBlock) }), "real fills (needs the safe on-chain check to be real)")
 	if len(F.deepW) == 0 {
-		logrule("ctx85", "ctx85 (deeper limit, log)", pick(func(a *fAnn) bool { return fTruthy(a.Ctx85) }), "real fills")
+		logrule("ctx85", "CTX85 (DEEPLIMIT, log)", pick(func(a *fAnn) bool { return fTruthy(a.Ctx85) }), "real fills")
 	}
-	logrule("grp", "group risk (new)", pick((*fAnn).GroupRisk), "real fills; risky holders of any size summed >= 6%")
+	logrule("grp", "GROUPRISK (new)", pick((*fAnn).GroupRisk), "real fills; risky holders of any size summed >= 6%")
 	logrule("hc", "holder clock (approx)", pick((*fAnn).HolderClock), "real fills")
 	// dip32 (--presend-live-f3-log): QUIET3-A and the fresh holders, from the arm's "f3", on the real fills
 	if len(F.armF3) > 0 {
@@ -2084,9 +2084,9 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 	}
 	// dip30 LANDING GUARD (log only): the wallets chosen at signing still hold >= the guard's % at our landing
 	if F.anyGuard {
-		logrule("guard", "landing guard (new)", pick((*fAnn).LandingGuard), "real fills; the signing-time set still holding at landing")
+		logrule("guard", "LANDGUARD (new)", pick((*fAnn).LandingGuard), "real fills; the signing-time set still holding at landing")
 	} else {
-		R.Rows = append(R.Rows, FiltRow{Key: "guard", Name: "landing guard (new)", Type: "LOG", NA: true, Note: "n/a (dip30+)"})
+		R.Rows = append(R.Rows, FiltRow{Key: "guard", Name: "LANDGUARD (new)", Type: "LOG", NA: true, Note: "n/a (dip30+)"})
 	}
 	R.Items = append(R.Items, logItems...)
 	for _, r := range R.Rows {
@@ -2287,7 +2287,7 @@ func logWhy(key string, f *fFill, gcrWhy string) string {
 		}
 		return s
 	case "ctx85":
-		return "ctx85 flag"
+		return "CTX85 flag"
 	}
 	return ""
 }
@@ -2339,7 +2339,7 @@ func filtersText(v *View, ctx *Ctx) []string {
 		out = append(out, "          "+l)
 	}
 	if R.Deep {
-		out = append(out, "          deeper limit: "+strconv.Itoa(R.DeepFills)+" deep fills, "+strconv.Itoa(R.DeepRealN)+" T2 realized "+fmtSigned(R.DeepReal, 3)+
+		out = append(out, "          DEEPLIMIT: "+strconv.Itoa(R.DeepFills)+" deep fills, "+strconv.Itoa(R.DeepRealN)+" T2 realized "+fmtSigned(R.DeepReal, 3)+
 			" vs shadow paper "+fmtSigned(R.DeepPaper, 3)+" ("+strconv.Itoa(R.DeepPaperN)+" filled at 0.88x) = gain "+fmtSigned(R.DeepGain, 3)+
 			"; NET = blocks "+fmtSigned(func() float64 { r, _ := R.Row("deeper"); return r.Net() }(), 3)+" + gain = "+fmtSigned(R.DeepNet, 3)+" SOL")
 		if R.DeepRAN > 0 {

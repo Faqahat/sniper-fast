@@ -1,6 +1,6 @@
 package core
 
-// dip65 (engine 12-07, dipmon-go-65): the RUG GUARD block. A run without a dip65 key in its control file writes none of these fields /
+// dip65 (engine 12-07, dipmon-go-65): the RUG GUARD block (dipmon-go-68 names: rule A = FLEETSHIELD, B = HOLDFLOOR, C = FRESHWHALE). A run without a dip65 key in its control file writes none of these fields /
 // records: no block, the snapshot / JSON exactly as dipmon-go-63's.
 //
 //   presend_live_arm (kind rearm) .fleetra   rule A's verdict at the arm {fgn, fgp, key, dumper_launch, known_n, would_skip, mode, a1, a2, cov}
@@ -229,7 +229,7 @@ func (D *D52Acc) secD65() *D43Section {
 		}
 		return "off"
 	}
-	s := &D43Section{Key: "d65", Title: "RUG GUARD (dip65: rule A re-arm fleet skip, rule B small-holder floor LOG, rule C no-history LOG)", JSON: &JObj{}, Tones: map[int]string{}}
+	s := &D43Section{Key: "d65", Title: "FLEETSHIELD / HOLDFLOOR / FRESHWHALE (dip65 rug guard A / B / C: re-arm fleet skip, small-holder floor LOG, no-history LOG)", JSON: &JObj{}, Tones: map[int]string{}}
 	J := s.JSON
 	sep := " " + G.Sep + " "
 	ma, mb, mc := mode("rearm_fleetra"), mode("small_floor"), mode("rearm_nohist")
@@ -242,7 +242,7 @@ func (D *D52Acc) secD65() *D43Section {
 		held = " (live HELD)"
 	}
 	// A
-	l := "A " + upper(ma) + held + " (FGN >= " + fgn + " or launch-wallet dumper)" + sep + "re-arm arms judged " + IC(A.arms) +
+	l := "FLEETSHIELD " + upper(ma) + held + " (FGN >= " + fgn + " or launch-wallet dumper)" + sep + "re-arm arms judged " + IC(A.arms) +
 		", would skip A1 " + IC(A.would[0]) + " / A2 " + IC(A.would[1]) + " / both " + IC(A.would[2]) +
 		sep + "SKIPPED LIVE A1 " + IC(A.skipped[0]) + " / A2 " + IC(A.skipped[1]) + " / both " + IC(A.skipped[2])
 	if A.uncov+A.unjudged > 0 {
@@ -267,12 +267,12 @@ func (D *D52Acc) secD65() *D43Section {
 		Set("fills", (&JObj{}).Set("flagged", A.fills[1]).Set("unflagged", A.fills[0])).Set("realized", (&JObj{}).Set("flagged", A.real[1]).Set("unflagged", A.real[0])).
 		Set("tipmap", (&JObj{}).Set("accounts", A.tipN).Set("families", A.tipF).Set("loads", A.tipOK).Set("errors", A.tipErr)))
 	// B
-	s.Lines = append(s.Lines, "B "+upper(mb)+" (2+ small holders under their floor; LOG ONLY, no tx changes)"+sep+"fills would_abort "+IC(A.bFills[1])+" realized "+SolS(A.bReal[1])+
+	s.Lines = append(s.Lines, "HOLDFLOOR "+upper(mb)+" (2+ small holders under their floor; LOG ONLY, no tx changes)"+sep+"fills would_abort "+IC(A.bFills[1])+" realized "+SolS(A.bReal[1])+
 		" ("+IC(A.bRealN[1])+")"+sep+"pass "+IC(A.bFills[0])+" realized "+SolS(A.bReal[0])+" ("+IC(A.bRealN[0])+")"+sep+"failed tries with a verdict "+IC(A.bLands)+", would_abort "+IC(A.bLandAbort))
 	J.Set("b", (&JObj{}).Set("mode", mb).Set("fills", (&JObj{}).Set("would_abort", A.bFills[1]).Set("pass", A.bFills[0])).
 		Set("realized", (&JObj{}).Set("would_abort", A.bReal[1]).Set("pass", A.bReal[0])).Set("lands", A.bLands).Set("lands_would_abort", A.bLandAbort))
 	// C
-	s.Lines = append(s.Lines, "C "+upper(mc)+" (re-arm, the largest holder has no dump history; LOG ONLY)"+sep+"arms "+IC(A.cArms)+", would skip "+IC(A.cWould)+
+	s.Lines = append(s.Lines, "FRESHWHALE "+upper(mc)+" (re-arm, the largest holder has no dump history; LOG ONLY)"+sep+"arms "+IC(A.cArms)+", would skip "+IC(A.cWould)+
 		" (no r5: "+IC(A.cNone)+")"+sep+"fills on them "+IC(A.cFills)+" realized "+SolS(A.cReal)+" ("+IC(A.cRealN)+")")
 	J.Set("c", (&JObj{}).Set("mode", mc).Set("arms", A.cArms).Set("would_skip", A.cWould).Set("no_r5", A.cNone).Set("fills", A.cFills).Set("realized", A.cReal))
 	if len(A.end) > 0 {

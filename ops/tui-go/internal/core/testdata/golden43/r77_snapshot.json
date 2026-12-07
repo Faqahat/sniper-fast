@@ -686,7 +686,7 @@
    },
    {
     "key": "st",
-    "name": "safe sell timer",
+    "name": "SELLTIMER",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -699,7 +699,7 @@
    },
    {
     "key": "ctx85",
-    "name": "ctx85 (deeper limit, log)",
+    "name": "CTX85 (DEEPLIMIT, log)",
     "type": "LOG",
     "blocked": 4,
     "win_n": 2,
@@ -712,7 +712,7 @@
    },
    {
     "key": "grp",
-    "name": "group risk (new)",
+    "name": "GROUPRISK (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -920,7 +920,7 @@
    },
    {
     "key": "guard",
-    "name": "landing guard (new)",
+    "name": "LANDGUARD (new)",
     "type": "LOG",
     "blocked": 0,
     "win_n": 0,
@@ -940,7 +940,7 @@
     "rules": [
      "ctx85"
     ],
-    "name": "ctx85",
+    "name": "CTX85",
     "kind": "T2",
     "mint": "21surbfduifjUGWSx7MszigLeYB6MparF5KDm18Hpump",
     "w": 91,
@@ -955,7 +955,7 @@
      "h2",
      "fpstrict"
     ],
-    "name": "ctx85, skip2 per-send, HYBRID-2, FP strict",
+    "name": "CTX85, skip2 per-send, HYBRID-2, FP strict",
     "kind": "T2",
     "mint": "9TbsR82s9BYhaTScDtUhKFH8jYHtJc9Fht5PSznmpump",
     "w": 87,
@@ -1204,7 +1204,7 @@
      "gd",
      "fpstrict"
     ],
-    "name": "ctx85, HYBRID-2, G-A floors, guards top-5, FP strict",
+    "name": "CTX85, HYBRID-2, G-A floors, guards top-5, FP strict",
     "kind": "T2",
     "mint": "JAJZtB5yoaN7fH2URwDfMYydjFmjjnnDhsGvjwYvpump",
     "w": 70,
@@ -1620,7 +1620,7 @@
      "ctx85",
      "h2"
     ],
-    "name": "ctx85, HYBRID-2",
+    "name": "CTX85, HYBRID-2",
     "kind": "T2",
     "mint": "7fW5u5BtSDfTzJk1WyMWDekgcjH7fTnoYN6mC23tpump",
     "w": 26,
