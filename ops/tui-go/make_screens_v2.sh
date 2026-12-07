@@ -1,7 +1,7 @@
 #!/bin/sh
 # dipmon v2 text screenshots (no terminal needed: --screen / --screens render off-screen), into screens/v2:
-#   r126/      AMS r126 (the 7 Dec dip67 run): every tab + a trade's details + the help, at 200x50 150x45 120x40 80x30 50x30
-#              (.txt plain; 150x45 also .ans with the colors: cat it in a terminal or less -R)
+#   r126/      AMS r126 (the 7 Dec dip67 run): every tab + a trade's details + the help, at 200x60 200x50 150x45 120x40 80x30 50x30
+#              (.txt plain; 200x60 and 150x45 also .ans with the colors: cat it in a terminal or less -R)
 #   r120-log/  the LOG tab on AMS r120 (a local copy WITH its .log; r126's copy has no .log)
 #   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
 # OUT=dir (default screens/v2), CACHE=dir|off (the runs' checkpoints; a list cache there gives NOW its "normal"),
@@ -18,8 +18,8 @@ LISTCACHE=${LISTCACHE:-}
 rm -rf "$OUT"
 mkdir -p "$OUT/r126" "$OUT/r120-log" "$OUT/list"
 NOW=$(python3 -c "import json,subprocess; print(json.loads(subprocess.run(['$BIN','--file','$SRC','--snapshot','--json','--usd','59.79','--no-usd','--cache','$CACHE','--load-duty','0'],capture_output=True,text=True).stdout)['now_ns']/1e9)")
-"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --screens "$OUT/r126" --sizes 200x50,150x45,120x40,80x30,50x30 > /dev/null
-"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --screens "$OUT/r126" --sizes 150x45 --screens-ansi > /dev/null
+"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --screens "$OUT/r126" --sizes 200x60,200x50,150x45,120x40,80x30,50x30 > /dev/null
+"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --screens "$OUT/r126" --sizes 200x60,150x45 --screens-ansi > /dev/null
 if [ -f "$R120" ]; then
   for sz in 150x45 50x30; do
     "$BIN" --file "$R120" --usd 59.79 --no-usd --cache "$CACHE" --golden --screen "$sz" --tab 5 > "$OUT/r120-log/${sz}_5-log.txt"
