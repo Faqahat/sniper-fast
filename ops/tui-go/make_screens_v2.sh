@@ -3,6 +3,7 @@
 #   r126/      AMS r126 (the 7 Dec dip67 run): every tab (ARMS with T2, GD and MH1 selected) + a trade's details + the help, at 200x60 200x50 150x45 120x40 80x30 50x30
 #              (.txt plain; 200x60 and 150x45 also .ans with the colors: cat it in a terminal or less -R)
 #   r120-log/  the LOG tab on AMS r120 (a local copy WITH its .log; r126's copy has no .log)
+#   r48-ra/    ARMS with RA and T2 selected on AMS r48 (a local copy WITH its .obs.jsonl: the re-arm paper; r126's copy has none)
 #   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
 # OUT=dir (default screens/v2), CACHE=dir|off (the runs' checkpoints; a list cache there gives NOW its "normal"),
 # LISTCACHE=dir (the list's summary cache)
@@ -11,6 +12,7 @@ cd "$(dirname "$0")"
 BIN=${DIPMON2_BIN:-/home/it/sniper-studies/sniper-dipmon2-build/dipmon-v2}
 SRC=${SRC:-/home/it/sniper-data/runs/ams_r126/dip_ams_r126.jsonl}
 R120=${R120:-/home/it/sniper-data/runs/ams_r120/dip_ams_r120.jsonl}
+R48=${R48:-/home/it/sniper-data/runs/ams/runs/dip_ams_r48.jsonl}
 RUNS=${RUNS:-/home/it/sniper-studies/sniper-dipmon2-build/runsdir}
 CACHE=${CACHE:-off}
 OUT=${OUT:-screens/v2}
@@ -23,6 +25,13 @@ NOW=$(python3 -c "import json,subprocess; print(json.loads(subprocess.run(['$BIN
 if [ -f "$R120" ]; then
   for sz in 150x45 50x30; do
     "$BIN" --file "$R120" --usd 59.79 --no-usd --cache "$CACHE" --golden --screen "$sz" --tab 6 > "$OUT/r120-log/${sz}_6-log.txt"
+  done
+fi
+if [ -f "$R48" ] && [ -f "${R48%.jsonl}.obs.jsonl" ]; then
+  mkdir -p "$OUT/r48-ra"
+  for sz in 150x45 80x30; do
+    "$BIN" --file "$R48" --usd 59.79 --no-usd --cache off --golden --screen "$sz" --tab 3 --page arm:rearm > "$OUT/r48-ra/${sz}_3-arms-ra.txt"
+    "$BIN" --file "$R48" --usd 59.79 --no-usd --cache off --golden --screen "$sz" --tab 3 --page arm:t2 > "$OUT/r48-ra/${sz}_3-arms-t2.txt"
   done
 fi
 if [ -d "$RUNS" ]; then
