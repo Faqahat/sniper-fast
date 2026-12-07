@@ -27,7 +27,17 @@ type Options struct {
 	Side               *mon2.SideFiles // optional FRA / FLASH / payout files, followed live
 }
 
-var tabNames = []string{"NOW", "TRADES", "FILTERS", "OTHER", "LOG"}
+var tabNames = []string{"NOW", "TRADES", "ARMS", "FILTERS", "OTHER", "LOG"}
+
+// the tabs
+const (
+	tabNow = iota
+	tabTrades
+	tabArms
+	tabFilters
+	tabOther
+	tabLog
+)
 
 type (
 	loadMsg struct{}
@@ -58,6 +68,9 @@ type Model struct {
 	dataGen  int
 
 	detail   bool        // TRADES: the selected trade's full details
+	armSel   int         // ARMS: the selected arm
+	armTop   int         // ARMS: the list's first row shown
+	armY     int         // ARMS: the screen line of the list's first row (mouse)
 	scroll   map[int]int // FILTERS / OTHER
 	showHelp bool
 	mouseOn  bool
@@ -201,12 +214,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			d = -3
 		}
 		switch m.tab {
-		case 1:
+		case tabTrades:
 			m.kit.TradesWheel(d / 3)
-		case 4:
+		case tabArms:
+			m.armSel = max(0, min(m.kit.ArmsN()-1, m.armSel+d/3))
+		case tabLog:
 			m.logv.Wheel(d)
 		default:
 			m.scroll[m.tab] = max(0, m.scroll[m.tab]+d)
+		}
+	case tea.MouseClickMsg:
+		mm := msg.Mouse()
+		if mm.Button == tea.MouseLeft && m.tab == tabArms && m.armY > 0 && mm.Y >= m.armY && (m.w < 120 || mm.X < max(46, min(58, m.w*34/100))) {
+			if i := m.armTop + mm.Y - m.armY; i >= 0 && i < m.kit.ArmsN() {
+				m.armSel = i
+			}
 		}
 	}
 	return m, nil
@@ -221,7 +243,7 @@ var tradesKeys = map[string]bool{"up": true, "down": true, "k": true, "j": true,
 
 func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
-	if m.tab == 1 && m.kit.Searching() && !m.loading { // v1's mint search takes every key
+	if m.tab == tabTrades && m.kit.Searching() && !m.loading { // v1's mint search takes every key
 		if k == "ctrl+c" {
 			return tea.Quit
 		}
@@ -241,7 +263,7 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	case "?":
 		m.showHelp = true
 		return nil
-	case "1", "2", "3", "4", "5":
+	case "1", "2", "3", "4", "5", "6":
 		m.tab, m.detail = int(k[0]-'1'), false
 		return nil
 	case "tab":
@@ -260,10 +282,32 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	switch m.tab {
-	case 4: // LOG: v1's keys
+	case tabLog: // v1's keys
 		m.logv.Key(k)
 		return nil
-	case 1:
+	case tabArms:
+		n := m.kit.ArmsN()
+		switch k {
+		case "up", "k":
+			m.armSel = max(0, m.armSel-1)
+		case "down", "j":
+			m.armSel = min(max(0, n-1), m.armSel+1)
+		case "pgup", "b":
+			m.armSel = max(0, m.armSel-5)
+		case "pgdown", "space":
+			m.armSel = min(max(0, n-1), m.armSel+5)
+		case "home", "g":
+			m.armSel = 0
+		case "end", "G":
+			m.armSel = max(0, n-1)
+		case "enter": // TRADES with this arm's positions
+			if key, name := m.kit.ArmKey(m.armSel); key != "" {
+				m.kit.SetArmFilter(key, name)
+				m.tab, m.detail = tabTrades, false
+			}
+		}
+		return nil
+	case tabTrades:
 		switch k {
 		case "enter":
 			if m.kit.Selected() != nil {
@@ -275,14 +319,18 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 				m.detail = false
 				return nil
 			}
+			if m.kit.ArmFilter() != "" && !m.kit.Searching() {
+				m.kit.SetArmFilter("", "")
+				return nil
+			}
 		}
 		if tradesKeys[k] {
 			return m.kit.TradesKey(msg)
 		}
 		return nil
-	case 0:
+	case tabNow:
 		if k == "enter" { // NOW: the newest trade's details
-			m.tab = 1
+			m.tab = tabTrades
 			m.detail = m.kit.SelectNewest()
 			return nil
 		}

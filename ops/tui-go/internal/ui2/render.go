@@ -20,23 +20,28 @@ func (m *Model) render(w, h int) string {
 		return m.kit.Splash(w, h, tot)
 	}
 	head := m.kit.Header(w, h)
-	tabs := m.kit.TabBar(w, tabNames, m.tab, m.tab == 1 && m.detail)
+	tabs := m.kit.TabBar(w, tabNames, m.tab, m.tab == tabTrades && m.detail)
 	bh := h - strings.Count(head, "\n") - 1 - 1 - 2
 	var body string
 	switch {
 	case m.showHelp:
 		body = m.help(w, bh)
-	case m.tab == 0 && w < 70: // phones: the whole NOW, scrolled
+	case m.tab == tabNow && w < 70: // phones: the whole NOW, scrolled
 		body = m.scrolled(strings.Split(m.kit.Now(w, bh), "\n"), bh)
-	case m.tab == 0:
+	case m.tab == tabNow:
 		body = m.kit.Now(w, bh)
-	case m.tab == 1 && m.detail:
+	case m.tab == tabTrades && m.detail:
 		body = m.detailFull(w, bh)
-	case m.tab == 1:
+	case m.tab == tabTrades:
 		body = m.kit.Trades(w, bh, m.detailLines)
-	case m.tab == 2:
+	case m.tab == tabArms:
+		m.armSel = max(0, min(m.armSel, m.kit.ArmsN()-1))
+		var y0 int
+		body, y0 = m.kit.Arms(w, bh, m.armSel, &m.armTop)
+		m.armY = strings.Count(head, "\n") + 2 + y0
+	case m.tab == tabFilters:
 		body = m.scrolled(m.kit.Filters(w), bh)
-	case m.tab == 3:
+	case m.tab == tabOther:
 		body = m.scrolled(m.kit.Other(w), bh)
 	default:
 		body = m.logv.View(w, bh)
@@ -67,23 +72,25 @@ func (m *Model) footer(w int) string {
 	switch {
 	case m.showHelp:
 		keys = [][2]string{{"any key", "closes"}}
-	case m.tab == 1 && m.detail:
+	case m.tab == tabTrades && m.detail:
 		keys = [][2]string{{"esc", "back"}, {"↑/↓", "next trade"}, {"c", "copy mint"}, {"q", "quit"}}
-	case m.tab == 1:
+	case m.tab == tabTrades:
 		keys = [][2]string{{"↑/↓", "select"}, {"enter", "details"}, {"o/O", "sort"}, {"f", "filter"}, {"t", "skips"}, {"x", "flagged by"},
-			{"/", "find"}, {"c", "copy"}, {"1-5", "tabs"}, {"?", "help"}, {"q", "quit"}}
-	case m.tab == 4:
-		keys = [][2]string{{"f", "all/important"}, {"w", "wrap"}, {"↑/↓", "scroll"}, {"end", "follow"}, {"1-5", "tabs"}, {"q", "quit"}}
-	case m.tab == 0:
-		keys = [][2]string{{"1-5", "tabs"}, {"enter", "newest trade"}, {"M", "mouse"}, {"?", "help"}, {"q", "quit"}}
+			{"/", "find"}, {"c", "copy"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
+	case m.tab == tabArms:
+		keys = [][2]string{{"↑/↓", "select an arm"}, {"enter", "its trades"}, {"M", "mouse"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
+	case m.tab == tabLog:
+		keys = [][2]string{{"f", "all/important"}, {"w", "wrap"}, {"↑/↓", "scroll"}, {"end", "follow"}, {"1-6", "tabs"}, {"q", "quit"}}
+	case m.tab == tabNow:
+		keys = [][2]string{{"1-6", "tabs"}, {"enter", "newest trade"}, {"M", "mouse"}, {"?", "help"}, {"q", "quit"}}
 	default:
-		keys = [][2]string{{"1-5", "tabs"}, {"↑/↓", "scroll"}, {"M", "mouse"}, {"?", "help"}, {"q", "quit"}}
+		keys = [][2]string{{"1-6", "tabs"}, {"↑/↓", "scroll"}, {"M", "mouse"}, {"?", "help"}, {"q", "quit"}}
 	}
 	note := m.kit.Flash()
 	if m.flash != "" && m.now().Sub(m.flashAt) < 4e9 {
 		note = m.th.Good.Render(m.flash)
 	}
-	if note == "" && m.tab == 1 && !m.detail { // the selected trade's why on the status line
+	if note == "" && m.tab == tabTrades && !m.detail { // the selected trade's why on the status line
 		if why, alert := m.kit.SelectedWhy(); why != "" {
 			st := m.th.Lbl
 			if alert {
@@ -196,9 +203,10 @@ func (m *Model) help(w, bh int) string {
 		t.AccB.Render("TABS"),
 		t.Key.Render("1 NOW") + t.Lbl.Render("      RUN P&L (NET = v1's RUN P&L), the run card, RUN + wallet, ARMS, NEEDS YOU / LANES / SAFETY / PRE-SEND, the P&L chart, the last trades + why"),
 		t.Key.Render("2 TRADES") + t.Lbl.Render("   v1's Trades table + why; the DETAIL pane of the selected trade; enter: full details"),
-		t.Key.Render("3 FILTERS") + t.Lbl.Render("  LIVE filters (blocking) and LOG filters (would block), the new names, what each saved or cost"),
-		t.Key.Render("4 OTHER") + t.Lbl.Render("    send lanes, FRA, FLASH, the payout bot, the preloads"),
-		t.Key.Render("5 LOG") + t.Lbl.Render("      the engine log (dipmon v1's tab: f all / important, w wrap)"),
+		t.Key.Render("3 ARMS") + t.Lbl.Render("     every arm: the list (mode, live / paper SOL, its money line) and the selected arm's cards, chart, limits, stage, recent"),
+		t.Key.Render("4 FILTERS") + t.Lbl.Render("  LIVE filters (blocking) and LOG filters (would block), the new names, what each saved or cost"),
+		t.Key.Render("5 OTHER") + t.Lbl.Render("    send lanes, FRA, FLASH, the payout bot, the preloads"),
+		t.Key.Render("6 LOG") + t.Lbl.Render("      the engine log (dipmon v1's tab: f all / important, w wrap)"),
 		"",
 		t.AccB.Render("ICONS"),
 		t.Good.Render(g.Live) + t.Lbl.Render(" live   ") + t.Acc.Render(g.Log) + t.Lbl.Render(" log / paper   ") + t.Dim.Render(g.Off) + t.Lbl.Render(" off   ") +
@@ -208,7 +216,7 @@ func (m *Model) help(w, bh int) string {
 		t.Lbl.Render("live arms: fills / wins and their SOL (v1's P&L BY ARM KIND, part of NET); log arms: w = paper fills, p = paper SOL (never in NET):"),
 		t.Lbl.Render("row 10 x0.8 minus the would-send tries (MH1: pnl x0.8 - 6 tries @ 10,500; BT: row 20 net; WF1: row 15 net; LR1: S30 cal; GD: row s30)"),
 		"",
-		t.AccB.Render("KEYS") + t.Lbl.Render("  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end scroll · M mouse · q quit"),
+		t.AccB.Render("KEYS") + t.Lbl.Render("  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · M mouse · q quit"),
 	}
 	if ck := m.L.Checkpoint(); ck != nil && ck.Path != "" {
 		s := t.Dim.Render("checkpoint " + ck.Path)

@@ -30,7 +30,9 @@ type Acc struct {
 	LR1      LR1Info
 	Preloads map[string]*Preload // name -> status (fpnb, hm1, bt, wf1, pd7, ...)
 	Present  map[string]int64    // later arms by their records' prefix (mc1, pf2, crowdexit, mh3): record counts
-	MH3      map[string]any      // the newest mh3_status (an FRA journal)
+	Paper    map[string]*PaperAcc // the log arms' paper records over the run (arms.go)
+	LastT    int64                // the newest record time seen by the parsers above
+	MH3      map[string]any       // the newest mh3_status (an FRA journal)
 	MH3T0    int64
 	Lines    int64
 }
@@ -130,7 +132,7 @@ type Preload struct {
 // NewAcc: an empty accumulator.
 func NewAcc() *Acc {
 	return &Acc{Sess: -1, Arms: map[string]*ArmInfo{}, Fills: map[string]*FillInfo{}, Tape: map[string][]TapeRow{},
-		Flow: map[string]*FlowInfo{}, Real: map[string]*RealInfo{}, Close: map[string]*CloseInfo{}, Preloads: map[string]*Preload{}, Present: map[string]int64{},
+		Flow: map[string]*FlowInfo{}, Real: map[string]*RealInfo{}, Close: map[string]*CloseInfo{}, Paper: map[string]*PaperAcc{}, Preloads: map[string]*Preload{}, Present: map[string]int64{},
 		LR1: LR1Info{Groups: map[string]float64{}}}
 }
 
@@ -192,6 +194,9 @@ func (A *Acc) Feed(ev, line []byte) {
 			A.Present[p.name]++
 			break
 		}
+	}
+	if A.paperFeed(e, line) {
+		return
 	}
 	switch e {
 	case "run_start":
@@ -387,6 +392,7 @@ func (A *Acc) fill(line []byte) {
 	if json.Unmarshal(line, &o) != nil || o.W == nil {
 		return
 	}
+	A.seeT(o.T)
 	f := &FillInfo{Sess: int64(A.Sess), W: *o.W, Mint: o.Mint, Sig: o.Sig, Kind: o.Kind, T: o.T, Slot: o.Slot, Idx: o.Idx, SlotsSend: o.SAS,
 		Path: o.Path, Client: o.Client, SolIn: o.SolIn, Spend: o.Spend}
 	if f.Kind == "" {

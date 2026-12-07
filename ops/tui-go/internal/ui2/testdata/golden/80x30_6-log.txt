@@ -1,7 +1,7 @@
     ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
 ╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
-  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
 LOG important  (0)               following   f all/important  w wrap  end follow
 no log lines marked important yet (f: show all)
 
@@ -27,4 +27,4 @@ no log lines marked important yet (f: show all)
 
 
  ▲ no DIP DONE / run_end in the files (incomplete copy?)
- f all/important · w wrap · ↑/↓ scroll · end follow · 1-5 tabs        ♪ off  1s
+ f all/important · w wrap · ↑/↓ scroll · end follow · 1-6 tabs        ♪ off  1s

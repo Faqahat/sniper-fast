@@ -1,5 +1,5 @@
 ╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
-  1   2 TRADES   3   4   5
+  1   2 TRADES   3   4   5   6
 TRADES all  (13)                       8W  +0.1017
        ▼time ty mint      P&L SOL     USD exit
 ▸ 9:50:51 PM T● GX52Mh   -0.1297   -$7.75 time

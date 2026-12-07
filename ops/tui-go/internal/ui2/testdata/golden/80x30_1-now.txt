@@ -1,7 +1,7 @@
     ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
 ╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
-  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
  ▄  █▀█   ▄█  ▄█  █▀█        RUN P&L
 ▀█▀ █ █    █   █  █▀█        per hour  +0.0797 SOL  +$4.77
     ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL   split     T2 -0.1516  RA +0.2700
@@ -27,4 +27,4 @@ LAST TRADES ──────────────────────�
 ●  9:14:44 PM T2  FAhXgZ   -0.0158    -$0.95   +0.2709 time-     15 SL  Jito
 ●  9:10:32 PM T2  FJfxY3   -0.1541    -$9.21   +0.2856 time-     <1 SL  BAM
  ▲ no DIP DONE / run_end in the files (incomplete copy?)
- 1-5 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

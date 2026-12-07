@@ -1,5 +1,5 @@
 ╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
-  1 NOW   2   3   4   5
+  1 NOW   2   3   4   5   6
 ● NO END RECORD  8:21 PM → ? PKT  (planned)
  ▄  █▀█   ▄█  ▄█  █▀█
 ▀█▀ █▄█ ▄ ▄█▄ ▄█▄ ███  SOL
@@ -27,4 +27,4 @@ LAST TRADES ──────────────────────�
  9:45:32 PM T2 pB3x3c   +0.0697   +$4.17 time
   ▲ 9 more (↓ / pgdown)
  ▲ no DIP DONE / run_end in the files (incomplet…
- 1-5 tabs · enter newest trade          ♪ off  1s
+ 1-6 tabs · enter newest trade          ♪ off  1s

@@ -1,5 +1,5 @@
 ╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
-  1   2   3 FILTERS   4   5
+  1   2   3   4 FILTERS   5   6
 FILTERS ● live: blocks trades  ● log only: would-…
 saved = what its blocks would have lost · cal = e…
    filter              saved src
@@ -27,4 +27,4 @@ LOG · would block, scored on real fills ──────────
     CRUNFOLLOWED, WHALELOSS, DUMPERLOSS, M2UNSEEN,
   ▲ 6 more (↓ / pgdown)
  ▲ no DIP DONE / run_end in the files (incomplet…
- 1-5 tabs · ↑/↓ scroll · M mouse        ♪ off  1s
+ 1-6 tabs · ↑/↓ scroll · M mouse        ♪ off  1s

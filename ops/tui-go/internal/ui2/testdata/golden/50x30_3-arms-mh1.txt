@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1   2   3 ARMS   4   5   6
+╭─ ARMS ────────────────────────────────── 5/14 ─╮
+│    arm         live    paper  money            │
+│  ● T2        -0.152        —  ▄▅▅▅▅█▅▄▄▄▂▁     │
+│  ● RA        +0.270        —  ▁▁▁▁▂▃██████     │
+│  ◐ WF1            —   +1.003  ▂▂▂▂▂▃▄▅████     │
+│  ◐ BT1            —   +0.538  ▃▄▄▅▆▇██▆▆▆▆     │
+│ ▸◐ MH1            —   +0.529  ▆▃▂▁▃▄▃▄▇▇█▇     │
+╰────────────────────────────────────────────────╯
+╭─ MH1 · mayhem ───────────────────────── ◐ LOG ─╮
+│ Mayhem: buys behind a big agent sell on Mayhe… │
+│ since Dec 7, 8:23 PM  ·  0.057 ◎ · 3 tries/sl… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER ───────────────╮
+│ not live in this run │ │ would   450 fills     │
+│                      │ │ win     52%           │
+│                      │ │ paper   +0.5290 ◎  +… │
+│                      │ │ windows 59            │
+│                      │ │ paper = row 10 pnl x… │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT PAPER ─────────────────────────────────╮
+│  9:49 PM  4Cv97EJk   -0.0319        cross      │
+│  9:48 PM  2WuqHX4r   -0.0156        cross      │
+╰────────────────────────────────────────────────╯
+
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

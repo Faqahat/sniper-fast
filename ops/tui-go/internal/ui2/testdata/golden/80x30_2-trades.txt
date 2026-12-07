@@ -1,7 +1,7 @@
     ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
 ╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
-  1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
 TRADES all  (13)                          8W  +0.1017   o sort  f filter  / find
          ▼time typ mint      P&L SOL      USD     total exit  d→land via clien
 ▸●  9:50:51 PM T2  GX52Mh   -0.1297    -$7.75   +0.1184 time-      3 SL  Fire…

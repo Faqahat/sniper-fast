@@ -62,7 +62,8 @@ func TestScreensGolden(t *testing.T) {
 		name string
 		tab  int
 		page string
-	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-filters", 2, ""}, {"4-other", 3, ""}, {"5-log", 4, ""}, {"6-detail", 1, "detail"}, {"7-help", 0, "help"}}
+	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}, {"4-filters", 3, ""},
+		{"5-other", 4, ""}, {"6-log", 5, ""}, {"7-detail", 1, "detail"}, {"8-help", 0, "help"}}
 	for _, sz := range [][2]int{{200, 50}, {120, 40}, {80, 30}, {50, 30}} {
 		for _, p := range pages {
 			name := fmt.Sprintf("%dx%d_%s.txt", sz[0], sz[1], p.name)
@@ -99,7 +100,7 @@ func TestScreensGolden(t *testing.T) {
 func TestNowContent(t *testing.T) {
 	ctx, L, o := loaded(t)
 	s := RenderScreen(ctx, L, o, 150, 45, 0, "", false)
-	for _, want := range []string{"run 126", "1 NOW", "5 LOG", "RUN P&L", "SOL", "USD", "per hour", "split", "T2 ", "RA ", "THIS RUN", "Profit", "Loss",
+	for _, want := range []string{"run 126", "1 NOW", "3 ARMS", "6 LOG", "RUN P&L", "SOL", "USD", "per hour", "split", "T2 ", "RA ", "THIS RUN", "Profit", "Loss",
 		"from ATH", "RUN ", "WALLET", "kill sw.", "ARMS", "windows", "re-arm", "◐ HM1", "NEEDS YOU", "LANES", "SAFETY", "Run P&L over time",
 		"LAST TRADES", "P&L SOL", "client"} {
 		if !strings.Contains(s, want) {
@@ -142,7 +143,7 @@ func key(m *Model, k string) {
 func TestKeys(t *testing.T) {
 	ctx, L, o := loaded(t)
 	m := screenModel(ctx, L, o, 160, 45)
-	for i, k := range []string{"1", "2", "3", "4", "5"} {
+	for i, k := range []string{"1", "2", "3", "4", "5", "6"} {
 		key(m, k)
 		if m.tab != i {
 			t.Fatalf("key %s: tab %d", k, m.tab)
@@ -201,10 +202,53 @@ func TestKeys(t *testing.T) {
 	if m.showHelp {
 		t.Fatal("help stays")
 	}
-	key(m, "5")
+	// ARMS: select, enter = TRADES with that arm, esc clears the arm
+	key(m, "3")
+	if m.tab != tabArms || m.kit.ArmsN() < 5 {
+		t.Fatalf("ARMS: tab %d arms %d", m.tab, m.kit.ArmsN())
+	}
+	key(m, "down")
+	if m.armSel != 1 {
+		t.Fatalf("ARMS down: %d", m.armSel)
+	}
+	k1, n1 := m.kit.ArmKey(1)
+	key(m, "enter")
+	if m.tab != tabTrades || m.kit.ArmFilter() != k1 || !strings.Contains(ansiStrip(m.render(160, 45)), "arm "+n1) {
+		t.Fatalf("ARMS enter: tab %d filter %q", m.tab, m.kit.ArmFilter())
+	}
+	if r := m.kit.Selected(); r != nil && r.Arm != k1 {
+		t.Fatalf("ARMS enter: a %s trade under %s", r.Arm, k1)
+	}
+	key(m, "esc")
+	if m.kit.ArmFilter() != "" {
+		t.Fatal("esc keeps the arm filter")
+	}
+	key(m, "6")
 	key(m, "f") // the LOG tab's own keys (v1's)
 	key(m, "w")
 	if s := ansiStrip(m.render(160, 45)); !strings.Contains(s, "LOG ") {
 		t.Fatal("LOG tab")
+	}
+}
+
+// the ARMS tab: the list (every arm, live first), the view of the selected arm (cards, chart, limits / stage, recent)
+func TestArmsContent(t *testing.T) {
+	ctx, L, o := loaded(t)
+	s := RenderScreen(ctx, L, o, 150, 45, 2, "", false)
+	for _, want := range []string{"3 ARMS", "ARMS", "live", "paper", "money", "▸● T2", "RA", "MH1", "GD", "buys the dip", "● LIVE", "LIVE",
+		"PAPER", "fills", "win", "P&L over the run", "━ live", "RECENT FILLS"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ARMS (T2) lacks %q", want)
+		}
+	}
+	g := RenderScreen(ctx, L, o, 150, 45, 2, "arm:gd", false)
+	for _, want := range []string{"GD · grad-dump", "◐ LOG", "PaumpSwap"[0:0] + "PumpSwap", "would", "paper", "STAGE", "events / day", "RECENT PAPER"} {
+		if !strings.Contains(g, want) {
+			t.Errorf("ARMS (GD) lacks %q", want)
+		}
+	}
+	n := RenderScreen(ctx, L, o, 80, 30, 2, "arm:mh1", false)
+	if !strings.Contains(n, "MH1 · mayhem") || !strings.Contains(n, "▸◐ MH1") {
+		t.Error("ARMS at 80 columns: no list on top / MH1 view")
 	}
 }

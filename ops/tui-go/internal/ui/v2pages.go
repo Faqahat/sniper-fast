@@ -22,9 +22,11 @@ import (
 
 // V2 drives a v1 model for dipmon v2's pages.
 type V2 struct {
-	m    *Model
-	b    *mon2.Board
-	rows map[int]*mon2.TradeRow // the board's trades by trade ID
+	m       *Model
+	b       *mon2.Board
+	rows    map[int]*mon2.TradeRow // the board's trades by trade ID
+	armKey  string                 // TRADES: only this arm's positions (the ARMS tab's enter)
+	armName string
 }
 
 // NewV2: the page renderer of ctx's run (the same context dipmon v2 loads).
@@ -1062,6 +1064,7 @@ func (x *V2) TradesWheel(d int) { x.m.tab = 3; x.m.scrollBy(d) }
 // SelectNewest: the Trades selection on the first row of the current order (NOW's enter); false = no trade.
 func (x *V2) SelectNewest() bool {
 	m := x.m
+	x.armKey, x.armName = "", ""
 	m.tradeRows = m.filteredTrades()
 	m.tradeSel, m.tradeTop = 0, 0
 	return len(m.tradeRows) > 0 && x.Selected() != nil
@@ -1109,6 +1112,15 @@ func (x *V2) Trades(w, bh int, detail func(r *mon2.TradeRow, w int) []string) st
 	m.tab = 3
 	t := m.th
 	tl := m.filteredTrades()
+	if x.armKey != "" { // the ARMS tab's enter: this arm's positions only
+		var k []*core.Trade
+		for _, tr := range tl {
+			if r := x.rows[tr.ID]; r != nil && r.Arm == x.armKey {
+				k = append(k, tr)
+			}
+		}
+		tl = k
+	}
 	m.tradeRows = tl
 	n := len(tl)
 	if n == 0 {
@@ -1133,6 +1145,9 @@ func (x *V2) Trades(w, bh int, detail func(r *mon2.TradeRow, w int) []string) st
 		}
 	}
 	left := t.AccB.Render("TRADES ") + t.Acc.Render(filters[m.tfilter]) + t.Lbl.Render(fmt.Sprintf("  (%d)", n-nsk))
+	if x.armKey != "" {
+		left += t.Lbl.Render("  arm ") + t.Acc.Render(x.armName) + t.Dim.Render("  esc clears")
+	}
 	if m.skipsMode > 0 {
 		left += t.Warn.Render("  + " + map[int]string{1: "filter skips", 2: "all skips"}[m.skipsMode]) + t.Lbl.Render(fmt.Sprintf(" %d", nsk))
 	}
@@ -1178,7 +1193,9 @@ func (x *V2) Trades(w, bh int, detail func(r *mon2.TradeRow, w int) []string) st
 	m.tradeTop = max(0, min(m.tradeTop, max(0, n-rowsAvail)))
 	if n == 0 {
 		msg := "no trades"
-		if filters[m.tfilter] != "all" || m.query != "" {
+		if x.armKey != "" {
+			msg = "no live positions of " + x.armName + " (esc: every arm)"
+		} else if filters[m.tfilter] != "all" || m.query != "" {
 			msg += " for this filter"
 		}
 		out = append(out, t.Lbl.Render(msg))

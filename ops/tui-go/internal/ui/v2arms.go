@@ -1,0 +1,571 @@
+package ui
+
+// dipmon v2's ARMS tab in dipmon v1's look (owner 8 Dec: "a list on the left and a view on the right, something like
+// dipview but for arms"): the arm list (mode icon, name, live / paper SOL, a sparkline of its money) and the selected
+// arm's view (what it does, its mode and setup, the LIVE / PAPER cards with big digits, the cumulative P&L chart with
+// both lines, its budgets as bars, the stage line of a staged test, its recent fills or paper records). Only dipmon v2
+// calls this file.
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+
+	"dipmon/internal/core"
+	"dipmon/internal/mon2"
+)
+
+// ArmsN: the number of arms on the ARMS tab.
+func (x *V2) ArmsN() int {
+	if x.b == nil {
+		return 0
+	}
+	return len(x.b.ArmViews)
+}
+
+// ArmKey: the key and short name of arm i ("" = none).
+func (x *V2) ArmKey(i int) (string, string) {
+	if x.b == nil || i < 0 || i >= len(x.b.ArmViews) {
+		return "", ""
+	}
+	return x.b.ArmViews[i].Key, x.b.ArmViews[i].Name
+}
+
+// SetArmFilter: TRADES shows only this arm's positions ("" = every arm).
+func (x *V2) SetArmFilter(key, name string) {
+	x.armKey, x.armName = key, name
+	x.m.tradeSel, x.m.tradeTop = 0, 0
+}
+
+// ArmFilter: the TRADES arm filter ("" = none).
+func (x *V2) ArmFilter() string { return x.armKey }
+
+func (x *V2) modeIcon(a mon2.ArmView) string {
+	m := x.m
+	t := m.th
+	if a.Held {
+		return t.Warn.Render(m.g("▲", "!"))
+	}
+	switch a.Mode {
+	case "LIVE":
+		return t.Good.Render(m.g("●", "*"))
+	case "PROBE":
+		return t.Warn.Render(m.g("●", "*"))
+	case "LOG":
+		return t.Warn.Render(m.g("◐", "o"))
+	}
+	return t.Dim.Render(m.g("○", "."))
+}
+
+// spark: a sparkline of a cumulative series over [t0, t1] in n cells.
+func (x *V2) spark(pts []mon2.Pt, t0, t1 int64, n int) string {
+	m := x.m
+	t := m.th
+	if len(pts) == 0 || n <= 0 || t1 <= t0 {
+		return t.Dim.Render(strings.Repeat(m.g("·", "."), max(0, n)))
+	}
+	ticks := []rune("▁▂▃▄▅▆▇█")
+	if m.ascii {
+		ticks = []rune("_.-=+*#%")
+	}
+	vals := make([]float64, n)
+	j, cur := 0, 0.0
+	lo, hi := 0.0, 0.0
+	for i := 0; i < n; i++ {
+		tt := t0 + (t1-t0)*int64(i+1)/int64(n)
+		for j < len(pts) && pts[j].T <= tt {
+			cur = pts[j].V
+			j++
+		}
+		vals[i] = cur
+		lo, hi = math.Min(lo, cur), math.Max(hi, cur)
+	}
+	var b strings.Builder
+	for _, v := range vals {
+		k := 0
+		if hi > lo {
+			k = int(math.Round((v - lo) / (hi - lo) * float64(len(ticks)-1)))
+		}
+		b.WriteRune(ticks[max(0, min(len(ticks)-1, k))])
+	}
+	return t.Money(int64(vals[n-1]*core.LAM), true, false).Render(b.String())
+}
+
+// Arms: the ARMS tab at w x bh, arm sel selected; listTop is the first list row shown (kept on screen with sel).
+func (x *V2) Arms(w, bh, sel int, listTop *int) (string, int) {
+	m := x.m
+	t := m.th
+	if x.b == nil || len(x.b.ArmViews) == 0 {
+		return m.panel("ARMS", "", t.Lbl.Render("no arms in this run's records yet"), w, min(bh, 5)), 0
+	}
+	sel = max(0, min(sel, len(x.b.ArmViews)-1))
+	a := x.b.ArmViews[sel]
+	if w >= 120 {
+		lw := max(46, min(58, w*34/100))
+		rw := w - lw - 1
+		list, y0 := x.armList(lw, bh, sel, listTop)
+		view := x.armView(a, rw, bh)
+		return hcat(1, list, view), y0
+	}
+	lh := min(len(x.b.ArmViews)+3, max(6, bh/3))
+	list, y0 := x.armList(w, lh, sel, listTop)
+	return list + "\n" + x.armView(a, w, bh-lh), y0
+}
+
+// armList: the list panel (y0 = the first row's line inside the body).
+func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
+	m := x.m
+	t := m.th
+	inner := w - 4
+	rows := max(1, h-3)
+	if sel < *listTop {
+		*listTop = sel
+	}
+	if sel >= *listTop+rows {
+		*listTop = sel - rows + 1
+	}
+	*listTop = max(0, min(*listTop, max(0, len(x.b.ArmViews)-rows)))
+	t0 := int64(x.b.NowNS - x.b.Up*1e9)
+	t1 := int64(x.b.NowNS)
+	sw := max(4, min(18, inner-34))
+	hd := padRight("   arm", 10) + padLeft("live", 9) + padLeft("paper", 9) + "  " + padRight("money", sw)
+	ls := []string{t.Lbl.Render(cut(hd, inner))}
+	for i := *listTop; i < len(x.b.ArmViews) && i < *listTop+rows; i++ {
+		a := x.b.ArmViews[i]
+		live, paper := t.Dim.Render(padLeft(m.g("—", "-"), 9)), t.Dim.Render(padLeft(m.g("—", "-"), 9))
+		if a.HasLive {
+			live = t.Money(a.Live, true, false).Render(padLeft(core.Sol(a.Live, true, 3, true), 9))
+		}
+		if a.HasPaper {
+			paper = lipgloss.NewStyle().Foreground(t.Violet).Render(padLeft(core.FS(a.Paper, 3), 9))
+			if a.Paper < 0 {
+				paper = t.Neg.Faint(true).Render(padLeft(core.FS(a.Paper, 3), 9))
+			}
+		}
+		pts := a.LivePts
+		if len(pts) == 0 {
+			pts = a.PaperPts
+		}
+		mark := " "
+		if i == sel {
+			mark = m.g("▸", ">")
+		}
+		name := t.Val.Render(padRight(a.Name, 7))
+		l := x.modeIcon(a) + " " + name + live + paper + "  " + x.spark(pts, t0, t1, sw)
+		if i == sel {
+			st := t.Sel.Background(t.SelBg).Bold(true)
+			if t.Mono {
+				st = st.Reverse(true)
+			}
+			plain := ansi.Strip(name + live + paper + "  ")
+			l = st.Render(mark) + x.modeIcon(a) + st.Render(" "+plain) + x.spark(pts, t0, t1, sw)
+		} else {
+			l = mark + l
+		}
+		ls = append(ls, cut(l, inner))
+	}
+	// the overview of live and paper under the rows, when there is room
+	if free := rows - (len(ls) - 1); free >= 4 {
+		var ln, pn int
+		var lv int64
+		var pv float64
+		for _, a := range x.b.ArmViews {
+			if a.HasLive && (a.Mode == "LIVE" || a.Mode == "PROBE" || a.LiveN > 0) {
+				ln++
+				lv += a.Live
+			}
+			if a.HasPaper {
+				pn++
+				pv += a.Paper
+			}
+		}
+		for len(ls) < rows-2 {
+			ls = append(ls, "")
+		}
+		ls = append(ls, m.subRule("TOTAL", inner))
+		ls = append(ls, t.Good.Render(m.g("●", "*"))+t.Lbl.Render(fmt.Sprintf(" live  %2d arms ", ln))+t.Money(lv, true, true).Render(padLeft(core.Sol(lv, true, 3, true), 9))+
+			t.Lbl.Render("  = NET's pre-send"))
+		pst := lipgloss.NewStyle().Foreground(t.Violet).Bold(true)
+		ls = append(ls, t.Warn.Render(m.g("◐", "o"))+t.Lbl.Render(fmt.Sprintf(" paper %2d arms ", pn))+pst.Render(padLeft(core.FS(pv, 3), 9))+t.Lbl.Render("  never in NET"))
+	}
+	right := ""
+	if len(x.b.ArmViews) > rows {
+		right = t.Acc.Render(fmt.Sprintf("%d/%d", sel+1, len(x.b.ArmViews)))
+	} else {
+		right = t.Lbl.Render(m.g("● live  ◐ log  ○ off  ▲ held", "* live  o log  . off  ! held"))
+	}
+	return m.panel("ARMS", right, strings.Join(ls, "\n"), w, h), 2
+}
+
+// armView: the selected arm's view.
+func (x *V2) armView(a mon2.ArmView, w, h int) string {
+	m := x.m
+	t := m.th
+	var out []string
+	used := 0
+	add := func(s string) {
+		out = append(out, s)
+		used += lines(s)
+	}
+	// the title panel: what it does, the mode, since when, the setup
+	badge := x.modeIcon(a) + " " + t.B.Render(a.Mode)
+	if a.Held {
+		badge += t.Warn.Render("  " + a.Status)
+	}
+	desc := t.Val.Render(a.Line)
+	if a.Line == "" {
+		desc = t.Lbl.Render(a.Desc)
+	}
+	sub := t.Lbl.Render("since ") + t.Val.Render(core.T12Date(float64(a.Since), false))
+	if a.Setup != "" {
+		sub += t.Dim.Render("  " + m.g("·", "|") + "  ") + t.Val.Render(a.Setup)
+	}
+	if a.Status != "" && !a.Held {
+		sub += t.Dim.Render("  "+m.g("·", "|")+"  ") + t.Lbl.Render(a.Status)
+	}
+	title := a.Name
+	if a.Desc != "" {
+		title += " " + m.g("·", "|") + " " + a.Desc
+	}
+	add(m.panel(title, badge, cut(desc, w-4)+"\n"+cut(sub, w-4), w, 4))
+	if a.Empty != "" {
+		add(m.panel("", "", t.Lbl.Render(a.Empty), w, 3))
+		return strings.Join(out, "\n")
+	}
+	// the cards: the headline in big digits, LIVE, PAPER
+	headline, hl, isLive := 0.0, "", false
+	switch {
+	case a.HasLive:
+		headline, hl, isLive = float64(a.Live)/core.LAM, "LIVE "+m.g("◎", "SOL"), true
+	case a.HasPaper:
+		headline, hl = a.Paper, "PAPER "+m.g("◎", "SOL")
+	}
+	liveC := x.liveCard(a)
+	paperC := x.paperCard(a)
+	ch := max(len(liveC), len(paperC))
+	rows := 3
+	if h < 30 || ch < 5 {
+		rows = 2
+	}
+	big := bigText(core.FS(headline, 3), rows, m.ascii)
+	st := t.Money(int64(headline*core.LAM), true, true)
+	if !isLive && !t.Mono {
+		st = lipgloss.NewStyle().Foreground(t.Violet).Bold(true)
+		if headline < 0 {
+			st = t.Neg
+		}
+	}
+	var bl []string
+	for _, r := range big {
+		bl = append(bl, st.Render(r))
+	}
+	bw := 0
+	for _, r := range big {
+		bw = max(bw, ansi.StringWidth(r))
+	}
+	ch = max(ch, len(bl)+1)
+	bl = append(bl, t.Lbl.Render(hl))
+	cardH := ch + 2
+	if w >= 90 {
+		hw := bw + 4
+		cw := (w - hw - 2) / 2
+		add(hcat(1, m.panel("", "", strings.Join(bl, "\n"), hw, cardH), m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, cardH),
+			m.panel("PAPER", "", strings.Join(paperC, "\n"), w-hw-cw-2, cardH)))
+	} else {
+		cw := (w - 1) / 2
+		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
+			m.panel("PAPER", "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
+	}
+	// the budgets and the stage line
+	var bud []string
+	for _, b := range a.Budgets {
+		frac := 0.0
+		if b.Cap > 0 {
+			frac = b.Used / b.Cap
+		}
+		f := func(v float64) string {
+			if b.Unit == "" {
+				return fmt.Sprintf("%.0f", v)
+			}
+			return core.F(v, 3)
+		}
+		label := padRight(b.Name, 24)
+		txt := t.Val.Render(f(b.Used)) + t.Lbl.Render(" / "+f(b.Cap)+" "+b.Unit)
+		bw := max(6, min(30, w-4-ansi.StringWidth(label)-ansi.StringWidth(txt)-4))
+		bud = append(bud, t.Lbl.Render(label)+m.usageBar(frac, bw)+"  "+txt)
+	}
+	if s := a.Stage; s != nil {
+		icon := t.Bad.Render(m.g("✗", "x"))
+		if s.Pass {
+			icon = t.Good.Render(m.g("✓", "+"))
+		}
+		frac := 0.0
+		if s.Target > 0 {
+			frac = math.Min(1, s.Value/s.Target)
+		}
+		bud = append(bud, icon+" "+t.Val.Render(s.Text)+"  "+m.bar(frac, max(6, min(24, w-ansi.StringWidth(s.Text)-12)), t.Pink, t.Violet, t.Indigo))
+	}
+	// the recent fills / paper records
+	var rec []string
+	for _, r := range a.Recent {
+		sol := t.Money(int64(r.Sol*core.LAM), true, false).Render(padLeft(core.FS(r.Sol, 4), 9))
+		if !r.Live {
+			sol = lipgloss.NewStyle().Foreground(t.Violet).Render(padLeft(core.FS(r.Sol, 4), 9))
+		}
+		pc := padLeft("", 6)
+		if r.Has {
+			pc = t.Money(int64(r.Sol*core.LAM), true, false).Render(padLeft(fmt.Sprintf("%+.0f%%", r.Pct), 6))
+		}
+		why := t.Lbl.Render(r.Why)
+		if strings.HasPrefix(r.Why, "▲") || strings.Contains(r.Why, "burst") {
+			why = t.Warn.Render(r.Why)
+		}
+		rec = append(rec, cut(t.Lbl.Render(padLeft(core.T12(float64(r.T), false), 8))+"  "+t.Val.Render(padRight(core.Short(r.Mint, 8), 9))+sol+pc+"  "+why, w-4))
+	}
+	recTitle := "RECENT FILLS"
+	if len(a.Recent) > 0 && !a.Recent[0].Live {
+		recTitle = "RECENT PAPER"
+	}
+	budH := 0
+	if len(bud) > 0 {
+		budH = len(bud) + 2
+	}
+	recH := 0
+	if len(rec) > 0 {
+		recH = min(len(rec), 8) + 2
+	}
+	chartH := h - used - budH - recH
+	if chartH < 6 && recH > 4 { // a short screen: fewer recent rows first
+		cut := min(recH-4, 6-chartH)
+		recH -= cut
+		chartH += cut
+	}
+	if chartH >= 5 {
+		add(x.armChart(a, w, chartH))
+	}
+	if budH > 0 && h-used >= budH {
+		bt := "LIMITS"
+		switch {
+		case a.Stage != nil && len(a.Budgets) == 0:
+			bt = "STAGE"
+		case a.Stage != nil:
+			bt = "LIMITS · STAGE"
+		}
+		add(m.panel(bt, "", strings.Join(bud, "\n"), w, budH))
+	}
+	if recH > 0 && h-used >= 3 {
+		rh := min(recH, h-used)
+		hint := ""
+		if a.Recent[0].Live {
+			hint = t.Lbl.Render("enter: its trades")
+		}
+		add(m.panel(recTitle, hint, strings.Join(rec, "\n"), w, rh))
+	}
+	return strings.Join(out, "\n")
+}
+
+func (x *V2) liveCard(a mon2.ArmView) []string {
+	m := x.m
+	t := m.th
+	if !a.HasLive && a.LiveN == 0 {
+		return []string{t.Lbl.Render("not live in this run")}
+	}
+	var out []string
+	out = append(out, m.kv("fills", 8, t.Val.Render(fmt.Sprint(a.LiveN))+t.Lbl.Render("  ")+t.Pos.Render(fmt.Sprintf("%d W", a.LiveW))+t.Lbl.Render(" · ")+
+		t.Neg.Render(fmt.Sprintf("%d L", a.LiveL))))
+	if a.LiveN > 0 {
+		out = append(out, m.kv("win", 8, t.Val.Render(fmt.Sprintf("%.0f%%", float64(a.LiveW)/float64(a.LiveN)*100))))
+	}
+	out = append(out, m.kv("net", 8, t.Money(a.Live, true, true).Render(core.Sol(a.Live, true, 4, true)+" "+m.g("◎", "SOL"))+t.Lbl.Render("  ")+
+		t.Money(int64(a.PerH*core.LAM), true, false).Render(core.FS(a.PerH, 3)+"/h")))
+	if a.LiveW+a.LiveL > 0 {
+		out = append(out, m.kv("avg", 8, t.Pos.Render(core.FS(a.AvgWin, 3))+t.Lbl.Render(" / ")+t.Neg.Render(core.FS(a.AvgLoss, 3))))
+	}
+	out = append(out, t.Dim.Render("realized + rent - failed tries"))
+	return out
+}
+
+func (x *V2) paperCard(a mon2.ArmView) []string {
+	m := x.m
+	t := m.th
+	if !a.HasPaper && a.PaperN == 0 {
+		return []string{t.Lbl.Render("no paper for this arm")}
+	}
+	violet := lipgloss.NewStyle().Foreground(t.Violet)
+	var out []string
+	would := a.Would
+	if !a.HasWould {
+		would = a.PFills
+	}
+	wr := t.Dim.Render(m.g("—", "-"))
+	if a.PFills > 0 {
+		wr = t.Val.Render(fmt.Sprintf("%.0f%%", float64(a.PWins)/float64(a.PFills)*100))
+	}
+	out = append(out, m.kv("would", 8, t.Val.Render(core.IC(would))+t.Lbl.Render(" fills")))
+	out = append(out, m.kv("win", 8, wr))
+	ps := violet.Bold(true)
+	if a.Paper < 0 {
+		ps = t.Neg
+	}
+	out = append(out, m.kv("paper", 8, ps.Render(core.FS(a.Paper, 4)+" "+m.g("◎", "SOL"))+t.Lbl.Render("  ")+violet.Render(core.FS(a.PPerH, 3)+"/h")))
+	if a.PaperN > 0 {
+		out = append(out, m.kv("windows", 8, t.Val.Render(core.IC(a.PaperN))))
+	}
+	if a.PaperWhy != "" {
+		out = append(out, t.Dim.Render(a.PaperWhy))
+	}
+	return out
+}
+
+// armChart: the cumulative P&L over the run, live solid and paper dotted (violet), in braille.
+func (x *V2) armChart(a mon2.ArmView, w, h int) string {
+	m := x.m
+	t := m.th
+	t0 := int64(x.b.NowNS - x.b.Up*1e9)
+	t1 := int64(x.b.NowNS)
+	violet := lipgloss.NewStyle().Foreground(t.Violet)
+	legend := ""
+	if len(a.LivePts) > 0 {
+		legend += t.Good.Render(m.g("━", "=")+" live") + "  "
+	}
+	if len(a.PaperPts) > 0 {
+		legend += violet.Render(m.g("┅", ":")+" paper (its records)")
+	}
+	inner := w - 4
+	ph := h - 2
+	if len(a.LivePts) == 0 && len(a.PaperPts) == 0 || t1 <= t0 {
+		return m.panel("P&L over the run ("+m.g("◎", "SOL")+")", legend, t.Lbl.Render("no closed fills or paper records yet"), w, min(h, 3))
+	}
+	body := brailleChart(t, m.ascii, inner, ph, t0, t1, [][]mon2.Pt{a.LivePts, a.PaperPts}, []lipgloss.Style{t.Good, violet}, []bool{false, true})
+	return m.panel("P&L over the run ("+m.g("◎", "SOL")+")", legend, body, w, h)
+}
+
+// brailleChart: step lines of cumulative series in a w x h cell area: y labels on the left ("┤" / "┼" at zero), the
+// time axis and its labels at the bottom. dotted series draw every other dot column.
+func brailleChart(t *Theme, ascii bool, w, h int, t0, t1 int64, series [][]mon2.Pt, styles []lipgloss.Style, dotted []bool) string {
+	ph := max(1, h-2)
+	lo, hi := 0.0, 0.0
+	for _, s := range series {
+		for _, p := range s {
+			lo, hi = math.Min(lo, p.V), math.Max(hi, p.V)
+		}
+	}
+	if hi-lo < 1e-9 {
+		hi, lo = hi+0.01, lo-0.01
+	}
+	labs := []string{core.FS(hi, 3), "0", core.FS(lo, 3)}
+	lw := 0
+	for _, l := range labs {
+		lw = max(lw, len(l))
+	}
+	pw := max(4, w-lw-1)
+	dw, dh := pw*2, ph*4
+	yOf := func(v float64) int { return int(math.Round((hi - v) / (hi - lo) * float64(dh-1))) }
+	type cell struct {
+		bits uint8
+		si   int
+	}
+	grid := make([][]cell, ph)
+	for i := range grid {
+		grid[i] = make([]cell, pw)
+		for j := range grid[i] {
+			grid[i][j].si = -1
+		}
+	}
+	dotBit := [2][4]uint8{{0x01, 0x02, 0x04, 0x40}, {0x08, 0x10, 0x20, 0x80}}
+	set := func(dx, dy, si int) {
+		if dx < 0 || dx >= dw || dy < 0 || dy >= dh {
+			return
+		}
+		c := &grid[dy/4][dx/2]
+		c.bits |= dotBit[dx%2][dy%4]
+		if c.si < 0 || si < c.si {
+			c.si = si
+		}
+	}
+	for si := len(series) - 1; si >= 0; si-- { // the first series (live) drawn last: it wins a shared cell
+		s := series[si]
+		if len(s) == 0 {
+			continue
+		}
+		j, cur, prev := 0, 0.0, -1
+		for dx := 0; dx < dw; dx++ {
+			tt := t0 + (t1-t0)*int64(dx+1)/int64(dw)
+			for j < len(s) && s[j].T <= tt {
+				cur = s[j].V
+				j++
+			}
+			y := yOf(cur)
+			if dotted[si] && dx%2 == 1 { // dotted: every other dot column (the vertical steps land on the drawn ones)
+				continue
+			}
+			if prev >= 0 && prev != y { // the step's vertical part (dotted: every other dot)
+				for yy := min(prev, y); yy <= max(prev, y); yy++ {
+					if !dotted[si] || yy%2 == 0 {
+						set(dx, yy, si)
+					}
+				}
+			}
+			set(dx, y, si)
+			prev = y
+		}
+	}
+	zeroRow := yOf(0) / 4
+	var ls []string
+	for r := 0; r < ph; r++ {
+		lab, axis := "", "│"
+		switch {
+		case r == 0:
+			lab, axis = labs[0], "┤"
+		case r == zeroRow:
+			lab, axis = labs[1], "┼"
+		case r == ph-1:
+			lab, axis = labs[2], "┤"
+		}
+		if ascii {
+			axis = map[string]string{"│": "|", "┤": "+", "┼": "+"}[axis]
+		}
+		var b strings.Builder
+		b.WriteString(t.Lbl.Render(padLeft(lab, lw)) + t.Rule.Render(axis))
+		for c := 0; c < pw; c++ {
+			cl := grid[r][c]
+			switch {
+			case cl.bits != 0 && !ascii:
+				b.WriteString(styles[cl.si].Render(string(rune(0x2800 + int(cl.bits)))))
+			case cl.bits != 0:
+				b.WriteString(styles[cl.si].Render("*"))
+			case r == zeroRow:
+				if ascii {
+					b.WriteString(t.Dim.Render("-"))
+				} else {
+					b.WriteString(t.Dim.Render("┈"))
+				}
+			default:
+				b.WriteString(" ")
+			}
+		}
+		ls = append(ls, b.String())
+	}
+	hr, corner := "─", "└"
+	if ascii {
+		hr, corner = "-", "+"
+	}
+	ls = append(ls, strings.Repeat(" ", lw)+t.Rule.Render(corner+strings.Repeat(hr, pw)))
+	left, mid, right := core.T12(float64(t0), false), core.T12(float64(t0+(t1-t0)/2), false), core.T12(float64(t1), false)
+	axis := []rune(strings.Repeat(" ", pw+1))
+	put := func(at int, s string) {
+		for i, r := range []rune(s) {
+			if at+i >= 0 && at+i < len(axis) {
+				axis[at+i] = r
+			}
+		}
+	}
+	put(1, left)
+	put((pw+1)/2-len(mid)/2, mid)
+	put(pw+1-len(right), right)
+	ls = append(ls, strings.Repeat(" ", lw)+t.Lbl.Render(string(axis)))
+	return strings.Join(ls, "\n")
+}

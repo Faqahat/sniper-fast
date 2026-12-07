@@ -1,14 +1,15 @@
 ╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
-  1 NOW   2   3   4   5
+  1 NOW   2   3   4   5   6
 ╭─ HELP ──────────────────────── any key closes ─╮
 │ dipmon v2  2.0 · read-only · dipmon v1's look… │
 │                                                │
 │ TABS                                           │
 │ 1 NOW      RUN P&L (NET = v1's RUN P&L), the … │
 │ 2 TRADES   v1's Trades table + why; the DETAI… │
-│ 3 FILTERS  LIVE filters (blocking) and LOG fi… │
-│ 4 OTHER    send lanes, FRA, FLASH, the payout… │
-│ 5 LOG      the engine log (dipmon v1's tab: f… │
+│ 3 ARMS     every arm: the list (mode, live / … │
+│ 4 FILTERS  LIVE filters (blocking) and LOG fi… │
+│ 5 OTHER    send lanes, FRA, FLASH, the payout… │
+│ 6 LOG      the engine log (dipmon v1's tab: f… │
 │                                                │
 │ ICONS                                          │
 │ ● live   ◐ log / paper   ○ off   ▲ needs you … │
@@ -17,9 +18,8 @@
 │ live arms: fills / wins and their SOL (v1's P… │
 │ row 10 x0.8 minus the would-send tries (MH1: … │
 │                                                │
-│ KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end… │
+│ KEYS  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end… │
 ╰────────────────────────────────────────────────╯
-
 
 
 

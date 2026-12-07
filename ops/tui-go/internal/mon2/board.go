@@ -49,6 +49,7 @@ type TradeRow struct {
 	ID       int     `json:"id"`
 	T        int64   `json:"t"`
 	Kind     string  `json:"kind"`
+	Arm      string  `json:"arm"` // the arm key (t2, rearm, pf1, ...; reg = an old run's regular buy)
 	Mint     string  `json:"mint"`
 	Pnl      int64   `json:"pnl"`
 	HasPnl   bool    `json:"has_pnl"`
@@ -176,6 +177,7 @@ type Board struct {
 	Filters  FiltBoard  `json:"filters"`
 	Lanes    []LaneRow  `json:"lanes"`
 	Side     []SideLine `json:"side"`
+	ArmViews []ArmView  `json:"arm_views"` // the ARMS tab
 }
 
 // Extras: the inputs that are not in the run's files.
@@ -207,6 +209,7 @@ func Build(ctx *core.Ctx, v *core.View, A *Acc, X Extras) *Board {
 	b.lanes(v, A)
 	b.side(v, A, X)
 	b.needs(v, A)
+	b.armViews(v, A, X)
 	return b
 }
 
@@ -648,7 +651,11 @@ func (b *Board) trades(v *core.View, A *Acc) {
 		if tr.Kind != "PS" && (tr.Land == nil || !tr.HasPnl) { // old runs' regular buys: the landed ones (their P&L is in NET)
 			continue
 		}
-		r := TradeRow{ID: tr.ID, T: tr.T, Kind: core.KindTag(tr), Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
+		armKey := "reg"
+		if tr.Kind == "PS" {
+			armKey = core.TradeKind(tr)
+		}
+		r := TradeRow{ID: tr.ID, T: tr.T, Kind: core.KindTag(tr), Arm: armKey, Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
 			Exit: core.ExitShort(tr.PExit, tr.PExit)}
 		r.Spend = tr.SolIn.Int()
 		if r.Spend <= 0 {

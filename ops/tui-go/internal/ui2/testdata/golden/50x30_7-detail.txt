@@ -1,5 +1,5 @@
 ╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
-  1   2 TRADES   3   4   5
+  1   2 TRADES   3   4   5   6
 ╭─ TRADE GX52MhZL ──────────────────── esc back ─╮
 │ GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM │
 │ why      ▲ 9 sellers in one burst (6.44 ◎)     │

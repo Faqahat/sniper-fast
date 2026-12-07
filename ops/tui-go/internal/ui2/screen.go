@@ -44,7 +44,8 @@ func plain(s string, keepANSI bool) string {
 	return strings.Join(ls, "\n") + "\n"
 }
 
-// RenderScreen renders tab (0-4) once at w x h; page "help" | "detail" (the newest trade's details) | "loading".
+// RenderScreen renders tab (0-5) once at w x h; page "help" | "detail" (the newest trade's details) | "loading" | "arm:KEY"
+// (ARMS with that arm selected).
 func RenderScreen(ctx *core.Ctx, L *mon2.Loader, o Options, w, h, tab int, page string, keepANSI bool) string {
 	m := screenModel(ctx, L, o, w, h)
 	m.tab = max(0, min(len(tabNames)-1, tab))
@@ -52,9 +53,17 @@ func RenderScreen(ctx *core.Ctx, L *mon2.Loader, o Options, w, h, tab int, page 
 	case "help":
 		m.showHelp = true
 	case "detail":
-		m.tab, m.detail = 1, m.kit.SelectNewest()
+		m.tab, m.detail = tabTrades, m.kit.SelectNewest()
 	case "loading":
 		m.loading = true
+	}
+	if k := strings.TrimPrefix(page, "arm:"); k != page { // ARMS with this arm selected
+		m.tab = tabArms
+		for i := 0; i < m.kit.ArmsN(); i++ {
+			if key, _ := m.kit.ArmKey(i); key == k {
+				m.armSel = i
+			}
+		}
 	}
 	return plain(m.render(w, h), keepANSI)
 }
@@ -72,7 +81,8 @@ func DumpScreens(ctx *core.Ctx, L *mon2.Loader, o Options, dir string, sizes [][
 		name string
 		tab  int
 		page string
-	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-filters", 2, ""}, {"4-other", 3, ""}, {"5-log", 4, ""}, {"6-detail", 1, "detail"}, {"7-help", 0, "help"}}
+	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"4-filters", 3, ""}, {"5-other", 4, ""}, {"6-log", 5, ""}, {"7-detail", 1, "detail"},
+		{"8-help", 0, "help"}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}}
 	var out []string
 	for _, sz := range sizes {
 		for _, p := range pages {
@@ -94,6 +104,8 @@ func SnapshotText(ctx *core.Ctx, L *mon2.Loader, o Options, b *mon2.Board) strin
 		m.kit.Update(m.view, b)
 	}
 	var ls []string
+	ls = append(ls, m.render(150, 60))
+	m.tab = tabArms
 	ls = append(ls, m.render(150, 60))
 	ls = append(ls, m.kit.Filters(150)...)
 	ls = append(ls, m.kit.Other(150)...)
