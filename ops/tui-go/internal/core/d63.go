@@ -444,6 +444,9 @@ func (D *D52Acc) d63Feed(ev, line []byte) bool {
 		return true
 	case "pf1_decision", "pf1_arm", "pf1_window_end":
 		D.d63a().pfS().recsSeen = true
+		if string(ev) == "pf1_window_end" { // dip68's honest-landing fields, when there (d68.go)
+			D.d68Window(line)
+		}
 		return true
 	case "presend_attempt_land", "presend_live_fill", "presend_live_realized", "presend_live_setup", "fire":
 	default:

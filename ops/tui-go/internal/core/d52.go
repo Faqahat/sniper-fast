@@ -532,6 +532,7 @@ type D52Acc struct {
 	dl       *d62L             // dip62i..l: rival gate, value list, toolmark, run_end parts (nil: none)
 	d65      *d65Acc           // dip65: the RUG GUARD's fields / records (nil: none)
 	d67      *d67Acc           // dip67: GRAD-DUMP's gd_* records (nil: none)
+	d68      *d68Acc           // dip68: PF2's honest landing (pf1_window_end "land"; nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
@@ -1482,6 +1483,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secPF163())    // dip63
 	add(D.secD65())      // dip65
 	add(D.secD67())      // dip67
+	add(D.secD68())      // dip68
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())
