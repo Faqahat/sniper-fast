@@ -814,6 +814,8 @@ impl PsLive {
         if let Some(kv) = self.v62_fs() { for (k, v) in kv { put(k, v); } }
         // dip62l: the TOOLMARK filter's mode, only with its flag (else dip62k's state, its hash unchanged)
         if let Some(j) = self.tm62_fs() { put(ps62l::KEY, j); }
+        // dip65: the rug guard's keys, only once one was in the control file (else dip63's state, its hash unchanged)
+        if let Some(j) = self.rg65_fs() { put("dip65", j); }
         // dip62m: the SPLIT / DEVX kinds' modes, live sizes and exits, only with their list flags (else dip62l's state, its hash unchanged)
         for (k, v) in self.m62_fs() { put(k, v); }
         // dip62n: the HM1 kind's mode, size, exit and every rule number, only with its preload flag (else dip62m's state, its hash unchanged)

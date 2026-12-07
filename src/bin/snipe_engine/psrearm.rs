@@ -217,6 +217,8 @@ impl PsLive {
         // dip42 (log-only; only with the flag on): the 2NUM family on the token now
         if let Some(j) = self.f2_json(true, mint, self.sh.slot.load(Ordering::Relaxed)) { r["fam2"] = j; }
         if let (Some(o), serde_json::Value::Object(x)) = (r.as_object_mut(), extra) { for (k, v) in x { o.insert(k, v); } }
+        // dip65 RULE A (only with "rearm_fleetra" log / live): every re-arm skip record carries the verdict now ("fleetra")
+        self.rg65_skip(&mut r, mint, &dump.tr.user);
         self.rec(r);
     }
 
@@ -427,6 +429,20 @@ impl PsLive {
                 return;
             }
         }
+        // dip65 RULE A (only with "rearm_fleetra" log / live; decided last, before the window gets an id): the verdict on the state now;
+        // live and A1 or A2 -> the window is not armed (presend_live_skip "rearm_fleet_fp" + its line); log -> a would-skip line only
+        let ra65 = self.rg65_arm(&mint, &dump.tr.user);
+        if let Some((v, live)) = &ra65 {
+            if v.would_skip() { self.rg65_line(if *live { None } else { Some(self.wid + 1) }, &mint, &dump, v, *live); }
+            if *live {
+                let slot = self.rm.as_ref().map_or(0, |r| r.clock);
+                let mut ex = serde_json::json!({"check_slot": chk_slot, "arm_slot": slot, "en_slot": dump.tr.s + RE_WAIT + self.rm.as_ref().map_or(0, |r| r.cfg.gap),
+                    "holders": holders_json(&holders), "deferred": deferred.map(|d| d.1), "deferred_ms": deferred.map_or(0.0, |d| d.0), "fleetra": v.json(self.rg65.a.s())});
+                if let Some(j) = &r5 { ex["r5"] = j.clone(); }
+                self.rearm_skip(super::ps65_rg::WHY_A, &mint, &dump, ex);
+                return;
+            }
+        }
         // dip61: the re-arm's own k ("rearm_k" not set: the run's, as before)
         let (k, drop, dry) = (self.d61_rearm_k(), self.cfg.drop, self.cfg.dry);
         // the holders when a waiting window arms (the record's "holders" are the check's: the paper's)
@@ -476,6 +492,8 @@ impl PsLive {
         if let Some(h) = &holders_arm { r["holders_arm"] = holders_json(h); }
         let r5_arm = r5.clone();
         if let Some(j) = r5 { r["r5"] = j; }
+        // dip65 (only with its keys): rule A's verdict ("fleetra", kept for the window's fill), rule C's flag ("nohist", from r5)
+        self.rg65_arm_rec(&mut r, id, ra65.as_ref().map(|x| &x.0));
         // dip27 (log-only): only with the annotations on (off: dip26's record)
         if self.cfg.ann { r["ann"] = ann_arm(&self.det, &self.user, &mint, arm_slot); }
         // dip32: only when on (off: dip31's record): the creator's history, the fresh holders (log-only)
