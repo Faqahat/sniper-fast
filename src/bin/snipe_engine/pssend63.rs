@@ -25,6 +25,10 @@
 //     the setup lane's tip + the Lighthouse slot deadline send slot + SETUP_DL) through the profile's setup lane; until the main loop
 //     says it landed, the window's tries are v3 (the ATA create inside) WITH the marker set after the buy (a fill of a v3 try marks
 //     the account too, so a later lean copy fails at its marker check even if the fill was never seen); after it, lean tries.
+// dip68 PF2 (profile keys; absent = the above, byte for byte): "reserve" (the share the reserve rule leaves: reserve_ok_at), "lean_only"
+//   (a lean window sends NOTHING until its setup landed: no v3 + marker try; the setup at the first sight on 2 lanes, Profile::setup_lanes,
+//   at the top price; a failed / unseen setup leaves the window silent), the ladder "order" (sendprof::level_ix). A PF1 window's copies not
+//   sent for rate go to its own per-window counts too (ps63_pf1::Sh1::rate_skip: pf1_window_end's "rate_skip").
 // THE MAIN LOOP (impl PsLive below): the setup's landing (the executed feed, or an RPC status poll: Cmd::Setup63), the flip to lean
 // (feed: at once; RPC: once the executed feed has passed the setup's slot, so a fill before it has been seen), the setup / close
 // fees into the arm's failed-fee budgets, the lean account kept open (in `atas`: other arms see blocked_ata_open) and closed by
@@ -174,6 +178,8 @@ pub struct SpWin {
     pub lean: Option<Arc<LeanCell>>,
     /// the setup went out (or was given up)
     pub setup_done: bool,
+    /// dip68 PF2: the setup lanes (Profile::setup_lanes) whose setup went out or was given up (bit i = lane i; one lane today)
+    pub setup_mask: u8,
 }
 
 /// the sender's dip63 state
@@ -247,7 +253,7 @@ impl Snd63 {
         });
         let cycle = prof.as_ref().map(|p| spf::lane_cycle(p)).unwrap_or_default();
         let due = lean.is_some();
-        self.wins.insert(w.id, SpWin { arm: arm.unwrap_or(ArmK::T2), prof, cell, file: self.snap.file.id, name, pace, slot: 0, j: 0, first: None, m: 0, cycle, lean, setup_done: false });
+        self.wins.insert(w.id, SpWin { arm: arm.unwrap_or(ArmK::T2), prof, cell, file: self.snap.file.id, name, pace, slot: 0, j: 0, first: None, m: 0, cycle, lean, setup_done: false, setup_mask: 0 });
         due
     }
     /// a profile window's pace: Some(due now) (then its n moves), None = not a profile window (its own pace decides)
@@ -275,9 +281,18 @@ impl Snd63 {
 /// THE RESERVE RULE of a profile copy (pure but for the [[send]] budget's `room`): room ABOVE half the burst in the lane's bucket and
 /// in the global one, and above half the lane's [[send]] budget (None: no limit); nothing taken
 pub fn reserve_ok(global: &send::TokenBucket, lane: &send::TokenBucket, room: Option<(usize, usize)>, now: u64) -> std::result::Result<(), &'static str> {
-    if !lane.peek_n(now, 1 + ps55_mh1::reserve(lane.burst())) { return Err("sp_reserve_lane"); }
-    if !global.peek_n(now, 1 + ps55_mh1::reserve(global.burst())) { return Err("sp_reserve_global"); }
-    if let Some((free, per_sec)) = room { if free <= per_sec / 2 { return Err("sp_reserve_budget"); } }
+    reserve_ok_at(global, lane, room, now, None)
+}
+/// dip68 PF2: THE RESERVE RULE with the profile's "reserve" share (`share` None = the profile has none: today's half, the same code path
+/// as `reserve_ok`): room ABOVE floor(burst x share) in the lane's and the global bucket, and above floor(budget x share) of the lane's
+/// [[send]] budget
+pub fn reserve_ok_at(global: &send::TokenBucket, lane: &send::TokenBucket, room: Option<(usize, usize)>, now: u64, share: Option<f64>) -> std::result::Result<(), &'static str> {
+    if !lane.peek_n(now, 1 + ps55_mh1::reserve_at(lane.burst(), share)) { return Err("sp_reserve_lane"); }
+    if !global.peek_n(now, 1 + ps55_mh1::reserve_at(global.burst(), share)) { return Err("sp_reserve_global"); }
+    if let Some((free, per_sec)) = room {
+        let keep = match share { None => per_sec / 2, Some(f) => ((per_sec as f64) * f.clamp(0.0, 1.0)).floor() as usize };
+        if free <= keep { return Err("sp_reserve_budget"); }
+    }
     Ok(())
 }
 
@@ -351,7 +366,8 @@ fn skip_w(sh: &Shared, w: &SWin, why: &'static str) {
     match (&w.mh1, &w.bt) { (Some(m), _) => m.sh.skip(why), (_, Some(b)) => b.sh.skip(why), _ => sh.skip(why) }
 }
 
-/// THE SETUP of a lean window (once, at its first sight; the send gate first: a paused sender sends none and tries again next pass)
+/// THE SETUP of a lean window (once, at its first sight; the send gate first: a paused sender sends none and tries again next pass).
+/// dip68 PF2: one setup per lane of Profile::setup_lanes (today: the setup lane only); a lane with no room now is tried again next pass
 #[allow(clippy::too_many_arguments)]
 pub(super) fn send_setup(sh: &Shared, sc: &SCfg, s63: &mut Snd63, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, w: &SWin, slot: u64,
                   body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) {
@@ -363,42 +379,55 @@ pub(super) fn send_setup(sh: &Shared, sc: &SCfg, s63: &mut Snd63, out: &crossbea
     let (arm, cell, file, name) = (x.arm, x.cell, x.file, x.name.clone());
     let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { return };
     if bh_age > Duration::from_secs(20) { return; }
-    let Some(r) = s63.lanes.get_mut(&p.setup_lane) else {
-        warn_once(out, warned, "sp_setup_lane", &format!("setup lane {} not built: the window stays v3", p.setup_lane));
-        if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_done = true; if let Some(c) = &x.lean { c.st.store(LEAN_OFF, Ordering::Release); } }
-        return;
-    };
-    // the lane's own [[send]] budget only (one setup per window): no room = the next pass
-    if !r.path.fast_budget() { return; }
-    let price = p.top_price();
-    let tip = r.path.tip(0);
-    let deadline = slot + SETUP_DL;
-    let ixs = setup_tx_ixs(sc.user, w.mint, price, guard_ix_enc(sc.guard, deadline), tip);
-    let raw = match build::compile_v0(sc.user, &ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { warn_once(out, warned, "sp_setup_build", &e); return; } };
-    let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
-    if let Err(e) = r.path.check(&raw) { warn_once(out, warned, &r.path.name, &format!("{e:#}")); return; }
-    let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
-    let tag = pl::PS_TAG | seq;
-    let t_send = arbx::feeds::clock::now_ns();
-    let (tip_l, tip_acct) = (tip.map_or(0, |t| t.1), tip.map(|t| t.0));
-    let st = Arc::new(SpTry { arm, sp: name, cell, file, intent: 0, copy: 0, shape: Shape::Lean, cu_limit: SETUP_CU, cu_price: price, tip: tip_l, tip_acct, lane: r.path.name.clone(),
-        base: false, setup: true, marker: false, lean: None });
-    let (leader, client) = lat::leader_of(slot).unwrap_or_default();
-    let roles = pl::Roles { guard: Some(2), ata: None, buy: None, tip: tip.map(|_| 5) };
-    let mut a = Att { sp: Some(st.clone()), w: w.id, n: 0, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim: 0.0, min_out: 0, p_sign: 0.0, sign_pos: w.pos,
-        t_send, roles, tip: tip_l, wst: "dry", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: 0, ..Default::default() }, rf: None, rg: None, rv7: None };
-    if !sc.cfg.dry {
-        let _ = atx.send(a.clone());
-        a.wst = send_one(r, &raw, tag, &sc.handle, body, req);
+    let lanes: Vec<String> = p.setup_lanes().iter().map(|l| l.to_string()).collect();
+    let all: u8 = ((1u16 << lanes.len().min(8)) - 1) as u8;
+    for (i, ln) in lanes.iter().enumerate().take(8) {
+        let bit = 1u8 << i;
+        if s63.wins.get(&w.id).is_none_or(|x| x.setup_mask & bit != 0) { continue; }
+        let Some(r) = s63.lanes.get_mut(ln) else {
+            if i == 0 {
+                warn_once(out, warned, "sp_setup_lane", &format!("setup lane {} not built: the window stays v3", p.setup_lane));
+                if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_done = true; if let Some(c) = &x.lean { c.st.store(LEAN_OFF, Ordering::Release); } }
+                return;
+            }
+            // dip68 PF2: a second setup lane not built: that lane's setup is given up (the first one decides the window)
+            warn_once(out, warned, "sp_setup_lane2", &format!("setup lane {ln} not built: no second setup there"));
+            if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_mask |= bit; x.setup_done = x.setup_mask & all == all; }
+            continue;
+        };
+        // the lane's own [[send]] budget only (one setup per window and lane): no room = the next pass
+        if !r.path.fast_budget() { continue; }
+        let price = p.top_price();
+        // dip68 PF2: a second lane's setup carries the profile's tip for that lane, if it names one (the setup lane: its own tip, as before)
+        let tip = if i == 0 { r.path.tip(0) } else { r.path.tip(0).map(|(a, l)| (a, p.lanes.iter().find(|x| &x.lane == ln).and_then(|x| x.tip).unwrap_or(l))) };
+        let deadline = slot + SETUP_DL;
+        let ixs = setup_tx_ixs(sc.user, w.mint, price, guard_ix_enc(sc.guard, deadline), tip);
+        let raw = match build::compile_v0(sc.user, &ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { warn_once(out, warned, "sp_setup_build", &e); return; } };
+        let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
+        if let Err(e) = r.path.check(&raw) { warn_once(out, warned, &r.path.name, &format!("{e:#}")); return; }
+        let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
+        let tag = pl::PS_TAG | seq;
+        let t_send = arbx::feeds::clock::now_ns();
+        let (tip_l, tip_acct) = (tip.map_or(0, |t| t.1), tip.map(|t| t.0));
+        let st = Arc::new(SpTry { arm, sp: name.clone(), cell, file, intent: 0, copy: i as u32, shape: Shape::Lean, cu_limit: SETUP_CU, cu_price: price, tip: tip_l, tip_acct, lane: r.path.name.clone(),
+            base: false, setup: true, marker: false, lean: None });
+        let (leader, client) = lat::leader_of(slot).unwrap_or_default();
+        let roles = pl::Roles { guard: Some(2), ata: None, buy: None, tip: tip.map(|_| 5) };
+        let mut a = Att { sp: Some(st.clone()), w: w.id, n: 0, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim: 0.0, min_out: 0, p_sign: 0.0, sign_pos: w.pos,
+            t_send, roles, tip: tip_l, wst: "dry", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: psprobe46::X46 { spend: 0, ..Default::default() }, rf: None, rg: None, rv7: None };
+        if !sc.cfg.dry {
+            let _ = atx.send(a.clone());
+            a.wst = send_one(r, &raw, tag, &sc.handle, body, req);
+        }
+        sh.sp63.cnt.add(&st.key(), C_SETUP, 1);
+        if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_mask |= bit; x.setup_done = x.setup_mask & all == all; }
+        let mut rec = serde_json::json!({"ev": "presend_live_setup", "w": w.id, "mint": b58(&w.mint), "sig": bs58::encode(&sig).into_string(), "tag": seq, "path": a.path, "client": client,
+            "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": deadline, "cu": SETUP_CU, "cu_price": price, "tip": tip_l, "fee": fee_of(SETUP_CU, price) + tip_l,
+            "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "bytes": raw.len(), "kind": kind_s(w)});
+        if sh.pf1.get(w.id).is_some() { rec["kind"] = "pf1".into(); }
+        st.put(&mut rec);
+        let _ = out.send(Out::Rec(rec));
     }
-    sh.sp63.cnt.add(&st.key(), C_SETUP, 1);
-    if let Some(x) = s63.wins.get_mut(&w.id) { x.setup_done = true; }
-    let mut rec = serde_json::json!({"ev": "presend_live_setup", "w": w.id, "mint": b58(&w.mint), "sig": bs58::encode(&sig).into_string(), "tag": seq, "path": a.path, "client": client,
-        "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": deadline, "cu": SETUP_CU, "cu_price": price, "tip": tip_l, "fee": fee_of(SETUP_CU, price) + tip_l,
-        "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "bytes": raw.len(), "kind": kind_s(w)});
-    if sh.pf1.get(w.id).is_some() { rec["kind"] = "pf1".into(); }
-    st.put(&mut rec);
-    let _ = out.send(Out::Rec(rec));
 }
 
 /// the window's kind name as its records say it ("T2" windows: none)
@@ -423,6 +452,13 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     let key = cnt_key(arm, &name, cell);
     // dip63 part 3: THE LEAN INTERLOCK: a window that resolved a lean profile sends nothing while "send_lean_ok" is not true
     if p.shape == Shape::Lean && !lean_ok { skip_w(sh, w, "sp_lean_off"); return; }
+    // dip68 PF2: a "lean_only" window sends nothing until its setup landed (no v3 + marker try); a failed / unseen setup: nothing at all
+    if p.lean_only {
+        match spw.lean.as_ref().map(|c| c.st.load(Ordering::Acquire)) {
+            Some(LEAN_ON) => {}
+            st => { let why = if st == Some(LEAN_OFF) { "sp_lean_failed" } else { "sp_lean_wait" }; skip_w(sh, w, why); sh.pf1.not_sent(w.id, why); return; }
+        }
+    }
     if spw.slot != slot { spw.slot = slot; spw.j = 0; }
     if spw.first.is_none() { spw.first = Some(slot); }
     let j = spw.j;
@@ -465,13 +501,13 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             let lanes = &mut s63.lanes;
             pick(nl, li0, |i| {
                 let Some(r) = lanes.get_mut(&p.lanes[i].lane) else { return Err("sp_no_lane") };
-                reserve_ok(global, &r.bucket, r.path.budget_room(), x.now)?;
+                reserve_ok_at(global, &r.bucket, r.path.budget_room(), x.now, p.reserve)?;
                 take_rate(global, &mut r.bucket, x.now, || r.path.fast_budget())
             })
         };
         let li = match picked {
             Ok(i) => i,
-            Err(why) => { sh.sp63.cnt.add(&key, C_SKIP, 1); skip_w(sh, w, why); continue; }
+            Err(why) => { sh.sp63.cnt.add(&key, C_SKIP, 1); skip_w(sh, w, why); if p1.is_some() { sh.pf1.rate_skip(w.id, why); } continue; }
         };
         if let Some(pb) = s63.pb.get_mut(&(p.name.clone(), p.max_per_sec)) { pb.try_take(x.now); }
         if let Some(m) = &w.mh1 { m.sh.tps.lock().unwrap().try_take(x.now); } else if let Some(b) = &w.bt { b.sh.tps.lock().unwrap().try_take(x.now); }
@@ -624,6 +660,8 @@ impl PsLive {
         let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline);
         self.atas.entry(a.mint).or_insert(Ata { st: AtaSt::Idle, not_before: None, min_slot: a.slot, reads: 0, closes: 0 });
         self.sp63.lean_mints.insert(a.mint, (a.w, st.arm));
+        // dip68 PF2: a PF1 window's profile from its setup (its window end says whether it ran the PF2 recipe)
+        if st.arm == ArmK::Pf1 { self.pf1_setup_sp(a.w, &st.sp); }
         self.sp63.setups.insert(a.sig, Setup { w: a.w, mint: a.mint, arm: st.arm, deadline: a.deadline, fee: fee_of(st.cu_limit, st.cu_price), tip: st.tip, done: false });
         self.sp63.st[0] += 1;
         self.order.push_back((a.deadline, a.sig, Instant::now()));
@@ -662,9 +700,26 @@ impl PsLive {
             // the feed saw it: every fill before it was seen first (one ordered stream): lean now. RPC: once the feed passed its slot
             "ok" if via == "feed" => self.flip63(s.w, *sig, slot, via),
             "ok" => self.sp63.flip.push((s.w, *sig, slot)),
-            _ => { if let Some(c) = cell { c.st.store(LEAN_OFF, Ordering::Release); }
-                   if live { self.line(format!("  PRESEND LIVE SETUP {} w{} {res}: the window's tries stay v3", b58(&s.mint), s.w)); } }
+            _ => {
+                // dip68 PF2: a window whose setup went on 2 lanes keeps its state while its other setup is in flight or landed (one setup per
+                // window, every dip63 profile: never, so exactly as before)
+                if self.setup_other63(s.w, sig, cell.as_ref()) { return; }
+                let lo = live && self.lean_only63(att.sp.as_deref());
+                if let Some(c) = cell { c.st.store(LEAN_OFF, Ordering::Release); }
+                if live { self.line(format!("  PRESEND LIVE SETUP {} w{} {res}: {}", b58(&s.mint), s.w, if lo { "the window sends nothing (lean_only)" } else { "the window's tries stay v3" })); }
+            }
         }
+    }
+
+    /// dip68 PF2: the try's profile (by name in the snapshot in force) is "lean_only" (display only: the lines / the PF2 window end)
+    pub(super) fn lean_only63(&self, st: Option<&SpTry>) -> bool {
+        st.filter(|s| !s.base).is_some_and(|s| self.snap63().file.get(&s.sp).is_some_and(|p| p.lean_only))
+    }
+
+    /// dip68 PF2: another setup of window `w` (not `sig`) is in flight, waits for its flip, or already flipped the window lean
+    fn setup_other63(&self, w: u64, sig: &[u8; 64], cell: Option<&Arc<LeanCell>>) -> bool {
+        cell.is_some_and(|c| c.st.load(Ordering::Acquire) == LEAN_ON) || self.sp63.flip.iter().any(|f| f.0 == w)
+            || self.sp63.setups.iter().any(|(k, x)| x.w == w && k != sig && !x.done)
     }
 
     /// the window's tries turn lean (a filled / ended window: nothing)
@@ -672,6 +727,8 @@ impl PsLive {
         let live = self.wins.get(&w).is_some_and(|x| x.disarmed.is_none() && !x.filled);
         let cell = self.sh.sp63.lean.lock().unwrap_or_else(|e| e.into_inner()).get(&w).cloned();
         if let (true, Some(c)) = (live, cell) {
+            // dip68 PF2: a window already lean (its other setup flipped it): no second flip (one setup per window: never)
+            if c.st.load(Ordering::Acquire) == LEAN_ON { return; }
             c.st.store(LEAN_ON, Ordering::Release);
             self.sp63.st[4] += 1;
             self.rec(serde_json::json!({"ev": "presend_live_setup_flip", "w": w, "sig": bs58::encode(sig).into_string(), "slot": slot, "via": via, "exec_slot": self.sp63.exec_slot,
@@ -742,7 +799,7 @@ impl PsLive {
     }
 
     /// the send snapshot in force (a test's own, else the run's published one)
-    fn snap63(&self) -> Arc<SendState> { self.sh.sp63.over.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(sct::snapshot) }
+    pub(super) fn snap63(&self) -> Arc<SendState> { self.sh.sp63.over.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_else(sct::snapshot) }
 
     /// a fill's record: tx_behind / trig (a profile / A/B try, a window with its own trigger, and EVERY fill once a send profile file
     /// with profiles is loaded or any arm is off base; a run without any keeps dip62s's fill record exactly), the profile's fields, the

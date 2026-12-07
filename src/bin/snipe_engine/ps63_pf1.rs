@@ -19,6 +19,14 @@
 //          The fill's tx_behind is counted against the creator's first sell (the part 2 hook PsLive.sp63.trig).
 // TOKEN OWNERSHIP: the window is in `armed` (T2 / PD7 / re-arm / the reactive buys see the token armed) and a fill's account in `atas`
 //   until the dip19 close path closes it (blocked_ata_open for every other arm).
+// dip68 PF2 (the HONEST LANDING of a live window; new fields of pf1_window_end, nothing else changes): "land" = the window's own tries as
+//   the executed feed saw them land (failed or filled; a setup is not a try), over its ARMED slots (create + 1 .. its last slot / the end)
+//   that the feed has COMPLETED by the end (slots after "judged_to" are not counted: a try still in flight there lands later):
+//   {armed: [lo, hi], judged_to, slots, empty (armed slots without a landed try of ours), landed, per_slot, sent, sent_slots (armed slots
+//   with a try sent), unsent (armed slots without one: the sender's holes), first: the first landed try AFTER the creator's first sell
+//   {slot, idx, tx_behind (same slot: the txs between; else null), slots_after, filled} | null, first_judged (the sell's slot is complete)};
+//   "rate_skip" = the window's copies not sent for rate, by reason; "not_sent" = its other not-sent intents (a lean_only window waiting
+//   for its setup) by reason. A window of a "lean_only" profile writes the line "PF2 WINDOW END ..." (PF2 = PF1 on the PF2 recipe).
 // RECORDS: pf1_decision, pf1_arm {mode paper | live}, pf1_window_end {why: fill | after_sell | max_slots | mode | stopped | ...}, pf1_paper,
 //   pf1_budget, pf1_files; "kind": "pf1" on presend_attempt / _land / _fill / _exit / _close / _realized / _disarm; run_end.pf1; the
 //   status line "PF1 status: ..." every status tick.
@@ -45,6 +53,8 @@ pub struct Sh1 {
     pub open_pos: AtomicU64,
     pub sent: AtomicU64, pub dry: AtomicU64,
     pub skips: Mutex<FxHashMap<&'static str, u64>>,
+    /// dip68 PF2: per live window, its copies not sent for rate / its other not-sent intents by reason (the main loop takes them at the end)
+    wsk: Mutex<FxHashMap<u64, (BTreeMap<&'static str, u64>, BTreeMap<&'static str, u64>)>>,
 }
 impl Sh1 {
     /// the window's PF1 values (None: not a PF1 window; one relaxed load while PF1 has none)
@@ -53,6 +63,21 @@ impl Sh1 {
     pub fn put(&self, id: u64, w: P1W) { let mut g = self.wins.write().unwrap_or_else(|e| e.into_inner()); g.insert(id, w); self.n.store(g.len(), Ordering::Relaxed); }
     pub fn del(&self, id: u64) { let mut g = self.wins.write().unwrap_or_else(|e| e.into_inner()); g.remove(&id); self.n.store(g.len(), Ordering::Relaxed); }
     pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap_or_else(|e| e.into_inner()).entry(why).or_default() += 1; }
+    /// dip68 PF2: a live PF1 window's copy not sent for rate (the lane walk's refusal), by reason (nothing for any other window)
+    pub fn rate_skip(&self, id: u64, why: &'static str) { self.wnote(id, why, true) }
+    /// dip68 PF2: a live PF1 window's intent not sent for another reason (a lean_only window waiting for its setup)
+    pub fn not_sent(&self, id: u64, why: &'static str) { self.wnote(id, why, false) }
+    fn wnote(&self, id: u64, why: &'static str, rate: bool) {
+        if self.get(id).is_none() { return; }
+        let mut g = self.wsk.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() > 256 { g.clear(); }
+        let e = g.entry(id).or_default();
+        *(if rate { &mut e.0 } else { &mut e.1 }).entry(why).or_default() += 1;
+    }
+    /// dip68 PF2: a window's per-window counts (taken at its end)
+    pub fn wsk_take(&self, id: u64) -> (BTreeMap<&'static str, u64>, BTreeMap<&'static str, u64>) {
+        self.wsk.lock().unwrap_or_else(|e| e.into_inner()).remove(&id).unwrap_or_default()
+    }
 }
 
 /// THE RATE RULE of a base PF1 try (pure: unit-tested): room ABOVE the reserve (half the burst) in its lane's bucket and in the global one
@@ -78,7 +103,35 @@ pub fn pick(n: usize, ri0: usize, mut take: impl FnMut(usize) -> std::result::Re
 struct PWin { mint: Pk, en_slot: u64, cap: u64 }
 /// a live window's story (kept after its end for its fill / position)
 #[derive(Clone, Debug)]
-struct Story { payer: Pk, c: u64, raw: f64, size: u64, exit: u64, sell: Option<(u64, u32)>, sent: u64, end: Option<&'static str>, fill: Option<serde_json::Value> }
+struct Story { payer: Pk, c: u64, raw: f64, size: u64, exit: u64, sell: Option<(u64, u32)>, sent: u64, end: Option<&'static str>, fill: Option<serde_json::Value>, l: Land68 }
+
+/// dip68 PF2: a live window's own tries while it is armed: tries sent per send slot, landings (slot, block index, filled), its profile
+#[derive(Clone, Debug, Default)]
+pub struct Land68 { pub sent: BTreeMap<u64, u32>, pub lands: Vec<(u64, Option<u32>, bool)>, pub sp: Option<Arc<str>> }
+/// a window's landings kept at most (a 200-slot window at 64 tries per slot)
+const LANDS_MAX: usize = 16_384;
+
+/// dip68 PF2: THE HONEST LANDING of a window (pure; unit-tested): its armed slots lo..=hi, the executed feed complete through `judged_to`,
+/// the creator's first sell `sell` (slot, index), the landings / sends of Land68 -> pf1_window_end's "land" object
+pub fn land68(l: &Land68, lo: u64, hi: u64, judged_to: u64, sell: Option<(u64, u32)>) -> serde_json::Value {
+    let jhi = hi.min(judged_to);
+    let slots = if jhi >= lo { jhi - lo + 1 } else { 0 };
+    let mut per: BTreeMap<u64, u64> = BTreeMap::new();
+    for (s, _, _) in &l.lands { if (lo..=jhi).contains(s) { *per.entry(*s).or_default() += 1; } }
+    let landed: u64 = per.values().sum();
+    let sent_slots = l.sent.range(lo..=hi.max(lo)).filter(|(_, n)| **n > 0).count() as u64;
+    let armed = if hi >= lo { hi - lo + 1 } else { 0 };
+    // the first landed try after the sell: by (slot, index); a landing without its index (no side channel) counts in a later slot only
+    let first = sell.and_then(|(ss, si)| l.lands.iter().filter(|(s, i, _)| *s > ss || (*s == ss && i.is_some_and(|i| i > si)))
+        .min_by_key(|(s, i, _)| (*s, i.unwrap_or(u32::MAX))).map(|(s, i, f)| {
+            let tb = (*s == ss).then(|| i.map(|i| (i - si - 1) as u64)).flatten();
+            serde_json::json!({"slot": s, "idx": i, "tx_behind": tb, "slots_after": s - ss, "filled": f})
+        }));
+    serde_json::json!({"armed": [lo, hi], "judged_to": judged_to, "slots": slots, "empty": slots - per.len() as u64, "landed": landed,
+        "per_slot": if slots > 0 { ((landed as f64 / slots as f64) * 100.0).round() / 100.0 } else { 0.0 },
+        "sent": l.sent.values().map(|n| *n as u64).sum::<u64>(), "sent_slots": sent_slots, "unsent": armed - sent_slots.min(armed),
+        "first": first, "first_judged": sell.map(|(ss, _)| ss <= judged_to)})
+}
 /// a paper window
 #[derive(Clone, Debug)]
 struct Pap { id: u64, w: Option<u64>, payer: Pk, creator: Pk, cuser: Pk, c: u64, raw: f64, tau: f64, pw: p1::PaperW, size: u64, drop: f64, exit: u64, rule: p1::WinRule }
@@ -308,7 +361,7 @@ impl PsLive {
         let l = &mut self.pf1;
         l.wins.insert(id, PWin { mint, en_slot, cap: en_slot });
         l.by_mint.insert(mint, id);
-        l.ids.insert(id, Story { payer, c: slot, raw, size: k.size, exit: k.exit, sell: None, sent: 0, end: None, fill: None });
+        l.ids.insert(id, Story { payer, c: slot, raw, size: k.size, exit: k.exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default() });
         l.ids_q.push_back(id);
         let mut n = 0;
         while l.ids_q.len() > IDS && n < 64 {
@@ -367,15 +420,49 @@ impl PsLive {
         let why = match why { "expired" => if s.sell.is_some() && w.en_slot < w.cap { "after_sell" } else { "max_slots" }, "filled" => "fill", x => x };
         s.end = Some(why);
         let (sent, sell, c, raw) = (s.sent, s.sell, s.c, s.raw);
+        // dip68 PF2: the window's landing story leaves with its end (a late landing is not the window's any more)
+        let l68 = std::mem::take(&mut s.l);
         *self.pf1.st.ends.entry(why).or_default() += 1;
         let j = serde_json::json!({"create_slot": c, "raw": raw, "last_slot": w.en_slot, "first_sell": sell.map(|x| [x.0, x.1 as u64]), "end": why, "sent": sent});
-        self.rec(serde_json::json!({"ev": "pf1_window_end", "kind": "pf1", "w": id, "mint": b58(&w.mint), "why": why, "create_slot": c, "last_slot": w.en_slot, "slot": self.sh.cur_slot(),
-            "first_sell": sell.map(|x| [x.0, x.1 as u64]), "sent": sent, "t": arbx::feeds::clock::now_ns()}));
+        let cur = self.sh.cur_slot();
+        let mut r = serde_json::json!({"ev": "pf1_window_end", "kind": "pf1", "w": id, "mint": b58(&w.mint), "why": why, "create_slot": c, "last_slot": w.en_slot, "slot": cur,
+            "first_sell": sell.map(|x| [x.0, x.1 as u64]), "sent": sent, "t": arbx::feeds::clock::now_ns()});
+        // dip68 PF2: the honest landing (new fields): the armed slots create + 1 .. the last slot (or the slot now, an earlier end), judged through
+        // the executed feed's last complete slot; the window's rate skips / not-sent intents by reason
+        let (lo, hi) = (p1::WinRule::first(c), w.en_slot.min(cur.max(p1::WinRule::first(c))));
+        let land = land68(&l68, lo, hi, self.sp63.exec_slot.saturating_sub(1), sell);
+        let (rsk, nsent) = self.sh.pf1.wsk_take(id);
+        let pf2 = l68.sp.as_ref().is_some_and(|n| self.snap63().file.get(n).is_some_and(|p| p.lean_only));
+        if pf2 { self.line(pf2_line(id, &w.mint, why, &land, &rsk, l68.sp.as_deref().unwrap_or("?"))); }
+        r["land"] = land;
+        r["rate_skip"] = serde_json::json!(rsk);
+        r["not_sent"] = serde_json::json!(nsent);
+        if let Some(n) = &l68.sp { r["sp"] = (**n).into(); }
+        self.rec(r);
         Some(j)
     }
 
-    /// drain_atts: a registered PF1 try (its own counts)
-    pub(super) fn pf1_att(&mut self, a: &Att) { if let Some(s) = self.pf1.ids.get_mut(&a.w) { s.sent += 1; } }
+    /// drain_atts: a registered PF1 try (its own counts; dip68 PF2: its send slot and profile while the window is armed)
+    pub(super) fn pf1_att(&mut self, a: &Att) {
+        let live = self.pf1.wins.contains_key(&a.w);
+        if let Some(s) = self.pf1.ids.get_mut(&a.w) {
+            s.sent += 1;
+            if live {
+                *s.l.sent.entry(a.slot).or_default() += 1;
+                if s.l.sp.is_none() { if let Some(st) = a.sp.as_ref().filter(|x| !x.base) { s.l.sp = Some(st.sp.clone()); } }
+            }
+        }
+    }
+    /// dip68 PF2: a lean setup of a live PF1 window (pssend63::setup_reg63): its profile, for the window end (a setup is not a try)
+    pub(super) fn pf1_setup_sp(&mut self, w: u64, sp: &Arc<str>) {
+        if !self.pf1.wins.contains_key(&w) { return; }
+        if let Some(s) = self.pf1.ids.get_mut(&w) { if s.l.sp.is_none() { s.l.sp = Some(sp.clone()); } }
+    }
+    /// dip68 PF2: one of a live PF1 window's tries LANDED (on_arrival: failed, `idx` from the feed's side channel; pf1_fill: filled)
+    pub(super) fn pf1_landed(&mut self, w: u64, slot: u64, idx: Option<u64>, filled: bool) {
+        if !self.pf1.wins.contains_key(&w) { return; }
+        if let Some(s) = self.pf1.ids.get_mut(&w) { if s.l.lands.len() < LANDS_MAX { s.l.lands.push((slot, idx.map(|i| i as u32), filled)); } }
+    }
     /// resolve(): a PF1 try's result (the T2 per-path tables never see it)
     pub(super) fn pf1_resolved(&mut self, _att: &Att, res: &str) { if res != "ok" && res != "unseen" { self.pf1.st.failed += 1; } }
     /// a landed FAILED PF1 try's fee / a PF1 window's setup / close fee: PF1's own budgets (never the run's 24 h fee budget)
@@ -391,6 +478,7 @@ impl PsLive {
     /// fill_inner: a PF1 try filled: its counts, its budget, where it landed behind the creator's first sell
     pub(super) fn pf1_fill(&mut self, att: &Att, t: &pl::Trade, fee: u64, window_open: bool) -> Option<serde_json::Value> {
         if !self.pf1_w(att.w) { return None; }
+        self.pf1_landed(att.w, t.s, Some(t.i as u64), true);
         let s = self.pf1.ids.get(&att.w)?.clone();
         let st = &mut self.pf1.st;
         st.fills += 1;
@@ -470,3 +558,20 @@ impl PsLive {
 #[cfg(test)]
 #[path = "dip63_pf1_tests.rs"]
 mod dip63_pf1_tests;
+
+#[cfg(test)]
+#[path = "dip68_pf2_tests.rs"]
+mod dip68_pf2_tests;
+
+/// dip68 PF2: the window-end line of a window on a "lean_only" profile (PF2 = PF1 on the PF2 recipe; display only)
+fn pf2_line(id: u64, mint: &Pk, why: &str, land: &serde_json::Value, rsk: &BTreeMap<&'static str, u64>, sp: &str) -> String {
+    let u = |k: &str| land[k].as_u64().unwrap_or(0);
+    let f = &land["first"];
+    let first = if f.is_null() { match land["first_judged"].as_bool() { None => "no sell".to_string(), Some(true) => "none landed after the sell (judged)".to_string(),
+            Some(false) => "none seen yet (the sell's slot not complete)".to_string() } }
+        else { match f["tx_behind"].as_u64() { Some(t) => format!("{t} tx behind the sell{}", if f["filled"] == true { " (filled)" } else { "" }), None => format!("{} slot(s) after the sell", f["slots_after"]) } };
+    let rs: u64 = rsk.values().sum();
+    format!("  PF2 WINDOW END w{id} {} {why} [{sp}] | armed slots {} (judged) landed {} = {}/slot, empty {} | sent {} in {} of {} slots (holes {}) | first landed after the sell: {first} | rate_skip {rs}{}",
+        b58(mint), u("slots"), u("landed"), land["per_slot"], u("empty"), u("sent"), u("sent_slots"), u("sent_slots") + u("unsent"), u("unsent"),
+        if rsk.is_empty() { String::new() } else { format!(" ({})", rsk.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")) })
+}

@@ -10,9 +10,11 @@
 //        "use": "presend" | "reactive"          absent presend
 //        "shape": "v3" | "lean"                 absent v3 (today's try layout; lean = presend_lean.rs, presend only)
 //        "cu_limit": 20000..400000
-//        "cu_price": {"fixed": N} | {"ladder": {"min": A, "max": B, "levels": 2..32, "dist": "log" | "lin", "top": [PRICE, SHARE]}}
+//        "cu_price": {"fixed": N} | {"ladder": {"min": A, "max": B, "levels": 2..32, "dist": "log" | "lin", "top": [PRICE, SHARE],
+//                                               "order": "cycle" | "alternate"}}   (dip68 PF2: order absent = "cycle", today's)
 //                                               (micro-lamports; presend <= 1,000,000, reactive <= 100,000,000; reactive: fixed only)
-//        "intents": 1..16, "copies": 1..16      k = intents x copies <= 64 tries per armed slot ("k", if given, must equal it)
+//        "intents": 1..64, "copies": 1..16      k = intents x copies <= 64 tries per armed slot ("k", if given, must equal it)
+//                                               (dip68 PF2: intents up to 64 for a 1-copy profile; was 1..16)
 //        "spacing": "even" | "front:N"  or  "front": N     N extra intents in the first armed slot (0..16; (intents + N) x copies <= 64)
 //        "lanes": [{"lane": "<[[send]] name>", "w": 1..1000, "tip": lamports?}, ...]   1..16 distinct enabled lanes; a pre-send profile
 //                                               only "-ps" lanes, a reactive one only reactive lanes; tip >= the lane kind's minimum
@@ -21,10 +23,15 @@
 //        "deadline_slots": 1..4, "max_per_sec": 1..200
 //        "loaded_data_limit": 13 MiB..64 MiB    absent = the run's
 //        "setup_lane": "<lane>"                 the lean shape's setup tx lane; absent "staked-rpc" (checked for lean profiles)
+//        "reserve": 0..1                        dip68 PF2: the share of each bucket's burst (lane, global) and of each lane's [[send]]
+//                                               budget this profile's copies leave to the base windows; absent = 0.5 (today's half)
+//        "lean_only": true | false              dip68 PF2 (lean shape only): no try until the setup landed (never the v3 + marker tries);
+//                                               the setup goes on 2 lanes: setup_lane and the profile's first lane; absent false
 //        "note": "..."}}}
 // The file's id = FNV-1a 64 of its bytes (records and lines carry it as 16 hex digits; the line shows the first 8).
 //
-// Plans: `ladder` (the CU price of each copy in a slot: copy c of intent j takes level (j x copies + c) % levels), `lane_plan`
+// Plans: `ladder` (the CU price of each copy in a slot: copy c of intent j takes level (j x copies + c) % levels; dip68 "alternate":
+// level_ix), `lane_plan`
 // (smooth weighted rotation: over any full cycle of sum(w) copies each lane gets exactly its weight), `ab_cell` (splitmix64(FNV-1a 64) % n of a
 // window id / mint: stable across restarts and builds).
 // =====================================================================================================================
@@ -34,7 +41,8 @@ use std::sync::Arc;
 
 pub const NAME_MAX: usize = 24;
 pub const CU_LIMIT: (u32, u32) = (20_000, 400_000);
-pub const INTENTS_MAX: u32 = 16;
+/// dip68 PF2: 64 (k <= 64 still bounds intents x copies); dip63: 16
+pub const INTENTS_MAX: u32 = 64;
 pub const COPIES_MAX: u32 = 16;
 pub const K_MAX: u32 = 64;
 pub const FRONT_MAX: u32 = 16;
@@ -54,6 +62,34 @@ pub const LOADED: (u32, u32) = (13 << 20, 64 << 20);
 pub const SETUP_LANE_DEF: &str = "staked-rpc";
 /// "base" = the arm's dip62s code path, never a profile name
 pub const BASE: &str = "base";
+/// dip68 PF2: the reserve a profile without "reserve" leaves (today's fixed half)
+pub const RESERVE_DEF: f64 = 0.5;
+
+/// dip68 PF2: the order a ladder's levels are taken in a slot (by the copy's position i = intent x copies + copy)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Order {
+    /// level i % levels (today's)
+    #[default]
+    Cycle,
+    /// even positions walk the bottom half of the levels, odd positions the top half: level_ix
+    Alternate,
+}
+impl Order { pub fn s(self) -> &'static str { match self { Order::Cycle => "cycle", Order::Alternate => "alternate" } } }
+
+/// dip68 PF2: THE LEVEL INDEX of a slot's copy position `i` among `n` levels. Cycle: i % n (today's). Alternate: with lo = ceil(n / 2)
+/// bottom levels (0..lo) and hi = floor(n / 2) top levels (lo..n), an even position takes bottom level (i / 2) % lo and an odd one top
+/// level lo + (i / 2) % hi: 8 levels -> 0, 4, 1, 5, 2, 6, 3, 7, 0, 4, ...; 5 levels -> 0, 3, 1, 4, 2, 3, 0, 4, 1, 3, 2, 4, ... (the middle
+/// level of an odd ladder is in the bottom half). Every 2nd copy of a slot is from the top half. One level (a fixed price): 0
+pub fn level_ix(i: usize, n: usize, order: Order) -> usize {
+    if n == 0 { return 0; }
+    match order {
+        Order::Cycle => i % n,
+        Order::Alternate => {
+            let (lo, hi) = (n - n / 2, n / 2);
+            if hi == 0 { 0 } else if i % 2 == 0 { (i / 2) % lo } else { lo + (i / 2) % hi }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape { V3, Lean }
@@ -90,14 +126,20 @@ pub struct Profile {
     pub max_per_sec: u32,
     pub loaded_data_limit: Option<u32>,
     pub setup_lane: String,
+    /// dip68 PF2: the share of a bucket's burst / a lane budget left for the base windows (None = absent = RESERVE_DEF, today's code path)
+    pub reserve: Option<f64>,
+    /// dip68 PF2: no try until the lean setup landed; the setup on 2 lanes (setup_lanes)
+    pub lean_only: bool,
+    /// dip68 PF2: the ladder's order (Cycle = today's)
+    pub order: Order,
 }
 impl Profile {
     /// tries per armed slot
     pub fn k(&self) -> u32 { self.intents * self.copies }
-    /// the CU price of copy `copy` of intent `intent` (a ladder: level (intent x copies + copy) % levels)
+    /// the CU price of copy `copy` of intent `intent` (a ladder: level (intent x copies + copy) % levels; dip68 "alternate": level_ix)
     pub fn copy_price(&self, intent: u32, copy: u32) -> u64 {
         let lv = levels(&self.cu_price);
-        lv[((intent as usize) * self.copies as usize + copy as usize) % lv.len()]
+        lv[level_ix((intent as usize) * self.copies as usize + copy as usize, lv.len(), self.order)]
     }
     /// dip63 part 4: THE PRICE A COPY IS SIGNED WITH: its ladder level (`copy_price`) + `m` micro-lamports, `m` = the window's running
     /// copy index (0, 1, 2, ... over every copy the window planned, a rate_skip included). Two copies of one window never sign the same
@@ -107,15 +149,29 @@ impl Profile {
     pub fn signed_price(&self, intent: u32, copy: u32, m: u64) -> u64 { self.copy_price(intent, copy).saturating_add(m) }
     /// the highest CU price any copy pays (the lean setup tx's price)
     pub fn top_price(&self) -> u64 { levels(&self.cu_price).last().copied().unwrap_or(0) }
+    /// dip68 PF2: the reserve share in force (absent: today's half)
+    pub fn reserve_f(&self) -> f64 { self.reserve.unwrap_or(RESERVE_DEF) }
+    /// dip68 PF2: the lanes the lean setup goes on, in order: setup_lane; a lean_only profile also its first copy lane (when another one).
+    /// Each is its own signed tx (its own lane's tip): both may land (the creates are idempotent; the second costs a fee)
+    pub fn setup_lanes(&self) -> Vec<&str> {
+        let mut v = vec![self.setup_lane.as_str()];
+        if self.lean_only { if let Some(l) = self.lanes.first().filter(|l| l.lane != self.setup_lane) { v.push(l.lane.as_str()); } }
+        v
+    }
     pub fn json(&self) -> Value {
         let cp = match &self.cu_price {
             CuPrice::Fixed(p) => serde_json::json!({"fixed": p}),
             CuPrice::Ladder { min, max, levels, log, top_price, top_share } =>
                 serde_json::json!({"ladder": {"min": min, "max": max, "levels": levels, "dist": if *log { "log" } else { "lin" }, "top": [top_price, top_share]}}),
         };
-        serde_json::json!({"use": self.use_.s(), "shape": self.shape.s(), "cu_limit": self.cu_limit, "cu_price": cp, "intents": self.intents, "copies": self.copies, "k": self.k(),
+        let mut j = serde_json::json!({"use": self.use_.s(), "shape": self.shape.s(), "cu_limit": self.cu_limit, "cu_price": cp, "intents": self.intents, "copies": self.copies, "k": self.k(),
             "front": self.front, "lanes": self.lanes.iter().map(|l| serde_json::json!({"lane": l.lane, "w": l.w, "tip": l.tip})).collect::<Vec<_>>(),
-            "deadline_slots": self.deadline_slots, "max_per_sec": self.max_per_sec, "loaded_data_limit": self.loaded_data_limit, "setup_lane": self.setup_lane})
+            "deadline_slots": self.deadline_slots, "max_per_sec": self.max_per_sec, "loaded_data_limit": self.loaded_data_limit, "setup_lane": self.setup_lane});
+        // dip68 PF2: only when set (a dip63 profile's json is unchanged)
+        if let Some(r) = self.reserve { j["reserve"] = r.into(); }
+        if self.lean_only { j["lean_only"] = true.into(); }
+        if self.order != Order::Cycle { j["cu_price"]["ladder"]["order"] = self.order.s().into(); }
+        j
     }
 }
 
@@ -188,15 +244,19 @@ pub fn levels(cp: &CuPrice) -> Vec<u64> {
 }
 
 /// the CU prices of `n` copies in a slot, in copy order (copy i = intent j's copy c with i = j x copies + c): level i % levels
-pub fn ladder(cp: &CuPrice, n: usize) -> Vec<u64> {
+pub fn ladder(cp: &CuPrice, n: usize) -> Vec<u64> { ladder_ord(cp, n, Order::Cycle) }
+/// dip68 PF2: as `ladder` in the given order (level_ix)
+pub fn ladder_ord(cp: &CuPrice, n: usize, order: Order) -> Vec<u64> {
     let lv = levels(cp);
-    (0..n).map(|i| lv[i % lv.len()]).collect()
+    (0..n).map(|i| lv[level_ix(i, lv.len(), order)]).collect()
 }
 
 /// the share of a slot's `k` copies at or above `price`
-pub fn share_at_or_above(cp: &CuPrice, k: usize, price: u64) -> f64 {
+pub fn share_at_or_above(cp: &CuPrice, k: usize, price: u64) -> f64 { share_ord(cp, k, price, Order::Cycle) }
+/// dip68 PF2: as `share_at_or_above` in the given order
+pub fn share_ord(cp: &CuPrice, k: usize, price: u64, order: Order) -> f64 {
     if k == 0 { return 0.0; }
-    ladder(cp, k).iter().filter(|p| **p >= price).count() as f64 / k as f64
+    ladder_ord(cp, k, order).iter().filter(|p| **p >= price).count() as f64 / k as f64
 }
 
 /// THE LANE PLAN: `n` copies' lanes (indices into p.lanes) by smooth weighted rotation (each step: every lane gains its weight, the
@@ -244,7 +304,8 @@ pub fn slot_plan(p: &Profile, first: bool, slot_ns: u64) -> Vec<PlanCopy> {
 // ---------------------------------------------------------------------------------------------------------------- parse
 
 const TOP_KEYS: [&str; 3] = ["send_profiles", "profiles", "note"];
-const KEYS: [&str; 16] = ["use", "shape", "cu_limit", "cu_price", "k", "intents", "copies", "spacing", "front", "lanes", "tip", "deadline_slots", "max_per_sec", "loaded_data_limit", "setup_lane", "note"];
+const KEYS: [&str; 18] = ["use", "shape", "cu_limit", "cu_price", "k", "intents", "copies", "spacing", "front", "lanes", "tip", "deadline_slots", "max_per_sec", "loaded_data_limit", "setup_lane", "note",
+    "reserve", "lean_only"];
 
 fn int_in(v: &Value, what: &str, lo: u64, hi: u64) -> Result<u64, String> {
     v.as_u64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| format!("{what}: {v} (an integer {lo}..{hi})"))
@@ -297,8 +358,8 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
     // the CU price
     let pmax = if use_ == Use::Presend { PRICE_MAX_PRESEND } else { PRICE_MAX_REACTIVE };
     let cp = req("cu_price")?.as_object().ok_or("\"cu_price\": {\"fixed\": N} | {\"ladder\": {...}}")?;
-    let cu_price = match (cp.get("fixed"), cp.get("ladder"), cp.len()) {
-        (Some(f), None, 1) => CuPrice::Fixed(int_in(f, "\"cu_price\".fixed", 0, pmax)?),
+    let (cu_price, order) = match (cp.get("fixed"), cp.get("ladder"), cp.len()) {
+        (Some(f), None, 1) => (CuPrice::Fixed(int_in(f, "\"cu_price\".fixed", 0, pmax)?), Order::Cycle),
         (None, Some(l), 1) => {
             if use_ == Use::Reactive { return Err("a reactive profile's \"cu_price\" is {\"fixed\": N} (one signed buy, one price)".into()); }
             ladder_of(l, pmax, k)?
@@ -340,12 +401,22 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
         if !info.enabled { return Err(format!("\"setup_lane\" \"{setup_lane}\" is not enabled in this run's TOML")); }
         if info.bundle() { return Err(format!("\"setup_lane\" \"{setup_lane}\" is a bundle lane (kind {}): the setup is one plain transaction", info.kind)); }
     }
-    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane })
+    // dip68 PF2: the reserve share and the lean-only flag
+    let reserve = match o.get("reserve") {
+        None | Some(Value::Null) => None,
+        Some(x) => Some(x.as_f64().filter(|r| r.is_finite() && (0.0..=1.0).contains(r)).ok_or_else(|| format!("\"reserve\": {x} (a share 0..1 of the burst / budget left for the base windows)"))?),
+    };
+    let lean_only = match o.get("lean_only") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, Some(x) => return Err(format!("\"lean_only\": {x} (true | false)")) };
+    if lean_only && shape != Shape::Lean { return Err("\"lean_only\": true needs \"shape\": \"lean\" (no try before the lean setup landed)".into()); }
+    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane, reserve, lean_only, order })
 }
 
-fn ladder_of(l: &Value, pmax: u64, k: u32) -> Result<CuPrice, String> {
-    let o = l.as_object().ok_or("\"ladder\": {min, max, levels, dist, top}")?;
-    if let Some(x) = o.keys().find(|x| !["min", "max", "levels", "dist", "top"].contains(&x.as_str())) { return Err(format!("\"ladder\": unknown key \"{x}\"")); }
+fn ladder_of(l: &Value, pmax: u64, k: u32) -> Result<(CuPrice, Order), String> {
+    let o = l.as_object().ok_or("\"ladder\": {min, max, levels, dist, top, order}")?;
+    if let Some(x) = o.keys().find(|x| !["min", "max", "levels", "dist", "top", "order"].contains(&x.as_str())) { return Err(format!("\"ladder\": unknown key \"{x}\"")); }
+    // dip68 PF2: the order of the levels in a slot (absent: "cycle", today's)
+    let order = match o.get("order").and_then(Value::as_str) { None if o.get("order").is_none() => Order::Cycle, Some("cycle") => Order::Cycle, Some("alternate") => Order::Alternate,
+        _ => return Err(format!("ladder \"order\": {} (cycle | alternate)", o["order"])) };
     let g = |x: &str| o.get(x).ok_or_else(|| format!("\"ladder\": \"{x}\" is required"));
     let min = int_in(g("min")?, "ladder \"min\"", 0, pmax)?;
     let max = int_in(g("max")?, "ladder \"max\"", 0, pmax)?;
@@ -365,12 +436,12 @@ fn ladder_of(l: &Value, pmax: u64, k: u32) -> Result<CuPrice, String> {
     let cp = CuPrice::Ladder { min, max, levels, log, top_price, top_share };
     let lv = levels_of_checked(&cp)?;
     if top_share > 0.0 {
-        let sh = share_at_or_above(&cp, k as usize, top_price);
+        let sh = share_ord(&cp, k as usize, top_price, order);
         if sh + 1e-9 < top_share {
             return Err(format!("ladder \"top\" [{top_price}, {top_share}]: only {:.3} of a slot's {k} copies are at or above {top_price} (levels {lv:?})", sh));
         }
     }
-    Ok(cp)
+    Ok((cp, order))
 }
 
 /// a ladder's levels, refused when the integer levels are not strictly rising (too many levels for the range)
@@ -448,7 +519,7 @@ mod tests {
         refused(&with("lean12", |p| p["cu_limit"] = 19_999.into()), "\"cu_limit\"");
         refused(&with("lean12", |p| p["cu_limit"] = 400_001.into()), "\"cu_limit\"");
         refused(&with("lean12", |p| p["intents"] = 0.into()), "\"intents\"");
-        refused(&with("lean12", |p| p["intents"] = 17.into()), "\"intents\"");
+        refused(&with("lean12", |p| p["intents"] = 65.into()), "\"intents\"");
         refused(&with("lean12", |p| { p["copies"] = 17.into(); }), "\"copies\"");
         refused(&with("lean12", |p| { p["intents"] = 9.into(); p["copies"] = 8.into(); p.as_object_mut().unwrap().remove("k"); }), "at most 64");
         refused(&with("lean12", |p| p["k"] = 13.into()), "\"k\": 13");
@@ -602,6 +673,86 @@ mod tests {
         let cy = lane_cycle(c);
         assert_eq!(cy.len(), 35);
         for seed in [0u64, 3, 40] { let lp = lane_plan(c, 70, seed); for m in 0..70 { assert_eq!(lp[m], cy[((seed + m as u64) % 35) as usize]); } }
+    }
+
+    /// dip68 PF2: the new keys ("reserve", "lean_only", the ladder's "order", intents past 16 for a 1-copy profile): parsed, refused when bad,
+    /// in the profile's json only when set (a dip63 profile's json has none of them)
+    #[test]
+    fn sendprof_pf2_keys() {
+        let f = parse(EXAMPLE.as_bytes(), &lanes()).unwrap();
+        for n in ["lean12", "carpet36", "react_fast"] {
+            let p = f.get(n).unwrap();
+            assert_eq!((p.reserve, p.lean_only, p.order, p.reserve_f()), (None, false, Order::Cycle, 0.5), "{n}: absent = today's");
+            let j = p.json();
+            assert!(j.get("reserve").is_none() && j.get("lean_only").is_none() && j["cu_price"].get("ladder").is_none_or(|l| l.get("order").is_none()), "{n}: {j}");
+            assert_eq!(p.setup_lanes(), vec!["staked-rpc"], "{n}: one setup lane");
+        }
+        let s = with("carpet36", |p| { p["reserve"] = 0.15.into(); p["lean_only"] = true.into(); p["intents"] = 20.into(); p["copies"] = 1.into(); p["k"] = 20.into();
+            p["cu_price"]["ladder"] = serde_json::json!({"min": 10000, "max": 400000, "levels": 8, "dist": "log", "order": "alternate"}); });
+        let f2 = parse(s.as_bytes(), &lanes()).unwrap();
+        let p = f2.get("carpet36").unwrap();
+        assert_eq!((p.reserve, p.lean_only, p.order, p.intents, p.k(), p.reserve_f()), (Some(0.15), true, Order::Alternate, 20, 20, 0.15));
+        assert_eq!(p.setup_lanes(), vec!["staked-rpc", "flashblock-ps"], "lean_only: the setup lane + the first copy lane");
+        let j = p.json();
+        assert_eq!((j["reserve"].as_f64(), j["lean_only"].as_bool(), j["cu_price"]["ladder"]["order"].as_str()), (Some(0.15), Some(true), Some("alternate")));
+        // "cycle" written out = absent; reserve 0 and 1 are the ends of the range; a lean_only profile whose setup lane is its first lane: one setup
+        let c = parse(with("carpet36", |p| p["cu_price"]["ladder"]["order"] = "cycle".into()).as_bytes(), &lanes()).unwrap();
+        assert_eq!(c.get("carpet36").unwrap().order, Order::Cycle);
+        for r in [0.0, 1.0] { assert!(parse(with("lean12", |p| p["reserve"] = r.into()).as_bytes(), &lanes()).is_ok()); }
+        let one = parse(with("lean12", |p| { p["lean_only"] = true.into(); p["setup_lane"] = "flashblock-ps".into(); }).as_bytes(), &lanes()).unwrap();
+        assert_eq!(one.get("lean12").unwrap().setup_lanes(), vec!["flashblock-ps"]);
+        // refusals
+        refused(&with("lean12", |p| p["reserve"] = 1.5.into()), "\"reserve\"");
+        refused(&with("lean12", |p| p["reserve"] = (-0.1).into()), "\"reserve\"");
+        refused(&with("lean12", |p| p["reserve"] = "half".into()), "\"reserve\"");
+        refused(&with("lean12", |p| p["lean_only"] = "yes".into()), "\"lean_only\"");
+        refused(&with("react_fast", |p| p["lean_only"] = true.into()), "needs \"shape\": \"lean\"");
+        refused(&with("lean12", |p| { p["shape"] = "v3".into(); p["lean_only"] = true.into(); }), "needs \"shape\": \"lean\"");
+        refused(&with("carpet36", |p| p["cu_price"]["ladder"]["order"] = "zigzag".into()), "ladder \"order\"");
+        refused(&with("lean12", |p| { p["intents"] = 65.into(); p.as_object_mut().unwrap().remove("k"); }), "\"intents\"");
+        refused(&with("lean12", |p| { p["intents"] = 33.into(); p["copies"] = 2.into(); p.as_object_mut().unwrap().remove("k"); }), "at most 64");
+        // the top share is checked in the profile's order: 8 levels, 4 copies: cycle = levels 0..3 (none in the top half), alternate = 0, 4, 1, 5
+        let s = with("carpet36", |p| { p["intents"] = 4.into(); p["copies"] = 1.into(); p["k"] = 4.into();
+            p["cu_price"]["ladder"] = serde_json::json!({"min": 10000, "max": 400000, "levels": 8, "dist": "log", "top": [82000, 0.5]}); });
+        refused(&s, "only 0.000");
+        assert!(parse(s.replace("\"top\"", "\"order\":\"alternate\",\"top\"").as_bytes(), &lanes()).is_ok());
+    }
+
+    /// dip68 PF2: THE ALTERNATE ORDER, exactly: even positions walk the bottom half, odd ones the top half (level_ix); a profile's copy prices
+    /// and slot plan follow it; every 2nd copy of a slot is from the top half; "cycle" is today's i % levels
+    #[test]
+    fn sendprof_alternate_order_exact() {
+        let seq = |n: usize, k: usize, o: Order| (0..k).map(|i| level_ix(i, n, o)).collect::<Vec<_>>();
+        assert_eq!(seq(8, 20, Order::Alternate), vec![0, 4, 1, 5, 2, 6, 3, 7, 0, 4, 1, 5, 2, 6, 3, 7, 0, 4, 1, 5]);
+        assert_eq!(seq(8, 20, Order::Cycle), vec![0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3, 4, 5, 6, 7, 0, 1, 2, 3]);
+        assert_eq!(seq(5, 12, Order::Alternate), vec![0, 3, 1, 4, 2, 3, 0, 4, 1, 3, 2, 4], "odd: the middle level in the bottom half");
+        assert_eq!(seq(2, 6, Order::Alternate), vec![0, 1, 0, 1, 0, 1]);
+        assert_eq!(seq(1, 3, Order::Alternate), vec![0, 0, 0], "one level (a fixed price)");
+        assert_eq!(level_ix(7, 0, Order::Alternate), 0);
+        for n in 2..=32usize { for i in 0..200usize {
+            let l = level_ix(i, n, Order::Alternate);
+            assert!(l < n);
+            assert_eq!(l >= n - n / 2, i % 2 == 1, "n {n} i {i}: odd positions top half");
+            assert_eq!(level_ix(i, n, Order::Cycle), i % n);
+        } }
+        // even n: each level exactly once per n positions
+        for n in [2usize, 4, 8, 12, 32] { let mut v = seq(n, n, Order::Alternate); v.sort(); assert_eq!(v, (0..n).collect::<Vec<_>>()); }
+        // the profile: 20 x 1 on ladder A (10k..400k log, 8 levels), alternate
+        let s = with("carpet36", |p| { p["intents"] = 20.into(); p["copies"] = 1.into(); p["k"] = 20.into();
+            p["cu_price"]["ladder"] = serde_json::json!({"min": 10000, "max": 400000, "levels": 8, "dist": "log", "order": "alternate"}); });
+        let f = parse(s.as_bytes(), &lanes()).unwrap();
+        let p = f.get("carpet36").unwrap();
+        let lv = levels(&p.cu_price);
+        assert_eq!(lv, vec![10_000, 16_938, 28_690, 48_596, 82_312, 139_421, 236_153, 400_000], "ladder A");
+        let want: Vec<u64> = [0usize, 4, 1, 5, 2, 6, 3, 7, 0, 4, 1, 5, 2, 6, 3, 7, 0, 4, 1, 5].iter().map(|i| lv[*i]).collect();
+        assert_eq!((0..20u32).map(|j| p.copy_price(j, 0)).collect::<Vec<_>>(), want);
+        assert_eq!((0..20u32).map(|j| p.signed_price(j, 0, 100 + j as u64)).collect::<Vec<_>>(), want.iter().enumerate().map(|(m, x)| x + 100 + m as u64).collect::<Vec<_>>());
+        assert_eq!(slot_plan(p, false, 400_000_000).iter().map(|c| c.price).collect::<Vec<_>>(), want);
+        assert_eq!(slot_plan(p, false, 400_000_000).iter().map(|c| c.at_ns).collect::<Vec<_>>(), (0..20u64).map(|j| j * 20_000_000).collect::<Vec<_>>(), "20 ms apart");
+        assert!((share_ord(&p.cu_price, 20, 82_312, Order::Alternate) - 0.5).abs() < 1e-12 && (share_ord(&p.cu_price, 20, 82_312, Order::Cycle) - 0.4).abs() < 1e-12);
+        assert_eq!(p.top_price(), 400_000, "the setup's price");
+        assert_eq!(ladder_ord(&p.cu_price, 4, Order::Alternate), vec![10_000, 82_312, 16_938, 139_421]);
+        assert_eq!(ladder(&p.cu_price, 4), vec![10_000, 16_938, 28_690, 48_596], "ladder() stays today's order");
     }
 
     #[test]

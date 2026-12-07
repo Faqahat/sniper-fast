@@ -1983,7 +1983,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 // dip63 part 3: a base PF1 try takes a lane only with room ABOVE the T2 / re-arm reserve (lane and global bucket); every lane of the
                 // class's route in order from the planned one
                 match ps63_pf1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; ps63_pf1::rate_ok(&global, &r.bucket, now)?; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
-                    Ok(i) => at(i), Err(why) => { skp(&sh, probe, why); continue; } }
+                    Ok(i) => at(i), Err(why) => { sh.pf1.rate_skip(w.id, why); skp(&sh, probe, why); continue; } } // dip68 PF2: + the window's own rate_skip
             } else if let Some(x) = &w.wf1 {
                 // dip62: a WF1 try the same way (its lanes, room above the reserve in the lane and the global bucket, then its own tps token)
                 match ps62_wf1::pick(rn, rk0, |j| { let r = &mut rs[at(j)]; if !x.sh.lane_ok(&r.path.name) { return Err("wf1_lane"); } ps62_wf1::rate_ok(&global, &r.bucket, now)?;
@@ -3647,6 +3647,7 @@ impl PsLive {
         }
         if pf {
             self.resolve(&att, &res);
+            self.pf1_landed(att.w, a.slot, idx, false); // dip68 PF2: the window's landing (pf1_window_end "land")
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
             self.pf1_fee(fee, a.t_rx);
             return;
