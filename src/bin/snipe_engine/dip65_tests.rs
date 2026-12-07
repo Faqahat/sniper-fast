@@ -272,7 +272,7 @@ fn dip65_held_refused_and_modes_back_and_forth() {
     assert_eq!((c.p.rg65.a, c.p.rg65.held), (Mode::Log, false));
     c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "log""#));
     assert_eq!(c.p.rg65.a, Mode::Live);
-    assert!(c.lines.iter().any(|l| l.contains("dip65: rearm_fleetra \"log\" -> \"live\"") && l.contains("A LIVE") && l.contains("NOT armed")), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l.contains("dip65: rearm_fleetra \"log\" -> \"live\"") && l.contains("FLEETSHIELD (rule A) LIVE") && l.contains("NOT armed")), "{:?}", c.lines);
     // refusals keep the old values: small_floor live (the guard is not built), fgn_min 1, nohist live, a bad launch_fp
     let n0 = c.p.rg65.ctl_errors;
     c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "live", "rearm_fleetra_fgn_min": 1, "rearm_nohist": "live", "rearm_fleetra_launch_fp": "35000/260000""#));
@@ -298,7 +298,7 @@ fn dip65_held_refused_and_modes_back_and_forth() {
     // every key out: rule A off, B off, C off (the status / run_end parts stay: a key was used)
     c.apply("{}");
     assert_eq!((c.p.rg65.a, c.p.rg65.b, c.p.rg65.c, c.p.rg65.core.mints()), (Mode::Off, Mode::Off, Mode::Off, 0));
-    assert!(c.p.rg65_status().contains("DIP65 RUGGUARD A OFF") && c.p.rg65_finish().is_some());
+    assert!(c.p.rg65_status().contains("DIP65 FLEETSHIELD OFF") && c.p.rg65_finish().is_some());
     let _ = std::fs::remove_file(&ctl);
 }
 
@@ -323,9 +323,9 @@ fn dip65_rule_a_log_then_live() {
         (Some(10), Some(true), Some(true), Some(true), Some(true), Some("log"), Some(true)), "{arm}");
     assert_eq!(f["key"], serde_json::json!([50000, "astralane", 1000000]));
     assert!((f["fgp"].as_f64().unwrap() - 5.0).abs() < 1e-6, "{f}");
-    assert_eq!(arm["nohist"], serde_json::json!({"would_skip": null}), "no r5 in this run: null");
+    assert_eq!(arm["nohist"], serde_json::json!({"would_skip": null, "name": "FRESHWHALE"}), "no r5 in this run: null");
     let id1 = arm["w"].as_u64().unwrap();
-    assert!(c.lines.iter().any(|l| l.contains(&format!("PRESEND LIVE REARM FLEET WOULD SKIP (rule A, log) w{id1} {}", b58(&t1.mint))) && l.contains("A1 fleet + A2 launch wallet") && l.contains("armed as usual")), "{:?}", c.lines);
+    assert!(c.lines.iter().any(|l| l.contains(&format!("PRESEND LIVE REARM FLEET WOULD SKIP (FLEETSHIELD, log) w{id1} {}", b58(&t1.mint))) && l.contains("A1 fleet + A2 launch wallet") && l.contains("armed as usual")), "{:?}", c.lines);
     assert_eq!((c.p.rg65.n.arms, c.p.rg65.n.would, c.p.rg65.n.skipped), (1, [0, 0, 1], [0, 0, 0]));
     // its fill would carry the arm's verdict (the window's map)
     let mut rec = serde_json::json!({"ev": "presend_live_fill", "w": id1, "kind": "rearm"});
@@ -342,7 +342,7 @@ fn dip65_rule_a_log_then_live() {
     assert_eq!((sk["kind"].as_str(), sk["mint"].as_str(), sk["fleetra"]["fgn"].as_u64(), sk["fleetra"]["mode"].as_str(), sk["fleetra"]["would_skip"].as_bool(), sk["arm_slot"].as_u64()),
         (Some("rearm"), Some(b58(&t2.mint).as_str()), Some(11), Some("live"), Some(true), Some(2_008)), "{sk}");
     assert!(sk["holders"].as_array().is_some_and(|h| h.len() == 1) && sk["dump"]["seller"].as_str() == Some(b58(&w(0x42)).as_str()));
-    assert_eq!(c.lines.iter().filter(|l| l.contains("PRESEND LIVE REARM FLEET SKIP (rule A, live)") && l.contains(&b58(&t2.mint)) && l.contains("no window")).count(), 1, "{:?}", c.lines);
+    assert_eq!(c.lines.iter().filter(|l| l.contains("PRESEND LIVE REARM FLEET SKIP (FLEETSHIELD, live)") && l.contains(&b58(&t2.mint)) && l.contains("no window")).count(), 1, "{:?}", c.lines);
     // A2 alone (3 fleet wallets): skipped live, leg a2
     let t3 = rug(&mut c, 3, 3_000, (35_000, 260_000), true, 3);
     let sk3 = c.ev("presend_live_skip").into_iter().find(|r| r["why"] == "rearm_fleet_fp" && r["mint"] == b58(&t3.mint).as_str()).expect("A2 skip");
@@ -369,7 +369,7 @@ fn dip65_rule_a_log_then_live() {
     assert!(c.ev("presend_live_skip").iter().filter(|r| r["kind"] == "rearm").all(|r| r.get("fleetra").is_some()));
     // status / run_end / the filter state
     let st = c.p.rg65_status();
-    assert!(st.contains("DIP65 RUGGUARD A LIVE") && st.contains("skipped live A1 0 A2 1 both 1") && st.contains("tip map 300 accounts / 29 families"), "{st}");
+    assert!(st.contains("DIP65 FLEETSHIELD LIVE") && st.contains("skipped live A1 0 A2 1 both 1") && st.contains("tip map 300 accounts / 29 families"), "{st}");
     let fin = c.p.rg65_finish().unwrap();
     assert_eq!((fin["rearm_fleetra"].as_str(), fin["a"]["arms"].as_u64(), fin["a"]["skipped"]["both"].as_u64(), fin["c"]["arms"].as_u64()), (Some("live"), Some(5), Some(1), Some(3)));
     assert_eq!(c.p.fs_map().get("dip65").map(|j| j["rearm_fleetra"].clone()), Some(serde_json::json!("live")));
@@ -389,7 +389,7 @@ fn dip65_rule_b_and_c_records() {
         if let Some(k) = kind { rec["kind"] = k.into(); }
         c.p.rg65_fill(&mut rec, 3, kind == Some("rearm"));
         assert_eq!(rec.get("small_floor").is_some(), want, "{kind:?}");
-        if want { assert_eq!(rec["small_floor"], serde_json::json!({"n": 3, "below": 2, "would_abort": true, "mode": "log"})); }
+        if want { assert_eq!(rec["small_floor"], serde_json::json!({"n": 3, "below": 2, "would_abort": true, "mode": "log", "name": "HOLDFLOOR"})); }
         assert!(rec.get("fleetra").is_none(), "rule A off");
     }
     // a fill without a cascade verdict: nothing; an empty set: n 0
@@ -402,14 +402,14 @@ fn dip65_rule_b_and_c_records() {
     // a failed try's landing with its own verdict
     let mut land = serde_json::json!({"ev": "presend_attempt_land", "w": 5, "res": "ata_exists", "kind": "rearm", "cascade": {"set": [{"w": "x", "sign_pct": 1.0, "land_pct": 0.5, "trig": false}]}});
     c.p.rg65_land(&mut land);
-    assert_eq!(land["small_floor"], serde_json::json!({"n": 1, "below": 1, "would_abort": false, "mode": "log"}));
+    assert_eq!(land["small_floor"], serde_json::json!({"n": 1, "below": 1, "would_abort": false, "mode": "log", "name": "HOLDFLOOR"}));
     assert_eq!((c.p.rg65.n.b_fills, c.p.rg65.n.b_abort, c.p.rg65.n.b_lands), (3, 2, 1));
     // C: the arm record's r5
     for (r5, want) in [(serde_json::json!({"wh_dumps": 0}), serde_json::json!(true)), (serde_json::json!({"wh_dumps": 4}), serde_json::json!(false)), (serde_json::Value::Null, serde_json::Value::Null)] {
         let mut r = serde_json::json!({"ev": "presend_live_arm", "kind": "rearm", "w": 9});
         if !r5.is_null() { r["r5"] = r5; }
         c.p.rg65_arm_rec(&mut r, 9, None);
-        assert_eq!(r["nohist"], serde_json::json!({"would_skip": want}));
+        assert_eq!(r["nohist"], serde_json::json!({"would_skip": want, "name": "FRESHWHALE"}));
         assert!(r.get("fleetra").is_none());
     }
     assert_eq!((c.p.rg65.n.c_arms, c.p.rg65.n.c_would, c.p.rg65.n.c_none), (3, 1, 1));

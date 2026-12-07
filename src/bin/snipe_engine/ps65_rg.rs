@@ -75,10 +75,25 @@ fn mass_of(x: &serde_json::Value) -> Result<Vec<rg::Key>, String> {
     a.iter().map(|k| rg::Key::of_json(k).ok_or_else(|| W.to_string())).collect()
 }
 
+/// dip68 (owner: "new clever names"): the new key names, each an alias of its old key (the old names stay accepted). Both given and different:
+/// the new one wins, the old one is refused aloud
+pub const ALIASES: [(&str, &str); 7] = [("fleetshield", K_A), ("fleetshield_fgn_min", K_FGN), ("fleetshield_launch_fp", K_LFP), ("fleetshield_mass", K_MASS), ("fleetshield_tipmap", K_TIPMAP),
+    ("holdfloor", K_B), ("freshwhale", K_C)];
+/// the display names (lines, records' "name", the monitor)
+pub const NAME_A: &str = "FLEETSHIELD";
+pub const NAME_B: &str = "HOLDFLOOR";
+pub const NAME_C: &str = "FRESHWHALE";
 pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
-    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
-    let o = v.as_object().ok_or("not an object")?;
+    let mut v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let mut e = Vec::new();
+    if let Some(o) = v.as_object_mut() {
+        for (new, old) in ALIASES {
+            let Some(x) = o.get(new).filter(|x| !x.is_null()).cloned() else { continue };
+            if o.get(old).is_some_and(|y| !y.is_null() && *y != x) { e.push((old, format!("\"{old}\": ignored: \"{new}\" (its new name) is given too and wins"))); }
+            o.insert(old.to_string(), x);
+        }
+    }
+    let o = v.as_object().ok_or("not an object")?;
     let a = kv(o, K_A, &mut e, |x| x.as_str().and_then(Mode::parse).ok_or_else(|| "off | log | live".to_string()));
     let fgn = kv(o, K_FGN, &mut e, |x| x.as_u64().filter(|n| (2..=1000).contains(n)).map(|n| n as u32).ok_or_else(|| "an integer 2..1000".to_string()));
     let lfp = kv(o, K_LFP, &mut e, lfp_of);
@@ -184,14 +199,14 @@ impl Rg65 {
     pub fn meaning(&self, was_a: Mode) -> String {
         let lfp = self.p.launch_fp.iter().map(|(a, b)| format!("{a}/{b}")).collect::<Vec<_>>().join(", ");
         let a = match self.a {
-            Mode::Off => "A OFF: nothing tracked".to_string(),
-            m => format!("A {}{}: re-arm arms judged at the arm: A1 FGN >= {} (once-buyers sharing one non-mass (CU price, tip family, tip lamports); {} mass keys) or A2 the dumper's first buy in the create slot at CU price / limit {} -> {}; T2 untouched; tips read from top-level System transfers only (a tip paid through a CPI is invisible before execution: no tip in that fingerprint); tip map {}{}",
+            Mode::Off => "FLEETSHIELD (rule A) OFF: nothing tracked".to_string(),
+            m => format!("FLEETSHIELD (rule A) {}{}: re-arm arms judged at the arm: A1 FGN >= {} (once-buyers sharing one non-mass (CU price, tip family, tip lamports); {} mass keys) or A2 the dumper's first buy in the create slot at CU price / limit {} -> {}; T2 untouched; tips read from top-level System transfers only (a tip paid through a CPI is invisible before execution: no tip in that fingerprint); tip map {}{}",
                 m.s().to_uppercase(), if self.held { " [live HELD]" } else { "" }, self.p.fgn_min, self.p.mass.len(), if lfp.is_empty() { "(none: A2 off)".into() } else { lfp },
                 if m == Mode::Live { "the window is NOT armed (skip rearm_fleet_fp)" } else { "annotated (fleetra), nothing skipped" }, self.tipmap,
                 if was_a == Mode::Off { " | mints created before now are not covered (cov false: never skipped)" } else { "" }),
         };
-        let b = if self.b == Mode::Log { "B LOG: T2 / re-arm fills and landings with a cascade verdict get small_floor {n, below, would_abort} (2+ of the 0.5..3% non-trigger holders under 90% of their signing bag); no transaction changes" } else { "B OFF" };
-        let c = if self.c == Mode::Log { "C LOG: re-arm arm records get nohist {would_skip} (r5.wh_dumps == 0)" } else { "C OFF" };
+        let b = if self.b == Mode::Log { "HOLDFLOOR (rule B) LOG: T2 / re-arm fills and landings with a cascade verdict get small_floor {n, below, would_abort} (2+ of the 0.5..3% non-trigger holders under 90% of their signing bag); no transaction changes" } else { "HOLDFLOOR (rule B) OFF" };
+        let c = if self.c == Mode::Log { "FRESHWHALE (rule C) LOG: re-arm arm records get nohist {would_skip} (r5.wh_dumps == 0)" } else { "FRESHWHALE (rule C) OFF" };
         format!("{a} | {b} | {c}")
     }
 
@@ -311,6 +326,7 @@ impl PsLive {
         let Some(v) = self.rg65_verdict(mint, dumper) else { return };
         self.rg65.n.skip_recs += 1;
         r["fleetra"] = v.json(self.rg65.a.s());
+        r["fleetra"]["name"] = NAME_A.into();
     }
 
     /// THE RE-ARM ARM DECISION (rearm_arm, before the window gets an id): the verdict (A3 learns its group). -> (the verdict, skip now)
@@ -332,7 +348,7 @@ impl PsLive {
         let t = &dump.tr;
         let why: Vec<&str> = [(v.a1, "A1 fleet"), (v.a2, "A2 launch wallet")].iter().filter(|x| x.0).map(|x| x.1).collect();
         self.line(format!("  PRESEND LIVE REARM FLEET {} {}{} | dump {} {:.1}% slot {} | {}: FGN {} key {} ({:.2}% of supply), dumper launch wallet {}, known {} | {}",
-            if live { "SKIP (rule A, live)" } else { "WOULD SKIP (rule A, log)" }, w.map(|w| format!("w{w} ")).unwrap_or_default(), b58(mint), &b58(&t.user)[..8],
+            if live { "SKIP (FLEETSHIELD, live)" } else { "WOULD SKIP (FLEETSHIELD, log)" }, w.map(|w| format!("w{w} ")).unwrap_or_default(), b58(mint), &b58(&t.user)[..8],
             t.tok as f64 / pl::SUPPLY * 100.0, t.s, why.join(" + "), if v.a1_judged { v.fgn.to_string() } else { "unjudged (no tip map)".into() },
             v.key.map_or("-".to_string(), |k| k.json().to_string()), v.fgp, if v.dumper_launch { "yes" } else { "no" }, v.known_n,
             if live { "no window" } else { "armed as usual" }));
@@ -341,7 +357,8 @@ impl PsLive {
     /// the arm record (a window armed): "fleetra" (rule A on) and "nohist" (rule C log); the verdict kept for the window's fill
     pub(super) fn rg65_arm_rec(&mut self, r: &mut serde_json::Value, id: u64, v: Option<&rg::Verdict>) {
         if let Some(v) = v {
-            let j = v.json(self.rg65.a.s());
+            let mut j = v.json(self.rg65.a.s());
+            j["name"] = NAME_A.into();
             r["fleetra"] = j.clone();
             self.rg65.keep(id, j);
         }
@@ -349,7 +366,7 @@ impl PsLive {
             let nh = rg::nohist(&r["r5"]);
             self.rg65.n.c_arms += 1;
             match nh { Some(true) => self.rg65.n.c_would += 1, None => self.rg65.n.c_none += 1, _ => {} }
-            r["nohist"] = serde_json::json!({"would_skip": nh});
+            r["nohist"] = serde_json::json!({"would_skip": nh, "name": NAME_C});
         }
     }
 
@@ -359,7 +376,7 @@ impl PsLive {
         if !(r.get("kind").is_none() || r["kind"] == "rearm") { return None; }
         let (n, below) = rg::small_floor(r.get("cascade")?.get("set")?)?;
         let ab = below >= rg::B_MIN_BELOW;
-        r["small_floor"] = serde_json::json!({"n": n, "below": below, "would_abort": ab, "mode": self.rg65.b.s()});
+        r["small_floor"] = serde_json::json!({"n": n, "below": below, "would_abort": ab, "mode": self.rg65.b.s(), "name": NAME_B});
         Some(ab)
     }
 
@@ -388,7 +405,7 @@ impl PsLive {
         if !r.used { return String::new(); }
         let n = &r.n;
         let tm = match (&r.tips, &r.tip_err) { (Some(t), None) => format!("{} accounts / {} families", t.len(), t.families), (Some(t), Some(e)) => format!("{} accounts (reload failed: {e})", t.len()), (None, e) => format!("NONE ({}): A1 not judged", e.clone().unwrap_or_default()) };
-        format!(" | DIP65 RUGGUARD A {}{}: mints {} wallets {} | arms judged {} would-skip A1 {} A2 {} both {} | skipped live A1 {} A2 {} both {} | not covered {} A1 unjudged {} | tip map {} | B {}: fills {} would_abort {} landings {} would_abort {} | C {}: arms {} would_skip {}{}",
+        format!(" | DIP65 FLEETSHIELD {}{}: mints {} wallets {} | arms judged {} would-skip A1 {} A2 {} both {} | skipped live A1 {} A2 {} both {} | not covered {} A1 unjudged {} | tip map {} | HOLDFLOOR {}: fills {} would_abort {} landings {} would_abort {} | FRESHWHALE {}: arms {} would_skip {}{}",
             r.a.s().to_uppercase(), if r.held { " (live HELD)" } else { "" }, r.core.mints(), r.core.wallets(), n.arms, n.would[0], n.would[1], n.would[2], n.skipped[0], n.skipped[1], n.skipped[2],
             n.uncov, n.unjudged, tm, r.b.s().to_uppercase(), n.b_fills, n.b_abort, n.b_lands, n.b_land_abort, r.c.s().to_uppercase(), n.c_arms, n.c_would,
             if r.ctl_errors > 0 { format!(" (control errors {})", r.ctl_errors) } else { String::new() })

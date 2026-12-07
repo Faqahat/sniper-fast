@@ -95,11 +95,12 @@ fn main() {
     let mut out = Vec::new();
     let mut ci = 0usize;
     let mut cur: i64 = -1;
+    let mut fout = std::io::BufWriter::new(std::fs::File::create(format!("{outp}_fires.jsonl")).unwrap());
     let mut flush = |out: &mut Vec<Out>, wins: &mut HashMap<(Pk, u64), (u64, u64, Vec<u64>, f64)>, pout: &mut std::io::BufWriter<std::fs::File>| {
         for o in out.drain(..) {
             match o {
                 Out::Arm { mint, w, .. } => { let e = wins.entry((mint, w.id)).or_insert((w.lo, w.hi, Vec::new(), 0.0)); e.1 = w.hi; e.3 = w.max_score; }
-                Out::Row { mint, slot, fire: true, .. } => { if let Some(e) = wins.iter_mut().filter(|(k, _)| k.0 == mint).max_by_key(|(k, _)| k.1) { if !e.1.2.contains(&slot) { e.1.2.push(slot); } } }
+                Out::Row { mint, slot, fire: true, .. } => { writeln!(fout, "{}", serde_json::json!({"mint": bs58::encode(mint).into_string(), "slot": slot})).unwrap(); }
                 Out::Paper(p) => { writeln!(pout, "{}", serde_json::json!({"mint": bs58::encode(p.mint).into_string(), "w": p.w, "s": p.s, "i": p.i, "amt": p.amt, "vdrop": p.vdrop,
                     "fills": p.fills, "gross": p.gross, "size": p.size_mean})).unwrap(); }
                 _ => {}
@@ -132,6 +133,6 @@ fn main() {
     let mut v: Vec<_> = wins.into_iter().collect();
     v.sort_by_key(|(k, x)| (x.0, k.1));
     for ((m, id), (lo, hi, fires, ms)) in &v { writeln!(wout, "{}", serde_json::json!({"mint": bs58::encode(m).into_string(), "id": id, "start": lo, "end": hi, "fires": fires, "max_score": ms})).unwrap(); }
-    wout.flush().unwrap(); pout.flush().unwrap();
+    wout.flush().unwrap(); pout.flush().unwrap(); drop(flush); fout.flush().unwrap();
     eprintln!("DONE: rows {} gate {} fires {} windows {} papers {} ({:.1} s)", core.n_rows, core.n_ok, core.n_fires, core.n_windows, core.n_papers, t0.elapsed().as_secs_f64());
 }

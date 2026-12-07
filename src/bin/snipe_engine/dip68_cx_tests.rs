@@ -275,6 +275,7 @@ fn dip68_golden_cx_off_and_log() {
     }).collect())).collect();
     let (d2, n2, ..) = ra_digest(&ps);
     eprintln!("dip68 golden, crowdexit log: {n2} lines after the strip; crowdexit on {cx_fields} records ({aborts} would_abort), {cx_recs} dip68 records out; sha256 {d2}");
-    assert!(cx_fields > 0 && cx_recs > 0, "the verdicts ran");
+    // the harness runs without the true-balance book (no RPC snapshot, no post balances): every T2 / re-arm fill says "no_book"
+    assert!(cx_fields >= fills && cx_recs > 0, "the verdicts ran: {cx_fields} of {fills}");
     assert_eq!(d2, DIP63_GOLDEN_RA, "CROWDEXIT in log must not change any other record");
 }

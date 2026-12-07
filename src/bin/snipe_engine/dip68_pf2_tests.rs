@@ -111,7 +111,11 @@ fn dip68_reserve_rule() {
 #[test]
 fn dip68_profile_file_parses() {
     let f = spf::parse(DIP68.as_bytes(), &run_lanes()).unwrap_or_else(|e| panic!("the dip68 file is refused: {e}"));
-    assert_eq!(f.names(), vec!["carpet36", "lean12", "pf1_base", "pf1e20", "pf1e40"]);
+    assert_eq!(f.names(), vec!["carpet36", "lean12", "mc1cheap", "pf1_base", "pf1e20", "pf1e40"]);
+    // dip68 MC1's cheap option: v3, 12 per slot, CU price 12,000, helius-ps alone with a 5,000-lamport tip (the Helius lane minimum)
+    let m = f.get("mc1cheap").unwrap();
+    assert_eq!((m.shape, m.intents, m.copies, m.deadline_slots, m.max_per_sec), (Shape::V3, 12, 1, 1, 25));
+    assert_eq!(m.lanes.iter().map(|l| (l.lane.as_str(), l.w, l.tip)).collect::<Vec<_>>(), vec![("helius-ps", 1, Some(5_000))]);
     let old = spf::parse(R124.as_bytes(), &run_lanes()).unwrap();
     for n in old.names() { assert_eq!(**f.get(&n).unwrap(), **old.get(&n).unwrap(), "{n}: r124's profile unchanged"); assert_eq!(f.get(&n).unwrap().json(), old.get(&n).unwrap().json()); }
     for (n, k, rate) in [("pf1e20", 20u32, 100u32), ("pf1e40", 40, 200)] {

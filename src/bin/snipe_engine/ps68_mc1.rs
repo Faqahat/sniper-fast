@@ -46,7 +46,9 @@ pub const K_PRE: &str = "mc1_preload";
 pub const K_FILLS: &str = "mc1_max_fills";
 pub const K_FEE: &str = "mc1_fee_cap";
 pub const K_LOSS: &str = "mc1_loss_cap";
-pub const KEYS: [&str; 14] = [K_MODE, K_THR, K_BASE, K_TIERS, K_K, K_MAXW, K_EXIT, K_COOL, K_OVER, K_SEND, K_PRE, K_FILLS, K_FEE, K_LOSS];
+/// the sells' CU price (micro-lamports; absent = the run's sell): the "cheap sells" option (a send-path change the owner switches on)
+pub const K_SELL: &str = "mc1_sell_cu_price";
+pub const KEYS: [&str; 15] = [K_MODE, K_THR, K_BASE, K_TIERS, K_K, K_MAXW, K_EXIT, K_COOL, K_OVER, K_SEND, K_PRE, K_FILLS, K_FEE, K_LOSS, K_SELL];
 pub const PRELOAD_DEF: &str = "/root/dip/mc1_preload.json";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: Duration = Duration::from_secs(60);
@@ -95,15 +97,15 @@ pub fn is_win(id: u64) -> bool { M1_N.load(Ordering::Relaxed) > 0 && M1.read().u
 // ---------------------------------------------------------------------------------------------------------------- the keys
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys { pub thr: f64, pub base: u64, pub tiers: Vec<(f64, f64)>, pub k: u32, pub max_windows: u64, pub exit: u64, pub cool: u64, pub first: bool, pub send: String, pub preload: String,
-    pub max_fills: u64, pub fee_cap: u64, pub loss_cap: u64 }
+    pub max_fills: u64, pub fee_cap: u64, pub loss_cap: u64, pub sell_cu: Option<u64> }
 impl Keys {
     pub fn defaults() -> Keys {
         Keys { thr: 0.7, base: 500_000_000, tiers: vec![(0.045, 1.0), (0.08, 1.5), (0.11, 2.0)], k: 12, max_windows: 1, exit: 1, cool: 2, first: false, send: "base".into(), preload: PRELOAD_DEF.into(),
-            max_fills: 150, fee_cap: 300_000_000, loss_cap: 100_000_000 }
+            max_fills: 150, fee_cap: 300_000_000, loss_cap: 100_000_000, sell_cu: None }
     }
     pub fn json(&self) -> serde_json::Value {
         serde_json::json!({K_THR: self.thr, K_BASE: self.base as f64 / 1e9, K_TIERS: self.tiers.iter().map(|t| [t.0, t.1]).collect::<Vec<_>>(), K_K: self.k, K_MAXW: self.max_windows, K_EXIT: self.exit,
-            K_COOL: self.cool, K_OVER: if self.first { "first" } else { "skip" }, K_SEND: self.send, K_PRE: self.preload, K_FILLS: self.max_fills, K_FEE: self.fee_cap as f64 / 1e9, K_LOSS: self.loss_cap as f64 / 1e9})
+            K_COOL: self.cool, K_OVER: if self.first { "first" } else { "skip" }, K_SEND: self.send, K_PRE: self.preload, K_FILLS: self.max_fills, K_FEE: self.fee_cap as f64 / 1e9, K_LOSS: self.loss_cap as f64 / 1e9, K_SELL: self.sell_cu})
     }
     /// the live tiers: (spend lamports, the price drop of the limit)
     pub fn live_tiers(&self, cap: u64) -> Vec<(u64, f64)> { self.tiers.iter().map(|t| (((self.base as f64 * t.1).round() as u64).min(cap), price_drop(t.0))).collect() }
@@ -135,7 +137,7 @@ fn check(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<(), St
         K_K => i(1, 64), K_MAXW => i(1, 8), K_EXIT => i(1, 40), K_COOL => i(0, 20),
         K_OVER => match x.as_str() { Some("skip") | Some("first") => Ok(()), _ => Err("skip | first (one window per token: no share)".into()) },
         K_SEND | K_PRE => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|_| ()).ok_or_else(|| "a name / path".into()),
-        K_FILLS => i(1, 100_000), K_FEE => f(0.001, 100.0), K_LOSS => f(0.001, 100.0),
+        K_FILLS => i(1, 100_000), K_FEE => f(0.001, 100.0), K_LOSS => f(0.001, 100.0), K_SELL => i(0, 10_000_000),
         _ => Err("unknown".into()),
     }
 }
@@ -160,6 +162,7 @@ fn apply_val(k: &mut Keys, key: &str, x: &serde_json::Value) {
         K_TIERS => k.tiers = x.as_array().unwrap().iter().map(|t| (t[0].as_f64().unwrap(), t[1].as_f64().unwrap())).collect(),
         K_K => k.k = x.as_u64().unwrap() as u32, K_MAXW => k.max_windows = x.as_u64().unwrap(), K_EXIT => k.exit = x.as_u64().unwrap(), K_COOL => k.cool = x.as_u64().unwrap(),
         K_OVER => k.first = x.as_str() == Some("first"), K_SEND => k.send = x.as_str().unwrap().trim().into(), K_PRE => k.preload = x.as_str().unwrap().trim().into(),
+        K_SELL => k.sell_cu = x.as_u64(),
         K_FILLS => k.max_fills = x.as_u64().unwrap(), K_FEE => k.fee_cap = (x.as_f64().unwrap() * 1e9).round() as u64, K_LOSS => k.loss_cap = (x.as_f64().unwrap() * 1e9).round() as u64,
         _ => {}
     }
@@ -497,6 +500,8 @@ impl PsLive {
     pub(super) fn mc68_close(&mut self, sold: bool) { self.mc68.n.closed += 1; if !sold { self.mc68.n.unsold += 1; } self.mc68_pos_sync(); }
     pub(super) fn mc68_rz(&self) -> crossbeam_channel::Sender<(u64, i64)> { self.mc68.rz_tx.clone() }
     pub(super) fn mc68_exit_slots(&self) -> u64 { self.mc68.k.exit }
+    /// an MC1 position's sell recipe: its own CU price when "mc1_sell_cu_price" is set (None: the run's plain sell)
+    pub(super) fn mc68_sell_x(&self, w: u64) -> Option<SellX> { self.mc68_w(w).then_some(self.mc68.k.sell_cu).flatten().map(|p| SellX { keep: 0, cu_price: Some(p), lot: 0 }) }
 
     /// THE BUDGETS (live only): fills / failed-try fees / realized loss of the run -> back to LOG, held
     fn mc68_budget(&mut self) {
@@ -564,3 +569,7 @@ impl PsLive {
 }
 fn n_fills(n: &Cnt) -> u64 { n.fills }
 use std::collections::BTreeMap;
+
+#[cfg(test)]
+#[path = "dip68_mc1_tests.rs"]
+mod dip68_mc1_tests;

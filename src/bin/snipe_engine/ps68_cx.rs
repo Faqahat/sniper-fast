@@ -238,7 +238,7 @@ impl PsLive {
             Kv::Bad => {}
             _ => x.held = false,
         }
-        let no_book = want != M3::Off && self.d43.book.is_none();
+        let no_book = want != M3::Off && self.d43.book.is_none() && !self.cfg.c43.tbal;
         if no_book { refuse.push((K_CX, "needs the true-balance book (--presend-live-tbal on, or --presend-live-cascade on): CROWDEXIT stays off".into())); want = M3::Off; }
         if want == M3::Live && self.cfg.g43.is_some() { refuse.push((K_CX, "live with --presend-live-guard set (its own holder floors): stays log".into())); want = M3::Log; }
         let x = &mut self.cx68;
@@ -396,7 +396,9 @@ impl PsLive {
         if !self.cx68.on() || !self.cx68_kind_ok(att.w) { return; }
         match self.cx68_json(&att.sig, mint) {
             Some((j, ab)) => { self.cx68.n.fills += 1; if ab { self.cx68.n.fills_abort += 1; } rec["crowdexit"] = j; }
-            None => { self.cx68.n.no_set += 1; }
+            // no set at its signing (no true-balance book / no window set yet): said, never a would_abort
+            None => { self.cx68.n.no_set += 1; rec["crowdexit"] = serde_json::json!({"name": NAME, "mode": if self.cx68.is_live() { "live" } else { "log" }, "n": 0, "below": 0, "would_abort": false,
+                "k": self.cx68.p.k, "set": [], "why": if self.d43.book.is_none() { "no_book" } else { "no_set" }}); }
         }
     }
     /// a later try that failed ata_exists (or, live, a try the guard aborted): its verdict at its own position, for its land record
