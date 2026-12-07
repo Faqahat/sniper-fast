@@ -71,6 +71,13 @@ def main():
     p.send("esc", 0.4)
     p.send("3", 0.6)
     check(until(p, lambda s: "ARMS" in s and "money" in s and "P&L over the run" in s and "LIVE" in s and "PAPER" in s), "3: ARMS (list + the T2 view)")
+    rows = [l.split("│")[1] for l in p.text().split("\n") if l.startswith("│") and len(l.split("│")) > 1 and any(g in l.split("│")[1] for g in "●◐○▲")]
+    check(rows and not any(c in r for r in rows for c in "▁▂▃▄▅▆▇█") and any(0x2800 < ord(c) <= 0x28ff for r in rows for c in r),
+          "ARMS: braille money lines (no block bars)")
+    p.send("s", 0.4)
+    check(until(p, lambda s: "ARMS" in s and "paper  money" not in s, 5), "s: money lines off")
+    p.send("s", 0.4)
+    check(until(p, lambda s: "paper  money" in s, 5), "s: money lines on")
     p.send("down", 0.3)
     p.send("down", 0.4)
     check(until(p, lambda s: "▸◐" in s and "PAPER" in s and "paper" in s, 5), "ARMS: down selects a log arm")

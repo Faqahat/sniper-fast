@@ -27,6 +27,7 @@ type V2 struct {
 	rows    map[int]*mon2.TradeRow // the board's trades by trade ID
 	armKey  string                 // TRADES: only this arm's positions (the ARMS tab's enter)
 	armName string
+	noSpark bool // ARMS: the list without its money lines (s)
 }
 
 // NewV2: the page renderer of ctx's run (the same context dipmon v2 loads).

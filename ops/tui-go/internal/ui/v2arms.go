@@ -60,22 +60,22 @@ func (x *V2) modeIcon(a mon2.ArmView) string {
 	return t.Dim.Render(m.g("○", "."))
 }
 
-// spark: a sparkline of a cumulative series over [t0, t1] in n cells.
+// spark: a one-row braille line of a cumulative series over [t0, t1] in n cells (2 x 4 dots a cell), coloured by its
+// current sign (green above 0, red below), a dim dotted zero line where 0 is in range, and a muted trend glyph over the
+// last hour (▲ / ▼ / ▬). No data: a dim placeholder. ASCII: the trend glyph alone.
 func (x *V2) spark(pts []mon2.Pt, t0, t1 int64, n int) string {
 	m := x.m
 	t := m.th
 	if len(pts) == 0 || n <= 0 || t1 <= t0 {
-		return t.Dim.Render(strings.Repeat(m.g("·", "."), max(0, n)))
+		return t.Dim.Render(strings.Repeat(m.g("·", "."), max(0, n)) + "  ")
 	}
-	ticks := []rune("▁▂▃▄▅▆▇█")
-	if m.ascii {
-		ticks = []rune("_.-=+*#%")
-	}
-	vals := make([]float64, n)
+	// the samples: the series' value at the end of each of 2n dot columns
+	ns := 2 * n
+	vals := make([]float64, ns)
 	j, cur := 0, 0.0
 	lo, hi := 0.0, 0.0
-	for i := 0; i < n; i++ {
-		tt := t0 + (t1-t0)*int64(i+1)/int64(n)
+	for i := 0; i < ns; i++ {
+		tt := t0 + (t1-t0)*int64(i+1)/int64(ns)
 		for j < len(pts) && pts[j].T <= tt {
 			cur = pts[j].V
 			j++
@@ -83,16 +83,69 @@ func (x *V2) spark(pts []mon2.Pt, t0, t1 int64, n int) string {
 		vals[i] = cur
 		lo, hi = math.Min(lo, cur), math.Max(hi, cur)
 	}
-	var b strings.Builder
-	for _, v := range vals {
-		k := 0
-		if hi > lo {
-			k = int(math.Round((v - lo) / (hi - lo) * float64(len(ticks)-1)))
-		}
-		b.WriteRune(ticks[max(0, min(len(ticks)-1, k))])
+	last := vals[ns-1]
+	// the trend over the last hour (or the run when shorter)
+	ago := t1 - 3600e9
+	prev, k := 0.0, 0
+	for k < len(pts) && pts[k].T <= ago {
+		prev = pts[k].V
+		k++
 	}
-	return t.Money(int64(vals[n-1]*core.LAM), true, false).Render(b.String())
+	trend := m.g("▬", "=")
+	switch d := last - prev; {
+	case d > 0.0005:
+		trend = m.g("▲", "^")
+	case d < -0.0005:
+		trend = m.g("▼", "v")
+	}
+	if m.ascii {
+		return t.Dim.Render(padRight(core.FS(last, 3), n) + " " + trend)
+	}
+	line := t.Dim
+	switch {
+	case last > 0:
+		line = t.Pos
+	case last < 0:
+		line = t.Neg
+	}
+	yOf := func(v float64) int { // 0 = the top dot row, 3 = the bottom
+		if hi-lo < 1e-12 {
+			return 3
+		}
+		return int(math.Round((hi - v) / (hi - lo) * 3))
+	}
+	zero := -1
+	if lo < 0 && hi > 0 {
+		zero = yOf(0)
+	}
+	bit := [2][4]rune{{0x01, 0x02, 0x04, 0x40}, {0x08, 0x10, 0x20, 0x80}}
+	var b strings.Builder
+	py := -1
+	for c := 0; c < n; c++ {
+		var bits rune
+		for d := 0; d < 2; d++ {
+			y := yOf(vals[2*c+d])
+			if py >= 0 && py != y { // connect to the previous dot column
+				for yy := min(py, y); yy <= max(py, y); yy++ {
+					bits |= bit[d][yy]
+				}
+			}
+			bits |= bit[d][y]
+			py = y
+		}
+		if bits != 0 {
+			b.WriteString(line.Render(string(0x2800 + bits)))
+		} else if zero >= 0 {
+			b.WriteString(t.Dim.Render(string(0x2800 + bit[0][zero])))
+		} else {
+			b.WriteString(" ")
+		}
+	}
+	return b.String() + " " + t.Dim.Render(trend)
 }
+
+// ToggleSpark: the ARMS list's money lines on / off (s).
+func (x *V2) ToggleSpark() { x.noSpark = !x.noSpark }
 
 // Arms: the ARMS tab at w x bh, arm sel selected; listTop is the first list row shown (kept on screen with sel).
 func (x *V2) Arms(w, bh, sel int, listTop *int) (string, int) {
@@ -104,7 +157,7 @@ func (x *V2) Arms(w, bh, sel int, listTop *int) (string, int) {
 	sel = max(0, min(sel, len(x.b.ArmViews)-1))
 	a := x.b.ArmViews[sel]
 	if w >= 120 {
-		lw := max(46, min(58, w*34/100))
+		lw := max(50, min(58, w*34/100))
 		rw := w - lw - 1
 		list, y0 := x.armList(lw, bh, sel, listTop)
 		view := x.armView(a, rw, bh)
@@ -130,8 +183,17 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	*listTop = max(0, min(*listTop, max(0, len(x.b.ArmViews)-rows)))
 	t0 := int64(x.b.NowNS - x.b.Up*1e9)
 	t1 := int64(x.b.NowNS)
-	sw := max(4, min(18, inner-34))
+	sw := max(4, min(14, inner-32)) // the money line: at most 14 cells (+ the trend glyph), never stretched
 	hd := padRight("   arm", 10) + padLeft("live", 9) + padLeft("paper", 9) + "  " + padRight("money", sw)
+	if x.noSpark {
+		sw, hd = 0, padRight("   arm", 10)+padLeft("live", 9)+padLeft("paper", 9)
+	}
+	spark := func(pts []mon2.Pt) string {
+		if sw == 0 {
+			return ""
+		}
+		return x.spark(pts, t0, t1, sw)
+	}
 	ls := []string{t.Lbl.Render(cut(hd, inner))}
 	for i := *listTop; i < len(x.b.ArmViews) && i < *listTop+rows; i++ {
 		a := x.b.ArmViews[i]
@@ -154,14 +216,14 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 			mark = m.g("▸", ">")
 		}
 		name := t.Val.Render(padRight(a.Name, 7))
-		l := x.modeIcon(a) + " " + name + live + paper + "  " + x.spark(pts, t0, t1, sw)
+		l := x.modeIcon(a) + " " + name + live + paper + "  " + spark(pts)
 		if i == sel {
 			st := t.Sel.Background(t.SelBg).Bold(true)
 			if t.Mono {
 				st = st.Reverse(true)
 			}
 			plain := ansi.Strip(name + live + paper + "  ")
-			l = st.Render(mark) + x.modeIcon(a) + st.Render(" "+plain) + x.spark(pts, t0, t1, sw)
+			l = st.Render(mark) + x.modeIcon(a) + st.Render(" "+plain) + spark(pts)
 		} else {
 			l = mark + l
 		}
@@ -338,12 +400,13 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		recH = min(len(rec), 8) + 2
 	}
 	chartH := h - used - budH - recH
-	if chartH < 6 && recH > 4 { // a short screen: fewer recent rows first
-		cut := min(recH-4, 6-chartH)
+	if chartH < 7 && recH > 4 && chartH+recH-4 >= 7 { // a short screen: fewer recent rows, when that makes room for the chart
+		cut := 7 - chartH
 		recH -= cut
 		chartH += cut
 	}
-	if chartH >= 5 {
+	if chartH >= 7 { // at least 3 rows of dots, else no chart
+		chartH = min(chartH, 18)
 		add(x.armChart(a, w, chartH))
 	}
 	if budH > 0 && h-used >= budH {

@@ -225,7 +225,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseClickMsg:
 		mm := msg.Mouse()
-		if mm.Button == tea.MouseLeft && m.tab == tabArms && m.armY > 0 && mm.Y >= m.armY && (m.w < 120 || mm.X < max(46, min(58, m.w*34/100))) {
+		if mm.Button == tea.MouseLeft && m.tab == tabArms && m.armY > 0 && mm.Y >= m.armY && (m.w < 120 || mm.X < max(50, min(58, m.w*34/100))) {
 			if i := m.armTop + mm.Y - m.armY; i >= 0 && i < m.kit.ArmsN() {
 				m.armSel = i
 			}
@@ -300,6 +300,8 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.armSel = 0
 		case "end", "G":
 			m.armSel = max(0, n-1)
+		case "s": // the list's money lines on / off (a font that draws braille badly)
+			m.kit.ToggleSpark()
 		case "enter": // TRADES with this arm's positions
 			if key, name := m.kit.ArmKey(m.armSel); key != "" {
 				m.kit.SetArmFilter(key, name)

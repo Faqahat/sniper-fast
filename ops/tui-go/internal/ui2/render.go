@@ -78,7 +78,7 @@ func (m *Model) footer(w int) string {
 		keys = [][2]string{{"↑/↓", "select"}, {"enter", "details"}, {"o/O", "sort"}, {"f", "filter"}, {"t", "skips"}, {"x", "flagged by"},
 			{"/", "find"}, {"c", "copy"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
 	case m.tab == tabArms:
-		keys = [][2]string{{"↑/↓", "select an arm"}, {"enter", "its trades"}, {"M", "mouse"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
+		keys = [][2]string{{"↑/↓", "select an arm"}, {"enter", "its trades"}, {"s", "money lines"}, {"M", "mouse"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
 	case m.tab == tabLog:
 		keys = [][2]string{{"f", "all/important"}, {"w", "wrap"}, {"↑/↓", "scroll"}, {"end", "follow"}, {"1-6", "tabs"}, {"q", "quit"}}
 	case m.tab == tabNow:

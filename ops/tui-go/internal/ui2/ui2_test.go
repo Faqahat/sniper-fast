@@ -251,4 +251,49 @@ func TestArmsContent(t *testing.T) {
 	if !strings.Contains(n, "MH1 · mayhem") || !strings.Contains(n, "▸◐ MH1") {
 		t.Error("ARMS at 80 columns: no list on top / MH1 view")
 	}
+	// the money lines: braille, at most 14 cells + the trend glyph, never the block characters, at any width
+	for _, w := range []int{60, 80, 150, 200} {
+		s := RenderScreen(ctx, L, o, w, 45, 2, "", false)
+		rows := 0
+		for _, l := range strings.Split(s, "\n") {
+			parts := strings.Split(l, "│")
+			if !strings.HasPrefix(l, "│") || len(parts) < 2 || !strings.ContainsAny(parts[1], "●◐○▲") {
+				continue // the list panel's rows only
+			}
+			rows++
+			if strings.ContainsAny(parts[1], "▁▂▃▄▅▆▇█") {
+				t.Fatalf("%d cols: block sparkline: %q", w, parts[1])
+			}
+			n := 0
+			for _, r := range parts[1] {
+				if r > 0x2800 && r <= 0x28ff {
+					n++
+				}
+			}
+			if n > 14 {
+				t.Fatalf("%d cols: a money line of %d cells: %q", w, n, parts[1])
+			}
+		}
+		if rows < 3 {
+			t.Fatalf("%d cols: %d list rows", w, rows)
+		}
+	}
+}
+
+// s turns the ARMS list's money lines off and on
+func TestArmsSparkToggle(t *testing.T) {
+	ctx, L, o := loaded(t)
+	m := screenModel(ctx, L, o, 150, 45)
+	key(m, "3")
+	if s := ansiStrip(m.render(150, 45)); !strings.Contains(s, "paper  money") {
+		t.Fatal("no money column by default")
+	}
+	key(m, "s")
+	if s := ansiStrip(m.render(150, 45)); strings.Contains(s, "paper  money") {
+		t.Fatal("s: the money column stays")
+	}
+	key(m, "s")
+	if s := ansiStrip(m.render(150, 45)); !strings.Contains(s, "paper  money") {
+		t.Fatal("s again: no money column")
+	}
 }
