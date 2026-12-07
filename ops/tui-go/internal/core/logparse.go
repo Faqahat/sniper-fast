@@ -60,7 +60,8 @@ var (
 var important = []string{"PRESEND LIVE FILL", "PRESEND LIVE EXIT", "PRESEND LIVE REALIZED", "REALIZED mint=", "DIP FIRE",
 	"DIP BUY", "DIP EXIT", "KILL", "SIGNAL", "STOPPED", "END CHECK", "QUIET", "START BALANCE", "DIP LIVE |", "=== DIP DONE",
 	"Error", "panicked", "UNHEALTHY", "UNSOLD", "SELL-FAIL", "SELL-GIVE", "SELL-STUCK", "refused", "DIP PRESEND LIVE",
-	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY", "REGULAR LIVE BUDGET", "LR1 BUDGET", "LR1 PROBE FILLED", "DIP LR1 FIRE", "PF1 BUDGET", "PF1 ARM", "SEND PROFILES REFUSED", "PF1 FILES DO NOT FIT"}
+	"PROFIT LOCK", "PRESEND LIVE PAUSED", "PRESEND LIVE RESUMED", "DIP LIMITS", "DIP REGULAR", "DIP OBSERVATORY", "REGULAR LIVE BUDGET", "LR1 BUDGET", "LR1 PROBE FILLED", "DIP LR1 FIRE", "PF1 BUDGET", "PF1 ARM", "SEND PROFILES REFUSED", "PF1 FILES DO NOT FIT",
+	"SCH BUDGET REACHED", "SCH STAGE-1 STOP", "SCH LEDGER NOT loaded"}
 
 // pyFloat is Python's float() on a regex-matched number ("1.", ".5" ok; "." or "1.2.3" raise).
 func pyFloat(s string) (float64, bool) {
@@ -250,6 +251,9 @@ func (M *Model) logLine(s string) {
 	}
 	S := M.lcur()
 	if (c0 == 'P' || c0 == 'S' || c0 == '=') && M.D52.d63Line(st, M.LogMin) { // dip63 (d63.go)
+		return
+	}
+	if c0 == 'S' && M.D52.d69Line(st) { // dip69 SCH (d69sch.go): its status / budget / ledger lines
 		return
 	}
 	if (c0 == 'P' || c0 == 'L') && M.d62sLine(S, st) { // dip62s

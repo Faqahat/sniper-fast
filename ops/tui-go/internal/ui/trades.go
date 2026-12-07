@@ -174,7 +174,7 @@ func (m *Model) tradeCells(tr *core.Trade, cols []tcol) ([]string, []lipgloss.St
 		case "type", "typ":
 			s, st = typ, tyS
 		case "ty":
-			s, st = map[string]string{"T2": "T2", "RA": "RA", "REG": "RG"}[typ], tyS
+			s, st = map[string]string{"T2": "T2", "RA": "RA", "REG": "RG", "SCH": "SC"}[typ], tyS
 		case "mint":
 			s = core.Short(tr.Mint, c.w)
 		case "size":

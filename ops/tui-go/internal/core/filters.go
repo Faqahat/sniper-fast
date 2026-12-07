@@ -592,11 +592,7 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		*held++
 		x := win[k]
 		if x == nil {
-			kd := "T2"
-			if r.Kind == "rearm" || r.Kind == "RA" {
-				kd = "RA"
-			}
-			x = &fWithWin{kind: kd, t: rawInt(r.T)}
+			x = &fWithWin{kind: F.laneOf(k, r.Kind), t: rawInt(r.T)} // T2 / RA / SCH (dip69)
 			win[k] = x
 			*ord = append(*ord, k)
 		}
@@ -874,17 +870,11 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		x.famWhy = fmt.Sprintf("fam %.1f%% (create-slot %.1f%%, %.0f transfer-fed wallets)", fz(r.Fam), fz(r.CsPct), fz(r.RecvN))
 	case "presend_live_fpnb_window": // dip36 live gate: a window's end with its withheld sends
 		if r.Withheld != nil && *r.Withheld > 0 {
-			k := "T2"
-			if r.Kind != nil && *r.Kind == "rearm" {
-				k = "RA"
-			}
+			k := F.laneOf(FKey{w, r.Mint}, strOrEmpty(r.Kind))
 			F.fpWin = append(F.fpWin, fGateWin{k: FKey{w, r.Mint}, kind: k, withheld: int(*r.Withheld), filled: r.Filled != nil && *r.Filled, t: rawInt(r.T)})
 		}
 		if r.S2Withheld != nil && *r.S2Withheld > 0 { // dip37b: the SKIP-2 gate's windows
-			k := "T2"
-			if r.Kind != nil && *r.Kind == "rearm" {
-				k = "RA"
-			}
+			k := F.laneOf(FKey{w, r.Mint}, strOrEmpty(r.Kind))
 			F.s2Win = append(F.s2Win, fGateWin{k: FKey{w, r.Mint}, kind: k, withheld: int(*r.S2Withheld), filled: r.Filled != nil && *r.Filled, t: rawInt(r.T)})
 		}
 	case "presend_live_fpnb": // dip36: FP-NOBOT's score at the send that decided the fill (stage "fill"; keyed like the arm)
@@ -1478,6 +1468,22 @@ func (F *FiltAcc) paper(w int64, ok bool) (float64, bool) {
 	return *p, true
 }
 
+// laneOf: a gate record's window as T2 / RA / SCH: the record's own "kind" (the engine writes "rearm" or "T2"), an SCH window known from
+// its arm record (dip69: the T2 path's gate records say "T2" for it).
+func (F *FiltAcc) laneOf(k FKey, kind string) string {
+	if F.kind[k] == "sch" {
+		return "SCH"
+	}
+	return laneKind(kind)
+}
+
+func strOrEmpty(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
+}
+
 // winPaper: a live window's paper value (a T2 window: its trigger's shadow row c at the live size; a re-arm window: none), the
 // trigger's key for the unique totals (its sig; "w<N>" without one) and the shadow window's price move.
 func (F *FiltAcc) winPaper(w int64, kind string) (float64, bool, string, *FMove) {
@@ -1536,12 +1542,7 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		R.RealSum += F.real[k]
 	}
 	R.NReal = len(F.real)
-	kindOf := func(k FKey) string {
-		if F.kind[k] == "rearm" {
-			return "RA"
-		}
-		return "T2"
-	}
+	kindOf := func(k FKey) string { return laneKind(F.kind[k]) } // T2 / RA / SCH (dip69)
 	tally := func(row *FiltRow, v float64) {
 		if v > 0 {
 			row.WinN++
@@ -1869,7 +1870,7 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		if row.Type != "LIVE" || row.Blocked == 0 {
 			continue
 		}
-		sc, ra, nf := 0, 0, 0
+		sc, ra, sch, nf := 0, 0, 0, 0
 		for _, it := range R.Items {
 			if !it.Live || it.Filter != row.Key {
 				continue
@@ -1879,11 +1880,17 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				sc++
 			case it.Kind == "RA":
 				ra++
+			case it.Kind == "SCH":
+				sch++
 			default:
 				nf++
 			}
 		}
-		row.Note += fmt.Sprintf("; paper-scored %d/%d (no value: %d re-arm = no shadow, %d T2 shadow never filled)", sc, row.Blocked, ra, nf)
+		row.Note += fmt.Sprintf("; paper-scored %d/%d (no value: %d re-arm = no shadow, %d T2 shadow never filled", sc, row.Blocked, ra, nf)
+		if sch > 0 { // dip69: an SCH window has no shadow either
+			row.Note += fmt.Sprintf(", %d SCH = no shadow", sch)
+		}
+		row.Note += ")"
 	}
 	// LOG rules on the real fills: one row per rule; one list item per fill with every rule that caught it
 	logItem := map[FKey]int{}

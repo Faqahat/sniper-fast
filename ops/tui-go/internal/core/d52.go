@@ -31,7 +31,19 @@ import (
 // ------------------------------------------------------------------------------------------------- kinds
 
 // kindNames: the arm kinds' display names; any other kind shows as its raw string upper-cased.
-var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1"}
+var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1", "sch": "SCH"}
+
+// laneKind: a record's "kind" in the older T2 / RA tables (Filters, skips, v5 fills, dip43 fills): "RA" = the re-arm, "SCH" = the dip69
+// SCH arm (T2's path, never a T2 window: no shadow), any other kind "T2" as before.
+func laneKind(k string) string {
+	switch k {
+	case "rearm", "RA":
+		return "RA"
+	case "sch":
+		return "SCH"
+	}
+	return "T2"
+}
 
 // ctlNames: the display names of control keys that are filters, not arm kinds (dipmon-go-68, the owner's new names: the dip65
 // rug guard's rules A / B / C); any other key shows as its KindName.
@@ -547,6 +559,7 @@ type D52Acc struct {
 	d68      *d68Acc           // dip68: PF2's honest landing (pf1_window_end "land"; nil: none)
 	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
+	d69      *d69Acc           // dip69: SCH's sch_* / presend_sch_* records, its lines and kind "sch" records (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
 	changes  []d52Change       // dip52+ keys' changes (and refusals), the last 12
@@ -704,6 +717,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d68mc1Feed(ev, line) { // dip68 (d68mc1.go): MC1's mc1_* records (consumed); its kind's tries / realized (looked at)
+		return
+	}
+	if D != nil && D.d69Feed(ev, line) { // dip69 (d69sch.go): SCH's sch_* / presend_sch_* records (consumed); its kind's live / control records (looked at)
 		return
 	}
 	if D == nil || len(ev) < 14 || ev[0] != 'p' {
@@ -890,7 +906,10 @@ func (D *D52Acc) ledgerMode(line []byte) {
 			continue
 		}
 		if dk == "dip68" { // dip68 MC1: its keys as one object {"mc1": {"mc1": mode, "mc1_thr": ..}} (d68mc1.go; taken out of m)
-			D.d68Nested(t, m, was[dk])
+			D.ctlNested(t, dk, "mc1", m, was[dk])
+		}
+		if dk == "dip69" { // dip69 SCH: {"sch": {"sch": mode, "sch_size": ..}} (d69sch.go; taken out of m)
+			D.ctlNested(t, dk, "sch", m, was[dk])
 		}
 		for k, v := range m {
 			val := fsVal(v)
@@ -952,6 +971,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d67End(o)    // dip67
 	D.d68cxEnd(o)  // dip68 CROWDEXIT
 	D.d68mc1End(o) // dip68 MC1
+	D.d69End(o)    // dip69 SCH
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1481,7 +1501,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63()}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63() || D.d69 != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1511,6 +1531,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD68())      // dip68
 	add(D.secD68CX())    // dip68
 	add(D.secD68MC1())   // dip68
+	add(D.secD69(v))     // dip69
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

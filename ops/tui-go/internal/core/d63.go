@@ -26,8 +26,8 @@ import (
 	"strings"
 )
 
-// d63Arms: the engine's arms in its order (sendctl ARMS).
-var d63Arms = []string{"t2", "rearm", "pd7", "split", "devx", "hm1", "mh1", "bt", "wf1", "pf1", "regular", "lr1"}
+// d63Arms: the engine's arms in its order (sendctl ARMS; dip69 adds "sch" last).
+var d63Arms = []string{"t2", "rearm", "pd7", "split", "devx", "hm1", "mh1", "bt", "wf1", "pf1", "regular", "lr1", "sch"}
 
 func d63ArmIx(a string) int {
 	for i, x := range d63Arms {
@@ -41,7 +41,7 @@ func d63ArmIx(a string) int {
 // d63Arm: a pre-send record's "kind" -> its arm (pssend63::arm_k: every other kind, T2 included, is T2).
 func d63Arm(kind string) string {
 	switch kind {
-	case "rearm", "split", "devx", "hm1", "mh1", "wf1", "pf1":
+	case "rearm", "split", "devx", "hm1", "mh1", "wf1", "pf1", "sch": // dip69: an SCH window is its own arm (ArmK::Sch, "send_sch")
 		return kind
 	case "predl7", "pd7v6", "pd7v4":
 		return "pd7"

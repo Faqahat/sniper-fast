@@ -1,5 +1,27 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip69 (12-08): dipmon-go-69
+
+- **SCH** (`d69sch.go`, the scheduled-dumper arm, key `sch`; absent without an SCH record / line / key: an older journal's output
+  unchanged). LOG / stage 0: mode (HELD, the budget / stage-1 stop in force, the last refused `sch_*` key), the ledger (wallets, pass the
+  rule, built, days), crossings / candidates (the engine's status), would-arms (per day, by role, by mode), skips by reason (the armed
+  window's kind for `sch_blocked_armed`), would-windows ended by reason, W's >= 50% sell in [a, e] (`w_d50_in_window`, the stage-0
+  metric), W sold after the arm in the window, would-fills, PAPER net at the SCH size and at the run's T2 size (mSOL per would-fill vs
+  the model's 24.8), PAPER by PKT arm day, the STAGE-0 line (would-arms 300-400 / day, W in window >= 55%, paper >= 12.4 mSOL and
+  positive over >= 150 would-fills: ok / no / wait; the engine's `sch_status.stage0` when there, else counted from
+  `presend_sch_would_arm` / `presend_sch_window_end`). LIVE (records tagged `"kind": "sch"`, looked at, never consumed): arms / not armed
+  by reason, open, ends, tries, landings, failed, fills (tx_behind median, <= 30, later slot, W sold before), W / L, REALIZED, failed-try
+  fees (total / today PKT), NET = realized - failed fees, exits, the SCH row of P&L BY ARM KIND (with rent back), the budgets vs the keys
+  (150 fills, 0.3 SOL fees / day, 0.15 SOL loss), the STAGE-1 stop lines (mean < -2 mSOL after 60 fills; median tx_behind > 110 over the
+  last 2 h), budget / stop events, the last 5 SCH trades; run_end.dip69_sch. The engine's `SCH status:` / `SCH BUDGET REACHED` /
+  `SCH STAGE-1 STOP` / `SCH LEDGER` lines stand in when their records are missing; the budget / stop / ledger-refused lines are
+  important log lines. Its nested ledger keys {dip69: {sch: {..}}} go into CONTROL STATE as MC1's (`ctlNested`).
+- SCH fills count in RUN P&L as every pre-send kind (the generic kind rows; tested with a fill, its realized, rent back and a failed
+  try). Kind `sch` is named **SCH** everywhere kinds are listed: P&L BY ARM KIND, the trades' tag (phones `SC`), SEND PROFILES (the
+  engine's 13th arm `sch`), the Filters tab (an SCH window's withheld sends: the engine's gate record says "T2", the arm says sch; no
+  shadow, no paper), the v5 / dip43 fill lists, the skip rows.
+- Build: `OUT=/home/it/sniper-studies/sniper-dip69-build/mon/dipmon-go-69 sh build.sh` (the vendor directory copied from dip68).
+
 ## dip68 (12-07): dipmon-go-68
 
 Three dip68 blocks (each absent without its records / fields / keys; an older journal's figures unchanged) and the owner's new names.

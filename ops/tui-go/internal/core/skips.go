@@ -109,8 +109,8 @@ func (S *SkipAcc) feed(ev, line []byte) {
 		return
 	}
 	rec := skipRec{why: *r.Why, mint: r.Mint, kind: "T2"}
-	if r.Kind != nil && *r.Kind == "rearm" {
-		rec.kind = "RA"
+	if r.Kind != nil {
+		rec.kind = laneKind(*r.Kind) // T2 / RA / SCH (dip69)
 	}
 	var d []string
 	if r.Trig != nil {

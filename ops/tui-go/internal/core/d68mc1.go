@@ -12,7 +12,7 @@ package core
 //   LIVE: presend_attempt kind "mc1" .mc1 {first_slot, tier, drop, size}; mc1_try_land {w, n, res, tier, ...}; mc1_fill {w, mint, sol_in,
 //         mc1 {tier, spend, cw, ...}}; presend_live_realized kind "mc1" (joined by "w"); mc1_exit {w, why}; mc1_live_end {w, cw, why, sent,
 //         land {slots, landed, empty, ...}}; mc1_budget {why, what}; run_end.dip68_mc1
-//   presend_live_ledger_mode {dip68: {mc1: {mc1: mode, mc1_*: ..}}, was: {dip68: {mc1: {..}}}}: flattened into D.ctl (d68Nested)
+//   presend_live_ledger_mode {dip68: {mc1: {mc1: mode, mc1_*: ..}}, was: {dip68: {mc1: {..}}}}: flattened into D.ctl (ctlNested)
 // The STAGE 0 pass line of the study's SPEC (section 4: shadow value per fill >= 50% of PAPER over >= 500 would-fills) is a reading aid:
 // the monitor shows the PAPER side and the count; the shadow side is the study's.
 
@@ -246,30 +246,31 @@ func (D *D52Acc) d68mc1End(o map[string]any) {
 	}
 }
 
-// d68Nested: a dip68 ledger-mode record's nested MC1 keys {"mc1": {"mc1": mode, "mc1_thr": ..}} into D.ctl, taken out of m: the mode
-// always, every other key when it differs from the record's "was" (the engine writes the whole key set on each change).
-func (D *D52Acc) d68Nested(t int64, m map[string]json.RawMessage, was map[string]json.RawMessage) {
-	raw, ok := m["mc1"]
+// ctlNested: a ledger-mode record's nested keys of one module (dip68 MC1 {"mc1": {"mc1": mode, "mc1_thr": ..}}, dip69 SCH {"sch": {"sch":
+// mode, "sch_size": ..}}) into D.ctl, taken out of m: the mode (= the module's own key) always, every other key when it differs from the
+// record's "was" (the engine writes the whole key set on each change). src: the record's dipNN key.
+func (D *D52Acc) ctlNested(t int64, src, mod string, m map[string]json.RawMessage, was map[string]json.RawMessage) {
+	raw, ok := m[mod]
 	if !ok {
 		return
 	}
 	var in map[string]json.RawMessage
 	if json.Unmarshal(raw, &in) != nil {
-		return // a plain "mc1" value: the generic path
+		return // a plain value: the generic path
 	}
-	delete(m, "mc1")
+	delete(m, mod)
 	var w map[string]json.RawMessage
-	_ = json.Unmarshal(was["mc1"], &w)
+	_ = json.Unmarshal(was[mod], &w)
 	for k, v := range in {
 		now := fsVal(v)
 		old, had := "", false
 		if x, ok := w[k]; ok {
 			old, had = fsVal(x), true
 		}
-		if k != "mc1" && had && old == now {
+		if k != mod && had && old == now {
 			continue
 		}
-		D.ctl[k] = d52Ctl{Val: now, Src: "dip68", T: t}
+		D.ctl[k] = d52Ctl{Val: now, Src: src, T: t}
 		if !had || old != now {
 			D.change(d52Change{T: t, Key: k, Was: old, Now: now})
 		}

@@ -578,10 +578,7 @@ func (A *V5Acc) feed(ev, line []byte) {
 		mint := mStr(o, "mint")
 		f := A.fills[w]
 		if f == nil {
-			f = &V5Fill{W: w, Mint: mint, Kind: "T2", T: tOfAny(o)}
-			if mStr(o, "kind") == "rearm" {
-				f.Kind = "RA"
-			}
+			f = &V5Fill{W: w, Mint: mint, Kind: laneKind(mStr(o, "kind")), T: tOfAny(o)} // T2 / RA / SCH (dip69)
 			sp, ok := mNum(o, "spend")
 			if !ok || sp == 0 {
 				sp, _ = mNum(o, "sol_in")

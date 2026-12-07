@@ -350,10 +350,7 @@ func (D *D43Acc) feed(ev, line []byte) {
 		if D.fillKey[k] != nil { // a later fill of the same position (a merged buy): the first decided it
 			return
 		}
-		f := &D43Fill{W: k.W, Mint: k.Mint, Sig: mStr(o, "sig"), Kind: "T2", Floors: -1}
-		if mStr(o, "kind") == "rearm" {
-			f.Kind = "RA"
-		}
+		f := &D43Fill{W: k.W, Mint: k.Mint, Sig: mStr(o, "sig"), Kind: laneKind(mStr(o, "kind")), Floors: -1} // T2 / RA / SCH (dip69)
 		dip43 := false
 		if t := D.tries[f.Sig]; t != nil {
 			f.Arm, f.CurveHi, f.BandWould, f.Floors, f.FloorReason = t.arm, t.curveHi, t.would, t.floors, t.reason
