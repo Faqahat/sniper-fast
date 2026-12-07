@@ -459,7 +459,7 @@ fn dip65_golden_log_changes_no_decision() {
 }
 
 /// a compact JSON object's TOP-LEVEL key and its value cut out of the text (the comma before or after it too); None: not there
-fn cut_key(j: &str, key: &str) -> Option<String> {
+pub(super) fn cut_key(j: &str, key: &str) -> Option<String> {
     let b = j.as_bytes();
     let pat = format!("\"{key}\":");
     let (mut depth, mut in_str, mut esc) = (0i32, false, false);

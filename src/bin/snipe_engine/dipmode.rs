@@ -601,7 +601,11 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     // dip43 C2: the snipe-guard program checked on chain by simulation before any try (fail closed; nothing with the guard off)
     if let Some(g) = ps_live_cfg.as_ref().and_then(|c| c.g43.as_ref()) { pslive::ps43_guard::verify(rpc, key, user, g).await.context("--presend-live-guard")?; }
     let mut pslive: Option<pslive::PsLive> = match ps_live_cfg {
-        Some(c) => { let mut p = pslive::PsLive::start(c, key_arc.clone(), user, rpc, path, &log, mtx.clone(), allow_holder, &cohort)?; p.fleet_feeds(&feed_names); Some(p) }
+        Some(c) => {
+            // dip67 GRAD-DUMP: the executed feed whose endpoint GD's own PumpSwap stream borrows (used only once "gd" leaves off)
+            if let Some(f) = probe.feeds.iter().find(|f| f.enabled && f.kind == config::FeedKind::YellowstoneTx) { let _ = pslive::gd67::GD_FEED.set(f.clone()); }
+            let mut p = pslive::PsLive::start(c, key_arc.clone(), user, rpc, path, &log, mtx.clone(), allow_holder, &cohort)?; p.fleet_feeds(&feed_names); Some(p)
+        }
         None => None,
     };
     // dip62r: the regular arm's hot keys (the ledger control file; nothing until a regular key is in it; they act only in a run started

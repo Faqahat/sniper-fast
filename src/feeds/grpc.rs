@@ -660,6 +660,52 @@ pub async fn feed_once(f: &Feed, sink: &(dyn Fn(Item) -> bool + Send + Sync), re
     }
 }
 
+/// dip67 GRAD-DUMP: one PumpSwap transaction as GD's own feed thread takes it (its own subscription, never the engine's feeds: off
+/// until GD's mode first leaves "off"). `evs`: the payloads PumpSwap emitted through its event self-CPI (inner instructions of the
+/// PumpSwap program whose data starts with Anchor's event tag; the tag cut off: the event discriminator first, as the collector's "ev").
+/// `keys` only for a tx with a CreatePool event (the engine reads the pool's base vault from them)
+#[derive(Clone, Debug, PartialEq)]
+pub struct GdTx { pub slot: u64, pub idx: u64, pub t: u64, pub sig: [u8; 64], pub signer: Pk, pub ok: bool, pub err: Option<u32>, pub err_ix: Option<u8>, pub fee: u64, pub evs: Vec<Vec<u8>>, pub pump: bool, pub keys: Vec<Pk> }
+
+/// one Yellowstone transaction update -> GdTx (None: no PumpSwap event and not failed). Pure: unit-tested
+pub fn gd_tx(u: UpdateTx, t: u64) -> Option<GdTx> {
+    let info = u.transaction?;
+    let msg = info.transaction.as_ref()?.message.as_ref()?;
+    let meta = info.meta.as_ref()?;
+    let all: Vec<Pk> = msg.account_keys.iter().chain(meta.loaded_writable_addresses.iter()).chain(meta.loaded_readonly_addresses.iter())
+        .map(|k| <[u8; 32]>::try_from(k.as_slice()).unwrap_or([0u8; 32])).collect();
+    let pamm = *crate::gd::PUMPSWAP;
+    let pi = all.iter().position(|k| *k == pamm)? as u32;
+    let mut evs = Vec::new();
+    for g in &meta.inner_instructions {
+        for ix in &g.instructions {
+            if ix.program_id_index == pi && ix.data.len() > 16 && ix.data[..8] == crate::gd::EV_CPI { evs.push(ix.data[8..].to_vec()); }
+        }
+    }
+    let ok = meta.err.is_none();
+    if evs.is_empty() && ok { return None; }
+    let sig: [u8; 64] = info.signature.as_slice().try_into().ok()?;
+    let create = evs.iter().any(|e| e.len() >= 8 && e[..8] == crate::gd::EV_CREATE_POOL);
+    Some(GdTx { slot: u.slot, idx: info.index, t, sig, signer: *all.first()?, ok, err: meta.err.as_ref().and_then(|e| crate::feeds::custom_code(&e.err)),
+        err_ix: meta.err.as_ref().and_then(|e| (e.err.get(0..4) == Some(&8u32.to_le_bytes()[..])).then(|| e.err.get(4).copied()).flatten()), fee: meta.fee, evs,
+        pump: all.contains(&*crate::gd::PUMP), keys: if create { all } else { Vec::new() } })
+}
+
+/// dip67: GD's own transaction stream (successful and failed txs naming `include`, processed commitment): every update through
+/// `gd_tx` into `sink` (false: stop). The caller reconnects
+pub async fn gd_once(url: &str, token: Option<&str>, header: Option<&str>, include: Vec<String>, sink: &mut (dyn FnMut(GdTx) -> bool + Send)) -> Result<()> {
+    let mut grpc = tonic::client::Grpc::new(channel(url).await?).max_decoding_message_size(256 * 1024 * 1024);
+    grpc.ready().await.context("service not ready")?;
+    let filter = FilterTx { vote: Some(false), failed: None, account_include: include, ..Default::default() };
+    let first = SubscribeRequest { transactions: HashMap::from([("gd".to_string(), filter)]), commitment: Some(0), ..Default::default() };
+    let ping = SubscribeRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
+    bidi(&mut grpc, "/geyser.Geyser/Subscribe", first, ping, token, header, |m: SubscribeUpdate| {
+        let t = now_ns();
+        let Some(u) = m.transaction else { return true };
+        match gd_tx(u, t) { Some(x) => sink(x), None => true }
+    }).await
+}
+
 /// What the state stream subscribes to besides the accounts (WP-03 items 6, 7)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StateSubs {

@@ -415,6 +415,9 @@ pub mod ps63_pf1;
 // until a dip65 key is in the ledger control file
 #[path = "ps65_rg.rs"]
 pub mod ps65_rg;
+// dip67 GRAD-DUMP: the PumpSwap pool arm (its keys, its own feed thread, its sends; src/gd.rs is the pure part)
+#[path = "gd67.rs"]
+pub mod gd67;
 /// dip55 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55FLAGS: [&str; 16] = ["--presend-live-mh1-live-allow", "--presend-live-mh1-size-sol", "--presend-live-mh1-k", "--presend-live-mh1-max-windows", "--presend-live-mh1-max-positions",
     "--presend-live-mh1-max-per-sec", "--presend-live-mh1-max-fills", "--presend-live-mh1-fee-budget-sol", "--presend-live-mh1-loss-cap-sol", "--presend-live-mh1-minutes", "--presend-live-mh1-cu-limit",
@@ -3126,6 +3129,8 @@ pub struct PsLive {
     pf1: ps63_pf1::Pf1,
     /// dip65 the rug guard (its keys, rule A's state, the counters; nothing until a dip65 key is in the control file)
     rg65: ps65_rg::Rg65,
+    /// dip67 GRAD-DUMP (nothing while "gd" was never in the control file)
+    pub(crate) gd67: gd67::Gd67,
 }
 
 impl PsLive {
@@ -3381,7 +3386,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3439,6 +3444,7 @@ impl PsLive {
         p.pf1_start();
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
+        p.gd67_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3544,13 +3550,13 @@ impl PsLive {
     pub fn idle(&self) -> bool {
         // after a stop the sender must have left its loop (an attempt built at that moment is still registered and watched)
         (self.stopped.is_none() || self.sh.exited.load(Ordering::SeqCst)) && self.arx.is_empty() && self.pos.is_empty() && self.checks == 0
-            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent)
+            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle()
     }
 
     /// the run may end: idle, or no pre-send position open and `grace` since the stop. dip15 fix: AMS run 17 (10-25) sent 3,429
     /// attempts, resolved 3,420 and never went idle, so the engine never exited; finish() resolves what is left as unseen
     pub fn can_end(&self, grace: Duration) -> bool {
-        self.idle() || (self.pos.is_empty() && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
+        self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
     }
 
     /// which idle() condition still holds the run (the forced end's log line)
@@ -3559,6 +3565,7 @@ impl PsLive {
         if !(self.stopped.is_none() || self.sh.exited.load(Ordering::SeqCst)) { v.push("sender thread still in its loop".into()); }
         if !self.arx.is_empty() { v.push("attempt registrations queued".into()); }
         if !self.pos.is_empty() { v.push(format!("{} position(s) open", self.pos.len())); }
+        if !self.gd67.idle() { v.push(format!("GD: {} position(s) open, {} send(s) unresolved", self.gd67.pos.len(), self.gd67.pend.values().filter(|c| !c.done).count())); }
         if self.checks != 0 { v.push(format!("{} token-account check(s) pending", self.checks)); }
         let un = self.atts.values().filter(|x| !x.1).count();
         if un > 0 { v.push(format!("{un} attempt(s) unresolved")); }
@@ -3571,6 +3578,8 @@ impl PsLive {
 
     /// every executed or unexecuted arrival, before its pump events: our failed attempts (no pump event, so no ExecInfo)
     pub fn on_arrival(&mut self, a: &arbx::feeds::Arrival, slot_now: u64) {
+        // dip67 GRAD-DUMP: its own feed's transactions first (a try_recv; nothing with GD off)
+        if self.gd67.rx.is_some() { self.gd67_drain(slot_now); }
         // dip45 (log-only): the slot clock and the fleet-shape test, every feed (nothing with it off)
         if let Some(h) = self.fleet.as_mut().and_then(|f| f.arrival(a)) { if self.cfg.rearm_fleet.is_some() { self.rf47_hit(h.0, h.1, h.2); } }
         // dip53 MH1 (log only): the agent's tx first seen before execution (nothing without the flag)
@@ -3818,6 +3827,8 @@ impl PsLive {
         self.tm62_exec(a, x);
         // dip65 RULE A: this tx's creates and trades into its state, before anything arms on it (nothing with rule A off)
         self.rg65_exec(a, x);
+        // dip67 GRAD-DUMP: this tx's curve trades into the fleet bags; GD's feed drained (nothing with GD off)
+        self.gd67_exec(a, x);
         // dip49 RIVAL GATE: a followed token's creator age, looked up once (nothing with the gate off)
         if self.rg49.is_some() && !x.mayhem {
             // dip49c: the create tx's fee payer (the creator's fallback when the creator never signed)
@@ -5204,6 +5215,8 @@ impl PsLive {
         if self.pf1.c.ctl.is_some() { self.pf1_tick(slot_now); }
         // dip65: the rug guard's control file / tip map / state sweep (nothing without a control file)
         if self.rg65.ctl.is_some() { self.rg65_tick(slot_now); }
+        // dip67: GRAD-DUMP's control file / feed / slot clock / exits / status (nothing without a control file)
+        if self.gd67.ctl.is_some() { self.gd67_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
         if self.bd.is_some() { self.bd_tick(slot_now); }
         // dip41: the dumper ledger's prunes and its state (nothing with it off)
@@ -5947,6 +5960,7 @@ impl PsLive {
         if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
         // dip65: the rug guard's totals (only once a dip65 key was in the control file)
         if let Some(j) = self.rg65_finish() { fin["dip65"] = j; }
+        if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
         // dip62m: only with a SPLIT / DEVX list flag
         if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
         // dip62n: the HM1 kind (only with its preload flag)
@@ -6141,7 +6155,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6182,6 +6196,7 @@ impl PsLive {
         p.pf1_start();
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
+        p.gd67_start();
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0

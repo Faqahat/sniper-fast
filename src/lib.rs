@@ -80,6 +80,8 @@ pub mod bt;
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)
 pub mod fpnb;
+// dip67 GRAD-DUMP: PumpSwap events, pool math, buy / sell builders, the fleet bags, the trigger and its paper (pure)
+pub mod gd;
 pub mod probe;
 pub mod proglog;
 pub mod provenance;
