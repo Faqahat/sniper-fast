@@ -211,7 +211,8 @@ impl PsLive {
         let Ok(c) = got else { return };
         let first = !self.cx68.first_done;
         self.cx68.first_done = true;
-        if c.any { self.cx68.used = true; }
+        // silent until the mode first leaves off (or a value is refused): "crowdexit": "off" alone = dip67 byte for byte
+        if c.any && (matches!(c.mode, Kv::Val(M3::Log) | Kv::Val(M3::Live)) || !c.errs.is_empty()) { self.cx68.used = true; }
         if !self.cx68.used { return; }
         for (k, e) in c.errs.clone() {
             self.cx68.ctl_errors += 1;
@@ -440,3 +441,25 @@ impl PsLive {
             "ctl_changes": x.ctl_changes, "ctl_errors": x.ctl_errors}))
     }
 }
+
+#[cfg(test)]
+impl PsLive {
+    /// tests: a bare main-loop window `id` on `mint` (trigger `whale`), armed
+    pub(super) fn test_win(&mut self, id: u64, mint: Pk, whale: Pk) {
+        self.wins.insert(id, Win { id, mint, whale, trig_slot: 0, en_slot: 0, armed_at: Instant::now(), stop_at: None, sent: 0, resolved: 0, unseen: 0, last_deadline: 0,
+            disarmed: None, filled: false, checked: false, quiet: 0, qj: None, qkey: None, q_others: None, dl: None, excl: Vec::new() });
+        self.armed.insert(mint, id);
+    }
+}
+#[cfg(test)]
+impl Att {
+    /// tests: a bare try of window `w`
+    pub(super) fn test(w: u64, mint: Pk, sig: [u8; 64]) -> Att {
+        Att { sp: None, w, n: 1, mint, sig, tag: 0, path: "test".into(), client: String::new(), slot: 0, deadline: 0, lim: 0.0, min_out: 0, p_sign: 0.0, sign_pos: (0, 0, 0), t_send: 0,
+            roles: Default::default(), tip: 0, wst: "dry", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }
+    }
+}
+
+#[cfg(test)]
+#[path = "dip68_cx_tests.rs"]
+mod dip68_cx_tests;

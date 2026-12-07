@@ -234,7 +234,10 @@ impl Snd63 {
         if let Some(x) = self.wins.get(&w.id) { return x.lean.is_some() && !x.setup_done; }
         // dip63 part 3: a live PF1 window (its values by id: SWin has no PF1 field) -> ArmK::Pf1
         let arm = if sh.pf1.get(w.id).is_some() { Some(ArmK::Pf1) } else { arm_k(w) };
+        // dip68: an MC1 window takes the profile "mc1_send" names (base: none), not send_pf1's
+        let m1 = ps68_mc1::send_of(w.id);
         let (prof, cell) = match arm {
+            _ if m1.is_some() => (if self.pin { None } else { m1.flatten().and_then(|n| self.snap.file.get(&n).cloned()) }, None),
             Some(a) if !self.pin => {
                 let k = w.id.to_le_bytes();
                 match sct::resolve(&self.snap, a, &k) { Some((p, c)) => (Some(p), c), None => (None, sct::cell_of(&self.snap, a, &k)) }
@@ -555,7 +558,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t1c) as f64 / 1e3, "write_us": (t2 - t1) as f64 / 1e3,
             "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len()});
         kind_rec(&mut rec, w, slot, deadline, x.lead61, x.p61_i);
-        if let Some(p) = p1 { rec["kind"] = "pf1".into(); rec["pf1"] = serde_json::json!({"first_slot": p.lo, "drop": p.drop, "size": w.spend}); }
+        if let Some(t) = ps68_mc1::tier_of(w.id, w.n).filter(|_| p1.is_some()) { rec["kind"] = "mc1".into(); rec["mc1"] = serde_json::json!({"first_slot": p1.map(|p| p.lo), "tier": t.i, "drop": t.drop, "size": w.spend}); }
+        else if let Some(p) = p1 { rec["kind"] = "pf1".into(); rec["pf1"] = serde_json::json!({"first_slot": p.lo, "drop": p.drop, "size": w.spend}); }
         else if sc.cfg.deep_drop > 0.0 { rec["drop"] = drop.into(); rec["ob6"] = (w.ob6 as f64).into(); }
         if let (Some(v), Some(g)) = (x.bdv, sc.cfg.bd.as_ref()) { rec["botdepth"] = v.json(g); }
         if let Some(v) = x.rfv { rec["rearm_fleet"] = v.json(); }
@@ -637,7 +641,7 @@ impl PsLive {
         match arm {
             ArmK::Mh1 => self.mh1_failed(fee),
             // dip63 part 3: a PF1 window's setup / close: PF1's own fee budgets
-            ArmK::Pf1 => self.pf1_fee(fee, t),
+            ArmK::Pf1 => if self.mc68_w(w) { self.mc68_fee(fee) } else { self.pf1_fee(fee, t) },
             // a BT window the BT book still knows (a close long after its window: the run's budget below)
             ArmK::Bt if self.bt_w(w) => self.bt_failed(w, fee),
             _ => {

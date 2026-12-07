@@ -65,6 +65,7 @@ pub mod pf1;
 // (the engine wrapper is src/bin/snipe_engine/ps65_rg.rs, the parity replay src/bin/rugguard_replay.rs)
 pub mod rugguard;
 pub mod crowdexit;
+pub mod mc1;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions

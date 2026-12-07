@@ -399,6 +399,42 @@ pub fn tbal_take(sig: &[u8; 64]) -> Option<Vec<TokBal>> {
     TBAL.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig)
 }
 
+/// dip68 MC1 (off unless snipe_engine's MC1 turned it on: one load per executed create tx): each create's name / uri (its CreateEvent) and the
+/// tx's first "Program log: Instruction: X" name (the collector's ixn[0]: the study's "route"), by mint; the main loop takes them at the create
+pub static CMETA_ON: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+type CmetaMap = (rustc_hash::FxHashMap<[u8; 32], (String, String, String)>, std::collections::VecDeque<[u8; 32]>);
+static CMETA: std::sync::LazyLock<std::sync::Mutex<CmetaMap>> = std::sync::LazyLock::new(Default::default);
+pub fn cmeta_on() { let _ = CMETA_ON.set(()); }
+/// the feed's side: a create tx's logs (nothing unless on)
+pub fn cmeta_note_logs(logs: &[String]) {
+    use base64::Engine as _;
+    let ixn0 = logs.iter().find_map(|l| l.strip_prefix("Program log: Instruction: ")).unwrap_or("").to_string();
+    let mut g = CMETA.lock().unwrap_or_else(|e| e.into_inner());
+    for l in logs {
+        let Some(b) = l.strip_prefix("Program data: ") else { continue };
+        let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b.trim()) else { continue };
+        if raw.len() < 8 || raw[..8] != crate::dip::CREATE_EVENT_DISC { continue; }
+        let mut o = 8usize;
+        let mut st: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let Some(n) = raw.get(o..o + 4).and_then(|x| x.try_into().ok()).map(u32::from_le_bytes) else { break };
+            let Some(v) = raw.get(o + 4..o + 4 + n as usize) else { break };
+            st.push(String::from_utf8_lossy(v).into_owned());
+            o += 4 + n as usize;
+        }
+        let Some(mint) = raw.get(o..o + 32).and_then(|x| <[u8; 32]>::try_from(x).ok()) else { continue };
+        if st.len() < 3 { continue; }
+        let (m, order) = &mut *g;
+        if m.insert(mint, (st[0].clone(), st[2].clone(), ixn0.clone())).is_none() { order.push_back(mint); }
+        while order.len() > 20_000 { if let Some(x) = order.pop_front() { m.remove(&x); } }
+    }
+}
+/// the main loop's side: (name, uri, first instruction name) of a mint's create (None: off / not seen)
+pub fn cmeta_take(mint: &[u8; 32]) -> Option<(String, String, String)> {
+    if CMETA_ON.get().is_none() { return None; }
+    CMETA.lock().unwrap_or_else(|e| e.into_inner()).0.remove(mint)
+}
+
 /// dip36 FP-NOBOT (log-only, --presend-fpnb-log on): EVERY failed executed tx whose logs name a Buy* / Sell* instruction ("Program log:
 /// Instruction: <NAME>", the first such NAME in log order wins), any payer and any program, goes to the FP-NOBOT thread with its payer
 /// (account_keys[0]), slot, block index and account keys (static, then the loaded ones): that thread keeps it on the first mint it

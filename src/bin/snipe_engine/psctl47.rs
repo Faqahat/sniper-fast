@@ -817,6 +817,7 @@ impl PsLive {
         // dip65: the rug guard's keys, only once one was in the control file (else dip63's state, its hash unchanged)
         if let Some(j) = self.rg65_fs() { put("dip65", j); }
         if let Some(j) = self.cx68_fs() { put("dip68_crowdexit", j); }
+        if let Some(j) = self.mc68_fs() { put("dip68_mc1", j); }
         // dip62m: the SPLIT / DEVX kinds' modes, live sizes and exits, only with their list flags (else dip62l's state, its hash unchanged)
         for (k, v) in self.m62_fs() { put(k, v); }
         // dip62n: the HM1 kind's mode, size, exit and every rule number, only with its preload flag (else dip62m's state, its hash unchanged)

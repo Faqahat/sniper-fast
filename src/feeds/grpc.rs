@@ -469,6 +469,8 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
         let mayhem = !creates.is_empty() && crate::dip::logs_have_mayhem(&m.log_messages);
         // dip43 A3 (off unless snipe_engine --presend-live-tbal on): the tx's post token balances for the true-balance book (side channel)
         if crate::feeds::TBAL_ON.get().is_some() { crate::feeds::tbal_note(&info.signature, tok_bals(m, &pb, &lw, &lr)); }
+        // dip68 MC1 (off unless MC1 turned it on): a create's name / uri / the tx's first instruction name, by mint (side channel)
+        if !creates.is_empty() && crate::feeds::CMETA_ON.get().is_some() { crate::feeds::cmeta_note_logs(&m.log_messages); }
         Some(Arc::new(crate::feeds::ExecInfo { index: info.index, fee: m.fee, ok, trades, creates, mayhem }))
     });
     // dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on: one load): the HOLDER MODEL thread's view of this tx

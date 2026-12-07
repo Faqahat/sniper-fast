@@ -295,6 +295,7 @@ impl PsLive {
         // dip57: nor an armed BT window
         self.bt_take_over(&mint);
         self.wf1l_take_over(&mint);
+        self.mc68_take_over(&mint);
         let armed = self.armed.get(&mint).copied();
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);
