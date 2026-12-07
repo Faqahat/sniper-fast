@@ -1,0 +1,17 @@
+{"send_profiles": 1,
+ "note": "r124 (dip63, 12-05): DESIGN 6.1 as adjusted in section 8. pf1_base = today's pre-send recipe for PF1 (v3, k 12, CU 110,000 x 50,000, the three -ps lanes of the r123 routes 9:2:1). lean12 / carpet36 = the lean shape at CU limit 66,000 (DESIGN said 60,000): a filled lean try used 51,773..62,273 CU (median 56,274) on 26 live tokens, in steps of 1,500 (the buy's PDA bump searches), and 2 of 26 ran past 60,000 (out of compute = no fill; SIMULATION.md); 66,000 covers 9 extra steps; carpet36 = 3 intents x 12 copies on a cheap log ladder 10k..600k (25% of copies >= 280k), lanes 16:8:9:1:1:1 = flashblock 40/s, speedlanding 20/s, helius-ps 25/s (Sender dual routing, tip 0.001), bolt / 0slot / astralane 2-3/s. Lean profiles stay REFUSED until send_lean_ok is true.",
+ "profiles": {
+   "pf1_base": {"shape": "v3", "cu_limit": 110000, "cu_price": {"fixed": 50000},
+                "k": 12, "intents": 12, "copies": 1, "spacing": "even",
+                "lanes": [{"lane": "flashblock-ps", "w": 9}, {"lane": "speedlanding-ps", "w": 2}, {"lane": "bolt-ps", "w": 1}],
+                "tip": "lane", "deadline_slots": 1, "max_per_sec": 40},
+   "lean12": {"shape": "lean", "cu_limit": 66000, "cu_price": {"fixed": 90000},
+              "k": 12, "intents": 12, "copies": 1, "spacing": "even",
+              "lanes": [{"lane": "flashblock-ps", "w": 2}, {"lane": "speedlanding-ps", "w": 2}, {"lane": "bolt-ps", "w": 1}],
+              "tip": "lane", "deadline_slots": 1, "max_per_sec": 40},
+   "carpet36": {"shape": "lean", "cu_limit": 66000,
+                "cu_price": {"ladder": {"min": 10000, "max": 600000, "levels": 12, "dist": "log", "top": [280000, 0.25]}},
+                "k": 36, "intents": 3, "copies": 12, "spacing": "even",
+                "lanes": [{"lane": "flashblock-ps", "w": 16}, {"lane": "speedlanding-ps", "w": 8}, {"lane": "helius-ps", "w": 9, "tip": 1000000},
+                          {"lane": "bolt-ps", "w": 1}, {"lane": "0slot-ps", "w": 1}, {"lane": "astralane-ps", "w": 1}],
+                "tip": "lane", "deadline_slots": 1, "max_per_sec": 92}}}

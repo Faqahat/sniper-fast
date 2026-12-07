@@ -266,6 +266,11 @@ pub fn att_plan(m: &Mh1W, slot: u64, fr: f64, now: u64) -> std::result::Result<(
 
 /// the reserve MH1 leaves in a bucket of `burst` tokens for the other kinds (half of it; a 1-token bucket has none to leave)
 pub fn reserve(burst: u32) -> u32 { burst / 2 }
+/// dip68 PF2: the reserve where a send profile applies: its "reserve" share of the burst, floored (None: the profile has none = `reserve`,
+/// today's half, the same code path)
+pub fn reserve_at(burst: u32, share: Option<f64>) -> u32 {
+    match share { None => reserve(burst), Some(f) => ((burst as f64) * f.clamp(0.0, 1.0)).floor() as u32 }
+}
 
 /// THE RATE RULE of an MH1 try (pure: unit-tested): room ABOVE the reserve in its lane's bucket and in the global one (nothing taken)
 pub fn rate_ok(global: &send::TokenBucket, lane: &send::TokenBucket, now: u64) -> std::result::Result<(), &'static str> {
