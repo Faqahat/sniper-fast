@@ -64,6 +64,10 @@ fn dip68_mc1_ctl_parse() {
     assert_eq!(t.iter().map(|x| x.0).collect::<Vec<_>>(), vec![500_000_000, 750_000_000, 1_000_000_000]);
     assert!((t[0].1 - 0.087975).abs() < 1e-12 && (price_drop(0.11) - 0.2079).abs() < 1e-12);
     assert_eq!(k.live_tiers(600_000_000)[2].0, 600_000_000, "capped at the per-buy cap");
+    // no buy while holding; 2-slot cooldown after a buy (the fill's slot + 1, + 2 blocked; + 3 free)
+    assert_eq!(blocked_at(1, 0, 2, 100), Some("mc1_position_open"));
+    assert_eq!((blocked_at(0, 100, 2, 101), blocked_at(0, 100, 2, 102), blocked_at(0, 100, 2, 103), blocked_at(0, 0, 2, 5)), (Some("mc1_cooldown"), Some("mc1_cooldown"), None, None));
+    assert_eq!(blocked_at(0, 100, 0, 101), None, "cooldown 0");
 }
 
 #[test]

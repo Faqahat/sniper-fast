@@ -75,10 +75,11 @@ pub fn tier_of(id: u64, n: u32) -> Option<Tier> {
     w.tiers.get(i).map(|t| Tier { i, spend: t.0, drop: t.1 })
 }
 /// THE SENDER: an MC1 try may not go now (an MC1 position open / inside the cooldown after an MC1 fill)
-pub fn blocked(slot: u64) -> Option<&'static str> {
-    if M1_POS.load(Ordering::Relaxed) > 0 { return Some("mc1_position_open"); }
-    let f = M1_FILL.load(Ordering::Relaxed);
-    if f > 0 && slot <= f + M1_COOL.load(Ordering::Relaxed) { return Some("mc1_cooldown"); }
+pub fn blocked(slot: u64) -> Option<&'static str> { blocked_at(M1_POS.load(Ordering::Relaxed), M1_FILL.load(Ordering::Relaxed), M1_COOL.load(Ordering::Relaxed), slot) }
+/// the rule (pure): an open MC1 position blocks; so does a slot within `cool` slots after the last MC1 fill (0: none yet)
+pub fn blocked_at(open: u64, fill: u64, cool: u64, slot: u64) -> Option<&'static str> {
+    if open > 0 { return Some("mc1_position_open"); }
+    if fill > 0 && slot <= fill + cool { return Some("mc1_cooldown"); }
     None
 }
 fn m1_put(id: u64, w: M1W) { let mut g = M1.write().unwrap_or_else(|e| e.into_inner()); let m = g.get_or_insert_with(FxHashMap::default); m.insert(id, w); M1_N.store(m.len(), Ordering::Relaxed); }
