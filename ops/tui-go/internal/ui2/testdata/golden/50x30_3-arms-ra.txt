@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1   2   3 ARMS   4   5   6
+╭─ ARMS ────────────────────────────────── 2/14 ─╮
+│    arm         live    paper  money            │
+│  ● T2        -0.152   +0.015  ⠤⠖⠒⠒⠒⠒⠋⠙⠦⠤⠤⠤⠤⢤ ▼ │
+│ ▸● RA        +0.270   +0.058  ⣀⣀⣀⣀⣀⣀⡤⠏⠉⠉⠉⠉⠉⠉ ▲ │
+│  ◐ WF1            —   +1.003  ⣀⣠⣄⣀⣀⣀⡤⠤⠤⠞⠉⠉⠉⠉ ▲ │
+│  ◐ BT1            —   +0.538  ⣠⠤⠤⠤⠤⠖⠒⠋⠉⠉⠓⠒⠒⠒ ▲ │
+│  ◐ MH1            —   +0.529  ⠙⠒⠦⠤⣄⣠⠤⠤⠤⠴⠒⠚⠛⠙ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ RA · re-arm ───────────────────────── ● LIVE ─╮
+│ re-arms on a token after a big holder's dump … │
+│ since Dec 7, 8:22 PM  ·  0.75 ◎ · window dump… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · its shadow ──╮
+│ fills   5  4 W · 1 L │ │ would fill  28 of 48  │
+│ win     80%          │ │ win         54%       │
+│ net     +0.2700 ◎  … │ │ all windows +0.0580 … │
+│ avg     +0.080 / -0… │ │ armed live  16 fills… │
+│ realized + rent -    │ │ live filled 4 of 28 … │
+│ failed tries         │ │ live÷paper  418%  si… │
+│                      │ │ paper = row c, 0.65   │
+│                      │ │ ◎, live exit, after   │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT FILLS ───────────── enter: its trades ─╮
+│  9:07 PM  6B3i5YVd   +0.2294  +31%  8.13 ◎ bo… │
+│  9:00 PM  BHk5WQ3r   +0.0452   +6%  2.71 ◎ bo… │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

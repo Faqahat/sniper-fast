@@ -1,7 +1,10 @@
 package ui2
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
@@ -51,7 +54,56 @@ func loaded(t testing.TB) (*core.Ctx, *mon2.Loader, Options) {
 	ctx.FixedNow = fixedNow
 	L := mon2.NewLoader(ctx, mon2.Options{CacheDir: "off"})
 	L.LoadAll(mon2.Chunk, 0)
-	return ctx, L, Options{Golden: true, Sound: "off", Version: "2.0", Extras: mon2.Extras{Normal: 0.49, NormalN: 120, HasNormal: true}}
+	side := (*mon2.SideFiles)(nil).ForRun(raObs(t, p))
+	side.StepAll()
+	return ctx, L, Options{Golden: true, Sound: "off", Version: "2.0", Side: side, Extras: mon2.Extras{Normal: 0.49, NormalN: 120, HasNormal: true}}
+}
+
+// raObs: a SYNTHETIC observatory file next to the fixture (the r126 copy has none): a re-arm window on each live re-arm
+// arm's dump (row c filled at 0.65 on two of three, made-up mSOL) and one window live never armed after each of them.
+func raObs(t testing.TB, journal string) string {
+	t.Helper()
+	f, err := os.Open(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	var out []string
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 1<<20), 16<<20)
+	i := 0
+	for sc.Scan() {
+		l := sc.Bytes()
+		if !bytes.Contains(l, []byte(`"ev":"presend_live_arm"`)) || !bytes.Contains(l, []byte(`"kind":"rearm"`)) {
+			continue
+		}
+		var a struct {
+			Mint string `json:"mint"`
+			Dump struct {
+				Sig string `json:"sig"`
+				T   int64  `json:"t"`
+			} `json:"dump"`
+		}
+		if json.Unmarshal(l, &a) != nil || a.Dump.Sig == "" {
+			continue
+		}
+		win := func(sig, mint string, tt int64, fill bool, msol float64) string {
+			c := "null"
+			if fill {
+				c = fmt.Sprintf(`{"px":{"0.40":{"live":%.2f},"0.65":{"live":%.2f},"1.00":{"live":%.2f}}}`, msol*0.6, msol, msol*1.5)
+			}
+			return fmt.Sprintf(`{"arm":{"t":%d},"dump":{"sig":"%s","t":%d},"ev":"rearm_window","mint":"%s","rows":{"c":{"fill":%s}},"tries":{"n":16,"ok":16}}`,
+				tt+3e8, sig, tt, mint, c)
+		}
+		out = append(out, win(a.Dump.Sig, a.Mint, a.Dump.T, i%3 != 2, float64((i*37)%50-18)))
+		out = append(out, win(fmt.Sprintf("synthetic%d", i), "Synth"+a.Mint[:6], a.Dump.T+4e10, i%2 == 0, float64((i*23)%40-15)))
+		i++
+	}
+	p := mon2.ObsPath(journal)
+	if err := os.WriteFile(p, []byte(strings.Join(out, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
 }
 
 // golden screens: every tab, the detail and the help at a desk, a laptop and a phone size
@@ -62,7 +114,7 @@ func TestScreensGolden(t *testing.T) {
 		name string
 		tab  int
 		page string
-	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}, {"4-filters", 3, ""},
+	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"3-arms-ra", 2, "arm:rearm"}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}, {"4-filters", 3, ""},
 		{"5-other", 4, ""}, {"6-log", 5, ""}, {"7-detail", 1, "detail"}, {"8-help", 0, "help"}}
 	for _, sz := range [][2]int{{200, 50}, {120, 40}, {80, 30}, {50, 30}} {
 		for _, p := range pages {
@@ -239,6 +291,24 @@ func TestArmsContent(t *testing.T) {
 		"PAPER", "fills", "win", "P&L over the run", "━ live", "RECENT FILLS"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("ARMS (T2) lacks %q", want)
+		}
+	}
+	// T2 / RA: their shadow's paper (row c) next to live: the card, the dashed chart line, the list's paper column
+	for _, want := range []string{"PAPER · its shadow", "would fill", "all windows", "armed live", "live filled", "live÷paper", "paper = row c",
+		"┅ paper (row c, all windows)"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ARMS (T2) lacks %q", want)
+		}
+	}
+	for _, l := range strings.Split(s, "\n") {
+		if i := strings.Index(l, "▸● T2"); i >= 0 && len(strings.Fields(l[i:])) > 3 && strings.Fields(l[i:])[3] == "—" {
+			t.Errorf("ARMS: T2's paper column is empty: %q", l)
+		}
+	}
+	r := RenderScreen(ctx, L, o, 150, 45, 2, "arm:rearm", false)
+	for _, want := range []string{"RA · re-arm", "PAPER · its shadow", "would fill", "armed live", "live filled", "0.65 ◎, live exit"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("ARMS (RA) lacks %q", want)
 		}
 	}
 	g := RenderScreen(ctx, L, o, 150, 45, 2, "arm:gd", false)

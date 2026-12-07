@@ -2,29 +2,29 @@
   1   2   3 ARMS   4   5   6
 ╭─ ARMS ────────────────────────────────── 1/14 ─╮
 │    arm         live    paper  money            │
-│ ▸● T2        -0.152        —  ⠤⠖⠒⠒⠒⠒⠋⠙⠦⠤⠤⠤⠤⢤ ▼ │
-│  ● RA        +0.270        —  ⣀⣀⣀⣀⣀⣀⡤⠏⠉⠉⠉⠉⠉⠉ ▲ │
+│ ▸● T2        -0.152   +0.015  ⠤⠖⠒⠒⠒⠒⠋⠙⠦⠤⠤⠤⠤⢤ ▼ │
+│  ● RA        +0.270   +0.058  ⣀⣀⣀⣀⣀⣀⡤⠏⠉⠉⠉⠉⠉⠉ ▲ │
 │  ◐ WF1            —   +1.003  ⣀⣠⣄⣀⣀⣀⡤⠤⠤⠞⠉⠉⠉⠉ ▲ │
 │  ◐ BT1            —   +0.538  ⣠⠤⠤⠤⠤⠖⠒⠋⠉⠉⠓⠒⠒⠒ ▲ │
 │  ◐ MH1            —   +0.529  ⠙⠒⠦⠤⣄⣠⠤⠤⠤⠴⠒⠚⠛⠙ ▲ │
 ╰────────────────────────────────────────────────╯
 ╭─ T2 ────────────────────────────────── ● LIVE ─╮
 │ buys the dip right after a 6%+ whale dumps     │
-│ since Dec 7, 8:30 PM  ·  0.85 ◎ · 12 tries/sl… │
+│ since Dec 7, 8:22 PM  ·  0.85 ◎ · 12 tries/sl… │
 ╰────────────────────────────────────────────────╯
-╭─ LIVE ───────────────╮ ╭─ PAPER ───────────────╮
-│ fills   8  4 W · 4 L │ │ no paper for this arm │
-│ win     50%          │ │                       │
-│ net     -0.1516 ◎  … │ │                       │
-│ avg     +0.058 / -0… │ │                       │
-│ realized + rent - f… │ │                       │
+╭─ LIVE ───────────────╮ ╭─ PAPER · its shadow ──╮
+│ fills   8  4 W · 4 L │ │ would fill  32 of 184 │
+│ win     50%          │ │ win         50%       │
+│ net     -0.1516 ◎  … │ │ all windows +0.0147 … │
+│ avg     +0.058 / -0… │ │ armed live  7 fills … │
+│ realized + rent -    │ │ live filled 4 of 32 … │
+│ failed tries         │ │ live÷paper  -46%  si… │
+│                      │ │ paper = row c, after  │
+│                      │ │ tip + 2 tx + failed   │
 ╰──────────────────────╯ ╰───────────────────────╯
 ╭─ LIMITS ───────────────────────────────────────╮
 │ fees (pre-send)         ──────  0.003 / 2.000… │
 │ run loss (kill switch)  ──────  0.000 / 0.500… │
-╰────────────────────────────────────────────────╯
-╭─ RECENT FILLS ───────────── enter: its trades ─╮
-│  9:50 PM  GX52MhZL   -0.1297  -15%  9 sellers… │
 ╰────────────────────────────────────────────────╯
  ▲ no DIP DONE / run_end in the files (incomplet…
  ↑/↓ select an arm · enter its trades   ♪ off  1s

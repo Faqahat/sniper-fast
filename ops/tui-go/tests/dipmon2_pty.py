@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """dipmon v2 in a real pty: a run opens on NOW (NET, NEEDS YOU, ARMS, LAST TRADES), the tabs switch (1-6, tab), ARMS
-selects an arm and enter opens its trades, TRADES
+shows T2's / RA's shadow paper next to live, selects an arm and enter opens its trades, TRADES
 selects / opens a trade's DETAIL / sorts / filters / finds a mint, c writes the mint as OSC 52, LOG is v1's Log tab,
 no mouse capture by default and M turns it on, ? shows the help, q quits (exit 0). Then the run list (--view): the list
 appears, Enter opens the selected run in dipmon v2, q comes back, q quits.
@@ -78,7 +78,10 @@ def main():
     check(until(p, lambda s: "ARMS" in s and "paper  money" not in s, 5), "s: money lines off")
     p.send("s", 0.4)
     check(until(p, lambda s: "paper  money" in s, 5), "s: money lines on")
-    p.send("down", 0.3)
+    check(until(p, lambda s: "PAPER · its shadow" in s and "armed live" in s and "live filled" in s and "live÷paper" in s, 5),
+          "ARMS: T2's paper (its shadow, row c) next to live")
+    p.send("down", 0.4)
+    check(until(p, lambda s: "▸● RA" in s and ("no observatory file" in s or "live exit" in s), 5), "ARMS: RA's paper (the .obs.jsonl) or why not")
     p.send("down", 0.4)
     check(until(p, lambda s: "▸◐" in s and "PAPER" in s and "paper" in s, 5), "ARMS: down selects a log arm")
     p.send("home", 0.3)

@@ -1,0 +1,30 @@
+    ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
+╭─ ARMS ──────────────────────────────────────────────────────────────── 2/14 ─╮
+│    arm         live    paper  money                                          │
+│  ● T2        -0.152   +0.015  ⠤⠖⠒⠒⠒⠒⠋⠙⠦⠤⠤⠤⠤⢤ ▼                               │
+│ ▸● RA        +0.270   +0.058  ⣀⣀⣀⣀⣀⣀⡤⠏⠉⠉⠉⠉⠉⠉ ▲                               │
+│  ◐ WF1            —   +1.003  ⣀⣠⣄⣀⣀⣀⡤⠤⠤⠞⠉⠉⠉⠉ ▲                               │
+│  ◐ BT1            —   +0.538  ⣠⠤⠤⠤⠤⠖⠒⠋⠉⠉⠓⠒⠒⠒ ▲                               │
+│  ◐ MH1            —   +0.529  ⠙⠒⠦⠤⣄⣠⠤⠤⠤⠴⠒⠚⠛⠙ ▲                               │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ RA · re-arm ─────────────────────────────────────────────────────── ● LIVE ─╮
+│ re-arms on a token after a big holder's dump and buys the next dip           │
+│ since Dec 7, 8:22 PM  ·  0.75 ◎ · window dump+3 → +23 slots · QUIET 6:2      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER · its shadow ─────────────────╮
+│ fills   5  4 W · 1 L                │ │ would fill  28 of 48 windows         │
+│ win     80%                         │ │ win         54%                      │
+│ net     +0.2700 ◎  +0.182/h         │ │ all windows +0.0580 ◎ +0.039/h       │
+│ avg     +0.080 / -0.055             │ │ armed live  16 fills +0.0560 ◎       │
+│ realized + rent - failed tries      │ │ live filled 4 of 28 (14%)            │
+│                                     │ │ live÷paper  418%  size x1.15         │
+│                                     │ │ paper = row c, 0.65 ◎, live exit,    │
+│                                     │ │ after tip + 2 tx + tries             │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+
+
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · s money lines · M mouse       ♪ off  1s

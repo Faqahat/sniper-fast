@@ -141,6 +141,7 @@ func (m *Model) afterLoad() {
 	m.ctx.Src.Loaded = true
 	m.ctx.Engine.Sample()
 	m.ctx.Sys.Sample(true)
+	m.opt.Side.StepAll() // the observatory file to its end once (the re-arm paper); then 64 MB a rebuild
 	m.rebuild()
 	m.evSeen = m.ctx.Src.Model.EventSeq
 }
@@ -150,7 +151,7 @@ func (m *Model) rebuild() {
 	x := m.opt.Extras
 	if m.opt.Side != nil {
 		m.opt.Side.Step()
-		x.FRA, x.FRAName = m.opt.Side.FRA, m.opt.Side.FRAName
+		x.FRA, x.FRAName, x.RA = m.opt.Side.FRA, m.opt.Side.FRAName, m.opt.Side.RA
 	}
 	x.NowS = m.view.NowNS() / 1e9
 	m.board = mon2.Build(m.ctx, m.view, m.L.Acc, x)

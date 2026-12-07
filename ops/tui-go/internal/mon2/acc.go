@@ -19,18 +19,19 @@ type Acc struct {
 	HasLock bool
 	LossCap int64
 
-	Arms  map[string]*ArmInfo  // "sess|w": a live window's trigger (the whale, its share, the dump)
-	Fills map[string]*FillInfo // "sess|w|mint"
-	Order []string             // fill keys in order
-	Tape  map[string][]TapeRow // "sess|mint": the trades the engine taped around our positions
-	Flow  map[string]*FlowInfo // "sess|w|mint"
-	Real  map[string]*RealInfo // "sess|w|mint"
+	Arms  map[string]*ArmInfo   // "sess|w": a live window's trigger (the whale, its share, the dump)
+	Fills map[string]*FillInfo  // "sess|w|mint"
+	Order []string              // fill keys in order
+	Tape  map[string][]TapeRow  // "sess|mint": the trades the engine taped around our positions
+	Flow  map[string]*FlowInfo  // "sess|w|mint"
+	Real  map[string]*RealInfo  // "sess|w|mint"
 	Close map[string]*CloseInfo // "sess|w|mint": our sell's landing
 
 	LR1      LR1Info
-	Preloads map[string]*Preload // name -> status (fpnb, hm1, bt, wf1, pd7, ...)
-	Present  map[string]int64    // later arms by their records' prefix (mc1, pf2, crowdexit, mh3): record counts
+	Preloads map[string]*Preload  // name -> status (fpnb, hm1, bt, wf1, pd7, ...)
+	Present  map[string]int64     // later arms by their records' prefix (mc1, pf2, crowdexit, mh3): record counts
 	Paper    map[string]*PaperAcc // the log arms' paper records over the run (arms.go)
+	Sh       Shadow               // the T2 shadow's windows (shadow.go)
 	LastT    int64                // the newest record time seen by the parsers above
 	MH3      map[string]any       // the newest mh3_status (an FRA journal)
 	MH3T0    int64
@@ -48,31 +49,33 @@ type ArmInfo struct {
 	Creator  string  `json:",omitempty"`
 	ArmSlot  int64   `json:",omitempty"`
 	TrigSlot int64   `json:",omitempty"`
+	Sig      string  `json:",omitempty"` // the trigger: the whale's sell (T2) / the dump (re-arm)
+	Mint     string  `json:",omitempty"`
 }
 
 // FillInfo: one fill record's facts.
 type FillInfo struct {
-	Sess, W        int64
-	Mint, Sig      string
-	Kind           string // "t2" | "rearm" | a later kind
-	T              int64
-	Slot, Idx      int64
-	TxBehind       int64
-	HasTxBehind    bool
-	SlotsSend      int64 // slots_after_send
-	SlotsTrig      int64 // slots_after_trigger
-	HasSlotsTrig   bool
-	Path, Client   string
-	SolIn, Spend   int64
-	Holders        []Holder
-	Flags          []string // v2 names of the fill's own log verdicts (HOLDFLOOR, FLEETSHIELD, G-A floors, ...)
-	CrowdExit      string   `json:",omitempty"`
-	FirstInBlock   bool
-	TrigIdx        int64
-	TrigSrc        string
-	HasTrig        bool
-	BotDepth       int64
-	HasBotDepth    bool
+	Sess, W      int64
+	Mint, Sig    string
+	Kind         string // "t2" | "rearm" | a later kind
+	T            int64
+	Slot, Idx    int64
+	TxBehind     int64
+	HasTxBehind  bool
+	SlotsSend    int64 // slots_after_send
+	SlotsTrig    int64 // slots_after_trigger
+	HasSlotsTrig bool
+	Path, Client string
+	SolIn, Spend int64
+	Holders      []Holder
+	Flags        []string // v2 names of the fill's own log verdicts (HOLDFLOOR, FLEETSHIELD, G-A floors, ...)
+	CrowdExit    string   `json:",omitempty"`
+	FirstInBlock bool
+	TrigIdx      int64
+	TrigSrc      string
+	HasTrig      bool
+	BotDepth     int64
+	HasBotDepth  bool
 }
 
 // Holder: a holder at our fill (ann.holders).
@@ -195,7 +198,7 @@ func (A *Acc) Feed(ev, line []byte) {
 			break
 		}
 	}
-	if A.paperFeed(e, line) {
+	if A.paperFeed(e, line) || A.shadowFeed(e, line) {
 		return
 	}
 	switch e {
@@ -238,7 +241,7 @@ func (A *Acc) Feed(ev, line []byte) {
 func (A *Acc) runStart(line []byte) {
 	A.Sess++
 	var o struct {
-		T       int64 `json:"t"`
+		T       int64  `json:"t"`
 		LossCap *int64 `json:"loss_cap"`
 		Limits  *struct {
 			Kill *int64 `json:"kill_switch"`
@@ -275,7 +278,10 @@ func (A *Acc) arm(line []byte) {
 	var o struct {
 		W    *int64 `json:"w"`
 		Kind string `json:"kind"`
+		Mint string `json:"mint"`
 		Trig *struct {
+			Sig    string   `json:"sig"`
+			Mint   string   `json:"mint"`
 			Wallet string   `json:"wallet"`
 			Pct    *float64 `json:"pct"`
 			Sol    *float64 `json:"sol"`
@@ -283,6 +289,7 @@ func (A *Acc) arm(line []byte) {
 			Slot   int64    `json:"slot"`
 		} `json:"trig"`
 		Dump *struct {
+			Sig    string   `json:"sig"`
 			Seller string   `json:"seller"`
 			Pct    *float64 `json:"pct"`
 			Sol    *float64 `json:"sol"`
@@ -297,12 +304,15 @@ func (A *Acc) arm(line []byte) {
 	if json.Unmarshal(line, &o) != nil || o.W == nil {
 		return
 	}
-	a := &ArmInfo{Kind: o.Kind, ArmSlot: o.ArmSlot}
+	a := &ArmInfo{Kind: o.Kind, ArmSlot: o.ArmSlot, Mint: o.Mint}
 	if o.Ann != nil {
 		a.Creator = o.Ann.Creator
 	}
 	if t := o.Trig; t != nil {
-		a.Whale, a.TrigSlot = t.Wallet, t.Slot
+		a.Whale, a.TrigSlot, a.Sig = t.Wallet, t.Slot, t.Sig
+		if a.Mint == "" {
+			a.Mint = t.Mint
+		}
 		if t.Pct != nil {
 			a.Pct = *t.Pct
 		}
@@ -316,6 +326,9 @@ func (A *Acc) arm(line []byte) {
 		}
 	}
 	if d := o.Dump; d != nil {
+		if a.Sig == "" {
+			a.Sig = d.Sig
+		}
 		if a.Whale == "" {
 			a.Whale, a.TrigSlot = d.Seller, d.Slot
 		}

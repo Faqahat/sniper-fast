@@ -202,11 +202,13 @@ func (x *V2) Fold(s string) string {
 }
 
 // Panel / Rule / SubRule / KV: v1's boxes, rules and label-value lines for dipmon v2's own pages.
-func (x *V2) Panel(title, right, body string, w, h int) string { return x.m.panel(title, right, body, w, h) }
-func (x *V2) Rule(title, right string, w int) string          { return x.m.rule(title, right, w) }
-func (x *V2) SubRule(title string, w int) string               { return x.m.subRule(title, w) }
-func (x *V2) KV(label string, lw int, value string) string     { return x.m.kv(label, lw, value) }
-func (x *V2) G(uni, asc string) string                         { return x.m.g(uni, asc) }
+func (x *V2) Panel(title, right, body string, w, h int) string {
+	return x.m.panel(title, right, body, w, h)
+}
+func (x *V2) Rule(title, right string, w int) string       { return x.m.rule(title, right, w) }
+func (x *V2) SubRule(title string, w int) string           { return x.m.subRule(title, w) }
+func (x *V2) KV(label string, lw int, value string) string { return x.m.kv(label, lw, value) }
+func (x *V2) G(uni, asc string) string                     { return x.m.g(uni, asc) }
 
 // HCat lays blocks side by side (v1's).
 func HCat(gap int, blocks ...string) string { return hcat(gap, blocks...) }
@@ -1150,7 +1152,7 @@ func (x *V2) Trades(w, bh int, detail func(r *mon2.TradeRow, w int) []string) st
 		left += t.Lbl.Render("  arm ") + t.Acc.Render(x.armName) + t.Dim.Render("  esc clears")
 	}
 	if m.skipsMode > 0 {
-		left += t.Warn.Render("  + " + map[int]string{1: "filter skips", 2: "all skips"}[m.skipsMode]) + t.Lbl.Render(fmt.Sprintf(" %d", nsk))
+		left += t.Warn.Render("  + "+map[int]string{1: "filter skips", 2: "all skips"}[m.skipsMode]) + t.Lbl.Render(fmt.Sprintf(" %d", nsk))
 	}
 	if m.query != "" && !m.searching {
 		left += t.Lbl.Render("  mint ") + t.Val.Render(m.query+"…") + t.Dim.Render("  esc clears")

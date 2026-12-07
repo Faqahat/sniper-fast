@@ -335,6 +335,17 @@ type ArmView struct {
 	Recent   []Recent `json:"recent"`
 	Stage    *Stage   `json:"stage,omitempty"`
 	Empty    string   `json:"empty,omitempty"`
+	// T2 / RA: the shadow's paper (shadow.go), split by what live did with each trigger
+	Shadow    bool    `json:"shadow,omitempty"`
+	PaperSize float64 `json:"paper_size,omitempty"`          // the paper's size (SOL)
+	LiveSize  float64 `json:"live_size,omitempty"`           // the live fills' mean size (SOL)
+	PArmedWin int64   `json:"paper_armed_windows,omitempty"` // paper windows on a trigger live armed
+	PArmedN   int64   `json:"paper_armed_fills,omitempty"`
+	PArmed    float64 `json:"paper_armed,omitempty"`       // their paper (SOL)
+	PMatch    int64   `json:"paper_live_filled,omitempty"` // paper fills whose trigger live filled too
+	Ratio     float64 `json:"live_paper_ratio,omitempty"`  // live ÷ the armed windows' paper at the live size
+	HasRatio  bool    `json:"has_ratio,omitempty"`
+	PaperNote string  `json:"paper_note,omitempty"` // why the paper is missing (RA without its observatory file)
 }
 
 var armLines = map[string]string{
@@ -445,6 +456,9 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		if a.HasPaper || av.PaperN > 0 {
 			av.PaperWhy = paperRule(a.Key)
 		}
+		if a.Key == "t2" || a.Key == "rearm" {
+			av.shadow(a.Key, trs, v, A, X, hours)
+		}
 		av.Setup = armSetup(a.Key, v)
 		if len(trs) > 0 && trs[len(trs)-1].Spend > 0 && (a.Key == "t2" || a.Key == "rearm") { // the size it trades at now (the control file's)
 			sz := core.F(float64(trs[len(trs)-1].Spend)/lamF, 2) + " ◎"
@@ -503,6 +517,90 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		}
 		return a.Paper > c.Paper
 	})
+}
+
+// shadow: T2's / RA's paper from their shadow windows (row c), the armed-live split, the live fills it matched and live ÷ paper.
+func (av *ArmView) shadow(k string, trs []TradeRow, v *core.View, A *Acc, X Extras, hours float64) {
+	var sum float64
+	var n int
+	for _, t := range trs {
+		if t.HasPnl && t.Spend > 0 {
+			sum += float64(t.Spend) / lamF
+			n++
+		}
+	}
+	live := 0.0
+	if n > 0 {
+		live = sum / float64(n)
+	} else if k == "rearm" && v.RA.Cfg.Spend > 0 {
+		live = float64(v.RA.Cfg.Spend) / lamF
+	} else if s, ok := v.PSCfg["spend"].(core.Num); ok && s.Ok() {
+		live = s.Float() / lamF
+	}
+	ps, size, rule, note := shadowPapers(k, A, X, live)
+	av.PaperNote = note
+	if ps == nil {
+		return
+	}
+	av.Shadow, av.PaperSize, av.LiveSize = true, size, live
+	av.PaperN, av.PFills, av.PWins = 0, 0, 0
+	cum := 0.0
+	pts := make([]Pt, 0, len(ps))
+	for _, p := range ps {
+		av.PaperN++
+		cum += p.v
+		pts = append(pts, Pt{p.t, cum})
+		if p.fill {
+			av.PFills++
+			if p.v > 0 {
+				av.PWins++
+			}
+		}
+		if p.armed {
+			av.PArmedWin++
+			av.PArmed += p.v
+			if p.fill {
+				av.PArmedN++
+				if p.liveFill {
+					av.PMatch++
+				}
+			}
+		}
+		if p.t > 0 && (av.Since == 0 || p.t < av.Since) {
+			av.Since = p.t
+		}
+	}
+	for len(pts) > 2000 { // every other point (the last stays exact)
+		k := 0
+		last := pts[len(pts)-1]
+		for i := 0; i < len(pts); i += 2 {
+			pts[k] = pts[i]
+			k++
+		}
+		pts = pts[:k]
+		if pts[len(pts)-1] != last {
+			pts = append(pts, last)
+		}
+	}
+	av.PaperPts = pts
+	av.Paper, av.HasPaper, av.PaperWhy = cum, true, rule
+	if hours > 0.05 {
+		av.PPerH = cum / hours
+	}
+	scale := 1.0
+	if size > 0 && live > 0 {
+		scale = live / size
+	}
+	if d := av.PArmed * scale; d > 0 && av.HasLive {
+		av.Ratio, av.HasRatio = float64(av.Live)/lamF/d, true
+	}
+	if len(av.Recent) == 0 {
+		for i := len(ps) - 1; i >= 0 && len(av.Recent) < 8; i-- {
+			if p := ps[i]; p.fill {
+				av.Recent = append(av.Recent, Recent{T: p.t, Mint: p.mint, Sol: p.v, Why: "paper row c"})
+			}
+		}
+	}
 }
 
 // armSetup: size / tries a slot / exit in one short line.

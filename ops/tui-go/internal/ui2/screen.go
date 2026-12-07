@@ -82,7 +82,7 @@ func DumpScreens(ctx *core.Ctx, L *mon2.Loader, o Options, dir string, sizes [][
 		tab  int
 		page string
 	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"4-filters", 3, ""}, {"5-other", 4, ""}, {"6-log", 5, ""}, {"7-detail", 1, "detail"},
-		{"8-help", 0, "help"}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}}
+		{"8-help", 0, "help"}, {"3-arms-ra", 2, "arm:rearm"}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}}
 	var out []string
 	for _, sz := range sizes {
 		for _, p := range pages {

@@ -239,7 +239,7 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 				ln++
 				lv += a.Live
 			}
-			if a.HasPaper {
+			if a.HasPaper && !a.Shadow { // the log arms' paper (T2's / RA's shadow is on their rows)
 				pn++
 				pv += a.Paper
 			}
@@ -283,7 +283,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	}
 	sub := t.Lbl.Render("since ") + t.Val.Render(core.T12Date(float64(a.Since), false))
 	if a.Setup != "" {
-		sub += t.Dim.Render("  " + m.g("·", "|") + "  ") + t.Val.Render(a.Setup)
+		sub += t.Dim.Render("  "+m.g("·", "|")+"  ") + t.Val.Render(a.Setup)
 	}
 	if a.Status != "" && !a.Held {
 		sub += t.Dim.Render("  "+m.g("·", "|")+"  ") + t.Lbl.Render(a.Status)
@@ -305,8 +305,8 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	case a.HasPaper:
 		headline, hl = a.Paper, "PAPER "+m.g("◎", "SOL")
 	}
-	liveC := x.liveCard(a)
-	paperC := x.paperCard(a)
+	liveC := x.liveCard(a, 34)
+	paperC := x.paperCard(a, 34)
 	ch := max(len(liveC), len(paperC))
 	rows := 3
 	if h < 30 || ch < 5 {
@@ -331,15 +331,26 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	ch = max(ch, len(bl)+1)
 	bl = append(bl, t.Lbl.Render(hl))
 	cardH := ch + 2
+	paperT := "PAPER"
+	if a.Shadow {
+		paperT = "PAPER " + m.g("·", "|") + " its shadow"
+	}
 	if w >= 90 {
 		hw := bw + 4
 		cw := (w - hw - 2) / 2
+		if a.Shadow { // the shadow's card has the longer lines: LIVE keeps what its lines need
+			cw = min(cw, max(34, (w-hw-2)*45/100))
+		}
+		pw := w - hw - cw - 2
+		liveC, paperC = x.liveCard(a, cw-4), x.paperCard(a, pw-4)
+		cardH = max(cardH, len(liveC)+2, len(paperC)+2)
 		add(hcat(1, m.panel("", "", strings.Join(bl, "\n"), hw, cardH), m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, cardH),
-			m.panel("PAPER", "", strings.Join(paperC, "\n"), w-hw-cw-2, cardH)))
+			m.panel(paperT, "", strings.Join(paperC, "\n"), pw, cardH)))
 	} else {
 		cw := (w - 1) / 2
+		liveC, paperC = x.liveCard(a, cw-4), x.paperCard(a, w-cw-1-4)
 		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
-			m.panel("PAPER", "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
+			m.panel(paperT, "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
 	}
 	// the budgets and the stage line
 	var bud []string
@@ -430,7 +441,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	return strings.Join(out, "\n")
 }
 
-func (x *V2) liveCard(a mon2.ArmView) []string {
+func (x *V2) liveCard(a mon2.ArmView, iw int) []string {
 	m := x.m
 	t := m.th
 	if !a.HasLive && a.LiveN == 0 {
@@ -447,33 +458,85 @@ func (x *V2) liveCard(a mon2.ArmView) []string {
 	if a.LiveW+a.LiveL > 0 {
 		out = append(out, m.kv("avg", 8, t.Pos.Render(core.FS(a.AvgWin, 3))+t.Lbl.Render(" / ")+t.Neg.Render(core.FS(a.AvgLoss, 3))))
 	}
-	out = append(out, t.Dim.Render("realized + rent - failed tries"))
+	for _, l := range core.WrapText("realized + rent - failed tries", max(10, iw), 0) {
+		out = append(out, t.Dim.Render(l))
+	}
 	return out
 }
 
-func (x *V2) paperCard(a mon2.ArmView) []string {
+func (x *V2) paperCard(a mon2.ArmView, iw int) []string {
 	m := x.m
 	t := m.th
+	wrap := func(s string, n int) []string {
+		var out []string
+		for i, l := range core.WrapText(s, max(10, iw), 0) {
+			if i >= n {
+				break
+			}
+			out = append(out, t.Dim.Render(l))
+		}
+		return out
+	}
 	if !a.HasPaper && a.PaperN == 0 {
+		if a.PaperNote != "" {
+			return wrap(a.PaperNote, 4)
+		}
 		return []string{t.Lbl.Render("no paper for this arm")}
 	}
 	violet := lipgloss.NewStyle().Foreground(t.Violet)
-	var out []string
-	would := a.Would
-	if !a.HasWould {
-		would = a.PFills
+	pmoney := func(v float64, d int) string {
+		st := violet.Bold(true)
+		if v < 0 {
+			st = t.Neg
+		}
+		return st.Render(core.FS(v, d) + " " + m.g("◎", "SOL"))
 	}
+	var out []string
 	wr := t.Dim.Render(m.g("—", "-"))
 	if a.PFills > 0 {
 		wr = t.Val.Render(fmt.Sprintf("%.0f%%", float64(a.PWins)/float64(a.PFills)*100))
 	}
+	if a.Shadow { // T2 / RA: the engine's shadow on every trigger, split by what live did with it
+		const lw = 12
+		wn := " of " + core.IC(a.PaperN) + " windows"
+		if lw+len(core.IC(a.PFills))+len(wn) > iw {
+			wn = " of " + core.IC(a.PaperN)
+		}
+		out = append(out, m.kv("would fill", lw, t.Val.Render(core.IC(a.PFills))+t.Lbl.Render(wn)))
+		out = append(out, m.kv("win", lw, wr))
+		out = append(out, m.kv("all windows", lw, pmoney(a.Paper, 4)+t.Lbl.Render(" ")+violet.Render(core.FS(a.PPerH, 3)+"/h")))
+		out = append(out, m.kv("armed live", lw, t.Val.Render(core.IC(a.PArmedN))+t.Lbl.Render(" fills ")+pmoney(a.PArmed, 4)))
+		pct := ""
+		if a.PFills > 0 {
+			pct = fmt.Sprintf(" (%.0f%%)", float64(a.PMatch)/float64(a.PFills)*100)
+		}
+		out = append(out, m.kv("live filled", lw, t.Val.Render(core.IC(a.PMatch))+t.Lbl.Render(" of "+core.IC(a.PFills)+pct)))
+		var r string
+		switch {
+		case a.HasRatio:
+			f := "%.0f%%"
+			if math.Abs(a.Ratio) < 0.095 {
+				f = "%.1f%%"
+			}
+			r = t.Money(int64(a.Ratio*core.LAM), true, false).Render(fmt.Sprintf(f, a.Ratio*100))
+			if a.PaperSize > 0 && a.LiveSize > 0 && math.Abs(a.LiveSize/a.PaperSize-1) > 0.005 {
+				r += t.Dim.Render(fmt.Sprintf("  size x%.2f", a.LiveSize/a.PaperSize))
+			}
+		case !a.HasLive:
+			r = t.Dim.Render(m.g("—", "-") + " not live")
+		default:
+			r = t.Dim.Render(m.g("—", "-") + " armed paper <= 0")
+		}
+		out = append(out, m.kv("live÷paper", lw, r))
+		return append(out, wrap(a.PaperWhy, 2)...)
+	}
+	would := a.Would
+	if !a.HasWould {
+		would = a.PFills
+	}
 	out = append(out, m.kv("would", 8, t.Val.Render(core.IC(would))+t.Lbl.Render(" fills")))
 	out = append(out, m.kv("win", 8, wr))
-	ps := violet.Bold(true)
-	if a.Paper < 0 {
-		ps = t.Neg
-	}
-	out = append(out, m.kv("paper", 8, ps.Render(core.FS(a.Paper, 4)+" "+m.g("◎", "SOL"))+t.Lbl.Render("  ")+violet.Render(core.FS(a.PPerH, 3)+"/h")))
+	out = append(out, m.kv("paper", 8, pmoney(a.Paper, 4)+t.Lbl.Render("  ")+violet.Render(core.FS(a.PPerH, 3)+"/h")))
 	if a.PaperN > 0 {
 		out = append(out, m.kv("windows", 8, t.Val.Render(core.IC(a.PaperN))))
 	}
@@ -495,7 +558,11 @@ func (x *V2) armChart(a mon2.ArmView, w, h int) string {
 		legend += t.Good.Render(m.g("━", "=")+" live") + "  "
 	}
 	if len(a.PaperPts) > 0 {
-		legend += violet.Render(m.g("┅", ":")+" paper (its records)")
+		if a.Shadow {
+			legend += violet.Render(m.g("┅", ":") + " paper (row c, all windows)")
+		} else {
+			legend += violet.Render(m.g("┅", ":") + " paper (its records)")
+		}
 	}
 	inner := w - 4
 	ph := h - 2
@@ -562,14 +629,13 @@ func brailleChart(t *Theme, ascii bool, w, h int, t0, t1 int64, series [][]mon2.
 				j++
 			}
 			y := yOf(cur)
-			if dotted[si] && dx%2 == 1 { // dotted: every other dot column (the vertical steps land on the drawn ones)
+			if dotted[si] && (dx/2)%2 == 1 { // dashed: every other cell (a busy series stays a line, not scattered dots)
+				prev = y
 				continue
 			}
-			if prev >= 0 && prev != y { // the step's vertical part (dotted: every other dot)
+			if prev >= 0 && prev != y { // the step's vertical part
 				for yy := min(prev, y); yy <= max(prev, y); yy++ {
-					if !dotted[si] || yy%2 == 0 {
-						set(dx, yy, si)
-					}
+					set(dx, yy, si)
 				}
 			}
 			set(dx, y, si)

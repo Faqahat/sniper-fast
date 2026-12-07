@@ -215,6 +215,7 @@ func main() {
 	cacheDir := fs.String("cache", "", "checkpoint / summary directory (default <dir>/.dipmon2, else the user's cache dir; off = none)")
 	full := fs.Bool("full", false, "load every record into every v1 section (no lean load, no checkpoint; slower)")
 	fraFile := fs.String("fra-file", "", "an FRA journal (dip_rN.jsonl): its MH3 line on OTHER")
+	obsF := fs.String("obs-file", "", "the run's observatory file: the re-arm paper on ARMS (default <run>.obs.jsonl next to the journal; off = none)")
 	flashFile := fs.String("flash-file", "", "a FLASH probe journal / report: its line on OTHER")
 	payoutLog := fs.String("payout-log", "", "the payout-snipe bot's log (run_live.log): its line on OTHER")
 	blocklist := fs.String("blocklist", "", "the blocklist file (default: the path in the run's run_start)")
@@ -255,6 +256,7 @@ func main() {
 	if *fraFile != "" {
 		o2.Side = mon2.NewSideFiles(*fraFile)
 	}
+	obsFlag = *obsF
 	mopt := mon2.Options{Full: *full, CacheDir: *cacheDir}
 
 	if *view {
@@ -281,6 +283,7 @@ func main() {
 	}
 	L := mon2.NewLoader(ctx, mopt)
 	normal(ctx, &o2, mopt.CacheDir)
+	o2.Side = o2.Side.ForRun(obsFor(path))
 	if *snapshot || *screens != "" || *screen != "" {
 		t0 := time.Now()
 		duty := *loadDuty
@@ -288,6 +291,7 @@ func main() {
 			duty = 0
 		}
 		L.LoadAll(mon2.Chunk, duty)
+		o2.Side.StepAll()
 		loadT := time.Since(t0)
 		ctx.Engine.Sample()
 		if price.Net && func() bool { u, _, _, _, _, _ := price.Get(); return u == 0 }() && *screens == "" && *screen == "" {
@@ -337,7 +341,7 @@ func main() {
 		x := o2.Extras
 		if o2.Side != nil {
 			o2.Side.Step()
-			x.FRA, x.FRAName = o2.Side.FRA, o2.Side.FRAName
+			x.FRA, x.FRAName, x.RA = o2.Side.FRA, o2.Side.FRAName, o2.Side.RA
 		}
 		x.NowS = v.NowNS() / 1e9
 		b := mon2.Build(ctx, v, L.Acc, x)
@@ -372,6 +376,20 @@ func normal(ctx *core.Ctx, o *ui2.Options, cacheDir string) {
 			return
 		}
 	}
+}
+
+// obsFlag: --obs-file ("" = the run's <stem>.obs.jsonl, "off" = none).
+var obsFlag string
+
+// obsFor: the observatory file followed for a run ("" = none).
+func obsFor(journal string) string {
+	switch obsFlag {
+	case "off":
+		return ""
+	case "":
+		return mon2.ObsPath(journal)
+	}
+	return obsFlag
 }
 
 // runList: the run list; Enter opens a run in dipmon v2, quitting it comes back.
@@ -422,6 +440,7 @@ func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd f
 		L := mon2.NewLoader(ctx, mopt)
 		oo := o2
 		normal(ctx, &oo, mopt.CacheDir)
+		oo.Side = o2.Side.ForRun(obsFor(path))
 		ui2.Run(ctx, L, oo)
 	}
 }

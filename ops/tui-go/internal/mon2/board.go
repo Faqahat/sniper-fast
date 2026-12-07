@@ -46,32 +46,32 @@ type ArmRow struct {
 
 // TradeRow: one closed / open position with its detail.
 type TradeRow struct {
-	ID       int     `json:"id"`
-	T        int64   `json:"t"`
-	Kind     string  `json:"kind"`
-	Arm      string  `json:"arm"` // the arm key (t2, rearm, pf1, ...; reg = an old run's regular buy)
-	Mint     string  `json:"mint"`
-	Pnl      int64   `json:"pnl"`
-	HasPnl   bool    `json:"has_pnl"`
-	Pct      float64 `json:"pct"`
-	Spend    int64   `json:"spend"`
-	Lane     string  `json:"lane"`
-	Path     string  `json:"path"`
-	TxBehind int64   `json:"tx_behind"`
-	HasTx    bool    `json:"has_tx"`
-	Whale    string  `json:"whale,omitempty"`
-	WhN      int64   `json:"wh_n"`
-	WhSum    float64 `json:"wh_sum"`
-	HasWh    bool    `json:"has_wh"`
-	Why      string  `json:"why"`
-	Alert    bool    `json:"alert"`
-	Exit     string  `json:"exit,omitempty"`
-	Bought   float64 `json:"bought"` // SOL others bought during our hold (tape; else flow)
-	Sold     float64 `json:"sold"`
-	Burst    int     `json:"burst"` // sellers in the largest run of sells with no buy between
-	BurstSol float64 `json:"burst_sol"`
-	HasFlow  bool    `json:"has_flow"`
-	Flags    []string `json:"flags,omitempty"` // the filters that flagged it (v2 names)
+	ID       int          `json:"id"`
+	T        int64        `json:"t"`
+	Kind     string       `json:"kind"`
+	Arm      string       `json:"arm"` // the arm key (t2, rearm, pf1, ...; reg = an old run's regular buy)
+	Mint     string       `json:"mint"`
+	Pnl      int64        `json:"pnl"`
+	HasPnl   bool         `json:"has_pnl"`
+	Pct      float64      `json:"pct"`
+	Spend    int64        `json:"spend"`
+	Lane     string       `json:"lane"`
+	Path     string       `json:"path"`
+	TxBehind int64        `json:"tx_behind"`
+	HasTx    bool         `json:"has_tx"`
+	Whale    string       `json:"whale,omitempty"`
+	WhN      int64        `json:"wh_n"`
+	WhSum    float64      `json:"wh_sum"`
+	HasWh    bool         `json:"has_wh"`
+	Why      string       `json:"why"`
+	Alert    bool         `json:"alert"`
+	Exit     string       `json:"exit,omitempty"`
+	Bought   float64      `json:"bought"` // SOL others bought during our hold (tape; else flow)
+	Sold     float64      `json:"sold"`
+	Burst    int          `json:"burst"` // sellers in the largest run of sells with no buy between
+	BurstSol float64      `json:"burst_sol"`
+	HasFlow  bool         `json:"has_flow"`
+	Flags    []string     `json:"flags,omitempty"` // the filters that flagged it (v2 names)
 	Detail   []DetailLine `json:"detail"`
 }
 
@@ -101,23 +101,23 @@ type FiltRow struct {
 
 // FiltBoard: the FILTERS tab.
 type FiltBoard struct {
-	Live, Log     []FiltRow
-	Quiet         []string `json:"quiet"` // filters with nothing blocked (one line)
-	LiveTot       float64  `json:"live_total"`
-	LiveTotSrc    string   `json:"live_total_src"`
-	LiveBlocked   int      `json:"live_blocked"`
-	LogTot        float64  `json:"log_total"`
-	LogBlocked    int      `json:"log_blocked"`
-	Blocklist     string   `json:"blocklist"`
-	RearmSkips    int64    `json:"rearm_skips"`
-	LiveWinN      int      `json:"live_win_n"`
-	LiveWinSol    float64  `json:"live_win_sol"`
-	LiveLoseN     int      `json:"live_lose_n"`
-	LiveLoseSol   float64  `json:"live_lose_sol"`
-	LogWinN       int      `json:"log_win_n"`
-	LogWinSol     float64  `json:"log_win_sol"`
-	LogLoseN      int      `json:"log_lose_n"`
-	LogLoseSol    float64  `json:"log_lose_sol"`
+	Live, Log   []FiltRow
+	Quiet       []string `json:"quiet"` // filters with nothing blocked (one line)
+	LiveTot     float64  `json:"live_total"`
+	LiveTotSrc  string   `json:"live_total_src"`
+	LiveBlocked int      `json:"live_blocked"`
+	LogTot      float64  `json:"log_total"`
+	LogBlocked  int      `json:"log_blocked"`
+	Blocklist   string   `json:"blocklist"`
+	RearmSkips  int64    `json:"rearm_skips"`
+	LiveWinN    int      `json:"live_win_n"`
+	LiveWinSol  float64  `json:"live_win_sol"`
+	LiveLoseN   int      `json:"live_lose_n"`
+	LiveLoseSol float64  `json:"live_lose_sol"`
+	LogWinN     int      `json:"log_win_n"`
+	LogWinSol   float64  `json:"log_win_sol"`
+	LogLoseN    int      `json:"log_lose_n"`
+	LogLoseSol  float64  `json:"log_lose_sol"`
 }
 
 // LaneRow: one send path.
@@ -141,36 +141,36 @@ type SideLine struct {
 
 // Board: the five screens' data.
 type Board struct {
-	Region   string  `json:"region"`
-	Run      int     `json:"run"`
-	HasRun   bool    `json:"has_run"`
-	Build    string  `json:"build"`
-	Status   string  `json:"status"`
-	Running  bool    `json:"running"`
-	Up       float64 `json:"up"`
-	HasUp    bool    `json:"has_up"`
-	NowNS    float64 `json:"now_ns"`
-	Price    float64 `json:"price"`
-	NET      int64   `json:"net"`
-	PerHour  float64 `json:"per_hour"`
-	HasPerHr bool    `json:"has_per_hour"`
-	Wins     int     `json:"wins"`
-	Closed   int     `json:"closed"`
-	Open     int     `json:"open"`
-	Normal   float64 `json:"normal"` // the previous runs' win rate (0..1)
-	NormalN  int     `json:"normal_n"`
-	HasNorm  bool    `json:"has_normal"`
-	Market   string  `json:"market"` // ok | weak | quiet
-	MktNote  string  `json:"market_note"`
-	KillDist int64   `json:"kill_dist"`
-	HasKill  bool    `json:"has_kill"`
-	KillSrc  string  `json:"kill_src"`
-	LockDist int64   `json:"lock_dist"`
-	HasLock  bool    `json:"has_lock"`
-	LockFire bool    `json:"lock_fired"`
-	Peak     int64   `json:"peak"`
-	HasPeak  bool    `json:"has_peak"`
-	Needs    []Need  `json:"needs"`
+	Region   string     `json:"region"`
+	Run      int        `json:"run"`
+	HasRun   bool       `json:"has_run"`
+	Build    string     `json:"build"`
+	Status   string     `json:"status"`
+	Running  bool       `json:"running"`
+	Up       float64    `json:"up"`
+	HasUp    bool       `json:"has_up"`
+	NowNS    float64    `json:"now_ns"`
+	Price    float64    `json:"price"`
+	NET      int64      `json:"net"`
+	PerHour  float64    `json:"per_hour"`
+	HasPerHr bool       `json:"has_per_hour"`
+	Wins     int        `json:"wins"`
+	Closed   int        `json:"closed"`
+	Open     int        `json:"open"`
+	Normal   float64    `json:"normal"` // the previous runs' win rate (0..1)
+	NormalN  int        `json:"normal_n"`
+	HasNorm  bool       `json:"has_normal"`
+	Market   string     `json:"market"` // ok | weak | quiet
+	MktNote  string     `json:"market_note"`
+	KillDist int64      `json:"kill_dist"`
+	HasKill  bool       `json:"has_kill"`
+	KillSrc  string     `json:"kill_src"`
+	LockDist int64      `json:"lock_dist"`
+	HasLock  bool       `json:"has_lock"`
+	LockFire bool       `json:"lock_fired"`
+	Peak     int64      `json:"peak"`
+	HasPeak  bool       `json:"has_peak"`
+	Needs    []Need     `json:"needs"`
 	Arms     []ArmRow   `json:"arms"`
 	ArmsOff  []string   `json:"arms_off"`
 	Trades   []TradeRow `json:"trades"` // newest first
@@ -182,15 +182,16 @@ type Board struct {
 
 // Extras: the inputs that are not in the run's files.
 type Extras struct {
-	Normal     float64 // the previous runs' win rate (0..1)
-	NormalN    int     // their trades
-	HasNormal  bool
-	FRA        *Acc   // an FRA journal's accumulator (--fra-file)
-	FRAName    string // its file
-	Flash      string // --flash-file: path of a FLASH probe journal / report
-	Payout     string // --payout-log
-	Blocklist  string // the blocklist file (default: the run_start's path when readable)
-	NowS       float64
+	Normal    float64 // the previous runs' win rate (0..1)
+	NormalN   int     // their trades
+	HasNormal bool
+	FRA       *Acc      // an FRA journal's accumulator (--fra-file)
+	FRAName   string    // its file
+	RA        *RAShadow // the observatory's re-arm shadow (<run>.obs.jsonl): the RA paper on ARMS
+	Flash     string    // --flash-file: path of a FLASH probe journal / report
+	Payout    string    // --payout-log
+	Blocklist string    // the blocklist file (default: the run_start's path when readable)
+	NowS      float64
 }
 
 // Build: the board of a loaded run.
