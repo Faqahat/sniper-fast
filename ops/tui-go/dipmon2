@@ -1,0 +1,15 @@
+#!/bin/sh
+# dipmon2: the redesigned dip-run monitor (5 tabs: NOW, TRADES, FILTERS, OTHER, LOG), at the lowest CPU and I/O priority so
+# it never competes with the live engine. The binary is dipmon-v2.
+#   install: sudo install -m 755 dipmon-v2 /usr/local/bin/dipmon-v2 && sudo install -m 755 dipmon2 dipview2 /usr/local/bin/
+#   use:     sudo dipmon2 | sudo dipmon2 --run 126 | sudo dipmon2 --snapshot | sudo dipview2      (dipmon-v2 --help)
+BIN=${DIPMON2_BIN:-/usr/local/bin/dipmon-v2}
+if [ ! -x "$BIN" ]; then
+  here=$(dirname "$(readlink -f "$0")")
+  for c in "$here/dipmon-v2" /root/prod/dipmon-v2; do [ -x "$c" ] && { BIN=$c; break; }; done
+fi
+[ -x "$BIN" ] || { echo "dipmon2: $BIN not found (install dipmon-v2 as /usr/local/bin/dipmon-v2 or set DIPMON2_BIN)" >&2; exit 1; }
+case "${TERM:-}" in ""|dumb|unknown) TERM=xterm-256color; export TERM;; esac
+IO=""
+if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then IO="ionice -c3"; fi
+exec nice -n 19 $IO "$BIN" "$@"

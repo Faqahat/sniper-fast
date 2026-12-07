@@ -1,0 +1,14 @@
+#!/bin/sh
+# dipview2: dipmon v2's run list (every run in /root/prod/runs; Enter opens one in dipmon v2, q there comes back), with the
+# summary cache (<runs>/.dipmon2): after the first time the list opens at once. Lowest CPU and I/O priority.
+#   use: sudo dipview2 | sudo dipview2 --dir DIR | sudo dipview2 --list
+BIN=${DIPMON2_BIN:-/usr/local/bin/dipmon-v2}
+if [ ! -x "$BIN" ]; then
+  here=$(dirname "$(readlink -f "$0")")
+  for c in "$here/dipmon-v2" /root/prod/dipmon-v2; do [ -x "$c" ] && { BIN=$c; break; }; done
+fi
+[ -x "$BIN" ] || { echo "dipview2: $BIN not found" >&2; exit 1; }
+case "${TERM:-}" in ""|dumb|unknown) TERM=xterm-256color; export TERM;; esac
+IO=""
+if command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1; then IO="ionice -c3"; fi
+exec nice -n 19 $IO "$BIN" --view "$@"

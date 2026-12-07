@@ -501,10 +501,20 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			r.Status = fmt.Sprintf("%d records", n)
 		}
 	}
-	// modes from the control state for the arms whose sections did not say
+	// modes from the control state for the arms whose sections did not say; an arm with live fills that the control
+	// state now has in log / off went back (a budget latch, a stop, or by hand)
 	for k, r := range rows {
-		if m, ok := modes[k]; ok && r.Mode == "OFF" {
+		m, ok := modes[k]
+		if !ok {
+			continue
+		}
+		if r.Mode == "OFF" {
 			r.Mode = normMode(m)
+		} else if r.Mode == "LIVE" && k != "t2" && k != "rearm" && (normMode(m) == "LOG" || normMode(m) == "OFF") && r.Fills > 0 {
+			r.Mode = normMode(m)
+			if r.Status == "" {
+				r.Status = fmt.Sprintf("back to %s after %d live fills", strings.ToLower(r.Mode), r.Fills)
+			}
 		}
 	}
 	var out []ArmRow
@@ -622,7 +632,7 @@ func (b *Board) trades(v *core.View, A *Acc) {
 	}
 	var rows []TradeRow
 	for _, tr := range v.Trades {
-		if tr.Kind != "PS" {
+		if tr.Kind != "PS" && (tr.Land == nil || !tr.HasPnl) { // old runs' regular buys: the landed ones (their P&L is in NET)
 			continue
 		}
 		r := TradeRow{ID: tr.ID, T: tr.T, Kind: core.KindTag(tr), Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
@@ -1284,25 +1294,38 @@ func payoutLine(p string, nowS float64) SideLine {
 // ---------------------------------------------------------------------------------------------------------- needs you
 
 func (b *Board) needs(v *core.View, A *Acc) {
-	add := func(sev, s string) { b.Needs = append(b.Needs, Need{sev, s}) }
+	seen := map[string]bool{}
+	add := func(sev, s string) {
+		if !seen[s] {
+			seen[s] = true
+			b.Needs = append(b.Needs, Need{sev, s})
+		}
+	}
 	live := b.Running || v.Status == "STOPPING"
-	if b.HasKill && b.KillDist < 0.15*lamF && live {
+	v1 := func(sub string) bool {
+		for _, a := range v.Alerts {
+			if strings.Contains(strings.ToLower(a.Text), sub) {
+				return true
+			}
+		}
+		return false
+	}
+	if b.HasKill && b.KillDist < 0.15*lamF && live && !v1("kill switch") {
 		add("bad", fmt.Sprintf("kill switch %s ◎ away", core.Sol(b.KillDist, true, 3, false)))
 	}
-	if b.LockFire {
+	if b.LockFire && !v1("profit lock") {
 		add("bad", "profit lock fired: no new buys")
-	} else if b.HasLock && b.LockDist < 0.15*lamF && live && b.LockDist != b.KillDist {
+	} else if b.HasLock && b.LockDist < 0.15*lamF && live && b.LockDist != b.KillDist && !v1("profit lock") {
 		add("warn", fmt.Sprintf("profit lock %s ◎ away", core.Sol(b.LockDist, true, 3, false)))
-	}
-	if v.PSStopped != "" {
-		add("bad", "pre-send stopped: "+v.PSStopped)
 	}
 	if v.HasBudget && v.BudgetLeft <= 0 {
 		add("bad", "budget used up")
 	}
+	// dipmon v1's own alerts (kill switch, panics, refused starts, a stalled log, fees / fills against the budget, stops,
+	// send paths refusing / unhealthy, poll errors, runtime lag, the end check), the local-copy note left out
 	for _, a := range v.Alerts {
-		if a.Level == "bad" {
-			add("bad", a.Text)
+		if (a.Level == "bad" || a.Level == "warn") && !strings.Contains(a.Text, "incomplete copy") {
+			add(a.Level, a.Text)
 		}
 	}
 	for _, l := range b.Lanes {
@@ -1314,7 +1337,7 @@ func (b *Board) needs(v *core.View, A *Acc) {
 		add("warn", fmt.Sprintf("engine refused %d control value(s): %s", len(M.Refused), cut(M.Refused[len(M.Refused)-1], 70)))
 	}
 	for _, r := range b.Arms {
-		if strings.HasPrefix(r.Status, "stopped") && r.Key != "t2" {
+		if (strings.HasPrefix(r.Status, "stopped") || strings.HasPrefix(r.Status, "back to")) && r.Key != "t2" {
 			add("warn", r.Name+" "+r.Status)
 		}
 	}
@@ -1332,6 +1355,7 @@ func (b *Board) needs(v *core.View, A *Acc) {
 			add("bad", s.Name+" "+s.Text)
 		}
 	}
+	sort.SliceStable(b.Needs, func(i, j int) bool { return b.Needs[i].Sev == "bad" && b.Needs[j].Sev != "bad" })
 }
 
 func cut(s string, n int) string {

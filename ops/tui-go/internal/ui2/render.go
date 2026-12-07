@@ -202,27 +202,33 @@ func (m *Model) now0(w int) []string {
 	case "quiet":
 		mkt = t.Lbl.Render("market ") + t.Dim.Render(g.Off) + t.Lbl.Render(" quiet")
 	}
-	if wide {
-		l := "  " + padR(net, 36) + padR(win, 38)
-		ls = append(ls, lr(l, mkt+" ", w))
-	} else {
+	switch {
+	case w >= 116:
+		ls = append(ls, lr("  "+padR(net, 36)+padR(win, 38), mkt+" ", w))
+	case sw(net)+sw(win)+sw(mkt)+10 <= w:
+		ls = append(ls, "  "+net+"    "+win+"    "+mkt)
+	default:
 		ls = append(ls, " "+net)
 		ls = append(ls, " "+win+"  "+mkt)
 	}
 	// limits line
 	var lim []string
+	kl, ll, aw := "kill switch  ", "profit lock  ", " "+g.Sol+" away"
+	if w < 76 {
+		kl, ll, aw = "kill ", "lock ", " away"
+	}
 	if b.HasKill {
 		st := t.Val
 		if b.KillDist < 0.15e9 {
 			st = t.Bad
 		}
-		lim = append(lim, t.Lbl.Render("kill switch  ")+st.Render(core.Sol(b.KillDist, true, 2, false)+" "+g.Sol+" away"))
+		lim = append(lim, t.Lbl.Render(kl)+st.Render(core.Sol(b.KillDist, true, 2, false)+aw))
 	}
 	if b.HasLock {
 		if b.LockFire {
 			lim = append(lim, t.Bad.Render("profit lock FIRED"))
 		} else {
-			lim = append(lim, t.Lbl.Render("profit lock  ")+t.Val.Render(core.Sol(b.LockDist, true, 2, false)+" "+g.Sol+" away"))
+			lim = append(lim, t.Lbl.Render(ll)+t.Val.Render(core.Sol(b.LockDist, true, 2, false)+aw))
 		}
 	}
 	if b.HasPeak {
@@ -246,15 +252,81 @@ func (m *Model) now0(w int) []string {
 		}
 	}
 	ls = append(ls, "")
-	ls = append(ls, m.armsLines(w)...)
+	arms := m.armsLines(w, false)
+	last := m.lastTrades(w)
+	// a short screen: the log / paper arms in a grid, so the last trades keep some room
+	if m.h > 0 && len(ls)+len(arms)+1+min(len(last), 6) > m.h-3 {
+		arms = m.armsLines(w, true)
+	}
+	ls = append(ls, arms...)
 	ls = append(ls, "")
-	ls = append(ls, m.lastTrades(w)...)
+	ls = append(ls, last...)
 	return ls
 }
 
-func (m *Model) armsLines(w int) []string {
+// armCell: a compact log arm ("◐ HM1 14w +0.125").
+func (m *Model) armCell(a mon2.ArmRow) string {
+	t, g := m.th, m.g
+	icon := t.Acc.Render(g.Log)
+	if a.Mode == "OFF" {
+		icon = t.Dim.Render(g.Off)
+	}
+	val := t.Dim.Render(g.Dash)
+	if a.HasPaper {
+		val = moneyF(t, a.Paper).Render(solF(a.Paper))
+	}
+	cnt := ""
+	if a.HasWould {
+		cnt = fmt.Sprintf("%dw", a.Would)
+	}
+	if m.w > 0 && m.w < 60 {
+		return icon + " " + t.Val.Render(padR(a.Name, 5)) + t.Lbl.Render(padL(cnt, 5)) + " " + padL(val, 6)
+	}
+	return icon + " " + t.Val.Render(padR(a.Name, 6)) + t.Lbl.Render(padL(cnt, 6)) + " " + padL(val, 7)
+}
+
+func (m *Model) armsLines(w int, grid bool) []string {
 	t, b, g := m.th, m.board, m.g
 	var ls []string
+	if grid {
+		hd := "  live " + g.Sol + " · log arms: paper fills (w) and paper " + g.Sol
+		if w < 60 {
+			hd = "  w = paper fills"
+		}
+		ls = append(ls, " "+t.AccB.Render("ARMS")+t.Lbl.Render(hd))
+		var cells []string
+		for _, a := range b.Arms {
+			if a.Mode == "LIVE" || a.Mode == "PROBE" {
+				st := t.Good.Render(g.Live)
+				if a.Mode == "PROBE" {
+					st = t.Warn.Render(g.Live)
+				}
+				val := t.Dim.Render(g.Dash)
+				if a.HasLive {
+					val = money(t, a.Live).Render(sol(a.Live))
+				}
+				ls = append(ls, cutTo("  "+st+" "+t.Val.Render(padR(a.Name, 7))+t.Val.Render(padR(a.Count, 18))+padL(val, 8)+"  "+t.Warn.Render(a.Status), w))
+				continue
+			}
+			cells = append(cells, m.armCell(a))
+		}
+		cw := 0
+		for _, c := range cells {
+			cw = max(cw, sw(c))
+		}
+		per := max(1, (w-2)/(cw+2))
+		for i := 0; i < len(cells); i += per {
+			row := "  "
+			for j := i; j < i+per && j < len(cells); j++ {
+				row += padR(cells[j], cw) + "  "
+			}
+			ls = append(ls, cutTo(strings.TrimRight(row, " "), w))
+		}
+		if len(b.ArmsOff) > 0 {
+			ls = append(ls, "  "+t.Dim.Render(g.Off+" off: "+strings.Join(b.ArmsOff, ", ")))
+		}
+		return ls
+	}
 	if w >= 76 {
 		ls = append(ls, " "+t.AccB.Render(padR("ARMS", 19))+t.Lbl.Render(padR("mode", 9)+padR("this run", 17)+padL("live "+g.Sol, 9)+padL("paper "+g.Sol, 11)+"   status"))
 		for _, a := range b.Arms {
@@ -460,9 +532,40 @@ func (m *Model) detailLines(w int, r mon2.TradeRow, pane bool) []string {
 		if d.Label == "after" && r.Alert {
 			st = t.Warn
 		}
-		ls = append(ls, cutTo("  "+t.Lbl.Render(padR(d.Label, 9))+st.Render(d.Text), w))
+		for i, part := range wrapPlain(d.Text, max(10, w-12)) {
+			lbl := padR(d.Label, 9)
+			if i > 0 {
+				lbl = padR("", 9)
+			}
+			ls = append(ls, cutTo("  "+t.Lbl.Render(lbl)+st.Render(part), w))
+		}
 	}
 	return ls
+}
+
+// wrapPlain: plain text in lines of at most w cells (at spaces).
+func wrapPlain(s string, w int) []string {
+	if sw(s) <= w {
+		return []string{s}
+	}
+	var out []string
+	line := ""
+	for _, word := range strings.Fields(s) {
+		if line != "" && sw(line)+1+sw(word) > w {
+			out = append(out, line)
+			line = word
+			continue
+		}
+		if line == "" {
+			line = word
+		} else {
+			line += " " + word
+		}
+	}
+	if line != "" {
+		out = append(out, line)
+	}
+	return out
 }
 
 func (m *Model) detailFull(w, bh int) string {
@@ -472,10 +575,20 @@ func (m *Model) detailFull(w, bh int) string {
 		return ""
 	}
 	ls := m.detailLines(w, *r, false)
-	ls = append(ls, "", "  "+t.Lbl.Render("mint     ")+t.Val.Render(r.Mint))
-	ls = append(ls, "  "+t.Lbl.Render("gmgn     ")+t.Acc.Render("https://gmgn.ai/sol/token/"+r.Mint))
+	long := func(lbl, s string) {
+		for i := 0; i < len(s) || i == 0; i += max(10, w-12) {
+			l := padR("", 9)
+			if i == 0 {
+				l = padR(lbl, 9)
+			}
+			ls = append(ls, "  "+t.Lbl.Render(l)+t.Val.Render(s[i:min(len(s), i+max(10, w-12))]))
+		}
+	}
+	ls = append(ls, "")
+	long("mint", r.Mint)
+	long("gmgn", "https://gmgn.ai/sol/token/"+r.Mint)
 	if r.Whale != "" {
-		ls = append(ls, "  "+t.Lbl.Render("whale    ")+t.Val.Render(r.Whale))
+		long("whale", r.Whale)
 	}
 	return strings.Join(ls, "\n")
 }
@@ -588,7 +701,7 @@ func (m *Model) other(w int) []string {
 	if wide {
 		ls = append(ls, " "+t.AccB.Render(padR("LANES", 14))+t.Lbl.Render(padL("tries", 8)+padL("landed", 9)+padL("tx behind", 11)+padL("fills", 7)+padL(g.Sol, 9)))
 	} else {
-		ls = append(ls, " "+t.AccB.Render(padR("LANES", 11))+t.Lbl.Render(padL("tries", 7)+padL("land", 6)+padL("tx", 4)+padL("fill", 5)+padL(g.Sol, 8)))
+		ls = append(ls, " "+t.AccB.Render(padR("LANES", 11))+t.Lbl.Render(padL("tries", 7)+padL("land", 7)+padL("tx", 5)+padL("fill", 5)+padL(g.Sol, 8)))
 	}
 	if len(b.Lanes) == 0 {
 		ls = append(ls, "  "+t.Lbl.Render("no tries yet"))
@@ -620,7 +733,7 @@ func (m *Model) other(w int) []string {
 		if wide {
 			ls = append(ls, cutTo("  "+t.Val.Render(padR(name, 13))+t.Val.Render(padL(ic(l.Tries), 8))+lst.Render(padL(landed, 9))+t.Val.Render(padL(tx, 11))+t.Val.Render(padL(fmt.Sprint(l.Fills), 7))+padL(pn, 9), w))
 		} else {
-			ls = append(ls, cutTo("  "+t.Val.Render(padR(name, 10))+t.Val.Render(padL(ic(l.Tries), 7))+lst.Render(padL(landed, 6))+t.Val.Render(padL(tx, 4))+t.Val.Render(padL(fmt.Sprint(l.Fills), 5))+padL(pn, 8), w))
+			ls = append(ls, cutTo("  "+t.Val.Render(padR(name, 10))+t.Val.Render(padL(ic(l.Tries), 7))+lst.Render(padL(landed, 7))+t.Val.Render(padL(tx, 5))+t.Val.Render(padL(fmt.Sprint(l.Fills), 5))+padL(pn, 8), w))
 		}
 	}
 	if len(b.Lanes) > 0 {

@@ -1,0 +1,31 @@
+#!/bin/sh
+# dipmon v2 text screenshots (no terminal needed: --screen / --screens render off-screen), into screens/v2:
+#   r126/      AMS r126 (the 7 Dec dip67 run): every tab + a trade's details + the help, at 200x50 150x45 120x40 80x30 50x30
+#              (.txt plain; 150x45 also .ans with the colors: cat it in a terminal or less -R)
+#   r120-log/  the LOG tab on AMS r120 (a local copy WITH its .log; r126's copy has no .log)
+#   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
+set -e
+cd "$(dirname "$0")"
+BIN=${DIPMON2_BIN:-/home/it/sniper-studies/sniper-dipmon2-build/dipmon-v2}
+SRC=${SRC:-/home/it/sniper-data/runs/ams_r126/dip_ams_r126.jsonl}
+R120=${R120:-/home/it/sniper-data/runs/ams_r120/dip_ams_r120.jsonl}
+RUNS=${RUNS:-/home/it/sniper-studies/sniper-dipmon2-build/runsdir}
+CACHE=${CACHE:-off}
+OUT=screens/v2
+rm -rf "$OUT"
+mkdir -p "$OUT/r126" "$OUT/r120-log" "$OUT/list"
+NOW=$(python3 -c "import json,subprocess; print(json.loads(subprocess.run(['$BIN','--file','$SRC','--snapshot','--json','--usd','59.79','--no-usd','--cache','$CACHE','--load-duty','0'],capture_output=True,text=True).stdout)['now_ns']/1e9)")
+"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --now "$NOW" --screens "$OUT/r126" --sizes 200x50,150x45,120x40,80x30,50x30 > /dev/null
+"$BIN" --file "$SRC" --usd 59.79 --no-usd --cache "$CACHE" --golden --now "$NOW" --screens "$OUT/r126" --sizes 150x45 --screens-ansi > /dev/null
+if [ -f "$R120" ]; then
+  N120=$(python3 -c "import json,subprocess; print(json.loads(subprocess.run(['$BIN','--file','$R120','--snapshot','--json','--usd','59.79','--no-usd','--cache','$CACHE','--load-duty','0'],capture_output=True,text=True).stdout)['now_ns']/1e9)")
+  for sz in 150x45 50x30; do
+    "$BIN" --file "$R120" --usd 59.79 --no-usd --cache "$CACHE" --golden --now "$N120" --screen "$sz" --tab 5 > "$OUT/r120-log/${sz}_5-log.txt"
+  done
+fi
+if [ -d "$RUNS" ]; then
+  "$BIN" --view --dir "$RUNS" --usd 59.79 --no-usd --load-duty 0 --now "$NOW" --screen 160x40 > "$OUT/list/160x40_runs.txt"
+  "$BIN" --view --dir "$RUNS" --usd 59.79 --no-usd --load-duty 0 --now "$NOW" --screen 50x30 > "$OUT/list/50x30_runs.txt"
+  "$BIN" --view --dir "$RUNS" --usd 59.79 --no-usd --load-duty 0 --list > "$OUT/list/runs_list.txt"
+fi
+ls -R "$OUT" | grep -c -E '\.(txt|ans)$'
