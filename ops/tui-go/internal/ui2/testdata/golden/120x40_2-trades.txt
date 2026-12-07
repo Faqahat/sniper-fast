@@ -1,20 +1,23 @@
- AMS r126 · dip37+ · up 1h29                                                     ▲ no end record · 9:50 PM · SOL $59.79
+    ams · run 126 · dip37+                                            ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
- TRADES  13  sorted by time
-   time     arm   token             ◎     %  lane         tx  whale       n    net ◎   why
- ▸ 9:50 PM  T2    GX52MhZL     -0.130  -15%  speedland     5  3qd5qxYR    1   -0.130   ▲ 9 sellers in one burst (6.44 ◎)
-   9:45 PM  T2    pB3x3cnU     +0.070   +8%  speedland     6  DF7eRXHn    5   +0.124   2.63 ◎ bought behind us
-   9:42 PM  T2    9CodPqeA     -0.096  -11%  flashblock   30  3uGgCfDi    1   -0.096   2.81 ◎ sold into our hold
-   9:14 PM  T2    FAhXgZvX     -0.016   -2%  speedland    28  3JD7zrZV   18   +0.364   +1.70 bought · −1.50 sold
-   9:10 PM  T2    FJfxY37x     -0.154  -18%  speedland    37  3crj9TB2    9   -0.073   ▲ 6 sellers in one burst (5.00 ◎)
-   9:07 PM  RA    6B3i5YVd     +0.229  +31%  flashblock   36  CysQdg6P    1   +0.229   8.13 ◎ bought behind us
-   9:00 PM  RA    BHk5WQ3r     +0.045   +6%  flashblock   28  BatoJyE6   17   +0.249   2.71 ◎ bought behind us
-   9:00 PM  T2    E63fyuus     +0.141  +17%  speedland    36  3crj9TB2    8   +0.081   7.82 ◎ bought behind us
-   8:56 PM  RA    8D1Ma74z     +0.033   +4%  speedland    13  9VhXEPw3    3   +0.105   2.08 ◎ bought behind us
-   8:37 PM  T2    BdVYJjLT     +0.006   +1%  flashblock   18  3JD7zrZV   17   +0.379   0.62 ◎ bought behind us
-   8:30 PM  T2    3MsYfAPp     +0.017   +2%  flashblock   33  HNzLMbdX    2   +0.020   0.99 ◎ bought behind us
-   8:30 PM  RA    7jR4qmPb     +0.012   +2%  speedland    95  dKMjeGJ4  114   +1.730   2.63 ◎ bought behind us
-   8:22 PM  RA    F7avLaTW     -0.055   -7%  flashblock   41  bwamJzzt  220   +3.779   ▲ 6 sellers in one burst (1.03 ◎)
+TRADES all  (13)                         8W  +0.1017   o sort  O order  f filter  t skips  / find  c copy  enter details
+       ▼time type mint      size    P&L SOL       USD       %      total exit  d→land blk via   fv   b+1     riv client…
+▸ 9:50:51 PM T2●  GX52MhZL  0.85   -0.1297     -$7.75  -15.3%    +0.1184 time-      3   1 SL     1  1.92  1/0.2h Fireda…
+  9:45:32 PM T2   pB3x3cnU  0.85   +0.0697     +$4.17   +8.2%    +0.2467 time-      4   0 SL     1  1.90   1/old Jito  …
+  9:42:55 PM T2●  9CodPqeA  0.85   -0.0964     -$5.76  -11.3%    +0.1755 time-     16   1 FL     1  0.99  6/0.2h BAM   …
+  9:14:44 PM T2●  FAhXgZvX  0.85   -0.0158     -$0.95   -1.9%    +0.2709 time-     15   0 SL     1  1.70 11/1.0h Jito  …
+  9:10:32 PM T2●  FJfxY37x  0.85   -0.1541     -$9.21  -18.1%    +0.2856 time-     <1   1 SL     1  1.50 16/0.1h BAM   …
+  9:07:51 PM RA   6B3i5YVd  0.75   +0.2294    +$13.72  +30.6%    +0.4383 time-     20   0 FL     1  3.36         BAM   …
+  9:00:48 PM RA●  BHk5WQ3r  0.75   +0.0452     +$2.70   +6.0%    +0.2076 time-     15   1 FL     1  2.71         Jito  …
+  9:00:21 PM T2●  E63fyuus  0.85   +0.1412     +$8.44  +16.6%    +0.1609 time-     20   0 SL     1  4.89  16/old Jito  …
+  8:56:14 PM RA●  8D1Ma74z  0.75   +0.0325     +$1.95   +4.3%    +0.0184 time-    156   1 SL     1  2.08         BAM   …
+  8:37:22 PM T2●  BdVYJjLT  0.85   +0.0062     +$0.37   +0.7%    -0.0151 time-    142   0 FL     1  0.62   3/old Harmon…
+  8:30:39 PM T2●  3MsYfAPp  0.85   +0.0166     +$0.99   +2.0%    -0.0223 time-     18   1 FL     1  0.99  16/old BAM   …
+  8:30:37 PM RA●  7jR4qmPb  0.75   +0.0116     +$0.69   +1.5%    -0.0405 time-     51   1 SL     1  2.63         Jito  …
+  8:22:44 PM RA●  F7avLaTW  0.75   -0.0547     -$3.27   -7.3%    -0.0533 time-     <1   1 FL     0  0.00         BAM   …
 
 
 
@@ -22,19 +25,16 @@
 
 
 
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM
-  setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%
-  our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer
-  after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)
-  result   -0.1297 ◎ (-15.3%) · exit time-ms
-  filters  none flagged it
-  holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%
-  whale    first trade with us
-
- ↑/↓ select · enter details · o sort (time) · f filter (all) · / find · c copy · ? help · q quit
+╭─ DETAIL ─────────────────────────────────────────────────────────────────────────────────────── enter: full details ─╮
+│ GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM                                                                       │
+│ why      ▲ 9 sellers in one burst (6.44 ◎)                                                                           │
+│ setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%                                                                 │
+│ our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer                                                │
+│ after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)                                                     │
+│ result   -0.1297 ◎ (-15.3%) · exit time-ms                                                                           │
+│ filters  none flagged it                                                                                             │
+│ holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%                                               │
+│ whale    first trade with us                                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort · f filter · t skips         GX52MhZL: ▲ 9 sellers in one burst (6.4…  ♪ off  1s

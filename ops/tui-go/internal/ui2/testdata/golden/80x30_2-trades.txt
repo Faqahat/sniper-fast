@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+    ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
- TRADES  13  sorted by time
-   time   arm  token           ◎    %  lane        tx   why
- ▸ 9:50 PMT2   GX52MhZL   -0.130 -15%  speedland    5   ▲ 9 sellers in one burs…
-   9:45 PMT2   pB3x3cnU   +0.070  +8%  speedland    6   2.63 ◎ bought behind us
-   9:42 PMT2   9CodPqeA   -0.096 -11%  flashblock  30   2.81 ◎ sold into our ho…
-   9:14 PMT2   FAhXgZvX   -0.016  -2%  speedland   28   +1.70 bought · −1.50 so…
-   9:10 PMT2   FJfxY37x   -0.154 -18%  speedland   37   ▲ 6 sellers in one burs…
-   9:07 PMRA   6B3i5YVd   +0.229 +31%  flashblock  36   8.13 ◎ bought behind us
-   9:00 PMRA   BHk5WQ3r   +0.045  +6%  flashblock  28   2.71 ◎ bought behind us
-   9:00 PMT2   E63fyuus   +0.141 +17%  speedland   36   7.82 ◎ bought behind us
-   8:56 PMRA   8D1Ma74z   +0.033  +4%  speedland   13   2.08 ◎ bought behind us
-   8:37 PMT2   BdVYJjLT   +0.006  +1%  flashblock  18   0.62 ◎ bought behind us
-   8:30 PMT2   3MsYfAPp   +0.017  +2%  flashblock  33   0.99 ◎ bought behind us
-   8:30 PMRA   7jR4qmPb   +0.012  +2%  speedland   95   2.63 ◎ bought behind us
-   8:22 PMRA   F7avLaTW   -0.055  -7%  flashblock  41   ▲ 6 sellers in one burs…
+TRADES all  (13)                          8W  +0.1017   o sort  f filter  / find
+         ▼time typ mint      P&L SOL      USD     total exit  d→land via clien
+▸●  9:50:51 PM T2  GX52Mh   -0.1297    -$7.75   +0.1184 time-      3 SL  Fire…
+    9:45:32 PM T2  pB3x3c   +0.0697    +$4.17   +0.2467 time-      4 SL  Jito
+ ●  9:42:55 PM T2  9CodPq   -0.0964    -$5.76   +0.1755 time-     16 FL  BAM
+ ●  9:14:44 PM T2  FAhXgZ   -0.0158    -$0.95   +0.2709 time-     15 SL  Jito
+ ●  9:10:32 PM T2  FJfxY3   -0.1541    -$9.21   +0.2856 time-     <1 SL  BAM
+    9:07:51 PM RA  6B3i5Y   +0.2294   +$13.72   +0.4383 time-     20 FL  BAM
+ ●  9:00:48 PM RA  BHk5WQ   +0.0452    +$2.70   +0.2076 time-     15 FL  Jito
+ ●  9:00:21 PM T2  E63fyu   +0.1412    +$8.44   +0.1609 time-     20 SL  Jito
+ ●  8:56:14 PM RA  8D1Ma7   +0.0325    +$1.95   +0.0184 time-    156 SL  BAM
+ ●  8:37:22 PM T2  BdVYJj   +0.0062    +$0.37   -0.0151 time-    142 FL  Harm…
+ ●  8:30:39 PM T2  3MsYfA   +0.0166    +$0.99   -0.0223 time-     18 FL  BAM
+ ●  8:30:37 PM RA  7jR4qm   +0.0116    +$0.69   -0.0405 time-     51 SL  Jito
+ ●  8:22:44 PM RA  F7avLa   -0.0547    -$3.27   -0.0533 time-     <1 FL  BAM
 
-
-────────────────────────────────────────────────────────────────────────────────
-  GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM
-  setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%
-  our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer
-  after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)
-  result   -0.1297 ◎ (-15.3%) · exit time-ms
-  filters  none flagged it
-  holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%
-  whale    first trade with us
-
- ↑/↓ select · enter details · o sort (time) · f filter (all) · / find · c copy…
+╭─ DETAIL ─────────────────────────────────────────────── enter: full details ─╮
+│ GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM                               │
+│ why      ▲ 9 sellers in one burst (6.44 ◎)                                   │
+│ setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%                         │
+│ our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer        │
+│ after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)             │
+│ result   -0.1297 ◎ (-15.3%) · exit time-ms                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort    GX52MhZL: ▲ 9 sellers in …  ♪ off  1s

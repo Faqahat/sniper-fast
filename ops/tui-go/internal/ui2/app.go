@@ -1,12 +1,11 @@
-// Package ui2 is dipmon v2: five tabs (NOW, TRADES, FILTERS, OTHER, LOG) over the same v1 accounting (internal/core),
-// loaded lean and resumed from a checkpoint (internal/mon2). The LOG tab is dipmon v1's own (ui.LogView).
+// Package ui2 is dipmon v2: five tabs (NOW, TRADES, FILTERS, OTHER, LOG) in dipmon v1's look (the REWIND header, the
+// boxed panels, the big NET digits, the chart, the trades table: ui.V2 draws them with v1's own code) over the same v1
+// accounting (internal/core), loaded lean and resumed from a checkpoint (internal/mon2). LOG is v1's own tab.
 package ui2
 
 import (
 	"fmt"
 	"os"
-	"sort"
-	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -40,6 +39,7 @@ type Model struct {
 	ctx  *core.Ctx
 	L    *mon2.Loader
 	opt  Options
+	kit  *ui.V2 // v1's look: header, panels, NOW, TRADES, FILTERS, OTHER
 	th   *ui.Theme
 	g    glyphs
 	dark bool
@@ -57,26 +57,15 @@ type Model struct {
 	evSeen   int64
 	dataGen  int
 
-	// TRADES
-	tSel, tTop int
-	tSort      int
-	tAsc       bool
-	tFilter    int
-	query      string
-	searching  bool
-	detail     bool
-	rows       []mon2.TradeRow
-	// scroll of the other tabs
-	scroll map[int]int
-
-	showHelp  bool
-	mouseOn   bool
-	flash     string
-	flashAt   time.Time
-	lastBell  time.Time
-	screen    bool
-	nowFn     func() time.Time
-	loadStart time.Time
+	detail   bool        // TRADES: the selected trade's full details
+	scroll   map[int]int // FILTERS / OTHER
+	showHelp bool
+	mouseOn  bool
+	flash    string
+	flashAt  time.Time
+	lastBell time.Time
+	screen   bool
+	nowFn    func() time.Time
 }
 
 // New: the model of a run whose loader is wired (the load starts in Init).
@@ -89,8 +78,10 @@ func New(ctx *core.Ctx, L *mon2.Loader, o Options) *Model {
 	if o.ASCII || core.G.ASCII {
 		m.g = ascG
 	}
-	m.logv = ui.NewLogView(ctx, ui.Options{Interval: o.Interval, NoColor: o.NoColor, ASCII: o.ASCII, NoLinks: o.NoLinks, Golden: o.Golden, NoAnim: true, Sound: "off"})
-	m.th = ui.NewTheme(true, o.NoColor)
+	uo := ui.Options{Interval: o.Interval, NoColor: o.NoColor, ASCII: o.ASCII, NoLinks: o.NoLinks, Golden: o.Golden, NoAnim: true, Sound: "off", Version: o.Version}
+	m.logv = ui.NewLogView(ctx, uo)
+	m.kit = ui.NewV2(ctx, uo)
+	m.th = m.kit.Theme()
 	return m
 }
 
@@ -101,7 +92,6 @@ func (m *Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{tea.RequestBackgroundColor}
 	if !m.ctx.Src.Loaded {
 		m.loading = true
-		m.loadStart = m.now()
 		cmds = append(cmds, func() tea.Msg { return loadMsg{} })
 	} else {
 		m.afterLoad()
@@ -122,8 +112,7 @@ func (m *Model) loadStep() tea.Cmd {
 		m.L.Begin()
 	}
 	t0 := time.Now()
-	done := m.L.LoadStep(mon2.Chunk)
-	if done {
+	if m.L.LoadStep(mon2.Chunk) {
 		m.afterLoad()
 		return m.dataTick(m.opt.Interval)
 	}
@@ -138,6 +127,7 @@ func (m *Model) afterLoad() {
 	m.loading = false
 	m.ctx.Src.Loaded = true
 	m.ctx.Engine.Sample()
+	m.ctx.Sys.Sample(true)
 	m.rebuild()
 	m.evSeen = m.ctx.Src.Model.EventSeq
 }
@@ -151,9 +141,9 @@ func (m *Model) rebuild() {
 	}
 	x.NowS = m.view.NowNS() / 1e9
 	m.board = mon2.Build(m.ctx, m.view, m.L.Acc, x)
+	m.kit.Update(m.view, m.board)
 	m.builtVer = m.ctx.Src.Model.Version
 	m.builtAt = m.now()
-	m.rows = m.tradeRows()
 }
 
 func (m *Model) onData() tea.Cmd {
@@ -161,10 +151,10 @@ func (m *Model) onData() tea.Cmd {
 	m.L.Tick()
 	if !src.Loaded { // replaced / truncated: load again
 		m.loading, m.began = true, true
-		m.loadStart = m.now()
 		return func() tea.Msg { return loadMsg{} }
 	}
 	m.ctx.Engine.Sample()
+	m.ctx.Sys.Sample(false)
 	var cmds []tea.Cmd
 	if src.Model.Version != m.builtVer || m.now().Sub(m.builtAt) >= 5*time.Second {
 		m.rebuild()
@@ -190,10 +180,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.w, m.h = msg.Width, msg.Height
 		m.logv.SetSize(msg.Width, msg.Height)
+		m.kit.SetSize(msg.Width, msg.Height)
 	case tea.BackgroundColorMsg:
 		m.dark = msg.IsDark()
-		m.th = ui.NewTheme(m.dark, m.opt.NoColor)
 		m.logv.SetDark(m.dark)
+		m.kit.SetDark(m.dark)
+		m.th = m.kit.Theme()
 	case loadMsg:
 		return m, m.loadStep()
 	case dataMsg:
@@ -203,18 +195,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.onData()
 	case tea.KeyPressMsg:
 		return m, m.onKey(msg)
-	case tea.MouseClickMsg:
-		mm := msg.Mouse()
-		if mm.Button == tea.MouseLeft && mm.Y == 1 {
-			x := 1
-			for i, n := range tabNames {
-				wd := len(fmt.Sprintf(" %d %s ", i+1, n)) + 1
-				if mm.X >= x && mm.X < x+wd {
-					m.tab, m.detail = i, false
-				}
-				x += wd
-			}
-		}
 	case tea.MouseWheelMsg:
 		d := 3
 		if msg.Mouse().Button == tea.MouseWheelUp {
@@ -222,7 +202,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch m.tab {
 		case 1:
-			m.moveSel(d / 3)
+			m.kit.TradesWheel(d / 3)
 		case 4:
 			m.logv.Wheel(d)
 		default:
@@ -234,28 +214,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) page() int { return max(1, m.h-10) }
 
+// tradesKeys: the keys TRADES passes to v1's Trades tab (select, sort, filter, skips, flagged-by, find, copy, $ / SOL).
+var tradesKeys = map[string]bool{"up": true, "down": true, "k": true, "j": true, "pgup": true, "pgdown": true, "b": true, "space": true,
+	"home": true, "end": true, "g": true, "G": true, "o": true, "O": true, "f": true, "i": true, "t": true, "x": true, "/": true,
+	"c": true, "y": true, "u": true}
+
 func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 	k := msg.String()
-	if m.searching {
-		switch k {
-		case "esc":
-			m.searching, m.query = false, ""
-		case "enter":
-			m.searching = false
-		case "backspace":
-			if r := []rune(m.query); len(r) > 0 {
-				m.query = string(r[:len(r)-1])
-			}
-		case "ctrl+c":
+	if m.tab == 1 && m.kit.Searching() && !m.loading { // v1's mint search takes every key
+		if k == "ctrl+c" {
 			return tea.Quit
-		default:
-			if t := msg.Text; t != "" && len([]rune(m.query)) < 44 {
-				m.query += t
-			}
 		}
-		m.tSel, m.tTop = 0, 0
-		m.rows = m.tradeRows()
-		return nil
+		return m.kit.TradesKey(msg)
 	}
 	if k == "q" || k == "ctrl+c" {
 		return tea.Quit
@@ -289,12 +259,36 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		}
 		return nil
 	}
-	if m.tab == 4 { // LOG: v1's keys
+	switch m.tab {
+	case 4: // LOG: v1's keys
 		m.logv.Key(k)
 		return nil
-	}
-	if m.tab == 1 {
-		return m.tradesKey(k)
+	case 1:
+		switch k {
+		case "enter":
+			if m.kit.Selected() != nil {
+				m.detail = !m.detail
+			}
+			return nil
+		case "esc":
+			if m.detail {
+				m.detail = false
+				return nil
+			}
+		}
+		if tradesKeys[k] {
+			return m.kit.TradesKey(msg)
+		}
+		return nil
+	case 0:
+		if k == "enter" { // NOW: the newest trade's details
+			m.tab = 1
+			m.detail = m.kit.SelectNewest()
+			return nil
+		}
+		if m.w >= 70 { // NOW fits the screen (phones scroll it)
+			return nil
+		}
 	}
 	switch k {
 	case "up", "k":
@@ -309,151 +303,11 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.scroll[m.tab] = 0
 	case "end", "G":
 		m.scroll[m.tab] = 1 << 20
-	case "enter":
-		if m.tab == 0 { // NOW: enter opens the newest trade's details
-			m.tab, m.tSel, m.tTop, m.detail = 1, 0, 0, len(m.rows) > 0
-		}
 	}
 	return nil
 }
 
 func (m *Model) say(s string) { m.flash, m.flashAt = s, m.now() }
-
-var sortNames = []string{"time", "◎", "%", "arm", "lane", "tx behind", "whale net"}
-var filterNames = []string{"all", "wins", "losses", "T2", "RA", "other arms", "flagged"}
-
-func (m *Model) tradesKey(k string) tea.Cmd {
-	switch k {
-	case "up", "k":
-		m.moveSel(-1)
-	case "down", "j":
-		m.moveSel(1)
-	case "pgup", "b":
-		m.moveSel(-m.page())
-	case "pgdown", "space":
-		m.moveSel(m.page())
-	case "home", "g":
-		m.tSel = 0
-	case "end", "G":
-		m.tSel = max(0, len(m.rows)-1)
-	case "enter":
-		if len(m.rows) > 0 {
-			m.detail = !m.detail
-		}
-	case "esc":
-		if m.detail {
-			m.detail = false
-		} else if m.query != "" {
-			m.query = ""
-			m.rows = m.tradeRows()
-		}
-	case "o":
-		m.tSort, m.tAsc = (m.tSort+1)%len(sortNames), false
-		m.rows = m.tradeRows()
-		m.tSel, m.tTop = 0, 0
-	case "O":
-		m.tAsc = !m.tAsc
-		m.rows = m.tradeRows()
-		m.tSel, m.tTop = 0, 0
-	case "f":
-		m.tFilter = (m.tFilter + 1) % len(filterNames)
-		m.rows = m.tradeRows()
-		m.tSel, m.tTop = 0, 0
-	case "/":
-		m.searching, m.detail = true, false
-	case "c", "y":
-		if r := m.selRow(); r != nil {
-			m.say("copied " + core.Short(r.Mint, 8) + "…")
-			return tea.SetClipboard(r.Mint)
-		}
-	}
-	return nil
-}
-
-func (m *Model) moveSel(d int) {
-	m.tSel = max(0, min(len(m.rows)-1, m.tSel+d))
-}
-
-func (m *Model) selRow() *mon2.TradeRow {
-	if len(m.rows) == 0 {
-		return nil
-	}
-	return &m.rows[max(0, min(m.tSel, len(m.rows)-1))]
-}
-
-// tradeRows: the board's trades through the filter, the search and the sort.
-func (m *Model) tradeRows() []mon2.TradeRow {
-	if m.board == nil {
-		return nil
-	}
-	q := strings.ToLower(strings.Trim(m.query, "%"))
-	var out []mon2.TradeRow
-	for _, r := range m.board.Trades {
-		if q != "" && !strings.Contains(strings.ToLower(r.Mint), q) {
-			continue
-		}
-		switch filterNames[m.tFilter] {
-		case "wins":
-			if !r.HasPnl || r.Pnl <= 0 {
-				continue
-			}
-		case "losses":
-			if !r.HasPnl || r.Pnl >= 0 {
-				continue
-			}
-		case "T2", "RA":
-			if r.Kind != filterNames[m.tFilter] {
-				continue
-			}
-		case "other arms":
-			if r.Kind == "T2" || r.Kind == "RA" {
-				continue
-			}
-		case "flagged":
-			if len(r.Flags) == 0 {
-				continue
-			}
-		}
-		out = append(out, r)
-	}
-	key := func(r mon2.TradeRow) float64 {
-		switch sortNames[m.tSort] {
-		case "◎":
-			return float64(r.Pnl)
-		case "%":
-			return r.Pct
-		case "tx behind":
-			return float64(r.TxBehind)
-		case "whale net":
-			return r.WhSum
-		}
-		return float64(r.T)
-	}
-	skey := func(r mon2.TradeRow) string {
-		switch sortNames[m.tSort] {
-		case "arm":
-			return r.Kind
-		case "lane":
-			return r.Lane
-		}
-		return ""
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
-		if s1, s2 := skey(a), skey(b); s1 != s2 {
-			if m.tAsc {
-				return s1 > s2
-			}
-			return s1 < s2
-		}
-		ka, kb := key(a), key(b)
-		if m.tAsc {
-			return ka < kb
-		}
-		return ka > kb
-	})
-	return out
-}
 
 // View renders the screen.
 func (m *Model) View() tea.View {
@@ -477,9 +331,9 @@ func (m *Model) title() string {
 		run = fmt.Sprintf("%s r%d", src.Region, src.Run)
 	}
 	if m.board == nil {
-		return "dipmon v2 · " + run
+		return "REWIND v2 · " + run
 	}
-	return fmt.Sprintf("dipmon v2 · %s · %s SOL", run, sol(m.board.NET))
+	return fmt.Sprintf("REWIND v2 · %s · %s SOL", run, sol(m.board.NET))
 }
 
 // Run: the interactive monitor until q; the checkpoint is saved on the way out.

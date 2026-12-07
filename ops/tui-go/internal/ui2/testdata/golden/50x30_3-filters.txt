@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29      ▲ no end record
-  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
- LIVE              blk    saved
- ✓ CREATESLOT      53   +0.036 cal
- ✓ LONEWHALE       15   +0.030 cal
- ✓ BOTDEPTH        35   +0.007 cal
- ~ QUIET           18   +0.002 cal
- ~ AGE-1            8        —
- ~ MINTLEDGER       1        —
- ~ HOLDERLOSS      10        —
- ~ RIVALGATE        2        —
- ~ FLEETSHIELD      1        —
- ✗ BLOCKLIST       15   -0.017 cal
-
- LOG               blk    saved
- ✓ GA-FLOORS        3   +0.234 real
- ✓ CTX85            3   +0.109 real
- ✓ QUIET3A          1   +0.096 real
- ✓ TOP5GUARD        2   +0.080 real
- ~ FRESHWHALE       1        —
- ✗ HOLDFLOOR        1   -0.017 real
- ✗ GRPSIGN          4   -0.035 real
- ✗ FLEETFLOW-O…     2   -0.044 real
-
-  nothing blocked yet: BREAKER, CREATORLOSS,
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1   2   3 FILTERS   4   5
+FILTERS ● live: blocks trades  ● log only: would-…
+saved = what its blocks would have lost · cal = e…
+   filter              saved src
+LIVE · blocking ──────────────────────────────────
+● ✓ CREATESLOT        +0.036 cal
+● ✓ LONEWHALE         +0.030 cal
+● ✓ BOTDEPTH          +0.007 cal
+● ~ QUIET             +0.002 cal
+● ~ AGE-1                  —
+● ~ MINTLEDGER             —
+● ~ HOLDERLOSS             —
+● ~ RIVALGATE              —
+● ~ FLEETSHIELD            —
+● ✗ BLOCKLIST         -0.017 cal
+LOG · would block, scored on real fills ──────────
+● ✓ GA-FLOORS         +0.234 real
+● ✓ CTX85             +0.109 real
+● ✓ QUIET3A           +0.096 real
+● ✓ TOP5GUARD         +0.080 real
+● ~ FRESHWHALE             —
+● ✗ HOLDFLOOR         -0.017 real
+● ✗ GRPSIGN           -0.035 real
+● ✗ FLEETFLOW-OLD     -0.044 real
+15 with no blocks yet: BREAKER, CREATORLOSS,
     CRUNFOLLOWED, WHALELOSS, DUMPERLOSS, M2UNSEEN,
-    NOBOT, BADCREATOR, SELLTIMER, GROUPRISK,
-    FRESH35, SKIP2, WHALEMEAN, FANOUT, LANDGUARD
-  ▼ 4 more (↓ / pgdown)
- 1-5 tabs · ↑/↓ scroll · ? help · q quit
+  ▲ 6 more (↓ / pgdown)
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-5 tabs · ↑/↓ scroll · M mouse        ♪ off  1s

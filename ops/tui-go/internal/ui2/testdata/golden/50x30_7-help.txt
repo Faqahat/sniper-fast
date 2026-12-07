@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29      ▲ no end record
-  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
- dipmon v2  2.0 · read-only
-
- TABS
-  1 NOW      NET (realized + rent back - failed t…
-  2 TRADES   every position: ↑/↓ select, enter de…
-  3 FILTERS  LIVE filters (blocking) and LOG filt…
-  4 OTHER    send lanes, FRA, FLASH, the payout b…
-  5 LOG      the engine log (dipmon v1's tab: f a…
-
- ICONS
-  ● live   ◐ log / paper   ○ off   ▲ needs you   …
-
- PAPER ◎
-  log arms: the paper at row 10 with followers x0…
-  WF1: row 15 net; LR1: the S30 cal sum; GD: row …
-
- KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end sc…
-
-
-
-
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1 NOW   2   3   4   5
+╭─ HELP ──────────────────────── any key closes ─╮
+│ dipmon v2  2.0 · read-only · dipmon v1's look… │
+│                                                │
+│ TABS                                           │
+│ 1 NOW      RUN P&L (NET = v1's RUN P&L), the … │
+│ 2 TRADES   v1's Trades table + why; the DETAI… │
+│ 3 FILTERS  LIVE filters (blocking) and LOG fi… │
+│ 4 OTHER    send lanes, FRA, FLASH, the payout… │
+│ 5 LOG      the engine log (dipmon v1's tab: f… │
+│                                                │
+│ ICONS                                          │
+│ ● live   ◐ log / paper   ○ off   ▲ needs you … │
+│                                                │
+│ ARMS                                           │
+│ live arms: fills / wins and their SOL (v1's P… │
+│ row 10 x0.8 minus the would-send tries (MH1: … │
+│                                                │
+│ KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end… │
+╰────────────────────────────────────────────────╯
 
 
 
 
 
 
- any key closes
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ any key closes                         ♪ off  1s

@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+    ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
- LIVE               blocked    saved ◎        blocking (saved = calibrated pape…
-  ✓ CREATESLOT           53     +0.036 cal   whale bought in the first slot
-  ✓ LONEWHALE            15     +0.030 cal   lone whale, token > 10 s
-  ✓ BOTDEPTH             35     +0.007 cal   < 3 known bots traded it
-  ~ QUIET                18     +0.002 cal   no bot follow-up on the whale's du…
-  ~ AGE-1                 8          —       token 1 slot old
-  ~ MINTLEDGER            1          —       we lost on this token
-  ~ HOLDERLOSS           10          —       a holder who cost us is in
-  ~ RIVALGATE             2          —       no rivals bidding
-  ~ FLEETSHIELD           1          —       re-arm fleet skip (rule A)
-  ✗ BLOCKLIST            15     -0.017 cal   a listed wallet holds
-
- LOG                blocked    saved ◎        would block, scored on real fills
-  ✓ GA-FLOORS             3     +0.234 real  2+ top holders left before we land…
-  ✓ CTX85                 3     +0.109 real  context score
-  ✓ QUIET3A               1     +0.096 real  dead token + new whale
-  ✓ TOP5GUARD             2     +0.080 real  a top-5 holder left before we land…
-  ~ FRESHWHALE            1          —       re-arm on a whale with no history …
-  ✗ HOLDFLOOR             1     -0.017 real  small holders' floor at landing (r…
-  ✗ GRPSIGN               4     -0.035 real  fast sellers in at signing
-  ✗ FLEETFLOW-OLD         2     -0.044 real  re-arm waits for the fleet (dip47)
-
-  nothing blocked yet: BREAKER, CREATORLOSS, CRUNFOLLOWED, WHALELOSS,
-    DUMPERLOSS, M2UNSEEN, NOBOT, BADCREATOR, SELLTIMER, GROUPRISK, FRESH35,
-    SKIP2, WHALEMEAN, FANOUT, LANDGUARD
-
-  ▼ 2 more (↓ / pgdown)
- 1-5 tabs · ↑/↓ scroll · ? help · q quit
+FILTERS ──────────── ● live: blocks trades  ● log only: would-have (real fills)
+saved = what its blocks would have lost · cal = expected live value · real = re…
+   filter              saved src  │ blocked │
+LIVE · blocking ────────────────────────────────────────────────────────────────
+● ✓ CREATESLOT        +0.036 cal  │      53 │
+● ✓ LONEWHALE         +0.030 cal  │      15 │
+● ✓ BOTDEPTH          +0.007 cal  │      35 │
+● ~ QUIET             +0.002 cal  │      18 │
+● ~ AGE-1                  —      │       8 │
+● ~ MINTLEDGER             —      │       1 │
+● ~ HOLDERLOSS             —      │      10 │
+● ~ RIVALGATE              —      │       2 │
+● ~ FLEETSHIELD            —      │       1 │
+● ✗ BLOCKLIST         -0.017 cal  │      15 │
+LOG · would block, scored on real fills ────────────────────────────────────────
+● ✓ GA-FLOORS         +0.234 real │       3 │
+● ✓ CTX85             +0.109 real │       3 │
+● ✓ QUIET3A           +0.096 real │       1 │
+● ✓ TOP5GUARD         +0.080 real │       2 │
+● ~ FRESHWHALE             —      │       1 │
+● ✗ HOLDFLOOR         -0.017 real │       1 │
+● ✗ GRPSIGN           -0.035 real │       4 │
+● ✗ FLEETFLOW-OLD     -0.044 real │       2 │
+  ▲ 7 more (↓ / pgdown)
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-5 tabs · ↑/↓ scroll · M mouse · ? help · q quit                    ♪ off  1s

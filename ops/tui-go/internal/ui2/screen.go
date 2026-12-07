@@ -23,6 +23,8 @@ func screenModel(ctx *core.Ctx, L *mon2.Loader, o Options, w, h int) *Model {
 	m.screen = true
 	m.w, m.h = w, h
 	m.logv.SetSize(w, h)
+	m.kit.SetSize(w, h)
+	m.kit.SetScreen(true)
 	if ctx.FixedNow != 0 {
 		fixed := time.Unix(0, int64(ctx.FixedNow*1e9))
 		m.nowFn = func() time.Time { return fixed }
@@ -50,7 +52,7 @@ func RenderScreen(ctx *core.Ctx, L *mon2.Loader, o Options, w, h, tab int, page 
 	case "help":
 		m.showHelp = true
 	case "detail":
-		m.tab, m.detail = 1, len(m.rows) > 0
+		m.tab, m.detail = 1, m.kit.SelectNewest()
 	case "loading":
 		m.loading = true
 	}
@@ -86,17 +88,14 @@ func DumpScreens(ctx *core.Ctx, L *mon2.Loader, o Options, dir string, sizes [][
 
 // SnapshotText: NOW, FILTERS and OTHER as plain text (110 columns, every line), for --snapshot.
 func SnapshotText(ctx *core.Ctx, L *mon2.Loader, o Options, b *mon2.Board) string {
-	m := screenModel(ctx, L, o, 110, 60)
+	m := screenModel(ctx, L, o, 150, 60)
 	if b != nil {
 		m.board = b
-		m.rows = m.tradeRows()
+		m.kit.Update(m.view, b)
 	}
 	var ls []string
-	ls = append(ls, ansi.Strip(m.header(110)), "")
-	ls = append(ls, m.now0(110)...)
-	ls = append(ls, "", " FILTERS")
-	ls = append(ls, m.filters(110)...)
-	ls = append(ls, "", " OTHER")
-	ls = append(ls, m.other(110)...)
+	ls = append(ls, m.render(150, 60))
+	ls = append(ls, m.kit.Filters(150)...)
+	ls = append(ls, m.kit.Other(150)...)
 	return plain(strings.Join(ls, "\n"), false)
 }

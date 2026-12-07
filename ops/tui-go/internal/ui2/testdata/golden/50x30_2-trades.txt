@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29      ▲ no end record
-  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
- TRADES  13  sorted by time
-  time arm token         ◎  why
- ▸ 9:50 T2  GX52Mh   -0.130  ▲ 9 sellers in one b…
-   9:45 T2  pB3x3c   +0.070  2.63 ◎ bought behind…
-   9:42 T2  9CodPq   -0.096  2.81 ◎ sold into our…
-   9:14 T2  FAhXgZ   -0.016  +1.70 bought · −1.50…
-   9:10 T2  FJfxY3   -0.154  ▲ 6 sellers in one b…
-   9:07 RA  6B3i5Y   +0.229  8.13 ◎ bought behind…
-   9:00 RA  BHk5WQ   +0.045  2.71 ◎ bought behind…
-   9:00 T2  E63fyu   +0.141  7.82 ◎ bought behind…
-   8:56 RA  8D1Ma7   +0.033  2.08 ◎ bought behind…
-   8:37 T2  BdVYJj   +0.006  0.62 ◎ bought behind…
-   8:30 T2  3MsYfA   +0.017  0.99 ◎ bought behind…
-   8:30 RA  7jR4qm   +0.012  2.63 ◎ bought behind…
-   8:22 RA  F7avLa   -0.055  ▲ 6 sellers in one b…
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1   2 TRADES   3   4   5
+TRADES all  (13)                       8W  +0.1017
+       ▼time ty mint      P&L SOL     USD exit
+▸ 9:50:51 PM T● GX52Mh   -0.1297   -$7.75 time
+  9:45:32 PM T2 pB3x3c   +0.0697   +$4.17 time
+  9:42:55 PM T● 9CodPq   -0.0964   -$5.76 time
+  9:14:44 PM T● FAhXgZ   -0.0158   -$0.95 time
+  9:10:32 PM T● FJfxY3   -0.1541   -$9.21 time
+  9:07:51 PM RA 6B3i5Y   +0.2294  +$13.72 time
+  9:00:48 PM R● BHk5WQ   +0.0452   +$2.70 time
+  9:00:21 PM T● E63fyu   +0.1412   +$8.44 time
+  8:56:14 PM R● 8D1Ma7   +0.0325   +$1.95 time
+  8:37:22 PM T● BdVYJj   +0.0062   +$0.37 time
+  8:30:39 PM T● 3MsYfA   +0.0166   +$0.99 time
+  8:30:37 PM R● 7jR4qm   +0.0116   +$0.69 time
+  8:22:44 PM R● F7avLa   -0.0547   -$3.27 time
 
 
-──────────────────────────────────────────────────
-  GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM
-  setup    whale 3qd5qxYR 13% dumped 19.01 ◎ ·
-           dip 35%
-  our buy  0.85 ◎ · next slot · 5 tx behind ·
-           speedlanding · Firedancer
-  after    +2.33 ◎ bought · −6.44 ◎ sold (9
-           sellers in one burst)
-  result   -0.1297 ◎ (-15.3%) · exit time-ms
-  filters  none flagged it
- ↑/↓ select · enter details · o sort (time) · f …
+
+╭─ DETAIL ───────────────── enter: full details ─╮
+│ GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM │
+│ why      ▲ 9 sellers in one burst (6.44 ◎)     │
+│ setup    whale 3qd5qxYR 13% dumped 19.01 ◎ ·   │
+│          dip 35%                               │
+│ our buy  0.85 ◎ · next slot · 5 tx behind ·    │
+│          speedlanding · Firedancer             │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select           GX52MhZL: ▲ 9 s…  ♪ off  1s

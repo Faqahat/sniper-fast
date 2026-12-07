@@ -91,6 +91,11 @@ type FiltRow struct {
 	Src     string  `json:"src"` // cal | paper | real | "" (no value)
 	Note    string  `json:"note,omitempty"`
 	Verdict string  `json:"verdict"` // earning | neutral | costing | none
+	// the blocks that would have won / lost (calibrated for a calibrated LIVE row; real fills for LOG)
+	WinN    int     `json:"win_n"`
+	WinSol  float64 `json:"win_sol"`
+	LoseN   int     `json:"lose_n"`
+	LoseSol float64 `json:"lose_sol"`
 }
 
 // FiltBoard: the FILTERS tab.
@@ -104,6 +109,14 @@ type FiltBoard struct {
 	LogBlocked    int      `json:"log_blocked"`
 	Blocklist     string   `json:"blocklist"`
 	RearmSkips    int64    `json:"rearm_skips"`
+	LiveWinN      int      `json:"live_win_n"`
+	LiveWinSol    float64  `json:"live_win_sol"`
+	LiveLoseN     int      `json:"live_lose_n"`
+	LiveLoseSol   float64  `json:"live_lose_sol"`
+	LogWinN       int      `json:"log_win_n"`
+	LogWinSol     float64  `json:"log_win_sol"`
+	LogLoseN      int      `json:"log_lose_n"`
+	LogLoseSol    float64  `json:"log_lose_sol"`
 }
 
 // LaneRow: one send path.
@@ -924,8 +937,10 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 				continue
 			}
 			fr := FiltRow{Key: r.Key, Name: filtName(r.Key, r.Name), Live: r.Type == "LIVE", Blocked: r.Blocked, Note: filtNotes[r.Key]}
+			fr.WinN, fr.WinSol, fr.LoseN, fr.LoseSol = r.WinN, r.WinSol, r.LoseN, r.LoseSol
 			if r.Cal {
 				fr.Saved, fr.HasSave, fr.Src = r.CalNet(), r.CalWinN+r.CalLoseN > 0, "cal"
+				fr.WinN, fr.WinSol, fr.LoseN, fr.LoseSol = r.CalWinN, r.CalWinSol, r.CalLoseN, r.CalLoseSol
 			} else if r.WinN+r.LoseN > 0 {
 				fr.Saved, fr.HasSave = r.Net(), true
 				fr.Src = "real"
@@ -936,11 +951,15 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 			add(fr)
 		}
 		F.LiveBlocked, F.LogBlocked = R.LiveU.Blocked, R.LogU.Blocked
+		lu := R.LiveU
 		if R.Calib != nil {
+			lu = R.LiveUCal
 			F.LiveTot, F.LiveTotSrc = -(R.LiveUCal.WinSol + R.LiveUCal.LoseSol), "cal"
 		} else {
 			F.LiveTot, F.LiveTotSrc = -(R.LiveU.WinSol + R.LiveU.LoseSol), "paper"
 		}
+		F.LiveWinN, F.LiveWinSol, F.LiveLoseN, F.LiveLoseSol = lu.WinN, lu.WinSol, lu.LoseN, lu.LoseSol
+		F.LogWinN, F.LogWinSol, F.LogLoseN, F.LogLoseSol = R.LogU.WinN, R.LogU.WinSol, R.LogU.LoseN, R.LogU.LoseSol
 		F.LogTot = -(R.LogU.WinSol + R.LogU.LoseSol)
 		F.RearmSkips = R.RearmSkips
 	}
@@ -955,6 +974,7 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 				fr.Blocked = int(jf(s, "a", "would", "a1") + jf(s, "a", "would", "a2") + jf(s, "a", "would", "both"))
 				if n := jf(s, "a", "fills", "flagged"); n > 0 {
 					fr.Saved, fr.HasSave, fr.Src = -jf(s, "a", "realized", "flagged")/lamF, true, "real"
+					splitWL(&fr)
 				}
 			}
 			add(fr)
@@ -964,6 +984,7 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 			fr.Blocked = int(jf(s, "b", "fills", "would_abort"))
 			if fr.Blocked > 0 {
 				fr.Saved, fr.HasSave, fr.Src = -jf(s, "b", "realized", "would_abort")/lamF, true, "real"
+				splitWL(&fr)
 			}
 			add(fr)
 		}
@@ -972,6 +993,7 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 			fr.Blocked = int(jf(s, "c", "would_skip"))
 			if n := jf(s, "c", "fills"); n > 0 {
 				fr.Saved, fr.HasSave, fr.Src = -jf(s, "c", "realized")/lamF, true, "real"
+				splitWL(&fr)
 			}
 			add(fr)
 		}
@@ -985,6 +1007,13 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 				if t.HasPnl {
 					fr.Saved -= float64(t.Pnl) / lamF
 					fr.HasSave, fr.Src = true, "real"
+					if t.Pnl > 0 {
+						fr.WinN++
+						fr.WinSol += float64(t.Pnl) / lamF
+					} else {
+						fr.LoseN++
+						fr.LoseSol += float64(t.Pnl) / lamF
+					}
 				}
 			}
 		}
@@ -1004,6 +1033,15 @@ func (b *Board) filters(v *core.View, A *Acc, X Extras) {
 	sort.SliceStable(F.Live, func(i, j int) bool { return F.Live[i].Saved > F.Live[j].Saved })
 	sort.SliceStable(F.Log, func(i, j int) bool { return F.Log[i].Saved > F.Log[j].Saved })
 	F.Blocklist = blocklistLine(v, X)
+}
+
+// splitWL: a row known only by its sum shows it on its win or lose side.
+func splitWL(fr *FiltRow) {
+	if fr.Saved < 0 {
+		fr.WinN, fr.WinSol = fr.Blocked, -fr.Saved
+	} else {
+		fr.LoseN, fr.LoseSol = fr.Blocked, -fr.Saved
+	}
 }
 
 func anyCrowd(A *Acc) bool {

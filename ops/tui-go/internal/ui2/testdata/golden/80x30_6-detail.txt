@@ -1,23 +1,23 @@
- AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+    ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
-  GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM
-  setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%
-  our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer
-  after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)
-  result   -0.1297 ◎ (-15.3%) · exit time-ms
-  filters  none flagged it
-  holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%
-  whale    first trade with us
-
-  mint     GX52MhZLyhsT5iQ7zg4nw3GgxeokqwQk78Qs9aMLpump
-  gmgn     https://gmgn.ai/sol/token/GX52MhZLyhsT5iQ7zg4nw3GgxeokqwQk78Qs9aMLpu
-           mp
-  whale    3qd5qxYRK3TDCE9wcLbks9NyEYJCTnMqn9RgXnXj5wHK
-
-
-
-
-
+╭─ TRADE GX52MhZL ────────────────────────────────────────────────── esc back ─╮
+│ GX52MhZL  ·  T2 · -0.130 ◎   Dec 7, 9:50:51 PM                               │
+│ why      ▲ 9 sellers in one burst (6.44 ◎)                                   │
+│ setup    whale 3qd5qxYR 13% dumped 19.01 ◎ · dip 35%                         │
+│ our buy  0.85 ◎ · next slot · 5 tx behind · speedlanding · Firedancer        │
+│ after    +2.33 ◎ bought · −6.44 ◎ sold  (9 sellers in one burst)             │
+│ result   -0.1297 ◎ (-15.3%) · exit time-ms                                   │
+│ filters  none flagged it                                                     │
+│ holders  xyzfhxfy 5.9% · BnfiHRDp 2.6% · BeXfD8z2 2.5% · 3KVkuhqN 2.5%       │
+│ whale    first trade with us                                                 │
+│                                                                              │
+│ mint     GX52MhZLyhsT5iQ7zg4nw3GgxeokqwQk78Qs9aMLpump                        │
+│ gmgn     https://gmgn.ai/sol/token/GX52MhZLyhsT5iQ7zg4nw3GgxeokqwQk78Qs9aML  │
+│          pump                                                                │
+│ whale    3qd5qxYRK3TDCE9wcLbks9NyEYJCTnMqn9RgXnXj5wHK                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 
 
@@ -26,5 +26,5 @@
 
 
 
-
- esc back · ↑/↓ next trade · c copy mint · q quit
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ esc back · ↑/↓ next trade · c copy mint · q quit                     ♪ off  1s

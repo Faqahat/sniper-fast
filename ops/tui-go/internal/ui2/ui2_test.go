@@ -95,21 +95,25 @@ func TestScreensGolden(t *testing.T) {
 	}
 }
 
-// the NOW screen says what the design asks for
+// the NOW screen: v1's Overview look (header, RUN P&L, THIS RUN, RUN, chart, LAST TRADES) with v2's content
 func TestNowContent(t *testing.T) {
 	ctx, L, o := loaded(t)
-	s := RenderScreen(ctx, L, o, 120, 50, 0, "", false)
-	v := core.BuildView(ctx, -1)
-	for _, want := range []string{"AMS r126", "NET  " + core.Sol(v.Total, true, 3, true) + " ◎", "win ", "(normal 49%)", "kill switch", "profit lock",
-		"peak ", "NEEDS YOU", "ARMS", "T2", "RA re-arm", "● LIVE", "◐ LOG", "LAST TRADES", "why"} {
+	s := RenderScreen(ctx, L, o, 150, 45, 0, "", false)
+	for _, want := range []string{"run 126", "1 NOW", "5 LOG", "RUN P&L", "SOL", "USD", "per hour", "split", "T2 ", "RA ", "THIS RUN", "Profit", "Loss",
+		"from ATH", "RUN ", "WALLET", "kill sw.", "ARMS", "windows", "re-arm", "◐ HM1", "NEEDS YOU", "LANES", "SAFETY", "Run P&L over time",
+		"LAST TRADES", "P&L SOL", "client"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("NOW lacks %q", want)
 		}
 	}
-	for _, gone := range []string{"Regular", "IMIT1", "fee tier", "dip43", "Stats"} {
+	for _, gone := range []string{"regular", "REGULAR", "IMIT1", "QUIET & PAPER", "Overview", "Engine", "Stats"} {
 		if strings.Contains(s, gone) {
 			t.Errorf("NOW still shows %q", gone)
 		}
+	}
+	s200 := RenderScreen(ctx, L, o, 200, 60, 0, "", false)
+	if !strings.Contains(s200, "why") || !strings.Contains(s200, "PRE-SEND") || !strings.Contains(s200, "OTHER ARMS") {
+		t.Error("200x60: no why column / PRE-SEND / OTHER ARMS")
 	}
 }
 
@@ -148,60 +152,46 @@ func TestKeys(t *testing.T) {
 	if m.tab != 0 {
 		t.Fatalf("tab wraps: %d", m.tab)
 	}
-	key(m, "2")
-	n := len(m.rows)
-	if n < 5 {
-		t.Fatalf("trades: %d rows", n)
-	}
-	key(m, "down")
-	key(m, "down")
-	if m.tSel != 2 {
-		t.Fatalf("down: sel %d", m.tSel)
-	}
-	key(m, "enter")
-	if !m.detail || !strings.Contains(ansiStrip(m.render(160, 45)), "mint     "+m.rows[2].Mint) {
-		t.Fatal("enter: no detail of the selected trade")
+	key(m, "enter") // NOW: the newest trade's details
+	if m.tab != 1 || !m.detail || !strings.Contains(ansiStrip(m.render(160, 45)), "mint     "+m.board.Trades[0].Mint) {
+		t.Fatal("NOW enter: not the newest trade's details")
 	}
 	key(m, "esc")
 	if m.detail {
 		t.Fatal("esc: detail still open")
 	}
-	key(m, "o") // sort by ◎: the largest first
-	if sortNames[m.tSort] != "◎" || m.rows[0].Pnl < m.rows[len(m.rows)-1].Pnl {
-		t.Fatalf("o: sort %s, first %d last %d", sortNames[m.tSort], m.rows[0].Pnl, m.rows[len(m.rows)-1].Pnl)
+	s := ansiStrip(m.render(160, 45))
+	if !strings.Contains(s, "TRADES all") || !strings.Contains(s, "DETAIL") {
+		t.Fatal("TRADES: v1's header / the DETAIL pane")
 	}
-	key(m, "O")
-	if m.rows[0].Pnl > m.rows[len(m.rows)-1].Pnl {
-		t.Fatal("O: not reversed")
-	}
-	key(m, "f") // wins
-	for _, r := range m.rows {
-		if r.Pnl <= 0 {
-			t.Fatal("f: a loss under wins")
-		}
-	}
-	key(m, "f") // losses
-	key(m, "f") // T2
-	for _, r := range m.rows {
-		if r.Kind != "T2" {
-			t.Fatal("f: not T2")
-		}
-	}
-	for m.tFilter != 0 {
-		key(m, "f")
-	}
-	pre := m.board.Trades[0].Mint[:5]
-	key(m, "/")
-	for _, c := range pre {
-		key(m, string(c))
+	key(m, "down")
+	key(m, "down")
+	sel := m.kit.Selected()
+	if sel == nil || sel.ID != m.board.Trades[2].ID {
+		t.Fatalf("down x2: selected %+v", sel)
 	}
 	key(m, "enter")
-	if len(m.rows) == 0 || !strings.HasPrefix(m.rows[0].Mint, pre) {
-		t.Fatalf("find %s: %d rows", pre, len(m.rows))
+	if !m.detail || !strings.Contains(ansiStrip(m.render(160, 45)), "mint     "+sel.Mint) {
+		t.Fatal("enter: no detail of the selected trade")
 	}
 	key(m, "esc")
-	if m.query != "" {
-		t.Fatal("esc keeps the search")
+	key(m, "o") // v1's sort: the next column
+	if s := ansiStrip(m.render(160, 45)); !strings.Contains(s, "sort ") {
+		t.Fatal("o: no sort label")
+	}
+	key(m, "f") // v1's filter: pre-send
+	if s := ansiStrip(m.render(160, 45)); !strings.Contains(s, "TRADES pre-send") {
+		t.Fatal("f: not filtered")
+	}
+	key(m, "/")
+	if !m.kit.Searching() {
+		t.Fatal("/: no search")
+	}
+	key(m, "z")
+	key(m, "q") // typed into the search, not quitting
+	key(m, "enter")
+	if s := ansiStrip(m.render(160, 45)); !strings.Contains(s, "mint zq") {
+		t.Fatal("find: no query shown")
 	}
 	key(m, "?")
 	if !m.showHelp {

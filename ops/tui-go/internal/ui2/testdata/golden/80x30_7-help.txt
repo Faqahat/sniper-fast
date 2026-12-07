@@ -1,30 +1,30 @@
- AMS r126 · dip37+ · up 1h29             ▲ no end record · 9:50 PM · SOL $59.79
+    ams · run 126 · dip37+    ● NO END RECORD  ·  9:51:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 FILTERS   4 OTHER   5 LOG
- dipmon v2  2.0 · read-only
-
- TABS
-  1 NOW      NET (realized + rent back - failed tries, = dipmon v1's RUN P&L), …
-  2 TRADES   every position: ↑/↓ select, enter details, o / O sort, f filter, /…
-  3 FILTERS  LIVE filters (blocking) and LOG filters (would block), what each s…
-  4 OTHER    send lanes, FRA, FLASH, the payout bot, the preloads
-  5 LOG      the engine log (dipmon v1's tab: f all / important, w wrap)
-
- ICONS
-  ● live   ◐ log / paper   ○ off   ▲ needs you   ✓ earning   ~ neutral   ✗ cost…
-
- PAPER ◎
-  log arms: the paper at row 10 with followers x0.8, minus the would-send tries…
-  WF1: row 15 net; LR1: the S30 cal sum; GD: row s30). Paper is never part of N…
-
- KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end scroll · M mouse · q quit
-
-
-
-
+╭─ HELP ────────────────────────────────────────────────────── any key closes ─╮
+│ dipmon v2  2.0 · read-only · dipmon v1's look, the new content               │
+│                                                                              │
+│ TABS                                                                         │
+│ 1 NOW      RUN P&L (NET = v1's RUN P&L), the run card, RUN + wallet, ARMS, … │
+│ 2 TRADES   v1's Trades table + why; the DETAIL pane of the selected trade; … │
+│ 3 FILTERS  LIVE filters (blocking) and LOG filters (would block), the new n… │
+│ 4 OTHER    send lanes, FRA, FLASH, the payout bot, the preloads              │
+│ 5 LOG      the engine log (dipmon v1's tab: f all / important, w wrap)       │
+│                                                                              │
+│ ICONS                                                                        │
+│ ● live   ◐ log / paper   ○ off   ▲ needs you   ✓ earning   ~ neutral   ✗ co… │
+│                                                                              │
+│ ARMS                                                                         │
+│ live arms: fills / wins and their SOL (v1's P&L BY ARM KIND, part of NET); … │
+│ row 10 x0.8 minus the would-send tries (MH1: pnl x0.8 - 6 tries @ 10,500; B… │
+│                                                                              │
+│ KEYS  1-5 / tab tabs · ↑/↓ pgup/pgdn home/end scroll · M mouse · q quit      │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 
 
 
 
-
- any key closes
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ any key closes                                                       ♪ off  1s

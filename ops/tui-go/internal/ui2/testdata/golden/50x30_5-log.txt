@@ -1,5 +1,5 @@
- AMS r126 · dip37+ · up 1h29      ▲ no end record
-  1 NOW   2 TRA   3 FIL   4 OTH   5 LOG
+╱╱ REWIND ╱╱  ● AMS r126              +0.1184 SOL
+  1   2   3   4   5 LOG
 LOG important  (0)                       following
 no log lines marked important yet (f: show all)
 
@@ -26,5 +26,5 @@ no log lines marked important yet (f: show all)
 
 
 
-
- f all/important · w wrap · ↑/↓ scroll · end fol…
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ f all/important · w wrap · ↑/↓ scroll  ♪ off  1s
