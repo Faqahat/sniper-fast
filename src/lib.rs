@@ -65,6 +65,8 @@ pub mod pf1;
 pub mod mh1;
 // dip64 MH2-R: the reactive Mayhem arm, the rule (pure; the engine wrapper is src/bin/snipe_engine/mh2arm.rs; src/bin/mh2_replay.rs)
 pub mod mh2;
+// dip66: MH3-O, the Mayhem arm on another wallet's executed dump (the rule and its paper; the engine side mh3arm.rs)
+pub mod mh3;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions
 pub mod mh1_ix;
 /// dip56: per-token rolling counters for arm rules (WF1 first)
