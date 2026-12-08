@@ -17,7 +17,7 @@
 │ ICONS                                                                                                                                                                                                │
 │ ● live   ◐ log / paper   ○ off   ▲ needs you   ✓ earning   ~ neutral   ✗ costing                                                                                                                     │
 │                                                                                                                                                                                                      │
-│ ARMS                                                                                                                                                                                                 │
+│ ARMS  the type after each name: (P) pre-send, tries sent before the trigger is seen · (R) reactive, sent after it · (F) filter · (?) unknown                                                         │
 │ live arms: fills / wins and their SOL (v1's P&L BY ARM KIND, part of NET); log arms: w = paper fills, p = paper SOL (never in NET):                                                                  │
 │ row 10 x0.8 minus the would-send tries (MH1: pnl x0.8 - 6 tries @ 10,500; BT: row 20 net; WF1: row 15 net; LR1: S30 cal; GD: row s30)                                                                │
 │ T2 / RA paper = their shadow on every trigger, row c, after the tip + 2 tx and the failed tries (T2: the journal's presend_* records;                                                                │

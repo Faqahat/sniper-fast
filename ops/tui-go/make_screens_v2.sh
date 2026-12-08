@@ -1,6 +1,6 @@
 #!/bin/sh
 # dipmon v2 text screenshots (no terminal needed: --screen / --screens render off-screen), into screens/v2:
-#   r126/      AMS r126 (the 7 Dec dip67 run): every tab (ARMS with T2, GD and MH1 selected) + a trade's details + the help, at 200x60 200x50 150x45 120x40 80x30 50x30
+#   r126/      AMS r126 (the 7 Dec dip67 run): every tab (ARMS with T2, GD-R and MH1 selected; REGULAR when the run has it) + a trade's details + the help, at 200x60 200x50 150x45 120x40 80x30 50x30
 #              (.txt plain; 200x60 and 150x45 also .ans with the colors: cat it in a terminal or less -R)
 #   r120-log/  the LOG tab on AMS r120 (a local copy WITH its .log; r126's copy has no .log)
 #   r48-ra/    ARMS with RA and T2 selected on AMS r48 (a local copy WITH its .obs.jsonl: the re-arm paper; r126's copy has none)

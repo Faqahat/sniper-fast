@@ -60,6 +60,38 @@ func (x *V2) modeIcon(a mon2.ArmView) string {
 	return t.Dim.Render(m.g("○", "."))
 }
 
+// typeStyle: an arm type's style in the list (R stands out from the pre-send majority; "?" = a kind the monitor does not know).
+func (x *V2) typeStyle(ty string) lipgloss.Style {
+	t := x.m.th
+	switch ty {
+	case "P":
+		return t.Lbl
+	case "R":
+		return t.Acc
+	case "F":
+		return t.Dim
+	}
+	return t.Warn
+}
+
+// typeLegend: "P pre-send · R reactive" (+ F filter / ? unknown when a row has one).
+func (x *V2) typeLegend() string {
+	sep := " " + x.m.g("·", "|") + " "
+	l := "P pre-send" + sep + "R reactive"
+	var f, q bool
+	for _, a := range x.b.ArmViews {
+		f = f || a.Type == "F"
+		q = q || a.Type == "?" || a.Type == ""
+	}
+	if f {
+		l += sep + "F filter"
+	}
+	if q {
+		l += sep + "? unknown"
+	}
+	return l
+}
+
 // spark: a one-row braille line of a cumulative series over [t0, t1] in n cells (2 x 4 dots a cell), coloured by its
 // current sign (green above 0, red below), a dim dotted zero line where 0 is in range, and a muted trend glyph over the
 // last hour (▲ / ▼ / ▬). No data: a dim placeholder. ASCII: the trend glyph alone.
@@ -188,10 +220,35 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	if np {
 		tw = 3
 	}
-	sw := max(4, min(14, inner-32-tw)) // the money line: at most 14 cells (+ the trend glyph), never stretched
-	hd := padRight("   arm", 10) + padLeft("live", 9) + padLeft("paper", 9+min(tw, 1)) + strings.Repeat(" ", max(0, tw-1)) + "  " + padRight("money", sw)
+	// the name cell: the name and its type right after it ("T2 (P)"; armType in mon2); a narrow list keeps a 1-cell type column
+	// ("T2      P") so the columns stay aligned. Names wider than 7 widen the cell up to 9 (longer ones are cut).
+	nw := 7
+	for _, a := range x.b.ArmViews {
+		nw = max(nw, min(9, ansi.StringWidth(a.Name)))
+	}
+	full := inner-(3+nw+4+18+tw)-4 >= 4 || (x.noSpark && inner >= 3+nw+4+18+tw)
+	cw := 3 + nw + 2 // the mark, the icon, a space, the name cell
+	if full {
+		cw = 3 + nw + 4
+	}
+	sw := max(4, min(14, inner-cw-18-tw-4)) // the money line: at most 14 cells (+ the trend glyph), never stretched
+	hd := padRight("   arm", cw) + padLeft("live", 9) + padLeft("paper", 9+min(tw, 1)) + strings.Repeat(" ", max(0, tw-1)) + "  " + padRight("money", sw)
 	if x.noSpark {
-		sw, hd = 0, padRight("   arm", 10)+padLeft("live", 9)+padLeft("paper", 9+min(tw, 1))
+		sw, hd = 0, padRight("   arm", cw)+padLeft("live", 9)+padLeft("paper", 9+min(tw, 1))
+	}
+	nameCell := func(a mon2.ArmView) string {
+		n := a.Name
+		if ansi.StringWidth(n) > nw {
+			n = ansi.Truncate(n, nw, "…")
+		}
+		ty := a.Type
+		if ty == "" {
+			ty = "?"
+		}
+		if full {
+			return t.Val.Render(n) + " " + x.typeStyle(ty).Render("("+ty+")") + strings.Repeat(" ", max(0, nw-ansi.StringWidth(n)))
+		}
+		return t.Val.Render(padRight(n, nw)) + " " + x.typeStyle(ty).Render(ty)
 	}
 	spark := func(pts []mon2.Pt) string {
 		if sw == 0 {
@@ -223,7 +280,7 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		if i == sel {
 			mark = m.g("▸", ">")
 		}
-		name := t.Val.Render(padRight(a.Name, 7))
+		name := nameCell(a)
 		l := x.modeIcon(a) + " " + name + live + paper + "  " + spark(pts)
 		if i == sel {
 			st := t.Sel.Background(t.SelBg).Bold(true)
@@ -237,12 +294,31 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		}
 		ls = append(ls, cut(l, inner))
 	}
+	// the type legend: in the title next to the mode icons when it fits, else a line above TOTAL when there is room
+	legend := x.typeLegend()
+	modes := m.g("● live  ◐ log  ○ off  ▲ held", "* live  o log  . off  ! held")
+	inTitle := ansi.StringWidth(" ARMS ")+ansi.StringWidth(" "+modes+"  "+legend+" ") <= w-4 && len(x.b.ArmViews) <= rows
+	free := rows - (len(ls) - 1)
+	if !inTitle && free >= 5 {
+		for len(ls) < rows-3 {
+			ls = append(ls, "")
+		}
+		ls = append(ls, t.Dim.Render(cut(legend, inner)))
+	}
 	// the overview of live and paper under the rows, when there is room
-	if free := rows - (len(ls) - 1); free >= 4 {
+	if free >= 4 {
 		var ln, pn int
 		var lv int64
 		var pv float64
 		for _, a := range x.b.ArmViews {
+			if a.Key == "reg" { // the regular buys: not pre-send (their live is in NET, not in NET's pre-send)
+				if np || !a.HasPaper {
+					continue
+				}
+				pn++
+				pv += a.Paper
+				continue
+			}
 			if a.HasLive && (a.Mode == "LIVE" || a.Mode == "PROBE" || a.LiveN > 0) {
 				ln++
 				lv += a.Live
@@ -268,10 +344,13 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		ls = append(ls, t.Warn.Render(m.g("◐", "o"))+t.Lbl.Render(fmt.Sprintf(" paper %2d arms ", pn))+pst.Render(padLeft(core.FS(pv, 3), 9))+t.Lbl.Render("  never in NET"))
 	}
 	right := ""
-	if len(x.b.ArmViews) > rows {
+	switch {
+	case len(x.b.ArmViews) > rows:
 		right = t.Acc.Render(fmt.Sprintf("%d/%d", sel+1, len(x.b.ArmViews)))
-	} else {
-		right = t.Lbl.Render(m.g("● live  ◐ log  ○ off  ▲ held", "* live  o log  . off  ! held"))
+	case inTitle:
+		right = t.Lbl.Render(modes) + t.Dim.Render("  "+legend)
+	default:
+		right = t.Lbl.Render(modes)
 	}
 	return m.panel("ARMS", right, strings.Join(ls, "\n"), w, h), 2
 }
@@ -306,6 +385,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	if a.Desc != "" {
 		title += " " + m.g("·", "|") + " " + a.Desc
 	}
+	title += " " + m.g("·", "|") + " " + mon2.ArmTypeWord(a.Type) // pre-send / reactive / filter / type ?
 	add(m.panel(title, badge, cut(desc, w-4)+"\n"+cut(sub, w-4), w, 4))
 	if a.Empty != "" {
 		add(m.panel("", "", t.Lbl.Render(a.Empty), w, 3))
@@ -658,7 +738,11 @@ func (x *V2) paperCard(a mon2.ArmView, iw int) []string {
 	out = append(out, m.kv("win", 8, wr))
 	out = append(out, m.kv("paper", 8, pmoney(a.Paper, 4)+t.Lbl.Render("  ")+violet.Render(core.FS(a.PPerH, 3)+"/h")))
 	if a.PaperN > 0 {
-		out = append(out, m.kv("windows", 8, t.Val.Render(core.IC(a.PaperN))))
+		lbl := "windows"
+		if a.Key == "reg" {
+			lbl = "picks"
+		}
+		out = append(out, m.kv(lbl, 8, t.Val.Render(core.IC(a.PaperN))))
 	}
 	if a.PaperWhy != "" {
 		out = append(out, t.Dim.Render(a.PaperWhy))
@@ -973,7 +1057,15 @@ func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
 	}
 	p := a.P70
 	if p == nil {
-		return append([]string{t.Lbl.Render("no new paper for this arm")}, wrap("the engine's paper status does not list it", 2, t.Dim)...)
+		out := append([]string{t.Lbl.Render("no new paper for this arm")}, wrap("the engine's paper status does not list it", 2, t.Dim)...)
+		if a.HasPaper { // its own records' paper (the old paper: p)
+			st := lipgloss.NewStyle().Foreground(t.Violet)
+			if a.Paper < 0 {
+				st = t.Neg
+			}
+			out = append(out, t.Lbl.Render("its own paper ")+st.Render(core.FS(a.Paper, 4)+" "+m.g("◎", "SOL"))+t.Lbl.Render(" (p)"))
+		}
+		return out
 	}
 	if p.Unsupported() { // the word and the why, never a number
 		out := []string{t.Warn.Render("unsupported")}

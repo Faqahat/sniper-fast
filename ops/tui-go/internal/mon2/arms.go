@@ -375,6 +375,9 @@ var armLines = map[string]string{
 	"pf1": "payer first: buys a new token's first dump by a known payer", "pf2": "payer first, stage 2 of PF1",
 	"mc1": "copies MCMC5fP2's dump-rebound trades", "crowdexit": "the crowd-exit verdict on our fills", "mh3": "FRA: one cheap copy after another wallet's Mayhem dump",
 	"sch": "buys inside a ledger wallet's scheduled dump window (its clock)",
+	"gdp": "GRAD-DUMP pre-sent: limit tries on the new pool from its first trade, before the fleet's sell (paper only)",
+	"reg": "the regular (M2) buy: picks a dump it has seen and buys right after it (paper unless the regular key is live)",
+	"lc":  "LEADCOPY: pre-sent tries behind a precursor's buy, filled only while a leader holds (the guard)",
 }
 
 // paperRule: how an arm's paper SOL is made (one muted line).
@@ -394,6 +397,8 @@ func paperRule(k string) string {
 		return "paper = row 10, followers x0.8"
 	case "sch":
 		return "paper = the engine's would-windows: T2's exit after the tip + 2 tx and the failed tries"
+	case "reg":
+		return "paper = the engine's regular paper tracker: net of its costs, no-fill 0.5 mSOL, at the start's size"
 	}
 	return "paper = row 10, followers x0.8, minus the would-send tries"
 }
@@ -405,7 +410,11 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 	for _, t := range b.Trades {
 		byArm[t.Arm] = append(byArm[t.Arm], t)
 	}
-	for _, a := range b.Arms {
+	arms := b.Arms[:len(b.Arms):len(b.Arms)]
+	if r := b.regRow(v, A); r != nil { // the regular buys: ARMS only (regular.go)
+		arms = append(arms, *r)
+	}
+	for _, a := range arms {
 		av := ArmView{ArmRow: a, Line: armLines[a.Key]}
 		av.Held = strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to") || strings.HasPrefix(a.Status, "HELD")
 		// live: the arm's closed positions in time
@@ -480,6 +489,10 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 			av.shadow(a.Key, trs, v, A, X, hours)
 		}
 		av.Setup = armSetup(a.Key, v)
+		if a.Key == "reg" {
+			av.PaperN = A.Reg.Picks // its card: picks (the paper records are its exits and no-fills)
+			av.Setup = regSetup(v, A)
+		}
 		if len(trs) > 0 && trs[len(trs)-1].Spend > 0 && (a.Key == "t2" || a.Key == "rearm") { // the size it trades at now (the control file's)
 			sz := core.F(float64(trs[len(trs)-1].Spend)/lamF, 2) + " ◎"
 			if i := strings.Index(av.Setup, " ◎"); i >= 0 {
@@ -489,6 +502,9 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 			}
 		}
 		av.Budgets = armBudgets(a.Key, v, b, A)
+		if a.Key == "reg" {
+			av.Budgets = regBudgets(v)
+		}
 		av.Stage = armStage(a.Key, v)
 		av.P70 = b.p70View(a.Key, A)
 		if av.LiveN == 0 && av.PaperN == 0 && !a.HasPaper && !a.HasLive && av.P70 == nil {
@@ -517,7 +533,7 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 	}
 	if X.FRA != nil && X.FRA.MH3 != nil { // MH3 on the FRA engine (--fra-file)
 		m := X.FRA.MH3
-		av := ArmView{ArmRow: ArmRow{Key: "mh3", Name: "MH3", Desc: "FRA", Mode: normMode(fmt.Sprint(m["mode"]))}, Line: armLines["mh3"]}
+		av := ArmView{ArmRow: ArmRow{Key: "mh3", Name: "MH3", Desc: "FRA", Type: ArmType("mh3"), Mode: normMode(fmt.Sprint(m["mode"]))}, Line: armLines["mh3"]}
 		would := jf(m, "would")
 		av.Would, av.HasWould, av.Count = int64(would), true, fmt.Sprintf("%.0f would", would)
 		if n, ok := jnum(jget(m, "wallet_run_net")); ok {
@@ -533,6 +549,9 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 			av.Since = X.FRA.MH3T0
 		}
 		b.ArmViews = append(b.ArmViews, av)
+	}
+	for i := range b.ArmViews { // every row's type from the one map ("?" = a kind this monitor does not know)
+		b.ArmViews[i].Type = ArmType(b.ArmViews[i].Key)
 	}
 	sort.SliceStable(b.ArmViews, func(i, j int) bool {
 		a, c := b.ArmViews[i], b.ArmViews[j]

@@ -122,7 +122,7 @@ func TestPaperArmsContent(t *testing.T) {
 	z := RenderScreen(ctx, L, o, 150, 45, 2, "arm:zz9", false)
 	for _, want := range []string{"paper v2 e3b351de2cad · dropped 2", "▸◐ ZZ9", "+0.013 ~", "ZZ9", "◐ LOG", "an arm this monitor has no code for", "not live in this run",
 		"paper   +0.0127 ± 0.0128 ◎", "would   3.9 of 25 windows", "trust   ~ rough · landing own", "RECENT PAPER", "f 0.34 · if filled +0.0061",
-		"◐ HM1", "+0.027 ~", "◐ MH1", "-0.025 ≈", "◐ LR1            — unsupported", "◐ GD             — unsupported", "paper  3 arms    +0.015"} {
+		"◐ HM1", "+0.027 ~", "◐ MH1", "-0.025 ≈", "◐ LR1 (R)            — unsupported", "◐ GD-R (R)           — unsupported", "paper  3 arms    +0.015"} {
 		if !strings.Contains(z, want) {
 			t.Errorf("ARMS (ZZ9) lacks %q", want)
 		}
@@ -243,5 +243,56 @@ func TestPaperHeaderCell(t *testing.T) {
 	ctx, L, o = loaded(t)
 	if s := RenderScreen(ctx, L, o, 150, 45, 0, "", false); strings.Contains(s, "paper v") {
 		t.Error("r126: a paper cell")
+	}
+}
+
+// the type after every arm's name (mon2 armType): (P) pre-send, (R) reactive, (?) a kind the monitor does not know; the card's header
+// in words; the legend (title when it fits, else above TOTAL); a narrow list keeps a 1-cell type column; REGULAR's row; the help line
+func TestArmTypeTags(t *testing.T) {
+	ctx, L, o := schLoaded(t, "testdata/paper_log.jsonl", "131", paperLogNow)
+	z := RenderScreen(ctx, L, o, 150, 45, 2, "arm:zz9", false)
+	for _, want := range []string{"● T2 (P)", "◐ HM1 (P)", "▸◐ ZZ9 (?)", "◐ MH1 (P)", "◐ LR1 (R)", "◐ GD-R (R)", "ZZ9 · type ?", "P pre-send · R reactive · ? unknown"} {
+		if !strings.Contains(z, want) {
+			t.Errorf("ARMS (ZZ9) lacks %q", want)
+		}
+	}
+	for k, want := range map[string]string{"lr1": "LR1 · launch-rush · reactive", "gd": "GD-R · grad-dump · reactive", "mh1": "MH1 · mayhem · pre-send", "t2": "T2 · pre-send"} {
+		if s := RenderScreen(ctx, L, o, 150, 45, 2, "arm:"+k, false); !strings.Contains(s, want) {
+			t.Errorf("ARMS (%s): no %q", k, want)
+		}
+	}
+	// 80 wide, every arm on the list: the legend in the list's title
+	{
+		ctx, L, o := schLoaded(t, "testdata/paper_live.jsonl", "130", paperLiveNow)
+		if s := RenderScreen(ctx, L, o, 80, 30, 2, "arm:t2", false); !strings.Contains(s, "▲ held  P pre-send · R reactive ─╮") {
+			t.Error("80x30: no type legend in the ARMS title")
+		}
+	}
+	// a narrow list: the type as a 1-cell column, every line inside the width
+	n := RenderScreen(ctx, L, o, 44, 30, 2, "arm:zz9", false)
+	for _, want := range []string{"◐ HM1     P ", "▸◐ ZZ9     ? ", "◐ LR1     R "} {
+		if !strings.Contains(n, want) {
+			t.Errorf("44x30: lacks %q", want)
+		}
+	}
+	for i, l := range strings.Split(strings.TrimRight(n, "\n"), "\n") {
+		if w := sw(l); w > 44 {
+			t.Errorf("44x30 line %d: %d cells", i, w)
+		}
+	}
+	// the r126 fixture: REGULAR (its paper tracker; the old paper is this run's paper), CROWDEXIT nowhere on ARMS, the help line
+	ctx, L, o = loaded(t)
+	r := RenderScreen(ctx, L, o, 150, 45, 2, "arm:reg", false)
+	for _, want := range []string{"▸◐ REGULAR (R)", "REGULAR · regular buy · reactive", "picks   7", "would   3 fills", "paper   -0.1421 ◎", "no fill · guard", "RECENT PAPER",
+		"◐ GD-R (R)", "● T2 (P)", "● RA (P)", "P pre-send · R reactive"} {
+		if !strings.Contains(r, want) {
+			t.Errorf("ARMS (REGULAR) lacks %q", want)
+		}
+	}
+	if strings.Contains(r, "CROWDEXIT") {
+		t.Error("CROWDEXIT on ARMS")
+	}
+	if h := RenderScreen(ctx, L, o, 200, 50, 0, "help", false); !strings.Contains(h, "(P) pre-send, tries sent before the trigger is seen · (R) reactive") {
+		t.Error("help: no type line")
 	}
 }

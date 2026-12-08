@@ -3,14 +3,14 @@
 ╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                             paper v2 e3b351de2cad · dropped 2
-╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ MH1 · mayhem ──────────────────────────────────────────── ◐ LOG ─╮
-│    arm         live     paper    money         │ │ Mayhem: buys behind a big agent sell on Mayhem tokens             │
-│  ● T2        +0.146    +0.154 ✓  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠚ ▲ │ │ since Dec 8, 2:00 PM                                              │
-│  ◐ HM1            —    +0.027 ~  ⣀⣀⣀⣠⠤⠖⠒⠒⠒⠚⠉ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
-│  ◐ ZZ9            —    +0.013 ~  ⠴⠒⠒⠒⠒⠒⠒⠒⠋⠉⠉ ▲ │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · model v2 ─────────────╮
-│ ▸◐ MH1            —    -0.025 ≈  ⠉⠓⠲⠤⠤⠤⠤⠤⣄⣀⣀ ▼ │ │ not live in this run           │ │ paper   -0.0251 ± 0.0394 ◎     │
-│  ◐ LR1            — unsupported  ···········   │ │                                │ │ would   12.9 of 240 windows    │
-│  ◐ GD             — unsupported  ···········   │ │                                │ │ per hour -0.025/h              │
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ MH1 · mayhem · pre-send ───────────────────────────────── ◐ LOG ─╮
+│    arm             live     paper    money     │ │ Mayhem: buys behind a big agent sell on Mayhem tokens             │
+│  ● T2 (P)        +0.146    +0.154 ✓  ⠒⠒⠒⠒⠒⠒⠚ ▲ │ │ since Dec 8, 2:00 PM                                              │
+│  ◐ HM1 (P)            —    +0.027 ~  ⣀⣀⡤⠖⠒⠒⠋ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
+│  ◐ ZZ9 (?)            —    +0.013 ~  ⠴⠒⠒⠒⠒⠋⠉ ▲ │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · model v2 ─────────────╮
+│ ▸◐ MH1 (P)            —    -0.025 ≈  ⠙⠲⠤⠤⠤⣄⣀ ▼ │ │ not live in this run           │ │ paper   -0.0251 ± 0.0394 ◎     │
+│  ◐ LR1 (R)            — unsupported  ·······   │ │                                │ │ would   12.9 of 240 windows    │
+│  ◐ GD-R (R)           — unsupported  ·······   │ │                                │ │ per hour -0.025/h              │
 │                                                │ │                                │ │ trust   ≈ borrowed             │
 │                                                │ │                                │ │ no own landing: pooled library │
 │                                                │ ╰────────────────────────────────╯ ╰────────────────────────────────╯
@@ -31,7 +31,7 @@
 │                                                │ │  2:59 PM  snskxny7   +0.0001        f 0.05 · if filled +0.0020    │
 │                                                │ │  2:59 PM  79bHiCU7   -0.0007        f 0.12 · if filled -0.0054    │
 │                                                │ │  2:59 PM  NXVkUd2T   -0.0013        f 0.12 · if filled -0.0105    │
-│                                                │ │  2:58 PM  avJd9E8W   -0.0001        f 0.07 · if filled -0.0005    │
+│ P pre-send · R reactive · ? unknown            │ │  2:58 PM  avJd9E8W   -0.0001        f 0.07 · if filled -0.0005    │
 │ TOTAL ──────────────────────────────────────── │ │  2:58 PM  WUWqqy49   -0.0000        f 0.00                        │
 │ ● live   1 arms    +0.146  = NET's pre-send    │ │  2:58 PM  FicDeQCD   -0.0006        f 0.05 · if filled -0.0105 ·… │
 │ ◐ paper  3 arms    +0.015  never in NET        │ │  2:58 PM  G9r5PNm3   -0.0000        f 0.00 · if filled +0.0019    │

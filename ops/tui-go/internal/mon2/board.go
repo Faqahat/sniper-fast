@@ -29,6 +29,7 @@ type ArmRow struct {
 	Key      string  `json:"key"`
 	Name     string  `json:"name"`
 	Desc     string  `json:"desc,omitempty"`
+	Type     string  `json:"type"` // P pre-send | R reactive | F filter | ? (armType)
 	Mode     string  `json:"mode"` // LIVE | LOG | OFF | PROBE
 	Fills    int64   `json:"fills"`
 	Wins     int64   `json:"wins"`
@@ -300,19 +301,82 @@ func (b *Board) market() {
 
 // ---------------------------------------------------------------------------------------------------------- arms
 
-var armOrder = []string{"t2", "rearm", "sch", "gd", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf1", "pf2",
-	"mc1", "crowdexit", "mh3"}
+// armOrder: the arms' order on ARMS (before live / paper sort them). CROWDEXIT is a filter, not an arm: the FILTERS tab shows it
+// (same records), ARMS no more. "reg" = the regular (M2) buys (regular.go), "lc" = dip71's LEADCOPY, "gdp" = dip70a's GD-P (paper only).
+var armOrder = []string{"t2", "rearm", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf1", "pf2",
+	"mc1", "lc", "reg", "mh3"}
 
-var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "mh1": "mayhem", "lr1": "launch-rush", "devx": "dev exit", "split": "split sell",
-	"bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
-	"pf1": "payer first", "pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper"}
+var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "gdp": "grad-dump pre-sent", "mh1": "mayhem", "lr1": "launch-rush", "devx": "dev exit",
+	"split": "split sell", "bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
+	"pf1": "payer first", "pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper",
+	"reg": "regular buy", "lc": "leadcopy"}
+
+// armType: each arm's type, read from the engine's source (never a guess: a kind not here shows "?").
+//
+//	P  pre-send: our tries are signed / sent BEFORE the trigger trade we profit from is seen (pre-send windows, carpets, waiting limits)
+//	R  reactive: we send only AFTER seeing the trigger on the feed
+//	F  a filter on other arms' tries / fills, not an arm
+//
+// The proofs (/home/it/sniper-dip70a unless named; sendctl.rs:66 "regular and lr1 take reactive profiles; every other arm pre-send ones").
+// A new arm: one line here.
+var armType = map[string]string{
+	"t2":     "P", // src/presend_live.rs:1-2 "PRE-SEND LIVE ... the study's pre-sent conditional buy (trigger T2 "whale buy")"
+	"rearm":  "P", // snipe_engine/psrearm.rs:3 "(the observatory's rule R0) as live pre-send windows"
+	"sch":    "P", // snipe_engine/ps69_sch.rs:2 "SCH, the SCHEDULED-DUMPER pre-send arm"
+	"gd":     "R", // snipe_engine/gd67.rs:7-10 one buy on a fleet wallet's pool SELL; src/paper_arms.rs:182 "GD-R ... is REACTIVE: it sends after his pool sell"
+	"gdp":    "P", // src/paper_arms.rs:171 "GD-P (GRAD-DUMP pre-sent ...)": limit tries on the pool from its first trade (paper only)
+	"hm1":    "P", // snipe_engine/pshm1.rs:3 "ONE MORE ARM KIND ON THE PD7 MACHINERY" (PD7's pre-send windows, k tries per armed slot)
+	"mh1":    "P", // snipe_engine/ps55_mh1.rs:2,11 "the Mayhem pre-send rule ... arms a pre-send window"
+	"lr1":    "R", // snipe_engine/lr1ctl.rs:2 "a REACTIVE buy ... right after an executed sniper buy"; src/paper_arms.rs:181
+	"devx":   "P", // snipe_engine/ps62m.rs:3,44-48 on the PD7 machinery: k tries per slot that fill only once the dev's account is emptied
+	"split":  "P", // snipe_engine/ps62m.rs:3,36-43 on the PD7 machinery: k tries per slot sa+2..sa+20 before the qualifying sale
+	"bt1":    "P", // snipe_engine/ps57_bt.rs:2 "BT1 / BT2 ("busy token" dip pre-send"
+	"bt2":    "P", // ps57_bt.rs:2
+	"predl7": "P", // snipe_engine/ps52_predl7.rs:2-3 "a third pre-send arm kind "predl7" beside T2 and re-arm"
+	"pd7v4":  "P", // snipe_engine/ps62k.rs:2,21 the PD7 value-list arms: "a real PD7-style window"
+	"pd7v6":  "P", // ps62k.rs:2,21
+	"wf1":    "P", // snipe_engine/ps62_wf1.rs:14 "The main loop arms a pre-send window"; the try only in its armed slot, the guard decides
+	"pf1":    "P", // snipe_engine/ps63_pf1.rs:2 "A PRE-SEND ARM AT THE CREATE"
+	"pf2":    "P", // snipe_engine/ps63_pf1.rs:22; src/paper_arms.rs:157 "PF2 = a live PF1 window on a lean_only send profile"
+	"mc1":    "P", // snipe_engine/ps68_mc1.rs:11 "a window = a live pre-send window on THE PF1 MACHINERY"
+	"lc":     "P", // /home/it/sniper-dip71 snipe_engine/ps71_lc.rs:2 "LEADCOPY (LC1), the LEADER BACK-RUN pre-send arm"; its sendctl.rs:67
+	"reg":    "R", // snipe_engine/regpaper.rs:5-11 a pick decided on the dump, sent (or paper-landed) after it; sendctl.rs:66
+	"mh3":    "R", // /home/it/sniper-dip66 src/mh3.rs:2,8 "buys right after ANOTHER WALLET's hard single-trade dump", TRIGGER = an EXECUTED sell
+	"wide":   "P", // snipe_engine/psdl.rs:24,34 WIDE-DUMPER live: "the window opens through the T2 path itself" (log: no window, no paper)
+	"qf2":    "P", // psdl.rs:29,34 QF2: the same
+	// filters
+	"crowdexit": "F", // src/crowdexit.rs:2 "fail our T2 / re-arm buy when a crowd of small holders is already leaving at landing"
+}
+
+// ArmType: an arm key's type, "P" | "R" | "F", or "?" for a kind this monitor does not know.
+func ArmType(k string) string {
+	if t, ok := armType[k]; ok {
+		return t
+	}
+	return "?"
+}
+
+// ArmTypeWord: the type in words (the arm's card header).
+func ArmTypeWord(t string) string {
+	switch t {
+	case "P":
+		return "pre-send"
+	case "R":
+		return "reactive"
+	case "F":
+		return "filter"
+	}
+	return "type ?"
+}
 
 func armName(k string) string {
 	switch k {
 	case "rearm":
 		return "RA"
 	case "gd":
-		return "GD"
+		return "GD-R" // the reactive GD (dip70a's paper names it so; GD-P is the pre-sent one)
+	case "gdp":
+		return "GD-P"
 	case "lr1":
 		return "LR1"
 	case "mc1":
@@ -323,8 +387,29 @@ func armName(k string) string {
 		return "CROWDEXIT"
 	case "mh3":
 		return "MH3"
+	case "reg":
+		return "REGULAR"
+	case "lc":
+		return "LC1" // dip71 LEADCOPY (its records: kind "lc", key "leadcopy")
 	}
 	return core.KindName(k)
+}
+
+// armKnown: the monitor has a name / type for this kind (a paper-only row then takes the monitor's name, not the engine's).
+func armKnown(k string) bool {
+	_, ok := armType[k]
+	return ok
+}
+
+// ctlKey: an arm's key in the ledger control file when it is not the arm key itself.
+func ctlKey(k string) string {
+	switch k {
+	case "reg":
+		return "regular"
+	case "lc":
+		return "leadcopy"
+	}
+	return k
 }
 
 func normMode(s string) string {
@@ -381,7 +466,7 @@ func (b *Board) arms(v *core.View, A *Acc) {
 	get := func(k string) *ArmRow {
 		r := rows[k]
 		if r == nil {
-			r = &ArmRow{Key: k, Name: armName(k), Desc: armDesc[k], Mode: "OFF", order: len(armOrder) + len(rows)}
+			r = &ArmRow{Key: k, Name: armName(k), Desc: armDesc[k], Type: ArmType(k), Mode: "OFF", order: len(armOrder) + len(rows)}
 			for i, x := range armOrder {
 				if x == k {
 					r.order = i
@@ -527,10 +612,13 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			r.PaperWhy = "paper trades' S30 cal sum"
 		}
 	}
-	for _, k := range []string{"mc1", "pf2", "crowdexit", "mh3"} {
+	for _, k := range []string{"mc1", "pf2", "mh3", "lc"} { // (CROWDEXIT: a filter, on the FILTERS tab)
 		if n := A.Present[k]; n > 0 && rows[k] == nil {
 			r := get(k)
-			r.Mode = normMode(modes[k])
+			r.Mode = normMode(modes[ctlKey(k)])
+			if k == "lc" && A.LCMode != "" { // dip71: its lc_status says its mode
+				r.Mode = normMode(A.LCMode)
+			}
 			if r.Mode == "OFF" {
 				r.Mode = "LOG"
 			}
@@ -540,7 +628,7 @@ func (b *Board) arms(v *core.View, A *Acc) {
 	// modes from the control state for the arms whose sections did not say; an arm with live fills that the control
 	// state now has in log / off went back (a budget latch, a stop, or by hand)
 	for k, r := range rows {
-		m, ok := modes[k]
+		m, ok := modes[ctlKey(k)]
 		if !ok {
 			continue
 		}

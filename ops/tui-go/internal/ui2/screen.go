@@ -87,14 +87,14 @@ func DumpScreens(ctx *core.Ctx, L *mon2.Loader, o Options, dir string, sizes [][
 		page string
 	}{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms", 2, ""}, {"4-filters", 3, ""}, {"5-other", 4, ""}, {"6-log", 5, ""}, {"7-detail", 1, "detail"},
 		{"8-help", 0, "help"}, {"3-arms-ra", 2, "arm:rearm"}, {"3-arms-gd", 2, "arm:gd"}, {"3-arms-mh1", 2, "arm:mh1"}}
-	if m := screenModel(ctx, L, o, 120, 40); m.board != nil { // dip69: ARMS with SCH selected, when the run has it
+	if m := screenModel(ctx, L, o, 120, 40); m.board != nil { // dip69: ARMS with SCH selected, when the run has it (REGULAR too)
 		for i := 0; i < m.kit.ArmsN(); i++ {
-			if k, _ := m.kit.ArmKey(i); k == "sch" {
+			if k, _ := m.kit.ArmKey(i); k == "sch" || k == "reg" {
 				pages = append(pages, struct {
 					name string
 					tab  int
 					page string
-				}{"3-arms-sch", 2, "arm:sch"})
+				}{"3-arms-" + k, 2, "arm:" + k})
 			}
 		}
 		if m.kit.HasPaper70() { // dip70: ARMS with the old paper (p), when the run has the new one

@@ -8,7 +8,7 @@
 │ ▀█▀ █ █    █   █  █▀█                         │ │ Loss     -0.4507 SOL  $26.95                  │ │ 8:21 PM → ? PKT  (planned)                    │ │ windows   0 now · 54 armed · 140 tries         │
 │     ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL                    │ │ Txns     buy 13 / sell 13                     │ │ ◷ 1h 29m                                      │ │ re-arm    5 fills · 4 W 80% · +0.2700 · 0 now  │
 │  ▄  ▀▀█   █▀█ █▀█                             │ │ Volume   10.4 / 10.8 SOL · $623.0 / $647.8    │ │ WALLET ────────────────────────────────────── │ │ OTHER ARMS ─────────────────────────────────── │
-│ ▀█▀   █   █ █ █▀█                             │ │ win 62%  ·  avg +0.0690 / -0.0901  ·  PF 1.23 │ │ START BALANCE not in the log yet              │ │ ◐ GD       1w +0.004p  ◐ BT2     47w +0.398p   │
+│ ▀█▀   █   █ █ █▀█                             │ │ win 62%  ·  avg +0.0690 / -0.0901  ·  PF 1.23 │ │ START BALANCE not in the log yet              │ │ ◐ GD-R     1w +0.004p  ◐ BT2     47w +0.398p   │
 │       ▀ ▀ ▀▀▀ ▀▀▀  USD                        │ │ fees -0.003 · rent +0.020 → net +0.1184       │ │ kill sw.  0.618 away (start − limit)          │ │ ◐ HM1     14w +0.125p  ◐ PD7     11w +0.057p   │
 │                                               │ │ ATH      +0.438 SOL  $26.20 · 9:07 PM         │ │ lock      0.618 away · peak +0.438            │ │ ◐ MH1    450w +0.529p  ◐ PD7V4    9w -0.009p   │
 │                                               │ │ Low      -0.053 SOL  -$3.20 · 8:27 PM         │ │                                               │ │ ◐ LR1      0w -0.018p  ◐ PD7V6    4w -0.002p   │

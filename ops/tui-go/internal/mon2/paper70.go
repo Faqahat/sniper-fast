@@ -794,7 +794,11 @@ func (b *Board) p70Rows(A *Acc, have map[string]bool) []ArmView {
 		}
 		v.Only = true
 		mode := normMode(v.Mode)
-		av := ArmView{ArmRow: ArmRow{Key: k, Name: v.Name, Desc: armDesc[k], Mode: mode}, Line: armLines[k]}
+		name := v.Name
+		if armKnown(k) { // a kind this monitor knows: its name here (the engine's dip70 "GD" is GD-R, dip71's "LEADCOPY" LC1)
+			name = armName(k)
+		}
+		av := ArmView{ArmRow: ArmRow{Key: k, Name: name, Desc: armDesc[k], Type: ArmType(k), Mode: mode}, Line: armLines[k]}
 		if av.Line == "" {
 			av.Line = "an arm this monitor has no code for: its row is the engine's paper status (" + k + ")"
 		}

@@ -13,7 +13,7 @@ kill sw. 0.618 away   lock 0.618 away
 THIS RUN · AMS r126  profit +0.5524 SOL  $33.03   loss -0.4507 SOL  $26.95
 buy 13 / sell 13   fees -0.003 · rent +0.020 → net +0.1184
 T2 8 fills · 4 W   re-arm 5 fills · 4 W +0.2700   windows 0 now
-◐ GD       1w +0.004p  ·  ◐ HM1     14w +0.125p  ·  ◐ MH1    450w +0.529p
+◐ GD-R     1w +0.004p  ·  ◐ HM1     14w +0.125p  ·  ◐ MH1    450w +0.529p
 ◐ LR1      0w -0.018p  ·  ◐ DX1     45w +0.291p  ·  ◐ SPLIT    7w +0.017p
 ◐ BT1     90w +0.538p  ·  ◐ BT2     47w +0.398p  ·  ◐ PD7     11w +0.057p
 ◐ PD7V4    9w -0.009p  ·  ◐ PD7V6    4w -0.002p  ·  ◐ WF1     26w +1.003p

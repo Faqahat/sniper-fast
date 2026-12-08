@@ -38,6 +38,8 @@ type Acc struct {
 	LastT    int64                // the newest record time seen by the parsers above
 	MH3      map[string]any       // the newest mh3_status (an FRA journal)
 	MH3T0    int64
+	Reg      RegAcc // the regular buys' paper records and start mode (regular.go)
+	LCMode   string // dip71 LEADCOPY: the newest lc_status's mode
 	Lines    int64
 }
 
@@ -185,6 +187,7 @@ func itoa(n int64) string {
 var presentPre = []struct{ pre, name string }{
 	{"mc1_", "mc1"}, {"presend_live_mc1", "mc1"}, {"pf2_", "pf2"}, {"presend_live_pf2", "pf2"},
 	{"crowdexit", "crowdexit"}, {"presend_live_crowdexit", "crowdexit"}, {"mh3_", "mh3"}, {"gd_", "gd"}, {"lr1_", "lr1"},
+	{"presend_lc_", "lc"}, {"lc_", "lc"}, // dip71 LEADCOPY (records sniper-dip71 ops/strategies/lc/LC_RECORDS.md)
 }
 
 var (
@@ -201,7 +204,7 @@ func (A *Acc) Feed(ev, line []byte) {
 			break
 		}
 	}
-	if A.p70Feed(e, line) || A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) {
+	if A.p70Feed(e, line) || A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) || A.regFeed(e, line) {
 		return
 	}
 	switch e {

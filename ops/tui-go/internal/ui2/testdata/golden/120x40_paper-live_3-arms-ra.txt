@@ -3,10 +3,10 @@
 ╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                         paper v2 e3b351de2cad
-╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ RA · re-arm ──────────────────────────────────────────── ● LIVE ─╮
-│    arm         live     paper    money         │ │ re-arms on a token after a big holder's dump and buys the next d… │
-│  ● T2        +0.903    +0.878 ✓  ⣀⣀⡤⠤⠤⠤⠤⠖⠒⠛⠋ ▲ │ │ since Dec 8, 2:06 PM  ·  0.75 ◎ · window dump+3 → +23 slots · QU… │
-│ ▸● RA        +0.202    +0.202 ✓  ⣀⣀⣀⡤⣄⡤⠖⠒⠒⠒⠚ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ RA · re-arm · pre-send ───────────────────────────────── ● LIVE ─╮
+│    arm             live     paper    money     │ │ re-arms on a token after a big holder's dump and buys the next d… │
+│  ● T2 (P)        +0.903    +0.878 ✓  ⣀⡤⠤⠤⠴⠚⠛ ▲ │ │ since Dec 8, 2:06 PM  ·  0.75 ◎ · window dump+3 → +23 slots · QU… │
+│ ▸● RA (P)        +0.202    +0.202 ✓  ⣀⣀⣤⡴⠒⠒⠚ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
 │                                                │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · model v2 ─────────────╮
 │                                                │ │ fills   11  9 W · 2 L          │ │ paper   +0.2023 ± 0.0532 ◎     │
 │                                                │ │ win     82%                    │ │ live    +0.2022 ◎ paired       │
@@ -31,7 +31,7 @@
 │                                                │ ╰───────────────────────────────────────────────────────────────────╯
 │                                                │ ╭─ RECENT FILLS ──────────────────────────────── enter: its trades ─╮
 │                                                │ │  3:56 PM  Je1NLswD   +0.0414   +6%  p +0.0408 landed 45 tx behind │
-│                                                │ │  3:36 PM  DTaoRrv6   +0.0025   +0%  p +0.0043 landed 21 tx behind │
+│ P pre-send · R reactive                        │ │  3:36 PM  DTaoRrv6   +0.0025   +0%  p +0.0043 landed 21 tx behind │
 │ TOTAL ──────────────────────────────────────── │ │  3:26 PM  un2mZzaE   +0.0249   +3%  p +0.0267 landed 18 tx behind │
 │ ● live   2 arms    +1.105  = NET's pre-send    │ │  3:16 PM  9P1nrHDu   -0.0093   -1%  p -0.0072 landed 38 tx behind │
 │ ◐ paper  0 arms    +0.000  never in NET        │ │  3:06 PM  BMgxcmwi   +0.0414   +6%  p +0.0429 landed 52 tx behind │

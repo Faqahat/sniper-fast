@@ -3,9 +3,9 @@
 ╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
-╭─ ARMS ────────────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ SCH · scheduled dumper ────────────────────────────────────────────────────────────────────────────────────────────────────────── ◐ LOG ─╮
-│    arm         live    paper  money                    │ │ buys inside a ledger wallet's scheduled dump window (its clock)                                                                           │
-│ ▸◐ SCH            —   -0.000  ⠤⣤⠖⠒⠦⢤⡤⠤⠖⠒⢻⣠⠤⠤ ▼         │ │ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/slot · T2's exit                                                                               │
+╭─ ARMS ────────────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ SCH · scheduled dumper · pre-send ─────────────────────────────────────────────────────────────────────────────────────────────── ◐ LOG ─╮
+│    arm             live    paper  money                │ │ buys inside a ledger wallet's scheduled dump window (its clock)                                                                           │
+│ ▸◐ SCH (P)            —   -0.000  ⠤⣤⠖⠒⠦⢤⡤⠤⠖⠒⢻⣠⠤⠤ ▼     │ │ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/slot · T2's exit                                                                               │
 │                                                        │ ╰───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
 │                                                        │ ╭───────────────────────╮ ╭─ LIVE ────────────────────────────────────────────────╮ ╭─ PAPER ───────────────────────────────────────────────╮
 │                                                        │ │     █▀█   █▀█ █▀█ █▀█ │ │ not live in this run                                  │ │ would-arms 42 · ended 42                              │
@@ -41,7 +41,7 @@
 │                                                        │ │ 11:12 AM  fNDvyQqE   -0.0005        no fill · quiet                                                                                       │
 │                                                        │ │ 11:07 AM  frbLFQBz   -0.0007        no fill · w sold                                                                                      │
 │                                                        │ │ 11:03 AM  K5PWU9N8   +0.0022        timer · expired                                                                                       │
-│                                                        │ │ 10:59 AM  VH5NGDg4   -0.0007        no fill · w sold                                                                                      │
+│ P pre-send · R reactive                                │ │ 10:59 AM  VH5NGDg4   -0.0007        no fill · w sold                                                                                      │
 │ TOTAL ──────────────────────────────────────────────── │ │ 10:55 AM  FNJzbe5Y   -0.0019        no fill · w sold                                                                                      │
 │ ● live   0 arms    +0.000  = NET's pre-send            │ │ 10:50 AM  uBnVxHxj   +0.0102        timer · w sold                                                                                        │
 │ ◐ paper  1 arms    -0.000  never in NET                │ │ 10:46 AM  h3PDASgV   -0.0007        no fill · w sold                                                                                      │

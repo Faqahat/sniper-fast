@@ -301,7 +301,7 @@ func TestArmsContent(t *testing.T) {
 		}
 	}
 	for _, l := range strings.Split(s, "\n") {
-		if i := strings.Index(l, "▸● T2"); i >= 0 && len(strings.Fields(l[i:])) > 3 && strings.Fields(l[i:])[3] == "—" {
+		if i := strings.Index(l, "▸● T2 (P)"); i >= 0 && len(strings.Fields(l[i:])) > 4 && strings.Fields(l[i:])[4] == "—" { // ▸● T2 (P) live paper
 			t.Errorf("ARMS: T2's paper column is empty: %q", l)
 		}
 	}
@@ -312,7 +312,7 @@ func TestArmsContent(t *testing.T) {
 		}
 	}
 	g := RenderScreen(ctx, L, o, 150, 45, 2, "arm:gd", false)
-	for _, want := range []string{"GD · grad-dump", "◐ LOG", "PaumpSwap"[0:0] + "PumpSwap", "would", "paper", "STAGE", "events / day", "RECENT PAPER"} {
+	for _, want := range []string{"GD-R · grad-dump · reactive", "◐ GD-R (R)", "◐ LOG", "PaumpSwap"[0:0] + "PumpSwap", "would", "paper", "STAGE", "events / day", "RECENT PAPER"} {
 		if !strings.Contains(g, want) {
 			t.Errorf("ARMS (GD) lacks %q", want)
 		}

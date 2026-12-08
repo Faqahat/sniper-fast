@@ -3,10 +3,10 @@
 ╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                         paper v2 e3b351de2cad
-╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ T2 ───────────────────────────────────────────────────── ● LIVE ─╮
-│    arm         live     paper    money         │ │ buys the dip right after a 6%+ whale dumps                        │
-│ ▸● T2        +0.477    +0.546 ✗  ⣀⣠⠤⠴⠒⠒⠒⠒⠒⠒⠚ ▲ │ │ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/slot · exit after 5 s… │
-│  ● RA        +0.127    +0.126 ✓  ⣀⣀⣀⣠⠤⠤⠤⠤⠖⠋⠉ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ T2 · pre-send ────────────────────────────────────────── ● LIVE ─╮
+│    arm             live     paper    money     │ │ buys the dip right after a 6%+ whale dumps                        │
+│ ▸● T2 (P)        +0.477    +0.546 ✗  ⣀⡤⠖⠒⠒⠒⠚ ▲ │ │ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/slot · exit after 5 s… │
+│  ● RA (P)        +0.127    +0.126 ✓  ⣀⣀⡤⠤⠤⠖⠋ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
 │                                                │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · model v2 ─────────────╮
 │                                                │ │ fills   23  14 W · 9 L         │ │ paper   +0.5457 ± 0.0776 ◎     │
 │                                                │ │ win     61%                    │ │ live    +0.3717 ◎ paired       │
@@ -31,7 +31,7 @@
 │                                                │ │  3:13 PM  fFjrYR99   -0.0029   -0%  p -0.0015 landed 46 tx behind │
 │                                                │ │  3:10 PM  A4NH2ZyF   -0.0063   -1%  p -0.0049 landed 60 tx behind │
 │                                                │ │  3:03 PM  HwnpZGRp   +0.0001   +0%  p +0.0210 landed 21 tx behind │
-│                                                │ │  3:00 PM  uaNmgsUD   +0.0020   +0%  p +0.0388 landed 18 tx behind │
+│ P pre-send · R reactive                        │ │  3:00 PM  uaNmgsUD   +0.0020   +0%  p +0.0388 landed 18 tx behind │
 │ TOTAL ──────────────────────────────────────── │ │  2:57 PM  RMYUYu64   +0.0032   +0%  p +0.0520 landed 19 tx behind │
 │ ● live   2 arms    +0.604  = NET's pre-send    │ │  2:53 PM  wEcwXZZu   -0.0003   -0%  p +0.0151 landed 49 tx behind │
 │ ◐ paper  0 arms    +0.000  never in NET        │ │  2:52 PM  TTR1JaTK   -0.0128   -2%  p -0.0047 landed 12 tx behind │

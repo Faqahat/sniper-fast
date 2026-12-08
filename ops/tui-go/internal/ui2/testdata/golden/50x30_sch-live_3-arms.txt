@@ -1,11 +1,11 @@
 ╱╱ REWIND ╱╱  ● AMS r128              +0.0413 SOL
   1   2   3 ARMS   4   5   6
 ╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
-│    arm         live    paper  money            │
-│  ● T2        +0.021        —  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸⠉⠉ ▲ │
-│ ▸● SCH       +0.020   +0.012  ⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠴⣆⡏⠉ ▲ │
+│    arm             live    paper  money        │
+│  ● T2 (P)        +0.021        —  ⣀⣀⣀⣀⣀⣀⣀⣀⡏⠉ ▲ │
+│ ▸● SCH (P)       +0.020   +0.012  ⠤⠤⠤⠤⠤⠤⠤⢤⣸⠉ ▲ │
 ╰────────────────────────────────────────────────╯
-╭─ SCH · scheduled dumper ────────────── ● LIVE ─╮
+╭─ SCH · scheduled dumper · pre-send ─── ● LIVE ─╮
 │ buys inside a ledger wallet's scheduled dump … │
 │ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/sl… │
 ╰────────────────────────────────────────────────╯

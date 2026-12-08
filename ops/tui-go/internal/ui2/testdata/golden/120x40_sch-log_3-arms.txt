@@ -3,9 +3,9 @@
 ╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
-╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ SCH · scheduled dumper ────────────────────────────────── ◐ LOG ─╮
-│    arm         live    paper  money            │ │ buys inside a ledger wallet's scheduled dump window (its clock)   │
-│ ▸◐ SCH            —   -0.000  ⠤⣤⠖⠒⠦⢤⡤⠤⠖⠒⢻⣠⠤⠤ ▼ │ │ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/slot · T2's exit       │
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ SCH · scheduled dumper · pre-send ─────────────────────── ◐ LOG ─╮
+│    arm             live    paper  money        │ │ buys inside a ledger wallet's scheduled dump window (its clock)   │
+│ ▸◐ SCH (P)            —   -0.000  ⢤⡖⠲⣄⣠⠤⠖⢻⡤⠤ ▼ │ │ since Dec 8, 8:20 AM  ·  0.10 ◎ · 12 tries/slot · T2's exit       │
 │                                                │ ╰───────────────────────────────────────────────────────────────────╯
 │                                                │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER ────────────────────────╮
 │                                                │ │ not live in this run           │ │ would-arms 42 · ended 42       │
@@ -31,7 +31,7 @@
 │                                                │ │ ledger 812 wallets · 640 pass · days 12-04..12-06 · built 12-07   │
 │                                                │ ╰───────────────────────────────────────────────────────────────────╯
 │                                                │ ╭─ RECENT PAPER ────────────────────────────────────────────────────╮
-│                                                │ │ 11:16 AM  uN1P4zCR   -0.0004        no fill · expired             │
+│ P pre-send · R reactive                        │ │ 11:16 AM  uN1P4zCR   -0.0004        no fill · expired             │
 │ TOTAL ──────────────────────────────────────── │ │ 11:12 AM  fNDvyQqE   -0.0005        no fill · quiet               │
 │ ● live   0 arms    +0.000  = NET's pre-send    │ │ 11:07 AM  frbLFQBz   -0.0007        no fill · w sold              │
 │ ◐ paper  1 arms    -0.000  never in NET        │ │ 11:03 AM  K5PWU9N8   +0.0022        timer · expired               │

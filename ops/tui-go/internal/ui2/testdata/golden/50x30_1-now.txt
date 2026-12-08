@@ -14,7 +14,7 @@ NEEDS YOU ───────────────────────�
 ▲ T2 GX52MhZL -15%: 9 sellers in one burst (6.44 …
 ARMS ────────────────────────────────────────────
 T2 8 fills · 4 W   re-arm 5 fills · 4 W +0.2700
-◐ GD       1w +0.004p  ·  ◐ HM1     14w +0.125p
+◐ GD-R     1w +0.004p  ·  ◐ HM1     14w +0.125p
 ◐ MH1    450w +0.529p  ·  ◐ LR1      0w -0.018p
 ◐ DX1     45w +0.291p  ·  ◐ SPLIT    7w +0.017p
 ◐ BT1     90w +0.538p  ·  ◐ BT2     47w +0.398p

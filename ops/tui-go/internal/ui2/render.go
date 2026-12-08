@@ -218,7 +218,7 @@ func (m *Model) help(w, bh int) string {
 		t.Good.Render(g.Live) + t.Lbl.Render(" live   ") + t.Acc.Render(g.Log) + t.Lbl.Render(" log / paper   ") + t.Dim.Render(g.Off) + t.Lbl.Render(" off   ") +
 			t.Warn.Render(g.Need) + t.Lbl.Render(" needs you   ") + t.Good.Render(g.Earn) + t.Lbl.Render(" earning   ") + t.Lbl.Render(g.Neutral+" neutral   ") + t.Bad.Render(g.Cost) + t.Lbl.Render(" costing"),
 		"",
-		t.AccB.Render("ARMS"),
+		t.AccB.Render("ARMS") + t.Lbl.Render("  the type after each name: (P) pre-send, tries sent before the trigger is seen · (R) reactive, sent after it · (F) filter · (?) unknown"),
 		t.Lbl.Render("live arms: fills / wins and their SOL (v1's P&L BY ARM KIND, part of NET); log arms: w = paper fills, p = paper SOL (never in NET):"),
 		t.Lbl.Render("row 10 x0.8 minus the would-send tries (MH1: pnl x0.8 - 6 tries @ 10,500; BT: row 20 net; WF1: row 15 net; LR1: S30 cal; GD: row s30)"),
 		t.Lbl.Render("T2 / RA paper = their shadow on every trigger, row c, after the tip + 2 tx and the failed tries (T2: the journal's presend_* records;"),
