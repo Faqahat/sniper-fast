@@ -54,7 +54,7 @@ func (x *V2) modeIcon(a mon2.ArmView) string {
 		return t.Good.Render(m.g("●", "*"))
 	case "PROBE":
 		return t.Warn.Render(m.g("●", "*"))
-	case "LOG":
+	case "LOG", "DRY":
 		return t.Warn.Render(m.g("◐", "o"))
 	}
 	return t.Dim.Render(m.g("○", "."))
@@ -183,10 +183,15 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	*listTop = max(0, min(*listTop, max(0, len(x.b.ArmViews)-rows)))
 	t0 := int64(x.b.NowNS - x.b.Up*1e9)
 	t1 := int64(x.b.NowNS)
-	sw := max(4, min(14, inner-32)) // the money line: at most 14 cells (+ the trend glyph), never stretched
-	hd := padRight("   arm", 10) + padLeft("live", 9) + padLeft("paper", 9) + "  " + padRight("money", sw)
+	np := x.NewPaper()
+	tw := 0 // dip70: the new paper's cell is 3 wider (a gap, its trust glyph after the SOL; "unsupported" fills it)
+	if np {
+		tw = 3
+	}
+	sw := max(4, min(14, inner-32-tw)) // the money line: at most 14 cells (+ the trend glyph), never stretched
+	hd := padRight("   arm", 10) + padLeft("live", 9) + padLeft("paper", 9+min(tw, 1)) + strings.Repeat(" ", max(0, tw-1)) + "  " + padRight("money", sw)
 	if x.noSpark {
-		sw, hd = 0, padRight("   arm", 10)+padLeft("live", 9)+padLeft("paper", 9)
+		sw, hd = 0, padRight("   arm", 10)+padLeft("live", 9)+padLeft("paper", 9+min(tw, 1))
 	}
 	spark := func(pts []mon2.Pt) string {
 		if sw == 0 {
@@ -201,7 +206,10 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		if a.HasLive {
 			live = t.Money(a.Live, true, false).Render(padLeft(core.Sol(a.Live, true, 3, true), 9))
 		}
-		if a.HasPaper {
+		switch {
+		case np:
+			paper = x.p70Cell(a)
+		case a.HasPaper:
 			paper = lipgloss.NewStyle().Foreground(t.Violet).Render(padLeft(core.FS(a.Paper, 3), 9))
 			if a.Paper < 0 {
 				paper = t.Neg.Faint(true).Render(padLeft(core.FS(a.Paper, 3), 9))
@@ -209,7 +217,7 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		}
 		pts := a.LivePts
 		if len(pts) == 0 {
-			pts = a.PaperPts
+			pts = x.paperPts(a)
 		}
 		mark := " "
 		if i == sel {
@@ -239,7 +247,13 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 				ln++
 				lv += a.Live
 			}
-			if a.HasPaper && !a.Shadow { // the log arms' paper (T2's / RA's shadow is on their rows)
+			switch {
+			case np: // the new paper of the log arms (the live arms' is on their rows)
+				if p := a.P70; p != nil && p.HasPaper && !p.Unsupported() && p.Mode != "live" {
+					pn++
+					pv += p.Paper
+				}
+			case a.HasPaper && !a.Shadow: // the log arms' paper (T2's / RA's shadow is on their rows)
 				pn++
 				pv += a.Paper
 			}
@@ -297,17 +311,26 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		add(m.panel("", "", t.Lbl.Render(a.Empty), w, 3))
 		return strings.Join(out, "\n")
 	}
-	// the cards: the headline in big digits, LIVE, PAPER
-	headline, hl, isLive := 0.0, "", false
+	// the cards: the headline in big digits, LIVE, PAPER (dip70: the new paper unless p shows the old one)
+	np := x.NewPaper()
+	headline, hl, isLive, hasHead := 0.0, "", false, true
 	switch {
 	case a.HasLive:
 		headline, hl, isLive = float64(a.Live)/core.LAM, "LIVE "+m.g("◎", "SOL"), true
+	case np && a.P70 != nil && a.P70.HasPaper && !a.P70.Unsupported():
+		headline, hl = a.P70.Paper, "PAPER "+m.g("◎", "SOL")
+	case np: // no number to show big (unsupported, or no new paper): the cards take the width
+		hasHead = false
 	case a.HasPaper:
 		headline, hl = a.Paper, "PAPER "+m.g("◎", "SOL")
 	}
 	x.short = a.Sch != nil && h < 30 // SCH on a short screen: compact cards, its limits / stage lines first
+	pcard := x.paperCard
+	if np {
+		pcard = x.paper70Card
+	}
 	liveC := x.liveCard(a, 34)
-	paperC := x.paperCard(a, 34)
+	paperC := pcard(a, 34)
 	ch := max(len(liveC), len(paperC))
 	rows := 3
 	if h < 30 || ch < 5 {
@@ -333,25 +356,40 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	bl = append(bl, t.Lbl.Render(hl))
 	cardH := ch + 2
 	paperT := "PAPER"
-	if a.Shadow {
+	switch {
+	case np:
+		paperT = "PAPER " + m.g("·", "|") + " new"
+		if p := a.P70; p != nil && p.Model != "" {
+			paperT = "PAPER " + m.g("·", "|") + " model " + p.Model
+		}
+	case a.Shadow:
 		paperT = "PAPER " + m.g("·", "|") + " its shadow"
 	}
-	if w >= 90 {
+	if w >= 90 && hasHead {
 		hw := bw + 4
 		cw := (w - hw - 2) / 2
-		if a.Shadow { // the shadow's card has the longer lines: LIVE keeps what its lines need
+		if a.Shadow && !np { // the shadow's card has the longer lines: LIVE keeps what its lines need
 			cw = min(cw, max(34, (w-hw-2)*45/100))
 		}
 		pw := w - hw - cw - 2
-		liveC, paperC = x.liveCard(a, cw-4), x.paperCard(a, pw-4)
+		liveC, paperC = x.liveCard(a, cw-4), pcard(a, pw-4)
 		cardH = max(cardH, len(liveC)+2, len(paperC)+2)
 		add(hcat(1, m.panel("", "", strings.Join(bl, "\n"), hw, cardH), m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, cardH),
 			m.panel(paperT, "", strings.Join(paperC, "\n"), pw, cardH)))
 	} else {
 		cw := (w - 1) / 2
-		liveC, paperC = x.liveCard(a, cw-4), x.paperCard(a, w-cw-1-4)
+		liveC, paperC = x.liveCard(a, cw-4), pcard(a, w-cw-1-4)
 		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
 			m.panel(paperT, "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
+	}
+	if np && a.P70 != nil && a.P70.Mode == "live" && !a.P70.Unsupported() { // the owner's bar and the drift alarm, cut to what fits
+		barL, right := x.p70BarLines(a.P70, w-4)
+		if room := h - used; room >= 3 {
+			if len(barL) > room-2 {
+				barL = barL[:room-2]
+			}
+			add(m.panel("PAPER "+m.g("·", "|")+" OWNER'S BAR", right, strings.Join(barL, "\n"), w, len(barL)+2))
+		}
 	}
 	// the budgets and the stage line (an alert note first: SCH's budget / stop / hold)
 	var bud []string
@@ -407,7 +445,18 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	}
 	// the recent fills / paper records
 	var rec []string
-	for _, r := range a.Recent {
+	recent := a.Recent
+	if np && (len(recent) == 0 || !recent[0].Live) { // the old paper's records hidden: the new paper's windows
+		recent = nil
+		if a.P70 != nil {
+			recent = a.P70.Recent
+		}
+	}
+	anyPaper := false
+	for _, r := range recent {
+		anyPaper = anyPaper || (np && r.Live && r.HasPaper)
+	}
+	for _, r := range recent {
 		sol := t.Money(int64(r.Sol*core.LAM), true, false).Render(padLeft(core.FS(r.Sol, 4), 9))
 		if !r.Live {
 			sol = lipgloss.NewStyle().Foreground(t.Violet).Render(padLeft(core.FS(r.Sol, 4), 9))
@@ -420,10 +469,17 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		if strings.HasPrefix(r.Why, "▲") || strings.Contains(r.Why, "burst") {
 			why = t.Warn.Render(r.Why)
 		}
+		if anyPaper { // dip70: the window's paper next to the fill
+			pp := t.Dim.Render(padRight("", 10))
+			if r.HasPaper {
+				pp = lipgloss.NewStyle().Foreground(t.Violet).Render(padRight("p "+core.FS(r.Paper, 4), 10))
+			}
+			why = pp + why
+		}
 		rec = append(rec, cut(t.Lbl.Render(padLeft(core.T12(float64(r.T), false), 8))+"  "+t.Val.Render(padRight(core.Short(r.Mint, 8), 9))+sol+pc+"  "+why, w-4))
 	}
 	recTitle := "RECENT FILLS"
-	if len(a.Recent) > 0 && !a.Recent[0].Live {
+	if len(recent) > 0 && !recent[0].Live {
 		recTitle = "RECENT PAPER"
 	}
 	budH := 0
@@ -460,7 +516,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	if recH > 0 && h-used >= 3 {
 		rh := min(recH, h-used)
 		hint := ""
-		if a.Recent[0].Live {
+		if recent[0].Live {
 			hint = t.Lbl.Render("enter: its trades")
 		}
 		add(m.panel(recTitle, hint, strings.Join(rec, "\n"), w, rh))
@@ -621,7 +677,13 @@ func (x *V2) armChart(a mon2.ArmView, w, h int) string {
 	if len(a.LivePts) > 0 {
 		legend += t.Good.Render(m.g("━", "=")+" live") + "  "
 	}
-	if len(a.PaperPts) > 0 {
+	ppts := x.paperPts(a)
+	switch {
+	case x.NewPaper():
+		if len(ppts) > 0 {
+			legend += violet.Render(m.g("┅", ":") + " paper (model " + a.P70.Model + ")")
+		}
+	case len(a.PaperPts) > 0:
 		if a.Shadow {
 			legend += violet.Render(m.g("┅", ":") + " paper (row c, all windows)")
 		} else {
@@ -630,10 +692,14 @@ func (x *V2) armChart(a mon2.ArmView, w, h int) string {
 	}
 	inner := w - 4
 	ph := h - 2
-	if len(a.LivePts) == 0 && len(a.PaperPts) == 0 || t1 <= t0 {
-		return m.panel("P&L over the run ("+m.g("◎", "SOL")+")", legend, t.Lbl.Render("no closed fills or paper records yet"), w, min(h, 3))
+	if len(a.LivePts) == 0 && len(ppts) == 0 || t1 <= t0 {
+		msg := "no closed fills or paper records yet"
+		if x.NewPaper() && a.P70 != nil && a.P70.Unsupported() {
+			msg = "no closed fills; the new paper has no number for this arm (unsupported)"
+		}
+		return m.panel("P&L over the run ("+m.g("◎", "SOL")+")", legend, t.Lbl.Render(cut(msg, w-4)), w, min(h, 3))
 	}
-	body := brailleChart(t, m.ascii, inner, ph, t0, t1, [][]mon2.Pt{a.LivePts, a.PaperPts}, []lipgloss.Style{t.Good, violet}, []bool{false, true})
+	body := brailleChart(t, m.ascii, inner, ph, t0, t1, [][]mon2.Pt{a.LivePts, ppts}, []lipgloss.Style{t.Good, violet}, []bool{false, true})
 	return m.panel("P&L over the run ("+m.g("◎", "SOL")+")", legend, body, w, h)
 }
 
@@ -761,4 +827,340 @@ func brailleChart(t *Theme, ascii bool, w, h int, t0, t1 int64, series [][]mon2.
 	put(pw+1-len(right), right)
 	ls = append(ls, strings.Repeat(" ", lw)+t.Lbl.Render(string(axis)))
 	return strings.Join(ls, "\n")
+}
+
+// ------------------------------------------------------------------------------------------------ dip70: the new paper
+
+// HasPaper70: the run has dip70's paper records (the p key has something to switch).
+func (x *V2) HasPaper70() bool { return x.b != nil && x.b.P70 != nil }
+
+// NewPaper: ARMS shows dip70's new paper (the default when the run has it; p shows the old paper during the transition).
+func (x *V2) NewPaper() bool { return x.HasPaper70() && !x.oldPaper }
+
+// TogglePaper: p, the new paper <-> the old one (shadow row c, the RA observatory paper, the arms' own paper records); a note.
+func (x *V2) TogglePaper() string {
+	if !x.HasPaper70() {
+		return "no new paper in this run: the old paper is all there is"
+	}
+	x.oldPaper = !x.oldPaper
+	if x.oldPaper {
+		return "OLD paper (shadow row c, RA obs, the arms' records): p for the new"
+	}
+	return "new paper (model " + x.b.P70.Model + "): p for the old"
+}
+
+// paperCell: the tab bar's cell of the model in use (its version, sha, dropped records), in at most avail cells.
+func (x *V2) paperCell(avail int) string {
+	if !x.HasPaper70() || avail < 8 {
+		return ""
+	}
+	m := x.m
+	t := m.th
+	p := x.b.P70
+	mod := p.Model
+	if mod == "" {
+		mod = "?"
+	}
+	short := "paper " + mod
+	long := short
+	if p.Sha != "" {
+		long += " " + p.Sha
+	}
+	drop := ""
+	if p.Dropped > 0 {
+		drop = fmt.Sprintf(" %s dropped %d", m.g("·", "|"), p.Dropped)
+	}
+	st := lipgloss.NewStyle().Foreground(t.Violet)
+	if x.oldPaper {
+		st = t.Dim
+	}
+	for _, c := range [][2]string{{long, drop}, {short, drop}, {"", strings.TrimPrefix(drop, " "+m.g("·", "|")+" ")}, {short, ""}} {
+		if c[0] == "" && c[1] == "" {
+			continue
+		}
+		if ansi.StringWidth(c[0]+c[1]) <= avail {
+			return st.Render(c[0]) + t.Warn.Render(c[1])
+		}
+	}
+	return ""
+}
+
+// p70Trust: the arm's trust as shown (a live arm whose drift alarm is on is "drift" whatever the status said).
+func p70Trust(p *mon2.P70View) string {
+	if p.Unsupported() {
+		return "unsupported"
+	}
+	if p.Mode == "live" && p.DriftOn {
+		return "drift"
+	}
+	return p.Trust
+}
+
+func (x *V2) trustGlyph(p *mon2.P70View) string {
+	m := x.m
+	t := m.th
+	switch p70Trust(p) {
+	case "ok":
+		return t.Good.Render(m.g("✓", "+"))
+	case "drift":
+		return t.Bad.Render(m.g("✗", "x"))
+	case "rough":
+		return t.Dim.Render("~")
+	case "borrowed":
+		return t.Dim.Render(m.g("≈", "="))
+	}
+	return " "
+}
+
+// p70Cell: the list's new-paper cell (10 cells of SOL, a space, its trust glyph; "unsupported" in all 12, never a number).
+func (x *V2) p70Cell(a mon2.ArmView) string {
+	m := x.m
+	t := m.th
+	p := a.P70
+	switch {
+	case p == nil:
+		return t.Dim.Render(padLeft(m.g("—", "-"), 10)) + "  "
+	case p.Unsupported():
+		return t.Dim.Render(padLeft("unsupported", 12))
+	case !p.HasPaper:
+		return t.Dim.Render(padLeft(m.g("—", "-"), 10)) + " " + x.trustGlyph(p)
+	}
+	st := lipgloss.NewStyle().Foreground(t.Violet)
+	if p.Paper < 0 {
+		st = t.Neg.Faint(true)
+	}
+	return st.Render(padLeft(core.FS(p.Paper, 3), 10)) + " " + x.trustGlyph(p)
+}
+
+// paperPts: the paper series shown (the new paper's statuses, or the old paper's records).
+func (x *V2) paperPts(a mon2.ArmView) []mon2.Pt {
+	if x.NewPaper() {
+		if a.P70 == nil || a.P70.Unsupported() {
+			return nil
+		}
+		return a.P70.Pts
+	}
+	return a.PaperPts
+}
+
+var p70Notes = map[string]string{
+	"ok":       "live inside the owner's bar",
+	"drift":    "live outside the owner's bar",
+	"rough":    "log arm, its own landing: rough",
+	"borrowed": "no own landing: pooled library",
+}
+
+// paper70Card: the PAPER card in the new paper (the engine's paper_status entry of the arm: the common shape).
+func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
+	m := x.m
+	t := m.th
+	wrap := func(s string, n int, st lipgloss.Style) []string {
+		var out []string
+		for i, l := range core.WrapText(s, max(10, iw), 0) {
+			if i >= n {
+				break
+			}
+			out = append(out, st.Render(l))
+		}
+		return out
+	}
+	p := a.P70
+	if p == nil {
+		return append([]string{t.Lbl.Render("no new paper for this arm")}, wrap("the engine's paper status does not list it", 2, t.Dim)...)
+	}
+	if p.Unsupported() { // the word and the why, never a number
+		out := []string{t.Warn.Render("unsupported")}
+		if p.Why != "" {
+			out = append(out, wrap(p.Why, 7, t.Dim)...)
+		}
+		return out
+	}
+	violet := lipgloss.NewStyle().Foreground(t.Violet)
+	pmoney := func(v float64, d int) string {
+		st := violet.Bold(true)
+		if v < 0 {
+			st = t.Neg
+		}
+		return st.Render(core.FS(v, d))
+	}
+	const lw = 8
+	var out []string
+	pv := t.Dim.Render(m.g("—", "-"))
+	if p.HasPaper {
+		pv = pmoney(p.Paper, 4)
+		if p.HasSigma {
+			pv += t.Lbl.Render(" "+m.g("±", "+-")+" ") + violet.Render(core.F(p.Sigma, 4))
+		}
+		pv += t.Lbl.Render(" " + m.g("◎", "SOL"))
+	}
+	out = append(out, m.kv("paper", lw, pv))
+	if p.Mode == "live" {
+		lv := t.Dim.Render(m.g("—", "-") + " none paired yet")
+		if p.HasLive {
+			lv = t.Money(int64(math.Round(p.Live*core.LAM)), true, false).Render(core.FS(p.Live, 4)+" "+m.g("◎", "SOL")) + t.Lbl.Render(" paired")
+		}
+		out = append(out, m.kv("live", lw, lv))
+		pf := m.g("—", "-")
+		if p.HasPFills {
+			pf = core.F(p.PFills, 1)
+		}
+		out = append(out, m.kv("fills", lw, t.Val.Render(core.IC(p.Fills))+t.Lbl.Render(" live · ")+violet.Render(pf)+t.Lbl.Render(" paper")))
+		out = append(out, m.kv("windows", lw, t.Val.Render(core.IC(p.Windows))+t.Lbl.Render(" · "+core.IC(p.Pairs)+" paired")))
+	} else {
+		wf := m.g("—", "-")
+		if p.HasWould {
+			wf = core.F(p.Would, 1)
+		}
+		out = append(out, m.kv("would", lw, violet.Render(wf)+t.Lbl.Render(" of "+core.IC(p.Windows)+" windows")))
+		if p.HasPaper && p.PerH != 0 {
+			out = append(out, m.kv("per hour", lw+1, violet.Render(core.FS(p.PerH, 3)+"/h")))
+		}
+	}
+	if p.HasBlocked && p.Blocked > 0 {
+		bs := t.Val.Render(core.IC(p.Blocked)) + t.Lbl.Render(" windows")
+		if p.HasSaved {
+			bs += t.Lbl.Render(" · saved ") + t.Money(int64(math.Round(p.Saved*core.LAM)), true, false).Render(core.FS(p.Saved, 4))
+		}
+		out = append(out, m.kv("blocked", lw, bs))
+	}
+	tr := p70Trust(p)
+	ts := x.trustGlyph(p) + " " + t.Val.Render(tr)
+	if tr == "" {
+		ts = t.Dim.Render("(no trust label)")
+	}
+	switch l := p.Landing; { // the trust says borrowed: only the part of the landing that is not
+	case l == "" || (tr == "borrowed" && strings.HasPrefix(l, "borrowed") && strings.Trim(strings.TrimPrefix(l, "borrowed"), ":*|") == ""):
+	case tr == "borrowed":
+		ts += t.Lbl.Render(" · " + strings.TrimPrefix(l, "borrowed:"))
+	default:
+		ts += t.Lbl.Render(" · landing " + l)
+	}
+	out = append(out, m.kv("trust", lw, ts))
+	if n := p70Notes[tr]; n != "" && !x.short {
+		out = append(out, wrap(n, 2, t.Dim)...)
+	}
+	if p.Counted {
+		out = append(out, wrap(fmt.Sprintf("counted from %d windows: no status yet", p.Windows), 2, t.Warn)...)
+	}
+	if p.Stale {
+		out = append(out, wrap("from before the restart (no status since)", 2, t.Warn)...)
+	}
+	return out
+}
+
+// p70BarLines: a live arm's owner's bar (each line ok / FAIL with its numbers) and the drift alarm; the panel's right note.
+func (x *V2) p70BarLines(p *mon2.P70View, w int) ([]string, string) {
+	m := x.m
+	t := m.th
+	mark := func(b mon2.P70B) string {
+		switch b {
+		case mon2.P70OK:
+			return t.Good.Render(m.g("✓", "+")) + " " + t.Good.Render(padRight("ok", 5))
+		case mon2.P70Fail:
+			return t.Bad.Render(m.g("✗", "x")) + " " + t.Bad.Render(padRight("FAIL", 5))
+		}
+		return t.Dim.Render(m.g("◌", "~")) + " " + t.Dim.Render(padRight(m.g("—", "-"), 5))
+	}
+	pct := func(v float64) string { return fmt.Sprintf("%.0f%%", v*100) }
+	dash := m.g("—", "-")
+	var out []string
+	right := ""
+	b := p.Bar
+	if b == nil {
+		out = append(out, t.Lbl.Render(padRight("bar", 7))+t.Dim.Render(m.g("◌", "~")+" "+padRight(m.g("—", "-"), 5))+
+			t.Val.Render(cut(fmt.Sprintf("not judged yet: needs 10 windows with a crossing (%d so far)", p.Windows), max(10, w-14))))
+		right = t.Dim.Render("not judged")
+	} else {
+		live, paper, sigma := p.Live, p.Paper, p.Sigma
+		if b.HasLive {
+			live = b.Live
+		}
+		if b.HasPaper {
+			paper = b.Paper
+		}
+		if b.HasS {
+			sigma = b.Sigma
+		}
+		diff := paper - live
+		if b.HasDiff {
+			diff = b.Diff
+		}
+		tol := math.Max(0.15, 0.2*math.Abs(live))
+		if b.HasTol {
+			tol = b.Tol
+		}
+		z := ""
+		if b.HasZ {
+			z = fmt.Sprintf(" · z %+.1f", b.Z)
+		}
+		lbl := func(s string) string { return t.Lbl.Render(padRight(s, 7)) }
+		le, ge := "≤", "≥" // the comparison as it came out
+		if b.Total == mon2.P70Fail {
+			le = ">"
+		}
+		out = append(out, cut(lbl("total")+mark(b.Total)+t.Val.Render(fmt.Sprintf("paper − live %s ◎ %s %s or 2σ %s", core.FS(diff, 3), le, core.F(tol, 3), core.F(2*sigma, 3)))+t.Lbl.Render(z), w))
+		ideal := func(ok mon2.P70B, v float64, has bool, vi float64, hasI bool, what string) string {
+			s := what + " " + dash
+			if has {
+				s = what + " " + pct(v)
+			}
+			if hasI {
+				cmp := ge
+				if ok == mon2.P70Fail {
+					cmp = "<"
+				}
+				s += fmt.Sprintf(" %s %s (ideal %s − 5)", cmp, pct(vi-0.05), pct(vi))
+			}
+			return s
+		}
+		out = append(out, cut(lbl("sign")+mark(b.Sign)+t.Val.Render(ideal(b.Sign, b.SameSign, b.HasSame, b.SignIdeal, b.HasSignI, "same sign")), w))
+		out = append(out, cut(lbl("agree")+mark(b.Agree)+t.Val.Render(ideal(b.Agree, b.AgreeC, b.HasAgree, b.AgreeIdeal, b.HasAgreeI, "fill agreement")), w))
+		rs := "fill rate " + dash
+		if b.HasRate {
+			rs = fmt.Sprintf("fill rate %+.0f%% (paper vs live, ±15%%)", b.RateRel*100)
+		}
+		out = append(out, cut(lbl("rate")+mark(b.Rate)+t.Val.Render(rs), w))
+		n := fmt.Sprintf("%d windows", b.N)
+		switch b.Owner {
+		case mon2.P70OK:
+			right = t.Good.Render(m.g("✓", "+")+" inside") + t.Lbl.Render(" · "+n)
+		case mon2.P70Fail:
+			right = t.Bad.Render(m.g("✗", "x")+" OUTSIDE") + t.Lbl.Render(" · "+n)
+		default:
+			right = t.Dim.Render("not judged · " + n)
+		}
+	}
+	// the drift alarm: the status's flag and the newest paper_drift (scope, z, its numbers)
+	d := p.DriftRec
+	ds := t.Lbl.Render(padRight("drift", 7))
+	if p.DriftOn {
+		ds += t.Bad.Render(m.g("▲", "!") + " " + padRight("ON", 5))
+	} else {
+		ds += t.Dim.Render(m.g("○", ".") + " " + padRight("off", 5))
+	}
+	if d != nil { // the newest paper_drift: scope, z, when, then its live / paper
+		on := "off"
+		if d.Alarm {
+			on = "on"
+		}
+		s := "alarm " + on + " " + core.T12(float64(d.T), false) + " · " + strings.ReplaceAll(d.Scope, "_", " ")
+		if d.HasZ {
+			s += fmt.Sprintf(" · z %+.1f", d.Z)
+		}
+		if p.Alarms > 0 {
+			s += fmt.Sprintf(" · raised %d×", p.Alarms)
+		}
+		s += " · live " + core.FS(d.Live, 3) + " / paper " + core.FS(d.Paper, 3)
+		st := t.Val
+		if p.DriftOn {
+			st = t.Bad
+		}
+		ds += st.Render(s)
+	} else if p.DriftOn {
+		ds += t.Bad.Render("alarm on (the status's flag)")
+	} else {
+		ds += t.Val.Render("no alarm")
+	}
+	out = append(out, cut(ds, w))
+	return out, right
 }

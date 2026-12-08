@@ -1,0 +1,30 @@
+    ams · run 130 · dip26     ● NO END RECORD  ·  4:01:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+╭─ ARMS ──────────────────────────────────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live     paper    money                                       │
+│ ▸● T2        +0.903    +0.878 ✓  ⣀⣀⣠⠤⠤⠤⠤⠤⠤⠖⠒⠚⠓⠋ ▲                            │
+│  ● RA        +0.202    +0.202 ✓  ⣀⣀⣀⣀⡤⣄⣠⠴⠒⠒⠒⠒⠒⠚ ▲                            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ T2 ──────────────────────────────────────────────────────────────── ● LIVE ─╮
+│ buys the dip right after a 6%+ whale dumps                                   │
+│ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/slot · exit after 5 slots         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER · model v2 ───────────────────╮
+│ fills   36  23 W · 13 L             │ │ paper   +0.8775 ± 0.0958 ◎           │
+│ win     64%                         │ │ live    +0.9028 ◎ paired             │
+│ net     +0.9028 ◎  +0.456/h         │ │ fills   36 live · 34.9 paper         │
+│ avg     +0.039 / -0.005             │ │ windows 72 · 72 paired               │
+│ realized + rent - failed tries      │ │ trust   ✓ ok · landing own           │
+│                                     │ │ live inside the owner's bar          │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭─ PAPER · OWNER'S BAR ──────────────────────────────── ✓ inside · 72 windows ─╮
+│ total  ✓ ok   paper − live -0.025 ◎ ≤ 0.181 or 2σ 0.192 · z -0.3             │
+│ sign   ✓ ok   same sign 100% ≥ 85% (ideal 90% − 5)                           │
+│ agree  ✓ ok   fill agreement 87% ≥ 79% (ideal 84% − 5)                       │
+│ rate   ✓ ok   fill rate -3% (paper vs live, ±15%)                            │
+│ drift  ○ off  alarm off 3:17 PM · run · z +1.7 · raised 1× · live +0.477 / … │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines   ♪ off  1s

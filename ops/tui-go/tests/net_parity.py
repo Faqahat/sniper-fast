@@ -4,7 +4,10 @@
     python3 tests/net_parity.py [--v1 dipmon-go] [--v2 dipmon-v2] [--no-fixtures] RUN.jsonl ...
 Besides the runs, the repo's dip69 SCH fixtures (internal/ui2/testdata/sch_log.jsonl / sch_live.jsonl, SYNTHETIC: SCH in log, then
 live with 3 fills tagged "kind": "sch" next to a T2 fill) are checked from a copy in a temporary directory: an SCH fill counts in
-NET like every other pre-send kind; v2's SCH trades and its P&L BY ARM KIND row "sch" are checked against the fixture's own sums."""
+NET like every other pre-send kind; v2's SCH trades and its P&L BY ARM KIND row "sch" are checked against the fixture's own sums.
+And dip70's PAPER fixtures (paper_live.jsonl / paper_log.jsonl, SYNTHETIC: T2 + RA live with paper_model / _window / _pair / _status /
+_drift records; log arms): the paper records change no NET number: v1 = v2 on the fixture and on a copy without its paper_* records,
+NET with = NET without = the fixture's own money (realized + rent back - the failed tries' fees), the trades' P&L the same."""
 import argparse
 import json
 import os
@@ -15,6 +18,22 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = [os.path.join(HERE, "..", "internal", "ui2", "testdata", f) for f in ("sch_log.jsonl", "sch_live.jsonl")]
+PAPER_FIXTURES = [os.path.join(HERE, "..", "internal", "ui2", "testdata", f) for f in ("paper_live.jsonl", "paper_log.jsonl")]
+
+
+def own_money(path):
+    """a journal's live money of every kind: realized + rent back - the failed tries' fees (lamports)"""
+    s = 0
+    for line in open(path):
+        o = json.loads(line)
+        ev = o.get("ev")
+        if ev == "presend_attempt_land" and o.get("res") != "ok":
+            s -= o.get("fee") or 0
+        elif ev == "presend_live_realized":
+            s += o["pnl"]
+        elif ev == "presend_live_ata_close" and o.get("ok"):
+            s += o.get("delta") or 0
+    return s
 
 
 def fixture_sums(path):
@@ -54,6 +73,7 @@ def main():
     tmp = None
     runs = list(a.runs)
     fx = {}
+    pfx = []
     if not a.no_fixtures:
         tmp = tempfile.mkdtemp(prefix="net_parity_sch_")
         for i, f in enumerate(FIXTURES):
@@ -62,8 +82,18 @@ def main():
                 shutil.copyfile(f, d)
                 fx[d] = f
                 runs.append(d)
+        for i, f in enumerate(PAPER_FIXTURES):
+            if os.path.exists(f):
+                d = os.path.join(tmp, f"dip_ams_r{130 + i}.jsonl")
+                n = os.path.join(tmp, f"dip_ams_r{140 + i}.jsonl")  # the same journal without its paper records
+                shutil.copyfile(f, d)
+                with open(f) as src, open(n, "w") as dst:
+                    dst.writelines(l for l in src if '"ev":"paper_' not in l)
+                runs += [d, n]
+                pfx.append((f, d, n))
     try:
         bad = check(a, runs, fx)
+        bad += check_paper(a, pfx)
     finally:
         if tmp:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -93,6 +123,22 @@ def check(a, runs, fx):
             bad += not ok2
             print(("PASS" if ok2 else "FAIL"), os.path.basename(fx[p]), "fixture: SCH", sums["sch"], f"({n['sch']} fills)", "T2", sums["t2"], f"({n['t2']} fills)",
                   "v2 SCH row", sch_row[0]["live"] if sch_row else None, "mode", sch_row[0]["mode"] if sch_row else None)
+    return bad
+
+
+def check_paper(a, pfx):
+    """dip70: NET with the paper records = without them = the fixture's own money; the trades' P&L the same; v2's board has the paper"""
+    bad = 0
+    for f, d, n in pfx:
+        w, wo = snap(a.v2, d, ["--cache", a.cache]), snap(a.v2, n, ["--cache", a.cache])
+        own = own_money(d)
+        tw = sorted((x["mint"], x["pnl"]) for x in w["trades"] or [])
+        to = sorted((x["mint"], x["pnl"]) for x in wo["trades"] or [])
+        p70 = w.get("paper70") or {}
+        ok = w["net"] == wo["net"] == own and tw == to and p70.get("model") == "v2" and not wo.get("paper70")
+        bad += not ok
+        print(("PASS" if ok else "FAIL"), os.path.basename(f), "fixture: NET with paper", w["net"], "without", wo["net"], "own money", own,
+              "trades", len(tw), "paper model", p70.get("model"), p70.get("sha"))
     return bad
 
 

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r132              +0.6040 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live     paper    money         │
+│ ▸● T2        +0.477    +0.546 ✗  ⣀⣠⠤⠴⠒⠒⠒⠒⠒⠒⠚ ▲ │
+│  ● RA        +0.127    +0.126 ✓  ⣀⣀⣀⣠⠤⠤⠤⠤⠖⠋⠉ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ T2 ────────────────────────────────── ● LIVE ─╮
+│ buys the dip right after a 6%+ whale dumps     │
+│ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/sl… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · model v2 ────╮
+│ fills   23  14 W · … │ │ paper   +0.5457 ± 0.… │
+│ win     61%          │ │ live    +0.3717 ◎ pa… │
+│ net     +0.4765 ◎  … │ │ fills   22 live · 22… │
+│ avg     +0.033 / -0… │ │ windows 46 · 47 pair… │
+│ realized + rent -    │ │ trust   ✗ drift · la… │
+│ failed tries         │ │ live outside the      │
+│                      │ │ owner's bar           │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ PAPER · OWNER'S BAR ─ ✗ OUTSIDE · 46 windows ─╮
+│ total  ✗ FAIL paper − live +0.174 ◎ > 0.150 o… │
+│ sign   ✓ ok   same sign 100% ≥ 85% (ideal 90%… │
+│ agree  ✓ ok   fill agreement 87% ≥ 79% (ideal… │
+│ rate   ✓ ok   fill rate +1% (paper vs live, ±… │
+│ drift  ▲ ON   alarm on 3:00 PM · run · z +2.2… │
+╰────────────────────────────────────────────────╯
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

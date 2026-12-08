@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r130              +1.1049 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live    paper  money            │
+│ ▸● T2        +0.903   +0.948  ⣀⣀⣠⠤⠤⠤⠤⠤⠤⠖⠒⠚⠓⠋ ▲ │
+│  ● RA        +0.202        —  ⣀⣀⣀⣀⡤⣄⣠⠴⠒⠒⠒⠒⠒⠚ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ T2 ────────────────────────────────── ● LIVE ─╮
+│ buys the dip right after a 6%+ whale dumps     │
+│ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/sl… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · its shadow ──╮
+│ fills   36  23 W · … │ │ would fill  36 of 72  │
+│ win     64%          │ │ win         75%       │
+│ net     +0.9028 ◎  … │ │ all windows +0.9483 … │
+│ avg     +0.039 / -0… │ │ armed live  36 fills… │
+│ realized + rent -    │ │ live filled 32 of 36… │
+│ failed tries         │ │ live÷paper  94%  siz… │
+│                      │ │ paper = row c, after  │
+│                      │ │ tip + 2 tx + failed   │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ LIMITS ───────────────────────────────────────╮
+│ fees (pre-send)         ──────  0.003 / 2.000… │
+│ run loss (kill switch)  ──────  0.000 / 0.500… │
+╰────────────────────────────────────────────────╯
+╭─ RECENT FILLS ───────────── enter: its trades ─╮
+│  3:57 PM  mCWLi4wL   +0.0509   +6%  landed 12… │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

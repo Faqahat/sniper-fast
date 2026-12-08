@@ -7,6 +7,9 @@
 #   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
 #   sch/       dip69 SCH on the repo's SYNTHETIC fixtures (internal/ui2/testdata/sch_log.jsonl / sch_live.jsonl as runs 127 / 128):
 #              ARMS with SCH selected (log, live) at 150x45 120x40 80x30 50x30, NOW at 150x45
+#   paper/     dip70's NEW paper on the repo's SYNTHETIC fixtures (internal/ui2/testdata/paper_live.jsonl / paper_log.jsonl as runs 130 / 131):
+#              ARMS with T2 (new paper; +old: after p, the old paper), RA, ZZ9 (from the common shape), LR1 (unsupported), MH1 at
+#              150x45 120x40 80x30 50x30, NOW at 150x45
 # OUT=dir (default screens/v2), CACHE=dir|off (the runs' checkpoints; a list cache there gives NOW its "normal"),
 # LISTCACHE=dir (the list's summary cache)
 set -e
@@ -51,6 +54,20 @@ for f in log:127:1796710860 live:128:1796714460; do
     "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen "$sz" --tab 3 --page arm:sch > "$OUT/sch/${sz}_sch-${name}_3-arms.txt"
   done
   "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen 150x45 --tab 1 > "$OUT/sch/150x45_sch-${name}_1-now.txt"
+  rm -f "$j"
+done
+mkdir -p "$OUT/paper"
+for f in live:130:1796727660:t2,t2+old,rearm log:131:1796724060:zz9,lr1,mh1,t2; do
+  name=${f%%:*}; rest=${f#*:}; run=${rest%%:*}; rest=${rest#*:}; now=${rest%%:*}; arms=${rest#*:}
+  j="$OUT/paper/dip_ams_r$run.jsonl"
+  cp "internal/ui2/testdata/paper_$name.jsonl" "$j"
+  touch -d "@$((now - 7200))" "$j" # an old copy at its --now (no engine)
+  for sz in 150x45 120x40 80x30 50x30; do
+    for a in $(echo "$arms" | tr , ' '); do
+      "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen "$sz" --tab 3 --page "arm:$a" > "$OUT/paper/${sz}_paper-${name}_3-arms-$(echo "$a" | tr + -).txt"
+    done
+  done
+  "$BIN" --file "$j" --usd 59.79 --no-usd --cache off --golden --now "$now" --screen 150x45 --tab 1 > "$OUT/paper/150x45_paper-${name}_1-now.txt"
   rm -f "$j"
 done
 ls -R "$OUT" | grep -c -E '\.(txt|ans)$'

@@ -22,13 +22,14 @@ import (
 
 // V2 drives a v1 model for dipmon v2's pages.
 type V2 struct {
-	m       *Model
-	b       *mon2.Board
-	rows    map[int]*mon2.TradeRow // the board's trades by trade ID
-	armKey  string                 // TRADES: only this arm's positions (the ARMS tab's enter)
-	armName string
-	noSpark bool // ARMS: the list without its money lines (s)
-	short   bool // ARMS: the SCH view on a short screen (compact cards)
+	m        *Model
+	b        *mon2.Board
+	rows     map[int]*mon2.TradeRow // the board's trades by trade ID
+	armKey   string                 // TRADES: only this arm's positions (the ARMS tab's enter)
+	armName  string
+	noSpark  bool // ARMS: the list without its money lines (s)
+	oldPaper bool // ARMS: the old paper (shadow row c, RA obs, the arms' paper records) in place of dip70's new paper (p)
+	short    bool // ARMS: the SCH view on a short screen (compact cards)
 }
 
 // NewV2: the page renderer of ctx's run (the same context dipmon v2 loads).
@@ -112,6 +113,12 @@ func (x *V2) TabBar(w int, names []string, active int, detail bool) string {
 	right := ""
 	if v := m.view; v != nil && v.NSess > 1 {
 		right = t.Acc.Render(fmt.Sprintf("%d sessions", v.NSess))
+	}
+	if cell := x.paperCell(w - ansi.StringWidth(b.String()) - ansi.StringWidth(right) - 4); cell != "" { // dip70: the model in use
+		if right != "" {
+			right += "  "
+		}
+		right += cell
 	}
 	return lr(b.String(), right+" ", w)
 }

@@ -3,11 +3,14 @@
 shows T2's / RA's shadow paper next to live, selects an arm and enter opens its trades, TRADES
 selects / opens a trade's DETAIL / sorts / filters / finds a mint, c writes the mint as OSC 52, LOG is v1's Log tab,
 no mouse capture by default and M turns it on, ? shows the help, q quits (exit 0). Then the run list (--view): the list
-appears, Enter opens the selected run in dipmon v2, q comes back, q quits.
-    python3 tests/dipmon2_pty.py [--bin dipmon-v2] [--file RUN.jsonl] [--dir RUNS_DIR]"""
+appears, Enter opens the selected run in dipmon v2, q comes back, q quits. Then dip70's new paper on the repo's SYNTHETIC
+fixture (internal/ui2/testdata/paper_live.jsonl, a copy): ARMS shows it by default, p the old paper, p again the new.
+    python3 tests/dipmon2_pty.py [--bin dipmon-v2] [--file RUN.jsonl] [--dir RUNS_DIR] [--paper FIXTURE | --paper off]"""
 import argparse
 import os
+import shutil
 import sys
+import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +32,7 @@ def main():
     ap.add_argument("--file", default=os.environ.get("DIPMON2_FILE", "/home/it/sniper-data/runs/ams_r126/dip_ams_r126.jsonl"))
     ap.add_argument("--dir", default=os.environ.get("DIPVIEW_DATA", "/home/it/sniper-data/runs/ams/runs"))
     ap.add_argument("--cache", default=os.environ.get("DIPMON2_CACHE", "off"))
+    ap.add_argument("--paper", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "ui2", "testdata", "paper_live.jsonl"))
     a = ap.parse_args()
     fails = []
 
@@ -118,6 +122,32 @@ def main():
         p.send("q", 0.3)
         st = p.wait(10)
         check(st == 0, "q quits the list (exit %s)" % st)
+
+    if a.paper != "off" and os.path.exists(a.paper):  # dip70: the new paper on ARMS, p = the old paper during the transition
+        tmp = tempfile.mkdtemp(prefix="dipmon2_pty_paper_")
+        try:
+            j = os.path.join(tmp, "dip_ams_r130.jsonl")
+            shutil.copyfile(a.paper, j)
+            old = 1796727660 - 7200
+            os.utime(j, (old, old))  # an old copy at its --now (no engine)
+            p = Pty(a.bin, ["--file", j, "--usd", "60", "--no-usd", "--load-duty", "0", "--cache", "off", "--sound", "off", "--now", "1796727660"],
+                    rows=45, cols=150, env=env)
+            check(until(p, lambda s: "RUN P&L" in s and "paper v2 e3b351de2cad" in s, 60), "paper fixture: the tab bar's model cell")
+            p.send("3", 0.6)
+            check(until(p, lambda s: "PAPER · model v2" in s and "OWNER'S BAR" in s and "p old paper" in s and "its shadow" not in s, 5),
+                  "paper fixture: ARMS shows the new paper (the owner's bar) by default")
+            p.send("p", 0.5)
+            check(until(p, lambda s: "PAPER · its shadow" in s and "p new paper" in s and "OWNER'S BAR" not in s, 5), "p: the old paper (T2's shadow)")
+            p.send("p", 0.5)
+            check(until(p, lambda s: "PAPER · model v2" in s and "its shadow" not in s, 5), "p again: the new paper")
+            p.send("?", 0.5)
+            check(until(p, lambda s: "p old / new paper" in s and "NEW PAPER" in s and "p on ARMS" in s, 5), "?: the help names the p key")
+            p.send("x", 0.3)
+            p.send("q", 0.3)
+            st = p.wait(10)
+            check(st == 0, "paper fixture: q quits (exit %s)" % st)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
     print("ALL PASS" if not fails else "FAILED: " + "; ".join(fails))
     return 1 if fails else 0
 

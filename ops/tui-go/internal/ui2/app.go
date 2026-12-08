@@ -303,6 +303,8 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.armSel = max(0, n-1)
 		case "s": // the list's money lines on / off (a font that draws braille badly)
 			m.kit.ToggleSpark()
+		case "p": // dip70: the new paper <-> the old one (shadow row c, RA obs, the arms' records) during the transition
+			m.say(m.kit.TogglePaper())
 		case "enter": // TRADES with this arm's positions
 			if key, name := m.kit.ArmKey(m.armSel); key != "" {
 				m.kit.SetArmFilter(key, name)

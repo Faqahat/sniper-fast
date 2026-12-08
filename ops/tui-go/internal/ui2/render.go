@@ -77,6 +77,12 @@ func (m *Model) footer(w int) string {
 	case m.tab == tabTrades:
 		keys = [][2]string{{"↑/↓", "select"}, {"enter", "details"}, {"o/O", "sort"}, {"f", "filter"}, {"t", "skips"}, {"x", "flagged by"},
 			{"/", "find"}, {"c", "copy"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
+	case m.tab == tabArms && m.kit.HasPaper70(): // dip70: p switches the new paper and the old one
+		pk := "old paper"
+		if !m.kit.NewPaper() {
+			pk = "new paper"
+		}
+		keys = [][2]string{{"↑/↓", "select an arm"}, {"enter", "its trades"}, {"p", pk}, {"s", "money lines"}, {"M", "mouse"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
 	case m.tab == tabArms:
 		keys = [][2]string{{"↑/↓", "select an arm"}, {"enter", "its trades"}, {"s", "money lines"}, {"M", "mouse"}, {"1-6", "tabs"}, {"?", "help"}, {"q", "quit"}}
 	case m.tab == tabLog:
@@ -219,7 +225,13 @@ func (m *Model) help(w, bh int) string {
 		t.Lbl.Render("RA: the .obs.jsonl re-arm windows, --obs-file); armed live = the windows live armed too; live ÷ paper on those, paper sized to live"),
 		t.Lbl.Render("SCH (dip69) paper = its would-windows' net at its size and at T2's; stage 0 / stage 1 lines from its sch_status, else counted"),
 		"",
-		t.AccB.Render("KEYS") + t.Lbl.Render("  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · M mouse · q quit"),
+		t.AccB.Render("KEYS") + t.Lbl.Render("  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · p old / new paper · M mouse · q quit"),
+		"",
+		t.AccB.Render("NEW PAPER") + t.Lbl.Render("  dip70's, the default when the run has it; p on ARMS shows the OLD paper above during the transition"),
+		t.Lbl.Render("(shadow row c, RA obs, the arms' records), p again the new. The engine's paper_status per arm: paper ± σ,"),
+		t.Lbl.Render("would-fills / paper fills, trust " + g.Earn + " ok / " + g.Cost + " drift / ~ rough / " + m.kit.G("≈", "=") + " borrowed / unsupported (the why, no number);"),
+		t.Lbl.Render("live arms: the owner's bar (total within max(0.15 ◎, 20%) or 2σ, same sign and fill agreement ≥ ideal − 5,"),
+		t.Lbl.Render("fill rate ±15%) and the drift alarm; any arm the engine lists gets a row"),
 	}
 	if ck := m.L.Checkpoint(); ck != nil && ck.Path != "" {
 		s := t.Dim.Render("checkpoint " + ck.Path)

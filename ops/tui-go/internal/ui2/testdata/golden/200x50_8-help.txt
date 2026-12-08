@@ -24,14 +24,14 @@
 │ RA: the .obs.jsonl re-arm windows, --obs-file); armed live = the windows live armed too; live ÷ paper on those, paper sized to live                                                                  │
 │ SCH (dip69) paper = its would-windows' net at its size and at T2's; stage 0 / stage 1 lines from its sch_status, else counted                                                                        │
 │                                                                                                                                                                                                      │
-│ KEYS  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · M mouse · q quit                                                                                                                     │
+│ KEYS  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end scroll / select · p old / new paper · M mouse · q quit                                                                                                 │
+│                                                                                                                                                                                                      │
+│ NEW PAPER  dip70's, the default when the run has it; p on ARMS shows the OLD paper above during the transition                                                                                       │
+│ (shadow row c, RA obs, the arms' records), p again the new. The engine's paper_status per arm: paper ± σ,                                                                                            │
+│ would-fills / paper fills, trust ✓ ok / ✗ drift / ~ rough / ≈ borrowed / unsupported (the why, no number);                                                                                           │
+│ live arms: the owner's bar (total within max(0.15 ◎, 20%) or 2σ, same sign and fill agreement ≥ ideal − 5,                                                                                           │
+│ fill rate ±15%) and the drift alarm; any arm the engine lists gets a row                                                                                                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-
-
-
-
-
-
 
 
 

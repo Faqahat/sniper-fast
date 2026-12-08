@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r130              +1.1049 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live     paper    money         │
+│  ● T2        +0.903    +0.878 ✓  ⣀⣀⡤⠤⠤⠤⠤⠖⠒⠛⠋ ▲ │
+│ ▸● RA        +0.202    +0.202 ✓  ⣀⣀⣀⡤⣄⡤⠖⠒⠒⠒⠚ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ RA · re-arm ───────────────────────── ● LIVE ─╮
+│ re-arms on a token after a big holder's dump … │
+│ since Dec 8, 2:06 PM  ·  0.75 ◎ · window dump… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · model v2 ────╮
+│ fills   11  9 W · 2… │ │ paper   +0.2023 ± 0.… │
+│ win     82%          │ │ live    +0.2022 ◎ pa… │
+│ net     +0.2022 ◎  … │ │ fills   11 live · 11… │
+│ avg     +0.022 / -0… │ │ windows 24 · 24 pair… │
+│ realized + rent -    │ │ trust   ✓ ok · landi… │
+│ failed tries         │ │ live inside the       │
+│                      │ │ owner's bar           │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ PAPER · OWNER'S BAR ── ✓ inside · 24 windows ─╮
+│ total  ✓ ok   paper − live +0.000 ◎ ≤ 0.150 o… │
+│ sign   ✓ ok   same sign 100% ≥ 84% (ideal 89%… │
+│ agree  ✓ ok   fill agreement 85% ≥ 79% (ideal… │
+│ rate   ✓ ok   fill rate +4% (paper vs live, ±… │
+│ drift  ○ off  no alarm                         │
+╰────────────────────────────────────────────────╯
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

@@ -1,0 +1,30 @@
+    ams · run 132 · dip26     ● NO END RECORD  ·  3:18:20 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+ ▄  █▀█   █▀▀ █▀█ █ █        RUN P&L
+▀█▀ █ █   █▀█ █ █ ▀▀█        per hour  +0.4703 SOL  +$28.12
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀   ▀  SOL   split     T2 +0.4765  RA +0.1274
+ ▄  ▀▀█ █▀▀   ▄█  ▄█         re-arm    8 fills 6 W  T2 23 fills 14 W
+▀█▀ ▀▀█ █▀█    █   █         ATH       +0.604 SOL  $36.11 · 3:17 PM  at the ATH
+    ▀▀▀ ▀▀▀ ▀ ▀▀▀ ▀▀▀  USD   Low       +0.034 SOL  $2.03 · 2:02 PM
+● NO END RECORD   2:00 PM → ? PKT  (planned)
+kill sw. 1.104 away   lock 1.000 away
+THIS RUN · AMS r132  profit +0.5918 SOL  $35.39   loss -0.0491 SOL  $2.94
+buy 31 / sell 0   fees -0.002 · rent +0.063 → net +0.6040
+T2 23 fills · 14 W   re-arm 8 fills · 6 W +0.1274   windows 0 now
+○ off: MC1, PF2
+▲ paper drift on T2: propose a model refresh
+Run P&L over time (SOL) ──────────────────────────────────────────── now +0.604
+  +0.60┤                                                    ⣀⣀⣀⣀⣀⣀⡠⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠤⠊
+       │                     ⢀⣀⣀⡠⠒⠒⠒⠒⠒⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+      0┼⠤⠤⠤⠤⠤⠤⠤⠤⠤⠔⠒⠒⠉⠉⠉⠉⠉⠉⠉⠉⠉⠁┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        2:00 PM              2:26 PM                2:51 PM              3:17 PM
+LAST TRADES ───────────────────────────────────────────────────────────────────
+       time typ mint      P&L SOL      USD     total exit  d→land via client
+ 3:17:00 PM T2  iqz8Yt   +0.1028    +$6.15   +0.6040 time-        SL  Harmonic
+ 3:16:10 PM RA  9P1nrH   -0.0093    -$0.56   +0.4992 time-        FL  BAM
+ 3:13:40 PM T2  fFjrYR   -0.0029    -$0.18   +0.5065 time-        SL  Harmonic
+ 3:10:20 PM T2  A4NH2Z   -0.0063    -$0.38   +0.5075 time-        SL  Harmonic
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

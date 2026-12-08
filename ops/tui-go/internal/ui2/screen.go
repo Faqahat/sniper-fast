@@ -45,10 +45,14 @@ func plain(s string, keepANSI bool) string {
 }
 
 // RenderScreen renders tab (0-5) once at w x h; page "help" | "detail" (the newest trade's details) | "loading" | "arm:KEY"
-// (ARMS with that arm selected).
+// (ARMS with that arm selected); a "+old" suffix: the p key pressed (dip70: the old paper in place of the new).
 func RenderScreen(ctx *core.Ctx, L *mon2.Loader, o Options, w, h, tab int, page string, keepANSI bool) string {
 	m := screenModel(ctx, L, o, w, h)
 	m.tab = max(0, min(len(tabNames)-1, tab))
+	if p := strings.TrimSuffix(page, "+old"); p != page {
+		m.kit.TogglePaper()
+		page = p
+	}
 	switch page {
 	case "help":
 		m.showHelp = true
@@ -92,6 +96,13 @@ func DumpScreens(ctx *core.Ctx, L *mon2.Loader, o Options, dir string, sizes [][
 					page string
 				}{"3-arms-sch", 2, "arm:sch"})
 			}
+		}
+		if m.kit.HasPaper70() { // dip70: ARMS with the old paper (p), when the run has the new one
+			pages = append(pages, struct {
+				name string
+				tab  int
+				page string
+			}{"3-arms-oldpaper", 2, "+old"})
 		}
 	}
 	var out []string

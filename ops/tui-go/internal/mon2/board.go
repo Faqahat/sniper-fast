@@ -73,6 +73,12 @@ type TradeRow struct {
 	HasFlow  bool         `json:"has_flow"`
 	Flags    []string     `json:"flags,omitempty"` // the filters that flagged it (v2 names)
 	Detail   []DetailLine `json:"detail"`
+	// dip70: the window's paper_pair (the new paper of the same window)
+	PaperE    float64 `json:"paper_e,omitempty"` // its expected net (SOL)
+	PaperF    float64 `json:"paper_f,omitempty"` // its fill chance
+	PaperC    float64 `json:"paper_c,omitempty"` // its net if filled (SOL)
+	HasPaperC bool    `json:"has_paper_c,omitempty"`
+	HasPaperE bool    `json:"has_paper_e,omitempty"`
 }
 
 // DetailLine: a label and its text (the DETAIL pane).
@@ -177,7 +183,8 @@ type Board struct {
 	Filters  FiltBoard  `json:"filters"`
 	Lanes    []LaneRow  `json:"lanes"`
 	Side     []SideLine `json:"side"`
-	ArmViews []ArmView  `json:"arm_views"` // the ARMS tab
+	ArmViews []ArmView  `json:"arm_views"`         // the ARMS tab
+	P70      *Paper70   `json:"paper70,omitempty"` // dip70's paper: the model, the status, the drift alarms (paper70.go)
 }
 
 // Extras: the inputs that are not in the run's files.
@@ -208,6 +215,7 @@ func Build(ctx *core.Ctx, v *core.View, A *Acc, X Extras) *Board {
 	b.arms(v, A)
 	b.filters(v, A, X)
 	b.lanes(v, A)
+	b.paper70(A)
 	b.side(v, A, X)
 	b.needs(v, A)
 	b.armViews(v, A, X)
@@ -706,6 +714,9 @@ func (b *Board) trades(v *core.View, A *Acc) {
 				}
 			}
 		}
+		if p := A.P70.Pair(tr.S, w, tr.Mint); p != nil { // dip70: the window's paper next to its live outcome
+			r.PaperE, r.PaperF, r.PaperC, r.HasPaperC, r.HasPaperE = p.ENet, p.F, p.Cond, p.HasC, true
+		}
 		b.why(&r, tr, f, arm, A, key)
 		r.Detail = detail(&r, tr, f, arm, real)
 		rows = append(rows, r)
@@ -850,6 +861,13 @@ func detail(r *TradeRow, tr *core.Trade, f *FillInfo, arm *ArmInfo, real *RealIn
 			s += " · exit " + r.Exit
 		}
 		add("result", s)
+	}
+	if r.HasPaperE {
+		s := fmt.Sprintf("model %s ◎ expected · fill %.0f%%", fmtS(r.PaperE, 4), r.PaperF*100)
+		if r.HasPaperC {
+			s += " · " + fmtS(r.PaperC, 4) + " ◎ if filled"
+		}
+		add("paper", s)
 	}
 	if len(r.Flags) > 0 {
 		add("filters", strings.Join(r.Flags, ", ")+" flagged it")
@@ -1199,6 +1217,9 @@ func (b *Board) side(v *core.View, A *Acc, X Extras) {
 	if X.Payout != "" {
 		b.Side = append(b.Side, payoutLine(X.Payout, X.NowS))
 	}
+	if b.P70 != nil {
+		b.Side = append(b.Side, p70Line(b.P70))
+	}
 	if len(A.Preloads) > 0 {
 		var ok, stale []string
 		for _, k := range sortedKeys(A.Preloads) {
@@ -1402,6 +1423,21 @@ func (b *Board) needs(v *core.View, A *Acc) {
 			add("warn", r.Name+" "+r.Status)
 		}
 	}
+	if x := b.P70; x != nil { // dip70: a live arm outside the owner's bar, a model file the engine refused
+		for _, n := range x.Drift {
+			add("warn", "paper drift on "+n+": propose a model refresh")
+		}
+		if x.Refused != "" {
+			s := "paper model refused"
+			if x.InUse != "" {
+				s += ", " + x.InUse + " stays in use"
+			}
+			if x.RefusedPath != "" {
+				s += ": " + filepathBase(x.RefusedPath)
+			}
+			add("warn", s+": "+cut(x.Refused, 70))
+		}
+	}
 	for _, t := range b.Trades {
 		if t.Alert && t.HasPnl && t.Pct <= -14 && b.NowNS-float64(t.T) < 6*3600e9 {
 			add("warn", fmt.Sprintf("%s %s %+.0f%%: %s (attack check)", t.Kind, core.Short(t.Mint, 8), t.Pct, t.Why))
@@ -1425,4 +1461,11 @@ func cut(s string, n int) string {
 		return s
 	}
 	return string(r[:n-1]) + "…"
+}
+
+func filepathBase(p string) string {
+	if i := strings.LastIndexByte(p, '/'); i >= 0 {
+		return p[i+1:]
+	}
+	return p
 }

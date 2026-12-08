@@ -33,6 +33,8 @@ type Acc struct {
 	Paper    map[string]*PaperAcc // the log arms' paper records over the run (arms.go)
 	Sh       Shadow               // the T2 shadow's windows (shadow.go)
 	Sch      *SchAcc              // dip69 SCH's own records (sch.go; nil = none)
+	P70      *P70Acc              // dip70's paper records (paper70.go; nil = none)
+	RunT     int64                // the newest run_start's time (the session's start)
 	LastT    int64                // the newest record time seen by the parsers above
 	MH3      map[string]any       // the newest mh3_status (an FRA journal)
 	MH3T0    int64
@@ -199,7 +201,7 @@ func (A *Acc) Feed(ev, line []byte) {
 			break
 		}
 	}
-	if A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) {
+	if A.p70Feed(e, line) || A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) {
 		return
 	}
 	switch e {
@@ -258,6 +260,7 @@ func (A *Acc) runStart(line []byte) {
 	if A.T0 == 0 {
 		A.T0 = o.T
 	}
+	A.RunT = o.T
 	if o.LossCap != nil {
 		A.LossCap = *o.LossCap
 	}

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r131              +0.1456 SOL
+  1   2   3 ARMS   4   5   6            dropped 2
+╭─ ARMS ─────────────────────────────────── 3/6 ─╮
+│    arm         live     paper    money         │
+│  ● T2        +0.146    +0.154 ✓  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠚ ▲ │
+│  ◐ HM1            —    +0.027 ~  ⣀⣀⣀⣠⠤⠖⠒⠒⠒⠚⠉ ▲ │
+│ ▸◐ ZZ9            —    +0.013 ~  ⠴⠒⠒⠒⠒⠒⠒⠒⠋⠉⠉ ▲ │
+│  ◐ MH1            —    -0.025 ≈  ⠉⠓⠲⠤⠤⠤⠤⠤⣄⣀⣀ ▼ │
+│  ◐ LR1            — unsupported  ···········   │
+╰────────────────────────────────────────────────╯
+╭─ ZZ9 ────────────────────────────────── ◐ LOG ─╮
+│ an arm this monitor has no code for: its row … │
+│ since Dec 8, 2:01 PM                           │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · model v2 ────╮
+│ not live in this run │ │ paper   +0.0127 ± 0.… │
+│                      │ │ would   3.9 of 25 wi… │
+│                      │ │ per hour +0.013/h     │
+│                      │ │ trust   ~ rough · la… │
+│                      │ │ log arm, its own      │
+│                      │ │ landing: rough        │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT PAPER ─────────────────────────────────╮
+│  2:57 PM  5KHVQ3su   +0.0021        f 0.34 · … │
+│  2:54 PM  2o5bd4QZ   +0.0007        f 0.20 · … │
+│  2:52 PM  c9e1CccD   +0.0001        f 0.02 · … │
+│  2:50 PM  HtjxQU8P   +0.0014        f 0.41 · … │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

@@ -22,9 +22,9 @@
 │ SCH (dip69) paper = its would-windows' net at… │
 │                                                │
 │ KEYS  1-6 / tab tabs · ↑/↓ pgup/pgdn home/end… │
+│                                                │
+│ NEW PAPER  dip70's, the default when the run … │
+│ (shadow row c, RA obs, the arms' records), p … │
 ╰────────────────────────────────────────────────╯
-
-
-
  ▲ no DIP DONE / run_end in the files (incomplet…
  any key closes                         ♪ off  1s

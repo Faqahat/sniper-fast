@@ -318,6 +318,9 @@ type Recent struct {
 	Has  bool    `json:"has_pct"`
 	Why  string  `json:"why"`
 	Live bool    `json:"live"`
+	// dip70: a live fill's window paper (its paper_pair's expected net, SOL)
+	Paper    float64 `json:"paper,omitempty"`
+	HasPaper bool    `json:"has_paper,omitempty"`
 }
 
 // ArmView: one arm on the ARMS tab.
@@ -357,6 +360,8 @@ type ArmView struct {
 	Ratio     float64 `json:"live_paper_ratio,omitempty"`  // live ÷ the armed windows' paper at the live size
 	HasRatio  bool    `json:"has_ratio,omitempty"`
 	PaperNote string  `json:"paper_note,omitempty"` // why the paper is missing (RA without its observatory file)
+	// dip70: the engine's new paper of this arm (paper_status / its windows; nil = none: paper70.go)
+	P70 *P70View `json:"paper70,omitempty"`
 }
 
 var armLines = map[string]string{
@@ -438,7 +443,8 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		}
 		for i := len(trs) - 1; i >= 0 && len(av.Recent) < 8; i-- {
 			t := trs[i]
-			av.Recent = append(av.Recent, Recent{T: t.T, Mint: t.Mint, Sol: float64(t.Pnl) / lamF, Pct: t.Pct, Has: t.HasPnl, Why: t.Why, Live: true})
+			av.Recent = append(av.Recent, Recent{T: t.T, Mint: t.Mint, Sol: float64(t.Pnl) / lamF, Pct: t.Pct, Has: t.HasPnl, Why: t.Why, Live: true,
+				Paper: t.PaperE, HasPaper: t.HasPaperE})
 		}
 		// paper: the arm's own records
 		if p := A.Paper[a.Key]; p != nil {
@@ -484,7 +490,8 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		}
 		av.Budgets = armBudgets(a.Key, v, b, A)
 		av.Stage = armStage(a.Key, v)
-		if av.LiveN == 0 && av.PaperN == 0 && !a.HasPaper && !a.HasLive {
+		av.P70 = b.p70View(a.Key, A)
+		if av.LiveN == 0 && av.PaperN == 0 && !a.HasPaper && !a.HasLive && av.P70 == nil {
 			av.Empty = "no records yet: it starts logging after the next restart with its key on"
 		}
 		if a.Key == "sch" && A.Sch != nil { // dip69: its own cards, limits, stage lines, ledger
@@ -500,6 +507,13 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 			av.Since = int64(b.NowNS - b.Up*1e9)
 		}
 		b.ArmViews = append(b.ArmViews, av)
+	}
+	if A.P70 != nil { // dip70: an arm with new paper and no row yet gets one from the common shape alone
+		have := map[string]bool{}
+		for _, av := range b.ArmViews {
+			have[av.Key] = true
+		}
+		b.ArmViews = append(b.ArmViews, b.p70Rows(A, have)...)
 	}
 	if X.FRA != nil && X.FRA.MH3 != nil { // MH3 on the FRA engine (--fra-file)
 		m := X.FRA.MH3
@@ -534,6 +548,12 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 				return a.Key == "rearm"
 			}
 			return a.Live > c.Live
+		}
+		if b.P70 != nil { // a run with the new paper: by it
+			if less, ok := p70Less(a, c); ok {
+				return less
+			}
+			return false
 		}
 		if a.HasPaper != c.HasPaper {
 			return a.HasPaper

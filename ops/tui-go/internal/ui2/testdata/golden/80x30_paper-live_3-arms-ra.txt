@@ -1,0 +1,30 @@
+    ams · run 130 · dip26     ● NO END RECORD  ·  4:01:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+╭─ ARMS ──────────────────────────────────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm         live     paper    money                                       │
+│  ● T2        +0.903    +0.878 ✓  ⣀⣀⣠⠤⠤⠤⠤⠤⠤⠖⠒⠚⠓⠋ ▲                            │
+│ ▸● RA        +0.202    +0.202 ✓  ⣀⣀⣀⣀⡤⣄⣠⠴⠒⠒⠒⠒⠒⠚ ▲                            │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ RA · re-arm ─────────────────────────────────────────────────────── ● LIVE ─╮
+│ re-arms on a token after a big holder's dump and buys the next dip           │
+│ since Dec 8, 2:06 PM  ·  0.75 ◎ · window dump+3 → +23 slots · QUIET 5:2      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER · model v2 ───────────────────╮
+│ fills   11  9 W · 2 L               │ │ paper   +0.2023 ± 0.0532 ◎           │
+│ win     82%                         │ │ live    +0.2022 ◎ paired             │
+│ net     +0.2022 ◎  +0.102/h         │ │ fills   11 live · 11.5 paper         │
+│ avg     +0.022 / -0.008             │ │ windows 24 · 24 paired               │
+│ realized + rent - failed tries      │ │ trust   ✓ ok · landing own           │
+│                                     │ │ live inside the owner's bar          │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭─ PAPER · OWNER'S BAR ──────────────────────────────── ✓ inside · 24 windows ─╮
+│ total  ✓ ok   paper − live +0.000 ◎ ≤ 0.150 or 2σ 0.106 · z +0.0             │
+│ sign   ✓ ok   same sign 100% ≥ 84% (ideal 89% − 5)                           │
+│ agree  ✓ ok   fill agreement 85% ≥ 79% (ideal 84% − 5)                       │
+│ rate   ✓ ok   fill rate +4% (paper vs live, ±15%)                            │
+│ drift  ○ off  no alarm                                                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines   ♪ off  1s

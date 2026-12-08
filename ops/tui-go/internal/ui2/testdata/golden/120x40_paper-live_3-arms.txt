@@ -1,0 +1,40 @@
+    ams · run 130 · dip26                                             ● NO END RECORD  ·  4:01:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                         paper v2 e3b351de2cad
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ T2 ───────────────────────────────────────────────────── ● LIVE ─╮
+│    arm         live     paper    money         │ │ buys the dip right after a 6%+ whale dumps                        │
+│ ▸● T2        +0.903    +0.878 ✓  ⣀⣀⡤⠤⠤⠤⠤⠖⠒⠛⠋ ▲ │ │ since Dec 8, 2:00 PM  ·  0.85 ◎ · 12 tries/slot · exit after 5 s… │
+│  ● RA        +0.202    +0.202 ✓  ⣀⣀⣀⡤⣄⡤⠖⠒⠒⠒⠚ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
+│                                                │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · model v2 ─────────────╮
+│                                                │ │ fills   36  23 W · 13 L        │ │ paper   +0.8775 ± 0.0958 ◎     │
+│                                                │ │ win     64%                    │ │ live    +0.9028 ◎ paired       │
+│                                                │ │ net     +0.9028 ◎  +0.456/h    │ │ fills   36 live · 34.9 paper   │
+│                                                │ │ avg     +0.039 / -0.005        │ │ windows 72 · 72 paired         │
+│                                                │ │ realized + rent - failed tries │ │ trust   ✓ ok · landing own     │
+│                                                │ │                                │ │ live inside the owner's bar    │
+│                                                │ ╰────────────────────────────────╯ ╰────────────────────────────────╯
+│                                                │ ╭─ PAPER · OWNER'S BAR ───────────────────── ✓ inside · 72 windows ─╮
+│                                                │ │ total  ✓ ok   paper − live -0.025 ◎ ≤ 0.181 or 2σ 0.192 · z -0.3  │
+│                                                │ │ sign   ✓ ok   same sign 100% ≥ 85% (ideal 90% − 5)                │
+│                                                │ │ agree  ✓ ok   fill agreement 87% ≥ 79% (ideal 84% − 5)            │
+│                                                │ │ rate   ✓ ok   fill rate -3% (paper vs live, ±15%)                 │
+│                                                │ │ drift  ○ off  alarm off 3:17 PM · run · z +1.7 · raised 1× · liv… │
+│                                                │ ╰───────────────────────────────────────────────────────────────────╯
+│                                                │ ╭─ LIMITS ──────────────────────────────────────────────────────────╮
+│                                                │ │ fees (pre-send)         ──────────────────────  0.003 / 2.000 ◎   │
+│                                                │ │ run loss (kill switch)  ──────────────────────  0.000 / 0.500 ◎   │
+│                                                │ ╰───────────────────────────────────────────────────────────────────╯
+│                                                │ ╭─ RECENT FILLS ──────────────────────────────── enter: its trades ─╮
+│                                                │ │  3:57 PM  mCWLi4wL   +0.0509   +6%  p +0.0522 landed 12 tx behind │
+│                                                │ │  3:53 PM  FDTXXsdF   +0.0377   +4%  p +0.0419 landed 45 tx behind │
+│                                                │ │  3:52 PM  UDBvp83n   +0.0117   +1%  p +0.0135 landed 17 tx behind │
+│                                                │ │  3:50 PM  B3ZjJKpZ   +0.0445   +5%  p +0.0255 landed 39 tx behind │
+│                                                │ │  3:47 PM  UQ778cLA   -0.0021   -0%  p -0.0001 landed 56 tx behind │
+│ TOTAL ──────────────────────────────────────── │ │  3:43 PM  MPc7imge   -0.0171   -2%  p -0.0250 landed 49 tx behind │
+│ ● live   2 arms    +1.105  = NET's pre-send    │ │  3:40 PM  YZbaJBgm   +0.0701   +8%  p +0.0448 landed 49 tx behind │
+│ ◐ paper  0 arms    +0.000  never in NET        │ │  3:33 PM  aWsxvLiL   +0.0250   +3%  p +0.0151 landed 46 tx behind │
+╰────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines · M mouse · 1-6 tabs · ? help · q quit    ♪ off  1s

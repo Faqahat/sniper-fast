@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r131              +0.1456 SOL
+  1   2   3 ARMS   4   5   6            dropped 2
+╭─ ARMS ─────────────────────────────────── 4/6 ─╮
+│    arm         live     paper    money         │
+│  ● T2        +0.146    +0.154 ✓  ⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠚ ▲ │
+│  ◐ HM1            —    +0.027 ~  ⣀⣀⣀⣠⠤⠖⠒⠒⠒⠚⠉ ▲ │
+│  ◐ ZZ9            —    +0.013 ~  ⠴⠒⠒⠒⠒⠒⠒⠒⠋⠉⠉ ▲ │
+│ ▸◐ MH1            —    -0.025 ≈  ⠉⠓⠲⠤⠤⠤⠤⠤⣄⣀⣀ ▼ │
+│  ◐ LR1            — unsupported  ···········   │
+╰────────────────────────────────────────────────╯
+╭─ MH1 · mayhem ───────────────────────── ◐ LOG ─╮
+│ Mayhem: buys behind a big agent sell on Mayhe… │
+│ since Dec 8, 2:00 PM                           │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · model v2 ────╮
+│ not live in this run │ │ paper   -0.0251 ± 0.… │
+│                      │ │ would   12.9 of 240 … │
+│                      │ │ per hour -0.025/h     │
+│                      │ │ trust   ≈ borrowed    │
+│                      │ │ no own landing:       │
+│                      │ │ pooled library        │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT PAPER ─────────────────────────────────╮
+│  2:59 PM  bjipmvRE   +0.0015        f 0.08 · … │
+│  2:59 PM  snskxny7   +0.0001        f 0.05 · … │
+│  2:59 PM  79bHiCU7   -0.0007        f 0.12 · … │
+│  2:59 PM  NXVkUd2T   -0.0013        f 0.12 · … │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s
