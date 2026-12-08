@@ -36,8 +36,9 @@ use std::collections::VecDeque;
 use std::sync::RwLock;
 
 /// the arms (the keys' order); regular and lr1 are the reactive ones
-pub const ARMS: [&str; 12] = ["t2", "rearm", "pd7", "split", "devx", "hm1", "mh1", "bt", "wf1", "pf1", "regular", "lr1"];
-pub const NARMS: usize = 12;
+/// dip69: "sch" (the SCH arm) last: every other arm keeps its index
+pub const ARMS: [&str; 13] = ["t2", "rearm", "pd7", "split", "devx", "hm1", "mh1", "bt", "wf1", "pf1", "regular", "lr1", "sch"];
+pub const NARMS: usize = 13;
 pub const K_PROFILES: &str = "send_profiles";
 /// dip63 part 3: the lean interlock key
 pub const K_LEAN_OK: &str = "send_lean_ok";
@@ -54,9 +55,9 @@ pub fn arm_ix(name: &str) -> Option<usize> { ARMS.iter().position(|a| *a == name
 /// dip63 part 2: an arm as the senders name it (ARMS' order). A new pre-send arm kind picks its profile with
 /// `resolve(&snap, ArmK::Pf1, &window_id.to_le_bytes())` like the others (pssend63::arm_k maps a window to its ArmK)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum ArmK { T2 = 0, Rearm = 1, Pd7 = 2, Split = 3, Devx = 4, Hm1 = 5, Mh1 = 6, Bt = 7, Wf1 = 8, Pf1 = 9, Regular = 10, Lr1 = 11 }
+pub enum ArmK { T2 = 0, Rearm = 1, Pd7 = 2, Split = 3, Devx = 4, Hm1 = 5, Mh1 = 6, Bt = 7, Wf1 = 8, Pf1 = 9, Regular = 10, Lr1 = 11, Sch = 12 }
 impl ArmK {
-    pub const ALL: [ArmK; NARMS] = [ArmK::T2, ArmK::Rearm, ArmK::Pd7, ArmK::Split, ArmK::Devx, ArmK::Hm1, ArmK::Mh1, ArmK::Bt, ArmK::Wf1, ArmK::Pf1, ArmK::Regular, ArmK::Lr1];
+    pub const ALL: [ArmK; NARMS] = [ArmK::T2, ArmK::Rearm, ArmK::Pd7, ArmK::Split, ArmK::Devx, ArmK::Hm1, ArmK::Mh1, ArmK::Bt, ArmK::Wf1, ArmK::Pf1, ArmK::Regular, ArmK::Lr1, ArmK::Sch];
     pub fn name(self) -> &'static str { ARMS[self as usize] }
     pub fn of(i: usize) -> Option<ArmK> { ArmK::ALL.get(i).copied() }
 }

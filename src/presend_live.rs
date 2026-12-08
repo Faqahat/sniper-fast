@@ -285,6 +285,25 @@ impl Detector {
         Some(seen.len() as u32)
     }
 
+    /// dip69 SCH: the distinct buyers of a followed token in slots [lo, hi] (its kept buys: RB_SLOTS), `not` left out. None: not followed
+    pub fn buyers_between(&self, mint: &Pk, lo: u64, hi: u64, not: &Pk) -> Option<u32> {
+        let tk = self.toks.get(mint).filter(|t| !t.out)?;
+        let mut seen: Vec<&Pk> = Vec::new();
+        for (s, u) in tk.rb.iter() {
+            if *s < lo || *s > hi { continue; }
+            if u != not && !seen.contains(&u) { seen.push(u); }
+        }
+        Some(seen.len() as u32)
+    }
+
+    /// dip69 SCH: a wallet's role on a followed token (the study's xhold status): 3 = its creator / create signer, 2 = it first bought in
+    /// the create slot (an insider), 0 = any other. None: not followed
+    pub fn role_of(&self, mint: &Pk, w: &Pk) -> Option<u8> {
+        let tk = self.toks.get(mint).filter(|t| !t.out)?;
+        if *w == tk.creator || *w == tk.signer { return Some(3); }
+        Some(if tk.wal.get(w).is_some_and(|x| x.fb == tk.s0.max(1)) { 2 } else { 0 })
+    }
+
     /// dip27 (log-only annotations): a followed token's creator and its balance now. None: the token is not followed
     pub fn creator_bal(&self, mint: &Pk) -> Option<(Pk, i64)> {
         let tk = self.toks.get(mint).filter(|t| !t.out)?;

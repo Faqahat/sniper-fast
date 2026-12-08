@@ -254,6 +254,34 @@ impl Path {
     }
 }
 
+/// dip69 SCH: the shadow's path (Path, the followers' slippage model on) for ANOTHER arm's would-fill, by value (the shadow itself is
+/// untouched: it never builds one of these). `new`: our buy of `size` SOL right after the trade at (s, i) whose post curve is (vsol, vtok),
+/// landing at the block-position clock `a_land`; `feed`: every later trade of the token (ours left out); `exit`: the shadow's exit rule
+/// (TP / SL on the value, else the time limit `c` slots after the entry slot) once final
+#[derive(Debug)]
+pub struct PaperPath(Path);
+/// a paper path's exit: the sell slot, slots after the entry, the gross P&L (SOL), why (tp / sl / tp_sl / time), the lowest price ratio held
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaperExit { pub so: u64, pub dd: u64, pub val: f64, pub why: &'static str, pub pmin: f64, pub grad: bool }
+impl PaperPath {
+    fn rec(s: u64, i: u32, buy: bool, sol: u64, tok: u64, vsol: u64, vtok: u64, fr: f64, sig: [u8; 64]) -> Rec {
+        Rec { s, i, j: 0, a: arrival(s, i), p: vsol as f64 / (vtok as f64).max(1.0), refp: 0.0, buy, sol, tok, vsol, vtok, fr, u: 0, sig, t_rx: 0, flags: 0,
+              sk: std::cell::Cell::new(f64::NAN), s58: std::cell::OnceCell::new() }
+    }
+    pub fn new(s: u64, i: u32, vsol: u64, vtok: u64, fr: f64, a_land: f64, size_sol: f64, tp: f64, sl: f64) -> Option<PaperPath> {
+        let m = Self::rec(s, i, false, 0, 0, vsol, vtok, fr, [0u8; 64]);
+        Path::new(&m, 0, a_land, size_sol, true, tp, sl).map(PaperPath)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn feed(&mut self, s: u64, i: u32, buy: bool, sol: u64, tok: u64, fr: f64, sig: [u8; 64]) { self.0.feed(&Self::rec(s, i, buy, sol, tok, 0, 0, fr, sig)); }
+    pub fn exit(&self, c: u64, h: f64) -> Option<PaperExit> {
+        self.0.exit(c, h).map(|e| PaperExit { so: e.so, dd: e.dd, val: e.val, why: e.why, pmin: e.pmin, grad: e.grad })
+    }
+    /// the entry slot; the tokens bought
+    pub fn s_in(&self) -> u64 { self.0.s_in }
+    pub fn tokens(&self) -> f64 { self.0.q }
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // per-token state
 // ---------------------------------------------------------------------------------------------------------------------

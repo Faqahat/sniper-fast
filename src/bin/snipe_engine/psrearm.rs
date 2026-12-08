@@ -182,6 +182,8 @@ impl PsLive {
         if let Some((d, k)) = self.wd.as_ref().and_then(|d| d.wins.get(&w).map(|x| (d, x.0))) { return d.size_of(k); }
         // dip52: a PRE-DL7 window's size
         if let Some(s) = self.pd7_spend(w) { return s; }
+        // dip69: an SCH window's size
+        if let Some(s) = self.sch69_spend(w) { return s; }
         // dip55: an MH1 window's size
         if let Some(s) = self.mh1_spend(w) { return s; }
         // dip57: a BT window's size
@@ -194,7 +196,7 @@ impl PsLive {
     }
     /// dip26: an armed re-arm window's 30 ms stop reason (whale_dump / no_holder)
     /// dip52: or a PRE-DL7 window's (holder_dumped / dump_too_small)
-    pub(super) fn rearm_stop_why(&self, id: u64) -> Option<&'static str> { self.rm.as_ref().and_then(|r| r.wins.get(&id)).and_then(|w| w.stop).or_else(|| self.pd7_stop_why(id)) }
+    pub(super) fn rearm_stop_why(&self, id: u64) -> Option<&'static str> { self.rm.as_ref().and_then(|r| r.wins.get(&id)).and_then(|w| w.stop).or_else(|| self.pd7_stop_why(id)).or_else(|| self.sch69_stop_why(id)) }
     /// no new window may arm: the probe stopped (caps, run end) or the engine takes no new buys (kill switch, profit lock, run end)
     fn rearm_halted(&self) -> bool { self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) }
     /// what keeps a window from arming on `mint` now (it waits): our position on it, its 300 ms margin, our token account of it open (kept
@@ -296,6 +298,8 @@ impl PsLive {
         self.bt_take_over(&mint);
         self.wf1l_take_over(&mint);
         self.mc68_take_over(&mint);
+        // dip69: an armed SCH window gives the token up too ("superseded": RA wins)
+        self.sch69_take_over(&mint);
         let armed = self.armed.get(&mint).copied();
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);

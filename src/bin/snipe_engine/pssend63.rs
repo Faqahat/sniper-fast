@@ -160,6 +160,8 @@ pub(super) fn arm_k(w: &SWin) -> Option<ArmK> {
     if w.bt.is_some() { return Some(ArmK::Bt); }
     if w.mh1.is_some() { return Some(ArmK::Mh1); }
     if let Some(x) = &w.pd7 { return Some(pd7_arm(x.var)); }
+    // dip69: an SCH window (T2's path; "send_sch" picks its profile; one relaxed load while SCH has no live window)
+    if super::ps69_sch::is_win(w.id) { return Some(ArmK::Sch); }
     Some(if w.rearm { ArmK::Rearm } else { ArmK::T2 })
 }
 /// the PD7 family's variants (arbx::predl7::KINDS: predl7 pd7v6 pd7v4 split devx hm1)
@@ -647,6 +649,8 @@ impl PsLive {
             _ => {
                 self.st.fees += fee;
                 if arm == ArmK::Hm1 { self.hm1_failed(w, fee); }
+                // dip69: an SCH window's setup / close: SCH's own per-day fee budget too
+                if arm == ArmK::Sch { self.sch69_failed(w, fee, t); }
                 if let Some(rm) = self.rm.as_mut() { if rm.is_win(w) { rm.st.fees += fee; } }
                 self.fee_add(t, fee);
             }
