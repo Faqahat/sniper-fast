@@ -37,6 +37,7 @@ func NewV2(ctx *core.Ctx, o Options) *V2 {
 	o.NoAnim = true
 	m := New(ctx, o)
 	m.tab = 0
+	m.tagAlias = mon2.TagAlias // one PF2 row on ARMS: its trades read PF2 too
 	return &V2{m: m, rows: map[int]*mon2.TradeRow{}}
 }
 

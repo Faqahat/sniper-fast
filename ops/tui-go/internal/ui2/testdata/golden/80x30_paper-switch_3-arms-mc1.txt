@@ -1,0 +1,30 @@
+    ams · run 134 · dip19     ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+╭─ ARMS ─────────────── ● live  ◐ log  ○ off  ▲ held  P pre-send · R reactive ─╮
+│    arm             live     paper    money                                   │
+│  ● T2 (P)        +0.114    +0.121 ✓  ⣀⡤⠤⠤⠤⠼⠉⠓⠚⠉⠉⠓⠚⠉ ▲                        │
+│  ● PF2 (P)       +0.415    +0.435 ?  ⣀⣀⣀⣀⣀⣤⣠⠤⠤⠤⠤⠖⠚⠉ ▲                        │
+│ ▸● MC1 (P)       +0.161    +0.171 ✓  ⣀⣀⣀⣀⣀⣀⣠⠴⠒⠒⠒⠋⠉⠉ ▲                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ MC1 · mcmc-copy · pre-send ──────────────────────────────────────── ● LIVE ─╮
+│ copies MCMC5fP2's dump-rebound trades                                        │
+│ since Dec 8, 2:40 PM                                                         │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER · live period · model v2 ─────╮
+│ fills   29  21 W · 8 L              │ │ paper   +0.1711 ± 0.0856 ◎           │
+│ win     72%                         │ │ live    +0.1613 ◎ paired             │
+│ net     +0.1613 ◎  +0.097/h         │ │ fills   29 live · 28.9 paper         │
+│ avg     +0.006 / -0.003             │ │ windows 60 · 60 paired               │
+│ realized + rent - failed tries      │ │ whole   +0.4627 ◎ incl. log          │
+│                                     │ │ log 2:00–2:39 PM · 80 windows        │
+│                                     │ │ live 2:40–3:39 PM                    │
+│                                     │ │ trust   ✓ ok · landing borrowed:*    │
+│                                     │ │ live inside the owner's bar          │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭─ PAPER · OWNER'S BAR ──────────────────────────────── ✓ inside · 60 windows ─╮
+│ total  ✓ ok   paper − live +0.010 ◎ ≤ 0.150 or 2σ 0.171 · z +0.1             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines   ♪ off  1s

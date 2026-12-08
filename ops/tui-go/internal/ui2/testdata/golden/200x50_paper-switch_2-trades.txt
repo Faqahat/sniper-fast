@@ -1,0 +1,50 @@
+    ams · run 134 · dip19                                                                                                                             ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                                                                                                         paper v2 e3b351de2cad
+TRADES all  (59)                                                                                                        44W  +0.5714   o sort  O order  f filter  t skips  / find  c copy  enter details
+       ▼time type mint      size    P&L SOL       USD       %      total exit   held d→land s→seen blk after  whale client     path             why
+▸ 3:37:45 PM PF2  KC6Kkzdv  0.05   +0.0208     +$1.24  +41.5%    +0.6901 time-                            +1        Harmonic   speedlanding-ps  landed 53 tx behind
+  3:36:20 PM MC1  enH7b4Bg  0.25   +0.0004     +$0.02   +0.1%    +0.6673 time-                            +1        Harmonic   speedlanding-ps  landed 22 tx behind
+  3:34:20 PM MC1  ZbcWKHa6  0.25   +0.0035     +$0.21   +1.4%    +0.6649 time-                            +1        Harmonic   speedlanding-ps  landed 41 tx behind
+  3:32:45 PM PF2  fDqaWued  0.05   +0.0039     +$0.23   +7.8%    +0.6595 time-                            +1        Harmonic   speedlanding-ps  landed 48 tx behind
+  3:32:20 PM MC1  cmxerfcp  0.25   -0.0021     -$0.13   -0.9%    +0.6535 time-                            +1        Harmonic   speedlanding-ps  landed 14 tx behind
+  3:30:30 PM T2   wKWFitDJ  0.85   +0.0195     +$1.17   +2.3%    +0.6537 time-                            +1   7.4% Harmonic   speedlanding-ps  landed 23 tx behind
+  3:30:20 PM MC1  RXgUpu9g  0.25   +0.0052     +$0.31   +2.1%    +0.6321 time-                            +1        Harmonic   speedlanding-ps  landed 52 tx behind
+  3:30:15 PM PF2  dbMad4bC  0.05   +0.0499     +$2.98  +99.7%    +0.6248 time-                            +1        Harmonic   speedlanding-ps  landed 25 tx behind
+  3:29:20 PM MC1  r9nbaXj3  0.25   +0.0042     +$0.25   +1.7%    +0.5730 time-                            +1        Harmonic   speedlanding-ps  landed 32 tx behind
+  3:28:20 PM MC1  i1EAHHWc  0.25   -0.0008     -$0.05   -0.3%    +0.5667 time-                            +1        Harmonic   speedlanding-ps  landed 37 tx behind
+  3:27:45 PM PF2  YaNpaTyh  0.05   -0.0415     -$2.48  -82.9%    +0.5656 time-                            +1        Harmonic   speedlanding-ps  landed 43 tx behind
+  3:26:20 PM MC1  xrqsV5Yz  0.25   +0.0028     +$0.17   +1.1%    +0.6050 time-                            +1        Harmonic   speedlanding-ps  landed 15 tx behind
+  3:25:15 PM PF2  NRzRhnwK  0.05   +0.0688     +$4.11 +137.5%    +0.6002 time-                            +1        Harmonic   speedlanding-ps  landed 51 tx behind
+  3:24:20 PM MC1  BEkqywCP  0.25   -0.0028     -$0.16   -1.1%    +0.5294 time-                            +1        Harmonic   speedlanding-ps  landed 44 tx behind
+  3:24:00 PM PF2  mmwy2AxN  0.05   +0.0180     +$1.08  +36.1%    +0.5302 time-                            +1        Harmonic   speedlanding-ps  landed 36 tx behind
+  3:22:45 PM PF2  MMaTYvHR  0.05   +0.0192     +$1.15  +38.4%    +0.5101 time-                            +1        Harmonic   speedlanding-ps  landed 49 tx behind
+  3:22:20 PM MC1  PDmS5zzH  0.25   +0.0051     +$0.31   +2.1%    +0.4889 time-                            +1        Harmonic   speedlanding-ps  landed 49 tx behind
+  3:20:30 PM T2   kgFmcKxW  0.85   -0.0198     -$1.19   -2.3%    +0.4817 time-                            +1   7.4% Harmonic   speedlanding-ps  landed 35 tx behind
+  3:20:15 PM PF2  4UVWr9Lz  0.05   +0.0642     +$3.84 +128.5%    +0.4995 time-                            +1        Harmonic   speedlanding-ps  landed 58 tx behind
+  3:18:20 PM MC1  xAcC22Hi  0.25   +0.0105     +$0.63   +4.2%    +0.4333 time-                            +1        Harmonic   speedlanding-ps  landed 53 tx behind
+  3:17:45 PM PF2  PYZBcfsi  0.05   +0.0158     +$0.94  +31.5%    +0.4208 time-                            +1        Harmonic   speedlanding-ps  landed 23 tx behind
+  3:16:20 PM MC1  wF8bkkSm  0.25   +0.0051     +$0.31   +2.0%    +0.4030 time-                            +1        Harmonic   speedlanding-ps  landed 58 tx behind
+  3:15:15 PM PF2  DykXhcEp  0.05   +0.0148     +$0.88  +29.5%    +0.3959 time-                            +1        Harmonic   speedlanding-ps  landed 28 tx behind
+  3:14:20 PM MC1  MrpNsiow  0.25   +0.0046     +$0.27   +1.8%    +0.3791 time-                            +1        Harmonic   speedlanding-ps  landed 44 tx behind
+  3:12:20 PM MC1  xWr6Ti6H  0.25   -0.0098     -$0.59   -3.9%    +0.3726 time-                            +1        Harmonic   speedlanding-ps  landed 19 tx behind
+  3:11:20 PM MC1  oN7Z69jZ  0.25   -0.0012     -$0.07   -0.5%    +0.3804 time-                            +1        Harmonic   speedlanding-ps  landed 41 tx behind
+  3:10:30 PM T2   vXeoymLC  0.85   +0.0032     +$0.19   +0.4%    +0.3796 time-                            +1   7.4% Harmonic   speedlanding-ps  landed 45 tx behind
+  3:10:20 PM MC1  DqQugVWK  0.25   +0.0047     +$0.28   +1.9%    +0.3744 time-                            +1        Harmonic   speedlanding-ps  landed 24 tx behind
+  3:10:15 PM PF2  scPHLEan  0.05   -0.0113     -$0.67  -22.5%    +0.3676 time-                            +1        Harmonic   speedlanding-ps  landed 33 tx behind
+  3:08:20 PM MC1  q3hZLpmV  0.25   +0.0097     +$0.58   +3.9%    +0.3769 time-                            +1        Harmonic   speedlanding-ps  landed 24 tx behind
+  3:06:20 PM MC1  WbctEgDV  0.25   +0.0054     +$0.32   +2.2%    +0.3653 time-                            +1        Harmonic   speedlanding-ps  landed 27 tx behind
+  3:04:20 PM MC1  d8XB3GQK  0.25   +0.0014     +$0.09   +0.6%    +0.3579 time-                            +1        Harmonic   speedlanding-ps  landed 19 tx behind
+╭─ DETAIL ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── enter: full details ─╮
+│ KC6Kkzdv  ·  PF2 · +0.021 ◎   Dec 8, 3:37:45 PM                                                                                                                                                      │
+│ why      landed 53 tx behind                                                                                                                                                                         │
+│ setup    whale 3LWF3XPB 7% dumped 3.10 ◎ · dip 11%                                                                                                                                                   │
+│ our buy  0.05 ◎ · in the send slot · 53 tx behind · speedlanding · HarmonicAgave                                                                                                                     │
+│ result   +0.0208 ◎ (+41.5%) · exit time-ms                                                                                                                                                           │
+│ paper    model +0.0232 ◎ expected · fill 87% · +0.0266 ◎ if filled                                                                                                                                   │
+│ filters  none flagged it                                                                                                                                                                             │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort · f filter · t skips · x flagged by · / find · c copy · 1-6 tabs · ? help · q quit                                      KC6Kkzdv: landed 53 tx behind  ♪ off  1s

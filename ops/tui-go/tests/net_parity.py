@@ -7,7 +7,9 @@ live with 3 fills tagged "kind": "sch" next to a T2 fill) are checked from a cop
 NET like every other pre-send kind; v2's SCH trades and its P&L BY ARM KIND row "sch" are checked against the fixture's own sums.
 And dip70's PAPER fixtures (paper_live.jsonl / paper_log.jsonl, SYNTHETIC: T2 + RA live with paper_model / _window / _pair / _status /
 _drift records; log arms): the paper records change no NET number: v1 = v2 on the fixture and on a copy without its paper_* records,
-NET with = NET without = the fixture's own money (realized + rent back - the failed tries' fees), the trades' P&L the same."""
+NET with = NET without = the fixture's own money (realized + rent back - the failed tries' fees), the trades' P&L the same.
+paper_switch.jsonl (arms switched from log to live: MC1 "kind": "mc1", PF1 / PF2 live records "kind": "pf1") also: one PF2 row (no
+PF1 row), its live = the kind "pf1" money, every PF1 trade tagged PF2."""
 import argparse
 import json
 import os
@@ -18,7 +20,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURES = [os.path.join(HERE, "..", "internal", "ui2", "testdata", f) for f in ("sch_log.jsonl", "sch_live.jsonl")]
-PAPER_FIXTURES = [os.path.join(HERE, "..", "internal", "ui2", "testdata", f) for f in ("paper_live.jsonl", "paper_log.jsonl")]
+PAPER_FIXTURES = [os.path.join(HERE, "..", "internal", "ui2", "testdata", f) for f in ("paper_live.jsonl", "paper_log.jsonl", "paper_switch.jsonl")]
 
 
 def own_money(path):
@@ -139,7 +141,35 @@ def check_paper(a, pfx):
         bad += not ok
         print(("PASS" if ok else "FAIL"), os.path.basename(f), "fixture: NET with paper", w["net"], "without", wo["net"], "own money", own,
               "trades", len(tw), "paper model", p70.get("model"), p70.get("sha"))
+        if "paper_switch" in f:  # PF1 / PF2: one row PF2, its live = the kind "pf1" money, its trades PF2
+            pf_own = kind_money(d, "pf1")
+            for x, name in ((w, "with paper"), (wo, "without")):
+                rows = {r["key"]: r for r in x["arms"] or []}
+                tr = [t for t in x["trades"] or [] if t["arm"] in ("pf1", "pf2")]
+                ok2 = ("pf1" not in rows and "pf2" in rows and rows["pf2"]["name"] == "PF2" and rows["pf2"]["live"] == pf_own and len(tr) > 0
+                       and all(t["arm"] == "pf2" and t["kind"] == "PF2" for t in tr))
+                bad += not ok2
+                print(("PASS" if ok2 else "FAIL"), os.path.basename(f), f"PF2 one row ({name}): live", rows.get("pf2", {}).get("live"), "kind pf1 money", pf_own,
+                      "trades", len(tr), "rows", sorted(rows))
     return bad
+
+
+def kind_money(path, kind):
+    """one arm kind's live money in a journal: realized + rent back - the failed tries' fees (lamports; the windows' kind)"""
+    kind_of_w, kind_of_mint = {}, {}
+    s = 0
+    for line in open(path):
+        o = json.loads(line)
+        ev, k = o.get("ev"), o.get("kind") or "t2"
+        if ev == "presend_live_arm":
+            kind_of_w[o["w"]], kind_of_mint[o["mint"]] = k, k
+        elif ev == "presend_attempt_land" and o.get("res") != "ok" and kind_of_w.get(o.get("w")) == kind:
+            s -= o.get("fee") or 0
+        elif ev == "presend_live_realized" and k == kind:
+            s += o["pnl"]
+        elif ev == "presend_live_ata_close" and o.get("ok") and kind_of_mint.get(o["mint"]) == kind:
+            s += o.get("delta") or 0
+    return s
 
 
 if __name__ == "__main__":

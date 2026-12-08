@@ -261,7 +261,7 @@ func TestPaper70LogArms(t *testing.T) {
 // paper records change no NET number: NET, every trade's P&L, the split and the arm kinds' rows equal the same journal without
 // them, and v1's RUN P&L; the lean board = the full board
 func TestPaper70NETUnchanged(t *testing.T) {
-	for i, fx := range []string{paperLiveFx, paperLogFx} {
+	for i, fx := range []string{paperLiveFx, paperLogFx, paperSwitchFx} {
 		dir := t.TempDir()
 		with := schCopy(t, fx, dir, "13"+string(rune('0'+i)), "")
 		without := stripPaper(t, fx, dir, "14"+string(rune('0'+i)))

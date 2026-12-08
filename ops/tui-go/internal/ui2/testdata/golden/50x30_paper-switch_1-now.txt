@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r134              +0.6900 SOL
+  1 NOW   2   3   4   5   6              paper v2
+● NO END RECORD  2:00 PM → ? PKT  (planned)
+ ▄  █▀█   █▀▀ █▀█ █▀█
+▀█▀ █▄█ ▄ █▄█ ▀▀█ █▄█  SOL
+ ▄  █ █ ▄█    ▀▀█ █▀▀
+▀█▀ ▀▀█ ▄█▄ ▄ █▄▄ █▄█  USD
+per hour  +0.4165 SOL  +$24.90
+split     T2 +0.1137  other +0.5763
+kill 1.19 · lock 1.00 · peak +0.690
+win 75% of 59
+NEEDS YOU ───────────────────────────────────────
+▲ none
+ARMS ────────────────────────────────────────────
+pre-send 59 fills · 44 W 75% · avg +0.0097
+● PF2  21f 16W +0.415  ·  ● MC1  29f 21W +0.161
+LAST TRADES ─────────────────────────────────────
+       time ty mint      P&L SOL     USD exit
+ 3:37:45 PM    KC6Kkz   +0.0208   +$1.24 time
+ 3:36:20 PM    enH7b4   +0.0004   +$0.02 time
+ 3:34:20 PM    ZbcWKH   +0.0035   +$0.21 time
+ 3:32:45 PM    fDqaWu   +0.0039   +$0.23 time
+ 3:32:20 PM    cmxerf   -0.0021   -$0.13 time
+ 3:30:30 PM T2 wKWFit   +0.0195   +$1.17 time
+ 3:30:20 PM    RXgUpu   +0.0052   +$0.31 time
+ 3:30:15 PM    dbMad4   +0.0499   +$2.98 time
+ 3:29:20 PM    r9nbaX   +0.0042   +$0.25 time
+  ▲ 2 more (↓ / pgdown)
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-6 tabs · enter newest trade          ♪ off  1s

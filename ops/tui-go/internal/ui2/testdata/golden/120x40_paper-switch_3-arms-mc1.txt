@@ -1,0 +1,40 @@
+    ams · run 134 · dip19                                             ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                         paper v2 e3b351de2cad
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮ ╭─ MC1 · mcmc-copy · pre-send ───────────────────────────── ● LIVE ─╮
+│    arm             live     paper    money     │ │ copies MCMC5fP2's dump-rebound trades                             │
+│  ● T2 (P)        +0.114    +0.121 ✓  ⣠⠤⠼⠙⠋⠙⠋ ▲ │ │ since Dec 8, 2:40 PM                                              │
+│  ● PF2 (P)       +0.415    +0.435 ?  ⣀⣀⣀⡤⠤⠴⠋ ▲ │ ╰───────────────────────────────────────────────────────────────────╯
+│ ▸● MC1 (P)       +0.161    +0.171 ✓  ⣀⣀⣀⡴⠒⠚⠉ ▲ │ ╭─ LIVE ─────────────────────────╮ ╭─ PAPER · live period ──────────╮
+│                                                │ │ fills   29  21 W · 8 L         │ │ paper   +0.1711 ± 0.0856 ◎     │
+│                                                │ │ win     72%                    │ │ live    +0.1613 ◎ paired       │
+│                                                │ │ net     +0.1613 ◎  +0.097/h    │ │ fills   29 live · 28.9 paper   │
+│                                                │ │ avg     +0.006 / -0.003        │ │ windows 60 · 60 paired         │
+│                                                │ │ realized + rent - failed tries │ │ whole   +0.4627 ◎ incl. log    │
+│                                                │ │                                │ │ log 2:00–2:39 PM · 80 windows  │
+│                                                │ │                                │ │ live 2:40–3:39 PM              │
+│                                                │ │                                │ │ trust   ✓ ok · landing borrow… │
+│                                                │ │                                │ │ live inside the owner's bar    │
+│                                                │ ╰────────────────────────────────╯ ╰────────────────────────────────╯
+│                                                │ ╭─ PAPER · OWNER'S BAR ───────────────────── ✓ inside · 60 windows ─╮
+│                                                │ │ total  ✓ ok   paper − live +0.010 ◎ ≤ 0.150 or 2σ 0.171 · z +0.1  │
+│                                                │ │ sign   ✓ ok   same sign 100% ≥ 85% (ideal 90% − 5)                │
+│                                                │ │ agree  ✓ ok   fill agreement 86% ≥ 78% (ideal 83% − 5)            │
+│                                                │ │ rate   ✓ ok   fill rate -0% (paper vs live, ±15%)                 │
+│                                                │ │ drift  ○ off  no alarm                                            │
+│                                                │ ╰───────────────────────────────────────────────────────────────────╯
+│                                                │ ╭─ P&L over the run (◎) ── ━ live  ┅ paper, live period (model v2) ─╮
+│                                                │ │ +0.171┤                                            ⢀ ⠤ ⠤ ⠖ ⠚ ⠉ ⠉  │
+│                                                │ │       │                                ⣠⣀⡤⣀⣤⣀⣒⣠⠭⠤⣍⡤⠭⠴⠒⠒⠒⠒⠒⠒⠚⠙⠒⠋⠉⠉ │
+│                                                │ │      0┼⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⠤⠤⠶⠖⠶⠤⠾⠚⠉┈⠉⠁┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈ │
+│                                                │ │       └────────────────────────────────────────────────────────── │
+│ live arms: paper over their live period        │ │        2:00 PM                  2:49 PM                   3:39 PM │
+│ P pre-send · R reactive                        │ ╰───────────────────────────────────────────────────────────────────╯
+│ TOTAL ──────────────────────────────────────── │ ╭─ RECENT FILLS ──────────────────────────────── enter: its trades ─╮
+│ ● live   3 arms    +0.690  = NET's pre-send    │ │  3:36 PM  enH7b4Bg   +0.0004   +0%  p +0.0026 landed 22 tx behind │
+│ ◐ paper  0 arms    +0.000  never in NET        │ │  3:34 PM  ZbcWKHa6   +0.0035   +1%  p +0.0050 landed 41 tx behind │
+╰────────────────────────────────────────────────╯ ╰───────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines · M mouse · 1-6 tabs · ? help · q quit    ♪ off  1s

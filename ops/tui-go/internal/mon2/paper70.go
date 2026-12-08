@@ -7,6 +7,17 @@ package mon2
 // arm kind this monitor has never heard of still gets its row), paper_drift (a live arm left the owner's bar / came back) and
 // run_end.dip70_paper. Paper never changes a decision and never a NET number: these records feed P70Acc only (v1's core
 // has no reader for them: they are counted as unknown records, nothing else; tests: NET with and without them).
+//
+// LIVE PERIOD (owner 8 Dec ~10 PM PKT): an arm switched from log to live mid-run (MC1, SCH, PF2 on r128) has one paper_sol in the
+// engine's status over BOTH periods (src/paper_online.rs:955 paper_sol = (live_paper + paper) / 1e9: the live windows' paper plus the
+// log arm's dry-sender windows'), while live_sol and the owner's bar are the live windows' only (the bar = the paired live windows,
+// :731 / :937). Comparing that paper with live mixes periods. So for an arm that is live now (or was live in the session) the monitor
+// shows the paper of its LIVE windows only (paper_window "mode": "live", every live segment of the session, summed here: P70Seg),
+// snapshotted at each status so it is the same instant as the status's live / bar; the whole run's paper stays on its card. An arm
+// with only live windows (T2, RA) has the engine's own numbers (they are its live period already).
+//
+// PF1 / PF2: one arm, one row named PF2 (armCanon): a status entry, window, pair or drift of kind "pf1" counts as "pf2"; a status
+// with both entries is merged into one (p70Merge).
 
 import (
 	"bytes"
@@ -78,6 +89,8 @@ type P70Arm struct {
 	Why        string  `json:"why,omitempty"`
 	Bar        *P70Bar `json:"bar,omitempty"`
 	Drift      bool    `json:"drift"`
+	// the engine's rows merged into this one (PF2's row from the engine's "PF1" and "PF2" entries: armCanon)
+	From []string `json:"from,omitempty"`
 }
 
 // Unsupported: the arm has no paper number (only its why).
@@ -92,6 +105,22 @@ type P70Status struct {
 	Queue   int64    `json:"queue"`
 	Dropped int64    `json:"dropped"`
 	Arms    []P70Arm `json:"arms"`
+	// each arm's windows of this session at this status, live / log (the live period at the status's instant)
+	Segs map[string]P70Seg `json:"segs,omitempty"`
+}
+
+// P70Seg: an arm's windows of one session split by mode: the LIVE ones (its live period: every live segment of the session) and
+// the log ones (a dry run's "dry" windows are neither).
+type P70Seg struct {
+	Sess         int
+	N            int64   // live windows with a number
+	Unsup        int64   // live windows "unsupported"
+	F            float64 // the live windows' sum of f (paper fills)
+	ENet         float64 // their sum of e_net (SOL)
+	Sig2         float64 // their sum of sigma^2 (SOL^2)
+	T0, T1       int64   // the first / newest live window
+	LogN         int64   // the log windows
+	LogT0, LogT1 int64
 }
 
 // P70Model: one paper_model record.
@@ -191,7 +220,9 @@ type P70Acc struct {
 	Order      []string            // kinds in the order their windows / statuses came
 	Pairs      map[string]*P70Pair // "sess|w|mint"
 	PairSum    map[string]*P70PairSum
-	Windows    int64 // paper_window records
+	Windows    int64              // paper_window records
+	Seg        map[string]*P70Seg // kind -> this session's live / log windows (a new session starts them again)
+	SegPts     map[string][]Pt    // kind -> the live windows' paper, cumulative, this session
 	End        *P70Status
 	EndWindows int64
 	EndSettled int64
@@ -199,7 +230,50 @@ type P70Acc struct {
 
 func newP70Acc() *P70Acc {
 	return &P70Acc{Series: map[string][]Pt{}, Drift: map[string]*P70Drift{}, Alarms: map[string]int64{}, Wins: map[string]*P70Wins{},
-		Pairs: map[string]*P70Pair{}, PairSum: map[string]*P70PairSum{}}
+		Pairs: map[string]*P70Pair{}, PairSum: map[string]*P70PairSum{}, Seg: map[string]*P70Seg{}, SegPts: map[string][]Pt{}}
+}
+
+// seg: kind k's windows of session sess (a new session: a new count).
+func (P *P70Acc) seg(k string, sess int) *P70Seg {
+	if P.Seg == nil {
+		P.Seg, P.SegPts = map[string]*P70Seg{}, map[string][]Pt{}
+	}
+	G := P.Seg[k]
+	if G == nil || G.Sess != sess {
+		G = &P70Seg{Sess: sess}
+		P.Seg[k] = G
+		P.SegPts[k] = nil
+	}
+	return G
+}
+
+// segsNow: every arm's windows of session sess now (a status's / run_end's snapshot).
+func (P *P70Acc) segsNow(sess int) map[string]P70Seg {
+	out := map[string]P70Seg{}
+	for k, G := range P.Seg {
+		if G.Sess == sess {
+			out[k] = *G
+		}
+	}
+	return out
+}
+
+// thin: every other point past 2,000 (the last stays exact).
+func thin(pts []Pt) []Pt {
+	if len(pts) <= 2000 {
+		return pts
+	}
+	last := pts[len(pts)-1]
+	k := 0
+	for i := 0; i < len(pts); i += 2 {
+		pts[k] = pts[i]
+		k++
+	}
+	pts = pts[:k]
+	if pts[len(pts)-1] != last {
+		pts = append(pts, last)
+	}
+	return pts
 }
 
 func (A *Acc) p70() *P70Acc {
@@ -322,6 +396,10 @@ func p70Arm(m map[string]json.RawMessage) P70Arm {
 	if a.Name == "" {
 		a.Name = armName(a.Kind)
 	}
+	if c := armCanon(a.Kind); c != a.Kind { // the engine's "PF1" entry: PF2's row
+		a.From = []string{a.Name}
+		a.Kind, a.Name = c, armName(c)
+	}
 	if strings.ToLower(rawS(m, "paper")) == "unsupported" {
 		a.Trust = "unsupported"
 	}
@@ -362,13 +440,78 @@ func p70Status(m map[string]json.RawMessage) *P70Status {
 	}
 	var arms []map[string]json.RawMessage
 	if json.Unmarshal(m["arms"], &arms) == nil {
+		at := map[string]int{}
 		for _, x := range arms {
-			if x != nil {
-				s.Arms = append(s.Arms, p70Arm(x))
+			if x == nil {
+				continue
 			}
+			a := p70Arm(x)
+			if i, ok := at[a.Kind]; ok { // two engine entries, one row (PF1 + PF2)
+				s.Arms[i] = p70Merge(s.Arms[i], a)
+				continue
+			}
+			at[a.Kind] = len(s.Arms)
+			s.Arms = append(s.Arms, a)
 		}
 	}
 	return s
+}
+
+// p70Merge: two engine entries of one row (the engine's "PF1" and "PF2": armCanon). The counts and sums add up (sigma in
+// quadrature); the mode is live when either is; the trust, landing, why and the owner's bar are the live entry's (the bar of the
+// one with more judged windows when both are live), else the one with more windows'.
+func p70Merge(x, y P70Arm) P70Arm {
+	from := append(append([]string(nil), nameOr(x)...), nameOr(y)...)
+	if x.Unsupported() != y.Unsupported() { // the one with a number
+		if x.Unsupported() {
+			x = y
+		}
+		x.From = from
+		return x
+	}
+	barN := func(a P70Arm) int64 {
+		if a.Bar == nil {
+			return -1
+		}
+		return a.Bar.N
+	}
+	p, o := x, y
+	switch {
+	case (o.Mode == "live") != (p.Mode == "live"):
+		if o.Mode == "live" {
+			p, o = o, p
+		}
+	case p.Mode == "live" && barN(o) > barN(p), p.Mode != "live" && o.Windows > p.Windows:
+		p, o = o, p
+	}
+	out := p
+	out.From = from
+	if out.Unsupported() {
+		out.Windows += o.Windows
+		return out
+	}
+	out.Windows += o.Windows
+	out.Would, out.HasWould = out.Would+o.Would, out.HasWould || o.HasWould
+	out.Fills, out.HasFills = out.Fills+o.Fills, out.HasFills || o.HasFills
+	out.PFills, out.HasPFills = out.PFills+o.PFills, out.HasPFills || o.HasPFills
+	out.Paper, out.HasPaper = out.Paper+o.Paper, out.HasPaper || o.HasPaper
+	out.Sigma, out.HasSigma = math.Sqrt(out.Sigma*out.Sigma+o.Sigma*o.Sigma), out.HasSigma || o.HasSigma
+	out.Live, out.HasLive = out.Live+o.Live, out.HasLive || o.HasLive
+	out.Blocked, out.HasBlocked = out.Blocked+o.Blocked, out.HasBlocked || o.HasBlocked
+	out.Saved, out.HasSaved = out.Saved+o.Saved, out.HasSaved || o.HasSaved
+	out.Drift = out.Drift || o.Drift
+	if out.Bar == nil {
+		out.Bar = o.Bar
+	}
+	return out
+}
+
+// nameOr: an entry's engine names (its From when it was merged or renamed, else its name).
+func nameOr(a P70Arm) []string {
+	if len(a.From) > 0 {
+		return a.From
+	}
+	return []string{a.Name}
 }
 
 // tInt: a record's "t" (it is an integer in the engine's records; a float is read too).
@@ -418,7 +561,7 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 		}
 	case "paper_window":
 		P.Windows++
-		k := strings.ToLower(rawS(m, "arm", "kind"))
+		k := armCanon(strings.ToLower(rawS(m, "arm", "kind")))
 		if k == "" {
 			return true
 		}
@@ -430,8 +573,25 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 		}
 		if n := rawS(m, "name"); n != "" {
 			W.Name = n
+			if k == "pf2" { // the engine's "PF1" / "PF2": one row, PF2
+				W.Name = armName(k)
+			}
 		}
 		r := P70WinRec{T: t, Mint: rawS(m, "mint"), Mode: strings.ToLower(rawS(m, "mode")), Weight: 1}
+		G := P.seg(k, A.Sess) // the session's live period / log windows
+		switch r.Mode {
+		case "live":
+			if G.T0 == 0 {
+				G.T0 = t
+			}
+			G.T1 = max(G.T1, t)
+		case "log":
+			G.LogN++
+			if G.LogT0 == 0 {
+				G.LogT0 = t
+			}
+			G.LogT1 = max(G.LogT1, t)
+		}
 		W.Mode = r.Mode
 		W.N++
 		if W.T0 == 0 || (t > 0 && t < W.T0) {
@@ -442,6 +602,9 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 			r.Unsup, r.Why = true, rawS(m, "why")
 			W.Unsup++
 			W.Why = r.Why
+			if r.Mode == "live" {
+				G.Unsup++
+			}
 		} else {
 			if c := rawObj(m["caps"]); c != nil {
 				if w, ok := rawF(c, "weight"); ok {
@@ -460,6 +623,11 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 				W.LiveF += r.F
 				W.ENet += r.ENet
 				W.Sig2 += (sg / 1e9) * (sg / 1e9)
+				G.N++
+				G.F += r.F
+				G.ENet += r.ENet
+				G.Sig2 += (sg / 1e9) * (sg / 1e9)
+				P.SegPts[k] = thin(append(P.SegPts[k], Pt{t, G.ENet}))
 			} else { // a log arm's would-window: its caps' weight (the share of the paper's paths the arm was free)
 				W.LogF += r.F * r.Weight
 				W.ENet += r.ENet * r.Weight
@@ -471,7 +639,7 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 			W.Last = W.Last[len(W.Last)-8:]
 		}
 	case "paper_pair":
-		k := strings.ToLower(rawS(m, "arm", "kind"))
+		k := armCanon(strings.ToLower(rawS(m, "arm", "kind")))
 		var w int64
 		if x, ok := rawF(m, "w"); ok {
 			w = int64(x)
@@ -507,6 +675,7 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 	case "paper_status":
 		s := p70Status(m)
 		s.T, s.Sess = t, A.Sess
+		s.Segs = P.segsNow(A.Sess)
 		if P.Sess != A.Sess || P.Status == nil {
 			P.Series = map[string][]Pt{}
 		}
@@ -548,6 +717,9 @@ func (A *Acc) p70Feed(e string, line []byte) bool {
 		if d.Kind == "" {
 			d.Kind = strings.ToLower(d.Name)
 		}
+		if c := armCanon(d.Kind); c != d.Kind { // the engine's "PF1": PF2's row
+			d.Kind, d.Name = c, armName(c)
+		}
 		P.see(d.Kind)
 		P.Drift[d.Kind] = d
 		if d.Alarm {
@@ -570,6 +742,7 @@ func (A *Acc) p70End(line []byte) {
 	P.N++
 	s := p70Status(o.P)
 	s.T, s.Sess = o.T, A.Sess
+	s.Segs = P.segsNow(A.Sess)
 	P.End = s
 	if n, ok := rawF(o.P, "windows"); ok {
 		P.EndWindows = int64(n)
@@ -627,6 +800,20 @@ type P70View struct {
 	Only     bool      `json:"only,omitempty"` // the row exists only from the paper records (an arm with no monitor code / records)
 	Model    string    `json:"model"`
 	Stale    bool      `json:"stale,omitempty"`
+	// a live arm (live now, or live in the session): its paper is its LIVE PERIOD's (the live windows of every live segment)
+	LivePer bool  `json:"live_period,omitempty"`
+	LiveT0  int64 `json:"live_t0,omitempty"` // its first and newest live window (this session)
+	LiveT1  int64 `json:"live_t1,omitempty"`
+	// Mixed: the engine's numbers mix log windows in (the arm was in log first, or between its live segments): paper, sigma,
+	// paper fills and windows above are the monitor's sums of the live windows; the engine's whole-run numbers are kept here
+	Mixed    bool    `json:"mixed,omitempty"`
+	Whole    float64 `json:"whole,omitempty"` // the whole run's paper (the engine's paper_sol: log + live windows)
+	HasWhole bool    `json:"has_whole,omitempty"`
+	WholeSig float64 `json:"whole_sigma,omitempty"`
+	WholeWin int64   `json:"whole_windows,omitempty"`
+	LogN     int64   `json:"log_windows,omitempty"` // the session's log windows of the arm, first and newest
+	LogT0    int64   `json:"log_t0,omitempty"`
+	LogT1    int64   `json:"log_t1,omitempty"`
 }
 
 func sha12(s string) string {
@@ -674,7 +861,7 @@ func (b *Board) paper70(A *Acc) {
 	}
 	if !x.Stale {
 		for _, k := range P.Order {
-			if v := b.p70View(k, A); v != nil && v.Mode == "live" && v.DriftOn {
+			if v := b.p70View(k, A, false); v != nil && v.Mode == "live" && v.DriftOn {
 				x.Drift = append(x.Drift, v.Name)
 			}
 		}
@@ -682,8 +869,9 @@ func (b *Board) paper70(A *Acc) {
 	b.P70 = x
 }
 
-// p70View: arm k's new paper (nil: none of its records).
-func (b *Board) p70View(k string, A *Acc) *P70View {
+// p70View: arm k's new paper (nil: none of its records). rowLive: the arm's row is live now (the control state / its fills),
+// which makes it a live arm before its first live window settles.
+func (b *Board) p70View(k string, A *Acc, rowLive bool) *P70View {
 	P := A.P70
 	if P == nil {
 		return nil
@@ -730,6 +918,7 @@ func (b *Board) p70View(k string, A *Acc) *P70View {
 			v.Model = P.ModelOK.Version
 		}
 	}
+	segPts := v.livePeriod(k, P, A, s, found, rowLive)
 	// the drift alarm now: the newest of the status entry's flag and the arm's paper_drift record
 	v.DriftOn = v.Drift
 	if d := P.Drift[k]; d != nil {
@@ -744,7 +933,10 @@ func (b *Board) p70View(k string, A *Acc) *P70View {
 	}
 	if !v.Unsupported() {
 		v.Pts = append([]Pt(nil), P.Series[k]...)
-		if s != nil && found && s.T > P.SessT0 && P.SessT0 > 0 {
+		if v.Mixed { // the chart's paper line: the live windows' (the status's series mixes the log windows in)
+			v.Pts = segPts
+		}
+		if s != nil && found && s.T > P.SessT0 && P.SessT0 > 0 && !v.Mixed {
 			if h := float64(s.T-P.SessT0) / 3600e9; h > 0.05 {
 				v.PerH = v.Paper / h
 			}
@@ -772,6 +964,49 @@ func (b *Board) p70View(k string, A *Acc) *P70View {
 	return v
 }
 
+// livePeriod: a live arm's paper over its live period (see LIVE PERIOD at the top). The segment is the status's snapshot (the
+// same instant as its live / bar), or this session's windows now when there is no status yet; the chart's points up to it.
+func (v *P70View) livePeriod(k string, P *P70Acc, A *Acc, s *P70Status, found, rowLive bool) []Pt {
+	if v.Unsupported() {
+		return nil
+	}
+	var G P70Seg
+	upTo := int64(math.MaxInt64)
+	switch {
+	case found:
+		G = s.Segs[k]
+		upTo = s.T
+	case P.Seg[k] != nil && P.Seg[k].Sess == A.Sess:
+		G = *P.Seg[k]
+	}
+	if !(v.Mode == "live" || G.N+G.Unsup > 0 || (rowLive && v.Mode != "dry")) {
+		return nil // a log arm (or a dry run's windows): the whole run, as the engine says
+	}
+	v.LivePer, v.LiveT0, v.LiveT1 = true, G.T0, G.T1
+	v.LogN, v.LogT0, v.LogT1 = G.LogN, G.LogT0, G.LogT1
+	if G.LogN == 0 && v.Mode == "live" {
+		return nil // live windows only: the engine's numbers are its live period already
+	}
+	v.Mixed = true
+	v.Whole, v.HasWhole, v.WholeSig, v.WholeWin = v.Paper, v.HasPaper, v.Sigma, v.Windows
+	if v.Mode != "live" { // the status still says log (no live window settled yet): no bar, too few windows to judge
+		v.Mode, v.Trust, v.Bar = "live", "wait", nil
+	}
+	v.Windows = G.N + G.Unsup
+	v.Paper, v.HasPaper = G.ENet, G.N > 0
+	v.Sigma, v.HasSigma = math.Sqrt(G.Sig2), G.N > 0
+	v.PFills, v.HasPFills = G.F, true
+	v.Would, v.HasWould = 0, false
+	v.PerH = 0
+	var pts []Pt
+	for _, p := range P.SegPts[k] {
+		if p.T <= upTo && (P.Seg[k] == nil || P.Seg[k].Sess == G.Sess) {
+			pts = append(pts, p)
+		}
+	}
+	return pts
+}
+
 func fmtS(x float64, d int) string {
 	return fmt.Sprintf("%+.*f", d, x)
 }
@@ -788,7 +1023,7 @@ func (b *Board) p70Rows(A *Acc, have map[string]bool) []ArmView {
 		if have[k] {
 			continue
 		}
-		v := b.p70View(k, A)
+		v := b.p70View(k, A, false)
 		if v == nil {
 			continue
 		}

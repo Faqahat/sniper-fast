@@ -4,8 +4,10 @@ shows T2's / RA's shadow paper next to live, selects an arm and enter opens its 
 selects / opens a trade's DETAIL / sorts / filters / finds a mint, c writes the mint as OSC 52, LOG is v1's Log tab,
 no mouse capture by default and M turns it on, ? shows the help, q quits (exit 0). Then the run list (--view): the list
 appears, Enter opens the selected run in dipmon v2, q comes back, q quits. Then dip70's new paper on the repo's SYNTHETIC
-fixture (internal/ui2/testdata/paper_live.jsonl, a copy): ARMS shows it by default, p the old paper, p again the new.
-    python3 tests/dipmon2_pty.py [--bin dipmon-v2] [--file RUN.jsonl] [--dir RUNS_DIR] [--paper FIXTURE | --paper off]"""
+fixture (internal/ui2/testdata/paper_live.jsonl, a copy): ARMS shows it by default, p the old paper, p again the new. Then the
+switch fixture (paper_switch.jsonl: arms switched from log to live): MC1's paper is its live period, the whole run on its card,
+PF1 / PF2 one row PF2.
+    python3 tests/dipmon2_pty.py [--bin dipmon-v2] [--file RUN.jsonl] [--dir RUNS_DIR] [--paper FIXTURE | --paper off] [--switch FIXTURE | --switch off]"""
 import argparse
 import os
 import shutil
@@ -33,6 +35,7 @@ def main():
     ap.add_argument("--dir", default=os.environ.get("DIPVIEW_DATA", "/home/it/sniper-data/runs/ams/runs"))
     ap.add_argument("--cache", default=os.environ.get("DIPMON2_CACHE", "off"))
     ap.add_argument("--paper", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "ui2", "testdata", "paper_live.jsonl"))
+    ap.add_argument("--switch", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal", "ui2", "testdata", "paper_switch.jsonl"))
     a = ap.parse_args()
     fails = []
 
@@ -146,6 +149,27 @@ def main():
             p.send("q", 0.3)
             st = p.wait(10)
             check(st == 0, "paper fixture: q quits (exit %s)" % st)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if a.switch != "off" and os.path.exists(a.switch):  # arms switched from log to live: their paper = the live period; PF1 / PF2 one row
+        tmp = tempfile.mkdtemp(prefix="dipmon2_pty_switch_")
+        try:
+            j = os.path.join(tmp, "dip_ams_r134.jsonl")
+            shutil.copyfile(a.switch, j)
+            old = 1796726460 - 7200
+            os.utime(j, (old, old))
+            p = Pty(a.bin, ["--file", j, "--usd", "60", "--no-usd", "--load-duty", "0", "--cache", "off", "--sound", "off", "--now", "1796726460"],
+                    rows=45, cols=150, env=env)
+            check(until(p, lambda s: "RUN P&L" in s and "paper v2" in s, 60), "switch fixture: loaded")
+            p.send("3", 0.6)
+            p.send("down", 0.3)
+            p.send("down", 0.3)
+            check(until(p, lambda s: "▸● MC1" in s and "PAPER · live period" in s and "whole   +0.4627" in s and "live arms: paper over their live period" in s
+                        and "+0.171 ✓" in s, 5), "switch fixture: MC1's paper = its live period, the whole run on its card")
+            check("● PF2 (P)" in p.text() and "PF1 (P)" not in p.text(), "switch fixture: PF1 / PF2 one row, PF2")
+            p.send("q", 0.3)
+            st = p.wait(10)
+            check(st == 0, "switch fixture: q quits (exit %s)" % st)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
     print("ALL PASS" if not fails else "FAILED: " + "; ".join(fails))

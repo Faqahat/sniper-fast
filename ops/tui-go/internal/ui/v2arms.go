@@ -299,11 +299,28 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	modes := m.g("● live  ◐ log  ○ off  ▲ held", "* live  o log  . off  ! held")
 	inTitle := ansi.StringWidth(" ARMS ")+ansi.StringWidth(" "+modes+"  "+legend+" ") <= w-4 && len(x.b.ArmViews) <= rows
 	free := rows - (len(ls) - 1)
-	if !inTitle && free >= 5 {
-		for len(ls) < rows-3 {
+	// above TOTAL when there is room: the footnote of a live arm's paper (when one had log windows: its paper here is its live
+	// period's, the whole run is on its card), then the type legend when it is not in the title (the footnote goes first when short)
+	var foot []string
+	if np {
+		for _, a := range x.b.ArmViews {
+			if a.P70 != nil && a.P70.Mixed {
+				foot = append(foot, t.Dim.Render(cut("live arms: paper over their live period", inner)))
+				break
+			}
+		}
+	}
+	if !inTitle {
+		foot = append(foot, t.Dim.Render(cut(legend, inner)))
+	}
+	for len(foot) > 0 && free < 4+len(foot) {
+		foot = foot[1:]
+	}
+	if len(foot) > 0 {
+		for len(ls) < rows-2-len(foot) {
 			ls = append(ls, "")
 		}
-		ls = append(ls, t.Dim.Render(cut(legend, inner)))
+		ls = append(ls, foot...)
 	}
 	// the overview of live and paper under the rows, when there is room
 	if free >= 4 {
@@ -442,8 +459,17 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		if p := a.P70; p != nil && p.Model != "" {
 			paperT = "PAPER " + m.g("·", "|") + " model " + p.Model
 		}
+		if p := a.P70; p != nil && p.Mixed { // a live arm that had log windows: its paper here is its live period's
+			paperT = "PAPER " + m.g("·", "|") + " live period"
+		}
 	case a.Shadow:
 		paperT = "PAPER " + m.g("·", "|") + " its shadow"
+	}
+	ptitle := func(pw int) string { // a live period's card: + the model when it is wide enough
+		if p := a.P70; np && p != nil && p.Mixed && p.Model != "" && ansi.StringWidth(paperT)+ansi.StringWidth(" · model "+p.Model)+6 <= pw {
+			return paperT + " " + m.g("·", "|") + " model " + p.Model
+		}
+		return paperT
 	}
 	if w >= 90 && hasHead {
 		hw := bw + 4
@@ -455,12 +481,12 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		liveC, paperC = x.liveCard(a, cw-4), pcard(a, pw-4)
 		cardH = max(cardH, len(liveC)+2, len(paperC)+2)
 		add(hcat(1, m.panel("", "", strings.Join(bl, "\n"), hw, cardH), m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, cardH),
-			m.panel(paperT, "", strings.Join(paperC, "\n"), pw, cardH)))
+			m.panel(ptitle(pw), "", strings.Join(paperC, "\n"), pw, cardH)))
 	} else {
 		cw := (w - 1) / 2
 		liveC, paperC = x.liveCard(a, cw-4), pcard(a, w-cw-1-4)
 		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
-			m.panel(paperT, "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
+			m.panel(ptitle(w-cw-1), "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
 	}
 	if np && a.P70 != nil && a.P70.Mode == "live" && !a.P70.Unsupported() { // the owner's bar and the drift alarm, cut to what fits
 		barL, right := x.p70BarLines(a.P70, w-4)
@@ -765,7 +791,11 @@ func (x *V2) armChart(a mon2.ArmView, w, h int) string {
 	switch {
 	case x.NewPaper():
 		if len(ppts) > 0 {
-			legend += violet.Render(m.g("┅", ":") + " paper (model " + a.P70.Model + ")")
+			if a.P70.Mixed {
+				legend += violet.Render(m.g("┅", ":") + " paper, live period (model " + a.P70.Model + ")")
+			} else {
+				legend += violet.Render(m.g("┅", ":") + " paper (model " + a.P70.Model + ")")
+			}
 		}
 	case len(a.PaperPts) > 0:
 		if a.Shadow {
@@ -996,6 +1026,8 @@ func (x *V2) trustGlyph(p *mon2.P70View) string {
 		return t.Bad.Render("!")
 	case "wait", "dry":
 		return t.Dim.Render(m.g("·", "."))
+	case "unverified": // PF2's paper reader (dip70a): not checked on a journal yet
+		return t.Dim.Render("?")
 	}
 	return " "
 }
@@ -1032,13 +1064,14 @@ func (x *V2) paperPts(a mon2.ArmView) []mon2.Pt {
 }
 
 var p70Notes = map[string]string{
-	"ok":       "live inside the owner's bar",
-	"drift":    "live outside the owner's bar",
-	"rough":    "log arm, its own landing: rough",
-	"borrowed": "no own landing: pooled library",
-	"out":      "live outside the owner's bar (no drift alarm yet)",
-	"wait":     "live, too few windows to judge yet",
-	"dry":      "a dry run's / a replay's windows: no live outcome",
+	"ok":         "live inside the owner's bar",
+	"drift":      "live outside the owner's bar",
+	"rough":      "log arm, its own landing: rough",
+	"borrowed":   "no own landing: pooled library",
+	"out":        "live outside the owner's bar (no drift alarm yet)",
+	"wait":       "live, too few windows to judge yet",
+	"dry":        "a dry run's / a replay's windows: no live outcome",
+	"unverified": "PF2's paper reader: built from the code, not yet checked on a journal",
 }
 
 // paper70Card: the PAPER card in the new paper (the engine's paper_status entry of the arm: the common shape).
@@ -1105,6 +1138,22 @@ func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
 		}
 		out = append(out, m.kv("fills", lw, t.Val.Render(core.IC(p.Fills))+t.Lbl.Render(" live · ")+violet.Render(pf)+t.Lbl.Render(" paper")))
 		out = append(out, m.kv("windows", lw, t.Val.Render(core.IC(p.Windows))+t.Lbl.Render(" · "+core.IC(p.Pairs)+" paired")))
+		if p.Mixed { // the lines above are its live period; the whole run (log windows too) stays visible
+			ws := t.Dim.Render(m.g("—", "-"))
+			if p.HasWhole {
+				ws = pmoney(p.Whole, 4) + t.Lbl.Render(" "+m.g("◎", "SOL"))
+			}
+			out = append(out, m.kv("whole", lw, ws+t.Lbl.Render(" incl. log")))
+			// when: the first and newest window of each mode (an arm that went live -> log -> live: the ranges overlap)
+			lg := "log " + core.IC(p.LogN) + " windows"
+			if p.LogT0 > 0 {
+				lg = "log " + x.t12Range(p.LogT0, p.LogT1) + " " + m.g("·", "|") + " " + core.IC(p.LogN) + " windows"
+			}
+			out = append(out, t.Dim.Render(cut(lg, max(10, iw))))
+			if p.LiveT0 > 0 {
+				out = append(out, t.Dim.Render(cut("live "+x.t12Range(p.LiveT0, p.LiveT1), max(10, iw))))
+			}
+		}
 	} else {
 		wf := m.g("—", "-")
 		if p.HasWould {
@@ -1145,6 +1194,18 @@ func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
 		out = append(out, wrap("from before the restart (no status since)", 2, t.Warn)...)
 	}
 	return out
+}
+
+// t12Range: "7:41–8:45 PM" (one AM / PM when both share it), "11:50 AM–12:10 PM".
+func (x *V2) t12Range(a, b int64) string {
+	sa, sb := core.T12(float64(a), false), core.T12(float64(b), false)
+	if sa == sb {
+		return sa
+	}
+	if len(sa) > 3 && len(sb) > 3 && sa[len(sa)-3:] == sb[len(sb)-3:] {
+		sa = sa[:len(sa)-3]
+	}
+	return sa + x.m.g("–", "-") + sb
 }
 
 // p70BarLines: a live arm's owner's bar (each line ok / FAIL with its numbers) and the drift alarm; the panel's right note.

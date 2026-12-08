@@ -7,7 +7,8 @@
 #   list/      the run list (dipview2) over the local AMS copies (RUNS, a directory of the journals) and its --list text
 #   sch/       dip69 SCH on the repo's SYNTHETIC fixtures (internal/ui2/testdata/sch_log.jsonl / sch_live.jsonl as runs 127 / 128):
 #              ARMS with SCH selected (log, live) at 150x45 120x40 80x30 50x30, NOW at 150x45
-#   paper/     dip70's NEW paper on the repo's SYNTHETIC fixtures (internal/ui2/testdata/paper_live.jsonl / paper_log.jsonl as runs 130 / 131):
+#   paper/     dip70's NEW paper on the repo's SYNTHETIC fixtures (internal/ui2/testdata/paper_live.jsonl / paper_log.jsonl as runs 130 / 131;
+#              paper_switch.jsonl as run 134: MC1 / PF2 switched from log to live, their paper = the live period):
 #              ARMS with T2 (new paper; +old: after p, the old paper), RA, ZZ9 (from the common shape), LR1 (unsupported), MH1 at
 #              150x45 120x40 80x30 50x30, NOW at 150x45
 # OUT=dir (default screens/v2), CACHE=dir|off (the runs' checkpoints; a list cache there gives NOW its "normal"),
@@ -57,7 +58,7 @@ for f in log:127:1796710860 live:128:1796714460; do
   rm -f "$j"
 done
 mkdir -p "$OUT/paper"
-for f in live:130:1796727660:t2,t2+old,rearm log:131:1796724060:zz9,lr1,mh1,t2; do
+for f in live:130:1796727660:t2,t2+old,rearm log:131:1796724060:zz9,lr1,mh1,t2 switch:134:1796726460:mc1,pf2,t2; do
   name=${f%%:*}; rest=${f#*:}; run=${rest%%:*}; rest=${rest#*:}; now=${rest%%:*}; arms=${rest#*:}
   j="$OUT/paper/dip_ams_r$run.jsonl"
   cp "internal/ui2/testdata/paper_$name.jsonl" "$j"

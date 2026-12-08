@@ -1,0 +1,30 @@
+    ams · run 134 · dip19     ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+TRADES all  (59)                         44W  +0.5714   o sort  f filter  / find
+       ▼time typ mint      P&L SOL      USD     total exit  d→land client
+▸ 3:37:45 PM PF2 KC6Kkz   +0.0208    +$1.24   +0.6901 time-        Harmonic
+  3:36:20 PM MC1 enH7b4   +0.0004    +$0.02   +0.6673 time-        Harmonic
+  3:34:20 PM MC1 ZbcWKH   +0.0035    +$0.21   +0.6649 time-        Harmonic
+  3:32:45 PM PF2 fDqaWu   +0.0039    +$0.23   +0.6595 time-        Harmonic
+  3:32:20 PM MC1 cmxerf   -0.0021    -$0.13   +0.6535 time-        Harmonic
+  3:30:30 PM T2  wKWFit   +0.0195    +$1.17   +0.6537 time-        Harmonic
+  3:30:20 PM MC1 RXgUpu   +0.0052    +$0.31   +0.6321 time-        Harmonic
+  3:30:15 PM PF2 dbMad4   +0.0499    +$2.98   +0.6248 time-        Harmonic
+  3:29:20 PM MC1 r9nbaX   +0.0042    +$0.25   +0.5730 time-        Harmonic
+  3:28:20 PM MC1 i1EAHH   -0.0008    -$0.05   +0.5667 time-        Harmonic
+  3:27:45 PM PF2 YaNpaT   -0.0415    -$2.48   +0.5656 time-        Harmonic
+  3:26:20 PM MC1 xrqsV5   +0.0028    +$0.17   +0.6050 time-        Harmonic
+  3:25:15 PM PF2 NRzRhn   +0.0688    +$4.11   +0.6002 time-        Harmonic
+  3:24:20 PM MC1 BEkqyw   -0.0028    -$0.16   +0.5294 time-        Harmonic
+╭─ DETAIL ─────────────────────────────────────────────── enter: full details ─╮
+│ KC6Kkzdv  ·  PF2 · +0.021 ◎   Dec 8, 3:37:45 PM                              │
+│ why      landed 53 tx behind                                                 │
+│ setup    whale 3LWF3XPB 7% dumped 3.10 ◎ · dip 11%                           │
+│ our buy  0.05 ◎ · in the send slot · 53 tx behind · speedlanding ·           │
+│          HarmonicAgave                                                       │
+│ result   +0.0208 ◎ (+41.5%) · exit time-ms                                   │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort    KC6Kkzdv: landed 53 tx be…  ♪ off  1s

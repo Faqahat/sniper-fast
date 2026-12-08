@@ -15,6 +15,7 @@ const (
 	paperLiveNow  = 1796727660.0 // 8 Dec 2026 4:01 PM PKT: the live fixture's last status + 1 min
 	paperDriftNow = 1796725100.0 // 3:18 PM: the live fixture cut before the alarm went off
 	paperLogNow   = 1796724060.0 // 3:01 PM: the log fixture's last status + 1 min
+	paperSwNow    = 1796726460.0 // 3:41 PM: the switch fixture's (log -> live arms) last status + 1 min
 )
 
 // paperDriftFx: the live fixture up to (without) the paper_drift record that turns T2's alarm off
@@ -49,6 +50,8 @@ func TestPaperScreensGolden(t *testing.T) {
 		{"paper-live", "testdata/paper_live.jsonl", "130", paperLiveNow, [][3]string{{"3-arms", "2", "arm:t2"}, {"3-arms-old", "2", "arm:t2+old"}, {"3-arms-ra", "2", "arm:rearm"}}},
 		{"paper-drift", paperDriftFx(t), "132", paperDriftNow, [][3]string{{"3-arms", "2", "arm:t2"}, {"1-now", "0", ""}}},
 		{"paper-log", "testdata/paper_log.jsonl", "131", paperLogNow, [][3]string{{"3-arms-zz9", "2", "arm:zz9"}, {"3-arms-lr1", "2", "arm:lr1"}, {"3-arms-mh1", "2", "arm:mh1"}}},
+		{"paper-switch", "testdata/paper_switch.jsonl", "134", paperSwNow, [][3]string{{"3-arms-mc1", "2", "arm:mc1"}, {"3-arms-pf2", "2", "arm:pf2"}, {"2-trades", "1", ""},
+			{"1-now", "0", ""}}},
 	}
 	for _, r := range runs {
 		ctx, L, o := schLoaded(t, r.src, r.num, r.now)
@@ -169,6 +172,45 @@ func TestPaperArmsContent(t *testing.T) {
 	}
 	if a := RenderScreen(ctx, L, o, 150, 45, 2, "arm:t2", false); !strings.Contains(a, "not judged yet: needs 10 windows with a crossing (6 so far)") {
 		t.Error("T2 with 6 windows: the bar is judged")
+	}
+}
+
+// arms switched from log to live mid-run (the switch fixture): the list's paper of a live arm = its live period (MC1 +0.171, not
+// the engine's whole-run +0.463), its trust from the bar on that period (✓), the card: the live period's numbers, the whole run and
+// when the log / live windows were; the footnote; PF1 / PF2 one row PF2 (its trades PF2 on TRADES and NOW)
+func TestPaperLivePeriodContent(t *testing.T) {
+	ctx, L, o := schLoaded(t, "testdata/paper_switch.jsonl", "134", paperSwNow)
+	s := RenderScreen(ctx, L, o, 150, 45, 2, "arm:mc1", false)
+	for _, want := range []string{"▸● MC1 (P)       +0.161    +0.171 ✓", "PAPER · live period · model v2", "paper   +0.1711 ± 0.0856 ◎", "live    +0.1613 ◎ paired",
+		"fills   29 live · 28.9 paper", "windows 60 · 60 paired", "whole   +0.4627 ◎ incl. log", "log 2:00–2:39 PM · 80 windows", "live 2:40–3:39 PM",
+		"trust   ✓ ok", "✓ inside · 60 windows", "total  ✓ ok   paper − live +0.010 ◎ ≤ 0.150", "live arms: paper over their live period",
+		"┅ paper, live period (model v2)", "● PF2 (P)       +0.415    +0.435 ?", "◐ paper  0 arms    +0.000"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("ARMS (MC1) lacks %q", want)
+		}
+	}
+	for _, gone := range []string{"+0.463 ✓", "+0.463 ", "PF1 (P)", "◐ MC1"} {
+		if strings.Contains(s, gone) {
+			t.Errorf("ARMS (MC1) shows %q", gone)
+		}
+	}
+	p := RenderScreen(ctx, L, o, 150, 45, 2, "arm:pf2", false)
+	for _, want := range []string{"▸● PF2 (P)", "PF2 · payer first · pre-send", "whole   +0.5509 ◎ incl. log", "log 2:00–3:09 PM · 60 windows", "live 2:30–3:39 PM",
+		"trust   ? unverified", "PF2's paper reader", "send base"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("ARMS (PF2) lacks %q", want)
+		}
+	}
+	for _, tab := range []int{0, 1} { // NOW and TRADES: PF1's trades read PF2
+		x := RenderScreen(ctx, L, o, 200, 50, tab, "", false)
+		if !strings.Contains(x, "PF2") || regexp.MustCompile(`\bPF1\b`).MatchString(x) {
+			t.Errorf("tab %d: PF1 shown, or no PF2", tab)
+		}
+	}
+	// the T2-and-RA fixture (live windows only): no footnote, no "live period" card (the engine's numbers)
+	ctx, L, o = schLoaded(t, "testdata/paper_live.jsonl", "130", paperLiveNow)
+	if a := RenderScreen(ctx, L, o, 150, 45, 2, "arm:t2", false); strings.Contains(a, "live period") || strings.Contains(a, "whole ") {
+		t.Error("T2 (live windows only) shows a live period")
 	}
 }
 

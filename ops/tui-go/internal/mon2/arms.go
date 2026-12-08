@@ -137,7 +137,7 @@ func (A *Acc) paperFeed(e string, line []byte) bool {
 				v, fill = c.Pnl[1]-o.TryCost, true
 			}
 		}
-		A.paperOf(k).add(o.T, o.Mint, v, fill, o.Result)
+		A.paperOf(armCanon(k)).add(o.T, o.Mint, v, fill, o.Result)
 		return true
 	case e == "presend_live_mh1":
 		var o struct {
@@ -271,7 +271,7 @@ func (A *Acc) paperFeed(e string, line []byte) bool {
 				v, fill = c.Pnl[1], true
 			}
 		}
-		A.paperOf("pf1").add(t, o.Mint, v, fill, "")
+		A.paperOf(armCanon("pf1")).add(t, o.Mint, v, fill, "") // PF2's row (one row for PF1 / PF2)
 		return true
 	}
 	return false
@@ -372,7 +372,7 @@ var armLines = map[string]string{
 	"bt1": "busy token: buys dips on heavily traded tokens", "bt2": "busy token (looser holder rule): buys dips on heavily traded tokens",
 	"predl7": "pre-dump: buys ahead of a listed wallet's expected dump", "pd7v4": "pre-dump v4: the value-list variant of PD7",
 	"pd7v6": "pre-dump v6: the stricter value-list variant of PD7", "wf1": "wallet follow: copies listed wallets' buys",
-	"pf1": "payer first: buys a new token's first dump by a known payer", "pf2": "payer first, stage 2 of PF1",
+	"pf2": "payer first: buys a new token's first dump by a known payer (PF1's engine path; PF2 = its lean send profile)",
 	"mc1": "copies MCMC5fP2's dump-rebound trades", "crowdexit": "the crowd-exit verdict on our fills", "mh3": "FRA: one cheap copy after another wallet's Mayhem dump",
 	"sch": "buys inside a ledger wallet's scheduled dump window (its clock)",
 	"gdp": "GRAD-DUMP pre-sent: limit tries on the new pool from its first trade, before the fleet's sell (paper only)",
@@ -506,7 +506,7 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 			av.Budgets = regBudgets(v)
 		}
 		av.Stage = armStage(a.Key, v)
-		av.P70 = b.p70View(a.Key, A)
+		av.P70 = b.p70View(a.Key, A, a.Mode == "LIVE" || a.Mode == "PROBE")
 		if av.LiveN == 0 && av.PaperN == 0 && !a.HasPaper && !a.HasLive && av.P70 == nil {
 			av.Empty = "no records yet: it starts logging after the next restart with its key on"
 		}
@@ -699,8 +699,17 @@ func armSetup(k string, v *core.View) string {
 			continue
 		}
 		if sz := jf(s, "size"); sz > 0 {
-			return core.F(sz/lamF, 3) + " ◎ paper size"
+			out := core.F(sz/lamF, 3) + " ◎ paper size"
+			if k == "pf2" {
+				if p := pfProfile(v); p != "" {
+					out += " · " + p
+				}
+			}
+			return out
 		}
+	}
+	if k == "pf2" {
+		return pfProfile(v)
 	}
 	if k == "mh1" {
 		if s := sec(v, "mh1_live"); s != nil {
@@ -708,6 +717,42 @@ func armSetup(k string, v *core.View) string {
 		}
 	}
 	return ""
+}
+
+// pfProfile: PF2's send profile now ("send pf1e20", "send base"; "" = no SEND PROFILES block): the pf1 entry of the send
+// assignments (v1's send63 block: the status line's "arms ..." part, else the control file's send_pf1 / send_pf1_ab).
+func pfProfile(v *core.View) string {
+	s := sec(v, "send63")
+	if s == nil {
+		return ""
+	}
+	return pfAssign(jstr(s, "assign"))
+}
+
+// pfAssign: the pf1 entry of a send assignments text ("send pf1e20"; "send base" when pf1 is not in it).
+func pfAssign(as string) string {
+	depth, from := 0, 0
+	var parts []string
+	for i := 0; i < len(as); i++ { // "pf1 pf1e20, t2 lean12" / "pf1 A/B [pf1_base, lean12], ...": split on ", " outside brackets
+		switch as[i] {
+		case '[':
+			depth++
+		case ']':
+			depth--
+		case ',':
+			if depth == 0 {
+				parts = append(parts, strings.TrimSpace(as[from:i]))
+				from = i + 1
+			}
+		}
+	}
+	parts = append(parts, strings.TrimSpace(as[from:]))
+	for _, p := range parts {
+		if strings.HasPrefix(p, "pf1 ") {
+			return "send " + strings.TrimSpace(strings.TrimPrefix(p, "pf1 "))
+		}
+	}
+	return "send base"
 }
 
 // armBudgets: the arm's limits (used of cap).

@@ -161,7 +161,7 @@ func (m *Model) tradeCells(tr *core.Trade, cols []tcol) ([]string, []lipgloss.St
 	typ := "REG"
 	tyS := t.Val
 	if tr.Kind == "PS" {
-		typ, tyS = core.KindTag(tr), t.Acc // T2 / RA / PD7 / a later kind
+		typ, tyS = m.kindTag(tr), t.Acc // T2 / RA / PD7 / a later kind (v2: PF1 reads PF2)
 	}
 	var cells []string
 	var sts []lipgloss.Style

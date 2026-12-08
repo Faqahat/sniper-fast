@@ -11,6 +11,13 @@ paper_drift), the owner's bar as sniper-dip70 src/paper_win.rs bar() computes it
                     presend_live_mh1 paper records too), HM1 (rough, 3 blocked windows), ZZ9 (kind "zz9": an arm no monitor has code
                     for), LR1 (unsupported; its OLD lr1_decision / lr1_paper records too) and GD (unsupported, 2 windows); dropped 2 from
                     +30 min; a refused paper_model (v3, sha mismatch) at +40 min (v2 stays in use)
+  paper_switch.jsonl 100 min, arms switched from log to live mid-run (the owner's r128 case, 8 Dec): T2 live all along (a window every
+                    10 min: its numbers stay the engine's); MC1 in LOG 0-40 min (80 would-windows, a big paper) then LIVE 40-100 min
+                    (live records "kind": "mc1", 60 windows: live close to their paper); PF1 / PF2 = ONE arm: PF1 log 0-30 min (kind
+                    "pf1"), live on the lean profile 30-55 (dip70a names those windows "pf2"; the live records' kind stays "pf1"),
+                    back to log 55-70 (kind "pf1"), live again 70-100 (two live segments). paper_status as the engine writes it
+                    (src/paper_online.rs status(): ONE paper_sol over the log AND the live windows, live_sol and the bar over the
+                    paired live windows only, the mode sticks at live, PF2's trust "unverified")
     python3 make_paper_fixture.py [DIR]      (--timeline: print T2's bar per status)"""
 import json
 import math
@@ -391,11 +398,91 @@ def log_fixture(d):
     g.write(os.path.join(d, "paper_log.jsonl"))
 
 
+# ------------------------------------------------------------------------------------------------------------- paper_switch.jsonl
+
+def status_arm_engine(name, kind, wins, pairs, log_trust, live_trust=None):
+    """an arm's paper_status entry as src/paper_online.rs status() writes it: windows / paper_sol / sigma over BOTH its log and live
+    windows, would_fills = the log windows' f, paper_fills = the live windows' f, live_sol / fills / the bar over the paired live
+    windows (the bar once 10 of them had a crossing); the mode sticks at live once a live window settled"""
+    live_w = [w for w in wins if w.mode == "live"]
+    log_w = [w for w in wins if w.mode == "log"]
+    live = bool(live_w)
+    paper = sum(w.e_net for w in wins) / 1e9
+    sigma = math.sqrt(sum(w.sigma ** 2 for w in wins)) / 1e9
+    a = {"name": name, "kind": kind, "mode": "live" if live else "log", "windows": len(wins), "would_fills": round(sum(w.f for w in log_w), 4),
+         "fills": sum(1 for w in pairs if w.filled), "paper_fills": round(sum(w.f for w in live_w), 4), "paper_sol": round(paper, 6),
+         "sigma_sol": round(sigma, 6), "live_sol": round(sum(w.live for w in pairs) / 1e9, 6) if live else None, "paired": len(pairs),
+         "blocked": None, "saved_sol": None, "capped": 0, "landing": "borrowed:*", "bar": None, "drift": False}
+    if not live:
+        a["trust"] = log_trust
+        return a
+    bar, n_c, _ = bar_of(pairs) if pairs else (None, 0, None)
+    if bar is not None and n_c >= 10:
+        a["bar"] = bar
+    a["trust"] = "wait" if a["bar"] is None else ("ok" if a["bar"]["owner_ok"] else "out")
+    if live_trust:
+        a["trust"] = live_trust
+    return a
+
+
+def switch_fixture(d):
+    g = Gen(72)
+    run_start(g, False)
+    model_ok(g, T0 + 2 * 10**9)
+    wins = []
+    for i in range(10):  # T2: live all along, a window every 10 min
+        t = T0 + 30 * 10**9 + i * 600 * 10**9
+        W = make_live_win(g, "t2", "T2", 1 + i, t, i * 2, lambda i, c: 1.0)
+        live_records(g, W, None, 6, 850000000, 839_506_172, 100 + i, "speedlanding-ps", "HarmonicAgave")
+        wins.append(W)
+    for i in range(80):  # MC1 log 0-40 min: a would-window every 30 s, a big paper
+        W = log_win(g, "mc1", "MC1", T0 + 10 * 10**9 + i * 30 * 10**9, 0.4, 30e6, 12e6)
+        wins.append(W)
+    for i in range(60):  # MC1 live 40-100 min: a window a minute, live close to its paper
+        t = T0 + 2400 * 10**9 + 20 * 10**9 + i * 60 * 10**9
+        W = make_live_win(g, "mc1", "MC1", 1000 + i, t, i, lambda i, c: 1.0)
+        W.cond = None if W.cond is None else W.cond * 0.25  # MC1's live windows: a quarter of T2's money per fill
+        if W.cond is not None:
+            W.e_net = W.f * W.cond - (1 - W.f) * BILL
+            if W.filled:
+                W.live = int(W.cond * W.f * max(0.02, g.rnd.gauss(1.0, 0.08)))
+        live_records(g, W, "mc1", 3, 250000000, 246_913_580, 300 + i, "speedlanding-ps", "HarmonicAgave")
+        wins.append(W)
+    seg = [(0, 1800, "log"), (1800, 3300, "live"), (3300, 4200, "log"), (4200, 6000, "live")]  # PF1 log, PF2 live, PF1 log, PF2 live
+    n = 0
+    for lo, hi, mode in seg:
+        for t in range(lo + 15, hi, 45 if mode == "log" else 75):
+            tt = T0 + t * 10**9
+            if mode == "log":
+                W = log_win(g, "pf1", "PF1", tt, 0.3, 18e6, 10e6)
+            else:
+                W = make_live_win(g, "pf2", "PF2", 2000 + n, tt, n, lambda i, c: 1.0)
+                live_records(g, W, "pf1", 2, 50000000, 49_382_716, 500 + n, "speedlanding-ps", "HarmonicAgave")  # the live records' kind: "pf1"
+                n += 1
+            wins.append(W)
+    for W in wins:
+        paper_window(g, W)
+        if W.mode == "live":
+            paper_pair(g, W)
+    for m in range(1, 101):
+        t = T0 + m * 60 * 10**9
+        arms = []
+        for kind, name, lt, vt in (("t2", "T2", "rough", None), ("mc1", "MC1", "borrowed", None), ("pf1", "PF1", "borrowed", None), ("pf2", "PF2", "borrowed", "unverified")):
+            st = [w for w in wins if w.arm == kind and w.settle_t <= t]
+            if not st:
+                continue
+            pr = [w for w in wins if w.arm == kind and w.mode == "live" and w.pair_t <= t]
+            arms.append(status_arm_engine(name, kind, st, pr, lt, vt))
+        status(g, t, arms, queue=(m * 3) % 7)
+    g.write(os.path.join(d, "paper_switch.jsonl"))
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     d = args[0] if args else os.path.dirname(os.path.abspath(__file__))
     live_fixture(d, "--timeline" in sys.argv)
     log_fixture(d)
+    switch_fixture(d)
 
 
 if __name__ == "__main__":

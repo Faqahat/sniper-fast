@@ -1439,7 +1439,7 @@ func (m *Model) scrDetail(w, bh int, tr *core.Trade) string {
 		if tr.Rearm { // dip26
 			title = "RE-ARM FILL"
 		} else if tr.PSKind != "" { // dip52: PD7 / a later arm kind
-			title = core.KindName(tr.PSKind) + " FILL"
+			title = m.kindTag(tr) + " FILL"
 		}
 	}
 	title += "  " + core.T12Date(float64(tr.T), true) + " PKT"

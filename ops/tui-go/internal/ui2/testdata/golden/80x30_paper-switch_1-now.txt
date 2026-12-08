@@ -1,0 +1,30 @@
+    ams · run 134 · dip19     ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+ ▄  █▀█   █▀▀ █▀█ █▀█        RUN P&L
+▀█▀ █ █   █▀█ ▀▀█ █ █        per hour  +0.4165 SOL  +$24.90
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL   split     T2 +0.1137  other +0.5763
+ ▄  █ █ ▄█    ▀▀█ █▀▀        ATH       +0.690 SOL  $41.26 · 3:37 PM
+▀█▀ ▀▀█  █    █▀▀ █▀█        Low       +0.009 SOL  $0.52 · 2:00 PM
+      ▀ ▀▀▀ ▀ ▀▀▀ ▀▀▀  USD
+● NO END RECORD   2:00 PM → ? PKT  (planned)
+kill sw. 1.190 away   lock 1.000 away
+THIS RUN · AMS r134  profit +0.7565 SOL  $45.23   loss -0.1851 SOL  $11.07
+buy 59 / sell 0   fees -0.002 · rent +0.120 → net +0.6900
+pre-send 59 fills · 44 W 75% · avg +0.0097   windows 0 now · 10 armed
+● PF2  21f 16W +0.415  ·  ● MC1  29f 21W +0.161
+NEEDS YOU ▲ none
+Run P&L over time (SOL) ──────────────────────────────────────────── now +0.690
+  +0.69┤                                                          ⣀⣀⣀⠔⠒⠤⠤⠒⠊⠉⠉⠉⠉⠉
+       │                                    ⣀⣀⣀⠤⠤⠤⠤⠔⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠊⠉⠉
+      0┼⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠤⠒⠒⠒⠒⠒⠒⠉⠉⠉⠉⠉⠉⠉┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        2:00 PM              2:33 PM                3:06 PM              3:39 PM
+LAST TRADES ───────────────────────────────────────────────────────────────────
+       time typ mint      P&L SOL      USD     total exit  d→land client
+ 3:37:45 PM PF2 KC6Kkz   +0.0208    +$1.24   +0.6901 time-        Harmonic
+ 3:36:20 PM MC1 enH7b4   +0.0004    +$0.02   +0.6673 time-        Harmonic
+ 3:34:20 PM MC1 ZbcWKH   +0.0035    +$0.21   +0.6649 time-        Harmonic
+ 3:32:45 PM PF2 fDqaWu   +0.0039    +$0.23   +0.6595 time-        Harmonic
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

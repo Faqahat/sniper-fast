@@ -39,7 +39,8 @@ func TestArmTypes(t *testing.T) {
 			t.Errorf("ArmTypeWord(%q) = %q, want %q", ty, got, w)
 		}
 	}
-	for k, w := range map[string]string{"gd": "GD-R", "gdp": "GD-P", "reg": "REGULAR", "lc": "LC1", "rearm": "RA", "devx": "DX1", "predl7": "PD7"} {
+	for k, w := range map[string]string{"gd": "GD-R", "gdp": "GD-P", "reg": "REGULAR", "lc": "LC1", "rearm": "RA", "devx": "DX1", "predl7": "PD7",
+		"pf1": "PF2", "pf2": "PF2"} {
 		if got := armName(k); got != w {
 			t.Errorf("armName(%s) = %s, want %s", k, got, w)
 		}
@@ -48,6 +49,18 @@ func TestArmTypes(t *testing.T) {
 		if k == "crowdexit" {
 			t.Error("CROWDEXIT (a filter) is in the arm order")
 		}
+		if k == "pf1" {
+			t.Error("PF1 in the arm order: PF1 / PF2 are one row, PF2")
+		}
+	}
+	// PF1 / PF2: one row (owner 8 Dec ~10:10 PM PKT), its control key "pf1", the trade tag PF1 reads PF2
+	for k, w := range map[string]string{"pf1": "pf2", "pf2": "pf2", "mc1": "mc1", "t2": "t2", "": ""} {
+		if got := armCanon(k); got != w {
+			t.Errorf("armCanon(%q) = %q, want %q", k, got, w)
+		}
+	}
+	if ctlKey("pf2") != "pf1" || tagAlias("PF1") != "PF2" || tagAlias("MC1") != "MC1" || armDesc["pf1"] != "" || armDesc["pf2"] == "" || armLines["pf2"] == "" {
+		t.Error("PF2's control key / tag / desc")
 	}
 }
 

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r134              +0.6900 SOL
+  1   2 TRADES   3   4   5   6           paper v2
+TRADES all  (59)                      44W  +0.5714
+       ▼time ty mint      P&L SOL     USD exit
+▸ 3:37:45 PM    KC6Kkz   +0.0208   +$1.24 time
+  3:36:20 PM    enH7b4   +0.0004   +$0.02 time
+  3:34:20 PM    ZbcWKH   +0.0035   +$0.21 time
+  3:32:45 PM    fDqaWu   +0.0039   +$0.23 time
+  3:32:20 PM    cmxerf   -0.0021   -$0.13 time
+  3:30:30 PM T2 wKWFit   +0.0195   +$1.17 time
+  3:30:20 PM    RXgUpu   +0.0052   +$0.31 time
+  3:30:15 PM    dbMad4   +0.0499   +$2.98 time
+  3:29:20 PM    r9nbaX   +0.0042   +$0.25 time
+  3:28:20 PM    i1EAHH   -0.0008   -$0.05 time
+  3:27:45 PM    YaNpaT   -0.0415   -$2.48 time
+  3:26:20 PM    xrqsV5   +0.0028   +$0.17 time
+  3:25:15 PM    NRzRhn   +0.0688   +$4.11 time
+  3:24:20 PM    BEkqyw   -0.0028   -$0.16 time
+  3:24:00 PM    mmwy2A   +0.0180   +$1.08 time
+  3:22:45 PM    MMaTYv   +0.0192   +$1.15 time
+╭─ DETAIL ───────────────── enter: full details ─╮
+│ KC6Kkzdv  ·  PF2 · +0.021 ◎   Dec 8, 3:37:45 … │
+│ why      landed 53 tx behind                   │
+│ setup    whale 3LWF3XPB 7% dumped 3.10 ◎ ·     │
+│          dip 11%                               │
+│ our buy  0.05 ◎ · in the send slot · 53 tx     │
+│          behind · speedlanding ·               │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select           KC6Kkzdv: lande…  ♪ off  1s

@@ -85,7 +85,7 @@ func (m *Model) sortVal(tr *core.Trade, key string) (float64, string, bool) {
 	case "time":
 		return float64(tr.T), "", true
 	case "type": // T2 / RA (dip26 re-arm) / REG
-		return 0, kindTag(tr), true
+		return 0, m.kindTag(tr), true
 	case "mint":
 		return 0, strings.ToLower(tr.Mint), tr.Mint != ""
 	case "size":

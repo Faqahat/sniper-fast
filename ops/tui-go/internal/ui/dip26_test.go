@@ -146,7 +146,7 @@ func TestDip26ResizeKeysSort(t *testing.T) {
 	seen := map[string]bool{}
 	last := ""
 	for _, tr := range tl {
-		tag := kindTag(tr)
+		tag := m2.kindTag(tr)
 		if tag != last && seen[tag] {
 			t.Fatalf("type sort: %s rows not together", tag)
 		}

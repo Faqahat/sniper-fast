@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r134              +0.6900 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────── ● live  ◐ log  ○ off  ▲ held ─╮
+│    arm             live     paper    money     │
+│  ● T2 (P)        +0.114    +0.121 ✓  ⣠⠤⠼⠙⠋⠙⠋ ▲ │
+│  ● PF2 (P)       +0.415    +0.435 ?  ⣀⣀⣀⡤⠤⠴⠋ ▲ │
+│ ▸● MC1 (P)       +0.161    +0.171 ✓  ⣀⣀⣀⡴⠒⠚⠉ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ MC1 · mcmc-copy · pre-send ────────── ● LIVE ─╮
+│ copies MCMC5fP2's dump-rebound trades          │
+│ since Dec 8, 2:40 PM                           │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · live period ─╮
+│ fills   29  21 W · … │ │ paper   +0.1711 ± 0.… │
+│ win     72%          │ │ live    +0.1613 ◎ pa… │
+│ net     +0.1613 ◎  … │ │ fills   29 live · 28… │
+│ avg     +0.006 / -0… │ │ windows 60 · 60 pair… │
+│ realized + rent -    │ │ whole   +0.4627 ◎ in… │
+│ failed tries         │ │ log 2:00–2:39 PM · 8… │
+│                      │ │ live 2:40–3:39 PM     │
+│                      │ │ trust   ✓ ok · landi… │
+│                      │ │ live inside the       │
+│                      │ │ owner's bar           │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ PAPER · OWNER'S BAR ── ✓ inside · 60 windows ─╮
+│ total  ✓ ok   paper − live +0.010 ◎ ≤ 0.150 o… │
+│ sign   ✓ ok   same sign 100% ≥ 85% (ideal 90%… │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

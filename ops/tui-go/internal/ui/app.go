@@ -72,6 +72,7 @@ type Model struct {
 	w, h  int
 
 	// data
+	tagAlias    map[string]string // a trade type tag as shown (dipmon v2: "PF1" -> "PF2"; v1: none)
 	view        *core.View
 	loading     bool
 	loadTotal   int64
@@ -556,7 +557,7 @@ func (m *Model) bellFor(evs []core.Event) tea.Cmd {
 			n++
 		}
 		if m.opt.Notify && (ev.Pnl >= bigTrade || ev.Pnl <= -bigTrade) && !m.muted && m.sound != "off" {
-			notes = append(notes, fmt.Sprintf("REWIND %s %s %s SOL", kindTag(ev.Trade), core.Short(ev.Trade.Mint, 6), core.SolS(ev.Pnl)))
+			notes = append(notes, fmt.Sprintf("REWIND %s %s %s SOL", m.kindTag(ev.Trade), core.Short(ev.Trade.Mint, 6), core.SolS(ev.Pnl)))
 		}
 	}
 	var cmds []tea.Cmd
@@ -605,8 +606,12 @@ func (m *Model) ring(now time.Time, covered int) tea.Cmd {
 	return tea.Raw("\a")
 }
 
-func kindTag(tr *core.Trade) string {
-	return core.KindTag(tr) // REG / T2 / RA / PD7 / a later kind
+func (m *Model) kindTag(tr *core.Trade) string {
+	s := core.KindTag(tr) // REG / T2 / RA / PD7 / a later kind
+	if a, ok := m.tagAlias[s]; ok {
+		return a
+	}
+	return s
 }
 
 // ------------------------------------------------------------------------------------------------- keys

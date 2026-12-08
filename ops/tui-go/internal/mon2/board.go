@@ -303,12 +303,34 @@ func (b *Board) market() {
 
 // armOrder: the arms' order on ARMS (before live / paper sort them). CROWDEXIT is a filter, not an arm: the FILTERS tab shows it
 // (same records), ARMS no more. "reg" = the regular (M2) buys (regular.go), "lc" = dip71's LEADCOPY, "gdp" = dip70a's GD-P (paper only).
-var armOrder = []string{"t2", "rearm", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf1", "pf2",
+// "pf2" = PF1 and PF2 as ONE row named PF2 (owner 8 Dec ~10:10 PM PKT: "Keep the PF2 references"; armCanon).
+var armOrder = []string{"t2", "rearm", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf2",
 	"mc1", "lc", "reg", "mh3"}
+
+// armCanon: the ARMS row an engine arm kind counts under. PF1 and PF2 are one arm (PF2 = PF1's engine path on the lean profile: the
+// control keys stay "pf1*", the records' kind "pf1", the lines "PF1 ...", a lean_only window's "PF2 WINDOW END"; dip70a's paper
+// names a lean window "pf2", every other one "pf1"): the owner wants ONE row named PF2, fed by both kinds (an old run whose PF1 ran on
+// base shows under PF2 too). Every other kind is its own row.
+func armCanon(k string) string {
+	if k == "pf1" {
+		return "pf2"
+	}
+	return k
+}
+
+// TagAlias: v1's trade type tags as dipmon v2 shows them (TRADES' type column, NOW's last trades: "PF1" reads "PF2"; armCanon).
+var TagAlias = map[string]string{"PF1": "PF2"}
+
+func tagAlias(s string) string {
+	if a, ok := TagAlias[s]; ok {
+		return a
+	}
+	return s
+}
 
 var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "gdp": "grad-dump pre-sent", "mh1": "mayhem", "lr1": "launch-rush", "devx": "dev exit",
 	"split": "split sell", "bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
-	"pf1": "payer first", "pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper",
+	"pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper",
 	"reg": "regular buy", "lc": "leadcopy"}
 
 // armType: each arm's type, read from the engine's source (never a guess: a kind not here shows "?").
@@ -336,8 +358,8 @@ var armType = map[string]string{
 	"pd7v4":  "P", // snipe_engine/ps62k.rs:2,21 the PD7 value-list arms: "a real PD7-style window"
 	"pd7v6":  "P", // ps62k.rs:2,21
 	"wf1":    "P", // snipe_engine/ps62_wf1.rs:14 "The main loop arms a pre-send window"; the try only in its armed slot, the guard decides
-	"pf1":    "P", // snipe_engine/ps63_pf1.rs:2 "A PRE-SEND ARM AT THE CREATE"
-	"pf2":    "P", // snipe_engine/ps63_pf1.rs:22; src/paper_arms.rs:157 "PF2 = a live PF1 window on a lean_only send profile"
+	"pf2":    "P", // PF1 + PF2, one row (armCanon): snipe_engine/ps63_pf1.rs:2 "A PRE-SEND ARM AT THE CREATE"; :22, src/paper_arms.rs:157 "PF2 = a live PF1 window on a lean_only send profile"
+	"pf1":    "P", // the engine's kind (its row is PF2's)
 	"mc1":    "P", // snipe_engine/ps68_mc1.rs:11 "a window = a live pre-send window on THE PF1 MACHINERY"
 	"lc":     "P", // /home/it/sniper-dip71 snipe_engine/ps71_lc.rs:2 "LEADCOPY (LC1), the LEADER BACK-RUN pre-send arm"; its sendctl.rs:67
 	"reg":    "R", // snipe_engine/regpaper.rs:5-11 a pick decided on the dump, sent (or paper-landed) after it; sendctl.rs:66
@@ -381,7 +403,7 @@ func armName(k string) string {
 		return "LR1"
 	case "mc1":
 		return "MC1"
-	case "pf2":
+	case "pf1", "pf2": // one row (armCanon)
 		return "PF2"
 	case "crowdexit":
 		return "CROWDEXIT"
@@ -408,6 +430,8 @@ func ctlKey(k string) string {
 		return "regular"
 	case "lc":
 		return "leadcopy"
+	case "pf2": // PF1 / PF2's control key stays "pf1" (pf1ctl.rs; no "pf2" key)
+		return "pf1"
 	}
 	return k
 }
@@ -486,8 +510,8 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			if a.Kind != "t2" && a.Kind != "rearm" && a.Fills == 0 && a.Sent == 0 && a.Net == 0 {
 				continue
 			}
-			r := get(a.Kind)
-			r.Fills, r.Wins, r.Live, r.HasLive = a.Fills, a.Wins, a.Net, true
+			r := get(armCanon(a.Kind)) // (PF1's kind "pf1" and a "pf2" add up on PF2's row)
+			r.Fills, r.Wins, r.Live, r.HasLive = r.Fills+a.Fills, r.Wins+a.Wins, r.Live+a.Net, true
 			if a.Fills > 0 || a.Sent > 0 {
 				r.Mode = "LIVE"
 			}
@@ -576,8 +600,8 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			r.PaperWhy = "row 20 at 0.35, net of the tries"
 		}
 	}
-	if s := sec(v, "pf1"); s != nil {
-		r := get("pf1")
+	if s := sec(v, "pf1"); s != nil { // PF1's block (its status line, budgets, paper rows): PF2's row
+		r := get("pf2")
 		r.Mode = modeMerge(r.Mode, jstr(s, "mode"))
 		r.Would, r.HasWould = int64(jf(s, "paper_row10_fills")), true
 		if jget(s, "paper_row10_sum", "1") != nil {
@@ -679,7 +703,11 @@ func (b *Board) arms(v *core.View, A *Acc) {
 		if rows[k] != nil {
 			continue
 		}
-		if m, ok := modes[k]; ok && normMode(m) == "OFF" {
+		ck := k
+		if k == "pf2" { // (its control key "pf1"; the other arms as before)
+			ck = ctlKey(k)
+		}
+		if m, ok := modes[ck]; ok && normMode(m) == "OFF" {
 			b.ArmsOff = append(b.ArmsOff, armName(k))
 		}
 	}
@@ -764,9 +792,9 @@ func (b *Board) trades(v *core.View, A *Acc) {
 		}
 		armKey := "reg"
 		if tr.Kind == "PS" {
-			armKey = core.TradeKind(tr)
+			armKey = armCanon(core.TradeKind(tr))
 		}
-		r := TradeRow{ID: tr.ID, T: tr.T, Kind: core.KindTag(tr), Arm: armKey, Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
+		r := TradeRow{ID: tr.ID, T: tr.T, Kind: tagAlias(core.KindTag(tr)), Arm: armKey, Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
 			Exit: core.ExitShort(tr.PExit, tr.PExit)}
 		r.Spend = tr.SolIn.Int()
 		if r.Spend <= 0 {

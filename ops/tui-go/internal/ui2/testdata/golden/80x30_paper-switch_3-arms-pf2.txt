@@ -1,0 +1,30 @@
+    ams · run 134 · dip19     ● NO END RECORD  ·  3:41:00 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+╭─ ARMS ─────────────── ● live  ◐ log  ○ off  ▲ held  P pre-send · R reactive ─╮
+│    arm             live     paper    money                                   │
+│  ● T2 (P)        +0.114    +0.121 ✓  ⣀⡤⠤⠤⠤⠼⠉⠓⠚⠉⠉⠓⠚⠉ ▲                        │
+│ ▸● PF2 (P)       +0.415    +0.435 ?  ⣀⣀⣀⣀⣀⣤⣠⠤⠤⠤⠤⠖⠚⠉ ▲                        │
+│  ● MC1 (P)       +0.161    +0.171 ✓  ⣀⣀⣀⣀⣀⣀⣠⠴⠒⠒⠒⠋⠉⠉ ▲                        │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ PF2 · payer first · pre-send ────────────────────────────────────── ● LIVE ─╮
+│ payer first: buys a new token's first dump by a known payer (PF1's engine p… │
+│ since Dec 8, 2:30 PM  ·  send base                                           │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER · live period · model v2 ─────╮
+│ fills   21  16 W · 5 L              │ │ paper   +0.4349 ± 0.0729 ◎           │
+│ win     76%                         │ │ live    +0.4151 ◎ paired             │
+│ net     +0.4151 ◎  +0.251/h         │ │ fills   21 live · 21.3 paper         │
+│ avg     +0.030 / -0.021             │ │ windows 44 · 44 paired               │
+│ realized + rent - failed tries      │ │ whole   +0.5509 ◎ incl. log          │
+│                                     │ │ log 2:00–3:09 PM · 60 windows        │
+│                                     │ │ live 2:30–3:39 PM                    │
+│                                     │ │ trust   ? unverified · landing borr… │
+│                                     │ │ PF2's paper reader: built from the   │
+│                                     │ │ code, not yet checked on a journal   │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+
+
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · p old paper · s money lines   ♪ off  1s
