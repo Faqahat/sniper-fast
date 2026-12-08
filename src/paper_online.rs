@@ -69,7 +69,7 @@ pub enum DryGuard {
     #[default]
     None,
     /// PD7 / SPLIT / DX1 / HM1: the holder's balance at the arm, the ceiling (odd try: amount <= ceiling; even: account closed)
-    Holder { holder: String, bal: u64, ceiling: u64, from_slot: u64 },
+    Holder { holder: String, bal: u64, ceiling: u64, from_slot: u64, from_idx: Option<i64> },
     /// WF1: the watched wallet must hold T (counted from the armed slot's start), the curve >= B
     Wf1 { wallet: String, t: u64, b: u64, from_slot: u64 },
 }
@@ -174,7 +174,8 @@ impl Online {
             "presend_live_arm" => {
                 let Some(w) = w else { return };
                 let ow = self.wins.entry((kind.clone(), w)).or_default();
-                ow.win.kind = kind.clone(); ow.win.w = Some(w); if ow.win.mint.is_none() { ow.win.mint = s(v, "mint"); }
+                // a T2 arm record carries its mint in its trigger
+                ow.win.kind = kind.clone(); ow.win.w = Some(w); if ow.win.mint.is_none() { ow.win.mint = s(v, "mint").or_else(|| v.get("trig").and_then(|t| s(t, "mint"))); }
                 ow.win.arm = Some(v.clone()); ow.opened = self.slot; ow.en_slot = u(v, "en_slot");
                 ow.dry = v.get("dry").and_then(|x| x.as_bool()).unwrap_or(false);
                 ow.lo = u(v, "arm_slot").or_else(|| v.get("trig").and_then(|t| u(t, "slot")));
@@ -296,7 +297,7 @@ impl Online {
                 let cap = v.get("window").and_then(|w| u(w, "last_slot")).unwrap_or(a + 20);
                 let bal = f(v, "holder_bal").unwrap_or(0.0) as u64;
                 let half = v.get("window").and_then(|w| f(w, "buy_at_holder")).unwrap_or(0.5);
-                let g = match s(v, "holder") { Some(h) => DryGuard::Holder { holder: h, bal, ceiling: (bal as f64 * half) as u64, from_slot: a }, None => DryGuard::None };
+                let g = match s(v, "holder") { Some(h) => DryGuard::Holder { holder: h, bal, ceiling: (bal as f64 * half) as u64, from_slot: a, from_idx: v.get("idx").and_then(|x| x.as_i64()) }, None => DryGuard::None };
                 if let Some(ix) = push(self, &kind, a + 1, cap, Lim::RatioSign(r), g, "presend_live_pd7_arm", u(v, "k"), u(v, "size"), true, Some((a, kind.clone()))) {
                     self.pd7_open.insert((kind, mint.clone(), a), ix);
                 }
@@ -323,7 +324,7 @@ impl Online {
                     _ => match (f(v, "limit"), f(v, "curve")) { (Some(l), Some(c)) if c > 0.0 => Lim::RatioSign((l / c) * (l / c)), _ => return },
                 };
                 let bal = f(v, "bag").or_else(|| f(v, "holder_before")).or_else(|| f(v, "bought")).unwrap_or(0.0) as u64;
-                let g = match (s(v, "holder").or_else(|| s(v, "wallet")), u(v, "ceiling")) { (Some(h), Some(c)) => DryGuard::Holder { holder: h, bal, ceiling: c, from_slot: a }, _ => DryGuard::None };
+                let g = match (s(v, "holder").or_else(|| s(v, "wallet")), u(v, "ceiling")) { (Some(h), Some(c)) => DryGuard::Holder { holder: h, bal, ceiling: c, from_slot: a, from_idx: v.get("idx").and_then(|x| x.as_i64()) }, _ => DryGuard::None };
                 if let Some(ix) = push(self, &kind, lo, hi, lim, g, "presend_live_holder_arm", u(v, "k"), u(v, "size"), true, Some((a, kind.clone()))) {
                     self.pd7_open.insert((kind, mint.clone(), a), ix);
                 }
@@ -502,13 +503,15 @@ impl Online {
         let wi = pw::win_input(&w, &cxs, false, &|_| false, &self.side(a));
         let g = match &d.guard {
             DryGuard::None => None,
-            DryGuard::Holder { holder, bal, ceiling, from_slot } => self.kix.get(holder).map(|u| (Some((*u, *bal, *ceiling)), None, *from_slot, 0, 0)),
-            DryGuard::Wf1 { wallet, t, b, from_slot } => Some((None, self.kix.get(wallet).copied(), *from_slot, *t, *b)),
+            // the holder's balance at the arm (its record's) moves with its trades AFTER the arm's trade (its index; none: from the next slot)
+            DryGuard::Holder { holder, bal, ceiling, from_slot, from_idx } => self.kix.get(holder).map(|u| (Some((*u, *bal, *ceiling)), None,
+                match from_idx { Some(i) => paper::pos(*from_slot, *i, 9), None => paper::pos(*from_slot + 1, 0, 0) }, 0, 0)),
+            DryGuard::Wf1 { wallet, t, b, from_slot } => Some((None, self.kix.get(wallet).copied(), paper::pos(*from_slot, 0, 0), *t, *b)),
         };
         let valid = |ix: usize, s: u64, i: i64| -> bool {
             let Some((h, wl, from, t, b)) = g else { return true };
-            let gd = TryGuard { holder: h.map(|(u, bal, c)| (u, bal, c, ix % 2 == 1)), holder_from: paper::pos(from, 0, 0), watched: wl.into_iter().collect(), wf1_t: t, wf1_b: b,
-                wf1_from: paper::pos(from, 0, 0), ..Default::default() };
+            let gd = TryGuard { holder: h.map(|(u, bal, c)| (u, bal, c, ix % 2 == 1)), holder_from: from, watched: wl.into_iter().collect(), wf1_t: t, wf1_b: b,
+                wf1_from: from, ..Default::default() };
             let sp = w.tries[ix].pos.map_or(0, |p| paper::pos(p.0, p.1, 9));
             // a WF1 guard without the watched wallet on the feed: no wallet can hold T -> every try fails at g1
             if matches!(d.guard, DryGuard::Wf1 { .. }) && wl.is_none() { return false; }

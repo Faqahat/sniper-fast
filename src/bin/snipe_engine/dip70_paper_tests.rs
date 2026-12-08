@@ -81,7 +81,7 @@ fn dip70_paper_dry_sender_never_sends() {
     let ctl = std::env::temp_dir().join(format!("dip70_ctl_{}.json", std::process::id()));
     std::fs::write(&ctl, format!(r#"{{"paper": "on", "paper_model": "{}"}}"#, model_path())).unwrap();
     let a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.85",
-        "--presend-live-ledger-control", &ctl.display().to_string()].iter().map(|s| s.to_string()).collect();
+        "--presend-live-wh-loss", "2:0.207", "--presend-live-wh-loss-mode", "sum", "--presend-live-ledger-control", &ctl.display().to_string()].iter().map(|s| s.to_string()).collect();
     let cfg = Cfg::from_argv(&a, &arbx::presend::Params { whale_pct: 101.0, ..Default::default() }, true, 1_000_000_000).unwrap().unwrap();
     let (mut p, _atx, orx) = PsLive::for_test(cfg, [0x5Au8; 32]);
     assert!(p.pp70.on(), "paper on from the control file");
