@@ -12,6 +12,33 @@ use std::io::{BufRead, Read, Write};
 pub const MAGIC: &[u8; 8] = b"PTAPE1\0\0";
 /// the pump program's TradeEvent log prefix in the tape's base64 event strings
 pub const TRADE_PREFIX: &str = "vdt/007mYe";
+/// dip70a GD: PumpSwap's BuyEvent / SellEvent prefixes (the 60 bits of base64 the 8-byte discriminators gd::EV_BUY / EV_SELL fix; decode checks all 8)
+pub const POOL_BUY_PREFIX: &str = "Z/RSHyz1d3";
+pub const POOL_SELL_PREFIX: &str = "Pi83CqUD3C";
+pub const WSOL: &str = "So11111111111111111111111111111111111111112";
+
+/// dip70a GD: a PumpSwap Buy / Sell event in a tape event string (None: another event)
+pub fn decode_pool(ev: &str) -> Option<crate::gd::PoolEv> {
+    use base64::Engine;
+    if !(ev.starts_with(POOL_BUY_PREFIX) || ev.starts_with(POOL_SELL_PREFIX)) { return None; }
+    let rw = base64::engine::general_purpose::STANDARD.decode(ev).ok()?;
+    match crate::gd::decode(&rw)? { crate::gd::Ev::Pool(e) => Some(e), _ => None }
+}
+/// dip70a GD: A POOL TRADE AS THE PAPER'S ROW: the pool's VIRTUAL curve right after it (vs = the real quote + V, vt = the base reserve:
+/// the constant product the program prices with, gd::PoolSt), the amounts that move it (a buy by the quote that entered the curve: an
+/// exact-in buy's effective input, an exact-out buy's quote; a sell by its base) and V (read back from the event, else the pool's last).
+/// The paper core then prices our buy / sell on it as on the bonding curve, with 1.25 % a side = the pool's fee at these pools' size
+/// (125 bps MEASURED on GD's graduations; the event's own bps is in `fee_bps`)
+pub fn pool_row(e: &crate::gd::PoolEv, prev_vq: u64) -> (u64, u64, u64, u64, u64) {
+    let st = crate::gd::PoolSt::after(e, prev_vq);
+    let sol = if e.buy && e.exact_in() { e.user_quote } else { e.quote };
+    (sol, e.base, st.quote.saturating_add(st.vq), st.base, st.vq)
+}
+/// the base mint of a tape line's pool trade (its one non-WSOL mint)
+pub fn pool_mint(d: &serde_json::Value) -> Option<String> {
+    let ms: Vec<&str> = d["mints"].as_array()?.iter().filter_map(|x| x.as_str()).filter(|m| *m != WSOL).collect();
+    (ms.len() == 1).then(|| ms[0].to_string())
+}
 
 #[derive(Default, Debug)]
 pub struct Tape {
@@ -129,6 +156,11 @@ pub fn tape_days(root: &str) -> Vec<(String, u64, u64)> {
 /// THE EXTRACTION: every successful pump curve trade of `win`'s mints inside each mint's slot range, from the tape days overlapping them.
 /// `log`: progress lines
 pub fn extract(root: &str, win: &HashMap<String, (u64, u64)>, scratch: &str, log: &mut dyn FnMut(String)) -> Result<Tape, String> {
+    extract2(root, win, &HashSet::new(), scratch, log)
+}
+/// dip70a: `extract` + the PumpSwap pool trades of `pools`' mints (GD's graduations) as rows on the pool's virtual curve (`pool_row`)
+pub fn extract2(root: &str, win: &HashMap<String, (u64, u64)>, pools: &HashSet<String>, scratch: &str, log: &mut dyn FnMut(String)) -> Result<Tape, String> {
+    let mut vq: HashMap<[u8; 32], u64> = HashMap::new();
     let mut t = Tape::default();
     if win.is_empty() { return Ok(t); }
     let (lo_all, hi_all) = (win.values().map(|x| x.0).min().unwrap(), win.values().map(|x| x.1).max().unwrap());
@@ -156,8 +188,20 @@ pub fn extract(root: &str, win: &HashMap<String, (u64, u64)>, scratch: &str, log
                 let sig = d["sig"].as_str().unwrap_or("");
                 let s8 = sig8_of(sig);
                 let mut j = 0i64;
+                let pm = if pools.is_empty() { None } else { pool_mint(&d).filter(|m| pools.contains(m)) };
                 for x in d["ev"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                     let Some(x) = x.as_str() else { continue };
+                    if let (Some(m), Some(pe)) = (pm.as_ref(), decode_pool(x)) {
+                        let (sol, tok, vs, vt, v) = pool_row(&pe, vq.get(&pe.pool).copied().unwrap_or(crate::gd::DEFAULT_VQ));
+                        vq.insert(pe.pool, v);
+                        if win.get(m).is_some_and(|w| w.0 <= s && s <= w.1) {
+                            let ui = t.key(&bs58::encode(pe.user).into_string());
+                            t.key(m);
+                            t.by.entry(m.clone()).or_default().push(s, i as i64, j, pe.buy, sol, tok, vs, vt, false, ui, 0, s8);
+                        }
+                        j += 1;
+                        continue;
+                    }
                     if !x.starts_with(TRADE_PREFIX) { continue; }
                     let Some(e) = decode_trade(x) else { continue };
                     let ok = win.get(&e.mint).is_some_and(|w| w.0 <= s && s <= w.1);
@@ -199,6 +243,70 @@ mod tests {
         assert_eq!(e.user, "3ekX3FqtR6yhohn3MGhnMQFX4R9mpeVAjNonbnzhgUNn");
         assert!(e.vs > 0 && e.vt > 0 && e.tok > 0 && e.sol > 0);
         assert!(decode_trade("G3KpTd7rY3YN").is_none());
+    }
+    #[test]
+    fn dip70a_pool_rows_price_the_real_pool_trades() {
+        // the dip67 fixture's real pool (7xeTJSZN..'s canonical pool, its first 450 slots): every trade predicted from the PREVIOUS row of the
+        // paper's tape (the virtual curve vs = Q + V, vt = B) with the paper core's own curve maths (1.25 % a side): the fleet's pool sells
+        // ("his pool sells reproduced"), every sell, every exact-in buy. Where the pool charged 125 bps the prediction is exact (kappa 1.0000);
+        // this pool charged 120 bps on most trades: the paper's 1.25 % is then 0.05 point per side conservative (kappa ~1.0005 on sells)
+        use crate::gd::DEFAULT_VQ;
+        let fx: serde_json::Value = serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/dip67/pool_fixture.json")).unwrap()).unwrap();
+        let fleet = crate::gd::FLEET;
+        let (mut prev, mut v): (Option<(u64, u64)>, u64) = (None, DEFAULT_VQ);
+        // per (fee bps 125 or not): (real, paper, n) for fleet sells, all sells, exact-in buys
+        let mut acc: std::collections::BTreeMap<(&str, bool), (f64, f64, u64)> = Default::default();
+        let mut bps: std::collections::BTreeMap<u64, u64> = Default::default();
+        for d in fx["tape"].as_array().unwrap() {
+            if d["ok"] != true { continue; }
+            for x in d["ev"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+                let Some(e) = x.as_str().and_then(decode_pool) else { continue };
+                if bs58::encode(e.pool).into_string() != "A9WLF4eLopk5Cv9P41LgcrznMEgHKqicbsBiTSgyHPXt" { continue; }
+                if let Some((vs, vt)) = prev.filter(|_| e.fee_bps() > 0) {
+                    let f125 = e.fee_bps() == 125;
+                    let mut add = |k: &'static str, r: f64, p: f64| { let a = acc.entry((k, f125)).or_default(); a.0 += r; a.1 += p; a.2 += 1; };
+                    if !e.buy {
+                        // what the seller got (after the pool's fee) vs the paper's sell of the same base on the row before
+                        let p = crate::paper::sell_net(vs as i128, vt as i128, e.base as i128).0 as f64;
+                        add("sells", e.user_quote as f64, p);
+                        if fleet.contains(&bs58::encode(e.user).into_string().as_str()) { add("fleet_sells", e.user_quote as f64, p); }
+                    } else if e.exact_in() {
+                        let (_, tok) = crate::paper::buy_tokens(vs as i128, vt as i128, e.quote as i128);
+                        add("buys", e.base as f64, tok as f64);
+                    }
+                }
+                *bps.entry(e.fee_bps()).or_default() += 1;
+                let (_, _, vs, vt, nv) = pool_row(&e, v);
+                v = nv; prev = Some((vs, vt));
+            }
+        }
+        let k = |name: &str, f: bool| acc.get(&(name, f)).map_or((f64::NAN, 0), |a| (a.0 / a.1, a.2));
+        eprintln!("dip70a pool rows (fee bps {bps:?}): at 125 bps: sells {:?} buys {:?} fleet sells {:?}; at 120 bps: sells {:?} buys {:?} fleet sells {:?}",
+            k("sells", true), k("buys", true), k("fleet_sells", true), k("sells", false), k("buys", false), k("fleet_sells", false));
+        let (ks, ns) = k("sells", true);
+        assert!(ns >= 10 && (ks - 1.0).abs() < 1e-5, "125 bps sells {ns} kappa {ks}");
+        let (kb, nb) = k("buys", true);
+        assert!(nb >= 10 && (kb - 1.0).abs() < 1e-5, "125 bps buys {nb} kappa {kb}");
+        for f in [true, false] { let (kf, nf) = k("fleet_sells", f); if nf > 0 { assert!((kf - 1.0).abs() < 1e-3, "fleet sells {nf} kappa {kf}"); } }
+        let ((k2, n2), (k3, n3)) = (k("sells", false), k("buys", false));
+        assert!(n2 > 100 && k2 > 1.0 && k2 - 1.0 < 1e-3, "120 bps sells {n2} kappa {k2}");
+        assert!(n3 > 100 && (k3 - 1.0).abs() < 1e-3, "120 bps buys {n3} kappa {k3}");
+    }
+    #[test]
+    fn dip70a_decodes_a_tape_pool_event() {
+        // r127's GD trigger 1: ssssswdk's first pool sell on 3fvgG9Bj..'s pool (slot 478824170, the record's pre / post states)
+        let line = include_str!("../testdata/dip70a/gd_his_sell_line.json");
+        let d: serde_json::Value = serde_json::from_str(line).unwrap();
+        let ev = d["ev"].as_array().unwrap().iter().filter_map(|x| x.as_str()).find_map(decode_pool).unwrap();
+        assert!(!ev.buy);
+        assert_eq!(bs58::encode(ev.user).into_string(), "ssssswdk4RR8HqkE3uwUWzDbd6mXFTTPjcXBKNzQ57E");
+        assert_eq!(bs58::encode(ev.pool).into_string(), "91SDVCznvURB1W7RGd6BnUw8HNTMSFA88YpouPgFWR7k");
+        assert_eq!(pool_mint(&d).as_deref(), Some("3fvgG9Bjd8FeoRh9TgAoZbMCZQbuuXtZkDeTwE6rjS4u"));
+        // gd_trigger's pre {base 210851030408896, quote 65829011088, vq 17570007047} and post {base 214126783204662, quote 64553412007}
+        assert_eq!((ev.pool_base, ev.pool_quote), (210_851_030_408_896, 65_829_011_088));
+        let (_, tok, vs, vt, v) = pool_row(&ev, crate::gd::DEFAULT_VQ);
+        assert_eq!((tok, vt, vs - v), (3_275_752_795_766, 214_126_783_204_662, 64_553_412_007));
+        assert!((v as i64 - 17_570_007_047).abs() <= 2, "V {v}");
     }
     #[test]
     fn cache_round_trip() {

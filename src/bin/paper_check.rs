@@ -390,7 +390,7 @@ fn drycmp(a: &[String]) {
         let lo = w.tries.iter().filter_map(|x| x.slot).min().unwrap();
         let hi = w.tries.iter().filter_map(|x| x.slot).max().unwrap();
         let dw = DryWin { id: 1, kind: w.kind.clone(), mint: w.mint.clone().unwrap(), lo, hi, k, lim: Lim::Drop(drop), dl: 1, size: w.tries[0].spend.unwrap_or(0), fee: 5_110, tip: 100_000,
-            guard: DryGuard::None, src: "cmp", open: false, key: None };
+            guard: DryGuard::None, src: "cmp", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None };
         let dt = dry_tries(d, &dw, &|s| (s * SLOT_NS, SLOT_NS), true);
         nw += 1;
         // the paper of the window on live's tries and on the dry sender's (dead lanes off in both: the schedule alone)

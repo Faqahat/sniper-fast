@@ -2,7 +2,7 @@
 //! fol0.8 / strict haircut). Read-only on its inputs; it never builds or sends a transaction, no RPC, no keys.
 //!
 //!   paper_replay journal --journal J.jsonl --model M.json (--tape T.ptape | --tapes /data/tapes/collect [--tape-out T.ptape]) [--out O.jsonl]
-//!                        [--md S.md] [--include-dry]
+//!                        [--md S.md] [--include-dry] [--no-budgets (dip70a: log arms' run budgets off, a diagnostic)]
 //!       A RUN'S OWN DECISIONS: every window of every arm the journal recorded -> the engine's paper code (paper_online: live windows on
 //!       their own tries, log arms' would-windows on the DRY SENDER with the arms' live caps / one-position rules) -> paper_window /
 //!       paper_pair records + the per-arm status (the engine's common shape). The tape: a PTAPE1 cache, or extracted from the recorder's
@@ -26,6 +26,8 @@ fn need(a: &[String], k: &str) -> String { arg(a, k).unwrap_or_else(|| { eprintl
 pub fn evs() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = pw::EVS.to_vec();
     v.extend(["presend_live_mh1", "presend_live_wf1_trig", "presend_live_bt_win", "presend_sch_would_arm", "lr1_decision", "gd_arm", "gd_trigger"]);
+    // dip70a: MC1 / PF1 / PF2 (the ledger-mode records carry the run's keys; send_profiles the lean_only profiles)
+    v.extend(["mc1_arm", "mc1_window_end", "mc1_paper", "pf1_decision", "presend_live_ledger_mode", "send_profiles", "gd_grad", "gd_paper"]);
     for k in ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"] {
         v.push(Box::leak(format!("presend_live_{k}_arm").into_boxed_str()));
         v.push(Box::leak(format!("presend_live_{k}_result").into_boxed_str()));
@@ -57,15 +59,22 @@ fn journal(a: &[String]) {
             // the windows' mints and slot ranges (- 400 / + 260 slots, the study's x2_tape ranges)
             let mut win: HashMap<String, (u64, u64)> = HashMap::new();
             for (_, v) in &recs {
-                let (Some(m), Some(s)) = (v.get("mint").and_then(|x| x.as_str()), ["slot", "arm_slot", "first_slot", "en_slot", "last_slot"].iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()))) else { continue };
+                // (dip70a: a PF1 decision that is not a would-arm opens no window: its mint is not needed)
+                if v.get("ev").and_then(|x| x.as_str()) == Some("pf1_decision") && v.get("would_arm").and_then(|x| x.as_bool()) != Some(true) { continue; }
+                let (Some(m), Some(s)) = (v.get("mint").and_then(|x| x.as_str()), ["slot", "arm_slot", "first_slot", "en_slot", "last_slot", "lo", "fire_slot"].iter().find_map(|k| v.get(*k).and_then(|x| x.as_u64()))) else { continue };
                 let e = win.entry(m.to_string()).or_insert((s, s));
                 e.0 = e.0.min(s); e.1 = e.1.max(s);
+                // dip70a: an MC1 window's last slot; a PF1 decision's window cap (create + 200 at most)
+                if let Some(h) = v.get("hi").and_then(|x| x.as_u64()) { e.1 = e.1.max(h); }
+                if v.get("ev").and_then(|x| x.as_str()) == Some("pf1_decision") { e.1 = e.1.max(s + 200); }
             }
             for v in win.values_mut() { v.0 = v.0.saturating_sub(400); v.1 += 260; }
             let root = arg(a, "--tapes").unwrap_or_else(|| "/data/tapes/collect".into());
             let scratch = arg(a, "--scratch").unwrap_or_else(|| ".".into());
             eprintln!("extracting {} mints from {root} ...", win.len());
-            let t = paper_tape::extract(&root, &win, &scratch, &mut |l| eprintln!("  {l}")).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+            // dip70a: GD's graduations' mints also get their PumpSwap pool trades (GD-P)
+            let pools: std::collections::HashSet<String> = recs.iter().filter(|(_, v)| v.get("ev").and_then(|x| x.as_str()) == Some("gd_grad")).filter_map(|(_, v)| v.get("mint").and_then(|x| x.as_str()).map(String::from)).collect();
+            let t = paper_tape::extract2(&root, &win, &pools, &scratch, &mut |l| eprintln!("  {l}")).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
             if let Some(o) = arg(a, "--tape-out") { t.write(&o).unwrap(); eprintln!("tape cache -> {o}"); }
             t
         }
@@ -74,7 +83,7 @@ fn journal(a: &[String]) {
     tape.set_ours(&ours);
     eprintln!("{} records, {} windows (live), tape {} mints / {} rows, ours {:?} ({:.1} s)", recs.len(), run.wins.len(), tape.by.len(), tape.rows(), ours, t0.elapsed().as_secs_f64());
     let mut o = Online::new(OnlineCfg { ours: ours.iter().cloned().collect(), include_dry_tries: a.iter().any(|x| x == "--include-dry"), keep_slots: u64::MAX / 4, lane_keep_ns: u64::MAX,
-        synth_clock: true, ..Default::default() });
+        synth_clock: true, no_budgets: a.iter().any(|x| x == "--no-budgets"), ..Default::default() });
     let t1 = std::time::Instant::now();
     for (mint, d) in &tape.by {
         for k in 0..d.len() {

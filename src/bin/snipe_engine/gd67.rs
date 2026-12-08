@@ -441,6 +441,9 @@ impl PsLive {
         let pos: gd::Pos = (x.slot, x.idx as u32);
         let mut outs = Vec::new();
         let mut guards: Vec<Pk> = Vec::new();
+        // dip70a PAPER: the followed pools' trades for the paper thread (nothing while paper is off: one relaxed load)
+        let paper = super::ps70_paper::on();
+        let mut ptr: Vec<(Pk, Pk, bool, u64, u64, u64, u64)> = Vec::new();
         for raw in &x.evs {
             let Some(ev) = gd::decode(raw) else { continue };
             let core = self.gd67.core.as_mut().unwrap();
@@ -451,11 +454,16 @@ impl PsLive {
                 }
                 gd::Ev::Pool(e) => {
                     outs.extend(core.pool_event(pos, &x.sig, &e));
+                    if paper { if let Some(g) = core.grads.get(&e.pool) {
+                        let sol = if e.buy && e.exact_in() { e.user_quote } else { e.quote };
+                        ptr.push((g.mint, e.user, e.buy, sol, e.base, g.st.quote.saturating_add(g.st.vq), g.st.base));
+                    } }
                     if self.gd67.pos.contains_key(&e.pool) { guards.push(e.pool); }
                 }
             }
         }
         self.gd67_keep();
+        if paper { super::ps70_paper::pool_trades(x.slot, x.idx, x.t, ptr); }
         if !outs.is_empty() { self.gd67_outs(outs, x.t); }
         for pl in guards { self.gd67_guard(&pl, slot_now); }
     }

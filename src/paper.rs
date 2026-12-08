@@ -285,6 +285,9 @@ pub struct WinIn {
     /// the landing group (the cell's arm key) and, when different, the sell set's group
     pub group: String, pub sell_group: Option<String>,
     pub spend: u64, pub tries: Vec<TryIn>, pub cs: Vec<CrossIn>,
+    /// dip70a: each try's own spend by its index in the window's try list (LimIn.ix): MC1's tiers (try n takes tier n mod 3); None = `spend`
+    /// for every try (every other arm: unchanged)
+    pub spends: Option<Vec<u64>>,
     /// the buy's tx fee + tip (mean over the tries in flight at C)
     pub buy_cost: f64,
     /// a timer N slots longer than the sell set's (a borrowed set): its sells N slots later
@@ -295,7 +298,7 @@ pub struct WinIn {
     pub horizon: u64,
 }
 impl Default for WinIn {
-    fn default() -> WinIn { WinIn { group: "t2".into(), sell_group: None, spend: 0, tries: Vec::new(), cs: Vec::new(), buy_cost: 110_500.0, sell_shift: 0, tpsl: None, horizon: 2 } }
+    fn default() -> WinIn { WinIn { group: "t2".into(), sell_group: None, spend: 0, spends: None, tries: Vec::new(), cs: Vec::new(), buy_cost: 110_500.0, sell_shift: 0, tpsl: None, horizon: 2 } }
 }
 
 /// the paper of one window: expected values over the model's paths (lamports)
@@ -353,8 +356,8 @@ fn argmin_abs(ag: &[f64], age: f64) -> usize {
 /// the prototype)
 pub type TryValid<'a> = &'a dyn Fn(usize, u64, i64) -> bool;
 
-/// one library pattern on one crossing -> (slot, idx, position, state) of the first pattern try that fills
-fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option<TryValid>) -> Option<(u64, i64, i64, (i128, i128))> {
+/// one library pattern on one crossing -> (slot, idx, position, state, the try's index) of the first pattern try that fills
+fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option<TryValid>) -> Option<(u64, i64, i64, (i128, i128), usize)> {
     let (cs, ci) = (xp.x.s, xp.x.i);
     for e in pat {
         let ag = if e.pre { xp.apre.as_ref() } else { xp.apost.as_ref() };
@@ -367,7 +370,7 @@ fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option
         let p = pos(s, i, 0);
         let Some(st) = cv.state_before(p) else { continue };
         if let Some(v) = valid { if !v(l.ix, s, i) { continue; } }   // the arm's guard asserts (holder floors, ...)
-        if ratio(st) <= l.lim * (1.0 + 1e-12) { return Some((s, i, p, st)); }
+        if ratio(st) <= l.lim * (1.0 + 1e-12) { return Some((s, i, p, st, l.ix)); }
     }
     None
 }
@@ -400,7 +403,7 @@ pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Op
     if n == 0 { return out; }
     let sells = model.sell_set(win.sell_group.as_deref().unwrap_or(group)).or_else(|| model.sell_set("*")).unwrap_or(&[]);
     let sell_cost = model.sell_cost_of(group) as f64;
-    let spend = win.spend as i128;
+    let spend0 = win.spend as i128;
     // the tries in signing order (pos, then fee: the prototype's sorted tuples) and their running fee sum
     let mut tf: Vec<(i64, u64)> = win.tries.iter().map(|t| (pos(t.s, t.i, 9), t.fee)).collect();
     tf.sort();
@@ -417,7 +420,9 @@ pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Op
             filled = try_fill(cv, &lib[j % lib.len()], xp, model, valid);
             if let Some(f) = filled { fill_at.push((xp.x.s, xp.x.i, f.0, f.1)); break; }
         }
-        let Some((s, i, p, st)) = filled else { nets.push(-full_bill); bills.push(full_bill); isf.push(false); continue };
+        let Some((s, i, p, st, ix)) = filled else { nets.push(-full_bill); bills.push(full_bill); isf.push(false); continue };
+        // the filling try's own spend (MC1's tier); every other arm: the window's
+        let spend = win.spends.as_ref().and_then(|v| v.get(ix)).map_or(spend0, |x| *x as i128);
         let (sol_in, tok) = buy_tokens(st.0, st.1, spend);
         let k0 = cv.k_before(p);
         let nb_ = tpos.partition_point(|&x| x < p);

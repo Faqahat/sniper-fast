@@ -35,7 +35,11 @@ pub const QUEUE: usize = 1 << 17;
 pub fn wanted(ev: &str) -> bool {
     matches!(ev, "presend_live_arm" | "presend_attempt" | "presend_attempt_land" | "presend_live_disarm" | "presend_live_fill" | "presend_live_close"
         | "presend_live_realized" | "presend_live_exit" | "presend_live_ata_close" | "presend_live_mh1" | "presend_live_wf1_trig" | "presend_live_bt_win"
-        | "presend_sch_would_arm" | "lr1_decision" | "gd_arm" | "gd_trigger")
+        | "presend_sch_would_arm" | "lr1_decision" | "gd_arm" | "gd_trigger"
+        // dip70a: MC1 / PF1 / PF2's readers (their windows, their keys, the lean_only profiles)
+        | "mc1_arm" | "mc1_window_end" | "mc1_paper" | "pf1_decision" | "pf1_window_end" | "presend_live_ledger_mode" | "send_profiles"
+        // dip70a GD-P (its graduations) and GD's own paper rows (a cross-check)
+        | "gd_grad" | "gd_paper")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 
@@ -61,6 +65,13 @@ fn send(m: PIn) {
     if let Some(t) = TAP.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if t.try_send(m).is_err() { DROPPED.fetch_add(1, Ordering::Relaxed); }
     }
+}
+/// dip70a GD: the PumpSwap trades of GD's followed pools (GD's own stream: the executed feed is pump only) as rows on the pool's
+/// virtual curve (paper_tape::pool_row's shape: mint, user, buy, the quote / base that moved it, Q + V, B). Nothing while paper is off
+#[inline]
+pub fn pool_trades(slot: u64, idx: u64, t_rx: u64, tr: Vec<(Pk, Pk, bool, u64, u64, u64, u64)>) {
+    if !on() || tr.is_empty() { return; }
+    send(PIn::Trades { slot, idx, t_rx, tr });
 }
 /// THE WRITER'S TEE (ps-log thread, after the batch is written): the records paper reads, copied (one relaxed load while paper is off)
 #[inline]

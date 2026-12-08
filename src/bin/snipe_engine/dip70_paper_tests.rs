@@ -124,3 +124,76 @@ fn dip70_paper_dry_sender_never_sends() {
     assert!(p.take_cmds().iter().all(|c| !matches!(c, Cmd::Sell { .. } | Cmd::Close { .. })), "no chain work");
     assert!(fin["dip70_paper"]["arms"].as_array().unwrap().iter().any(|a| a["kind"] == "bt1" && a["mode"] == "log"), "the common status lists BT1: {}", fin["dip70_paper"]);
 }
+
+/// dip70a: MC1's, PF1's and GD-P's would-windows (their records as the engine writes them, GD's pool trades through `pool_trades`) settle
+/// on the dry sender as paper_window records, and nothing reaches the send path
+#[test]
+fn dip70a_paper_mc1_pf1_gdp_never_send() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = PAPER_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _g2 = rt.enter();
+    let ctl = std::env::temp_dir().join(format!("dip70a_ctl_{}.json", std::process::id()));
+    std::fs::write(&ctl, format!(r#"{{"paper": "on", "paper_model": "{}"}}"#, model_path())).unwrap();
+    let a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.85",
+        "--presend-live-wh-loss", "2:0.207", "--presend-live-wh-loss-mode", "sum", "--presend-live-ledger-control", &ctl.display().to_string()].iter().map(|s| s.to_string()).collect();
+    let cfg = Cfg::from_argv(&a, &arbx::presend::Params { whale_pct: 101.0, ..Default::default() }, true, 1_000_000_000).unwrap().unwrap();
+    let (mut p, _atx, orx) = PsLive::for_test(cfg, [0x5Au8; 32]);
+    assert!(p.pp70.on(), "paper on from the control file");
+    let (mint, pmint, gmint): (Pk, Pk, Pk) = ([0x31; 32], [0x32; 32], [0x33; 32]);
+    let creator: Pk = [0x66; 32];
+    let launch = |m: &Pk| -> Option<Launch> { Some(snipe_build::launch_from_target(*m, *m)) };
+    let (mut vs, mut vt) = (40_000_000_000u64, 800_000_000_000_000u64);
+    let (mut q, mut b) = (102_500_000_000u64, 206_900_000_000_000u64);
+    for s in 1000u64..1012 {
+        for (j, i) in [100u64, 400, 800].iter().enumerate() {
+            let buy = !(s == 1004 && j == 1);
+            let (sol, tok) = if buy { (200_000_000u64, vt - (vs as u128 * vt as u128 / (vs as u128 + 200_000_000)) as u64) } else { (0u64, 60_000_000_000_000u64) };
+            if buy { vs += sol; vt -= tok; } else { let so = (vs as u128 * tok as u128 / (vt as u128 + tok as u128)) as u64; vs -= so; vt += tok; }
+            // the same curve on MC1's and PF1's mints (PF1's creator sells at 1004 instead of the seller)
+            let user = |m: u8| if !buy && m == 0x32 { creator } else { [0x44 + j as u8; 32] };
+            let evs: Vec<TradeEvent> = [mint, pmint].iter().map(|m| TradeEvent { mint: *m, sol: if buy { sol } else { 1 }, tok, buy, user: user(m[0]), vsol: vs, vtok: vt, fbps: 95, cbps: 30 }).collect();
+            let x = arbx::feeds::ExecInfo { index: *i, fee: 5_000, ok: true, trades: evs, creates: Vec::new(), mayhem: false };
+            let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&s.to_be_bytes()); sig[8] = j as u8;
+            let ar = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: s * 400_000_000 + i * 300_000, t_decoded: s * 400_000_000 + i * 300_000, executed: Some(true),
+                tx: arbx::tx::Tx { sig, keys: vec![[0xC1; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            p.on_exec(&ar, &x, s, launch, &|_| false, None);
+            // GD's pool stream: the graduated mint's pool trades (rows on its virtual curve); a fleet sell at 1005
+            if s >= 1003 {
+                let sell = s == 1005 && j == 1;
+                let (qs, bt) = if sell { let t = 12_000_000_000_000u64; let so = (q as u128 * t as u128 / (b as u128 + t as u128)) as u64; q -= so; b += t; (so, t) }
+                    else { let qs = 20_000_000u64; let t = (b as u128 * qs as u128 / (q as u128 + qs as u128)) as u64; q += qs; b -= t; (qs, t) };
+                super::pool_trades(s, *i + 1, s * 400_000_000 + i * 300_000 + 1, vec![(gmint, [0x77; 32], !sell, qs, bt, q, b)]);
+            }
+        }
+        if s == 1002 {
+            p.rec(serde_json::json!({"ev": "mc1_arm", "name": "MC1", "mode": "log", "mint": b58(&mint), "cw": 1, "lo": 1003, "hi": 1006, "fire_slot": 1002, "overlap": null, "w": null}));
+            p.rec(serde_json::json!({"ev": "pf1_decision", "kind": "pf1", "mode": "log", "mint": b58(&pmint), "payer": b58(&[0x67; 32]), "creator": b58(&creator), "slot": 1001, "idx": 5,
+                "would_arm": true, "gate": null, "arm": false}));
+            p.rec(serde_json::json!({"ev": "gd_grad", "mint": b58(&gmint), "pool": b58(&[0x78; 32]), "slot": 1003, "mayhem": false, "src": "complete"}));
+        }
+        if s == 1005 { p.rec(serde_json::json!({"ev": "gd_trigger", "mint": b58(&gmint), "slot": 1005, "idx": 401, "pass": true, "mode": "log", "id": 1})); }
+        if s == 1007 { p.rec(serde_json::json!({"ev": "mc1_window_end", "name": "MC1", "mint": b58(&mint), "cw": 1, "lo": 1003, "hi": 1006, "fires": 1, "w": null})); }
+        p.tick(s, None);
+    }
+    let fin = p.finish(1200, None);
+    let recs: Vec<serde_json::Value> = orx.try_iter().filter_map(|o| o.rec()).collect();
+    let w = |arm: &str| recs.iter().find(|r| r["ev"] == "paper_window" && r["arm"] == arm).cloned();
+    let _ = std::fs::remove_file(&ctl);
+    let m = w("mc1").unwrap_or_else(|| panic!("an MC1 window: {recs:?}"));
+    assert_eq!((m["mode"].as_str(), m["src"].as_str(), m["tries"].as_u64(), m["window"].clone()), (Some("log"), Some("dry_sender"), Some(12 * 4), serde_json::json!([1003, 1006])));
+    assert_eq!(m["tiers"].as_array().map(|t| t.len()), Some(3));
+    let pf = w("pf1").unwrap_or_else(|| panic!("a PF1 window: {recs:?}"));
+    assert_eq!(pf["pf1"]["first_sell"][0], 1004, "the creator's first sell ends the window (+ after_sell 2)");
+    assert_eq!(pf["window"], serde_json::json!([1002, 1006]));
+    let g = w("gdp").unwrap_or_else(|| panic!("a GD-P window: {recs:?}"));
+    assert_eq!((g["window"].clone(), g["cut"].as_str()), (serde_json::json!([1003, 1006]), Some("his_sell")));
+    assert!(g["limit"].as_f64().is_some_and(|l| l > 0.0), "{g}");
+    // nothing reached the engine's send path
+    assert_eq!((p.sh.sent.load(Ordering::Relaxed), p.sh.dry.load(Ordering::Relaxed), p.sh.seq.load(Ordering::Relaxed)), (0, 0, 0), "no try built or sent");
+    assert!(p.atts.is_empty() && p.wins.is_empty(), "no attempt registered, no engine window");
+    assert!(!recs.iter().any(|r| r["ev"] == "presend_attempt"), "no presend_attempt record");
+    assert!(p.take_cmds().iter().all(|c| !matches!(c, Cmd::Sell { .. } | Cmd::Close { .. })), "no chain work");
+    let arms = fin["dip70_paper"]["arms"].as_array().unwrap();
+    for k in ["mc1", "pf1", "gdp"] { assert!(arms.iter().any(|a| a["kind"] == k && a["mode"] == "log"), "the common status lists {k}: {}", fin["dip70_paper"]); }
+}

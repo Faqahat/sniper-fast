@@ -54,3 +54,23 @@ live net = dipmon's: realized + rent back − the fees of the failed landed trie
 
 ## run_end
 `"dip70_paper": {"model":"v2","sha":"..","arms":[<the paper_status shape>],"windows":..,"settled":..,"dropped":..,"cpu_ms":..}`
+
+## dip70a — the readers for MC1, PF1 / PF2 and GD-P (paper only; nothing new when "paper" is off)
+New inputs the paper thread reads (the writer's tee, `ps70_paper::wanted`): `mc1_arm`, `mc1_window_end`, `mc1_paper`, `pf1_decision`,
+`pf1_window_end`, `presend_live_ledger_mode` (the run's MC1 / PF1 / GD keys), `send_profiles` (the lean_only profiles), `gd_grad`,
+`gd_paper`; and GD's own PumpSwap stream's trades on its followed pools (`ps70_paper::pool_trades`, rows on the pool's virtual curve
+vs = real quote + V, vt = base: `paper_tape::pool_row`).
+
+New fields of `paper_window` (log windows on the dry sender):
+- MC1: `"cw"` (MC1's window id), `"tiers": [[spend, price drop], ..]` (try n takes tier n mod 3), `"cut": "superseded"` (a T2 / re-arm arm
+  took the token), `"caps": {"weight": 0, "why": "overlap" | "max_windows" | "blocked_position" | "superseded"}` (the live arm would not
+  have armed it), `"arm_paper": {"dumps", "fills", "gross_sol"}` (MC1's own mc1_paper rows of that window: a cross-check, never summed),
+  `"e_gross"`.
+- PF1: `"pf1": {"create_slot", "first_sell": [slot, idx] | null, "after_sell"}`, `"e_gross"`.
+- GD-P: `"limit"` (the pool-open price x 0.97), `"cut": "his_sell"`, `"arm_paper": {"triggers", "pre_fills", "pre_x100_sol"}` (GD's own
+  "pre" row), `"e_gross"`; `"paper": "no_market"` when no pool trade of the mint reached the paper.
+- A live PF1 window on a lean_only profile counts as arm `"pf2"` (name PF2); its `paper_pair.live.land_first` = pf1_window_end's land.first.
+
+`paper_status.arms`: new rows MC1 (`mc1`), PF1 (`pf1`), PF2 (`pf2`, trust "unverified"), GD-P (`gdp`, trust "borrowed"), GD-R (`gd`,
+"unsupported": reactive); an arm with its own log paper carries `"arm_paper"` (MC1: dumps / fills / gross_sol; GD-P: triggers /
+pre_fills / pre_x100_sol).

@@ -144,9 +144,20 @@ pub fn table() -> Vec<PaperArm> {
         a("rearm", "RA", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), T2_ASSERTS, 12, 1, 750_000_000, none, None),
         // SCH: T2's path and exit (ps69_sch), its would-window in log
         a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
-        a("mc1", "MC1", "mc1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("mc1_window_end")),
-        a("pf1", "PF1", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("pf1_window_end")),
-        a("pf2", "PF2", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("pf1_window_end")),
+        // dip70a MC1 (ps68_mc1): mc1_k 12 tries per armed slot, the slot deadline + 1, base 0.5 SOL (the tiers: paper_online), the sell
+        // mc1_exit 1 slot after the landing; one position (+ the cooldown), its run budgets 150 fills / 0.3 SOL fees / 0.1 SOL loss;
+        // max_windows 1 and the overlap rule are applied in record order (paper_online: the window's "pre" weight)
+        a("mc1", "MC1", "mc1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 500_000_000,
+            Caps { max_fills: 150, max_positions: 1, fee_budget: 300_000_000, loss_cap: 100_000_000, ..none }, Some("mc1_arm")),
+        // dip70a PF1 (ps63_pf1 / pf1ctl): pf1_k 12 per armed slot (create + 1 .. the creator's first sell + pf1_after_sell, <= create +
+        // pf1_window_slots), deadline + 1, pf1_size 0.05 SOL, limit (1 - pf1_drop) x the latest price, sell pf1_exit 1 slot after the landing;
+        // one position, pf1_max_windows 2, budgets 400 fills / 2.5 SOL fees / 0.25 SOL loss. The log window: pf1_decision (log: would_arm,
+        // no gate; paper: arm)
+        a("pf1", "PF1", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 50_000_000,
+            Caps { max_fills: 400, max_positions: 1, max_windows: 2, fee_budget: 2_500_000_000, loss_cap: 250_000_000 }, Some("pf1_decision")),
+        // PF2 = a live PF1 window on a lean_only send profile (dip68 stage 1; its pf1_window_end carries land{} and sp): trust "unverified"
+        a("pf2", "PF2", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 50_000_000,
+            Caps { max_fills: 400, max_positions: 1, max_windows: 2, fee_budget: 2_500_000_000, loss_cap: 250_000_000 }, Some("pf1_window_end")),
         a("mh1", "MH1", "mh1", Exit::AgentBuy { tp: 1.3, slots: 23 }, None, PLAIN, 3, 0, 57_000_000, Caps { max_fills: 100, max_positions: 1, ..none }, Some("presend_live_mh1")),
         a("hm1", "HM1", "hm1", Exit::TimerSlots { slots: 1 }, None, HM1_ASSERTS, 4, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_hm1_arm")),
         a("devx", "DX1", "devx", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 8, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_devx_arm")),
@@ -157,10 +168,19 @@ pub fn table() -> Vec<PaperArm> {
         a("pd7v4", "PD7V4", "predl7", Exit::TimerSlots { slots: 2 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v4_arm")),
         a("pd7v6", "PD7V6", "pd7v6", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v6_arm")),
         a("wf1", "WF1", "wf1", Exit::TimerSlots { slots: 2 }, None, WF1_ASSERTS, 3, 1, 220_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_wf1_trig")),
+        // dip70a GD-P (GRAD-DUMP pre-sent; dip67 builds it log / paper only): on the PumpSwap POOL of a followed graduation (paper_tape::pool_row:
+        // the pool's virtual curve Q + V over B), from the pool's first trade to its first trade + gd_max_ds 6 + gd_late_slots 1 (or his first
+        // pool sell + 1), a limit at the pool-open price x gd's pre-sent cap 0.97, gd_size 0.1 SOL, the sell gd_exit_slots 100 slots later;
+        // the reserve guard (sell at once when the real quote falls 30 % below the quote after our buy) MODELLED as a value stop at 0.43
+        // (a 30 % real-quote drop at Q 65 / V 17.6 SOL: (1 - 0.3 x 65 / 82.6)^2 x the fees); GD's budgets; borrowed landing. The tries per
+        // slot (12) are MODELLED: GD-P has no live schedule
+        PaperArm { tpsl: Some((10.0, 0.43)), ..a("gdp", "GD-P", "gdp", Exit::TimerSlots { slots: 100 }, None, PLAIN, 12, 1, 100_000_000,
+            Caps { max_fills: 100, max_positions: 2, fee_budget: 50_000_000, loss_cap: 150_000_000, ..none }, Some("gd_grad")) },
     ];
     let un = |kind, name, why| PaperArm { kind, name, group: kind, sell_group: None, exit: Exit::Unsupported, tpsl: None, asserts: &[], k: 0, dl: 0, size: 0, caps: Caps::default(), support: Support::Unsupported(why), log_window: None };
     v.push(un("lr1", "LR1", "reactive arm (sends after the trigger): LM-v2 has no reactive landing set (our landing after a trigger we react to was never measured)"));
-    v.push(un("gd", "GD", "buys on the PumpSwap pool after graduation: the paper replays the bonding curve only (no PumpSwap pool curve in the tape replay yet)"));
+    // dip70a: GD's pool is priced now (GD-P above); GD-R (the live-capable arm) is REACTIVE: it sends after his pool sell
+    v.push(un("gd", "GD-R", "reactive arm (GD-R sends after his pool sell): LM-v2 has no reactive landing set (our landing behind a trigger we react to was never measured); GD-P (pre-sent) has the paper"));
     v
 }
 
@@ -228,7 +248,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1"] {
+        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));

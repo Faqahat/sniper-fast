@@ -396,7 +396,8 @@ fn keep_keys(ev: &str) -> Option<&'static [&'static str]> {
         "presend_live_ata_close" => &["ev", "t", "mint", "delta", "ok"],
         "presend_live_exit" => &["ev", "t", "kind", "w", "mint", "why", "slot"],
         "presend_live_disarm" => &["ev", "t", "kind", "w", "mint", "why", "slot", "en_slot"],
-        "presend_live_arm" => &["ev", "t", "kind", "w", "mint", "en_slot", "k", "spend", "drop", "lim0", "dry", "arm_slot", "check_slot"],
+        // (dip70a: + "trig": a T2 arm's mint / slot, MC1's "superseded" reader)
+        "presend_live_arm" => &["ev", "t", "kind", "w", "mint", "en_slot", "k", "spend", "drop", "lim0", "dry", "arm_slot", "check_slot", "trig"],
         "run_start" => &["ev", "t"],
         _ => return None,
     })
