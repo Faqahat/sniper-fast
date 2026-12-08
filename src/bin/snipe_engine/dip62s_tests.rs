@@ -53,7 +53,8 @@ fn dip62s_parse_every_key() {
     assert!(!c.any && c.errs.is_empty());
     assert_eq!((c.mode, c.size, c.cu), (Kv::Absent, Kv::Absent, Kv::Absent));
     assert!(ctl_parse(b"[1]", SOL).is_err() && ctl_parse(b"not json", SOL).is_err());
-    assert_eq!(KEYS.len(), 18);
+    // dip71: + lr1_family, lr1_mid_min_buy, lr1_mid_rate, lr1_mid_max_per_hour (the mid family; absent = create = dip62s)
+    assert_eq!(KEYS.len(), 22);
 }
 
 #[test]
