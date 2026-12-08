@@ -184,6 +184,8 @@ impl PsLive {
         if let Some(s) = self.pd7_spend(w) { return s; }
         // dip69: an SCH window's size
         if let Some(s) = self.sch69_spend(w) { return s; }
+        // dip71: an LC window's size
+        if let Some(s) = self.lc71_spend(w) { return s; }
         // dip55: an MH1 window's size
         if let Some(s) = self.mh1_spend(w) { return s; }
         // dip57: a BT window's size
@@ -300,6 +302,8 @@ impl PsLive {
         self.mc68_take_over(&mint);
         // dip69: an armed SCH window gives the token up too ("superseded": RA wins)
         self.sch69_take_over(&mint);
+        // dip71: an armed LC window gives the token up too ("superseded": RA wins)
+        self.lc71_take_over(&mint);
         let armed = self.armed.get(&mint).copied();
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);

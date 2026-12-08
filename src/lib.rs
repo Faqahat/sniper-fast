@@ -67,6 +67,8 @@ pub mod rugguard;
 pub mod crowdexit;
 pub mod mc1;
 pub mod sch;
+// dip71 LEADCOPY: the tables file, the leader floors, the would-window paper (the study's sim.backrun)
+pub mod lc;
 // dip70 PAPER: the one paper for every arm (the pure core, the frozen landing model, the window assembler, the offline tape)
 pub mod paper;
 pub mod paper_model;

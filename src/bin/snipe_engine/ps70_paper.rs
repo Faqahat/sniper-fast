@@ -39,7 +39,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip70a: MC1 / PF1 / PF2's readers (their windows, their keys, the lean_only profiles)
         | "mc1_arm" | "mc1_window_end" | "mc1_paper" | "pf1_decision" | "pf1_window_end" | "presend_live_ledger_mode" | "send_profiles"
         // dip70a GD-P (its graduations) and GD's own paper rows (a cross-check)
-        | "gd_grad" | "gd_paper")
+        | "gd_grad" | "gd_paper"
+        // dip71 LEADCOPY: its would-window (the dry sender's) and its end (the window's real last slot)
+        | "presend_lc_would_arm" | "presend_lc_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 
@@ -175,7 +177,7 @@ impl PsLive {
     }
     /// a try of the tests' PsLive (the test plays the sender: no presend_attempt record) as the paper reads a presend_attempt
     pub(super) fn pp70_att(&self, a: &Att) {
-        let kind = if self.rearm_w(a.w) { Some("rearm") } else if self.sch69_w(a.w) { Some("sch") } else { None };
+        let kind = if self.rearm_w(a.w) { Some("rearm") } else if self.sch69_w(a.w) { Some("sch") } else if self.lc71_w(a.w) { Some("lc") } else { None };
         let mut r = serde_json::json!({"ev": "presend_attempt", "w": a.w, "n": a.n, "mint": b58(&a.mint), "sig": bs58::encode(&a.sig).into_string(), "path": a.path, "slot": a.slot,
             "deadline": a.deadline, "lim": a.lim, "p": a.p_sign, "spend": if a.x46.spend > 0 { a.x46.spend } else { self.cfg.spend }, "tip": a.tip, "cu": self.cfg.cu_limit, "cu_price": self.cfg.cu_price,
             "pos": [a.sign_pos.0, a.sign_pos.1, a.sign_pos.2], "t": a.t_send, "dry": false});

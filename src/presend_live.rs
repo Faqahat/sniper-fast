@@ -296,6 +296,11 @@ impl Detector {
         Some(seen.len() as u32)
     }
 
+    /// dip71 LEADCOPY: a wallet's first buy slot on a followed token (None: not followed, or it never bought it)
+    pub fn first_buy(&self, mint: &Pk, w: &Pk) -> Option<u64> {
+        self.toks.get(mint).filter(|t| !t.out).and_then(|t| t.wal.get(w)).map(|x| x.fb).filter(|f| *f > 0)
+    }
+
     /// dip69 SCH: a wallet's role on a followed token (the study's xhold status): 3 = its creator / create signer, 2 = it first bought in
     /// the create slot (an insider), 0 = any other. None: not followed
     pub fn role_of(&self, mint: &Pk, w: &Pk) -> Option<u8> {

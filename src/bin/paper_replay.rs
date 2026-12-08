@@ -28,6 +28,8 @@ pub fn evs() -> Vec<&'static str> {
     v.extend(["presend_live_mh1", "presend_live_wf1_trig", "presend_live_bt_win", "presend_sch_would_arm", "lr1_decision", "gd_arm", "gd_trigger"]);
     // dip70a: MC1 / PF1 / PF2 (the ledger-mode records carry the run's keys; send_profiles the lean_only profiles)
     v.extend(["mc1_arm", "mc1_window_end", "mc1_paper", "pf1_decision", "presend_live_ledger_mode", "send_profiles", "gd_grad", "gd_paper"]);
+    // dip71 LEADCOPY: its would-window and its end
+    v.extend(["presend_lc_would_arm", "presend_lc_window_end"]);
     for k in ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"] {
         v.push(Box::leak(format!("presend_live_{k}_arm").into_boxed_str()));
         v.push(Box::leak(format!("presend_live_{k}_result").into_boxed_str()));

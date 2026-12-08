@@ -820,6 +820,8 @@ impl PsLive {
         if let Some(j) = self.mc68_fs() { put("dip68_mc1", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }
+        // dip71: the LEADCOPY keys, only once one was in the control file (else dip70's state, its hash unchanged)
+        if let Some(j) = self.lc71_fs() { put("dip71_lc", j); }
         // dip62m: the SPLIT / DEVX kinds' modes, live sizes and exits, only with their list flags (else dip62l's state, its hash unchanged)
         for (k, v) in self.m62_fs() { put(k, v); }
         // dip62n: the HM1 kind's mode, size, exit and every rule number, only with its preload flag (else dip62m's state, its hash unchanged)

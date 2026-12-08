@@ -334,7 +334,8 @@ impl PsLive {
 
     /// is window `id` a T2 / re-arm window (the kinds CROWDEXIT covers)
     /// dip69: never an SCH window (its tries are the plain T2 path; its record says CROWDEXIT's verdict at the would-fill instead)
-    fn cx68_kind_ok(&self, id: u64) -> bool { !(self.pd7_w(id) || self.mh1_w(id) || self.bt_w(id) || self.wf1l_w(id) || self.pf1_w(id) || self.sch69_w(id)) }
+    /// dip71: nor an LC window (its tries carry the leader-floor guard)
+    fn cx68_kind_ok(&self, id: u64) -> bool { !(self.pd7_w(id) || self.mh1_w(id) || self.bt_w(id) || self.wf1l_w(id) || self.pf1_w(id) || self.sch69_w(id) || self.lc71_w(id)) }
 
     /// A WINDOW'S SET NOW (its arm, every trade of its mint, every snapshot): the log queue; in live the sender's floors
     pub(super) fn cx68_wset(&mut self, id: u64, mint: &Pk) {

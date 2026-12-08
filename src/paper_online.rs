@@ -74,6 +74,8 @@ pub struct DryWin {
     pub pf1: Option<Pf1W>,
     /// dip70a: the window was cut short (MC1 "superseded": a T2 / re-arm arm on its token)
     pub cut: Option<&'static str>,
+    /// dip71 LEADCOPY: the live window's tries after the leader's buy (lc_after slots)
+    pub lc_after: Option<u64>,
 }
 /// dip70a PF1: what ends a PF1 would-window (the creator's first sell: a sell by the creator or the create's payer, after the create)
 #[derive(Clone, Debug)]
@@ -155,6 +157,8 @@ pub enum DryGuard {
     Holder { holder: String, bal: u64, ceiling: u64, from_slot: u64, from_idx: Option<i64> },
     /// WF1: the watched wallet must hold T (counted from the armed slot's start), the curve >= B
     Wf1 { wallet: String, t: u64, b: u64, from_slot: u64 },
+    /// dip71 LEADCOPY: a leader must hold >= t raw tokens (its trades of the mint on the feed): the leader-floor ASSERT every LC try carries
+    Leaders { wallets: Vec<String>, t: u64 },
 }
 
 /// a settled window's paper (the caller writes the records)
@@ -441,7 +445,7 @@ impl Online {
             if !matches!(a.support, Support::Full) { o.stat(kind).unsupported += 1; o.stat(kind).mode = "log"; return None; }
             o.dry_id += 1;
             let d = DryWin { id: o.dry_id, kind: kind.to_string(), mint: mint.clone(), lo, hi, k: k.filter(|x| *x > 0).unwrap_or(a.k).min(64), lim, dl: a.dl, size: size.filter(|x| *x > 0).unwrap_or(a.size),
-                fee: DRY_FEE, tip: DRY_TIP, guard, src, open, key, tiers: Vec::new(), pre: None, pf1: None, cut: None };
+                fee: DRY_FEE, tip: DRY_TIP, guard, src, open, key, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
             o.dry.push(d);
             let _ = slot;
             Some(o.dry.len() - 1)
@@ -503,6 +507,40 @@ impl Online {
                 let g = match (s(v, "holder").or_else(|| s(v, "wallet")), u(v, "ceiling")) { (Some(h), Some(c)) => DryGuard::Holder { holder: h, bal, ceiling: c, from_slot: a, from_idx: v.get("idx").and_then(|x| x.as_i64()) }, _ => DryGuard::None };
                 if let Some(ix) = push(self, &kind, lo, hi, lim, g, "presend_live_holder_arm", u(v, "k"), u(v, "size"), true, Some((a, kind.clone()))) {
                     self.pd7_open.insert((kind, mint.clone(), a), ix);
+                }
+            }
+            // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
+            // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
+            // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)
+            "presend_lc_would_arm" => {
+                if v.get("w").is_some_and(|w| !w.is_null()) { return; }
+                let (Some(lo), Some(hi), Some(sid)) = (u(v, "lo"), u(v, "hi"), u(v, "sid")) else { return };
+                let drop = f(v, "drop").unwrap_or(-0.9);
+                let wallets: Vec<String> = v.get("leader_wallets").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
+                let g = DryGuard::Leaders { wallets, t: u(v, "floor_raw").unwrap_or(1_000_000) };
+                if let Some(ix) = push(self, "lc", lo, hi, Lim::Drop(drop), g, "presend_lc_would_arm", u(v, "k"), u(v, "size"), true, Some((sid, "lc".to_string()))) {
+                    self.pd7_open.insert(("lc".into(), mint.clone(), sid), ix);
+                    if let Some(d) = self.dry.get_mut(ix) { d.lc_after = u(v, "after"); }
+                }
+            }
+            "presend_lc_window_end" => {
+                let Some(sid) = u(v, "sid") else { return };
+                if let Some(ix) = self.pd7_open.remove(&("lc".to_string(), mint.clone(), sid)) {
+                    if let Some(d) = self.dry.get_mut(ix) {
+                        let hi_final = u(v, "hi").unwrap_or(d.hi);
+                        let end_slot = v.get("end").and_then(|e| u(e, "slot"));
+                        let why = v.get("end").and_then(|e| s(e, "why")).unwrap_or_default();
+                        let lead = v.get("leader").filter(|l| l.is_object()).and_then(|l| u(l, "slot"));
+                        d.hi = match (lead, why.as_str()) {
+                            // the live window tries on lc_after slots past the leader's buy (no more after it)
+                            (Some(ls), _) => hi_final.min(ls + d.lc_after.unwrap_or(2)).max(d.lo),
+                            (None, "expired") => hi_final,
+                            (None, _) => end_slot.unwrap_or(hi_final).min(hi_final).max(d.lo),
+                        };
+                        // a leader's buy before the first slot: the live window is disarmed at once (no try)
+                        if why == "leader_before_window" { d.k = 0; }
+                        d.open = false;
+                    }
                 }
             }
             // SCH: its would-window on T2's path: [a, e], sch_k tries per slot, (1 - drop) x the latest curve, deadline + 1
@@ -619,7 +657,18 @@ impl Online {
 
     /// a live window's guard asserts from its tries' records (the CYBER guard's floors: an 8-character prefix of the holder + the floor,
     /// matched to the mint's traders); None: no try carried floors (or the asserts are off)
+    /// dip71 LEADCOPY: a live LC window's leaders (trader indices; its arm record's list) and the floor (raw tokens)
+    fn lc_leaders(&self, w: &Win) -> Option<(Vec<u32>, u64)> {
+        if w.kind != "lc" { return None; }
+        let lc = w.arm.as_ref().and_then(|a| a.get("lc"));
+        let ls: Vec<u32> = lc.and_then(|x| x.get("leaders")).and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().and_then(|k| self.kix.get(k).copied())).collect()).unwrap_or_default();
+        Some((ls, lc.and_then(|x| u(x, "floor_raw")).unwrap_or(1_000_000)))
+    }
     fn live_guard(&self, w: &Win, d: &MintTape) -> Option<Vec<TryGuard>> {
+        // dip71 LEADCOPY: every live LC try carried the leader floors (its arm record's list, floor raw)
+        if self.cfg.guard_asserts {
+            if let Some((ls, t)) = self.lc_leaders(w) { return Some(w.tries.iter().map(|_| TryGuard { leaders: ls.clone(), lead_t: t, lead_set: true, ..Default::default() }).collect()); }
+        }
         if !self.cfg.guard_asserts || w.tries.iter().all(|a| a.floors.is_empty()) { return None; }
         let mut users: Vec<u32> = d.user.clone();
         users.sort(); users.dedup();
@@ -650,9 +699,12 @@ impl Online {
                 match self.by.get(&mint) {
                     None => (None, false, serde_json::json!({"paper": "no_market", "why": "no trade of the mint on the feed"})),
                     Some(d) => {
-                        let cxs = pw::crossings(&ow.win, d, 3);
+                        // dip71 LEADCOPY: a live LC try's crossing is the leader's buy (lc_view); no leader buy on the feed: nothing can fill
+                        let lcv = if kk == "lc" { self.lc_leaders(&ow.win).map(|(ls, t)| lc_view(&ow.win, d, &ls, t)) } else { None };
+                        let wv: &Win = match &lcv { Some(Some(v)) => v, _ => &ow.win };
+                        let cxs = if matches!(lcv, Some(None)) { Vec::new() } else { pw::crossings(wv, d, 3) };
                         let dead = |x: &Att| self.dead(x.path.as_deref().unwrap_or(""), x.t.unwrap_or(0));
-                        let mut wi = pw::win_input(&ow.win, &cxs, model.dead_lanes, &dead, &self.side(&a));
+                        let mut wi = pw::win_input(wv, &cxs, model.dead_lanes, &dead, &self.side(&a));
                         // dip70a: a live MC1 window's tries carry their tier's spend (try n: tier n mod 3)
                         if kk == "mc1" { wi.spends = Some(ow.win.tries.iter().map(|t| t.spend.unwrap_or(wi.spend)).collect()); }
                         let tries_dead = ow.win.tries.iter().filter(|x| x.pos.is_some()).count() - wi.tries.len();
@@ -698,7 +750,7 @@ impl Online {
             self.dry_id += 1;
             let d = DryWin { id: self.dry_id, kind: k.0.clone(), mint, lo, hi, k: u(arm, "k").filter(|x| *x > 0).unwrap_or(a.k).min(64), lim: Lim::Drop(f(arm, "drop").unwrap_or(0.12)), dl: a.dl,
                 size: u(arm, "spend").filter(|x| *x > 0).unwrap_or(a.size), fee: DRY_FEE, tip: DRY_TIP, guard: DryGuard::None, src: "dry_run_arm", open: false, key: None,
-                tiers: Vec::new(), pre: None, pf1: None, cut: None };
+                tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
             let mut st = self.settle_dry(&d, &a, model);
             st.mode = "dry"; st.w = Some(k.1);
             st.rec["mode"] = "dry".into(); st.rec["w"] = k.1.into();
@@ -797,7 +849,10 @@ impl Online {
         let tries = dry_tries(tape, d, &|s| self.slot_start(s), self.cfg.synth_clock);
         let mut w = Win { kind: d.kind.clone(), mint: Some(d.mint.clone()), ..Default::default() };
         w.tries = tries;
-        let cxs = pw::crossings(&w, tape, 3);
+        // dip71 LEADCOPY: the guarded tries' crossing is the leader's buy (lc_view); no leader buy on the feed: no crossing, nothing fills
+        let lcv = match &d.guard { DryGuard::Leaders { wallets, t } => { let ls: Vec<u32> = wallets.iter().filter_map(|x| self.kix.get(x).copied()).collect(); Some(lc_view(&w, tape, &ls, *t)) } _ => None };
+        if let Some(Some(v)) = lcv.clone() { w = v; }
+        let cxs = if matches!(lcv, Some(None)) { Vec::new() } else { pw::crossings(&w, tape, 3) };
         let mut wi = pw::win_input(&w, &cxs, false, &|_| false, &self.side(a));
         // dip70a MC1: each try's own tier spend (only one can fill: the paper's first filling try's)
         if !d.tiers.is_empty() { wi.spends = Some(w.tries.iter().map(|t| t.spend.unwrap_or(d.size)).collect()); }
@@ -807,8 +862,15 @@ impl Online {
             DryGuard::Holder { holder, bal, ceiling, from_slot, from_idx } => self.kix.get(holder).map(|u| (Some((*u, *bal, *ceiling)), None,
                 match from_idx { Some(i) => paper::pos(*from_slot, *i, 9), None => paper::pos(*from_slot + 1, 0, 0) }, 0, 0)),
             DryGuard::Wf1 { wallet, t, b, from_slot } => Some((None, self.kix.get(wallet).copied(), paper::pos(*from_slot, 0, 0), *t, *b)),
+            DryGuard::Leaders { .. } => None,
+        };
+        // dip71 LEADCOPY: the leaders on the feed (a leader never seen holds nothing: the guard fails as on chain)
+        let lead_g: Option<TryGuard> = match &d.guard {
+            DryGuard::Leaders { wallets, t } => Some(TryGuard { leaders: wallets.iter().filter_map(|w| self.kix.get(w).copied()).collect(), lead_t: *t, lead_set: true, ..Default::default() }),
+            _ => None,
         };
         let valid = |ix: usize, s: u64, i: i64| -> bool {
+            if let Some(lg) = &lead_g { let sp = w.tries[ix].pos.map_or(0, |p| paper::pos(p.0, p.1, 9)); return lg.valid(tape, sp, paper::pos(s, i, 0)); }
             let Some((h, wl, from, t, b)) = g else { return true };
             let gd = TryGuard { holder: h.map(|(u, bal, c)| (u, bal, c, ix % 2 == 1)), holder_from: from, watched: wl.into_iter().collect(), wf1_t: t, wf1_b: b,
                 wf1_from: from, ..Default::default() };
@@ -817,7 +879,7 @@ impl Online {
             if matches!(d.guard, DryGuard::Wf1 { .. }) && wl.is_none() { return false; }
             gd.valid(tape, sp, paper::pos(s, i, 0))
         };
-        let mut p = paper::paper_window(Some(tape), &wi, model, if g.is_some() || matches!(d.guard, DryGuard::Wf1 { .. }) { Some(&valid) } else { None });
+        let mut p = paper::paper_window(Some(tape), &wi, model, if g.is_some() || matches!(d.guard, DryGuard::Wf1 { .. } | DryGuard::Leaders { .. }) { Some(&valid) } else { None });
         // the arm's live caps / one-position rule (expected value)
         let caps = a.caps;
         let exit_slots = a.exit.sell_shift().max(0) as u64 + 1;
@@ -853,7 +915,8 @@ impl Online {
         if st.mode != "live" { st.mode = "log"; }
         let mut r = window_json(a, model, &p, &cxs.iter().map(|c| (c.s, c.i)).collect::<Vec<_>>(), wi.tries.len(), 0, "dry_sender", weight, why);
         for (k, v) in rec.as_object().unwrap() { r[k] = v.clone(); }
-        r["guard"] = match &d.guard { DryGuard::None => serde_json::Value::Null, DryGuard::Holder { .. } => "holder_check".into(), DryGuard::Wf1 { .. } => "wf1_g1_g6".into() };
+        r["guard"] = match &d.guard { DryGuard::None => serde_json::Value::Null, DryGuard::Holder { .. } => "holder_check".into(), DryGuard::Wf1 { .. } => "wf1_g1_g6".into(),
+            DryGuard::Leaders { .. } => "lc_leader_floors".into() };
         // dip70a: the tiers (MC1), the cut / not-armed reason, PF1's creator sell, the arm's own log paper of this window (MC1)
         if !d.tiers.is_empty() { r["tiers"] = d.tiers.iter().map(|t| serde_json::json!([t.0, t.1])).collect::<Vec<_>>().into(); }
         if let Some(c) = d.cut { r["cut"] = c.into(); }
@@ -971,6 +1034,28 @@ impl Online {
     }
 }
 
+/// dip71 LEADCOPY: the window as the paper's crossing search must see it. An LC try can fill only once a leader holds the floor (its guard),
+/// so its trigger is the LEADER'S BUY, not the first trade under its limit (its limit is above the price): the tries signed before the first
+/// trade that gave a leader >= `t` raw tokens are viewed as signed right before that trade (their slot deadline unchanged: one that expired
+/// before it cannot cross). None: no leader reached the floor on the tape (no crossing: nothing can fill)
+pub fn lc_view(w: &Win, d: &MintTape, leaders: &[u32], t: u64) -> Option<Win> {
+    let mut bal: HashMap<u32, i128> = HashMap::new();
+    let mut at: Option<usize> = None;
+    for k in 0..d.len() {
+        if !leaders.contains(&d.user[k]) { continue; }
+        let b = bal.entry(d.user[k]).or_default();
+        *b += if d.buy[k] { d.tok[k] as i128 } else { -(d.tok[k] as i128) };
+        if *b >= t.max(1) as i128 { at = Some(k); break; }
+    }
+    let k = at?;
+    let (sl, il) = (d.s[k], d.i[k]);
+    let mut v = w.clone();
+    for a in v.tries.iter_mut() {
+        if let Some((s, i)) = a.pos { if (s, i) < (sl, il) { a.pos = Some(if il > 0 { (sl, il - 1) } else { (sl.saturating_sub(1), 1_000_000) }); } }
+    }
+    Some(v)
+}
+
 /// the synthetic feed clock: slot x 214 ms + index x 214 ms / 1,100 (the study's la3 placement)
 pub fn synth_t(slot: u64, idx: i64) -> u64 { slot * SLOT_NS + (idx.clamp(0, BLK as i64) as u64) * SLOT_NS / BLK }
 
@@ -1042,7 +1127,7 @@ mod tests {
             for i in [100u64, 500, 900] { vs += 10_000_000; vt -= 300_000_000; o.on_trades(s, i, 0, &[tr("M", true, 10_000_000, 300_000_000, "X", vs, vt)]); }
         }
         let d = DryWin { id: 1, kind: "sch".into(), mint: "M".into(), lo: 103, hi: 104, k: 3, lim: Lim::Drop(0.1), dl: 1, size: 100_000_000, fee: 5_110, tip: 100_000,
-            guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None };
+            guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
         let t = dry_tries(&o.by["M"], &d, &|s| o.slot_start(s), true);
         assert_eq!(t.len(), 6);
         // try 1 of slot 103 at 1/6 of the slot (index ~183): signed on (103, 100); try 2 at 1/2 (index 550): on (103, 500)
@@ -1257,6 +1342,39 @@ mod tests {
         assert_eq!((gr["name"].as_str(), gr["trust"].as_str(), gr["windows"].as_u64()), (Some("GD-R"), Some("unsupported"), Some(1)));
     }
     #[test]
+    fn dip71_lc_reader_leader_floors() {
+        // LEADCOPY (log): its would-window on T2's path; every dry try carries the leader-floor assert: it can fill only behind a leader's buy
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        mint_every_slot(&mut o, "L", 100, 160);
+        mint_every_slot(&mut o, "N", 100, 160);
+        // the leader buys "L" at (110, 950): 3 SOL
+        o.on_trades(110, 950, 0, &[tr("L", true, 3_000_000_000, 40_000_000_000_000, "LEAD", 50_000_000_000, 700_000_000_000_000)]);
+        o.finish_tape();
+        let arm = |m: &str, sid: u64, w: serde_json::Value| serde_json::json!({"ev": "presend_lc_would_arm", "mode": "log", "sid": sid, "mint": m, "lo": 103, "hi": 122, "k": 12,
+            "size": 100_000_000, "drop": -0.9, "leader_wallets": ["LEAD", "LEAD2"], "floor_raw": 1_000_000, "after": 2, "exit": 25, "w": w});
+        o.on_rec(&arm("L", 1, serde_json::Value::Null));
+        o.on_rec(&arm("N", 2, serde_json::Value::Null));
+        o.on_rec(&arm("N", 3, serde_json::json!(77)));
+        assert_eq!(o.dry.len(), 2, "a live window runs on its own tries");
+        assert_eq!((o.dry[0].k, o.dry[0].size, o.dry[0].open, o.dry[0].lc_after), (12, 100_000_000, true, Some(2)));
+        assert!(matches!(o.dry[0].lim, Lim::Drop(x) if (x + 0.9).abs() < 1e-12));
+        // the window ends: L at the leader's buy (+ lc_after 2 = its live tries' last slot), N expired at its last slot
+        o.on_rec(&serde_json::json!({"ev": "presend_lc_window_end", "mint": "L", "sid": 1, "hi": 122, "end": {"why": "leader_bought", "slot": 110}, "leader": {"wallet": "LEAD", "slot": 110}}));
+        o.on_rec(&serde_json::json!({"ev": "presend_lc_window_end", "mint": "N", "sid": 2, "hi": 122, "end": {"why": "expired", "slot": 122}, "leader": null}));
+        assert_eq!((o.dry[0].hi, o.dry[0].open, o.dry[1].hi), (112, false, 122));
+        let set = o.poll(&tmodel(), true);
+        let wl = set.iter().find(|x| x.kind == "lc" && x.mint == "L").unwrap();
+        let wn = set.iter().find(|x| x.kind == "lc" && x.mint == "N").unwrap();
+        assert_eq!((wl.rec["guard"].as_str(), wl.rec["window"].clone(), wl.rec["exit"]["slots"].as_u64()), (Some("lc_leader_floors"), serde_json::json!([103, 112]), Some(25)));
+        assert!(wl.rec["asserts"].as_array().unwrap().iter().any(|x| x == "lc_leader_floors"));
+        let (fl, fn_) = (wl.out.as_ref().unwrap().f, wn.out.as_ref().unwrap().f);
+        assert!(fl > 0.0 && fn_ == 0.0, "behind the leader's buy only: L f {fl}, N f {fn_}");
+        let (arms, parts, _) = o.status(&tmodel());
+        let a = arms.iter().find(|x| x["kind"] == "lc").unwrap();
+        assert_eq!((a["name"].as_str(), a["mode"].as_str(), a["trust"].as_str(), a["windows"].as_u64()), (Some("LEADCOPY"), Some("log"), Some("borrowed"), Some(2)));
+        assert!(parts.iter().any(|p| p.starts_with("LEADCOPY LOG paper")), "{parts:?}");
+    }
+    #[test]
     fn caps_stop_a_log_arm() {
         // MH1's cap: 100 fills. A would-window after the arm's expected fills reached the cap gets weight 0
         let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
@@ -1264,7 +1382,7 @@ mod tests {
         let m = Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},
             "sell": {"*": [[1, 20]]}, "land_rate": {"*": 0.97}, "sell_cost": {"*": 1265000}}"#).unwrap();
         o.on_trades(10, 5, 0, &[tr("M", true, 1, 1, "X", 30_000_000_000, 1_000_000_000_000)]);
-        let d = DryWin { id: 1, kind: "mh1".into(), mint: "M".into(), lo: 11, hi: 11, k: 3, lim: Lim::Drop(0.3), dl: 0, size: 57_000_000, fee: 5_110, tip: 0, guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None };
+        let d = DryWin { id: 1, kind: "mh1".into(), mint: "M".into(), lo: 11, hi: 11, k: 3, lim: Lim::Drop(0.3), dl: 0, size: 57_000_000, fee: 5_110, tip: 0, guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
         let a = o.arm("mh1");
         let s = o.settle_dry(&d, &a, &m);
         assert_eq!(s.weight, 0.0);

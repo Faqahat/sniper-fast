@@ -397,7 +397,8 @@ fn keep_keys(ev: &str) -> Option<&'static [&'static str]> {
         "presend_live_exit" => &["ev", "t", "kind", "w", "mint", "why", "slot"],
         "presend_live_disarm" => &["ev", "t", "kind", "w", "mint", "why", "slot", "en_slot"],
         // (dip70a: + "trig": a T2 arm's mint / slot, MC1's "superseded" reader)
-        "presend_live_arm" => &["ev", "t", "kind", "w", "mint", "en_slot", "k", "spend", "drop", "lim0", "dry", "arm_slot", "check_slot", "trig"],
+        // (dip71: + "lc": an LC arm's leaders and floor, the paper's leader-floor assert on its tries)
+        "presend_live_arm" => &["ev", "t", "kind", "w", "mint", "en_slot", "k", "spend", "drop", "lim0", "dry", "arm_slot", "check_slot", "trig", "lc"],
         "run_start" => &["ev", "t"],
         _ => return None,
     })

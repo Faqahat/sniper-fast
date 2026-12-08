@@ -62,11 +62,14 @@ pub enum Assert {
     OwnBalance,
     /// the slot (g2: landed after the last valid slot)
     Slot,
+    /// dip71 LEADCOPY: the CYBER guard's leader floors (1 whole token on each leader's token account, max_viol n - 1): valid only while at
+    /// least one leader holds >= 1 token (its balance from the mint's trades on the feed)
+    LeaderFloors,
 }
 impl Assert {
     pub fn name(&self) -> &'static str {
         match self { Assert::HolderFloors => "holder_floors", Assert::Wf1Holder => "wf1_g1_no_holder", Assert::Pd7HolderOut => "pd7_holder_out", Assert::Hm1Check => "hm1_check_present",
-            Assert::CrowdexitFloors => "crowdexit_floors", Assert::OwnBalance => "own_balance", Assert::Slot => "slot" }
+            Assert::CrowdexitFloors => "crowdexit_floors", Assert::OwnBalance => "own_balance", Assert::Slot => "slot", Assert::LeaderFloors => "lc_leader_floors" }
     }
 }
 
@@ -130,6 +133,7 @@ const PD7_ASSERTS: &[Assert] = &[Assert::Pd7HolderOut, Assert::OwnBalance, Asser
 const HM1_ASSERTS: &[Assert] = &[Assert::Hm1Check, Assert::OwnBalance, Assert::Slot];
 const WF1_ASSERTS: &[Assert] = &[Assert::Wf1Holder, Assert::OwnBalance, Assert::Slot];
 const PLAIN: &[Assert] = &[Assert::OwnBalance, Assert::Slot];
+const LC_ASSERTS: &[Assert] = &[Assert::LeaderFloors, Assert::OwnBalance, Assert::Slot];
 
 /// T2 / RA's exit: 125 ms + TP / SL 20 % (presend_live tp / sl; LM-v2's tpsl)
 pub const T2_EXIT_MS: u64 = 125;
@@ -168,6 +172,11 @@ pub fn table() -> Vec<PaperArm> {
         a("pd7v4", "PD7V4", "predl7", Exit::TimerSlots { slots: 2 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v4_arm")),
         a("pd7v6", "PD7V6", "pd7v6", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v6_arm")),
         a("wf1", "WF1", "wf1", Exit::TimerSlots { slots: 2 }, None, WF1_ASSERTS, 3, 1, 220_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_wf1_trig")),
+        // dip71 LEADCOPY (ps71_lc): T2's path, lc_k 12 tries per armed slot, deadline + 1, lc_size 0.1 SOL, the limit (1 + lc_max_up) x the latest
+        // price (the record's "drop" = -lc_max_up), every try the leader-floor guard (try_valid), the lc_exit 25-slot timer, no TP / SL; one
+        // position at a time (the run's), lc_max_windows 3, its budgets 150 fills / 0.3 SOL fees / 0.15 SOL loss; borrowed landing
+        a("lc", "LEADCOPY", "lc", Exit::TimerSlots { slots: 25 }, None, LC_ASSERTS, 12, 1, 100_000_000,
+            Caps { max_fills: 150, max_positions: 1, max_windows: 3, fee_budget: 300_000_000, loss_cap: 150_000_000 }, Some("presend_lc_would_arm")),
         // dip70a GD-P (GRAD-DUMP pre-sent; dip67 builds it log / paper only): on the PumpSwap POOL of a followed graduation (paper_tape::pool_row:
         // the pool's virtual curve Q + V over B), from the pool's first trade to its first trade + gd_max_ds 6 + gd_late_slots 1 (or his first
         // pool sell + 1), a limit at the pool-open price x gd's pre-sent cap 0.97, gd_size 0.1 SOL, the sell gd_exit_slots 100 slots later;
@@ -211,9 +220,11 @@ pub struct TryGuard {
     pub watched: Vec<u32>, pub wf1_t: u64, pub wf1_b: u64, pub wf1_from: i64,
     /// our wallet's trader index (own balance: a try lands while we hold = fails)
     pub own: Option<u32>,
+    /// dip71 LEADCOPY: the leaders (trader indices) and the floor (raw tokens): valid while one of them holds >= it (all its trades on the feed)
+    pub leaders: Vec<u32>, pub lead_t: u64, pub lead_set: bool,
 }
 impl TryGuard {
-    pub fn is_empty(&self) -> bool { self.floors.is_empty() && self.holder.is_none() && self.watched.is_empty() && self.own.is_none() }
+    pub fn is_empty(&self) -> bool { self.floors.is_empty() && self.holder.is_none() && self.watched.is_empty() && self.own.is_none() && !self.lead_set }
     /// the try (signed at `sign_pos`) valid at landing position `p`
     pub fn valid(&self, d: &MintTape, sign_pos: i64, p: i64) -> bool {
         if !self.floors.is_empty() {
@@ -233,6 +244,8 @@ impl TryGuard {
             if k >= 0 && d.vs[k as usize] < self.wf1_b { return false; }
         }
         if let Some(o) = self.own { if bal_delta(d, o, i64::MIN / 2, p) > 0 { return false; } }
+        // dip71: no leader holds the floor at the landing (none of them on the feed: the guard fails as on chain, a never-created account = 0)
+        if self.lead_set && !self.leaders.iter().any(|u| bal_delta(d, *u, i64::MIN / 2, p) >= self.lead_t.max(1) as i128) { return false; }
         true
     }
 }
@@ -248,7 +261,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp"] {
+        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));
@@ -275,5 +288,13 @@ mod tests {
         assert!(w.valid(&d, p(5), p(90)), "the watched wallet bought, the curve above B");
         let f = TryGuard { floors: vec![(7, 90)], max_viol: 0, ..Default::default() };
         assert!(f.valid(&d, p(5), p(40)) && !f.valid(&d, p(5), p(60)), "a floor holder sold after the signing");
+        // dip71 LEADCOPY: valid only once a leader holds >= the floor (wallet 9 bought 1000 at (100, 80)); no leader on the feed = never
+        let l = TryGuard { leaders: vec![9, 4], lead_t: 500, lead_set: true, ..Default::default() };
+        assert!(!l.valid(&d, p(5), p(60)) && l.valid(&d, p(5), p(90)), "the leader's buy opens the guard");
+        let l2 = TryGuard { leaders: vec![9], lead_t: 2000, lead_set: true, ..Default::default() };
+        assert!(!l2.valid(&d, p(5), p(90)), "below the floor");
+        let l3 = TryGuard { leaders: vec![], lead_t: 1, lead_set: true, ..Default::default() };
+        assert!(!l3.valid(&d, p(5), p(90)) && !l3.is_empty(), "no leader known: fails");
+        assert_eq!(arm_of("lc").exit.sell_shift(), 24);
     }
 }

@@ -162,6 +162,8 @@ pub(super) fn arm_k(w: &SWin) -> Option<ArmK> {
     if let Some(x) = &w.pd7 { return Some(pd7_arm(x.var)); }
     // dip69: an SCH window (T2's path; "send_sch" picks its profile; one relaxed load while SCH has no live window)
     if super::ps69_sch::is_win(w.id) { return Some(ArmK::Sch); }
+    // dip71: an LC window (T2's path; "send_lc" picks its profile; one relaxed load while the run has had no live LC window)
+    if super::ps71_lc::is_win(w.id) { return Some(ArmK::Lc); }
     Some(if w.rearm { ArmK::Rearm } else { ArmK::T2 })
 }
 /// the PD7 family's variants (arbx::predl7::KINDS: predl7 pd7v6 pd7v4 split devx hm1)
@@ -476,7 +478,9 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
     // the deadline: slot + the profile's, capped by the window's last slot (MH1: its armed slot; BT: its own slot deadline)
     let deadline = if w.mh1.is_some() { slot } else if let Some(b) = &w.bt { (slot + b.sh.t61.dl()).min(slot + p.deadline_slots) } else { (slot + p.deadline_slots).min(w.en_slot) };
     if deadline < slot { skip_w(sh, w, "window_over"); return; }
-    let drop = att_drop(w, &sc.cfg);
+    // dip71: a live LC window: its guard set and its limit above the latest price ((1 + lc_max_up) x)
+    let lc71 = ps71_lc::live_set(w.id);
+    let drop = match &lc71 { Some(l) => -l.up, None => att_drop(w, &sc.cfg) };
     let Some((min_out, lim, _)) = x.lim.or_else(|| att_limit(w, drop)) else { skip_w(sh, w, "untradeable"); return };
     let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skip_w(sh, w, "no_blockhash"); return };
     if bh_age > Duration::from_secs(20) { skip_w(sh, w, "blockhash_old"); return; }
@@ -521,10 +525,18 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let tip = r.path.tip(0).map(|(acct, l)| (acct, lane.tip.unwrap_or(l)));
         let lr: std::cell::Cell<Option<plean::LeanRoles>> = std::cell::Cell::new(None);
         // dip68 CROWDEXIT live (as the base sender): a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors
-        let cx68 = if sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() { ps68_cx::live_set(w.id) } else { None };
+        let cx68 = if sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps68_cx::live_set(w.id) } else { None };
         let nofloors = nofloors && cx68.is_none();
-        let gt = ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
-            |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
+        let gt = if let Some(l) = &lc71 {
+            // dip71: an LC copy = OUR snipe-guard ASSERT (deadline + one 1-token floor per leader, max_viol n - 1) at index 2, no band
+            ps43_guard::try_ixs_k46(Some(&l.g), w.id, false, false, &l.h, x.t0, sc.user, deadline, bh, None,
+                |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
+        } else {
+        ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
+            |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
+        };
+        // dip71: an LC copy goes out only with EVERY leader floor
+        if lc71.as_ref().is_some_and(|l| !gt.used || gt.nf != l.h.n as usize) { skip_w(sh, w, "lc_guard_size"); continue; }
         let (ixs, roles) = (&gt.ixs, gt.roles);
         if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && !pshm1::has_check(ixs, w.pd7.as_ref().and_then(|x| x.hold).map(|h| h.0)) { skip_w(sh, w, "hm1_no_check"); continue; }
         let raw = match build::compile_v0(sc.user, ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skip_w(sh, w, "build_error"); warn_once(out, warned, "sp_build", &e); continue; } };
@@ -533,6 +545,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if let Err(e) = r.path.check(&raw) { skip_w(sh, w, "path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); continue; }
         if gt.l_arm { ps43_guard::sg_l_note(&sig); }
         if cx68.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
+        if lc71.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
         let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let tag = pl::PS_TAG | seq;
         let t_send = arbx::feeds::clock::now_ns();
@@ -576,6 +589,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             rec["guard"] = j;
         }
         if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
+        // dip71: an LC copy says so, with the guard it carried
+        if let Some(l) = &lc71 { rec["kind"] = "lc".into(); rec["lc"] = ps71_lc::try_json(l, gt.nf, raw.len()); }
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }
         st.put(&mut rec);
         let _ = out.send(Out::Rec(rec));
@@ -651,6 +666,8 @@ impl PsLive {
                 if arm == ArmK::Hm1 { self.hm1_failed(w, fee); }
                 // dip69: an SCH window's setup / close: SCH's own per-day fee budget too
                 if arm == ArmK::Sch { self.sch69_failed(w, fee, t); }
+                // dip71: an LC window's setup / close: LC's own per-day fee budget too
+                if arm == ArmK::Lc { self.lc71_failed(w, fee, t); }
                 if let Some(rm) = self.rm.as_mut() { if rm.is_win(w) { rm.st.fees += fee; } }
                 self.fee_add(t, fee);
             }
