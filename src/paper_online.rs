@@ -105,7 +105,7 @@ pub struct Online {
     dry: Vec<DryWin>, dry_id: u64, pd7_open: HashMap<(String, String, u64), usize>,
     pend: Vec<Pend>, rent_wait: HashMap<String, Vec<(String, u64)>>,
     pub stats: BTreeMap<String, ArmStat>,
-    pub n_recs: u64, pub n_trades: u64, pub settled: u64,
+    pub n_recs: u64, pub n_trades: u64, pub settled: u64, pruned_at: u64,
     /// the arm descriptions (the table + the run's values from the arms' records)
     pub arms: HashMap<String, PaperArm>,
 }
@@ -118,7 +118,7 @@ impl Online {
     pub fn new(cfg: OnlineCfg) -> Online {
         let mut o = Online { cfg, keys: Vec::new(), kix: HashMap::new(), ours: HashSet::new(), by: HashMap::new(), slot: 0, slot_t: BTreeMap::new(), wins: HashMap::new(),
             sig: HashMap::new(), lanes: HashMap::new(), dry: Vec::new(), dry_id: 0, pd7_open: HashMap::new(), pend: Vec::new(), rent_wait: HashMap::new(),
-            stats: BTreeMap::new(), n_recs: 0, n_trades: 0, settled: 0, arms: pa::table().into_iter().map(|a| (a.kind.to_string(), a)).collect() };
+            stats: BTreeMap::new(), n_recs: 0, n_trades: 0, settled: 0, pruned_at: 0, arms: pa::table().into_iter().map(|a| (a.kind.to_string(), a)).collect() };
         let ours = o.cfg.ours.clone();
         for w in ours { let k = o.key(&w); o.ours.insert(k); }
         o
@@ -566,7 +566,9 @@ impl Online {
         }
     }
     fn prune(&mut self) {
-        if self.slot % 256 != 0 { return; }
+        // every 256 slots of the feed (the poll does not see every slot)
+        if self.slot < self.pruned_at + 256 { return; }
+        self.pruned_at = self.slot;
         let keep = self.slot.saturating_sub(self.cfg.keep_slots);
         let open: HashSet<String> = self.wins.values().filter_map(|w| w.win.mint.clone()).chain(self.dry.iter().map(|d| d.mint.clone())).collect();
         self.by.retain(|m, d| open.contains(m) || d.s.last().is_some_and(|s| *s >= keep));
@@ -715,6 +717,19 @@ mod tests {
         assert!((t[0].lim.unwrap() - 0.9 * o.by["M"].price(k)).abs() < 1e-18);
         assert_eq!(t[0].fee(), 5_110);
         assert!(t.iter().all(|a| a.sig.starts_with("dry:")), "a dry try is a schedule entry, never a signed transaction");
+    }
+    #[test]
+    fn the_trade_ring_is_pruned() {
+        // 20,000 slots of trades on 50 mints without any window: only the last keep_slots (3,000) stay
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let m = Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},
+            "sell": {"*": [[1, 20]]}, "land_rate": {"*": 0.97}, "sell_cost": {"*": 1265000}}"#).unwrap();
+        for s in 1..20_000u64 {
+            o.on_trades(s, 10, 0, &[tr(&format!("M{}", s % 50), true, 1, 1, "X", 30_000_000_000, 1_000_000_000_000)]);
+            if s % 3 == 0 { o.poll(&m, false); }
+        }
+        let n: usize = o.by.values().map(|d| d.len()).sum();
+        assert!(n <= 3_000 + 50 * 2 + 256, "the ring keeps ~keep_slots of trades: {n}");
     }
     #[test]
     fn caps_stop_a_log_arm() {
