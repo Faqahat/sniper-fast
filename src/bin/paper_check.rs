@@ -368,7 +368,7 @@ fn online(a: &[String]) {
 /// THE DRY SENDER'S SCHEDULE vs the live sender's tries on the same live windows (T2 / RA): per window the dry sender runs the arm's
 /// schedule (k per armed slot from the arm record, (1 - drop) x the curve at signing, slot deadline + 1, the run's size) over the live
 /// window's active slots; compared per slot: tries, deadlines, and the limit where both signed on the same trade. The tape has no feed
-/// times: the dry sender's clock is the synthetic one (index / 1,100 of a 400 ms slot), so signing positions differ where live's clock did
+/// times: the dry sender's clock is the synthetic one (index / 1,100 of a 214 ms slot), so signing positions differ where live's clock did
 fn drycmp(a: &[String]) {
     use arbx::paper_arms::Lim;
     use arbx::paper_online::{dry_tries, DryGuard, DryWin, SLOT_NS};
@@ -438,7 +438,7 @@ fn bench(a: &[String]) {
     let mut rows: Vec<(u64, i64, u8, usize)> = Vec::new();
     let mut last = 0u64;
     for (k, (_, v)) in recs.iter().enumerate() {
-        let s = ["slot", "arm_slot", "en_slot"].iter().find_map(|x| v.get(*x).and_then(|y| y.as_u64())).unwrap_or(last);
+        let s = ["slot", "arm_slot", "en_slot"].iter().find_map(|x| v.get(*x).and_then(|y| y.as_u64())).filter(|s| *s > 0).unwrap_or(last);
         last = last.max(s);
         rows.push((s + 1, 0, 1, k));
     }
@@ -451,14 +451,18 @@ fn bench(a: &[String]) {
     let t0 = std::time::Instant::now();
     let mut o = Online::new(OnlineCfg { ours: ours.iter().cloned().collect(), include_dry_tries: false, ..Default::default() });
     let (mut cur, mut settled, mut extra) = (0u64, 0usize, 0usize);
-    let span = rows.last().map_or(1, |x| x.0) - rows.first().map_or(0, |x| x.0) + 1;
+    // the span: the tape's slots (a record before the first trade has no slot of its own)
+    let (lo, hi) = tape.by.values().fold((u64::MAX, 0u64), |a, d| (a.0.min(*d.s.first().unwrap_or(&u64::MAX)), a.1.max(*d.s.last().unwrap_or(&0))));
+    for r in rows.iter_mut() { if r.2 == 1 { r.0 = r.0.max(lo); } }
+    rows.sort();
+    let span = hi.saturating_sub(lo) + 1;
     let per_slot = nf as f64 / span as f64;
     let mut acc = 0.0f64;
     for (s, _, kind, k) in &rows {
         if *s > cur {
             if cur > 0 && s / 2 != cur / 2 { settled += o.poll(&m, false).len(); }
             // the rest of the feed for the slots passed: random mints (base58 of both keys, as the thread)
-            acc += per_slot * (*s - cur.max(s - 1)) as f64;
+            acc += per_slot * (if cur == 0 { 1 } else { *s - cur }) as f64;
             while acc >= 1.0 {
                 acc -= 1.0; extra += 1;
                 let mut mk = [0u8; 32]; mk[..8].copy_from_slice(&((extra as u64 % nm) + 7).to_le_bytes());
@@ -475,7 +479,7 @@ fn bench(a: &[String]) {
     }
     settled += o.poll(&m, true).len();
     let el = t0.elapsed().as_secs_f64();
-    let hours = span as f64 * 0.4 / 3600.0;
-    println!("BENCH {}: {} records + {} window-mint trades + {extra} other feed trades over {span} slots (~{hours:.1} h at 400 ms) -> {settled} settled records in {el:.2} s = {:.3} % of one core ({:.1} ms per hour of feed)",
+    let hours = span as f64 * 0.214 / 3600.0;
+    println!("BENCH {}: {} records + {} window-mint trades + {extra} other feed trades over {span} slots (~{hours:.1} h at 214 ms) -> {settled} settled records in {el:.2} s = {:.3} % of one core ({:.1} ms per hour of feed)",
         need(a, "--journal"), recs.len(), trs.len(), 100.0 * el / (hours * 3600.0), 1000.0 * el / hours);
 }

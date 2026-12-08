@@ -16,8 +16,8 @@ use crate::paper_model::Model;
 use crate::paper_win::{self as pw, ArmSide, Att, Land, Win};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
-/// a slot when the feed has no clock (replay without feed times): the nominal 400 ms
-pub const SLOT_NS: u64 = 400_000_000;
+/// a slot when the feed has no clock (replay without feed times): 214 ms (MEASURED: 403,986 slots in 24 h; the study's la3 clock)
+pub const SLOT_NS: u64 = 214_000_000;
 /// block positions a slot's trades spread over in the synthetic clock (the study's la3: 1,100)
 pub const BLK: u64 = 1_100;
 /// a dry try's failed fee and buy tip when the arm's config does not say (the arms' fail_fee 5,110; tip 0.0001 SOL)
@@ -39,7 +39,7 @@ pub struct OnlineCfg {
     pub settle_slots: u64,
     /// slots to wait for a live window's outcome (realized / rent / every try resolved) before its pair is written with what is known
     pub pair_wait_slots: u64,
-    /// the clock when the feed has none (replay of tapes): slot x 400 ms + index x 400 ms / 1,100
+    /// the clock when the feed has none (replay of tapes): slot x 214 ms + index x 214 ms / 1,100
     pub synth_clock: bool,
     /// the arms' guard asserts on a live try (the CYBER guard's floors it carried); off = the prototype (paper_check's parity)
     pub guard_asserts: bool,
@@ -598,7 +598,8 @@ impl Online {
                 parts.push(format!("{} unsupported", a.name));
                 continue;
             }
-            let live = st.mode == "live" || st.mode == "dry";
+            // the bar / pairs only for a live arm (a dry run's or a replay's windows have no live outcome)
+            let live = st.mode == "live";
             let hc = st.bar.iter().filter(|x| x.has_c).count();
             let b = (live && hc >= BAR_MIN).then(|| pw::bar(&st.bar));
             // the drift check on the rolling span (and the run): out of the owner's bar -> the alarm
@@ -613,9 +614,10 @@ impl Online {
                 drift_ch.push((k.clone(), serde_json::json!({"ev": "paper_drift", "arm": k, "name": a.name, "scope": if rb.is_some() { format!("last_{}", roll.len()) } else { "run".into() },
                     "alarm": out_now, "n": x.n, "fills": x.live_fills, "live_sol": x.live, "paper_sol": x.paper, "diff_sol": x.diff, "sigma_sol": x.sigma, "z": x.z, "bar": bar_json(&x)})));
             }
-            let trust = if live { if st.drift { "drift" } else if b.as_ref().is_some_and(|x| x.owner_ok) { "ok" } else if b.is_none() { "wait" } else { "out" } } else if own { "rough" } else { "borrowed" };
+            let trust = if st.mode == "dry" { if own { "dry" } else { "borrowed" } } else if live { if st.drift { "drift" } else if b.as_ref().is_some_and(|x| x.owner_ok) { "ok" } else if b.is_none() { "wait" } else { "out" } } else if own { "rough" } else { "borrowed" };
             let landing = if own { "own".to_string() } else { "borrowed:*".to_string() };
-            let (paper_sol, sigma) = if live { (st.live_paper / 1e9, st.live_var.sqrt() / 1e9) } else { (st.paper / 1e9, st.var.sqrt() / 1e9) };
+            // the arm's paper: its windows settled on their own tries + its would-windows on the dry sender
+            let (paper_sol, sigma) = ((st.live_paper + st.paper) / 1e9, (st.live_var + st.var).sqrt() / 1e9);
             arms.push(serde_json::json!({"name": a.name, "kind": k, "mode": st.mode, "windows": st.windows, "would_fills": st.would_fills, "fills": st.fills, "paper_fills": st.paper_fills,
                 "paper_sol": paper_sol, "sigma_sol": sigma, "live_sol": if live { serde_json::json!(st.live / 1e9) } else { serde_json::Value::Null }, "paired": st.paired,
                 "blocked": serde_json::Value::Null, "saved_sol": serde_json::Value::Null, "capped": st.capped, "trust": trust, "landing": landing,
@@ -624,7 +626,7 @@ impl Online {
                 format!("{} {} live {:+.3} paper {:+.3} ±{:.3}{} fills {}/{:.1} [{}]", a.name, st.mode.to_uppercase(), st.live / 1e9, paper_sol, sigma,
                     b.as_ref().map(|x| format!(" z {:+.1}", x.z)).unwrap_or_default(), st.fills, st.paper_fills, trust)
             } else {
-                format!("{} LOG paper {:+.3} ±{:.3} would-fills {:.1} of {} windows{} [{}]", a.name, paper_sol, sigma, st.would_fills, st.windows,
+                format!("{} {} paper {:+.3} ±{:.3} would-fills {:.1} of {} windows{} [{}]", a.name, st.mode.to_uppercase(), paper_sol, sigma, st.would_fills + st.paper_fills, st.windows,
                     if st.capped > 0 { format!(" ({} capped)", st.capped) } else { String::new() }, trust)
             });
         }
@@ -632,7 +634,7 @@ impl Online {
     }
 }
 
-/// the synthetic feed clock: slot x 400 ms + index x 400 ms / 1,100 (the study's la3 placement)
+/// the synthetic feed clock: slot x 214 ms + index x 214 ms / 1,100 (the study's la3 placement)
 pub fn synth_t(slot: u64, idx: i64) -> u64 { slot * SLOT_NS + (idx.clamp(0, BLK as i64) as u64) * SLOT_NS / BLK }
 
 pub fn bar_json(x: &pw::Bar) -> serde_json::Value {
