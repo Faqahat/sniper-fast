@@ -1,0 +1,3 @@
+{"leaders": ["CyaE1VxvBrahnPWkqm5VsdCvyS2QmNht2UFrKJHga54o", "ardinRsN1mNYVeoJWTBsWeYeXvuR9UUDGMsCDKpb6AT", "ACTbvbNm5qTLuofNRPxFPMtHAAtdH1CtzhCZatYHy831",
+  "Bi4rd5FH5bYEN8scZ7wevxNZyNmKHdaBcvewdPFxYdLt", "4BdKaxN8G6ka4GYtQQWk4G4dZRUTX2vQH9GcXdBREFUk", "4vw54BmAogeRV3vPKWyFet5yf8DTLcREzdSzx4rw9Ud9"],
+ "source": "read on chain 8 Dec 2026 from the accounts of 3qWXsJYX's check instruction (program En9SFybc..; the same six on 26 Nov, 2 Dec, 5 Dec, 8 Dec tries; ~/sniper-studies/sniper-3qwx-1208/src/rpc_checkaccts.py, cached in data/rpc_cache.json). The collector tape has no account lists: change this file when a new on-chain read shows another list"}
