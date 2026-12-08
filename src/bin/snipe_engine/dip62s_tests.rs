@@ -547,7 +547,7 @@ fn pos(probe: bool) -> super::LivePos {
     super::LivePos { mint, launch: arbx::snipe_build::launch_from_target(mint, [0xC1; 32]), dump_sig: "TRIG".into(), dump_slot: 500, dump_idx: 120, t_dump_rx: 1_000_000_000,
         dump_vsol: 0, dump_vtok: 0, score: 0.0, t_fire_ns: 1_002_000_000, buy_sig: "BUY".into(), buy_sig_b: [1; 64], route: "route:jito".into(), leader: "L".into(), client: "C".into(),
         tips: 1000, spend: 200_000_000, min_out: u64::MAX, send_slot: 500, land: None, tokens: 0, sol_in: 0, buy_ok: None, exit: None, sell_land: None, pos: None,
-        fired_at: std::time::Instant::now(), vars: Vec::new(), reg: false, lr1: Some(super::Lr1Pos { probe, id: 7, hold: 1, cu: None, logged: false, land: None }) }
+        fired_at: std::time::Instant::now(), vars: Vec::new(), reg: false, lr1: Some(super::Lr1Pos { probe, id: 7, hold: 1, cu: None, logged: false, land: None, mid: None }) }
 }
 
 #[test]

@@ -315,24 +315,115 @@ pub struct Tok { pub l: Launch, pub rows: Vec<Row>, pub dead: Option<&'static st
 #[derive(Clone, Debug)]
 pub struct Trig { pub mint: Pk, pub row: Row, pub x: [f32; NF], pub prior: usize, pub taken: bool, pub paper: bool, pub launch: Launch, pub nth: u32,
     /// the trade's own chain values (lamports, raw tokens, the reserves after it)
-    pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64 }
+    pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64,
+    /// dip71: a "mid" family trigger's facts (None: the create family)
+    pub mid: Option<MidTrig> }
+
+// ---- dip71 the "mid" trigger family (owner 8 Dec 2026 ~7 PM PKT; ~/sniper-studies/sniper-validate-mom-1208/FINDINGS.md 9) -----------
+// "lr1_family": "create" (dip62s: a token's CREATE slot, the model / the L1 rule) | "mid": a token's later life, only to MEASURE where a
+// reactive buy lands behind a mid-life trigger (the probe; no model). The book keeps LIGHT state for every non-Mayhem SOL-curve token this
+// feed saw created (create slot, creator / create signer, the last trigger slot, this slot's buys so far; pruned 6 h after its create or
+// once its curve reached 100 vSOL) and returns a trigger for an executed BUY >= min_buy SOL at age >= 3 slots by neither the creator nor
+// the create signer (nor ours), the curve after it < 80 vSOL, at most one per token per 70 slots, sampled at `rate` (a deterministic hash
+// of mint / slot / tx / event) under an hourly cap (feed time).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family { Create, Mid }
+impl Family {
+    pub fn s(self) -> &'static str { match self { Family::Create => "create", Family::Mid => "mid" } }
+    pub fn parse(s: &str) -> Option<Family> { match s { "create" => Some(Family::Create), "mid" => Some(Family::Mid), _ => None } }
+}
+/// the mid family's settings: the trigger buy (lamports), the sample rate (0..1), the hourly cap
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidCfg { pub min_buy: u64, pub rate: f64, pub max_per_hour: u32 }
+impl Default for MidCfg { fn default() -> MidCfg { MidCfg { min_buy: 1_000_000_000, rate: 0.3, max_per_hour: 60 } } }
+pub const MID_MIN_AGE: u64 = 3;
+pub const MID_MAX_VSOL: u64 = 80_000_000_000;
+pub const MID_GAP: u64 = 70;
+/// 6 h at the measured 212 ms slot (the detector's idle horizon)
+pub const MID_KEEP_SLOTS: u64 = 6 * 3600 * 1000 / 212;
+/// a curve at or above this (vSOL lamports) is graduating / gone: no longer followed
+pub const MID_DONE_VSOL: u64 = 100_000_000_000;
+/// a followed token (light state)
+#[derive(Clone, Debug)]
+pub struct MidTok { pub cs: u64, pub creator: Pk, pub signer: Pk, pub last: Option<u64>, pub dead: bool, pub slot: u64, pub slot_buys: u32, pub slot_buy_sol: u64, pub n: u32 }
+/// a mid trigger's facts: its age, this slot's buys so far (the trigger included) and their SOL, the sample draw, the hour's count
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidTrig { pub age: u64, pub slot_buys: u32, pub slot_buy_sol: u64, pub u: f64, pub hour_n: u32 }
+impl MidTrig {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"age": self.age, "slot_buys": self.slot_buys, "slot_buy_sol": self.slot_buy_sol as f64 / 1e9, "u": (self.u * 1e6).round() / 1e6, "hour_n": self.hour_n})
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MidStats { pub creates: u64, pub trades: u64, pub eligible: u64, pub spaced: u64, pub sampled_out: u64, pub capped: u64, pub triggers: u64, pub done: u64 }
+/// the sample's draw in [0, 1): FNV-1a of mint, slot, tx index, event index
+pub fn mid_draw(mint: &Pk, s: u64, i: u32, j: u32) -> f64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in mint.iter().chain(s.to_le_bytes().iter()).chain(i.to_le_bytes().iter()).chain(j.to_le_bytes().iter()) { h ^= *b as u64; h = h.wrapping_mul(0x100000001b3); }
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BookStats { pub creates: u64, pub mayhem: u64, pub rows: u64, pub late_rows: u64, pub not_cp: u64, pub fake: u64, pub triggers: u64, pub ours: u64 }
 
 /// every non-Mayhem token this feed saw created, followed for its create slot only (pruned two slots later)
 #[derive(Default)]
-pub struct Book { pub toks: FxHashMap<Pk, Tok>, pub ours: FxHashSet<Pk>, pub st: BookStats }
+pub struct Book { pub toks: FxHashMap<Pk, Tok>, pub ours: FxHashSet<Pk>, pub st: BookStats,
+    /// dip71: the family in force; the mid family's tokens, settings, counts and its hourly count (hour bucket of the feed time, count)
+    pub fam: Option<Family>, pub mid: FxHashMap<Pk, MidTok>, pub mcfg: MidCfg, pub mst: MidStats, pub hour: (u64, u32) }
 impl Book {
+    /// dip71: the mid family is in force
+    #[inline]
+    pub fn is_mid(&self) -> bool { self.fam == Some(Family::Mid) }
+    /// dip71: the family / the mid settings (a family change empties the book: the other family's tokens are not followed)
+    pub fn set_family(&mut self, f: Family, cfg: MidCfg) {
+        let want = (f == Family::Mid).then_some(Family::Mid);
+        if want != self.fam { self.toks.clear(); self.mid.clear(); self.hour = (0, 0); }
+        self.fam = want;
+        self.mcfg = cfg;
+    }
+    /// dip71: one executed trade of the MID family (feed order; `t_rx` = its feed time for the hourly cap): Some(trigger) per the rule above
+    #[allow(clippy::too_many_arguments)]
+    pub fn trade_mid(&mut self, mint: &Pk, s: u64, i: u32, j: u32, user: Pk, buy: bool, sol: u64, tok: u64, vsol: u64, vtok: u64, t_rx: u64) -> Option<Trig> {
+        let t = self.mid.get_mut(mint)?;
+        if t.dead || vsol == 0 { return None; }
+        if vsol >= MID_DONE_VSOL { t.dead = true; self.mst.done += 1; return None; }
+        self.mst.trades += 1;
+        if t.slot != s { t.slot = s; t.slot_buys = 0; t.slot_buy_sol = 0; }
+        if buy { t.slot_buys += 1; t.slot_buy_sol += sol; }
+        if !buy || sol < self.mcfg.min_buy || self.ours.contains(&user) { return None; }
+        let age = s.saturating_sub(t.cs);
+        if age < MID_MIN_AGE || user == t.creator || user == t.signer || vsol >= MID_MAX_VSOL { return None; }
+        self.mst.eligible += 1;
+        if t.last.is_some_and(|l| s < l + MID_GAP) { self.mst.spaced += 1; return None; }
+        let u = mid_draw(mint, s, i, j);
+        if u >= self.mcfg.rate { self.mst.sampled_out += 1; return None; }
+        let hb = t_rx / 3_600_000_000_000;
+        if self.hour.0 != hb { self.hour = (hb, 0); }
+        if self.hour.1 >= self.mcfg.max_per_hour { self.mst.capped += 1; return None; }
+        self.hour.1 += 1;
+        t.last = Some(s);
+        t.n += 1;
+        self.mst.triggers += 1;
+        let r = Row::raw(s, i, j, user, buy, false, sol, tok, vsol, vtok);
+        let mt = MidTrig { age, slot_buys: t.slot_buys, slot_buy_sol: t.slot_buy_sol, u, hour_n: self.hour.1 };
+        Some(Trig { mint: *mint, row: r, x: [0.0; NF], prior: 0, taken: false, paper: true, launch: Launch { cs: t.cs, creator: t.creator, signer: t.signer }, nth: t.n, sol, tok, vsol, vtok,
+            mid: Some(mt) })
+    }
     /// `ours`: the engine's wallet (the study's three are added)
     pub fn new(ours: &[Pk]) -> Book {
         let mut o: FxHashSet<Pk> = ours.iter().copied().collect();
         for s in STUDY_OURS { if let Ok(v) = bs58::decode(s).into_vec() { if let Ok(k) = <[u8; 32]>::try_from(v) { o.insert(k); } } }
-        Book { toks: FxHashMap::default(), ours: o, st: BookStats::default() }
+        Book { toks: FxHashMap::default(), ours: o, st: BookStats::default(), ..Default::default() }
     }
     /// a pump create (a Mayhem launch is not followed)
     pub fn create(&mut self, mint: Pk, slot: u64, creator: Pk, signer: Pk, mayhem: bool) {
         if mayhem { self.st.mayhem += 1; return; }
+        // dip71: the mid family follows the token's later life (light state); the create family is dip62s's
+        if self.is_mid() {
+            if !self.mid.contains_key(&mint) { self.mst.creates += 1; self.mid.insert(mint, MidTok { cs: slot, creator, signer, last: None, dead: false, slot: 0, slot_buys: 0, slot_buy_sol: 0, n: 0 }); }
+            return;
+        }
         if self.toks.contains_key(&mint) { return; }
         self.st.creates += 1;
         self.toks.insert(mint, Tok { l: Launch { cs: slot, creator, signer }, rows: Vec::new(), dead: None, taken: false, paper: false, triggers: 0 });
@@ -363,17 +454,20 @@ impl Book {
         let x = features(&t.rows[..p], &r, &t.l, bot);
         t.triggers += 1;
         self.st.triggers += 1;
-        Some(Trig { mint: *mint, row: r, x, prior: p, taken: t.taken, paper: t.paper, launch: t.l, nth: t.triggers, sol, tok, vsol, vtok })
+        Some(Trig { mint: *mint, row: r, x, prior: p, taken: t.taken, paper: t.paper, launch: t.l, nth: t.triggers, sol, tok, vsol, vtok, mid: None })
     }
     /// the arm took the token (one LR1 buy per token)
     pub fn take(&mut self, mint: &Pk) { if let Some(t) = self.toks.get_mut(mint) { t.taken = true; } }
     /// the token has its paper position (one per token: the study's per-token gap)
     pub fn paper_take(&mut self, mint: &Pk) { if let Some(t) = self.toks.get_mut(mint) { t.paper = true; } }
-    pub fn clear(&mut self) { self.toks.clear(); }
-    /// tokens whose create slot is more than 2 slots behind the feed
-    pub fn prune(&mut self, slot_now: u64) { self.toks.retain(|_, t| t.l.cs + 2 >= slot_now); }
-    pub fn len(&self) -> usize { self.toks.len() }
-    pub fn is_empty(&self) -> bool { self.toks.is_empty() }
+    pub fn clear(&mut self) { self.toks.clear(); self.mid.clear(); }
+    /// tokens whose create slot is more than 2 slots behind the feed; dip71: mid tokens 6 h after their create or once gone
+    pub fn prune(&mut self, slot_now: u64) {
+        self.toks.retain(|_, t| t.l.cs + 2 >= slot_now);
+        if !self.mid.is_empty() { self.mid.retain(|_, t| !t.dead && t.cs + MID_KEEP_SLOTS >= slot_now); }
+    }
+    pub fn len(&self) -> usize { self.toks.len() + self.mid.len() }
+    pub fn is_empty(&self) -> bool { self.toks.is_empty() && self.mid.is_empty() }
 }
 
 // ---- the paper (hl.py) ----------------------------------------------------------------------------------------------------------
@@ -515,3 +609,76 @@ impl Paper {
 
 fn r6(x: f64) -> f64 { (x * 1e6).round() / 1e6 }
 fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
+
+#[cfg(test)]
+mod tests_mid {
+    use super::*;
+    const M: Pk = [0x11; 32];
+    const C: Pk = [0xC1; 32];
+    const S: Pk = [0xC2; 32];
+    fn book(rate: f64, cap: u32) -> Book {
+        let mut b = Book::new(&[[0x5A; 32]]);
+        b.set_family(Family::Mid, MidCfg { min_buy: 1_000_000_000, rate, max_per_hour: cap });
+        b.create(M, 1000, C, S, false);
+        b
+    }
+    const H: u64 = 3_600_000_000_000;
+    fn buy(b: &mut Book, m: &Pk, s: u64, i: u32, user: Pk, sol: u64, vsol: u64, t: u64) -> Option<Trig> { b.trade_mid(m, s, i, 0, user, true, sol, 1_000, vsol, 800_000_000_000_000, t) }
+    #[test]
+    fn mid_book_rules() {
+        let u = [0x77; 32];
+        let mut b = book(1.0, 60);
+        // age < 3 slots, the creator / create signer, a buy under 1 SOL, a sell, ours, vSOL >= 80: no trigger
+        assert!(buy(&mut b, &M, 1002, 5, u, 2_000_000_000, 40_000_000_000, H).is_none(), "age 2");
+        assert!(buy(&mut b, &M, 1003, 5, C, 2_000_000_000, 40_000_000_000, H).is_none() && buy(&mut b, &M, 1003, 6, S, 2_000_000_000, 40_000_000_000, H).is_none(), "creator / signer");
+        assert!(buy(&mut b, &M, 1003, 7, u, 999_999_999, 40_000_000_000, H).is_none(), "under 1 SOL");
+        assert!(b.trade_mid(&M, 1003, 8, 0, u, false, 2_000_000_000, 1, 40_000_000_000, 1, H).is_none(), "a sell");
+        assert!(buy(&mut b, &M, 1003, 9, [0x5A; 32], 2_000_000_000, 40_000_000_000, H).is_none(), "ours");
+        assert!(buy(&mut b, &M, 1003, 10, u, 2_000_000_000, 80_000_000_000, H).is_none(), "vSOL 80");
+        // the trigger: its age, this slot's buys so far (the creator's, the signer's, the small one, ours, the vSOL-80 one and itself)
+        let t = buy(&mut b, &M, 1003, 11, u, 2_000_000_000, 40_000_000_000, H).expect("a mid trigger");
+        let mt = t.mid.unwrap();
+        assert_eq!((mt.age, mt.slot_buys, t.nth, t.launch.cs, t.x, t.paper, t.taken), (3, 6, 1, 1000, [0.0; NF], true, false));
+        // one per token per 70 slots
+        assert!(buy(&mut b, &M, 1072, 1, u, 2_000_000_000, 40_000_000_000, H).is_none(), "69 slots later");
+        assert!(buy(&mut b, &M, 1073, 1, u, 2_000_000_000, 40_000_000_000, H).is_some(), "70 slots later");
+        assert_eq!((b.mst.eligible, b.mst.spaced, b.mst.triggers), (3, 1, 2));
+        // a token not created on the feed / Mayhem: not followed
+        assert!(buy(&mut b, &[0x12; 32], 2000, 1, u, 2_000_000_000, 40_000_000_000, H).is_none());
+        b.create([0x13; 32], 1000, C, S, true);
+        assert!(buy(&mut b, &[0x13; 32], 2000, 1, u, 2_000_000_000, 40_000_000_000, H).is_none(), "Mayhem");
+        // a curve at 100 vSOL: gone; pruned 6 h after its create
+        assert!(buy(&mut b, &M, 1200, 1, u, 2_000_000_000, 100_000_000_000, H).is_none() && b.mid[&M].dead);
+        b.create([0x14; 32], 5000, C, S, false);
+        b.prune(5000 + MID_KEEP_SLOTS);
+        assert!(b.mid.contains_key(&[0x14; 32]) && !b.mid.contains_key(&M));
+        b.prune(5001 + MID_KEEP_SLOTS);
+        assert!(b.mid.is_empty());
+    }
+    #[test]
+    fn mid_rate_and_hourly_cap() {
+        let u = [0x77; 32];
+        // rate 0: nothing; rate 1: everything eligible
+        let mut b = book(0.0, 60);
+        for k in 0..20u64 { assert!(buy(&mut b, &M, 1003 + 70 * k, 1, u, 2_000_000_000, 40_000_000_000, H).is_none()); }
+        assert_eq!(b.mst.sampled_out, 20);
+        // rate 0.3: about 30% of many tokens' draws (deterministic)
+        let mut b = book(0.3, 100_000);
+        let mut n = 0;
+        for k in 0..2000u32 { let m = { let mut x = [0u8; 32]; x[..4].copy_from_slice(&k.to_le_bytes()); x }; b.create(m, 1000, C, S, false); if buy(&mut b, &m, 1010, 1, u, 2_000_000_000, 40_000_000_000, H).is_some() { n += 1; } }
+        assert!((500..700).contains(&n), "{n} of 2000 at rate 0.3");
+        assert_eq!(n as u64 + b.mst.sampled_out, 2000);
+        // the hourly cap: 3 per hour of feed time, a new hour resets it
+        let mut b = book(1.0, 3);
+        for k in 0..5u32 { let m = [0x40 + k as u8; 32]; b.create(m, 1000, C, S, false); let _ = buy(&mut b, &m, 1010, 1, u, 2_000_000_000, 40_000_000_000, H + k as u64); }
+        assert_eq!((b.mst.triggers, b.mst.capped), (3, 2));
+        let m = [0x60; 32]; b.create(m, 1000, C, S, false);
+        assert!(buy(&mut b, &m, 1010, 1, u, 2_000_000_000, 40_000_000_000, 2 * H).is_some(), "the next hour");
+        // the family switch empties the book; the create family is dip62s's (no mid token)
+        b.set_family(Family::Create, MidCfg::default());
+        assert!(b.mid.is_empty() && !b.is_mid());
+        b.create([0x61; 32], 1000, C, S, false);
+        assert!(b.mid.is_empty() && b.toks.contains_key(&[0x61; 32]));
+        assert_eq!(mid_draw(&M, 1, 2, 3), mid_draw(&M, 1, 2, 3));
+    }
+}

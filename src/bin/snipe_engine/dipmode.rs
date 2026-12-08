@@ -90,7 +90,9 @@ struct LivePos {
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Lr1Pos { probe: bool, id: u64, hold: u64, cu: Option<u64>, logged: bool,
     /// a probe's landing as the executed feed saw it: (slot, block index, its fee)
-    land: Option<(u64, Option<u64>, Option<u64>)> }
+    land: Option<(u64, Option<u64>, Option<u64>)>,
+    /// dip71: a MID family trigger's (its buy lamports, its slot's buys so far incl. itself, their lamports, its age in slots); None: create
+    mid: Option<(u64, u32, u64, u64)> }
 
 /// NONCE: one sent durable-nonce variant of a buy: its signature, the one tip it pays (0: tipless), its send paths
 #[derive(Clone)]
@@ -951,7 +953,10 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 lr1.paper.trade(&e.mint, a.slot, x.index as u32, j as u32, e.buy, lr1.book.ours.contains(&e.user), e.sol, e.vsol, e.vtok);
                 let freq = lr1.freq.as_ref().map(|f| &f.set);
                 let bot = |u: &Pk| freq.is_some_and(|s| s.contains(u));
-                if let Some(t) = lr1.book.trade(&e.mint, a.slot, x.index as u32, j as u32, e.user, e.buy, e.sol, e.tok, e.vsol, e.vtok, &bot) {
+                // dip71: the mid family's book (a token's later life; light state) when "lr1_family" is "mid"; else dip62s's create-slot book
+                let trig = if lr1.book.is_mid() { lr1.book.trade_mid(&e.mint, a.slot, x.index as u32, j as u32, e.user, e.buy, e.sol, e.tok, e.vsol, e.vtok, a.t_rx) }
+                    else { lr1.book.trade(&e.mint, a.slot, x.index as u32, j as u32, e.user, e.buy, e.sol, e.tok, e.vsol, e.vtok, &bot) };
+                if let Some(t) = trig {
                     let fenv = fast.filter(|_| live).map(|f| FireEnv { f, npool, defer, wclock, first_seen: &first_seen, feed_names: &feed_names, held: &held, log: &log, rpc, mtx: &mtx, user });
                     let cx = lr1ctl::TrigCx { a: &a, idx: x.index, j, sig: &sig, fbps: e.fbps, cbps: e.cbps, toks: &toks, near: near.as_ref(), skip_clients: skip_clients.as_deref(),
                         max_inflight, pslive: pslive.as_ref(), allow_holder, path, t_loop, env: fenv.as_ref() };
@@ -1776,6 +1781,17 @@ fn lr1_probe_rec(p: &LivePos, id: u64, slot: Option<u64>, idx: Option<u64>, fee:
         "slots_after": slot.map(|s| s as i64 - p.dump_slot as i64), "pos_after_trigger": pos, "next_slot": slot.map(|s| s > p.dump_slot),
         "ms_after_trigger": t_rx.map(|t| (t as i64 - p.t_dump_rx as i64) as f64 / 1e6), "ms_fire_to_seen": t_rx.map(|t| (t as i64 - p.t_fire_ns as i64) as f64 / 1e6),
         "err": err, "fee": fee, "leader": p.leader, "client": p.client, "route": p.route, "paths": paths, "tips": p.tips, "spend": p.spend, "via": via, "t": arbx::feeds::clock::now_ns()})
+    // dip71: a mid family probe says so, with its trigger's buy and that slot's buys so far (the offline re-weighting to MOM / LF-B picks:
+    // join by mint + slot); a not-landed probe counts as LATE ("late": true). The failed-tx count of the slot is not on the executed feed
+    // (it carries our own failed txs only): null
+    .as_object().cloned().map(|mut o| {
+        if let Some((tsol, nb, nbs, age)) = p.lr1.and_then(|l| l.mid) {
+            o.insert("family".into(), "mid".into());
+            o.insert("mid".into(), serde_json::json!({"trigger_sol": tsol as f64 / 1e9, "slot_buys_so_far": nb, "slot_buy_sol_so_far": nbs as f64 / 1e9, "age": age,
+                "slot_failed_txs": serde_json::Value::Null, "late": slot.is_none_or(|s| s > p.dump_slot)}));
+        }
+        serde_json::Value::Object(o)
+    }).unwrap_or_default()
 }
 
 /// dip62s: the executed feed saw a probe land (it always fails): its block index, fee, error -> lr1_probe now (its fee is counted when the
@@ -2664,3 +2680,7 @@ mod dip62r_tests;
 // dip62s (12-04): the LR1 arm's hot keys, budgets, files, model / inputs / paper parity with the study, checks, probe (dip62s_tests.rs)
 #[path = "dip62s_tests.rs"]
 mod dip62s_tests;
+// dip71 (12-08): the LR1 "mid" trigger family: its keys, the book switch, never a send in log, the probe record (dip71_lr1mid_tests.rs)
+#[cfg(test)]
+#[path = "dip71_lr1mid_tests.rs"]
+mod dip71_lr1mid_tests;

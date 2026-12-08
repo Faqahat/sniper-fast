@@ -35,6 +35,14 @@
 //   "lr1_fee_cap": SOL              lifetime budget, fees of failed live LR1 buys; 0.001..10; absent 0.10
 //   "lr1_probe_fee_cap": SOL        lifetime budget, fees of the probes; 0.001..10; absent = lr1_fee_cap's value
 //   "lr1_cu_price": micro-lamports  the LR1 buys' (and probes') CU price; 0..100000000; absent = the regular path's --cu-price-micro
+//   dip71 (owner 8 Dec ~7 PM PKT; ~/sniper-studies/sniper-validate-mom-1208/FINDINGS.md 9): THE MID FAMILY, to MEASURE a reactive buy's
+//   landing behind a MID-LIFE trigger (MOM / LF-B); no model, no paper. Absent = "create" = dip62s byte for byte.
+//   "lr1_family": "create" | "mid"  mid: a trigger = an executed BUY >= lr1_mid_min_buy at token age >= 3 slots by neither the creator nor the
+//                                   create signer, the curve after it < 80 vSOL, at most one per token per 70 slots, sampled at lr1_mid_rate
+//                                   under lr1_mid_max_per_hour (src/lr1.rs Book::trade_mid); its selector = the rule "mid" (passes); the
+//                                   live checks / the send (probe: min_out u64::MAX at the usual CU price) / lr1_probe are dip62s's; the
+//                                   records add family + the trigger's buy and its slot's buys so far
+//   "lr1_mid_min_buy": SOL 0.1..100 (1.0)   "lr1_mid_rate": 0..1 (0.3)   "lr1_mid_max_per_hour": 1..100000 (60)
 //   A budget reached -> LR1 goes back to LOG by itself (lr1_budget + a ledger-mode record with "budget" + a line + Telegram); an
 //   open LR1 position finishes its exit. To continue: raise that budget's key, write "lr1": "log", then "probe" / "live".
 // SAFETY: one LR1 buy per token; one position per token across every arm (an LR1 position is in the regular book `open`: the pre-send
@@ -65,7 +73,13 @@ pub const K_LOSS: &str = "lr1_loss_cap";
 pub const K_FEE: &str = "lr1_fee_cap";
 pub const K_PFEE: &str = "lr1_probe_fee_cap";
 pub const K_CU: &str = "lr1_cu_price";
-pub const KEYS: [&str; 18] = [K_MODE, K_SIZE, K_SEL, K_TAU, K_RMIN, K_RNTR, K_RNOSELL, K_RCURVE, K_GUARD, K_EXIT, K_NEAR, K_MODEL, K_FREQ, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU];
+/// dip71: the trigger family and the mid family's settings
+pub const K_FAM: &str = "lr1_family";
+pub const K_MMIN: &str = "lr1_mid_min_buy";
+pub const K_MRATE: &str = "lr1_mid_rate";
+pub const K_MCAP: &str = "lr1_mid_max_per_hour";
+pub const KEYS: [&str; 22] = [K_MODE, K_SIZE, K_SEL, K_TAU, K_RMIN, K_RNTR, K_RNOSELL, K_RCURVE, K_GUARD, K_EXIT, K_NEAR, K_MODEL, K_FREQ, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU,
+    K_FAM, K_MMIN, K_MRATE, K_MCAP];
 pub const SIZE_DEF: u64 = 200_000_000;
 pub const SIZE_MAX: u64 = 1_000_000_000;
 pub const TAU_DEF: f64 = 1.0;
@@ -98,11 +112,13 @@ impl Sel {
 pub struct Keys {
     pub size: u64, pub sel: Sel, pub tau: f64, pub rule: lr1::Rule, pub guard: f64, pub exit: u64, pub near: bool, pub model: String, pub freq: String,
     pub max_fills: u64, pub loss_cap: u64, pub fee_cap: u64, pub probe_fee_cap: Option<u64>, pub cu: Option<u64>,
+    /// dip71: the trigger family, the mid family's settings
+    pub fam: lr1::Family, pub mid: lr1::MidCfg,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { size: SIZE_DEF.min(cap), sel: Sel::Model, tau: TAU_DEF, rule: lr1::Rule::L1, guard: GUARD_DEF, exit: EXIT_DEF, near: true, model: MODEL_DEF.into(), freq: FREQ_DEF.into(),
-            max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None, cu: None }
+            max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None, cu: None, fam: lr1::Family::Create, mid: lr1::MidCfg::default() }
     }
     /// the probes' fee budget in force
     pub fn probe_cap(&self) -> u64 { self.probe_fee_cap.unwrap_or(self.fee_cap) }
@@ -115,7 +131,7 @@ fn onoff(b: bool) -> &'static str { if b { "on" } else { "off" } }
 pub struct Ctl {
     pub mode: Kv<Mode>, pub size: Kv<u64>, pub sel: Kv<Sel>, pub tau: Kv<f64>, pub rmin: Kv<f64>, pub rntr: Kv<(u32, u32)>, pub rnosell: Kv<bool>, pub rcurve: Kv<f64>,
     pub guard: Kv<f64>, pub exit: Kv<u64>, pub near: Kv<bool>, pub model: Kv<String>, pub freq: Kv<String>, pub fills: Kv<u64>, pub loss: Kv<u64>, pub fee: Kv<u64>,
-    pub pfee: Kv<u64>, pub cu: Kv<u64>, pub errs: Vec<(&'static str, String)>, pub any: bool,
+    pub pfee: Kv<u64>, pub cu: Kv<u64>, pub fam: Kv<lr1::Family>, pub mmin: Kv<u64>, pub mrate: Kv<f64>, pub mcap: Kv<u32>, pub errs: Vec<(&'static str, String)>, pub any: bool,
 }
 
 type O<'a> = &'a serde_json::Map<String, serde_json::Value>;
@@ -167,6 +183,10 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         fee: kv(o, K_FEE, &mut e, "SOL, 0.001..10", |x| sol_in(x, 0.001, 10.0)),
         pfee: kv(o, K_PFEE, &mut e, "SOL, 0.001..10", |x| sol_in(x, 0.001, 10.0)),
         cu: kv(o, K_CU, &mut e, "micro-lamports per CU, an integer 0..100000000", |x| x.as_u64().filter(|n| *n <= 100_000_000)),
+        fam: kv(o, K_FAM, &mut e, "create | mid", |x| x.as_str().and_then(lr1::Family::parse)),
+        mmin: kv(o, K_MMIN, &mut e, "SOL, 0.1..100", |x| sol_in(x, 0.1, 100.0)),
+        mrate: kv(o, K_MRATE, &mut e, "a share 0..1", |x| num_in(x, 0.0, 1.0)),
+        mcap: kv(o, K_MCAP, &mut e, "an integer 1..100000", |x| x.as_u64().filter(|n| (1..=100_000).contains(n)).map(|n| n as u32)),
         errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
     };
     Ok(Ctl { errs: e, ..c })
@@ -249,7 +269,8 @@ impl Lr1 {
         vec![(K_MODE, self.mode.s().into()), (K_SIZE, sol(k.size).into()), (K_SEL, k.sel.s().into()), (K_TAU, k.tau.into()), (K_RMIN, k.rule.min_buy.into()),
             (K_RNTR, serde_json::json!([k.rule.ntr_lo, k.rule.ntr_hi])), (K_RNOSELL, onoff(k.rule.no_sell).into()), (K_RCURVE, k.rule.curve_max.into()), (K_GUARD, k.guard.into()),
             (K_EXIT, k.exit.into()), (K_NEAR, onoff(k.near).into()), (K_MODEL, k.model.clone().into()), (K_FREQ, k.freq.clone().into()), (K_FILLS, k.max_fills.into()),
-            (K_LOSS, sol(k.loss_cap).into()), (K_FEE, sol(k.fee_cap).into()), (K_PFEE, k.probe_fee_cap.map(sol).into()), (K_CU, k.cu.into())]
+            (K_LOSS, sol(k.loss_cap).into()), (K_FEE, sol(k.fee_cap).into()), (K_PFEE, k.probe_fee_cap.map(sol).into()), (K_CU, k.cu.into()),
+            (K_FAM, k.fam.s().into()), (K_MMIN, sol(k.mid.min_buy).into()), (K_MRATE, k.mid.rate.into()), (K_MCAP, k.mid.max_per_hour.into())]
     }
 
     /// the control file's LR1 keys (`got`: ctl_parse of the file; a missing file = "{}")
@@ -301,7 +322,11 @@ impl Lr1 {
             max_fills: pick(&c.fills, d.max_fills, k.max_fills), loss_cap: pick(&c.loss, d.loss_cap, k.loss_cap), fee_cap: pick(&c.fee, d.fee_cap, k.fee_cap),
             probe_fee_cap: match &c.pfee { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.probe_fee_cap },
             cu: match &c.cu { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.cu },
+            fam: pick(&c.fam, d.fam, k.fam),
+            mid: lr1::MidCfg { min_buy: pick(&c.mmin, d.mid.min_buy, k.mid.min_buy), rate: pick(&c.mrate, d.mid.rate, k.mid.rate), max_per_hour: pick(&c.mcap, d.mid.max_per_hour, k.mid.max_per_hour) },
         };
+        // dip71: the book follows the family in force (a change empties it); create = dip62s's book
+        self.book.set_family(self.k.fam, self.k.mid);
         // LR1 off: its book and paper go (a later log starts from the next create)
         if self.mode == Mode::Off && was_mode != Mode::Off { self.book.clear(); self.paper.clear(); self.g_all = None; self.g_near = None; }
         let now_s = self.state();
@@ -453,17 +478,48 @@ impl Lr1 {
             k.cu.map_or("-".to_string(), |c| c.to_string()),
             self.model.as_ref().map_or("none".to_string(), |m| m.id.clone()), self.freq.as_ref().map_or("none".to_string(), |f| format!("{}w", f.set.len())),
             if self.skips.is_empty() { String::new() } else { format!(" | skips {{{}}}", self.skips.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")) })
+            + &self.mid_line()
+    }
+    /// dip71: the mid family's part of the status line ("" with the create family)
+    pub fn mid_line(&self) -> String {
+        if !self.book.is_mid() { return String::new(); }
+        let m = &self.book.mst;
+        let (late, n) = self.probe_late();
+        format!(" | family MID (buy >= {:.2} SOL, rate {}, cap {}/h): creates {} trades {} eligible {} spaced {} sampled out {} capped {} triggers {} | probes: median {} late (next slot + not landed) {:.0}% of {}",
+            sol(self.k.mid.min_buy), self.k.mid.rate, self.k.mid.max_per_hour, m.creates, m.trades, m.eligible, m.spaced, m.sampled_out, m.capped, m.triggers,
+            self.probe_med_all().map_or("-".to_string(), |x| if x == i64::MAX { "late".to_string() } else { format!("+{x}") }), late * 100.0, n)
+    }
+    /// dip71: the probes' median position with a later slot and a not-landed probe counted as LATE (i64::MAX)
+    pub fn probe_med_all(&self) -> Option<i64> {
+        let n = self.p_pos.len() + (self.p_next + self.p_not_landed) as usize;
+        if n == 0 { return None; }
+        let mut v = self.p_pos.clone(); v.sort_unstable();
+        let k = (n - 1) / 2;
+        Some(if k < v.len() { v[k] } else { i64::MAX })
+    }
+    /// dip71: the late share (next slot + not landed) over every resolved probe, and that count
+    pub fn probe_late(&self) -> (f64, u64) {
+        let n = self.p_landed + self.p_not_landed;
+        (if n > 0 { (self.p_next + self.p_not_landed) as f64 / n as f64 } else { 0.0 }, n)
     }
     /// run_end's part (None until an LR1 key was in the control file)
     pub fn json(&self) -> Option<serde_json::Value> {
-        self.used.then(|| serde_json::json!({"mode": self.mode.s(), "held": self.held, "keys": serde_json::Value::Object(self.state().into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        // dip71: the mid keys appear only once one left its default (the create family's run_end is dip62s's)
+        let mid_shown = self.k.fam != lr1::Family::Create || self.k.mid != lr1::MidCfg::default();
+        self.used.then(|| serde_json::json!({"mode": self.mode.s(), "held": self.held, "keys": serde_json::Value::Object(self.state().into_iter()
+            .filter(|(k, _)| mid_shown || ![K_FAM, K_MMIN, K_MRATE, K_MCAP].contains(k)).map(|(k, v)| (k.to_string(), v)).collect()),
             "triggers": self.n_trig, "passes": self.n_pass, "would_fire": self.n_would, "skips": self.skips,
             "paper": {"done": self.pap_n, "m0_greedy": self.pap_all, "n_greedy": self.pap_all_n, "m0_near": self.pap_near, "n_near": self.pap_near_n, "open_at_end": self.paper.open.len()},
             "probe": {"sent": self.p_sent, "landed": self.p_landed, "not_landed": self.p_not_landed, "impossible_fills": self.p_impossible, "next_slot": self.p_next, "pos_q": self.probe_q(), "fees": self.fee_probe},
             "live": {"sent": self.sent, "fills": self.fills, "failed": self.failed, "not_landed": self.not_landed, "fee_failed": self.fee_failed, "realized": self.realized, "realized_n": self.rz_n},
             "latch": self.latch, "trips": self.trips, "ctl_changes": self.ctl_changes, "ctl_errors": self.ctl_errors, "hist": self.hist,
             "model": self.model.as_ref().map(|m| m.meta.clone()), "model_err": self.model_err, "freq": self.freq.as_ref().map(|f| f.meta.clone()), "freq_err": self.freq_err,
-            "book": format!("{:?}", self.book.st)}))
+            "book": format!("{:?}", self.book.st)})).map(|mut j| {
+            // dip71: the mid family's numbers (only with it in force: the create family's run_end is dip62s's)
+            if self.book.is_mid() { j["family"] = "mid".into(); j["mid"] = serde_json::json!({"stats": format!("{:?}", self.book.mst), "median_all": self.probe_med_all(),
+                "late_share": self.probe_late().0, "resolved": self.probe_late().1}); }
+            j
+        })
     }
 }
 
@@ -557,6 +613,13 @@ pub fn min_out(probe: bool, size: u64, vsol: u64, vtok: u64, fbps: u64, cbps: u6
     ((q / guard).floor() as u64).max(1)
 }
 
+/// dip71: what a trigger sends (pure; every family): None = nothing (not a would-fire, or log / off); Some(true) = a probe (min_out
+/// u64::MAX: it can never fill); Some(false) = a live buy
+pub fn send_kind(would: bool, mode: Mode) -> Option<bool> {
+    if !would { return None; }
+    match mode { Mode::Probe => Some(true), Mode::Live => Some(false), Mode::Log | Mode::Off => None }
+}
+
 /// a short float (the shortest f32 text, as the study's float32 inputs)
 fn f32v(v: f32) -> serde_json::Value { if v.is_finite() { v.to_string().parse::<f64>().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null) } else { serde_json::Value::Null } }
 
@@ -570,14 +633,15 @@ pub(super) fn on_trigger(l: &mut Lr1, t: lr1::Trig, cx: &TrigCx, open: &mut Hash
     let pred = match (&l.model, &l.freq) { (Some(m), Some(_)) => Some(m.gbt.predict(&t.x)), _ => None };
     let rule = l.k.rule.check(&t.x);
     let t_d1 = arbx::feeds::clock::now_ns();
-    let verdict: Option<&'static str> = match l.k.sel {
+    // dip71: a mid trigger passed the mid rule in the book (no model, no L1 rule)
+    let verdict: Option<&'static str> = if t.mid.is_some() { None } else { match l.k.sel {
         Sel::Model => match (pred, &l.model, &l.freq) {
             (Some(p), _, _) => (!lr1::model_fires(p, l.k.tau)).then_some("below_tau"),
             (None, None, _) => Some("no_model"),
             _ => Some("no_freq"),
         },
         Sel::Rule => rule,
-    };
+    } };
     let pass = verdict.is_none();
     if pass { l.n_pass += 1; }
     // the live checks (every mode: log records what probe / live would have done)
@@ -601,9 +665,8 @@ pub(super) fn on_trigger(l: &mut Lr1, t: lr1::Trig, cx: &TrigCx, open: &mut Hash
     // the send (probe / live) through the regular live buy path
     let mut sent: Option<&'static str> = None;
     let mut fire_err = false;
-    if let (true, true, Some(env), Some(launch)) = (would, l.mode.sends(), cx.env, launch.clone()) {
-        let probe = l.probe();
-        let lp = Lr1Pos { probe, id: tid, hold: l.k.exit, cu: l.k.cu, logged: false, land: None };
+    if let (Some(probe), Some(env), Some(launch)) = (send_kind(would, l.mode), cx.env, launch.clone()) {
+        let lp = Lr1Pos { probe, id: tid, hold: l.k.exit, cu: l.k.cu, logged: false, land: None, mid: t.mid.map(|m| (t.sol, m.slot_buys, m.slot_buy_sol, m.age)) };
         let rq = FireReq { a: cx.a, idx: cx.idx, mint, launch, sig: cx.sig, min_out, spend: size, fan: fan.clone(), meta: meta.clone(), keys: cx.toks.get(&mint).and_then(|tk| tk.keys),
             lat: [cx.t_loop, t_d0, t_d1], score: pred.unwrap_or(f64::NAN), vsol: t.vsol, vtok: t.vtok, dev: false, reg: false, lr1: Some(lp),
             line: FireLine::Lr1 { pred: pred.map_or(f64::NAN, |p| p * 1e3), sol: t.row.amt as f64, ntr: t.x[11], probe } };
@@ -626,11 +689,15 @@ pub(super) fn on_trigger(l: &mut Lr1, t: lr1::Trig, cx: &TrigCx, open: &mut Hash
     }
     // the records (after any send)
     let now = arbx::feeds::clock::now_ns();
-    log.w(serde_json::json!({"ev": "lr1_trigger", "id": tid, "mint": b58(&mint), "sig": cx.sig, "slot": cx.a.slot, "idx": cx.idx, "j": cx.j, "t": cx.a.t_rx, "user": b58(&t.row.user),
-        "buy": t.row.buy, "sol": f32v(t.row.amt), "vsol": t.vsol, "vtok": t.vtok, "nth": t.nth, "prior": t.prior, "x": t.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()}));
+    let mut tr = serde_json::json!({"ev": "lr1_trigger", "id": tid, "mint": b58(&mint), "sig": cx.sig, "slot": cx.a.slot, "idx": cx.idx, "j": cx.j, "t": cx.a.t_rx, "user": b58(&t.row.user),
+        "buy": t.row.buy, "sol": f32v(t.row.amt), "vsol": t.vsol, "vtok": t.vtok, "nth": t.nth, "prior": t.prior, "x": t.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()});
+    // dip71: a mid trigger says so (its age, its slot's buys so far, the sample's draw, the hour's count; no inputs: no model)
+    if let Some(m) = t.mid { tr["family"] = "mid".into(); tr["mid"] = m.json(); tr["sol_lamports"] = t.sol.into(); if let Some(o) = tr.as_object_mut() { o.remove("x"); } }
+    log.w(tr);
     log.w(serde_json::json!({"ev": "lr1_decision", "id": tid, "mint": b58(&mint), "mode": l.mode.s(), "selector": l.k.sel.s(), "pred": pred.map(|p| p * 1e3), "tau": l.k.tau,
         "rule": rule.unwrap_or("pass"), "pass": pass, "would_fire": would, "why_not": if fire_err { Some("prepare_failed") } else { why }, "sent": sent, "near": near,
         "leader": meta.leader, "client": meta.client, "route": meta.route, "size": size, "min_out": if l.mode.sends() || l.mode == Mode::Log { Some(min_out) } else { None },
         "paper": paper_id, "greedy_ok": g_all, "greedy_near_ok": g_near, "feat_model_us": (t_d1 as i64 - t_d0 as i64) as f64 / 1e3, "dec_us": (now as i64 - cx.a.t_rx as i64) as f64 / 1e3,
         "model": l.model.as_ref().map(|m| m.id.clone()), "freq": l.freq.as_ref().map(|f| f.id.clone()), "t": now}));
+    // (dip71: a mid trigger's decision carries "family": "mid" through its id = its lr1_trigger's; dip62s's record is unchanged)
 }
