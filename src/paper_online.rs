@@ -458,7 +458,8 @@ impl Online {
             let (kind, mint, wid) = (pd.key.0.clone(), w.mint.clone().unwrap_or_default(), pd.key.1);
             {
                 let st = self.stat(&kind);
-                st.paired += 1; st.live += net as f64; st.fills += bw.live_filled as u64; st.paper += pd.p.e_net; st.var += pd.p.var;
+                // (the window's paper is already in live_paper / live_var since its settle; paper / var are the dry sender's windows)
+                st.paired += 1; st.live += net as f64; st.fills += bw.live_filled as u64;
                 if pd.has_c { st.roll.push_back(bw.clone()); if st.roll.len() > DRIFT_N { st.roll.pop_front(); } }
                 st.bar.push(bw);
             }
