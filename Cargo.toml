@@ -30,6 +30,8 @@ libc = "0.2"
 # FAST (--fast-send): our own HTTP/1.1 send connections (rustls roots + response parsing); both already in Cargo.lock
 webpki-roots = "0.26"
 httparse = "1"
+# dip70 PAPER: the journal reader's record scan (already in Cargo.lock via the other crates)
+memchr = "2"
 # meta.json `programs[].elf_md5` (the reproducible-build hash the owner compares; sha256 is the gate)
 md-5 = "0.10"
 prost = "0.13"

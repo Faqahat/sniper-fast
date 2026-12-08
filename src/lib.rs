@@ -67,6 +67,12 @@ pub mod rugguard;
 pub mod crowdexit;
 pub mod mc1;
 pub mod sch;
+// dip70 PAPER: the one paper for every arm (the pure core, the frozen landing model, the window assembler, the offline tape)
+pub mod paper;
+pub mod paper_model;
+pub mod paper_win;
+pub mod paper_tape;
+pub mod paper_arms;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions

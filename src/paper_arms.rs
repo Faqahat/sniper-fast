@@ -1,0 +1,255 @@
+//! dip70 PAPER: how every arm plugs in. ONE description per arm kind (`PaperArm`): its exit rule, its landing group, its try validity
+//! (the guard asserts its tries carry, checked on the replayed book) and, for an arm in LOG mode, the send schedule the dry sender runs.
+//! An arm declares these; it writes no paper maths (fill model, landing, costs, P&L are paper.rs's, the same for all). A kind without a
+//! description (a new arm) gets the default: its own name as the landing group (the pooled library until a model version measured it:
+//! "borrowed"), the run's T2 exit, no extra asserts.
+//!
+//! The values here are the arms' code defaults (dip69's engine); the engine glue takes the run's own values from the arm's start / config
+//! records when it has them (`ArmCfg`).
+
+use crate::paper::MintTape;
+
+/// an arm's exit, as its engine code applies it
+#[derive(Clone, Debug, PartialEq)]
+pub enum Exit {
+    /// T2 / RA / SCH: the millisecond timer (presend_live time-ms) + the value exit (TP / SL of the spend, at every other trade)
+    TimerMs { ms: u64 },
+    /// a slot timer (PD7 1, PD7V4 2, DX1 1, SPLIT 1, HM1 1, WF1 2, BT2 3, MH1 23, ...)
+    TimerSlots { slots: u64 },
+    /// BT1: sold at the first slot with no other trade after `min_hold` slots, capped (MODELLED as its timer cap: the quiet test needs the
+    /// arm's own sell landings, which no model version measured yet)
+    Quiet { min_hold: u64, quiet: u64, cap: u64 },
+    /// MH1: the agent-buy take-profit (x tp of the spend) or the slot timer (MODELLED as TP on the replayed curve + the timer)
+    AgentBuy { tp: f64, slots: u64 },
+    /// the arm trades a market paper cannot replay yet
+    Unsupported,
+}
+impl Exit {
+    pub fn json(&self) -> serde_json::Value {
+        match self {
+            Exit::TimerMs { ms } => serde_json::json!({"kind": "time-ms", "ms": ms}),
+            Exit::TimerSlots { slots } => serde_json::json!({"kind": "time-limit", "slots": slots}),
+            Exit::Quiet { min_hold, quiet, cap } => serde_json::json!({"kind": "quiet", "min_hold": min_hold, "quiet": quiet, "cap": cap}),
+            Exit::AgentBuy { tp, slots } => serde_json::json!({"kind": "agent-buy", "tp": tp, "slots": slots}),
+            Exit::Unsupported => serde_json::json!({"kind": "unsupported"}),
+        }
+    }
+    /// the sell set's shift against the T2 / RA timer's set (about one slot after the buy): an N-slot timer sells N - 1 slots later
+    pub fn sell_shift(&self) -> i64 {
+        match self {
+            Exit::TimerMs { .. } | Exit::Unsupported => 0,
+            Exit::TimerSlots { slots } => *slots as i64 - 1,
+            Exit::Quiet { cap, min_hold, .. } => (*min_hold.max(&1)).min(*cap) as i64 - 1,
+            Exit::AgentBuy { slots, .. } => *slots as i64 - 1,
+        }
+    }
+}
+
+/// one guard assert a try of the arm carries (checked at its landing on the replayed book; besides the price limit and the slot deadline)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Assert {
+    /// the CYBER guard (snipe-guard holders mode, g1): at most `max_viol` listed holders under their floors (T2 / RA / SCH tries that carry floors)
+    HolderFloors,
+    /// WF1's g1 (no watched wallet holds T yet = the try fails) and g6 (the curve under B)
+    Wf1Holder,
+    /// PD7 / PD7V4 / PD7V6 / DX1 / SPLIT: the holder-out check (odd try: the holder's amount <= the ceiling; even try: its account closed)
+    Pd7HolderOut,
+    /// HM1: the check-present rule (the try never goes without its holder check; the same amount / closed checks)
+    Hm1Check,
+    /// CROWDEXIT floors when it is live (its set's floors on a T2 / RA try)
+    CrowdexitFloors,
+    /// own balance (g3: we already hold the token = the try fails)
+    OwnBalance,
+    /// the slot (g2: landed after the last valid slot)
+    Slot,
+}
+impl Assert {
+    pub fn name(&self) -> &'static str {
+        match self { Assert::HolderFloors => "holder_floors", Assert::Wf1Holder => "wf1_g1_no_holder", Assert::Pd7HolderOut => "pd7_holder_out", Assert::Hm1Check => "hm1_check_present",
+            Assert::CrowdexitFloors => "crowdexit_floors", Assert::OwnBalance => "own_balance", Assert::Slot => "slot" }
+    }
+}
+
+/// how far paper supports an arm
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Support {
+    /// live windows from the arm's own tries; log windows from the dry sender
+    Full,
+    /// no number: the record says "paper": "unsupported" and why
+    Unsupported(&'static str),
+}
+
+/// the limit rule of an arm's try (the dry sender's)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lim {
+    /// (1 - drop) x the curve price at the try's signing (T2 / RA / SCH: att_limit)
+    Drop(f64),
+    /// a fixed price (PD7 family's limit_p, MH1's limit, HM1 / SPLIT / DX1 limit curve -> price)
+    Price(f64),
+    /// a fixed vSOL ceiling (BT's lim_vsol, WF1's B x 1.135): fills while the curve's vSOL <= v
+    Vsol(u64),
+}
+
+/// an arm's caps and one-position rules (live; the dry sender applies them to its paper fills so log reads what live would have sent)
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Caps {
+    /// fills per run (0 = none)
+    pub max_fills: u64,
+    /// positions open at once (0 = no rule)
+    pub max_positions: u64,
+    /// windows armed at once (0 = no rule)
+    pub max_windows: u64,
+    /// failed-try fee budget (lamports per run; 0 = none) and realized loss cap (lamports; 0 = none)
+    pub fee_budget: u64, pub loss_cap: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaperArm {
+    /// the records' "kind" (presend_attempt / fill / ...), the display name
+    pub kind: &'static str, pub name: &'static str,
+    /// the landing library's group in the model (its own cells or "borrowed" from the pooled ones) and its sell set's group
+    pub group: &'static str, pub sell_group: Option<&'static str>,
+    pub exit: Exit,
+    /// the value exit (TP, SL of the spend), None: none
+    pub tpsl: Option<(f64, f64)>,
+    pub asserts: &'static [Assert],
+    /// the dry sender's schedule: tries per armed slot, the slot deadline (+N; 0 = the armed slot itself), the size (lamports)
+    pub k: u64, pub dl: u64, pub size: u64,
+    pub caps: Caps,
+    pub support: Support,
+    /// the log record that opens the arm's would-window (the dry sender's input); None: the arm has no log window (T2 / RA log = no window)
+    pub log_window: Option<&'static str>,
+}
+
+const T2_ASSERTS: &[Assert] = &[Assert::HolderFloors, Assert::CrowdexitFloors, Assert::OwnBalance, Assert::Slot];
+const PD7_ASSERTS: &[Assert] = &[Assert::Pd7HolderOut, Assert::OwnBalance, Assert::Slot];
+const HM1_ASSERTS: &[Assert] = &[Assert::Hm1Check, Assert::OwnBalance, Assert::Slot];
+const WF1_ASSERTS: &[Assert] = &[Assert::Wf1Holder, Assert::OwnBalance, Assert::Slot];
+const PLAIN: &[Assert] = &[Assert::OwnBalance, Assert::Slot];
+
+/// T2 / RA's exit: 125 ms + TP / SL 20 % (presend_live tp / sl; LM-v2's tpsl)
+pub const T2_EXIT_MS: u64 = 125;
+pub const T2_TPSL: (f64, f64) = (0.2, 0.2);
+
+/// THE TABLE (dip69's arms; the code defaults: the run's own values come from its records)
+pub fn table() -> Vec<PaperArm> {
+    let a = |kind, name, group, exit, tpsl, asserts, k, dl, size, caps, log_window| PaperArm { kind, name, group, sell_group: None, exit, tpsl, asserts, k, dl, size, caps, support: Support::Full, log_window };
+    let none = Caps::default();
+    let mut v = vec![
+        a("t2", "T2", "t2", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), T2_ASSERTS, 12, 1, 850_000_000, none, None),
+        a("rearm", "RA", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), T2_ASSERTS, 12, 1, 750_000_000, none, None),
+        // SCH: T2's path and exit (ps69_sch), its would-window in log
+        a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
+        a("mc1", "MC1", "mc1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("mc1_window_end")),
+        a("pf1", "PF1", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("pf1_window_end")),
+        a("pf2", "PF2", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("pf1_window_end")),
+        a("mh1", "MH1", "mh1", Exit::AgentBuy { tp: 1.3, slots: 23 }, None, PLAIN, 3, 0, 57_000_000, Caps { max_fills: 100, max_positions: 1, ..none }, Some("presend_live_mh1")),
+        a("hm1", "HM1", "hm1", Exit::TimerSlots { slots: 1 }, None, HM1_ASSERTS, 4, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_hm1_arm")),
+        a("devx", "DX1", "devx", Exit::TimerSlots { slots: 1 }, None, PLAIN, 8, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_devx_arm")),
+        a("split", "SPLIT", "split", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 7, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_split_arm")),
+        a("bt1", "BT1", "bt1", Exit::Quiet { min_hold: 3, quiet: 1, cap: 50 }, None, PLAIN, 5, 0, 200_000_000, Caps { max_fills: 100, max_positions: 1, max_windows: 3, fee_budget: 500_000_000, loss_cap: 250_000_000 }, Some("presend_live_bt_win")),
+        a("bt2", "BT2", "bt2", Exit::TimerSlots { slots: 3 }, None, PLAIN, 5, 0, 200_000_000, Caps { max_fills: 100, max_positions: 1, max_windows: 3, fee_budget: 500_000_000, loss_cap: 250_000_000 }, Some("presend_live_bt_win")),
+        a("predl7", "PD7", "predl7", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_predl7_arm")),
+        a("pd7v4", "PD7V4", "predl7", Exit::TimerSlots { slots: 2 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v4_arm")),
+        a("pd7v6", "PD7V6", "pd7v6", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 11, 1, 350_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_pd7v6_arm")),
+        a("wf1", "WF1", "wf1", Exit::TimerSlots { slots: 2 }, None, WF1_ASSERTS, 3, 1, 220_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_wf1_trig")),
+    ];
+    let un = |kind, name, why| PaperArm { kind, name, group: kind, sell_group: None, exit: Exit::Unsupported, tpsl: None, asserts: &[], k: 0, dl: 0, size: 0, caps: Caps::default(), support: Support::Unsupported(why), log_window: None };
+    v.push(un("lr1", "LR1", "reactive arm (sends after the trigger): LM-v2 has no reactive landing set (our landing after a trigger we react to was never measured)"));
+    v.push(un("gd", "GD", "buys on the PumpSwap pool after graduation: the paper replays the bonding curve only (no PumpSwap pool curve in the tape replay yet)"));
+    v
+}
+
+/// the description of a record kind (a kind without one: the default = a new arm on T2's path, its own group, borrowed landing)
+pub fn arm_of(kind: &str) -> PaperArm {
+    if let Some(a) = table().into_iter().find(|a| a.kind == kind) { return a; }
+    let k: &'static str = Box::leak(kind.to_string().into_boxed_str());
+    PaperArm { kind: k, name: k, group: k, sell_group: None, exit: Exit::TimerMs { ms: T2_EXIT_MS }, tpsl: Some(T2_TPSL), asserts: PLAIN, k: 12, dl: 1, size: 0, caps: Caps::default(),
+        support: Support::Full, log_window: None }
+}
+
+// ------------------------------------------------------------------------------------------------ the replayed book (try validity)
+/// a wallet's token balance on one mint at a position, from the trades (buys add, sells take out): relative to a base position
+pub fn bal_delta(d: &MintTape, user: u32, from_pos: i64, to_pos: i64) -> i128 {
+    let (a, b) = (d.lb(from_pos), d.lb(to_pos));
+    let mut x = 0i128;
+    for k in a..b.max(a) { if d.user[k] == user { x += if d.buy[k] { d.tok[k] as i128 } else { -(d.tok[k] as i128) }; } }
+    x
+}
+/// the guard asserts of one try: the data they read (from the try's / window's records) and the check at a landing position
+#[derive(Clone, Debug, Default)]
+pub struct TryGuard {
+    /// CYBER guard holder floors: (trader index, floor tokens), at most max_viol under
+    pub floors: Vec<(u32, u64)>, pub max_viol: usize,
+    /// PD7 / HM1 / SPLIT holder check: (holder trader index, its balance at the arm, the ceiling; closed = even try: balance 0)
+    pub holder: Option<(u32, u64, u64, bool)>, pub holder_from: i64,
+    /// WF1: the watched wallets (trader indices), T tokens, B lamports (curve floor), counted from the armed slot's start
+    pub watched: Vec<u32>, pub wf1_t: u64, pub wf1_b: u64, pub wf1_from: i64,
+    /// our wallet's trader index (own balance: a try lands while we hold = fails)
+    pub own: Option<u32>,
+}
+impl TryGuard {
+    pub fn is_empty(&self) -> bool { self.floors.is_empty() && self.holder.is_none() && self.watched.is_empty() && self.own.is_none() }
+    /// the try (signed at `sign_pos`) valid at landing position `p`
+    pub fn valid(&self, d: &MintTape, sign_pos: i64, p: i64) -> bool {
+        if !self.floors.is_empty() {
+            // a holder under its floor at the landing: its balance at signing (at least its floor: the floor was set below it) minus what it
+            // sold since
+            let viol = self.floors.iter().filter(|(u, floor)| (*floor as i128) + bal_delta(d, *u, sign_pos, p).min(0) < *floor as i128 && bal_delta(d, *u, sign_pos, p) < 0).count();
+            if viol > self.max_viol { return false; }
+        }
+        if let Some((u, bal0, ceiling, closed)) = self.holder {
+            let bal = bal0 as i128 + bal_delta(d, u, self.holder_from, p);
+            if closed { if bal > 0 { return false; } } else if bal > ceiling as i128 { return false; }
+        }
+        if !self.watched.is_empty() {
+            let held = self.watched.iter().any(|u| bal_delta(d, *u, self.wf1_from, p) >= self.wf1_t as i128);
+            if !held { return false; }
+            let k = d.k_before(p);
+            if k >= 0 && d.vs[k as usize] < self.wf1_b { return false; }
+        }
+        if let Some(o) = self.own { if bal_delta(d, o, i64::MIN / 2, p) > 0 { return false; } }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn every_arm_has_one_description() {
+        let t = table();
+        let mut kinds: Vec<&str> = t.iter().map(|a| a.kind).collect();
+        kinds.sort();
+        let n = kinds.len();
+        kinds.dedup();
+        assert_eq!(n, kinds.len(), "one description per kind");
+        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1"] {
+            assert_eq!(arm_of(k).support, Support::Full, "{k}");
+        }
+        assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));
+        assert!(matches!(arm_of("gd").support, Support::Unsupported(_)));
+        // a new arm: its own group, T2's exit, borrowed landing
+        let x = arm_of("zz9");
+        assert_eq!((x.group, x.exit.clone(), x.support), ("zz9", Exit::TimerMs { ms: 125 }, Support::Full));
+        assert_eq!(Exit::TimerSlots { slots: 23 }.sell_shift(), 22);
+    }
+    #[test]
+    fn guard_asserts_on_the_book() {
+        let mut d = MintTape::default();
+        // holder 7 sells 60 of its tokens at (100, 50); wallet 9 buys 1000 at (100, 80)
+        d.push(100, 10, 0, true, 1, 1, 30_000_000_000, 1_000_000, false, 3, 0, 0);
+        d.push(100, 50, 0, false, 1, 60, 30_000_000_000, 1_000_000, false, 7, 0, 0);
+        d.push(100, 80, 0, true, 1, 1000, 31_000_000_000, 1_000_000, false, 9, 0, 0);
+        d.finish();
+        let p = |i| crate::paper::pos(100, i, 0);
+        let g = TryGuard { holder: Some((7, 100, 50, false)), holder_from: p(0), ..Default::default() };
+        assert!(!g.valid(&d, p(5), p(40)), "the holder still holds 100 > ceiling 50");
+        assert!(g.valid(&d, p(5), p(60)), "after its sell: 40 <= 50");
+        let w = TryGuard { watched: vec![9], wf1_t: 500, wf1_b: 30_500_000_000, wf1_from: p(0), ..Default::default() };
+        assert!(!w.valid(&d, p(5), p(60)), "no watched wallet holds T yet");
+        assert!(w.valid(&d, p(5), p(90)), "the watched wallet bought, the curve above B");
+        let f = TryGuard { floors: vec![(7, 90)], max_viol: 0, ..Default::default() };
+        assert!(f.valid(&d, p(5), p(40)) && !f.valid(&d, p(5), p(60)), "a floor holder sold after the signing");
+    }
+}
