@@ -44,12 +44,16 @@ fn truthy_u(x: Option<u64>) -> Option<u64> { x.filter(|v| *v != 0) }
 pub struct Att {
     pub t: Option<u64>, pub sig: String, pub slot: Option<u64>, pub lim: Option<f64>, pub p: Option<f64>, pub spend: Option<u64>, pub cu: Option<u64>,
     pub cu_price: Option<u64>, pub tip: Option<u64>, pub path: Option<String>, pub deadline: Option<u64>, pub pos: Option<(u64, i64)>, pub mint: Option<String>,
+    /// the CYBER guard's holder floors the try carried (an 8-character prefix of the holder, the floor) and its leaver allowance
+    pub floors: Vec<(String, u64)>, pub max_viol: usize,
 }
 impl Att {
     pub fn from(v: &serde_json::Value) -> Att {
         let pos = v.get("pos").and_then(|p| p.as_array()).filter(|a| a.len() >= 2).and_then(|a| Some((a[0].as_u64()?, a[1].as_i64()?)));
         Att { t: u(v, "t"), sig: st(v, "sig").unwrap_or_default(), slot: u(v, "slot"), lim: f(v, "lim"), p: f(v, "p"), spend: u(v, "spend"), cu: u(v, "cu"),
-            cu_price: u(v, "cu_price"), tip: u(v, "tip"), path: st(v, "path"), deadline: u(v, "deadline"), pos, mint: st(v, "mint") }
+            cu_price: u(v, "cu_price"), tip: u(v, "tip"), path: st(v, "path"), deadline: u(v, "deadline"), pos, mint: st(v, "mint"),
+            floors: v.get("guard").and_then(|g| g.get("floors")).and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| Some((x.get(0)?.as_str()?.to_string(), x.get(1)?.as_u64()?))).collect()).unwrap_or_default(),
+            max_viol: v.get("guard").and_then(|g| g.get("max_viol")).and_then(|x| x.as_u64()).unwrap_or(0) as usize }
     }
     /// the fee of a failed try: 5,000 + CU price x CU limit (the prototype's fee_of: CU 110,000 when absent)
     pub fn fee(&self) -> u64 { paper::BASE_FEE + ((self.cu_price.unwrap_or(0) as u128 * self.cu.filter(|c| *c != 0).unwrap_or(110_000) as u128) as f64 / 1e6).ceil() as u64 }
@@ -254,15 +258,16 @@ pub fn crossings(w: &Win, d: &MintTape, max_n: usize) -> Vec<Cx> {
         let k0 = d.k_before(pc);
         let p_pre = (k0 >= 0).then(|| d.price(k0 as usize));
         // C's feed time: a land record whose dump is C, else the bracket of the tries signed around it
-        let mut tc: Option<Tc> = None;
-        let mut src = "feed";
-        for (_, l) in &w.lands {
+        let mut tc: Option<Tc> = (d.t_rx[kc] != 0).then(|| Tc::Int(d.t_rx[kc] as i64));
+        let mut src = if tc.is_some() { "feed_rx" } else { "feed" };
+        if tc.is_none() { for (_, l) in &w.lands {
             if l.d_slot == Some(cs) && l.d_idx == Some(ci) { tc = l.d_t.map(|t| Tc::Int(t as i64)); break; }
-        }
+        } }
         if tc.is_none() {
             let pre_t: Vec<u64> = w.tries.iter().filter(|a| a.pos.is_some_and(|p| paper::pos(p.0, p.1, 9) < pc)).filter_map(|a| truthy_u(a.t)).collect();
             let post_t: Vec<u64> = w.tries.iter().filter(|a| a.pos.is_some_and(|p| paper::pos(p.0, p.1, 9) > pc)).filter_map(|a| truthy_u(a.t)).collect();
-            if let (Some(a), Some(b)) = (pre_t.last(), post_t.first()) { tc = Some(Tc::Float((*a as f64 + *b as f64) / 2.0)); src = "bracket"; }
+            // Python's (a + b) / 2 of two ints: the exact sum, correctly rounded once
+            if let (Some(a), Some(b)) = (pre_t.last(), post_t.first()) { tc = Some(Tc::Float((*a as i128 + *b as i128) as f64 / 2.0)); src = "bracket"; }
             else if let Some(a) = pre_t.last() { tc = Some(Tc::Float(*a as f64 + 9e6)); src = "after_last"; }
             else { src = "none"; }
         }
@@ -281,24 +286,24 @@ pub struct ArmSide { pub group: Option<String>, pub sell_group: Option<String>, 
 /// THE PAPER INPUT of a window (p1_run.window_input): its tries (with the model's dead-lane rule: a try on a dead lane cannot land and
 /// pays no fee), its crossings with each try's limit / deadline / send age at C, the buy's fee + tip
 pub fn win_input(w: &Win, cxs: &[Cx], dead_rule: bool, dead: &dyn Fn(&Att) -> bool, side: &ArmSide) -> WinIn {
-    let all = w.tries_pos();
-    let tries: Vec<&Att> = if dead_rule { all.into_iter().filter(|a| !(truthy_u(a.t).is_some() && a.path.as_deref().is_some_and(|p| !p.is_empty()) && dead(a))).collect() } else { all };
+    let all: Vec<(usize, &Att)> = w.tries.iter().enumerate().filter(|(_, a)| a.pos.is_some()).collect();
+    let tries: Vec<(usize, &Att)> = if dead_rule { all.into_iter().filter(|(_, a)| !(truthy_u(a.t).is_some() && a.path.as_deref().is_some_and(|p| !p.is_empty()) && dead(a))).collect() } else { all };
     let mut win = WinIn { group: side.group.clone().unwrap_or_else(|| w.kind.clone()), sell_group: side.sell_group.clone(), spend: w.tries.first().and_then(|a| a.spend).unwrap_or(0),
-        tries: tries.iter().map(|a| { let p = a.pos.unwrap(); TryIn { s: p.0, i: p.1, fee: a.fee() } }).collect(), sell_shift: side.sell_shift, tpsl: side.tpsl, ..Default::default() };
+        tries: tries.iter().map(|(_, a)| { let p = a.pos.unwrap(); TryIn { s: p.0, i: p.1, fee: a.fee() } }).collect(), sell_shift: side.sell_shift, tpsl: side.tpsl, ..Default::default() };
     for c in cxs {
         let pc = paper::pos(c.s, c.i, 0);
         let age = |a: &Att| match (c.tc, truthy_u(a.t)) { (Some(tc), Some(t)) => tc.age_ms(t), _ => paper::AGE_UNKNOWN };
-        let li = |a: &&Att| LimIn { lim: a.lim.unwrap_or(f64::NAN), dl: a.deadline, age: age(a) };
-        let pre: Vec<LimIn> = tries.iter().filter(|a| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) < pc }).rev().map(li).collect();
-        let post: Vec<LimIn> = tries.iter().filter(|a| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) > pc }).map(li).collect();
-        let inflight = tries.iter().filter(|a| match (c.tc, truthy_u(a.t)) { (Some(tc), Some(t)) => { let x = tc.age_ms(t); (0.0..=60.0).contains(&x) } _ => false }).count() as i64;
+        let li = |x: &(usize, &Att)| LimIn { lim: x.1.lim.unwrap_or(f64::NAN), dl: x.1.deadline, age: age(x.1), ix: x.0 };
+        let pre: Vec<LimIn> = tries.iter().filter(|(_, a)| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) < pc }).rev().map(li).collect();
+        let post: Vec<LimIn> = tries.iter().filter(|(_, a)| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) > pc }).map(li).collect();
+        let inflight = tries.iter().filter(|(_, a)| match (c.tc, truthy_u(a.t)) { (Some(tc), Some(t)) => { let x = tc.age_ms(t); (0.0..=60.0).contains(&x) } _ => false }).count() as i64;
         win.cs.push(CrossIn { s: c.s, i: c.i, first_send_slot: c.first_send_slot, inflight, lims_pre: pre, lims_post: post });
     }
     if let Some(x) = win.cs.first() {
         let pc = paper::pos(x.s, x.i, 0);
-        let infl: Vec<&&Att> = tries.iter().filter(|a| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) < pc && truthy_u(a.deadline).unwrap_or(p.0 + 1) >= x.s }).collect();
-        let infl: Vec<&&Att> = if infl.is_empty() { tries.iter().collect() } else { infl };
-        let v: Vec<f64> = infl.iter().map(|a| (a.fee() + a.tip.unwrap_or(0)) as f64).collect();
+        let infl: Vec<&(usize, &Att)> = tries.iter().filter(|(_, a)| { let p = a.pos.unwrap(); paper::pos(p.0, p.1, 9) < pc && truthy_u(a.deadline).unwrap_or(p.0 + 1) >= x.s }).collect();
+        let infl: Vec<&(usize, &Att)> = if infl.is_empty() { tries.iter().collect() } else { infl };
+        let v: Vec<f64> = infl.iter().map(|(_, a)| (a.fee() + a.tip.unwrap_or(0)) as f64).collect();
         win.buy_cost = if v.is_empty() { 110_500.0 } else { paper::np_mean(&v) };
     }
     win

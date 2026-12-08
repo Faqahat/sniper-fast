@@ -113,6 +113,7 @@ dependencies = [
  "httparse",
  "libc",
  "md-5",
+ "memchr",
  "prost",
  "quinn",
  "rcgen",

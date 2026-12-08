@@ -84,8 +84,12 @@ pub enum Support {
 pub enum Lim {
     /// (1 - drop) x the curve price at the try's signing (T2 / RA / SCH: att_limit)
     Drop(f64),
-    /// a fixed price (PD7 family's limit_p, MH1's limit, HM1 / SPLIT / DX1 limit curve -> price)
+    /// a fixed price
     Price(f64),
+    /// r x the curve price at the try's signing (PD7 family: limit_p / ref_p; HM1 / SPLIT: (limit / curve)^2, re-priced every try)
+    RatioSign(f64),
+    /// r x the curve price just before the window (MH1: limit / p_ref)
+    RatioBase(f64),
     /// a fixed vSOL ceiling (BT's lim_vsol, WF1's B x 1.135): fills while the curve's vSOL <= v
     Vsol(u64),
 }
@@ -145,7 +149,7 @@ pub fn table() -> Vec<PaperArm> {
         a("pf2", "PF2", "pf1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 4, 1, 100_000_000, Caps { max_positions: 1, ..none }, Some("pf1_window_end")),
         a("mh1", "MH1", "mh1", Exit::AgentBuy { tp: 1.3, slots: 23 }, None, PLAIN, 3, 0, 57_000_000, Caps { max_fills: 100, max_positions: 1, ..none }, Some("presend_live_mh1")),
         a("hm1", "HM1", "hm1", Exit::TimerSlots { slots: 1 }, None, HM1_ASSERTS, 4, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_hm1_arm")),
-        a("devx", "DX1", "devx", Exit::TimerSlots { slots: 1 }, None, PLAIN, 8, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_devx_arm")),
+        a("devx", "DX1", "devx", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 8, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_devx_arm")),
         a("split", "SPLIT", "split", Exit::TimerSlots { slots: 1 }, None, PD7_ASSERTS, 7, 1, 200_000_000, Caps { max_positions: 1, ..none }, Some("presend_live_split_arm")),
         a("bt1", "BT1", "bt1", Exit::Quiet { min_hold: 3, quiet: 1, cap: 50 }, None, PLAIN, 5, 0, 200_000_000, Caps { max_fills: 100, max_positions: 1, max_windows: 3, fee_budget: 500_000_000, loss_cap: 250_000_000 }, Some("presend_live_bt_win")),
         a("bt2", "BT2", "bt2", Exit::TimerSlots { slots: 3 }, None, PLAIN, 5, 0, 200_000_000, Caps { max_fills: 100, max_positions: 1, max_windows: 3, fee_budget: 500_000_000, loss_cap: 250_000_000 }, Some("presend_live_bt_win")),

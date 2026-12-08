@@ -19,6 +19,8 @@ use arbx::dip_imit::{self as di, Imit, LaunchInfo, TokenBook, T};
 #[path = "pslive.rs"]
 mod pslive;
 /// dip49c: `--devage-selftest FILE`: the production dev-age lookup path standalone (no wallet, feed or send)
+/// dip70: paper_replay's engine mode (see ps70_paper::replay_main)
+pub fn paper_replay(argv: &[String]) -> Result<()> { pslive::ps70_paper::replay_main(argv) }
 pub fn devage_selftest(file: &str, url: Option<String>, rps: u32, fallback: bool) -> Result<()> { pslive::psrival49::selftest(file, url, rps, fallback) }
 // SHRED FIRE (--dip-shred-fire; dip14; ops/dip/speed/fixes/FIXES.md): fire on the first shred sighting of a dump (off without the flag)
 #[path = "shredfire.rs"]

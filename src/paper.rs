@@ -267,9 +267,10 @@ pub fn contest(cv: &MintTape, cs: u64, ci: i64, lim0: Option<f64>, horizon: u64)
 /// one try of the window: its signing position (the newest mint trade the sender had seen), its fee (for the failed-try bill)
 #[derive(Clone, Debug, PartialEq)]
 pub struct TryIn { pub s: u64, pub i: i64, pub fee: u64 }
-/// a try as seen from a crossing: its limit, its slot deadline, its send age at C (ms)
+/// a try as seen from a crossing: its limit, its slot deadline, its send age at C (ms), its index in the window's try list (the guard
+/// asserts' lookup)
 #[derive(Clone, Debug, PartialEq)]
-pub struct LimIn { pub lim: f64, pub dl: Option<u64>, pub age: f64 }
+pub struct LimIn { pub lim: f64, pub dl: Option<u64>, pub age: f64, pub ix: usize }
 /// a crossing C of the window (the engine's rule: the first trade after a try's signing position whose post-trade price is at or below
 /// its limit, earliest over the window's tries; C2 / C3 = the same over the tries signed after the previous crossing)
 #[derive(Clone, Debug, PartialEq)]
@@ -347,9 +348,10 @@ fn argmin_abs(ag: &[f64], age: f64) -> usize {
     b
 }
 
-/// a try valid at its landing (besides the price limit and the slot deadline): the arm's guard asserts on the replayed book. `None` = no
-/// extra asserts (T2 / RA tries without guard floors, the prototype)
-pub type TryValid<'a> = &'a dyn Fn(bool, usize, u64, i64) -> bool;
+/// a try valid at its landing (besides the price limit and the slot deadline): the arm's guard asserts on the replayed book, called with
+/// (the try's index in the window's list, landing slot, landing index). `None` = no extra asserts (T2 / RA tries without guard floors,
+/// the prototype)
+pub type TryValid<'a> = &'a dyn Fn(usize, u64, i64) -> bool;
 
 /// one library pattern on one crossing -> (slot, idx, position, state) of the first pattern try that fills
 fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option<TryValid>) -> Option<(u64, i64, i64, (i128, i128))> {
@@ -364,7 +366,7 @@ fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option
         if l.dl.is_some_and(|dl| s > dl) { continue; }          // that try's slot deadline has passed
         let p = pos(s, i, 0);
         let Some(st) = cv.state_before(p) else { continue };
-        if let Some(v) = valid { if !v(e.pre, j, s, i) { continue; } }   // the arm's guard asserts (holder floors, ...)
+        if let Some(v) = valid { if !v(l.ix, s, i) { continue; } }   // the arm's guard asserts (holder floors, ...)
         if ratio(st) <= l.lim * (1.0 + 1e-12) { return Some((s, i, p, st)); }
     }
     None

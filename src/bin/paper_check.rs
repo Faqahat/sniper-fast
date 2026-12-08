@@ -20,6 +20,13 @@ use arbx::paper_win::{self as pw, ArmSide, BarWin, Run};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Write};
 
+/// the assembler's records + the log arms' would-window records (the engine's paper tee)
+static EVS_PLUS: std::sync::LazyLock<Vec<String>> = std::sync::LazyLock::new(|| {
+    let mut v: Vec<String> = pw::EVS.iter().map(|s| s.to_string()).collect();
+    v.extend(["presend_live_mh1", "presend_live_wf1_trig", "presend_live_bt_win", "presend_sch_would_arm"].iter().map(|s| s.to_string()));
+    for k in ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"] { v.push(format!("presend_live_{k}_arm")); v.push(format!("presend_live_{k}_result")); }
+    v
+});
 fn arg(a: &[String], k: &str) -> Option<String> { a.iter().position(|x| x == k).and_then(|i| a.get(i + 1).cloned()) }
 fn need(a: &[String], k: &str) -> String { arg(a, k).unwrap_or_else(|| { eprintln!("paper_check: {k} is required"); std::process::exit(2) }) }
 
@@ -30,6 +37,9 @@ fn main() {
         Some("run") => { let r = run_one(&a, &need(&a, "--run"), &need(&a, "--journal"), &need(&a, "--tape"), true); summary(&r); }
         Some("bar") => bar_mode(&a),
         Some("oracle") => oracle(&a),
+        Some("online") => online(&a),
+        Some("drycmp") => drycmp(&a),
+        Some("bench") => bench(&a),
         _ => { eprintln!("usage: paper_check core|run|bar|oracle ... (see the file's header)"); std::process::exit(2) }
     }
 }
@@ -56,7 +66,7 @@ fn core(a: &[String]) {
         let ours: Vec<String> = v["ours"].as_array().unwrap().iter().map(|x| x.as_str().unwrap().to_string()).collect();
         if ours_set.as_ref() != Some(&ours) { tape.set_ours(&ours.iter().cloned().collect()); ours_set = Some(ours); }
         let w = &v["win"];
-        let li = |x: &serde_json::Value| paper::LimIn { lim: x[0].as_f64().unwrap_or(f64::NAN), dl: x[1].as_u64(), age: x[2].as_f64().unwrap_or(paper::AGE_UNKNOWN) };
+        let li = |x: &serde_json::Value| paper::LimIn { lim: x[0].as_f64().unwrap_or(f64::NAN), dl: x[1].as_u64(), age: x[2].as_f64().unwrap_or(paper::AGE_UNKNOWN), ix: 0 };
         let win = paper::WinIn {
             group: w["group"].as_str().unwrap().into(), spend: w["spend"].as_u64().unwrap(), buy_cost: w["buy_cost"].as_f64().unwrap_or(110_500.0),
             tries: w["tries"].as_array().unwrap().iter().map(|t| paper::TryIn { s: t[0].as_u64().unwrap(), i: t[1].as_i64().unwrap(), fee: t[2].as_u64().unwrap() }).collect(),
@@ -300,4 +310,172 @@ fn oracle(a: &[String]) {
     println!("ORACLE {run}: (A) windows with a crossing {nc}: fill rule reproduces live's fill / no-fill in {agree} ({:.1}%) = {same} same position + {other} other position + {neither} neither; live only {lonly}, paper only {ponly} | (B) fills {n}: |paper - live| < 1 mSOL {within} ({:.1}%), median {med:+.3} mSOL, total paper {:+.3} live {:+.3} SOL | no-crossing bill paper {:+.4} live {:+.4} SOL",
         if nc > 0 { 100.0 * agree as f64 / nc as f64 } else { f64::NAN }, if n > 0 { 100.0 * within as f64 / n as f64 } else { f64::NAN }, sp / 1e9, sl / 1e9, nobill_p / 1e9, nobill_l / 1e9);
     println!("ORACLE_COUNTS {run} {nc} {agree} {n} {within}");
+}
+
+// ------------------------------------------------------------------------------------------------ the online assembler = the offline one
+/// THE ENGINE GLUE'S PARITY: the journal's records and the tape's trades through `paper_online::Online` (the engine's paper thread's
+/// assembler: incremental windows, settle, pairing) vs the offline assembler (= the prototype), per window
+fn online(a: &[String]) {
+    use arbx::paper_online::{FeedTrade, Online, OnlineCfg};
+    let m = model(a);
+    let ks = kinds(a);
+    let run = need(a, "--run");
+    let recs = pw::read_journal(&need(a, "--journal"), &pw::EVS).unwrap();
+    let r = Run::from_records(&recs);
+    if r.run_starts > 1 { eprintln!("{run}: {} sessions: the online check takes one session (the engine's)", r.run_starts); }
+    let mut tape = Tape::read(&need(a, "--tape")).unwrap();
+    let ours = r.ours(&tape);
+    tape.set_ours(&ours);
+    // offline
+    let mut off: HashMap<(String, u64), paper::PaperOut> = HashMap::new();
+    for w in r.wins.iter().filter(|w| !w.tries.is_empty() && w.mint.is_some() && ks.contains(&w.kind)) {
+        let Some(d) = tape.by.get(w.mint.as_ref().unwrap()) else { continue };
+        let cxs = pw::crossings(w, d, 3);
+        let dead = |x: &pw::Att| r.dead(x.path.as_deref().unwrap_or(""), x.t.unwrap_or(0));
+        let wi = pw::win_input(w, &cxs, m.dead_lanes, &dead, &ArmSide::default());
+        off.insert((w.kind.clone(), w.w.unwrap_or(0)), paper::paper_window(Some(d), &wi, &m, None));
+    }
+    // online: every trade, then every record in journal order, then settle everything
+    let t0 = std::time::Instant::now();
+    let mut o = Online::new(OnlineCfg { ours: ours.iter().cloned().collect(), include_dry_tries: false, keep_slots: u64::MAX / 4, guard_asserts: false, lane_keep_ns: u64::MAX, ..Default::default() });
+    for (mint, d) in &tape.by {
+        for k in 0..d.len() {
+            o.push_trade(d.s[k], d.i[k] as u64, d.j[k], 0, &FeedTrade { mint: mint.clone(), buy: d.buy[k], sol: d.sol[k], tok: d.tok[k], user: tape.keys[d.user[k] as usize].clone(), vs: d.vs[k], vt: d.vt[k] });
+        }
+    }
+    o.finish_tape();
+    for (_, v) in &recs { o.on_rec(v); }
+    let set = o.poll(&m, true);
+    let el = t0.elapsed().as_secs_f64();
+    let (mut n, mut exact, mut diff, mut missing) = (0usize, 0usize, 0usize, 0usize);
+    let mut ex: Vec<String> = Vec::new();
+    for s in set.iter().filter(|s| s.rec["ev"] == "paper_window" && ks.contains(&s.kind)) {
+        let Some(p) = &s.out else { continue };
+        n += 1;
+        match off.get(&(s.kind.clone(), s.w.unwrap_or(0))) {
+            None => { missing += 1; }
+            Some(q) if q.f == p.f && q.e_net == p.e_net && q.var == p.var => exact += 1,
+            Some(q) => { diff += 1; if ex.len() < 8 { ex.push(format!("{} w{} online f {} e_net {} | offline f {} e_net {}", s.kind, s.w.unwrap_or(0), p.f, p.e_net, q.f, q.e_net)); } }
+        }
+    }
+    let pairs = set.iter().filter(|s| s.rec["ev"] == "paper_pair").count();
+    println!("ONLINE {run}: windows settled with a paper {n} | equal to the offline assembler bit for bit {exact} | differ {diff} | not in the offline set {missing} | offline windows {} | pairs {pairs} | {:.1} s for {} trades + {} records",
+        off.len(), el, o.n_trades, o.n_recs);
+    for e in ex { println!("  {e}"); }
+}
+
+// ------------------------------------------------------------------------------------------------ the dry sender vs live's sender
+/// THE DRY SENDER'S SCHEDULE vs the live sender's tries on the same live windows (T2 / RA): per window the dry sender runs the arm's
+/// schedule (k per armed slot from the arm record, (1 - drop) x the curve at signing, slot deadline + 1, the run's size) over the live
+/// window's active slots; compared per slot: tries, deadlines, and the limit where both signed on the same trade. The tape has no feed
+/// times: the dry sender's clock is the synthetic one (index / 1,100 of a 400 ms slot), so signing positions differ where live's clock did
+fn drycmp(a: &[String]) {
+    use arbx::paper_arms::Lim;
+    use arbx::paper_online::{dry_tries, DryGuard, DryWin, SLOT_NS};
+    let ks = kinds(a);
+    let run = need(a, "--run");
+    let recs = pw::read_journal(&need(a, "--journal"), &pw::EVS).unwrap();
+    let r = Run::from_records(&recs);
+    drop(recs);
+    let mut tape = Tape::read(&need(a, "--tape")).unwrap();
+    let ours = r.ours(&tape);
+    tape.set_ours(&ours);
+    let (mut nw, mut slots, mut slot_eq, mut live_n, mut dry_n, mut dl_eq, mut dl_n, mut same_sign, mut lim_eq) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+    let m = model(a);
+    let mut sums: BTreeMap<String, (f64, f64, f64, f64, f64)> = BTreeMap::new();
+    for w in r.wins.iter().filter(|w| !w.tries.is_empty() && w.mint.is_some() && ks.contains(&w.kind)) {
+        let (Some(d), Some(arm)) = (tape.by.get(w.mint.as_ref().unwrap()), w.arm.as_ref()) else { continue };
+        let k = arm["k"].as_u64().unwrap_or(12);
+        let drop = arm["drop"].as_f64().unwrap_or(0.12);
+        let lo = w.tries.iter().filter_map(|x| x.slot).min().unwrap();
+        let hi = w.tries.iter().filter_map(|x| x.slot).max().unwrap();
+        let dw = DryWin { id: 1, kind: w.kind.clone(), mint: w.mint.clone().unwrap(), lo, hi, k, lim: Lim::Drop(drop), dl: 1, size: w.tries[0].spend.unwrap_or(0), fee: 5_110, tip: 100_000,
+            guard: DryGuard::None, src: "cmp", open: false, key: None };
+        let dt = dry_tries(d, &dw, &|s| (s * SLOT_NS, SLOT_NS), true);
+        nw += 1;
+        // the paper of the window on live's tries and on the dry sender's (dead lanes off in both: the schedule alone)
+        {
+            let cx = pw::crossings(w, d, 3);
+            let wi = pw::win_input(w, &cx, false, &|_| false, &ArmSide::default());
+            let p1 = paper::paper_window(Some(d), &wi, &m, None);
+            let mut w2 = w.clone(); w2.tries = dt.clone(); w2.lands.clear(); w2.land_ix.clear();
+            let cx2 = pw::crossings(&w2, d, 3);
+            let wi2 = pw::win_input(&w2, &cx2, false, &|_| false, &ArmSide::default());
+            let p2 = paper::paper_window(Some(d), &wi2, &m, None);
+            let e = sums.entry(w.kind.clone()).or_insert((0.0, 0.0, 0.0, 0.0, 0.0));
+            e.0 += p1.e_net / 1e9; e.1 += p2.e_net / 1e9; e.2 += p1.f; e.3 += p2.f; e.4 += w.live_net().0 as f64 / 1e9;
+        }
+        for s in lo..=hi {
+            let lv: Vec<&pw::Att> = w.tries.iter().filter(|x| x.slot == Some(s)).collect();
+            let dv: Vec<&pw::Att> = dt.iter().filter(|x| x.slot == Some(s)).collect();
+            slots += 1; live_n += lv.len(); dry_n += dv.len();
+            if lv.len() == dv.len() { slot_eq += 1; }
+            for (x, y) in lv.iter().zip(dv.iter()) {
+                dl_n += 1; if x.deadline == y.deadline { dl_eq += 1; }
+                if x.pos == y.pos { same_sign += 1; if let (Some(l1), Some(l2)) = (x.lim, y.lim) { if (l1 - l2).abs() <= 1e-9 * l1.abs() { lim_eq += 1; } } }
+            }
+        }
+    }
+    let pc = |a: usize, b: usize| if b > 0 { 100.0 * a as f64 / b as f64 } else { f64::NAN };
+    println!("DRYCMP {run}: windows {nw}, active slots {slots}: tries per slot equal {slot_eq} ({:.1}%), tries live {live_n} / dry {dry_n} | matched tries {dl_n}: deadline equal {dl_eq} ({:.1}%), signed on the same trade {same_sign} ({:.1}%), of those limit equal {lim_eq} ({:.1}%)",
+        pc(slot_eq, slots), pc(dl_eq, dl_n), pc(same_sign, dl_n), pc(lim_eq, same_sign));
+    for (k, (p1, p2, f1, f2, l)) in sums { println!("DRYCMP {run} {k}: live {l:+.3} | paper on live's tries {p1:+.3} ({f1:.1} fills) | paper on the dry sender's tries {p2:+.3} ({f2:.1} fills)"); }
+}
+
+// ------------------------------------------------------------------------------------------------ the paper thread's CPU
+/// THE PAPER THREAD'S COST: (a) a run's records + trades through the online assembler as the thread would get them (slot order, a poll
+/// every 2 slots = the thread's 500 ms tick); (b) the whole executed feed: `--feed-trades N` synthetic trades over `--feed-mints M` mints
+/// (base58 of both keys per trade, as the thread does) on top. Single thread; wall time = CPU time here
+fn bench(a: &[String]) {
+    use arbx::paper_online::{FeedTrade, Online, OnlineCfg};
+    let m = model(a);
+    let recs = pw::read_journal(&need(a, "--journal"), &crate::EVS_PLUS.iter().map(|s| s.as_str()).collect::<Vec<_>>()).unwrap();
+    let r = Run::from_records(&recs);
+    let mut tape = Tape::read(&need(a, "--tape")).unwrap();
+    let ours = r.ours(&tape);
+    tape.set_ours(&ours);
+    // the records by their slot (attempt / land / arm: "slot"; else the last slot seen) interleaved with the trades in slot order
+    let mut rows: Vec<(u64, i64, u8, usize)> = Vec::new();
+    let mut last = 0u64;
+    for (k, (_, v)) in recs.iter().enumerate() {
+        let s = ["slot", "arm_slot", "en_slot"].iter().find_map(|x| v.get(*x).and_then(|y| y.as_u64())).unwrap_or(last);
+        last = last.max(s);
+        rows.push((s + 1, 0, 1, k));
+    }
+    let mut trs: Vec<(String, usize)> = Vec::new();
+    for (mint, d) in &tape.by { for k in 0..d.len() { trs.push((mint.clone(), k)); } }
+    for (n, (mint, k)) in trs.iter().enumerate() { let d = &tape.by[mint]; rows.push((d.s[*k], d.pos[*k], 0, n)); }
+    rows.sort();
+    let nf: usize = arg(a, "--feed-trades").and_then(|x| x.parse().ok()).unwrap_or(0);
+    let nm: u64 = arg(a, "--feed-mints").and_then(|x| x.parse().ok()).unwrap_or(5000);
+    let t0 = std::time::Instant::now();
+    let mut o = Online::new(OnlineCfg { ours: ours.iter().cloned().collect(), include_dry_tries: false, ..Default::default() });
+    let (mut cur, mut settled, mut extra) = (0u64, 0usize, 0usize);
+    let span = rows.last().map_or(1, |x| x.0) - rows.first().map_or(0, |x| x.0) + 1;
+    let per_slot = nf as f64 / span as f64;
+    let mut acc = 0.0f64;
+    for (s, _, kind, k) in &rows {
+        if *s > cur {
+            if cur > 0 && s / 2 != cur / 2 { settled += o.poll(&m, false).len(); }
+            // the rest of the feed for the slots passed: random mints (base58 of both keys, as the thread)
+            acc += per_slot * (*s - cur.max(s - 1)) as f64;
+            while acc >= 1.0 {
+                acc -= 1.0; extra += 1;
+                let mut mk = [0u8; 32]; mk[..8].copy_from_slice(&((extra as u64 % nm) + 7).to_le_bytes());
+                let mut uk = [0u8; 32]; uk[..8].copy_from_slice(&(extra as u64 * 2654435761).to_le_bytes());
+                let e = FeedTrade { mint: bs58::encode(&mk).into_string(), user: bs58::encode(&uk).into_string(), buy: extra % 2 == 0, sol: 1_000_000, tok: 30_000_000, vs: 30_000_000_000, vt: 1_000_000_000_000 };
+                o.on_trades(*s, (extra % 900) as u64, 0, std::slice::from_ref(&e));
+            }
+            cur = *s;
+        }
+        if *kind == 1 { o.on_rec(&recs[*k].1); } else {
+            let (mint, kk) = &trs[*k]; let d = &tape.by[mint];
+            o.on_trades(d.s[*kk], d.i[*kk] as u64, 0, &[FeedTrade { mint: mint.clone(), buy: d.buy[*kk], sol: d.sol[*kk], tok: d.tok[*kk], user: tape.keys[d.user[*kk] as usize].clone(), vs: d.vs[*kk], vt: d.vt[*kk] }]);
+        }
+    }
+    settled += o.poll(&m, true).len();
+    let el = t0.elapsed().as_secs_f64();
+    let hours = span as f64 * 0.4 / 3600.0;
+    println!("BENCH {}: {} records + {} window-mint trades + {extra} other feed trades over {span} slots (~{hours:.1} h at 400 ms) -> {settled} settled records in {el:.2} s = {:.3} % of one core ({:.1} ms per hour of feed)",
+        need(a, "--journal"), recs.len(), trs.len(), 100.0 * el / (hours * 3600.0), 1000.0 * el / hours);
 }

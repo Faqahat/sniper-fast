@@ -73,6 +73,7 @@ pub mod paper_model;
 pub mod paper_win;
 pub mod paper_tape;
 pub mod paper_arms;
+pub mod paper_online;
 // dip53 MH1: the Mayhem pre-send rule (pure, log-only; the engine wrapper is src/bin/snipe_engine/ps53_mh1.rs)
 pub mod mh1;
 // dip55 MH1 LIVE: the trade instructions on a Mayhem curve, tested against landed transactions

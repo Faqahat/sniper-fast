@@ -427,6 +427,9 @@ pub mod ps68_mc1;
 // dip69 SCH: the scheduled-dumper arm (ps69_sch.rs; nothing until "sch" leaves off)
 #[path = "ps69_sch.rs"]
 pub mod ps69_sch;
+// dip70 PAPER: the one paper for every arm (ps70_paper.rs; nothing until "paper" reads on: no thread, no record)
+#[path = "ps70_paper.rs"]
+pub mod ps70_paper;
 /// dip55 flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55FLAGS: [&str; 16] = ["--presend-live-mh1-live-allow", "--presend-live-mh1-size-sol", "--presend-live-mh1-k", "--presend-live-mh1-max-windows", "--presend-live-mh1-max-positions",
     "--presend-live-mh1-max-per-sec", "--presend-live-mh1-max-fills", "--presend-live-mh1-fee-budget-sol", "--presend-live-mh1-loss-cap-sol", "--presend-live-mh1-minutes", "--presend-live-mh1-cu-limit",
@@ -1699,6 +1702,8 @@ fn spawn_writer(log: Arc<DipLog>) -> crossbeam_channel::Sender<Out> {
             if !lines.is_empty() { eprint!("{lines}"); }
             // dip47: the sender's probe / A/B records take the filter state's version here (off the send path)
             for r in recs.iter_mut() { psctl47::writer_stamp(r); }
+            // dip70 PAPER: the records it reads, copied after the stamp (one relaxed load while paper is off)
+            ps70_paper::tee(&recs);
             log.w_all(recs);
         }
     }).expect("ps-log thread");
@@ -3162,6 +3167,7 @@ pub struct PsLive {
     pub(crate) mc68: ps68_mc1::Mc68,
     /// dip69 SCH (nothing until "sch" leaves off)
     pub(crate) sch69: ps69_sch::Sch69,
+    pub(crate) pp70: ps70_paper::Pp70,
 }
 
 impl PsLive {
@@ -3417,7 +3423,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), pp70: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3479,6 +3485,8 @@ impl PsLive {
         p.cx68_start();
         p.mc68_start();
         p.sch69_start();
+        // dip70 PAPER: its control keys' first read (nothing without "paper": "on"); the writer thread tees its records
+        p.pp70_start(false);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
@@ -3519,6 +3527,8 @@ impl PsLive {
         if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY { f.on_rec(&v); } }
         // dip45 (log-only): our arms and fills get the fleet flags (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.on_rec(&v); }
+        // dip70 PAPER (the tests' PsLive only: no writer thread): its copy
+        if self.pp70.mode_on && self.pp70.tee_in_rec { self.pp70_rec(&v); }
         let _ = self.out.send(Out::Rec(v));
     }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
@@ -3559,6 +3569,8 @@ impl PsLive {
             if self.cfg.c43.cascade && !bt_att { self.sign43(&a); }
             // dip68 CROWDEXIT: the try's set at its signing (nothing with it off)
             if !bt_att && self.cx68.on() { self.cx68_sign(&a); }
+            // dip70 PAPER (the tests' PsLive only: there the test plays the sender and writes no presend_attempt): the try as its record
+            if self.pp70.mode_on && self.pp70.tee_in_rec { self.pp70_att(&a); }
             self.atts.insert(a.sig, (a, false));
         }
     }
@@ -3871,6 +3883,8 @@ impl PsLive {
         if self.rm.is_some() { self.rearm_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip69 SCH: its clock (the candidates due are judged at the end of their slot a - 1; nothing with it off)
         if self.sch69.on() { self.sch69_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
+        // dip70 PAPER: a copy of this tx's trades to its thread (nothing with paper off)
+        if self.pp70.mode_on { self.pp70_exec(a, x); }
         for c in &x.creates { self.det.create(c.mint, a.slot, c.creator, c.user, x.mayhem); }
         // dip62l TOOLMARK: this tx's creates and trades into the marks, before anything arms on it (nothing with the filter off)
         self.tm62_exec(a, x);
@@ -5301,6 +5315,8 @@ impl PsLive {
         if self.mc68.ctl.is_some() { self.mc68_tick(); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
+        // dip70 PAPER: its control keys / its thread's slot clock / its drift warnings (nothing without a control file)
+        if self.pp70.ctl.is_some() { self.pp70_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
         if self.bd.is_some() { self.bd_tick(slot_now); }
         // dip41: the dumper ledger's prunes and its state (nothing with it off)
@@ -6047,6 +6063,8 @@ impl PsLive {
         if let Some(j) = self.cx68_finish() { fin["dip68_crowdexit"] = j; }
         if let Some(j) = self.mc68_finish() { fin["dip68_mc1"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
+        // dip70 PAPER: its final settle and per-arm numbers (only once a paper key was in the control file)
+        if let Some(j) = self.pp70_finish() { fin["dip70_paper"] = j; }
         if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
         // dip62m: only with a SPLIT / DEVX list flag
         if let Some(j) = self.m62_finish() { fin["dip62m"] = j; }
@@ -6188,7 +6206,8 @@ async fn end_one(key: Arc<SigningKey>, user: Pk, rpc: Arc<rpc::Rpc>, path: Arc<s
 }
 
 
-#[cfg(test)]
+// dip70: also paper_replay's engine mode (ps70_paper::replay_main): the same probe, no sender thread, no send path, no RPC
+#[cfg_attr(not(test), allow(dead_code))]
 impl PsLive {
     /// tests: the probe without its threads, send path or RPC; the attempts are injected (as the sender registers them), the
     /// records read back from the writer's channel
@@ -6242,7 +6261,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), pp70: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6287,6 +6306,8 @@ impl PsLive {
         p.cx68_start();
         p.mc68_start();
         p.sch69_start();
+        // dip70 PAPER: no writer thread here: rec() tees its records (nothing without "paper": "on")
+        p.pp70_start(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
         if p.cfg.sell55.on() { p.ss55 = Some(ps55_sell::Ss::new(&p.cfg.sell55)); p.ss55_start(); }
         // dip47: the hot keys' start values, the control file's first read, the filter state fv 0
