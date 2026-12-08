@@ -908,6 +908,10 @@ func (x *V2) trustGlyph(p *mon2.P70View) string {
 		return t.Dim.Render("~")
 	case "borrowed":
 		return t.Dim.Render(m.g("≈", "="))
+	case "out":
+		return t.Bad.Render("!")
+	case "wait", "dry":
+		return t.Dim.Render(m.g("·", "."))
 	}
 	return " "
 }
@@ -948,6 +952,9 @@ var p70Notes = map[string]string{
 	"drift":    "live outside the owner's bar",
 	"rough":    "log arm, its own landing: rough",
 	"borrowed": "no own landing: pooled library",
+	"out":      "live outside the owner's bar (no drift alarm yet)",
+	"wait":     "live, too few windows to judge yet",
+	"dry":      "a dry run's / a replay's windows: no live outcome",
 }
 
 // paper70Card: the PAPER card in the new paper (the engine's paper_status entry of the arm: the common shape).
