@@ -257,7 +257,7 @@ fn dip72_recipes_parse_on_ams_lanes() {
     let lanes: Vec<LaneInfo> = ams.iter().map(|(n, k)| LaneInfo::of_kind(n, true, k.min_tip(), &super::sendctl::kind_name(*k))).collect();
     let merged = include_str!("../../../ops/strategies/lr1probe/send_profiles_r129_plus_recipes.json");
     let f = arbx::sendprof::parse(merged.as_bytes(), &lanes).unwrap_or_else(|e| panic!("{e}"));
-    let all = ["carpet36", "lean12", "mc1cheap", "pf1_base", "pf1e20", "pf1e40", "ra", "rs", "rq", "rsol", "rn", "ras"];
+    let all = ["carpet36", "lean12", "mc1cheap", "pf1_base", "pf1e20", "pf1e40", "ra", "rs", "rq", "rsol", "rn", "ras", "rqs"];
     for n in all { assert!(f.get(n).is_some(), "{n}"); }
     // the owner's lane rules on every profile of the merged file
     for n in all {
@@ -268,10 +268,12 @@ fn dip72_recipes_parse_on_ams_lanes() {
     let rec = include_str!("../../../ops/strategies/lr1probe/send_profiles_recipes.json");
     let r = arbx::sendprof::parse(rec.as_bytes(), &lanes).unwrap_or_else(|e| panic!("{e}"));
     let lanes_of = |n: &str| r.get(n).unwrap().lanes.iter().map(|l| (l.lane.clone(), l.tip)).collect::<Vec<_>>();
-    for n in ["ra", "rs", "rq", "rsol", "rn", "ras"] {
+    // owner 9 Dec ~9:35 PM PKT ("go cheaper"): only ra (and the optional ras) pays the rivals' fee; the lane tests are at base's CU price
+    // (the run's --cu-price-micro 5,000,000); CU limit 70,000 for every recipe
+    for (n, price) in [("ra", 10_000_000), ("rs", 5_000_000), ("rq", 5_000_000), ("rsol", 5_000_000), ("rn", 5_000_000), ("ras", 10_000_000), ("rqs", 5_000_000)] {
         let p = r.get(n).unwrap();
-        assert_eq!((p.use_, p.cu_limit, p.copy_price(0, 0), p.copies), (arbx::sendprof::Use::Reactive, 100_000, 10_000_000, 1), "{n}");
-        assert_eq!(p.probe_only, n == "rsol", "{n}");
+        assert_eq!((p.use_, p.cu_limit, p.copy_price(0, 0), p.copies), (arbx::sendprof::Use::Reactive, 70_000, price, 1), "{n}");
+        assert_eq!(p.probe_only, n == "rsol" || n == "rqs", "{n}");
     }
     let s = |x: &str| x.to_string();
     assert_eq!(lanes_of("ra"), vec![(s("speedlanding-ps"), Some(1_000_000)), (s("astralane-ps"), Some(1_000_000))]);
@@ -279,9 +281,10 @@ fn dip72_recipes_parse_on_ams_lanes() {
     assert_eq!(lanes_of("rq"), vec![(s("tpu-direct"), None), (s("soyas"), Some(1_000_000)), (s("falcon-udp"), Some(1_000_000))]);
     assert_eq!(lanes_of("rsol"), vec![(s("solami"), Some(100_000)), (s("tpu-direct"), None)]);
     assert_eq!(lanes_of("rn"), vec![(s("nozomi"), Some(1_000_000)), (s("landx-fra3"), Some(1_000_000)), (s("staked-rpc"), None)]);
+    assert_eq!(lanes_of("rqs"), vec![(s("tpu-direct"), None), (s("soyas"), Some(1_000_000)), (s("falcon-udp"), Some(1_000_000)), (s("solami"), Some(100_000))]);
     assert!(r.get("ra").unwrap().ps_lanes && !r.get("rs").unwrap().ps_lanes);
     // without the dip72 opt-in the rival recipe is refused (pre-send lanes)
-    let no = rec.replace("\"ps_lanes\": true, ", "");
+    let no = rec.replace("\"ps_lanes\": true", "\"ps_lanes\": false");
     assert!(arbx::sendprof::parse(no.as_bytes(), &lanes).unwrap_err().contains("is a pre-send lane"));
     // a lane the run did not build refuses the whole file (the load line names it): tpu-direct; solami without --profile-lanes solami
     for gone in ["tpu-direct", "solami"] {
