@@ -331,3 +331,14 @@ async fn dip72_probe_only_profile_never_live() {
     assert!(x.is_some_and(|x| x.prof.is_some_and(|p| p.name == "pl")) && d.is_none());
     assert_eq!(sct::probe_only_gate(None, false).1, None);
 }
+
+/// the hand-off's wallet table through the engine's own parser (ignored by default; run with DIP72_TABLE=<path> -- --ignored)
+#[test]
+#[ignore]
+fn dip72_handoff_table_parses() {
+    let p = std::env::var("DIP72_TABLE").unwrap_or_else(|_| "/home/it/sniper-handoff/dip72/lr1_mid_wallets.json".into());
+    let w = lr1::MidWallets::from_bytes(&std::fs::read(&p).unwrap()).unwrap_or_else(|e| panic!("{p}: {e}"));
+    let n_hi = w.map.values().filter(|s| **s >= 0.0125).count();
+    eprintln!("DIP72 TABLE {p}: {} wallets, {} with score >= 0.0125, id {}, meta {}", w.len(), n_hi, w.id, w.meta["meta"]);
+    assert!(w.len() > 1000 && n_hi > 1000);
+}
