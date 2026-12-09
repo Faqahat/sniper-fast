@@ -346,14 +346,58 @@ pub const MID_DONE_VSOL: u64 = 100_000_000_000;
 /// a followed token (light state)
 #[derive(Clone, Debug)]
 pub struct MidTok { pub cs: u64, pub creator: Pk, pub signer: Pk, pub last: Option<u64>, pub dead: bool, pub slot: u64, pub slot_buys: u32, pub slot_buy_sol: u64, pub n: u32 }
-/// a mid trigger's facts: its age, this slot's buys so far (the trigger included) and their SOL, the sample draw, the hour's count
+/// a mid trigger's facts: its age, this slot's buys so far (the trigger included) and their SOL, the sample draw, the hour's count;
+/// dip72: the buyer's wallet-table score (None: no wallet table in force)
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MidTrig { pub age: u64, pub slot_buys: u32, pub slot_buy_sol: u64, pub u: f64, pub hour_n: u32 }
+pub struct MidTrig { pub age: u64, pub slot_buys: u32, pub slot_buy_sol: u64, pub u: f64, pub hour_n: u32, pub wscore: Option<f32> }
 impl MidTrig {
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"age": self.age, "slot_buys": self.slot_buys, "slot_buy_sol": self.slot_buy_sol as f64 / 1e9, "u": (self.u * 1e6).round() / 1e6, "hour_n": self.hour_n})
+        let mut j = serde_json::json!({"age": self.age, "slot_buys": self.slot_buys, "slot_buy_sol": self.slot_buy_sol as f64 / 1e9, "u": (self.u * 1e6).round() / 1e6, "hour_n": self.hour_n});
+        // dip72: only with a wallet table in force (dip71's record otherwise)
+        if let Some(w) = self.wscore { j["w_score"] = f32j(w); }
+        j
     }
 }
+/// a short f32 (its shortest text), null when not finite
+pub fn f32j(v: f32) -> serde_json::Value { if v.is_finite() { v.to_string().parse::<f64>().map(serde_json::Value::from).unwrap_or(serde_json::Value::Null) } else { serde_json::Value::Null } }
+
+// ---- dip72 the mid family's WALLET TABLE and its other settings (owner 9 Dec 2026 ~8 PM PKT: the Phase-2 landing probe "on the rules of
+// the strategy" LWR3, ~/sniper-studies/sniper-launchwatch-1208; builder ~/sniper-studies/sniper-dip72-probe) ---------------------------
+// "lr1_mid_wallets": FILE   a mid trigger also needs its BUYER in this table (and its score >= "lr1_mid_min_score" when that key is set);
+//                           the table in force is the last good file (a bad file keeps the old one); the key set and no table loaded yet
+//                           = no mid trigger at all (fail closed). Absent: no wallet filter (dip71).
+// "lr1_mid_max_vsol": SOL   the curve after the trigger < this (absent 80 = dip71's MID_MAX_VSOL)
+// "lr1_mid_gap_slots": N    one trigger per token per N slots (absent 70 = dip71's MID_GAP); counted between triggers that passed the table
+/// the mid family's dip72 settings (Default = dip71: no table, vSOL < 80, one per token per 70 slots)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidExt { pub wallets: bool, pub min_score: Option<f64>, pub max_vsol: u64, pub gap: u64 }
+impl Default for MidExt { fn default() -> MidExt { MidExt { wallets: false, min_score: None, max_vsol: MID_MAX_VSOL, gap: MID_GAP } } }
+/// the wallet table file ({"lr1_mid_wallets": 1, "wallets": {"<base58>": score, ...}, "meta": {...}}): wallet -> score (f32)
+#[derive(Debug)]
+pub struct MidWallets { pub map: FxHashMap<Pk, f32>, pub meta: serde_json::Value, pub id: String }
+impl MidWallets {
+    pub fn from_bytes(b: &[u8]) -> Result<MidWallets, String> {
+        let j: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+        if j["lr1_mid_wallets"] != 1 { return Err("not an LR1 mid wallet table (\"lr1_mid_wallets\": 1)".into()); }
+        let w = j["wallets"].as_object().ok_or("no \"wallets\" object")?;
+        if w.is_empty() { return Err("no wallet in it".into()); }
+        let mut map: FxHashMap<Pk, f32> = FxHashMap::default();
+        map.reserve(w.len());
+        for (k, v) in w {
+            let pk = bs58::decode(k).into_vec().ok().and_then(|v| <[u8; 32]>::try_from(v).ok()).ok_or_else(|| format!("{k} is not a wallet"))?;
+            let s = v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| format!("{k}: {v} is not a finite score"))?;
+            if map.insert(pk, s as f32).is_some() { return Err(format!("{k} twice")); }
+        }
+        let id = fnv8(b);
+        let meta = serde_json::json!({"id": id, "n": map.len(), "meta": j["meta"]});
+        Ok(MidWallets { map, meta, id })
+    }
+    pub fn len(&self) -> usize { self.map.len() }
+    pub fn is_empty(&self) -> bool { self.map.is_empty() }
+}
+/// dip72: the wallet filter's counts (an eligible buy: no table yet / buyer not listed / listed below the score / listed and passed)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MidWStats { pub no_table: u64, pub not_listed: u64, pub below: u64, pub listed: u64 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MidStats { pub creates: u64, pub trades: u64, pub eligible: u64, pub spaced: u64, pub sampled_out: u64, pub capped: u64, pub triggers: u64, pub done: u64 }
 /// the sample's draw in [0, 1): FNV-1a of mint, slot, tx index, event index
@@ -370,12 +414,16 @@ pub struct BookStats { pub creates: u64, pub mayhem: u64, pub rows: u64, pub lat
 #[derive(Default)]
 pub struct Book { pub toks: FxHashMap<Pk, Tok>, pub ours: FxHashSet<Pk>, pub st: BookStats,
     /// dip71: the family in force; the mid family's tokens, settings, counts and its hourly count (hour bucket of the feed time, count)
-    pub fam: Option<Family>, pub mid: FxHashMap<Pk, MidTok>, pub mcfg: MidCfg, pub mst: MidStats, pub hour: (u64, u32) }
+    pub fam: Option<Family>, pub mid: FxHashMap<Pk, MidTok>, pub mcfg: MidCfg, pub mst: MidStats, pub hour: (u64, u32),
+    /// dip72: the mid family's wallet filter / vSOL ceiling / gap, the wallet table in force, the filter's counts
+    pub mx: MidExt, pub wal: Option<std::sync::Arc<MidWallets>>, pub wst: MidWStats }
 impl Book {
     /// dip71: the mid family is in force
     #[inline]
     pub fn is_mid(&self) -> bool { self.fam == Some(Family::Mid) }
     /// dip71: the family / the mid settings (a family change empties the book: the other family's tokens are not followed)
+    /// dip72: the mid family's wallet filter / vSOL ceiling / gap (the table itself: `wal`, set by its loader)
+    pub fn set_mid_ext(&mut self, x: MidExt) { self.mx = x; if !x.wallets { self.wal = None; } }
     pub fn set_family(&mut self, f: Family, cfg: MidCfg) {
         let want = (f == Family::Mid).then_some(Family::Mid);
         if want != self.fam { self.toks.clear(); self.mid.clear(); self.hour = (0, 0); }
@@ -393,9 +441,20 @@ impl Book {
         if buy { t.slot_buys += 1; t.slot_buy_sol += sol; }
         if !buy || sol < self.mcfg.min_buy || self.ours.contains(&user) { return None; }
         let age = s.saturating_sub(t.cs);
-        if age < MID_MIN_AGE || user == t.creator || user == t.signer || vsol >= MID_MAX_VSOL { return None; }
+        // dip72: the vSOL ceiling and the gap are keys (their defaults = dip71's MID_MAX_VSOL / MID_GAP)
+        if age < MID_MIN_AGE || user == t.creator || user == t.signer || vsol >= self.mx.max_vsol { return None; }
         self.mst.eligible += 1;
-        if t.last.is_some_and(|l| s < l + MID_GAP) { self.mst.spaced += 1; return None; }
+        // dip72: the wallet table (before the gap: the gap counts between triggers that passed it, as the strategy's one position per token)
+        let mut wscore = None;
+        if self.mx.wallets {
+            let Some(w) = self.wal.as_ref() else { self.wst.no_table += 1; return None };
+            match w.map.get(&user) {
+                None => { self.wst.not_listed += 1; return None; }
+                Some(&sc) if self.mx.min_score.is_some_and(|m| (sc as f64) < m) => { self.wst.below += 1; return None; }
+                Some(&sc) => { self.wst.listed += 1; wscore = Some(sc); }
+            }
+        }
+        if t.last.is_some_and(|l| s < l + self.mx.gap) { self.mst.spaced += 1; return None; }
         let u = mid_draw(mint, s, i, j);
         if u >= self.mcfg.rate { self.mst.sampled_out += 1; return None; }
         let hb = t_rx / 3_600_000_000_000;
@@ -406,7 +465,7 @@ impl Book {
         t.n += 1;
         self.mst.triggers += 1;
         let r = Row::raw(s, i, j, user, buy, false, sol, tok, vsol, vtok);
-        let mt = MidTrig { age, slot_buys: t.slot_buys, slot_buy_sol: t.slot_buy_sol, u, hour_n: self.hour.1 };
+        let mt = MidTrig { age, slot_buys: t.slot_buys, slot_buy_sol: t.slot_buy_sol, u, hour_n: self.hour.1, wscore };
         Some(Trig { mint: *mint, row: r, x: [0.0; NF], prior: 0, taken: false, paper: true, launch: Launch { cs: t.cs, creator: t.creator, signer: t.signer }, nth: t.n, sol, tok, vsol, vtok,
             mid: Some(mt) })
     }
@@ -680,5 +739,87 @@ mod tests_mid {
         b.create([0x61; 32], 1000, C, S, false);
         assert!(b.mid.is_empty() && b.toks.contains_key(&[0x61; 32]));
         assert_eq!(mid_draw(&M, 1, 2, 3), mid_draw(&M, 1, 2, 3));
+    }
+}
+
+#[cfg(test)]
+mod tests_mid72 {
+    use super::*;
+    const M: Pk = [0x11; 32];
+    const C: Pk = [0xC1; 32];
+    const S: Pk = [0xC2; 32];
+    const H: u64 = 3_600_000_000_000;
+    fn b58(k: &Pk) -> String { bs58::encode(k).into_string() }
+    fn book(x: MidExt) -> Book {
+        let mut b = Book::new(&[[0x5A; 32]]);
+        b.set_family(Family::Mid, MidCfg { min_buy: 100_000_000, rate: 1.0, max_per_hour: 100_000 });
+        b.set_mid_ext(x);
+        b.create(M, 1000, C, S, false);
+        b
+    }
+    fn buy(b: &mut Book, s: u64, i: u32, user: Pk, sol: u64, vsol: u64) -> Option<Trig> { b.trade_mid(&M, s, i, 0, user, true, sol, 1_000, vsol, 800_000_000_000_000, H) }
+    fn table(ws: &[(Pk, f64)]) -> std::sync::Arc<MidWallets> {
+        let o: serde_json::Map<String, serde_json::Value> = ws.iter().map(|(k, v)| (b58(k), serde_json::json!(v))).collect();
+        std::sync::Arc::new(MidWallets::from_bytes(serde_json::json!({"lr1_mid_wallets": 1, "wallets": o, "meta": {"days": 2}}).to_string().as_bytes()).unwrap())
+    }
+    /// absent (MidExt::default) = dip71: vSOL < 80, one per token per 70 slots, no table
+    #[test]
+    fn mid72_default_is_dip71() {
+        let d = MidExt::default();
+        assert_eq!((d.wallets, d.min_score, d.max_vsol, d.gap), (false, None, MID_MAX_VSOL, MID_GAP));
+        let u = [0x77; 32];
+        let mut b = book(d);
+        assert!(buy(&mut b, 1003, 1, u, 200_000_000, 80_000_000_000).is_none(), "vSOL 80");
+        let t = buy(&mut b, 1003, 2, u, 200_000_000, 79_999_999_999).expect("a trigger");
+        assert_eq!(t.mid.unwrap().wscore, None);
+        assert!(t.mid.unwrap().json().get("w_score").is_none(), "dip71's record");
+        assert!(buy(&mut b, 1072, 1, u, 200_000_000, 40_000_000_000).is_none() && buy(&mut b, 1073, 1, u, 200_000_000, 40_000_000_000).is_some());
+        assert_eq!(b.wst, MidWStats::default());
+    }
+    /// the table: in / out / below the score / no table yet (fail closed); the gap counts only listed triggers; the vSOL ceiling / gap keys
+    #[test]
+    fn mid72_wallet_filter() {
+        let (a, bw, c) = ([0xA1; 32], [0xB1; 32], [0xD1; 32]);
+        let mut b = book(MidExt { wallets: true, min_score: Some(0.5), max_vsol: 82_000_000_000, gap: 3 });
+        // the key set and no table loaded: nothing (fail closed)
+        assert!(buy(&mut b, 1003, 1, a, 200_000_000, 40_000_000_000).is_none());
+        assert_eq!(b.wst.no_table, 1);
+        b.wal = Some(table(&[(a, 0.9), (bw, 0.2)]));
+        // not listed / below the score / listed
+        assert!(buy(&mut b, 1004, 1, c, 200_000_000, 40_000_000_000).is_none());
+        assert!(buy(&mut b, 1004, 2, bw, 200_000_000, 40_000_000_000).is_none());
+        let t = buy(&mut b, 1004, 3, a, 200_000_000, 81_000_000_000).expect("listed, score 0.9 >= 0.5, vSOL 81 < 82");
+        assert_eq!(t.mid.unwrap().wscore, Some(0.9));
+        assert_eq!(t.mid.unwrap().json()["w_score"].as_f64(), Some(0.9));
+        assert_eq!((b.wst.not_listed, b.wst.below, b.wst.listed), (1, 1, 1));
+        // vSOL 82: refused; the gap of 3 slots (the strategy's one position per token per 3 slots)
+        assert!(buy(&mut b, 1010, 1, a, 200_000_000, 82_000_000_000).is_none());
+        assert!(buy(&mut b, 1006, 1, a, 200_000_000, 40_000_000_000).is_none(), "2 slots later");
+        assert!(buy(&mut b, 1007, 1, a, 200_000_000, 40_000_000_000).is_some(), "3 slots later");
+        // an unlisted buy does not move the gap: the listed one right after it fires
+        assert!(buy(&mut b, 1010, 1, c, 200_000_000, 40_000_000_000).is_none());
+        assert!(buy(&mut b, 1010, 2, a, 200_000_000, 40_000_000_000).is_some());
+        // no min score: every listed wallet passes
+        b.set_mid_ext(MidExt { wallets: true, min_score: None, max_vsol: 82_000_000_000, gap: 3 });
+        assert!(b.wal.is_some(), "the table stays while the key is set");
+        assert!(buy(&mut b, 1013, 1, bw, 200_000_000, 40_000_000_000).is_some());
+        // the key gone: no table, no filter (dip71)
+        b.set_mid_ext(MidExt::default());
+        assert!(b.wal.is_none());
+        assert!(buy(&mut b, 1100, 1, c, 200_000_000, 40_000_000_000).is_some());
+    }
+    /// the file: refusals (whole file), its id and meta
+    #[test]
+    fn mid72_wallet_file() {
+        let a = b58(&[0xA1; 32]);
+        for (bad, why) in [(r#"{"wallets": {}}"#.to_string(), "lr1_mid_wallets"), (r#"{"lr1_mid_wallets": 1, "wallets": {}}"#.to_string(), "no wallet"),
+            (r#"{"lr1_mid_wallets": 1}"#.to_string(), "no \"wallets\""), (r#"{"lr1_mid_wallets": 1, "wallets": {"xyz": 1}}"#.to_string(), "not a wallet"),
+            (format!(r#"{{"lr1_mid_wallets": 1, "wallets": {{"{a}": "x"}}}}"#), "finite"), ("not json".to_string(), "bad JSON")] {
+            let e = MidWallets::from_bytes(bad.as_bytes()).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+        let f = format!(r#"{{"lr1_mid_wallets": 1, "wallets": {{"{a}": 0.25}}, "meta": {{"built_utc": "x"}}}}"#);
+        let w = MidWallets::from_bytes(f.as_bytes()).unwrap();
+        assert_eq!((w.len(), w.id.len(), w.meta["n"].as_u64(), w.meta["meta"]["built_utc"].as_str()), (1, 8, Some(1), Some("x")));
     }
 }

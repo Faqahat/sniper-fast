@@ -27,6 +27,12 @@
 //                                               budget this profile's copies leave to the base windows; absent = 0.5 (today's half)
 //        "lean_only": true | false              dip68 PF2 (lean shape only): no try until the setup landed (never the v3 + marker tries);
 //                                               the setup goes on 2 lanes: setup_lane and the profile's first lane; absent false
+//        "ps_lanes": true | false               dip72 (reactive only): the profile may name pre-send ("-ps") lanes too (the Phase-2 landing
+//                                               probe's rival recipe: speedlanding-ps / astralane-ps); such a lane's [[send]] rate budget is
+//                                               the one the live pre-send uses. Absent false = dip63's rule (a reactive profile: reactive lanes)
+//        "probe_only": true | false             dip72 (reactive only): the profile is used ONLY by an LR1 probe (a buy that can never fill);
+//                                               any other buy resolved to it (a live LR1 / regular buy) goes on the arm's base path instead.
+//                                               For lanes the owner keeps out of live trading (solami). Absent false
 //        "note": "..."}}}
 // The file's id = FNV-1a 64 of its bytes (records and lines carry it as 16 hex digits; the line shows the first 8).
 //
@@ -132,6 +138,10 @@ pub struct Profile {
     pub lean_only: bool,
     /// dip68 PF2: the ladder's order (Cycle = today's)
     pub order: Order,
+    /// dip72: a reactive profile may name "-ps" lanes (absent false)
+    pub ps_lanes: bool,
+    /// dip72: used only by LR1 probes (a live buy resolved to it goes on base; absent false)
+    pub probe_only: bool,
 }
 impl Profile {
     /// tries per armed slot
@@ -171,6 +181,9 @@ impl Profile {
         if let Some(r) = self.reserve { j["reserve"] = r.into(); }
         if self.lean_only { j["lean_only"] = true.into(); }
         if self.order != Order::Cycle { j["cu_price"]["ladder"]["order"] = self.order.s().into(); }
+        // dip72: only when set
+        if self.ps_lanes { j["ps_lanes"] = true.into(); }
+        if self.probe_only { j["probe_only"] = true.into(); }
         j
     }
 }
@@ -304,8 +317,8 @@ pub fn slot_plan(p: &Profile, first: bool, slot_ns: u64) -> Vec<PlanCopy> {
 // ---------------------------------------------------------------------------------------------------------------- parse
 
 const TOP_KEYS: [&str; 3] = ["send_profiles", "profiles", "note"];
-const KEYS: [&str; 18] = ["use", "shape", "cu_limit", "cu_price", "k", "intents", "copies", "spacing", "front", "lanes", "tip", "deadline_slots", "max_per_sec", "loaded_data_limit", "setup_lane", "note",
-    "reserve", "lean_only"];
+const KEYS: [&str; 20] = ["use", "shape", "cu_limit", "cu_price", "k", "intents", "copies", "spacing", "front", "lanes", "tip", "deadline_slots", "max_per_sec", "loaded_data_limit", "setup_lane", "note",
+    "reserve", "lean_only", "ps_lanes", "probe_only"];
 
 fn int_in(v: &Value, what: &str, lo: u64, hi: u64) -> Result<u64, String> {
     v.as_u64().filter(|n| (lo..=hi).contains(n)).ok_or_else(|| format!("{what}: {v} (an integer {lo}..{hi})"))
@@ -345,6 +358,11 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
     if k > K_MAX { return Err(format!("k = intents x copies = {intents} x {copies} = {k} (at most {K_MAX} tries per armed slot)")); }
     if let Some(kv) = o.get("k") { if kv.as_u64() != Some(k as u64) { return Err(format!("\"k\": {kv} but intents x copies = {k}")); } }
     if use_ == Use::Reactive && copies != 1 { return Err(format!("\"copies\": {copies} (a reactive profile sends ONE signed buy to its lanes: copies 1)")); }
+    // dip72: a reactive profile's opt-in to pre-send lanes
+    let ps_lanes = match o.get("ps_lanes") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, Some(x) => return Err(format!("\"ps_lanes\": {x} (true | false)")) };
+    if ps_lanes && use_ != Use::Reactive { return Err("\"ps_lanes\": true is for a reactive profile (a pre-send profile takes \"-ps\" lanes anyway)".into()); }
+    let probe_only = match o.get("probe_only") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, Some(x) => return Err(format!("\"probe_only\": {x} (true | false)")) };
+    if probe_only && use_ != Use::Reactive { return Err("\"probe_only\": true is for a reactive profile (only LR1 probes use it)".into()); }
     // spacing
     let f1 = match o.get("spacing") {
         None => None,
@@ -381,7 +399,7 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
         if info.bundle() { return Err(format!("lane \"{lane}\" is a bundle lane (kind {}): a profile sends single transactions, never bundles", info.kind)); }
         match use_ {
             Use::Presend if !info.ps => return Err(format!("lane \"{lane}\" is a reactive lane (a pre-send profile takes only \"-ps\" lanes)")),
-            Use::Reactive if info.ps => return Err(format!("lane \"{lane}\" is a pre-send lane (a reactive profile takes only reactive lanes)")),
+            Use::Reactive if info.ps && !ps_lanes => return Err(format!("lane \"{lane}\" is a pre-send lane (a reactive profile takes only reactive lanes; \"ps_lanes\": true allows them)")),
             _ => {}
         }
         let tip = match eo.get("tip") {
@@ -408,7 +426,7 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
     };
     let lean_only = match o.get("lean_only") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, Some(x) => return Err(format!("\"lean_only\": {x} (true | false)")) };
     if lean_only && shape != Shape::Lean { return Err("\"lean_only\": true needs \"shape\": \"lean\" (no try before the lean setup landed)".into()); }
-    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane, reserve, lean_only, order })
+    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane, reserve, lean_only, order, ps_lanes, probe_only })
 }
 
 fn ladder_of(l: &Value, pmax: u64, k: u32) -> Result<(CuPrice, Order), String> {

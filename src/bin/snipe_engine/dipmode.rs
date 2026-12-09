@@ -1591,6 +1591,8 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     // dip63: this buy's REACTIVE SEND PROFILE ("send_regular" / "send_lr1"; A/B by the mint): its lanes instead of the fan, its CU limit /
     // fixed CU price / lane tips, ONE signed tx to all its lanes, no nonce variants. None (every arm on base: one snapshot load) = today's
     let sp63 = sendctl::reactive_for(if lr1.is_some() { sendctl::ArmK::Lr1 } else { sendctl::ArmK::Regular }, &mint);
+    // dip72: a "probe_only" profile (lanes kept out of live trading: solami) serves LR1 probes only; any other buy goes on base
+    let (sp63, sp_dropped) = sendctl::probe_only_gate(sp63, probe);
     // dip62s: an LR1 buy's own CU price for its prepare (None: --cu-price-micro, as every other buy); dip63: a profile's price first
     let _cu = cu_scope(sp63.as_ref().and_then(|s| s.prof.as_ref()).map(|p| p.copy_price(0, 0)).or_else(|| lr1.and_then(|l| l.cu)));
     let _sp = sp63.as_ref().and_then(|s| s.prof.as_ref()).map(|p| sp_scope(Some(p.cu_limit), Some(p.lanes.iter().filter_map(|l| l.tip.map(|t| (l.lane.clone(), t))).collect())));
@@ -1654,8 +1656,25 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     if reg { fj["kind"] = "reg".into(); }
     // dip62s: an LR1 buy (its decision record lr1_decision has the same id; "dump_sig" is the trigger's signature) and its CU price
     if let Some(l) = lr1 { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+    // dip72: an LR1 buy sent with a send profile / A/B cell (or with a wallet table in force): its send for its lr1_probe record (recipe,
+    // CU limit / price, one copy per signed tx); a profile buy's failed-tx fee at its own CU limit / price (the land poll's)
+    if let Some(l) = lr1.filter(|l| sp63.is_some() || lr1ctl::note_has(l.id)) {
+        let prof = sp63.as_ref().and_then(|s| s.prof.as_ref());
+        let (cl, cp) = match prof { Some(p) => (p.cu_limit as u64, p.copy_price(0, 0)), None => (arg_u64("--cu-limit", 120_000), l.cu.unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000))) };
+        let copies: Vec<serde_json::Value> = if vars.is_empty() {
+            vec![serde_json::json!({"sig": prep.meta.sig, "lanes": prep.fan.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), "tip": prep.meta.tips,
+                "tips": prep.tips.iter().map(|t| serde_json::json!([b58(&t.0), t.1])).collect::<Vec<_>>(),
+                "lane_tips": prof.map(|p| p.lanes.iter().map(|x| serde_json::json!([x.lane, x.tip])).collect::<Vec<_>>())})]
+        } else {
+            vars.iter().map(|v| serde_json::json!({"sig": v.sig, "lanes": v.paths, "tip": v.tip, "tip_acct": v.tip_acct.map(|a| b58(&a))})).collect()
+        };
+        let recipe = prof.map_or(arbx::sendprof::BASE, |p| p.name.as_str());
+        lr1ctl::note_send(l.id, lr1ctl::send_desc(recipe, sp63.as_ref().and_then(|s| s.cell), cl, cp, copies), prof.map(|_| 5_000 + cl * cp / 1_000_000));
+    }
     // dip63: a profile buy's / a base A/B cell's fields (its landing record gets them too); counted per arm x profile / cell
     if let Some(s) = &sp63 { s.fire(&mut fj, &prep.fan.iter().map(|p| p.name.clone()).collect::<Vec<_>>(), &prep.tips, mint); }
+    // dip72: a probe-only profile this (non-probe) buy did not use
+    if let Some(n) = &sp_dropped { fj["sp_probe_only_dropped"] = n.clone().into(); }
     // dip16 (each only with its flag)
     if let Some(w) = win { fj["win"] = w; }
     if tag != 0 { fj["tag"] = serde_json::json!(tag); }
@@ -1790,6 +1809,8 @@ fn lr1_probe_rec(p: &LivePos, id: u64, slot: Option<u64>, idx: Option<u64>, fee:
             o.insert("mid".into(), serde_json::json!({"trigger_sol": tsol as f64 / 1e9, "slot_buys_so_far": nb, "slot_buy_sol_so_far": nbs as f64 / 1e9, "age": age,
                 "slot_failed_txs": serde_json::Value::Null, "late": slot.is_none_or(|s| s > p.dump_slot)}));
         }
+        // dip72: the buyer's table score, the send (recipe, copies with the landed one); nothing noted = dip71's record
+        if let Some(n) = lr1ctl::note_get(id) { lr1ctl::probe_note_fields(&mut o, &n, &p.buy_sig, slot, idx, &err); }
         serde_json::Value::Object(o)
     }).unwrap_or_default()
 }
@@ -1811,6 +1832,11 @@ fn lr1_probe_land(p: &mut LivePos, slot: u64, idx: Option<u64>, fee: Option<u64>
 /// dip62s: an LR1 buy that did not fill, closed by its land poll: live -> its failed fee / not landed; a probe -> its fee, its position
 /// (lr1_probe written here when the executed feed did not see it)
 fn lr1_resolve(lr1: &mut lr1ctl::Lr1, p: &LivePos, x: Lr1Pos, land_slot: Option<u64>, fail_fee: u64, err: Option<String>, log: &DipLog) {
+    lr1_resolve_inner(lr1, p, x, land_slot, fail_fee, err, log);
+    // dip72: the buy is closed: its note goes
+    lr1ctl::note_drop(x.id);
+}
+fn lr1_resolve_inner(lr1: &mut lr1ctl::Lr1, p: &LivePos, x: Lr1Pos, land_slot: Option<u64>, fail_fee: u64, err: Option<String>, log: &DipLog) {
     if !x.probe {
         if land_slot.is_some() { lr1_emit(lr1.on_failed(fail_fee), log); } else { lr1.not_landed += 1; }
         return;
@@ -1872,7 +1898,9 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
             } else {
                 // failed (guard / deadline) or never landed: release and close the record
                 // dip62s: an LR1 buy's own CU price (None: --cu-price-micro, every other buy)
-                let fail_fee = 5_000 + arg_u64("--cu-limit", 120_000) * p.lr1.and_then(|l| l.cu).unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)) / 1_000_000;
+                // dip72: a profile buy's own CU limit x price (noted at its fire); every other buy as before
+                let fail_fee = p.lr1.and_then(|l| lr1ctl::note_fee(l.id))
+                    .unwrap_or_else(|| 5_000 + arg_u64("--cu-limit", 120_000) * p.lr1.and_then(|l| l.cu).unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)) / 1_000_000);
                 if let Some(mut pos) = p.pos.take() { if l.land_slot.is_some() { pos.reverted(fail_fee); } else { pos.not_landed(); } }
                 let p = open.remove(&mint).unwrap();
                 *n_closed += 1;
@@ -2684,3 +2712,8 @@ mod dip62s_tests;
 #[cfg(test)]
 #[path = "dip71_lr1mid_tests.rs"]
 mod dip71_lr1mid_tests;
+// dip72 (12-09): the LR1 mid family on the strategy's rules (the wallet table, the vSOL / gap keys), the probe record's recipe / copies,
+// send_lr1_ab per mint, the reactive "ps_lanes" opt-in (dip72_tests.rs)
+#[cfg(test)]
+#[path = "dip72_tests.rs"]
+mod dip72_tests;

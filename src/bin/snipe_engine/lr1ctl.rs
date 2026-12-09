@@ -43,6 +43,19 @@
 //                                   live checks / the send (probe: min_out u64::MAX at the usual CU price) / lr1_probe are dip62s's; the
 //                                   records add family + the trigger's buy and its slot's buys so far
 //   "lr1_mid_min_buy": SOL 0.1..100 (1.0)   "lr1_mid_rate": 0..1 (0.3)   "lr1_mid_max_per_hour": 1..100000 (60)
+//   dip72 (owner 9 Dec ~8 PM PKT: the Phase-2 landing probe on the strategy's (LWR3's) triggers; ~/sniper-studies/sniper-dip72-probe):
+//   "lr1_mid_wallets": FILE         a mid trigger also needs its BUYER in this wallet table ({"lr1_mid_wallets": 1, "wallets": {"<b58>":
+//                                   score}, "meta"}; lr1_mid_wallets.py builds it from the previous days' tapes); read on a loader thread,
+//                                   re-read on its path / mtime (a stat every ~10 s); a bad file keeps the old one (lr1_mid_wallets {ok:
+//                                   false} + "LR1 MID WALLET TABLE NOT loaded"); the key set and no table loaded = no mid trigger (fail
+//                                   closed, counted "no table"). Absent: no wallet filter (dip71)
+//   "lr1_mid_min_score": x          -1e6..1e6: the buyer's table score >= x (absent: every listed wallet)
+//   "lr1_mid_max_vsol": SOL         10..100: the curve after the trigger < this (absent 80 = dip71)
+//   "lr1_mid_gap_slots": N          1..100000: one trigger per token per N slots, counted between triggers that passed the table (absent 70)
+//   The lr1_trigger / lr1_probe records add the buyer's "w_score" (mid object) with a table in force; an lr1_probe of a buy sent with a send
+//   profile / A/B cell ("send_lr1" / "send_lr1_ab") or with a table in force adds "recipe" (the profile actually used, "base" = the arm's
+//   own path), "recipe_cell", "cu_limit", "cu_price" and "copies" (one per signed tx: lanes, signature, tip(s), CU price / limit, landed
+//   {slot, idx} or null, err). Every dip72 key absent = dip71 byte for byte.
 //   A budget reached -> LR1 goes back to LOG by itself (lr1_budget + a ledger-mode record with "budget" + a line + Telegram); an
 //   open LR1 position finishes its exit. To continue: raise that budget's key, write "lr1": "log", then "probe" / "live".
 // SAFETY: one LR1 buy per token; one position per token across every arm (an LR1 position is in the regular book `open`: the pre-send
@@ -78,8 +91,15 @@ pub const K_FAM: &str = "lr1_family";
 pub const K_MMIN: &str = "lr1_mid_min_buy";
 pub const K_MRATE: &str = "lr1_mid_rate";
 pub const K_MCAP: &str = "lr1_mid_max_per_hour";
-pub const KEYS: [&str; 22] = [K_MODE, K_SIZE, K_SEL, K_TAU, K_RMIN, K_RNTR, K_RNOSELL, K_RCURVE, K_GUARD, K_EXIT, K_NEAR, K_MODEL, K_FREQ, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU,
-    K_FAM, K_MMIN, K_MRATE, K_MCAP];
+/// dip72: the mid family's wallet table, its min score, the vSOL ceiling, the gap
+pub const K_MWAL: &str = "lr1_mid_wallets";
+pub const K_MSCORE: &str = "lr1_mid_min_score";
+pub const K_MVSOL: &str = "lr1_mid_max_vsol";
+pub const K_MGAP: &str = "lr1_mid_gap_slots";
+pub const KEYS: [&str; 26] = [K_MODE, K_SIZE, K_SEL, K_TAU, K_RMIN, K_RNTR, K_RNOSELL, K_RCURVE, K_GUARD, K_EXIT, K_NEAR, K_MODEL, K_FREQ, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU,
+    K_FAM, K_MMIN, K_MRATE, K_MCAP, K_MWAL, K_MSCORE, K_MVSOL, K_MGAP];
+/// dip72: the keys shown in the run_end only when one left its default
+const K72: [&str; 4] = [K_MWAL, K_MSCORE, K_MVSOL, K_MGAP];
 pub const SIZE_DEF: u64 = 200_000_000;
 pub const SIZE_MAX: u64 = 1_000_000_000;
 pub const TAU_DEF: f64 = 1.0;
@@ -114,14 +134,19 @@ pub struct Keys {
     pub max_fills: u64, pub loss_cap: u64, pub fee_cap: u64, pub probe_fee_cap: Option<u64>, pub cu: Option<u64>,
     /// dip71: the trigger family, the mid family's settings
     pub fam: lr1::Family, pub mid: lr1::MidCfg,
+    /// dip72: the mid family's wallet filter / vSOL ceiling / gap, the wallet table's path
+    pub mx: lr1::MidExt, pub mwal: Option<String>,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { size: SIZE_DEF.min(cap), sel: Sel::Model, tau: TAU_DEF, rule: lr1::Rule::L1, guard: GUARD_DEF, exit: EXIT_DEF, near: true, model: MODEL_DEF.into(), freq: FREQ_DEF.into(),
-            max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None, cu: None, fam: lr1::Family::Create, mid: lr1::MidCfg::default() }
+            max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None, cu: None, fam: lr1::Family::Create, mid: lr1::MidCfg::default(),
+            mx: lr1::MidExt::default(), mwal: None }
     }
     /// the probes' fee budget in force
     pub fn probe_cap(&self) -> u64 { self.probe_fee_cap.unwrap_or(self.fee_cap) }
+    /// dip72: a dip72 key left its default (then the run_end / status carry them)
+    pub fn x72(&self) -> bool { self.mx != lr1::MidExt::default() || self.mwal.is_some() }
 }
 fn sol(l: u64) -> f64 { l as f64 / 1e9 }
 fn onoff(b: bool) -> &'static str { if b { "on" } else { "off" } }
@@ -131,7 +156,10 @@ fn onoff(b: bool) -> &'static str { if b { "on" } else { "off" } }
 pub struct Ctl {
     pub mode: Kv<Mode>, pub size: Kv<u64>, pub sel: Kv<Sel>, pub tau: Kv<f64>, pub rmin: Kv<f64>, pub rntr: Kv<(u32, u32)>, pub rnosell: Kv<bool>, pub rcurve: Kv<f64>,
     pub guard: Kv<f64>, pub exit: Kv<u64>, pub near: Kv<bool>, pub model: Kv<String>, pub freq: Kv<String>, pub fills: Kv<u64>, pub loss: Kv<u64>, pub fee: Kv<u64>,
-    pub pfee: Kv<u64>, pub cu: Kv<u64>, pub fam: Kv<lr1::Family>, pub mmin: Kv<u64>, pub mrate: Kv<f64>, pub mcap: Kv<u32>, pub errs: Vec<(&'static str, String)>, pub any: bool,
+    pub pfee: Kv<u64>, pub cu: Kv<u64>, pub fam: Kv<lr1::Family>, pub mmin: Kv<u64>, pub mrate: Kv<f64>, pub mcap: Kv<u32>,
+    /// dip72
+    pub mwal: Kv<String>, pub mscore: Kv<f64>, pub mvsol: Kv<u64>, pub mgap: Kv<u64>,
+    pub errs: Vec<(&'static str, String)>, pub any: bool,
 }
 
 type O<'a> = &'a serde_json::Map<String, serde_json::Value>;
@@ -187,6 +215,10 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         mmin: kv(o, K_MMIN, &mut e, "SOL, 0.1..100", |x| sol_in(x, 0.1, 100.0)),
         mrate: kv(o, K_MRATE, &mut e, "a share 0..1", |x| num_in(x, 0.0, 1.0)),
         mcap: kv(o, K_MCAP, &mut e, "an integer 1..100000", |x| x.as_u64().filter(|n| (1..=100_000).contains(n)).map(|n| n as u32)),
+        mwal: kv(o, K_MWAL, &mut e, "a file path", |x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from)),
+        mscore: kv(o, K_MSCORE, &mut e, "a score, -1000000..1000000", |x| num_in(x, -1e6, 1e6)),
+        mvsol: kv(o, K_MVSOL, &mut e, "SOL of virtual reserve, 10..100", |x| sol_in(x, 10.0, 100.0)),
+        mgap: kv(o, K_MGAP, &mut e, "slots, an integer 1..100000", |x| x.as_u64().filter(|n| (1..=100_000).contains(n))),
         errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
     };
     Ok(Ctl { errs: e, ..c })
@@ -231,6 +263,9 @@ pub struct Lr1 {
     pub pap_n: u64, pub pap_all: [f64; 4], pub pap_all_n: u64, pub pap_near: [f64; 4], pub pap_near_n: u64,
     /// the key changes (newest last)
     pub hist: VecDeque<String>,
+    /// dip72: the mid wallet table's loader (the path + mtime read, loading, its result slot, the last error)
+    wal_at: Option<(String, Option<std::time::SystemTime>)>, wal_loading: bool, wal_rx: Arc<std::sync::Mutex<Option<(String, std::result::Result<lr1::MidWallets, String>)>>>,
+    pub wal_err: Option<String>,
 }
 
 impl Lr1 {
@@ -239,7 +274,8 @@ impl Lr1 {
             latch: None, trips: 0, n_trig: 0, n_pass: 0, n_would: 0, sent: 0, failed: 0, not_landed: 0, p_sent: 0, p_landed: 0, p_not_landed: 0, p_impossible: 0,
             p_pos: Vec::new(), p_next: 0, skips: BTreeMap::new(), ctl_changes: 0, ctl_errors: 0, ctl: ctl.map(|p| (p, None, Instant::now())),
             model: None, model_at: None, model_err: None, freq: None, freq_at: None, freq_err: None, book: lr1::Book::new(&[user]), paper: lr1::Paper::default(), next_id: 0,
-            g_all: None, g_near: None, pap_n: 0, pap_all: [0.0; 4], pap_all_n: 0, pap_near: [0.0; 4], pap_near_n: 0, hist: VecDeque::new() }
+            g_all: None, g_near: None, pap_n: 0, pap_all: [0.0; 4], pap_all_n: 0, pap_near: [0.0; 4], pap_near_n: 0, hist: VecDeque::new(),
+            wal_at: None, wal_loading: false, wal_rx: Arc::new(std::sync::Mutex::new(None)), wal_err: None }
     }
     /// LR1 follows the tape (log, probe, live)
     #[inline]
@@ -270,7 +306,8 @@ impl Lr1 {
             (K_RNTR, serde_json::json!([k.rule.ntr_lo, k.rule.ntr_hi])), (K_RNOSELL, onoff(k.rule.no_sell).into()), (K_RCURVE, k.rule.curve_max.into()), (K_GUARD, k.guard.into()),
             (K_EXIT, k.exit.into()), (K_NEAR, onoff(k.near).into()), (K_MODEL, k.model.clone().into()), (K_FREQ, k.freq.clone().into()), (K_FILLS, k.max_fills.into()),
             (K_LOSS, sol(k.loss_cap).into()), (K_FEE, sol(k.fee_cap).into()), (K_PFEE, k.probe_fee_cap.map(sol).into()), (K_CU, k.cu.into()),
-            (K_FAM, k.fam.s().into()), (K_MMIN, sol(k.mid.min_buy).into()), (K_MRATE, k.mid.rate.into()), (K_MCAP, k.mid.max_per_hour.into())]
+            (K_FAM, k.fam.s().into()), (K_MMIN, sol(k.mid.min_buy).into()), (K_MRATE, k.mid.rate.into()), (K_MCAP, k.mid.max_per_hour.into()),
+            (K_MWAL, k.mwal.clone().into()), (K_MSCORE, k.mx.min_score.into()), (K_MVSOL, sol(k.mx.max_vsol).into()), (K_MGAP, k.mx.gap.into())]
     }
 
     /// the control file's LR1 keys (`got`: ctl_parse of the file; a missing file = "{}")
@@ -324,9 +361,16 @@ impl Lr1 {
             cu: match &c.cu { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.cu },
             fam: pick(&c.fam, d.fam, k.fam),
             mid: lr1::MidCfg { min_buy: pick(&c.mmin, d.mid.min_buy, k.mid.min_buy), rate: pick(&c.mrate, d.mid.rate, k.mid.rate), max_per_hour: pick(&c.mcap, d.mid.max_per_hour, k.mid.max_per_hour) },
+            mx: d.mx, mwal: match &c.mwal { Kv::Absent => None, Kv::Val(x) => Some(x.clone()), Kv::Bad => k.mwal.clone() },
         };
+        // dip72: the wallet filter follows its path key; the min score / vSOL ceiling / gap
+        self.k.mx = lr1::MidExt { wallets: self.k.mwal.is_some(), min_score: match &c.mscore { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.mx.min_score },
+            max_vsol: pick(&c.mvsol, d.mx.max_vsol, k.mx.max_vsol), gap: pick(&c.mgap, d.mx.gap, k.mx.gap) };
         // dip71: the book follows the family in force (a change empties it); create = dip62s's book
         self.book.set_family(self.k.fam, self.k.mid);
+        // dip72: the wallet filter / vSOL ceiling / gap; a new table path loads at the next files() (the old table stays until it did)
+        self.book.set_mid_ext(self.k.mx);
+        if self.k.mwal.is_none() { self.wal_at = None; self.wal_err = None; }
         // LR1 off: its book and paper go (a later log starts from the next create)
         if self.mode == Mode::Off && was_mode != Mode::Off { self.book.clear(); self.paper.clear(); self.g_all = None; self.g_near = None; }
         let now_s = self.state();
@@ -392,14 +436,16 @@ impl Lr1 {
     /// the control file (every ~10 s on its mtime; `force`: now) and, while LR1 is on, the model / frequent-wallet files (on their mtime)
     pub fn check(&mut self, force: bool) -> Vec<Out> {
         let Some((path, mt0, at)) = self.ctl.clone() else { return Vec::new() };
-        if !force && at.elapsed() < Duration::from_secs(10) { return Vec::new(); }
+        // dip72: a finished wallet-table load is taken at once (one flag test while none is loading)
+        let pre = if self.wal_loading { self.wal_take() } else { Vec::new() };
+        if !force && at.elapsed() < Duration::from_secs(10) { return pre; }
         let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if let Some(c) = self.ctl.as_mut() { c.2 = Instant::now(); }
-        let mut out = Vec::new();
+        let mut out = pre;
         if force || mt != mt0 {
             if let Some(c) = self.ctl.as_mut() { c.1 = mt; }
             let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, self.cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", self.cap), Err(e) => Err(e.to_string()) };
-            out = self.apply(got, &path);
+            out.extend(self.apply(got, &path));
         }
         if self.on() { out.extend(self.files()); }
         out
@@ -435,7 +481,55 @@ impl Lr1 {
                         match &kept { Some(id) => format!("the old one stays ({id})"), None => "NONE in use: the model selector cannot fire (why_not no_model / no_freq)".into() }),
                 }, alert: None });
         }
+        // dip72: the mid wallet table (its own loader thread)
+        out.extend(self.wal_files());
         out
+    }
+
+    /// dip72: the mid wallet table: (re)load on a loader thread when its path or mtime changed (nothing without "lr1_mid_wallets")
+    pub fn wal_files(&mut self) -> Vec<Out> {
+        let mut out = if self.wal_loading { self.wal_take() } else { Vec::new() };
+        let Some(p) = self.k.mwal.clone() else { return out };
+        if self.wal_loading { return out; }
+        let mt = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+        if self.wal_at.as_ref().is_some_and(|(q, m)| *q == p && *m == mt) { return out; }
+        self.wal_at = Some((p.clone(), mt));
+        self.wal_loading = true;
+        let slot = self.wal_rx.clone();
+        let spawned = std::thread::Builder::new().name("lr1-wallets".into()).spawn(move || {
+            let r = std::fs::read(&p).map_err(|e| format!("read: {e}")).and_then(|b| lr1::MidWallets::from_bytes(&b));
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((p, r));
+        });
+        if spawned.is_err() { self.wal_loading = false; self.wal_at = None; }
+        out.extend(if self.wal_loading { self.wal_take() } else { Vec::new() });
+        out
+    }
+    /// dip72: a table load is running (tests)
+    pub fn wal_loading_now(&self) -> bool { self.wal_loading }
+    /// dip72: a finished load (None yet: nothing): the table into the book, or the error said aloud (the old table stays)
+    pub fn wal_take(&mut self) -> Vec<Out> {
+        let Some((path, r)) = self.wal_rx.lock().unwrap_or_else(|e| e.into_inner()).take() else { return Vec::new() };
+        self.wal_loading = false;
+        let now = arbx::feeds::clock::now_ns();
+        // the key moved on (another path / removed) while it loaded: drop it, the next stat loads the path in force
+        if self.k.mwal.as_deref() != Some(path.as_str()) { self.wal_at = None; return Vec::new(); }
+        match r {
+            Ok(w) => {
+                let meta = w.meta.clone();
+                let (n, id) = (w.len(), w.id.clone());
+                self.book.wal = Some(Arc::new(w));
+                self.wal_err = None;
+                vec![Out { rec: serde_json::json!({"ev": "lr1_mid_wallets", "ok": true, "path": path, "meta": meta, "err": null, "in_use": id, "t": now}),
+                    line: format!("  LR1 MID WALLET TABLE loaded: {path} ({n} wallets, id {id}, {})", meta["meta"]), alert: None }]
+            }
+            Err(e) => {
+                self.wal_err = Some(e.clone());
+                let kept = self.book.wal.as_ref().map(|w| w.id.clone());
+                vec![Out { rec: serde_json::json!({"ev": "lr1_mid_wallets", "ok": false, "path": path, "meta": null, "err": e, "in_use": kept, "t": now}),
+                    line: format!("  LR1 MID WALLET TABLE NOT loaded ({path}: {e}): {}", match &kept { Some(id) => format!("the old one stays ({id})"),
+                        None => "NONE in use: no mid trigger until a table loads (fail closed)".into() }), alert: None }]
+            }
+        }
     }
 
     /// the study's per-token / one-position greedy for a paper pass at `slot` (all and near-leader chains) -> (accepted all, accepted near)
@@ -487,7 +581,17 @@ impl Lr1 {
         let (late, n) = self.probe_late();
         format!(" | family MID (buy >= {:.2} SOL, rate {}, cap {}/h): creates {} trades {} eligible {} spaced {} sampled out {} capped {} triggers {} | probes: median {} late (next slot + not landed) {:.0}% of {}",
             sol(self.k.mid.min_buy), self.k.mid.rate, self.k.mid.max_per_hour, m.creates, m.trades, m.eligible, m.spaced, m.sampled_out, m.capped, m.triggers,
-            self.probe_med_all().map_or("-".to_string(), |x| if x == i64::MAX { "late".to_string() } else { format!("+{x}") }), late * 100.0, n)
+            self.probe_med_all().map_or("-".to_string(), |x| if x == i64::MAX { "late".to_string() } else { format!("+{x}") }), late * 100.0, n) + &self.mid72_line()
+    }
+    /// dip72: the wallet table / vSOL ceiling / gap part ("" with every dip72 key absent: dip71's line)
+    pub fn mid72_line(&self) -> String {
+        if !self.k.x72() { return String::new(); }
+        let (x, w) = (&self.k.mx, &self.book.wst);
+        let table = if x.wallets {
+            format!(" | wallet table {}{}: no table {} not listed {} below {} listed {}", self.book.wal.as_ref().map_or("NONE (fail closed)".to_string(), |t| format!("{} ({}w)", t.id, t.len())),
+                x.min_score.map_or(String::new(), |m| format!(" score >= {m}")), w.no_table, w.not_listed, w.below, w.listed)
+        } else { String::new() };
+        format!("{table} | vSOL < {:.0}, gap {} slots", sol(x.max_vsol), x.gap)
     }
     /// dip71: the probes' median position with a later slot and a not-landed probe counted as LATE (i64::MAX)
     pub fn probe_med_all(&self) -> Option<i64> {
@@ -506,8 +610,9 @@ impl Lr1 {
     pub fn json(&self) -> Option<serde_json::Value> {
         // dip71: the mid keys appear only once one left its default (the create family's run_end is dip62s's)
         let mid_shown = self.k.fam != lr1::Family::Create || self.k.mid != lr1::MidCfg::default();
+        let x72 = self.k.x72();
         self.used.then(|| serde_json::json!({"mode": self.mode.s(), "held": self.held, "keys": serde_json::Value::Object(self.state().into_iter()
-            .filter(|(k, _)| mid_shown || ![K_FAM, K_MMIN, K_MRATE, K_MCAP].contains(k)).map(|(k, v)| (k.to_string(), v)).collect()),
+            .filter(|(k, _)| mid_shown || ![K_FAM, K_MMIN, K_MRATE, K_MCAP].contains(k)).filter(|(k, _)| x72 || !K72.contains(k)).map(|(k, v)| (k.to_string(), v)).collect()),
             "triggers": self.n_trig, "passes": self.n_pass, "would_fire": self.n_would, "skips": self.skips,
             "paper": {"done": self.pap_n, "m0_greedy": self.pap_all, "n_greedy": self.pap_all_n, "m0_near": self.pap_near, "n_near": self.pap_near_n, "open_at_end": self.paper.open.len()},
             "probe": {"sent": self.p_sent, "landed": self.p_landed, "not_landed": self.p_not_landed, "impossible_fills": self.p_impossible, "next_slot": self.p_next, "pos_q": self.probe_q(), "fees": self.fee_probe},
@@ -517,7 +622,11 @@ impl Lr1 {
             "book": format!("{:?}", self.book.st)})).map(|mut j| {
             // dip71: the mid family's numbers (only with it in force: the create family's run_end is dip62s's)
             if self.book.is_mid() { j["family"] = "mid".into(); j["mid"] = serde_json::json!({"stats": format!("{:?}", self.book.mst), "median_all": self.probe_med_all(),
-                "late_share": self.probe_late().0, "resolved": self.probe_late().1}); }
+                "late_share": self.probe_late().0, "resolved": self.probe_late().1});
+                // dip72: the wallet filter's counts and its table (only with a dip72 key off its default)
+                if x72 { j["mid"]["x72"] = serde_json::json!({"wallets": format!("{:?}", self.book.wst), "table": self.book.wal.as_ref().map(|w| w.meta.clone()), "table_err": self.wal_err,
+                    "max_vsol": sol(self.k.mx.max_vsol), "gap": self.k.mx.gap, "min_score": self.k.mx.min_score}); }
+            }
             j
         })
     }
@@ -550,6 +659,52 @@ pub fn rz_hook(mint: &Pk, pnl: i64, src: &'static str) -> bool {
 pub fn rz_drain() -> Vec<(Pk, i64, &'static str)> {
     if !RZ_ON.load(Ordering::Relaxed) { return Vec::new(); }
     std::mem::take(&mut RZ.lock().unwrap().1)
+}
+
+// ---- dip72: what an LR1 buy's records add, by its LR1 id (nothing is ever noted while no table / profile is in force) ---------------
+/// the buyer's wallet-table score; the send as fired (recipe, CU limit / price, copies); a profile buy's failed-tx fee (its own CU limit x
+/// price + 5,000: the land poll's fee instead of --cu-limit x --cu-price-micro)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Note { pub wscore: Option<f32>, pub send: Option<serde_json::Value>, pub fee: Option<u64> }
+static NOTES_ON: AtomicBool = AtomicBool::new(false);
+static NOTES: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, Note>>> = std::sync::LazyLock::new(Default::default);
+fn notes() -> std::sync::MutexGuard<'static, HashMap<u64, Note>> { NOTES.lock().unwrap_or_else(|e| e.into_inner()) }
+pub fn note_wscore(id: u64, w: f32) {
+    NOTES_ON.store(true, Ordering::SeqCst);
+    let mut g = notes();
+    if g.len() > 4_096 { g.clear(); }
+    g.entry(id).or_default().wscore = Some(w);
+}
+pub fn note_has(id: u64) -> bool { NOTES_ON.load(Ordering::Relaxed) && notes().contains_key(&id) }
+pub fn note_send(id: u64, send: serde_json::Value, fee: Option<u64>) {
+    NOTES_ON.store(true, Ordering::SeqCst);
+    let mut g = notes();
+    if g.len() > 4_096 { g.clear(); }
+    let n = g.entry(id).or_default();
+    n.send = Some(send); n.fee = fee;
+}
+pub fn note_get(id: u64) -> Option<Note> { if !NOTES_ON.load(Ordering::Relaxed) { return None; } notes().get(&id).cloned() }
+pub fn note_fee(id: u64) -> Option<u64> { note_get(id).and_then(|n| n.fee) }
+pub fn note_drop(id: u64) { if NOTES_ON.load(Ordering::Relaxed) { notes().remove(&id); } }
+/// the send as fired (pure): the recipe ("base" = the arm's own path), its A/B cell, the CU limit / price every copy was signed with, the
+/// copies (one per signed tx: its lanes, signature, tip(s))
+pub fn send_desc(recipe: &str, cell: Option<usize>, cu_limit: u64, cu_price: u64, copies: Vec<serde_json::Value>) -> serde_json::Value {
+    serde_json::json!({"recipe": recipe, "recipe_cell": cell, "cu_limit": cu_limit, "cu_price": cu_price, "fee_basis": 5_000 + cu_limit * cu_price / 1_000_000, "copies": copies})
+}
+/// a probe record's dip72 fields from its note (pure): w_score into its mid object; the send with each copy's landing (the copy whose
+/// signature landed: {slot, idx} and the error; the others null: one nonce / one signature, at most one copy can land)
+pub fn probe_note_fields(o: &mut serde_json::Map<String, serde_json::Value>, n: &Note, landed_sig: &str, slot: Option<u64>, idx: Option<u64>, err: &Option<String>) {
+    if let (Some(w), Some(m)) = (n.wscore, o.get_mut("mid").and_then(|m| m.as_object_mut())) { m.insert("w_score".into(), lr1::f32j(w)); }
+    let Some(sd) = n.send.as_ref() else { return };
+    for k in ["recipe", "recipe_cell", "cu_limit", "cu_price", "fee_basis"] { o.insert(k.into(), sd[k].clone()); }
+    let copies: Vec<serde_json::Value> = sd["copies"].as_array().map(|a| a.iter().map(|c| {
+        let mut c = c.clone();
+        let hit = slot.is_some() && c["sig"].as_str() == Some(landed_sig);
+        c["landed"] = if hit { serde_json::json!({"slot": slot, "idx": idx}) } else { serde_json::Value::Null };
+        c["err"] = if hit { serde_json::json!(err) } else { serde_json::Value::Null };
+        c
+    }).collect()).unwrap_or_default();
+    o.insert("copies".into(), copies.into());
 }
 
 // ---- the trigger (the engine side: the live checks, the send, the records) ------------------------------------------------------
@@ -667,12 +822,14 @@ pub(super) fn on_trigger(l: &mut Lr1, t: lr1::Trig, cx: &TrigCx, open: &mut Hash
     let mut fire_err = false;
     if let (Some(probe), Some(env), Some(launch)) = (send_kind(would, l.mode), cx.env, launch.clone()) {
         let lp = Lr1Pos { probe, id: tid, hold: l.k.exit, cu: l.k.cu, logged: false, land: None, mid: t.mid.map(|m| (t.sol, m.slot_buys, m.slot_buy_sol, m.age)) };
+        // dip72: the buyer's table score for this buy's records (a table in force only)
+        if let Some(w) = t.mid.and_then(|m| m.wscore) { note_wscore(tid, w); }
         let rq = FireReq { a: cx.a, idx: cx.idx, mint, launch, sig: cx.sig, min_out, spend: size, fan: fan.clone(), meta: meta.clone(), keys: cx.toks.get(&mint).and_then(|tk| tk.keys),
             lat: [cx.t_loop, t_d0, t_d1], score: pred.unwrap_or(f64::NAN), vsol: t.vsol, vtok: t.vtok, dev: false, reg: false, lr1: Some(lp),
             line: FireLine::Lr1 { pred: pred.map_or(f64::NAN, |p| p * 1e3), sol: t.row.amt as f64, ntr: t.x[11], probe } };
         match fire_exec(env, rq, open, pend) {
             Ok(()) => { if probe { l.p_sent += 1; sent = Some("probe"); } else { l.sent += 1; sent = Some("live"); } }
-            Err(()) => { fire_err = true; l.skip("prepare_failed"); }
+            Err(()) => { fire_err = true; l.skip("prepare_failed"); note_drop(tid); }
         }
     }
     // the paper: the token's first pass (the study's per-token gap), the study's one-position greedy as flags

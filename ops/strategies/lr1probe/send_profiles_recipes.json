@@ -1,0 +1,22 @@
+{"send_profiles": 1,
+ "note": "dip72 Phase-2 landing probe recipes (MERGE these profiles into /root/dip/send_profiles.json AFTER the run started with the old file: a refused file keeps the old one; the file is refused AS A WHOLE if one lane is not a built [[send]] lane of the run). CU limit 100,000: a probe needs 57-68k CU to reach pump's price check and a filling buy up to 96k (MEASURED, 12-08 tape); 50k would fail on CU first. A failed probe pays 5,000 + CU limit x CU price per LANDED tx (one signature: at most one lands); its tips revert with it.",
+ "profiles": {
+  "ra":   {"use": "reactive", "ps_lanes": true, "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "speedlanding-ps", "tip": 1000000}, {"lane": "astralane-ps", "tip": 1000000}], "deadline_slots": 1, "max_per_sec": 5,
+           "note": "rivals' fee recipe (SSSSS / NNN): 10M micro-lamports per CU, speedlanding + astralane 0.001 tip each; needs dip72's ps_lanes (pre-send lanes, their [[send]] budgets shared with the live pre-send)"},
+  "rs":   {"use": "reactive", "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "staked-rpc"}, {"lane": "helius-swqos"}, {"lane": "tpu-direct"}], "deadline_slots": 1, "max_per_sec": 5,
+           "note": "STAKED path (owner): staked RPC + Helius staked QoS (its own lane tip, 0.0002) + staked QUIC to the leader's TPU; no other tip"},
+  "rq":   {"use": "reactive", "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "tpu-direct"}, {"lane": "soyas", "tip": 1000000}, {"lane": "falcon-udp", "tip": 1000000}], "deadline_slots": 1, "max_per_sec": 5,
+           "note": "QUIC / direct lanes (owner): TPU QUIC + soyas QUIC + Falcon UDP, each lane's minimum tip"},
+  "rsol": {"use": "reactive", "probe_only": true, "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "solami", "tip": 100000}, {"lane": "tpu-direct"}], "deadline_slots": 1, "max_per_sec": 5,
+           "note": "solami (PROBE-ONLY, owner 9 Dec: never in a live route or a live profile; probe_only: a live buy resolved here goes on base) + TPU QUIC; solami's lane tip 0.0001"},
+  "rn":   {"use": "reactive", "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "nozomi", "tip": 1000000}, {"lane": "landx-fra3", "tip": 1000000}, {"lane": "staked-rpc"}], "deadline_slots": 1, "max_per_sec": 5,
+           "note": "the three fastest allowed single lanes of the owner's October probes (nozomi 29 / landx 31 / staked-rpc 33 ms MEASURED): nozomi + landx at their kinds' minimum tip, staked-rpc none"},
+  "ras":  {"use": "reactive", "ps_lanes": true, "cu_limit": 100000, "cu_price": {"fixed": 10000000}, "intents": 1, "copies": 1,
+           "lanes": [{"lane": "speedlanding-ps", "tip": 1000000}, {"lane": "astralane-ps", "tip": 1000000}, {"lane": "staked-rpc"}, {"lane": "helius-swqos"}, {"lane": "tpu-direct"}],
+           "deadline_slots": 1, "max_per_sec": 5, "note": "optional: ra + the staked copies in one signed tx (not in the default A/B)"}
+ }}

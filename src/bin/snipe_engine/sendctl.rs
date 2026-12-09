@@ -144,6 +144,14 @@ pub fn reactive_in(s: &SendState, arm: ArmK, mint: &Pk, paths: &[Arc<send::Path>
         None => cell_of(s, arm, mint).map(|c| React63 { arm, prof: None, cell: Some(c), file: s.file.id, fan: None }),
     }
 }
+/// dip72: a "probe_only" profile serves LR1 PROBES only (a buy that can never fill): for any other buy (`probe` false) the profile is
+/// dropped (the buy goes on the arm's base path) and its name returned for the fire record
+pub fn probe_only_gate(sp: Option<React63>, probe: bool) -> (Option<React63>, Option<String>) {
+    match sp {
+        Some(s) if !probe && s.prof.as_ref().is_some_and(|p| p.probe_only) => { let n = s.prof.as_ref().map(|p| p.name.clone()); (None, n) }
+        x => (x, None),
+    }
+}
 /// a run's: the published snapshot, the built paths
 pub fn reactive_for(arm: ArmK, mint: &Pk) -> Option<React63> {
     if SNAP_VER.load(Ordering::Acquire) == 0 { return None; }
