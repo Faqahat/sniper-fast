@@ -496,6 +496,57 @@ fn dip37_hl_rearm() {
     assert!(c.ev("presend_live_arm").iter().any(|r| r["kind"] == "rearm"), "the dumper sold out and is excluded");
 }
 
+/// dip73 "holder_rearm" (owner OK 10 Dec ~11:15 PM PKT): absent = the re-arm follows "holder" (dip72: skipped, no new field / line);
+/// "log" = the re-arm arms with hl_would (a would count, no skip) while T2 still skips on "holder": "live"; the record / line / status say
+/// it; a bad value is refused and the old value stays (the file's other keys apply); removing the key = follow "holder" again
+#[test]
+fn dip73_holder_rearm_key() {
+    let (a, b, h, whale) = (w(0xA1), w(0xB1), w(0x41), w(0xEE));
+    let p = tmp("hr73");
+    let ctx = |ctl: &str| {
+        std::fs::write(&p, ctl).unwrap();
+        let mut c = Ctx::new(&["--presend-live-rearm", "on", "--presend-live-holder-loss", "2:0.10:0.05", "--presend-live-ledger-control", &p]);
+        c.p.ledger_ctl_open();
+        c
+    };
+    let ra = |ctl: &str| { let mut c = ctx(ctl); c.hseed(b, 1, -200_000_000, -200_000_000); c.rearm(a, b); c };
+    // absent: dip72 (the re-arm follows "holder": live -> skipped; no holder_rearm anywhere)
+    let c = ra(r#"{"holder": "live"}"#);
+    assert!(c.ev("presend_live_skip").iter().any(|r| r["why"] == "rearm_holder_loss"));
+    assert_eq!((c.p.hls.rearm, c.p.hls.skips), (None, [0, 1]));
+    assert!(c.ev("presend_live_ledger_mode").is_empty() && !c.p.hl_status().contains("holder_rearm") && c.lines.iter().all(|l| !l.contains("holder_rearm")));
+    // "log": the re-arm arms, hl_would, a would count, no skip
+    let c = ra(r#"{"holder": "live", "holder_rearm": "log"}"#);
+    assert!(!c.ev("presend_live_skip").iter().any(|r| r["why"] == "rearm_holder_loss"));
+    let arm = c.ev("presend_live_arm").into_iter().find(|r| r["kind"] == "rearm").expect("the re-arm armed");
+    assert!(arm["hl_would"] == true && arm["hl_wallet"] == b58(&b), "{arm}");
+    assert_eq!((c.p.hls.rearm, c.p.hls.live, c.p.hls.skips, c.p.hls.would), (Some(false), [true, true], [0, 0], [0, 1]));
+    let m = c.ev("presend_live_ledger_mode");
+    assert!(m.len() == 1 && m[0]["holder_rearm"] == "log" && m[0]["was"]["holder_rearm"] == "holder" && m[0]["holder"] == "live", "{m:?}");
+    assert!(c.lines.iter().any(|l| l.contains("holder_rearm holder -> log")), "{:?}", c.lines);
+    assert!(c.p.hl_status().contains("holder live holder_rearm log"), "{}", c.p.hl_status());
+    // T2 still follows "holder": live -> skipped
+    let mut c = ctx(r#"{"holder": "live", "holder_rearm": "log"}"#);
+    c.hseed(h, 1, -150_000_000, -150_000_000);
+    c.t2h(h, pct(3.0), whale);
+    assert!(c.ev("presend_live_skip").iter().any(|r| r["why"] == "holder_loss"), "T2 skipped");
+    assert_eq!(c.p.hls.skips, [1, 0]);
+    // a bad value: refused, the old value stays, the other keys apply
+    let mut c = ctx(r#"{"holder_rearm": "log"}"#);
+    std::fs::write(&p, r#"{"holder": "log", "holder_rearm": "maybe"}"#).unwrap();
+    c.p.ledger_ctl_check(true);
+    for o in c.orx.try_iter() { match o { Out::Rec(v) => c.recs.push(v), Out::Line(l) => c.lines.push(l) } }
+    assert_eq!((c.p.hls.rearm, c.p.hls.live[1]), (Some(false), false), "holder_rearm kept, holder applied");
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "holder_rearm"));
+    // the key removed: the re-arm follows "holder" again
+    std::fs::write(&p, r#"{"holder": "live"}"#).unwrap();
+    c.p.ledger_ctl_check(true);
+    assert_eq!((c.p.hls.rearm, c.p.hls.live[1]), (None, true));
+    assert_eq!(pshl::ctl_parse_hr(br#"{"holder_rearm": null}"#), Ok(None));
+    assert!(pshl::ctl_parse_hr(br#"{"holder_rearm": 1}"#).is_err());
+    let _ = std::fs::remove_file(&p);
+}
+
 /// the control file: log mode = the verdict logged (hl_would / wh_would), nothing skipped; a change is re-read and logged; a bad file keeps
 /// the last good modes
 #[test]

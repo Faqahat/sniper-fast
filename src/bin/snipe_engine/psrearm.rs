@@ -316,7 +316,8 @@ impl PsLive {
         let whg = pswh::wh_gate(&self.sh, &self.cfg, &c.dump.tr.user, true);
         // dip37 the holder ledger on the remaining holders (the dumper excluded); the control file's modes ("log": logged, never a skip)
         let hlg = self.hl_gate(&mint, &c.dump.tr.user);
-        let (wh_live, hl_live) = (self.hls.live[0], self.hls.live[1]);
+        // dip73 "holder_rearm": the re-arm lane's own holder-loss mode (absent: "holder", as dip72)
+        let (wh_live, hl_live) = (self.hls.live[0], self.hls.rearm.unwrap_or(self.hls.live[1]));
         // dip37 HYBRID-2: the mint's scored dumps strictly before the dump (its own never counted); the m2_unseen gate (LIVE with its flag)
         let h2v = self.h2.as_ref().map(|h| h.view(&mint, c.dump.tr.s, c.dump.tr.i));
         let h2skip = self.cfg.m2seen_gate && h2v.is_some_and(|v| v.0 == 0);

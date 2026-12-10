@@ -12,6 +12,10 @@
 //                                            (the whale ledger's mechanism: the arm's holder keys each get the paper position)
 //   LEARNING: a position's keys = the holders >= PCT% at its arm and at its fill (the whale / dumper and we excluded; the replay's arm holders +
 //     landing holders); its realized P&L is added to every key ([n, sum], best = the largest single position)
+//   dip73 "holder_rearm": "live" | "log" (owner OK 10 Dec 2026 ~11:15 PM PKT: RA's holder loss in LOG while T2's stays live): the re-arm
+//                                            lane's own mode; ABSENT (or null) = the re-arm follows "holder" exactly as before (dip72); "log" = a re-arm
+//                                            arm records hl_would and is not skipped while T2 follows "holder"; a bad value is refused (the old
+//                                            value stays, the file's other keys apply). In the mode record / line / status only once set
 //   --presend-live-ledger-control PATH        {"whale": "live"|"log", "holder": "live"|"log"} re-read every ~10 s (dip39: + "botdepth") (the fpnb_control pattern): in
 //                                            "log" the verdict is still computed and logged (wh_would / hl_would on the arm record), nothing is
 //                                            skipped; a bad / missing file keeps the last good modes; every change is a presend_live_ledger_mode
@@ -88,6 +92,13 @@ pub fn ctl_parse_bls(b: &[u8]) -> std::result::Result<Option<bool>, String> {
         Some("log") => Ok(Some(false)), _ => Err(format!("blocklist_send: '{}' (live | log)", v["blocklist_send"])) }
 }
 
+/// dip73: the control file's "holder_rearm" key: Ok(None) absent / null (the re-arm follows "holder"), Ok(Some(live)), Err (refused)
+pub fn ctl_parse_hr(b: &[u8]) -> std::result::Result<Option<bool>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    match v["holder_rearm"].as_str() { None if v.get("holder_rearm").is_none_or(|x| x.is_null()) => Ok(None), Some("live") => Ok(Some(true)), Some("log") => Ok(Some(false)),
+        _ => Err(format!("holder_rearm: '{}' (live | log)", v["holder_rearm"])) }
+}
+
 /// dip38: the control file's "s1" key (PSM12-S1's gate): Some(live) / None (absent: the start flag's mode stays)
 pub fn ctl_parse_s1(b: &[u8]) -> std::result::Result<Option<bool>, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
@@ -103,13 +114,15 @@ pub struct HlSt {
     pub saved: u64, pub skips: [u64; 2], pub would: [u64; 2],
     /// [whale, holder] live (true) or log
     pub live: [bool; 2],
+    /// dip73 "holder_rearm": the re-arm lane's own holder-loss mode (None: it follows live[1], dip72)
+    pub rearm: Option<bool>,
     ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     pub ctl_changes: u64, pub ctl_errors: u64,
     /// dip43 A9: the control file version whose "botdepth": "log" was refused (one record per version)
     pub bd_refused_noted: Option<std::time::SystemTime>,
 }
 impl Default for HlSt {
-    fn default() -> HlSt { HlSt { keys: FxHashMap::default(), saved: 0, skips: [0; 2], would: [0; 2], live: [true; 2], ctl: None, ctl_changes: 0, ctl_errors: 0, bd_refused_noted: None } }
+    fn default() -> HlSt { HlSt { keys: FxHashMap::default(), saved: 0, skips: [0; 2], would: [0; 2], live: [true; 2], rearm: None, ctl: None, ctl_changes: 0, ctl_errors: 0, bd_refused_noted: None } }
 }
 
 impl PsLive {
@@ -166,6 +179,7 @@ impl PsLive {
         // dip62m: every key on its own: a bad value of one key is refused (its mode stays, a refusal record) and the others are applied
         // (before: the first bad key stopped the whole read). Only a file that is not a JSON object changes nothing at all
         let live0 = self.hls.live;
+        let hr0 = self.hls.rearm;
         let parsed = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
             let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("bad JSON: {e}"))?;
             if !v.is_object() { return Err("not an object".to_string()); }
@@ -180,10 +194,12 @@ impl PsLive {
             if pair_bad { m = live0; }
             let mut one = |k: &'static str, r: std::result::Result<Option<bool>, String>| match r { Ok(x) => x, Err(e) => { bad.push((k, e)); None } };
             let t = (m, one("skip2", ctl_parse_s2(&b)), one("blocklist_send", ctl_parse_bls(&b)), one("s1", ctl_parse_s1(&b)), one("botdepth", psbd::ctl_parse_bd(&b)), one("widedumper", psdl::ctl_parse_wd(&b)), one("qf2", psdl::ctl_parse_qf(&b)));
-            Ok((t, bad))
+            // dip73 "holder_rearm": absent = None (follow "holder"); a bad value keeps the old one
+            let hr = match ctl_parse_hr(&b) { Ok(x) => x, Err(e) => { bad.push(("holder_rearm", e)); hr0 } };
+            Ok(((t, hr), bad))
         });
         match parsed {
-            Ok(((m, s2, bls, s1, bd, wdk, qfk), bad)) => {
+            Ok((((m, s2, bls, s1, bd, wdk, qfk), hr_new), bad)) => {
                 for (k, e) in bad {
                     self.hls.ctl_errors += 1;
                     self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "t": arbx::feeds::clock::now_ns()}));
@@ -219,7 +235,9 @@ impl PsLive {
                 // dip41 "qf2": the QF2 variant live / log (only with --presend-live-qf2; else ignored)
                 let qf_old = self.wd.as_ref().and_then(|w| w.qf.as_ref()).map(|q| q.live);
                 let qf_new = match (qfk, qf_old) { (Some(x), Some(_)) => Some(x), _ => qf_old };
-                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old { return; }
+                let hr_old = self.hls.rearm;
+                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old && hr_new == hr_old { return; }
+                self.hls.rearm = hr_new;
                 self.sh.bd.live.store(bd_new, Ordering::SeqCst);
                 if let (Some(w), Some(x)) = (self.wd.as_mut(), wd_new) { w.wide.live = x; }
                 if let (Some(q), Some(x)) = (self.wd.as_mut().and_then(|w| w.qf.as_mut()), qf_new) { q.live = x; }
@@ -242,13 +260,17 @@ impl PsLive {
                 if wdk.is_some() && wd_old.is_none() { r["widedumper_ignored"] = "needs --presend-live-dumper-ledger on".into(); }
                 if let (Some(o), Some(n)) = (qf_old, qf_new) { r["qf2"] = s(n).into(); r["was"]["qf2"] = s(o).into(); }
                 if qfk.is_some() && qf_old.is_none() { r["qf2_ignored"] = "needs --presend-live-qf2".into(); }
+                // dip73: only once "holder_rearm" was set (None = "holder", the re-arm follows it)
+                let hr = |x: Option<bool>| x.map_or("holder", s);
+                if hr_new.is_some() || hr_old.is_some() { r["holder_rearm"] = hr(hr_new).into(); r["was"]["holder_rearm"] = hr(hr_old).into(); }
                 self.rec(r);
                 self.line(format!("  PRESEND LIVE LEDGER MODES: whale {} -> {}, holder {} -> {}{}{} ({path})", s(old[0]), s(m[0]), s(old[1]), s(m[1]),
                     match (s2_old, s2_new) { (Some(o), Some(n)) => format!(", skip2 gate {} -> {}", pslog36::mode_str(o), pslog36::mode_str(n)), _ => String::new() },
                     if self.cfg.blocklist_send { format!(", blocklist per-send {} -> {}", s(bl_old), s(bl_new)) } else { String::new() }) + &if self.cfg.s1_log { format!(", S1 gate {} -> {}", pslog36::mode_str(s1_old), pslog36::mode_str(s1_new)) } else { String::new() }
                     + &if self.cfg.bd.is_some() { format!(", bot depth {} -> {}", s(bd_old), s(bd_new)) } else { String::new() }
                     + &match (wd_old, wd_new) { (Some(o), Some(n)) => format!(", wide dumper {} -> {}", s(o), s(n)), _ => String::new() }
-                    + &match (qf_old, qf_new) { (Some(o), Some(n)) => format!(", qf2 {} -> {}", s(o), s(n)), _ => String::new() });
+                    + &match (qf_old, qf_new) { (Some(o), Some(n)) => format!(", qf2 {} -> {}", s(o), s(n)), _ => String::new() }
+                    + &if hr_new.is_some() || hr_old.is_some() { format!(", holder_rearm {} -> {}", hr(hr_old), hr(hr_new)) } else { String::new() });
             }
             Err(e) => {
                 self.hls.ctl_errors += 1;
@@ -272,7 +294,8 @@ impl PsLive {
         }
         if self.cfg.ledger_ctl.is_some() || self.cfg.hl_on() || self.cfg.wh_on() {
             let m = |x: bool| if x { "live" } else { "log" };
-            s += &format!(" | LEDGER MODES whale {} holder {}{}", m(self.hls.live[0]), m(self.hls.live[1]), if self.hls.ctl_errors > 0 { format!(" (control errors {})", self.hls.ctl_errors) } else { String::new() });
+            s += &format!(" | LEDGER MODES whale {} holder {}{}{}", m(self.hls.live[0]), m(self.hls.live[1]), self.hls.rearm.map(|x| format!(" holder_rearm {}", m(x))).unwrap_or_default(),
+                if self.hls.ctl_errors > 0 { format!(" (control errors {})", self.hls.ctl_errors) } else { String::new() });
         }
         s
     }
@@ -299,7 +322,10 @@ impl PsLive {
                 Err(e) => self.line(format!("  PRESEND LIVE HOLDER LEDGER: NOT saved to {p}: {e:#}")),
             }
         }
-        Some(serde_json::json!({"wallets": self.sh.hl.lock().unwrap().len(), "skips_t2": self.hls.skips[0], "skips_rearm": self.hls.skips[1], "would_t2": self.hls.would[0],
-            "would_rearm": self.hls.would[1], "live": self.hls.live[1], "whale_live": self.hls.live[0], "ctl_changes": self.hls.ctl_changes}))
+        let mut j = serde_json::json!({"wallets": self.sh.hl.lock().unwrap().len(), "skips_t2": self.hls.skips[0], "skips_rearm": self.hls.skips[1], "would_t2": self.hls.would[0],
+            "would_rearm": self.hls.would[1], "live": self.hls.live[1], "whale_live": self.hls.live[0], "ctl_changes": self.hls.ctl_changes});
+        // dip73: only once "holder_rearm" was set
+        if let Some(x) = self.hls.rearm { j["rearm_live"] = x.into(); }
+        Some(j)
     }
 }
