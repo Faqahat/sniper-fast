@@ -102,6 +102,7 @@ type fTrig struct {
 	Sig  string          `json:"sig"`
 	Mint string          `json:"mint"`
 	T    json.RawMessage `json:"t"`
+	Slot *int64          `json:"slot"` // dip73: a re-arm dump's slot (its RA skip shadow's window starts at + 3)
 }
 
 type fRec struct {
@@ -254,7 +255,14 @@ type fLedgerEv struct {
 type fSkip struct {
 	why, sig, mint string
 	t              int64
-	ra             bool // dip36: a re-arm skip (rearm_blocklist; no shadow window: unscored)
+	ra             bool  // dip36: a re-arm skip (rearm_blocklist; no shadow window: unscored)
+	dslot          int64 // dip73: a re-arm skip's dump slot (its RA skip shadow window starts at + 3); -1 unknown
+}
+
+// dip73: an RA skip shadow's paper (engine ps73_rss.rs / paper_online.rs: paper_window src "rearm_skip_shadow", arm "rearm_skip")
+type fRaSh struct {
+	net, f, sample float64
+	skip           string
 }
 
 // FMove: the price move over a shadow window (the engine's presend_disarm "move", 11-03+): the highest / lowest price
@@ -285,6 +293,10 @@ type FiltAcc struct {
 	shSize   map[int64]float64  // shadow w -> row c size (SOL; the first fill)
 	skips    []fSkip
 	raSkips  int64
+	// dip73: the RA skip shadows' paper by (mint, window's first slot = dump slot + 3)
+	raSh map[FKey]fRaSh
+	// dip73: FLEETSHIELD's (dip65 rule A) re-arm skips, scored by their RA skip shadows when the run wrote them
+	raFleet []fSkip
 	liveSig  map[int64]string // live T2 w -> its trigger sig
 	liveArm  map[int64]fArm   // live T2 w -> mint, time (the latest arm)
 	kind     map[FKey]string
@@ -388,7 +400,7 @@ func newFiltAcc() *FiltAcc {
 		liveArm: map[int64]fArm{}, kind: map[FKey]string{}, deepW: map[int64]bool{}, fills: map[int64]bool{},
 		fillAnn: map[FKey]*fFill{}, real: map[FKey]float64{}, armF3: map[FKey]*fF3{}, log35: map[FKey]*fLog35{}, moves: map[int64]*FMove{},
 		bdWin: map[FKey]*fWithWin{}, shCur: map[int64]int{}, blWin: map[FKey]*fWithWin{}, skipSig: map[string]bool{},
-		liveCur: map[int64]int{}, liveSigA: map[string]int{}, rs: newRuleState(), fillObj: map[FKey]map[string]any{}}
+		liveCur: map[int64]int{}, liveSigA: map[string]int{}, rs: newRuleState(), fillObj: map[FKey]map[string]any{}, raSh: map[FKey]fRaSh{}}
 }
 
 var (
@@ -398,6 +410,7 @@ var (
 	fMoveKey  = []byte(`"move":`)
 	fQ3aKey   = []byte(`"quiet3a":`)
 	dryTrue   = []byte(`"dry":true`)
+	raShSrc   = []byte(`"src":"rearm_skip_shadow"`)
 )
 
 // feed takes one record (ev = its "ev"); only the presend_* records the table uses.
@@ -418,6 +431,29 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		return
 	}
 	if !bytes.HasPrefix(ev, fEvPrefix) {
+		// dip73: an RA skip shadow's paper (log only; the window = the skipped re-arm window on RA's rules)
+		if string(ev) == "paper_window" && bytes.Contains(line, raShSrc) {
+			var r struct {
+				Mint   string    `json:"mint"`
+				Window []int64   `json:"window"`
+				ENet   *float64  `json:"e_net"`
+				F      *float64  `json:"f"`
+				Skip   string    `json:"skip"`
+				Sample *float64  `json:"sample"`
+			}
+			if json.Unmarshal(line, &r) == nil && len(r.Window) == 2 && r.ENet != nil {
+				x := fRaSh{net: *r.ENet / 1e9, skip: r.Skip, sample: 1}
+				if r.F != nil {
+					x.f = *r.F
+				}
+				if r.Sample != nil && *r.Sample > 0 {
+					x.sample = *r.Sample
+				}
+				F.raSh[FKey{r.Window[0], r.Mint}] = x
+				F.ver++
+			}
+			return
+		}
 		if string(ev) == "run_end" && bytes.Contains(line, []byte(`"pause_window"`)) { // v5 (dip47): the run's pause skips
 			var r struct {
 				PL *struct {
@@ -611,12 +647,16 @@ func (F *FiltAcc) feed(ev, line []byte) {
 				F.liveSent[i]++
 			}
 		}
-		i := bytes.Index(line, fDropKey)
-		if i < 0 || bytes.Contains(line, kindRearm) {
+		if !bytes.Contains(line, fDropKey) {
 			return
 		}
-		d, ok := floatAt(line[i+len(fDropKey):])
-		if !ok || !(d > 0.125) {
+		// dip73 fix (lead 10 Dec, sniper-raskip-1210 FINDINGS 3): only a T2 try (no "kind": re-arm / MC1 / PF1 / SCH / LC tries carry one)
+		// and its TOP-LEVEL "drop" (the deeper limit's); an MC1 try's nested {"mc1": {"drop": tier}} made r129's "175 windows" (MC1's)
+		var dt struct {
+			Kind *string  `json:"kind"`
+			Drop *float64 `json:"drop"`
+		}
+		if json.Unmarshal(line, &dt) != nil || dt.Kind != nil || dt.Drop == nil || !(*dt.Drop > 0.125) {
 			return
 		}
 		if !F.deepW[w] {
@@ -741,6 +781,23 @@ func (F *FiltAcc) feed(ev, line []byte) {
 		if (r.Kind != nil && *r.Kind == "rearm") || r.Trig == nil {
 			if r.Kind != nil && *r.Kind == "rearm" {
 				F.raSkips++
+				n0 := len(F.skips)
+				defer func() { // dip73: the dump slot on this skip's entry (its RA skip shadow's key)
+					ds := int64(-1)
+					if r.Dump != nil && r.Dump.Slot != nil {
+						ds = *r.Dump.Slot
+					}
+					for i := n0; i < len(F.skips); i++ {
+						F.skips[i].dslot = ds
+					}
+				}()
+				// dip73: FLEETSHIELD's re-arm skips (their own row once the run has RA skip shadows)
+				if r.Why != nil && *r.Why == "rearm_fleet_fp" {
+					F.raFleet = append(F.raFleet, fSkip{why: "rearm_fleet_fp", mint: r.Mint, t: rawInt(r.T), ra: true, dslot: -1})
+					if r.Dump != nil && r.Dump.Slot != nil {
+						F.raFleet[len(F.raFleet)-1].dslot = *r.Dump.Slot
+					}
+				}
 				// dip36: the re-arm's blocklist skips go in the LIVE "blocklist" row (counted; no paper outcome)
 				if r.Why != nil && *r.Why == "rearm_blocklist" && r.Dump != nil {
 					F.skips = append(F.skips, fSkip{why: "blocklist", sig: "", mint: r.Mint, t: rawInt(r.Dump.T), ra: true})
@@ -1468,6 +1525,34 @@ func (F *FiltAcc) paper(w int64, ok bool) (float64, bool) {
 	return *p, true
 }
 
+// raPaper: an RA skip's value from its RA skip shadow (dip73): the paper's expected net (SOL) / its sampling rate, scored when the window
+// had a fill chance (as the T2 rows: W/L = the ones that would have filled); no shadow record: unscored (as before)
+func (F *FiltAcc) raPaper(s fSkip) (float64, bool) {
+	if s.dslot < 0 || len(F.raSh) == 0 {
+		return 0, false
+	}
+	x, ok := F.raSh[FKey{s.dslot + 3, s.mint}]
+	if !ok || !(x.f > 0) {
+		return 0, false
+	}
+	return x.net / x.sample, true
+}
+
+// RaShadows: the RA skip shadows' windows by skip reason: (windows, with a fill chance, expected net SOL / sample) (dip73)
+func (F *FiltAcc) RaShadows() map[string][3]float64 {
+	out := map[string][3]float64{}
+	for _, x := range F.raSh {
+		a := out[x.skip]
+		a[0]++
+		if x.f > 0 {
+			a[1]++
+		}
+		a[2] += x.net / x.sample
+		out[x.skip] = a
+	}
+	return out
+}
+
 // laneOf: a gate record's window as T2 / RA / SCH: the record's own "kind" (the engine writes "rearm" or "T2"), an SCH window known from
 // its arm record (dip69: the T2 path's gate records say "T2" for it).
 func (F *FiltAcc) laneOf(k FKey, kind string) string {
@@ -1599,10 +1684,20 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		}
 		byWhy[f.why] = &FiltRow{Key: f.why, Name: name, Type: "LIVE", Note: note}
 	}
+	if len(F.raSh) > 0 { // dip73: the re-arm lane's skips are scored by their RA skip shadows on this run
+		for _, k := range []string{"fresh_holders", "rearm_cap", "rearm_wh_loss", "holder_loss", "blocklist", "m2_unseen"} {
+			if row := byWhy[k]; row != nil {
+				row.Note += "; re-arm skips: the RA skip shadow's paper"
+			}
+		}
+	}
 	for _, s := range F.skips {
 		row := byWhy[s.why]
 		w, ok := F.shW[s.sig]
 		v, vok := F.paper(w, ok)
+		if s.ra { // dip73: a re-arm skip has no T2 shadow; its RA skip shadow's paper when the run wrote one (rearm_skip_shadow log)
+			v, vok = F.raPaper(s)
+		}
 		if row != nil {
 			row.Blocked++
 			if vok {
@@ -1674,6 +1769,21 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 		if show {
 			R.Rows = append(R.Rows, *byWhy[f.why])
 		}
+	}
+	// dip73: FLEETSHIELD's re-arm skips scored by their RA skip shadows (only on a run that wrote shadows: an older run's table unchanged)
+	if len(F.raSh) > 0 && len(F.raFleet) > 0 {
+		row := FiltRow{Key: "rearm_fleet_fp", Name: "FLEETSHIELD (re-arm)", Type: "LIVE",
+			Note: "RA skip shadow paper (rearm_skip_shadow log; RA's window rules, no live stops: an upper bound); blocked = re-arm skips, W/L = the windows with a fill chance"}
+		for _, s := range F.raFleet {
+			row.Blocked++
+			v, vok := F.raPaper(s)
+			if vok {
+				tally(&row, v)
+			}
+			R.Items = append(R.Items, FiltItem{T: s.t, Live: true, Filter: s.why, Name: row.Name, Rules: []string{s.why}, Names: []string{row.Name}, Kind: "RA",
+				Mint: s.mint, W: noW, Scored: vok, Sol: v})
+		}
+		R.Rows = append(R.Rows, row)
 	}
 	// v5 (dip47): GRPSIGN's T2 skip, the re-arm cap, the pause window, the re-arm fleet rule live (each once it acted, or on a dip47 run)
 	for _, f := range d47LiveFilters {
