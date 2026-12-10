@@ -76,6 +76,8 @@ pub struct DryWin {
     pub cut: Option<&'static str>,
     /// dip71 LEADCOPY: the live window's tries after the leader's buy (lc_after slots)
     pub lc_after: Option<u64>,
+    /// dip73 RA SKIP SHADOW: (the skip reason, the sampling rate) of a skipped re-arm window's shadow (None: every other window)
+    pub shadow: Option<(String, f64)>,
 }
 /// dip70a PF1: what ends a PF1 would-window (the creator's first sell: a sell by the creator or the create's payer, after the create)
 #[derive(Clone, Debug)]
@@ -445,7 +447,7 @@ impl Online {
             if !matches!(a.support, Support::Full) { o.stat(kind).unsupported += 1; o.stat(kind).mode = "log"; return None; }
             o.dry_id += 1;
             let d = DryWin { id: o.dry_id, kind: kind.to_string(), mint: mint.clone(), lo, hi, k: k.filter(|x| *x > 0).unwrap_or(a.k).min(64), lim, dl: a.dl, size: size.filter(|x| *x > 0).unwrap_or(a.size),
-                fee: DRY_FEE, tip: DRY_TIP, guard, src, open, key, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
+                fee: DRY_FEE, tip: DRY_TIP, guard, src, open, key, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None, shadow: None };
             o.dry.push(d);
             let _ = slot;
             Some(o.dry.len() - 1)
@@ -507,6 +509,18 @@ impl Online {
                 let g = match (s(v, "holder").or_else(|| s(v, "wallet")), u(v, "ceiling")) { (Some(h), Some(c)) => DryGuard::Holder { holder: h, bal, ceiling: c, from_slot: a, from_idx: v.get("idx").and_then(|x| x.as_i64()) }, _ => DryGuard::None };
                 if let Some(ix) = push(self, &kind, lo, hi, lim, g, "presend_live_holder_arm", u(v, "k"), u(v, "size"), true, Some((a, kind.clone()))) {
                     self.pd7_open.insert((kind, mint.clone(), a), ix);
+                }
+            }
+            // dip73 RA SKIP SHADOW (log only): a skipped re-arm window on RA's rules [dump + 3, dump + 3 + gap], the limit (1 - drop) x the latest
+            // price, the re-arm's k and size; its own arm "rearm_skip" (RA's landing / exit; never the live RA's numbers); the skip reason and
+            // the sampling rate on its paper_window ("skip", "sample"; src "rearm_skip_shadow")
+            "presend_live_rearm_skip_shadow" => {
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                let drop = f(v, "drop").unwrap_or(0.12);
+                let why = s(v, "why").unwrap_or_else(|| "?".into());
+                let sample = f(v, "sample").unwrap_or(1.0);
+                if let Some(ix) = push(self, "rearm_skip", lo, hi, Lim::Drop(drop), DryGuard::None, "rearm_skip_shadow", u(v, "k"), u(v, "size"), false, None) {
+                    if let Some(d) = self.dry.get_mut(ix) { d.shadow = Some((why, sample)); }
                 }
             }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
@@ -750,7 +764,7 @@ impl Online {
             self.dry_id += 1;
             let d = DryWin { id: self.dry_id, kind: k.0.clone(), mint, lo, hi, k: u(arm, "k").filter(|x| *x > 0).unwrap_or(a.k).min(64), lim: Lim::Drop(f(arm, "drop").unwrap_or(0.12)), dl: a.dl,
                 size: u(arm, "spend").filter(|x| *x > 0).unwrap_or(a.size), fee: DRY_FEE, tip: DRY_TIP, guard: DryGuard::None, src: "dry_run_arm", open: false, key: None,
-                tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
+                tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None, shadow: None };
             let mut st = self.settle_dry(&d, &a, model);
             st.mode = "dry"; st.w = Some(k.1);
             st.rec["mode"] = "dry".into(); st.rec["w"] = k.1.into();
@@ -925,6 +939,8 @@ impl Online {
         if let Some(o) = own { r["arm_paper"] = if d.kind == "gdp" { serde_json::json!({"triggers": o.0, "pre_fills": o.1, "pre_x100_sol": o.2}) } else { serde_json::json!({"dumps": o.0, "fills": o.1, "gross_sol": o.2}) }; }
         if let Lim::Price(p) = d.lim { if d.kind == "gdp" { r["limit"] = p.into(); } }
         if let Some(k) = d.key.as_ref().filter(|_| d.kind == "mc1") { r["cw"] = k.0.into(); }
+        // dip73: a skipped re-arm window's shadow says why it was skipped and how it was sampled
+        if let Some((why, sample)) = &d.shadow { r["src"] = d.src.into(); r["skip"] = why.clone().into(); r["sample"] = (*sample).into(); }
         Settled { kind: d.kind.clone(), mode: "log", w: None, mint: d.mint.clone(), out: Some(p), rec: r, weight }
     }
 
@@ -1127,7 +1143,7 @@ mod tests {
             for i in [100u64, 500, 900] { vs += 10_000_000; vt -= 300_000_000; o.on_trades(s, i, 0, &[tr("M", true, 10_000_000, 300_000_000, "X", vs, vt)]); }
         }
         let d = DryWin { id: 1, kind: "sch".into(), mint: "M".into(), lo: 103, hi: 104, k: 3, lim: Lim::Drop(0.1), dl: 1, size: 100_000_000, fee: 5_110, tip: 100_000,
-            guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
+            guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None, shadow: None };
         let t = dry_tries(&o.by["M"], &d, &|s| o.slot_start(s), true);
         assert_eq!(t.len(), 6);
         // try 1 of slot 103 at 1/6 of the slot (index ~183): signed on (103, 100); try 2 at 1/2 (index 550): on (103, 500)
@@ -1151,6 +1167,29 @@ mod tests {
         }
         let n: usize = o.by.values().map(|d| d.len()).sum();
         assert!(n <= 3_000 + 50 * 2 + 256, "the ring keeps ~keep_slots of trades: {n}");
+    }
+    /// dip73 RA SKIP SHADOW: the shadow record -> a dry window of the arm "rearm_skip" (RA's rules: the limit (1 - drop) x the latest price,
+    /// the record's k / size, RA's landing group), its paper_window tagged (src rearm_skip_shadow, skip, sample); the live RA arm gets nothing
+    #[test]
+    fn dip73_rearm_skip_shadow_window() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let m = tmodel();
+        mint_every_slot(&mut o, "M", 990, 1040);
+        o.on_rec(&serde_json::json!({"ev": "presend_live_rearm_skip_shadow", "why": "fresh_holders", "mint": "M", "dump": {"slot": 1000}, "lo": 1003, "hi": 1023, "drop": 0.12,
+            "k": 12, "size": 650_000_000u64, "sample": 1.0}));
+        assert_eq!(o.dry.len(), 1);
+        let d = &o.dry[0];
+        assert_eq!((d.kind.as_str(), d.lo, d.hi, d.k, d.size, d.lim, d.src, d.shadow.clone()), ("rearm_skip", 1003, 1023, 12, 650_000_000, Lim::Drop(0.12), "rearm_skip_shadow",
+            Some(("fresh_holders".to_string(), 1.0))));
+        let st = o.poll(&m, true);
+        let r = st.iter().find(|s| s.kind == "rearm_skip").map(|s| s.rec.clone()).expect("settled");
+        assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["skip"].as_str(), r["sample"].as_f64(), r["mode"].as_str()),
+            (Some("paper_window"), Some("rearm_skip"), Some("RA-SKIP"), Some("rearm_skip_shadow"), Some("fresh_holders"), Some(1.0), Some("log")));
+        assert!(st.iter().all(|s| s.kind != "rearm"), "the live RA arm gets no window");
+        assert_eq!(o.arm("rearm_skip").group, "rearm");
+        // a sampled reason keeps its rate on the record (the monitor weights it 1 / sample)
+        o.on_rec(&serde_json::json!({"ev": "presend_live_rearm_skip_shadow", "why": "rearm_age", "mint": "M", "lo": 1005, "hi": 1025, "drop": 0.12, "sample": 0.1}));
+        assert_eq!(o.dry.last().and_then(|d| d.shadow.clone()), Some(("rearm_age".to_string(), 0.1)));
     }
     fn tmodel() -> Model {
         Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},
@@ -1382,7 +1421,7 @@ mod tests {
         let m = Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},
             "sell": {"*": [[1, 20]]}, "land_rate": {"*": 0.97}, "sell_cost": {"*": 1265000}}"#).unwrap();
         o.on_trades(10, 5, 0, &[tr("M", true, 1, 1, "X", 30_000_000_000, 1_000_000_000_000)]);
-        let d = DryWin { id: 1, kind: "mh1".into(), mint: "M".into(), lo: 11, hi: 11, k: 3, lim: Lim::Drop(0.3), dl: 0, size: 57_000_000, fee: 5_110, tip: 0, guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None };
+        let d = DryWin { id: 1, kind: "mh1".into(), mint: "M".into(), lo: 11, hi: 11, k: 3, lim: Lim::Drop(0.3), dl: 0, size: 57_000_000, fee: 5_110, tip: 0, guard: DryGuard::None, src: "t", open: false, key: None, tiers: Vec::new(), pre: None, pf1: None, cut: None, lc_after: None, shadow: None };
         let a = o.arm("mh1");
         let s = o.settle_dry(&d, &a, &m);
         assert_eq!(s.weight, 0.0);

@@ -146,6 +146,9 @@ pub fn table() -> Vec<PaperArm> {
     let mut v = vec![
         a("t2", "T2", "t2", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), T2_ASSERTS, 12, 1, 850_000_000, none, None),
         a("rearm", "RA", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), T2_ASSERTS, 12, 1, 750_000_000, none, None),
+        // dip73 RA SKIP SHADOW (log only): a skipped re-arm window on RA's rules, RA's landing library and exit; no holder floors on its
+        // dry tries (the shadow record has none: PLAIN), no live stops (an upper bound); its own arm so the live RA's paper is untouched
+        a("rearm_skip", "RA-SKIP", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 750_000_000, none, Some("presend_live_rearm_skip_shadow")),
         // SCH: T2's path and exit (ps69_sch), its would-window in log
         a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
         // dip70a MC1 (ps68_mc1): mc1_k 12 tries per armed slot, the slot deadline + 1, base 0.5 SOL (the tiers: paper_online), the sell

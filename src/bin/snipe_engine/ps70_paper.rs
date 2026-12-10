@@ -41,7 +41,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip70a GD-P (its graduations) and GD's own paper rows (a cross-check)
         | "gd_grad" | "gd_paper"
         // dip71 LEADCOPY: its would-window (the dry sender's) and its end (the window's real last slot)
-        | "presend_lc_would_arm" | "presend_lc_window_end")
+        | "presend_lc_would_arm" | "presend_lc_window_end"
+        // dip73: a skipped re-arm window's shadow (ps73_rss.rs; LOG ONLY: the paper arm "rearm_skip", never the live RA's numbers)
+        | "presend_live_rearm_skip_shadow")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 

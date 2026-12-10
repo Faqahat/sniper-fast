@@ -224,6 +224,8 @@ impl PsLive {
         // dip65 RULE A (only with "rearm_fleetra" log / live): every re-arm skip record carries the verdict now ("fleetra")
         self.rg65_skip(&mut r, mint, &dump.tr.user);
         self.rec(r);
+        // dip73 part 4 (only with "rearm_skip_shadow": "log"): the skipped window's shadow record, after the skip record (log only)
+        self.rss73_skip(why, mint, dump);
     }
 
     /// a waiting window that will never arm: its skip record (the block it waited on, what ended it, how long it waited)
