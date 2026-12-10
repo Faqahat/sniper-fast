@@ -34,6 +34,19 @@
 //                                               any other buy resolved to it (a live LR1 / regular buy) goes on the arm's base path instead.
 //                                               For lanes the owner keeps out of live trading (solami). Absent false
 //        "note": "..."}}}
+// dip73 SELL PROFILES ("use": "sell"; owner 10 Dec 2026 "prepare the sell-timing fix for review"): lanes ADDED to a pre-send position's
+// sell (the run's sell path + --sell-fanout + --sell-fallback-path stay), chosen by the ledger control file's "sell_profile" key
+// (pslive ps73_sell.rs). Keys of a sell profile (any other key is refused for it):
+//        "use": "sell"
+//        "lanes": [{"lane": "<[[send]] name>", "tip": lamports?}, ...]   1..8 distinct enabled single-tx lanes, pre-send ("-ps") or
+//                                               reactive; never bolt / bolt-ps / solami (refused by name and kind); tip >= the lane
+//                                               kind's minimum and <= 0.01 SOL, absent = the lane's own
+//        "clients": ["Firedancer", ...]         1..16 leader clients (the leader book's clientId): the profile applies to a sell whose
+//                                               decision slot or the slot after it is led by one of them; absent = every sell
+//        "cu_price": {"fixed": N}               the sell's CU price (micro-lamports 1..50,000,000) where the profile applies; absent =
+//                                               the run's / the timer-sell arm's (unchanged)
+//        "note": "..."
+// A file without a sell profile parses, prints and hashes exactly as dip72's.
 // The file's id = FNV-1a 64 of its bytes (records and lines carry it as 16 hex digits; the line shows the first 8).
 //
 // Plans: `ladder` (the CU price of each copy in a slot: copy c of intent j takes level (j x copies + c) % levels; dip68 "alternate":
@@ -102,8 +115,23 @@ pub enum Shape { V3, Lean }
 impl Shape { pub fn s(self) -> &'static str { match self { Shape::V3 => "v3", Shape::Lean => "lean" } } }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Use { Presend, Reactive }
-impl Use { pub fn s(self) -> &'static str { match self { Use::Presend => "presend", Use::Reactive => "reactive" } } }
+pub enum Use { Presend, Reactive, /** dip73: lanes added to a pre-send position's sell (ps73_sell.rs) */ Sell }
+impl Use { pub fn s(self) -> &'static str { match self { Use::Presend => "presend", Use::Reactive => "reactive", Use::Sell => "sell" } } }
+
+/// dip73: a sell profile's own part: the leader clients it applies to (empty = every sell) and its CU price (None = the run's)
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct SellSpec { pub clients: Vec<String>, pub cu_price: Option<u64> }
+impl SellSpec {
+    /// does the profile apply to a sell whose decision slot is led by client `c0` and the next slot by `c1` (pure)
+    pub fn applies(&self, c0: &str, c1: &str) -> bool { self.clients.is_empty() || self.clients.iter().any(|c| c == c0 || c == c1) }
+}
+/// dip73: the lane names a sell profile may never use (the owner's rule: phased out / probe-only)
+pub const SELL_LANES_NEVER: [&str; 3] = ["bolt", "bolt-ps", "solami"];
+/// dip73: a sell profile's lanes and clients at most
+pub const SELL_LANES_MAX: usize = 8;
+pub const SELL_CLIENTS_MAX: usize = 16;
+/// dip73: a sell profile's CU price ceiling (the timer-sell price's: --presend-live-timer-sell-cu-price-micro)
+pub const SELL_PRICE_MAX: u64 = 50_000_000;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CuPrice {
@@ -142,6 +170,8 @@ pub struct Profile {
     pub ps_lanes: bool,
     /// dip72: used only by LR1 probes (a live buy resolved to it goes on base; absent false)
     pub probe_only: bool,
+    /// dip73: a "use": "sell" profile's part (None for every other profile)
+    pub sell: Option<SellSpec>,
 }
 impl Profile {
     /// tries per armed slot
@@ -169,6 +199,11 @@ impl Profile {
         v
     }
     pub fn json(&self) -> Value {
+        // dip73: a sell profile prints its own keys only
+        if let Some(sx) = &self.sell {
+            return serde_json::json!({"use": "sell", "lanes": self.lanes.iter().map(|l| serde_json::json!({"lane": l.lane, "tip": l.tip})).collect::<Vec<_>>(),
+                "clients": sx.clients, "cu_price": sx.cu_price.map(|p| serde_json::json!({"fixed": p}))});
+        }
         let cp = match &self.cu_price {
             CuPrice::Fixed(p) => serde_json::json!({"fixed": p}),
             CuPrice::Ladder { min, max, levels, log, top_price, top_share } =>
@@ -344,6 +379,8 @@ pub fn parse(bytes: &[u8], lanes: &[LaneInfo]) -> Result<ProfileFile, String> {
 
 fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String> {
     let o: &Map<String, Value> = pv.as_object().ok_or("not an object")?;
+    // dip73: a sell profile has its own keys (every other profile: dip72's parse below, unchanged)
+    if o.get("use").and_then(Value::as_str) == Some("sell") { return sell_profile(name, o, lanes); }
     if let Some(k) = o.keys().find(|k| !KEYS.contains(&k.as_str())) { return Err(format!("unknown key \"{k}\"")); }
     let req = |k: &str| o.get(k).filter(|x| !x.is_null()).ok_or_else(|| format!("\"{k}\" is required"));
     let use_ = match o.get("use").and_then(Value::as_str) { None if o.get("use").is_none() => Use::Presend, Some("presend") => Use::Presend, Some("reactive") => Use::Reactive,
@@ -426,7 +463,62 @@ fn profile(name: &str, pv: &Value, lanes: &[LaneInfo]) -> Result<Profile, String
     };
     let lean_only = match o.get("lean_only") { None | Some(Value::Null) => false, Some(Value::Bool(b)) => *b, Some(x) => return Err(format!("\"lean_only\": {x} (true | false)")) };
     if lean_only && shape != Shape::Lean { return Err("\"lean_only\": true needs \"shape\": \"lean\" (no try before the lean setup landed)".into()); }
-    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane, reserve, lean_only, order, ps_lanes, probe_only })
+    Ok(Profile { name: name.to_string(), use_, shape, cu_limit, cu_price, intents, copies, front, lanes: ls, deadline_slots, max_per_sec, loaded_data_limit, setup_lane, reserve, lean_only, order, ps_lanes, probe_only,
+        sell: None })
+}
+
+/// dip73: the keys of a "use": "sell" profile
+const SELL_KEYS: [&str; 5] = ["use", "lanes", "clients", "cu_price", "note"];
+
+/// dip73: a "use": "sell" profile (the lanes ADDED to a pre-send position's sell; see the header). The Profile's buy fields are inert
+/// placeholders (no arm takes a sell profile: sendctl refuses a profile of another use for every send_<arm> key)
+fn sell_profile(name: &str, o: &Map<String, Value>, lanes: &[LaneInfo]) -> Result<Profile, String> {
+    if let Some(k) = o.keys().find(|k| !SELL_KEYS.contains(&k.as_str())) { return Err(format!("unknown key \"{k}\" for a sell profile (use, lanes, clients, cu_price, note)")); }
+    let lv = o.get("lanes").and_then(Value::as_array).ok_or("\"lanes\": a list of {lane, tip?}")?;
+    if lv.is_empty() || lv.len() > SELL_LANES_MAX { return Err(format!("\"lanes\": {} entries (1..{SELL_LANES_MAX})", lv.len())); }
+    let mut ls: Vec<LaneW> = Vec::new();
+    for e in lv {
+        let eo = e.as_object().ok_or_else(|| format!("\"lanes\": {e} is not {{lane, tip?}}"))?;
+        if let Some(k) = eo.keys().find(|k| !["lane", "tip"].contains(&k.as_str())) { return Err(format!("\"lanes\": unknown key \"{k}\" (a sell lane is {{lane, tip?}})")); }
+        let lane = eo.get("lane").and_then(Value::as_str).ok_or_else(|| format!("\"lanes\": {e} has no \"lane\" name"))?.to_string();
+        if ls.iter().any(|x| x.lane == lane) { return Err(format!("lane \"{lane}\" twice")); }
+        let info = lanes.iter().find(|l| l.name == lane).ok_or_else(|| format!("lane \"{lane}\" is not a [[send]] lane of this run"))?;
+        if SELL_LANES_NEVER.contains(&lane.as_str()) || SELL_LANES_NEVER.contains(&info.kind.as_str()) {
+            return Err(format!("lane \"{lane}\": a sell never goes on bolt / bolt-ps / solami (the owner's rule)"));
+        }
+        if !info.enabled { return Err(format!("lane \"{lane}\" is not enabled in this run's TOML")); }
+        if info.bundle() { return Err(format!("lane \"{lane}\" is a bundle lane (kind {}): a sell is one plain transaction", info.kind)); }
+        let tip = match eo.get("tip") {
+            None | Some(Value::Null) => None,
+            Some(x) => Some(int_in(x, &format!("lane \"{lane}\" \"tip\""), info.min_tip, TIP_MAX.max(info.min_tip))?),
+        };
+        ls.push(LaneW { lane, w: 1, tip });
+    }
+    let clients = match o.get("clients") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(x) => {
+            let a = x.as_array().ok_or_else(|| format!("\"clients\": {x} (a list of leader client names, e.g. [\"Firedancer\"])"))?;
+            if a.is_empty() || a.len() > SELL_CLIENTS_MAX { return Err(format!("\"clients\": {} entries (1..{SELL_CLIENTS_MAX}; absent = every sell)", a.len())); }
+            let mut v: Vec<String> = Vec::new();
+            for c in a {
+                let c = c.as_str().map(str::trim).filter(|c| !c.is_empty() && c.len() <= 32 && c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'(' || b == b')'))
+                    .ok_or_else(|| format!("\"clients\": {c} (a client name as the leader book gives it, e.g. \"Firedancer\")"))?;
+                if v.iter().any(|x| x == c) { return Err(format!("\"clients\": \"{c}\" twice")); }
+                v.push(c.to_string());
+            }
+            v
+        }
+    };
+    let cu_price = match o.get("cu_price") {
+        None | Some(Value::Null) => None,
+        Some(x) => {
+            let cp = x.as_object().filter(|m| m.len() == 1 && m.contains_key("fixed")).ok_or_else(|| format!("\"cu_price\": {x} (a sell profile's is {{\"fixed\": N}})"))?;
+            Some(int_in(&cp["fixed"], "\"cu_price\".fixed", 1, SELL_PRICE_MAX)?)
+        }
+    };
+    Ok(Profile { name: name.to_string(), use_: Use::Sell, shape: Shape::V3, cu_limit: CU_LIMIT.0, cu_price: CuPrice::Fixed(cu_price.unwrap_or(0)), intents: 1, copies: 1, front: 0, lanes: ls,
+        deadline_slots: DEADLINE.0, max_per_sec: RATE.0, loaded_data_limit: None, setup_lane: SETUP_LANE_DEF.to_string(), reserve: None, lean_only: false, order: Order::Cycle, ps_lanes: false,
+        probe_only: false, sell: Some(SellSpec { clients, cu_price }) })
 }
 
 fn ladder_of(l: &Value, pmax: u64, k: u32) -> Result<(CuPrice, Order), String> {

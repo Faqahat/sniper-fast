@@ -397,6 +397,8 @@ pub const D57FLAGS: [&str; 20] = ["--presend-live-bt1", "--presend-live-bt2", "-
 // dip55 SELL TIP A/B + sell landing stats (off unless --sell-tip-lamports N / --sell-land-stats on)
 #[path = "ps55_sell.rs"]
 pub mod ps55_sell;
+/// dip73: the sell profile (lanes added to a pre-send position's sell; hot keys sell_profile / _ab / _cap_sol)
+pub mod ps73_sell;
 /// dip55 sell flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55SFLAGS: [&str; 3] = ["--sell-tip-lamports", "--sell-tip-mode", "--sell-land-stats"];
 // dip55 MH1 LIVE: the real trade path of the Mayhem rule behind an interlock (nothing of it runs without --presend-live-mh1-live-allow on)
@@ -2893,7 +2895,9 @@ pub enum Cmd {
         /// dip43 B3 / B4: a lot's part / an exit's own CU price (None: dip42's sell)
         x43: Option<SellX>,
         /// dip55: the LOW tip this round's first send carries (None: the lanes' own tips = dip54's sell)
-        tip55: Option<u64> },
+        tip55: Option<u64>,
+        /// dip73: the sell profile's added lanes / CU price for every send of this round (None: dip72's sell)
+        sx73: Option<Arc<Sell73>> },
     /// a CONFIRMED read of our token account of `mint` from a node at slot >= `min_slot`; `n` = reads of it so far
     Read { mint: Pk, min_slot: u64, why: Why, n: u32 },
     /// dip63: a lean window's setup tx's RPC status poll (the answer: PsMsg::Setup63)
@@ -3191,6 +3195,8 @@ pub struct PsLive {
     pub(crate) sch69: ps69_sch::Sch69,
     /// dip71 LEADCOPY (nothing until "leadcopy" leaves off)
     pub(crate) lc71: ps71_lc::Lc71,
+    /// dip73: the sell profile's keys and decisions (nothing without a dip73 key in the control file)
+    pub(crate) ps73: ps73_sell::Ps73,
     pub(crate) pp70: ps70_paper::Pp70,
 }
 
@@ -3447,7 +3453,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3511,6 +3517,8 @@ impl PsLive {
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
+        // dip73 SELL PROFILE: its first read of the control file (nothing without a dip73 key in it; a "sell_profile" there is HELD)
+        p.ps73_start();
         // dip70 PAPER: its control keys' first read (nothing without "paper": "on"); the writer thread tees its records
         p.pp70_start(false);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
@@ -4802,6 +4810,8 @@ impl PsLive {
         if btk.is_some() { self.bt_exit_note(pw, why, slot, val, held); }
         if wfk { self.wf1l_exit_note(pw, why, slot, val, held); }
         if pfk { self.pf1_exit_note(pw, why); }
+        // dip73: the position's sell profile, decided before its first sell round (nothing without a dip73 key)
+        self.ps73_exit(pid, slot, &mut r);
         // dip43 B3 / B4: lot 1 of a two-lot exit / a cheap timer sell (false with their flags off: dip42's sell_round)
         if mh { let x = self.mh1_sell_x(); self.sell_round_x(mint, x); } else if btk.is_some() { let x = self.bt_sell_x(); self.sell_round_x(mint, x); } else if wfk { let x = self.wf1l_sell_x(); self.sell_round_x(mint, x); } else if pfk { match self.mc68_sell_x(pw) { Some(x) => self.sell_round_x(mint, Some(x)), None => self.sell_round(mint) } } else if !self.b43_exit(mint, why, slot, &mut r) { self.sell_round(mint); }
         // dip55: the decision for the sell landing stats; the record's "sell_tip" (nothing without the sell flags)
@@ -4829,8 +4839,10 @@ impl PsLive {
         let (pid, launch, derived) = (p.pid, p.launch.clone(), p.derived);
         // dip55: this position's sell-tip arm (None with the feature off / in the base arm)
         let tip55 = self.ss55_tip(pid);
+        // dip73: the position's sell profile (None without one: dip72's sell)
+        let sx73 = self.ps73.sx(pid);
         let c = Cmd::Sell { mint: *mint, pid, round, launch, derived, known: (tokens > 0).then_some(tokens), guess: tokens, land_slot: land,
-            read_first: false, keep_ata: true, x43: x, tip55 };
+            read_first: false, keep_ata: true, x43: x, tip55, sx73 };
         self.exec(c);
     }
 
@@ -5183,7 +5195,7 @@ impl PsLive {
         if let Some(q) = self.q.as_mut() { q.push(c); return; }
         let (user, tasks) = (self.user, self.tasks.clone());
         match c {
-            Cmd::Sell { mint, pid, round, launch, derived, known, guess, land_slot, read_first, keep_ata, x43, tip55 } => {
+            Cmd::Sell { mint, pid, round, launch, derived, known, guess, land_slot, read_first, keep_ata, x43, tip55, sx73 } => {
                 let Some(path) = self.path.clone() else { self.line(format!("  PRESEND LIVE {}: NO SEND PATH: sell by hand (--sell-held {})", b58(&mint), b58(&mint))); return };
                 let (key, rpc, mtx) = (self.key.clone(), self.rpc.clone(), self.mtx.clone());
                 tasks.fetch_add(1, Ordering::SeqCst);
@@ -5193,7 +5205,7 @@ impl PsLive {
                     let mut o = SellOpts::main();
                     o.read_first = read_first;
                     o.keep_ata = keep_ata;
-                    let out = sell_until_zero_t(&key, user, &rpc, &path, &launch, &ata, known, guess, land_slot, o, x43, tip55).await;
+                    let out = sell_until_zero_t73(&key, user, &rpc, &path, &launch, &ata, known, guess, land_slot, o, x43, tip55, sx73).await;
                     let _ = mtx.send(Msg::Ps(PsMsg::Sold(mint, pid, round, out)));
                     tasks.fetch_sub(1, Ordering::SeqCst);
                 });
@@ -5373,6 +5385,8 @@ impl PsLive {
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
         if self.lc71.ctl.is_some() { self.lc71_tick(); }
+        // dip73: the sell profile's keys (nothing without the control file)
+        if self.ps73.ctl.is_some() { self.ps73_ctl_check(false); }
         // dip70 PAPER: its control keys / its thread's slot clock / its drift warnings (nothing without a control file)
         if self.pp70.ctl.is_some() { self.pp70_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
@@ -5885,7 +5899,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -6122,6 +6136,7 @@ impl PsLive {
         if let Some(j) = self.mc68_finish() { fin["dip68_mc1"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
+        if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
         // dip70 PAPER: its final settle and per-arm numbers (only once a paper key was in the control file)
         if let Some(j) = self.pp70_finish() { fin["dip70_paper"] = j; }
         if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
@@ -6320,7 +6335,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6366,6 +6381,7 @@ impl PsLive {
         p.mc68_start();
         p.sch69_start();
         p.lc71_start();
+        p.ps73_start();
         // dip70 PAPER: no writer thread here: rec() tees its records (nothing without "paper": "on")
         p.pp70_start(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
@@ -6536,6 +6552,10 @@ mod dip53_tests;
 #[cfg(test)]
 #[path = "dip55_tests.rs"]
 mod dip55_tests;
+// dip73 (12-10): the SELL PROFILE (hot keys, hold, A/B bit 3, leader clients, cap; absent = dip72; the sell profiles of the profile file)
+#[cfg(test)]
+#[path = "dip73_tests.rs"]
+mod dip73_tests;
 #[cfg(test)]
 #[path = "dip56_tests.rs"]
 mod dip56_tests;

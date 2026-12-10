@@ -458,7 +458,7 @@ impl PsLive {
             "lot1_why": l.why, "ms_after_lot1": l.dec_at.elapsed().as_secs_f64() * 1e3, "cu_price": price, "lot1_done": !l.l1_pending});
         if p.rearm { r["kind"] = "rearm".into(); }
         let c = Cmd::Sell { mint: *mint, pid: p.pid, round: r2, launch: p.launch.clone(), derived: p.derived, known: (tokens2 > 0).then_some(tokens2), guess: tokens2, land_slot: land,
-            read_first: false, keep_ata: true, x43: Some(SellX { keep: 0, cu_price: price, lot: 2 }), tip55: None };
+            read_first: false, keep_ata: true, x43: Some(SellX { keep: 0, cu_price: price, lot: 2 }), tip55: None, sx73: self.ps73.sx(p.pid) };
         let line = format!("  PRESEND LIVE EXIT {} {why} (lot 2: {tokens2} tokens, {:.0} ms after lot 1){}", b58(mint), l.dec_at.elapsed().as_secs_f64() * 1e3, if p.rearm { " [rearm]" } else { "" });
         self.exec(c);
         self.rec(r);

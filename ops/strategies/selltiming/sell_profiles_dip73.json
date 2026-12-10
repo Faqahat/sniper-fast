@@ -1,0 +1,42 @@
+{
+ "send_profiles": 1,
+ "note": "dip73 sell profiles (use: sell): MERGE the 'profiles' entries into the run's /root/dip/send_profiles.json (dip73 engine only: dip72 refuses a sell profile and keeps its old file)",
+ "profiles": {
+  "fdps": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    },
+    {
+     "lane": "speedlanding-ps"
+    }
+   ],
+   "clients": [
+    "Firedancer"
+   ],
+   "note": "dip73 RECOMMENDED: a sell whose decision slot or the next is led by a Firedancer leader also goes on our two pre-send lanes (their own tips: flashblock-ps 100,000 + speedlanding-ps 1,000,000 lamports, paid when the sell lands); MEASURED r124-r129: Firedancer slots passed 18 of 22 of our sells, the pre-send lanes 3-4%"
+  },
+  "fdfb": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    }
+   ],
+   "clients": [
+    "Firedancer"
+   ],
+   "note": "dip73 cheapest: flashblock-ps only (100,000 lamports) on Firedancer-led sells"
+  },
+  "allfb": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    }
+   ],
+   "note": "dip73 every sell + flashblock-ps (100,000 lamports a sell): for an A/B of the lane on all leaders (no gain MEASURED outside Firedancer)"
+  }
+ }
+}

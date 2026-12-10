@@ -1,0 +1,443 @@
+{
+ "send_profiles": 1,
+ "note": "r129's /root/dip/send_profiles.json (from its send_profiles record, id 9ed968bddcaa727d) + the dip72 probe recipes + the dip73 sell profiles (fdps, fdfb, allfb)",
+ "profiles": {
+  "carpet36": {
+   "copies": 12,
+   "cu_limit": 66000,
+   "cu_price": {
+    "ladder": {
+     "dist": "log",
+     "levels": 12,
+     "max": 600000,
+     "min": 10000,
+     "top": [
+      280000,
+      0.25
+     ]
+    }
+   },
+   "deadline_slots": 1,
+   "front": 0,
+   "intents": 3,
+   "lanes": [
+    {
+     "lane": "flashblock-ps",
+     "tip": null,
+     "w": 16
+    },
+    {
+     "lane": "speedlanding-ps",
+     "tip": null,
+     "w": 8
+    },
+    {
+     "lane": "helius-ps",
+     "tip": 1000000,
+     "w": 9
+    },
+    {
+     "lane": "0slot-ps",
+     "tip": null,
+     "w": 1
+    },
+    {
+     "lane": "astralane-ps",
+     "tip": null,
+     "w": 1
+    }
+   ],
+   "max_per_sec": 92,
+   "setup_lane": "staked-rpc",
+   "shape": "lean",
+   "use": "presend"
+  },
+  "lean12": {
+   "copies": 1,
+   "cu_limit": 66000,
+   "cu_price": {
+    "fixed": 90000
+   },
+   "deadline_slots": 1,
+   "front": 0,
+   "intents": 12,
+   "lanes": [
+    {
+     "lane": "flashblock-ps",
+     "tip": null,
+     "w": 2
+    },
+    {
+     "lane": "speedlanding-ps",
+     "tip": null,
+     "w": 2
+    }
+   ],
+   "max_per_sec": 40,
+   "setup_lane": "staked-rpc",
+   "shape": "lean",
+   "use": "presend"
+  },
+  "mc1cheap": {
+   "copies": 1,
+   "cu_limit": 110000,
+   "cu_price": {
+    "fixed": 12000
+   },
+   "deadline_slots": 1,
+   "front": 0,
+   "intents": 12,
+   "lanes": [
+    {
+     "lane": "helius-ps",
+     "tip": 5000,
+     "w": 1
+    }
+   ],
+   "max_per_sec": 25,
+   "setup_lane": "staked-rpc",
+   "shape": "v3",
+   "use": "presend"
+  },
+  "pf1_base": {
+   "copies": 1,
+   "cu_limit": 110000,
+   "cu_price": {
+    "fixed": 50000
+   },
+   "deadline_slots": 1,
+   "front": 0,
+   "intents": 12,
+   "lanes": [
+    {
+     "lane": "flashblock-ps",
+     "tip": null,
+     "w": 9
+    },
+    {
+     "lane": "speedlanding-ps",
+     "tip": null,
+     "w": 2
+    }
+   ],
+   "max_per_sec": 40,
+   "setup_lane": "staked-rpc",
+   "shape": "v3",
+   "use": "presend"
+  },
+  "pf1e20": {
+   "copies": 1,
+   "cu_limit": 66000,
+   "cu_price": {
+    "ladder": {
+     "dist": "log",
+     "levels": 8,
+     "max": 400000,
+     "min": 10000,
+     "order": "alternate"
+    }
+   },
+   "deadline_slots": 2,
+   "front": 0,
+   "intents": 20,
+   "lanes": [
+    {
+     "lane": "flashblock-ps",
+     "tip": null,
+     "w": 16
+    },
+    {
+     "lane": "speedlanding-ps",
+     "tip": null,
+     "w": 8
+    },
+    {
+     "lane": "helius-ps",
+     "tip": 1000000,
+     "w": 9
+    },
+    {
+     "lane": "0slot-ps",
+     "tip": null,
+     "w": 1
+    },
+    {
+     "lane": "astralane-ps",
+     "tip": null,
+     "w": 1
+    }
+   ],
+   "lean_only": true,
+   "max_per_sec": 100,
+   "reserve": 0.15,
+   "setup_lane": "staked-rpc",
+   "shape": "lean",
+   "use": "presend"
+  },
+  "pf1e40": {
+   "copies": 1,
+   "cu_limit": 66000,
+   "cu_price": {
+    "ladder": {
+     "dist": "log",
+     "levels": 8,
+     "max": 400000,
+     "min": 10000,
+     "order": "alternate"
+    }
+   },
+   "deadline_slots": 2,
+   "front": 0,
+   "intents": 40,
+   "lanes": [
+    {
+     "lane": "flashblock-ps",
+     "tip": null,
+     "w": 16
+    },
+    {
+     "lane": "speedlanding-ps",
+     "tip": null,
+     "w": 8
+    },
+    {
+     "lane": "helius-ps",
+     "tip": 1000000,
+     "w": 9
+    },
+    {
+     "lane": "0slot-ps",
+     "tip": null,
+     "w": 1
+    },
+    {
+     "lane": "astralane-ps",
+     "tip": null,
+     "w": 1
+    }
+   ],
+   "lean_only": true,
+   "max_per_sec": 200,
+   "reserve": 0.15,
+   "setup_lane": "staked-rpc",
+   "shape": "lean",
+   "use": "presend"
+  },
+  "ra": {
+   "use": "reactive",
+   "ps_lanes": true,
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 10000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "speedlanding-ps",
+     "tip": 1000000
+    },
+    {
+     "lane": "astralane-ps",
+     "tip": 1000000
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "rivals' fee recipe (SSSSS / NNN): 10M micro-lamports per CU (the only fee test), speedlanding + astralane 0.001 tip each; needs dip72's ps_lanes (pre-send lanes, their [[send]] budgets shared with the live pre-send)"
+  },
+  "rs": {
+   "use": "reactive",
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 5000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "staked-rpc"
+    },
+    {
+     "lane": "helius-swqos"
+    },
+    {
+     "lane": "tpu-direct"
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "STAKED path (owner): staked RPC + Helius staked QoS (its own lane tip, 0.0002) + staked QUIC to the leader's TPU; no other tip; base's CU price (lane test)"
+  },
+  "rq": {
+   "use": "reactive",
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 5000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "tpu-direct"
+    },
+    {
+     "lane": "soyas",
+     "tip": 1000000
+    },
+    {
+     "lane": "falcon-udp",
+     "tip": 1000000
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "QUIC / direct lanes (owner): TPU QUIC + soyas QUIC + Falcon UDP, each lane's minimum tip; base's CU price (lane test)"
+  },
+  "rsol": {
+   "use": "reactive",
+   "probe_only": true,
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 5000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "solami",
+     "tip": 100000
+    },
+    {
+     "lane": "tpu-direct"
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "solami (PROBE-ONLY, owner 9 Dec: never in a live route or a live profile; probe_only: a live buy resolved here goes on base) + TPU QUIC; solami's lane tip 0.0001; base's CU price (lane test)"
+  },
+  "rn": {
+   "use": "reactive",
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 5000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "nozomi",
+     "tip": 1000000
+    },
+    {
+     "lane": "landx-fra3",
+     "tip": 1000000
+    },
+    {
+     "lane": "staked-rpc"
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "the three fastest allowed single lanes of the owner's October probes (nozomi 29 / landx 31 / staked-rpc 33 ms MEASURED): nozomi + landx at their kinds' minimum tip, staked-rpc none; base's CU price (lane test)"
+  },
+  "ras": {
+   "use": "reactive",
+   "ps_lanes": true,
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 10000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "speedlanding-ps",
+     "tip": 1000000
+    },
+    {
+     "lane": "astralane-ps",
+     "tip": 1000000
+    },
+    {
+     "lane": "staked-rpc"
+    },
+    {
+     "lane": "helius-swqos"
+    },
+    {
+     "lane": "tpu-direct"
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "optional: ra + the staked copies in one signed tx (not in the default A/B)"
+  },
+  "rqs": {
+   "use": "reactive",
+   "probe_only": true,
+   "cu_limit": 70000,
+   "cu_price": {
+    "fixed": 5000000
+   },
+   "intents": 1,
+   "copies": 1,
+   "lanes": [
+    {
+     "lane": "tpu-direct"
+    },
+    {
+     "lane": "soyas",
+     "tip": 1000000
+    },
+    {
+     "lane": "falcon-udp",
+     "tip": 1000000
+    },
+    {
+     "lane": "solami",
+     "tip": 100000
+    }
+   ],
+   "deadline_slots": 1,
+   "max_per_sec": 5,
+   "note": "rq + rsol merged for the 4-cell picks-direct design (owner 9 Dec ~9:40 PM PKT): TPU QUIC + soyas QUIC + Falcon UDP + solami (PROBE-ONLY: probe_only); base's CU price (lane test)"
+  },
+  "fdps": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    },
+    {
+     "lane": "speedlanding-ps"
+    }
+   ],
+   "clients": [
+    "Firedancer"
+   ],
+   "note": "dip73 RECOMMENDED: a sell whose decision slot or the next is led by a Firedancer leader also goes on our two pre-send lanes (their own tips: flashblock-ps 100,000 + speedlanding-ps 1,000,000 lamports, paid when the sell lands); MEASURED r124-r129: Firedancer slots passed 18 of 22 of our sells, the pre-send lanes 3-4%"
+  },
+  "fdfb": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    }
+   ],
+   "clients": [
+    "Firedancer"
+   ],
+   "note": "dip73 cheapest: flashblock-ps only (100,000 lamports) on Firedancer-led sells"
+  },
+  "allfb": {
+   "use": "sell",
+   "lanes": [
+    {
+     "lane": "flashblock-ps"
+    }
+   ],
+   "note": "dip73 every sell + flashblock-ps (100,000 lamports a sell): for an A/B of the lane on all leaders (no gain MEASURED outside Firedancer)"
+  }
+ }
+}
