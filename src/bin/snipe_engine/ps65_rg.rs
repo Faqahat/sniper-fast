@@ -22,7 +22,14 @@
 //        NOT judged (fgn null, "a1_unjudged": "no_tipmap"), A2 still judged. Records rearm_fleetra_tipmap {ok, path, accounts, families, err}.
 //   "small_floor": "off" | "log"                   RULE B (LOG ONLY): T2 / re-arm fill records and presend_attempt_land records with a
 //        cascade verdict get small_floor {n, below, would_abort, mode}. "live" is REFUSED (live needs the on-chain guard: not built).
-//   "rearm_nohist": "off" | "log"                  RULE C (LOG ONLY): re-arm arm records get nohist {would_skip} (r5.wh_dumps == 0).
+//   "rearm_nohist": "off" | "log" | "live"         RULE C: re-arm arm records get nohist {would_skip} (r5.wh_dumps == 0).
+//        live (dip74, owner 11 Dec 2026 "Yes, both live"): log + a re-arm window whose arm verdict nohist.would_skip is true is NOT
+//              armed: presend_live_skip {kind: rearm, why: "rearm_nohist", nohist} + the line "PRESEND LIVE REARM FRESHWHALE SKIP";
+//              no try is sent for that window (exactly rule A's live path; decided after rule A). No r5 value (would_skip null) =
+//              armed. A "live" in the file at the run's FIRST read is HELD at log until the key reads something else.
+//        absent / "off" / "log" = dip73 byte for byte (records, lines, status, run_end).
+//   (dip74: rule B "live" stays REFUSED in this build. The deployed guard CAN enforce it on a re-arm try without a program change; the
+//    engine path was prototyped and parked on the lead's word, branch dip74-holdfloor-proto: ~/sniper-handoff/dip74/BUILD.md.)
 // THE TIP A CPI PAYS: the engine reads a buy's tip from its TOP-LEVEL System transfers only; a tip paid through a program CPI is
 // invisible before execution (that buy's fingerprint has no tip). Said in the change line; never guessed.
 // A mint created before rule A was on (or while it was off) has no state: its verdict is "cov": false (never a skip).
@@ -44,7 +51,8 @@ pub const TIPMAP_DEF: &str = "/root/dip/tipmap_collect.json";
 /// the live skip's reason
 pub const WHY_A: &str = "rearm_fleet_fp";
 pub const B_LIVE: &str = "live needs the on-chain guard: not built";
-pub const C_LIVE: &str = "rule C is log only";
+/// dip74: rule C's live skip's reason
+pub const WHY_C: &str = "rearm_nohist";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 /// arm verdicts kept for the windows' fills
 const WV_MAX: usize = 8_192;
@@ -100,7 +108,8 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
     let mass = kv(o, K_MASS, &mut e, mass_of);
     let tipmap = kv(o, K_TIPMAP, &mut e, |x| x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "a file path".to_string()));
     let b = kv(o, K_B, &mut e, |x| match x.as_str() { Some("off") => Ok(Mode::Off), Some("log") => Ok(Mode::Log), Some("live") => Err(B_LIVE.to_string()), _ => Err("off | log".to_string()) });
-    let c = kv(o, K_C, &mut e, |x| match x.as_str() { Some("off") => Ok(Mode::Off), Some("log") => Ok(Mode::Log), Some("live") => Err(C_LIVE.to_string()), _ => Err("off | log".to_string()) });
+    // dip74: "live" is a value of rule C's key (a live re-arm skip)
+    let c = kv(o, K_C, &mut e, |x| x.as_str().and_then(Mode::parse).ok_or_else(|| "off | log | live".to_string()));
     let any = KEYS.iter().any(|k| get(o, k).is_some());
     Ok(Ctl { a, fgn, lfp, mass, tipmap, b, c, errs: e, any })
 }
@@ -115,6 +124,8 @@ pub struct Cnt65 {
     pub b_fills: u64, pub b_abort: u64, pub b_lands: u64, pub b_land_abort: u64,
     /// rule C: arm records, would_skip, without r5
     pub c_arms: u64, pub c_would: u64, pub c_none: u64,
+    /// dip74: rule C's live skips (each also counted in c_arms and c_would)
+    pub c_skipped: u64,
 }
 fn leg(v: &rg::Verdict) -> usize { if v.a1 && v.a2 { 2 } else if v.a2 { 1 } else { 0 } }
 
@@ -129,12 +140,14 @@ pub struct Rg65 {
     pub wv: FxHashMap<u64, serde_json::Value>, wq: VecDeque<u64>,
     pub n: Cnt65,
     pub ctl_changes: u64, pub ctl_errors: u64,
+    /// dip74: rule C's HOLD (a "live" at the run's first read); a "live" of rule C was ever read (its status / run_end parts exist)
+    pub held_c: bool, pub u74: bool,
 }
 impl Default for Rg65 {
     fn default() -> Rg65 {
         Rg65 { ctl: None, used: false, first_done: false, held: false, a: Mode::Off, b: Mode::Off, c: Mode::Off, p: rg::Params::default(), tipmap: TIPMAP_DEF.into(),
             tips: None, tip_at: None, tip_stat: None, tip_err: None, tip_loads: 0, tip_errs: 0, core: rg::Core::default(), since: None, swept: 0,
-            wv: FxHashMap::default(), wq: VecDeque::new(), n: Cnt65::default(), ctl_changes: 0, ctl_errors: 0 }
+            wv: FxHashMap::default(), wq: VecDeque::new(), n: Cnt65::default(), ctl_changes: 0, ctl_errors: 0, held_c: false, u74: false }
     }
 }
 
@@ -180,7 +193,19 @@ impl Rg65 {
         fn pick<T: Clone>(v: &Kv<T>, def: T, old: T) -> T { match v { Kv::Absent => def, Kv::Val(x) => x.clone(), Kv::Bad => old } }
         let d = rg::Params::default();
         self.b = pick(&c.b, Mode::Off, self.b);
-        self.c = pick(&c.c, Mode::Off, self.c);
+        // dip74 RULE C: "live" as rule A's, with its own HOLD: a "live" at the run's first read stays at log until the key reads something
+        // else (absent / off / log releases it; a bad value does not)
+        let mut cm = pick(&c.c, Mode::Off, self.c);
+        match c.c {
+            Kv::Val(Mode::Live) => { self.u74 = true; if first { self.held_c = true; } if self.held_c { cm = Mode::Log; } }
+            Kv::Bad => {}
+            _ => self.held_c = false,
+        }
+        if first && c.c == Kv::Val(Mode::Live) {
+            out.push((serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": K_C, "err": "held", "kept": "log", "path": path, "dip65": true, "t": now}),
+                format!("  PRESEND LIVE LEDGER MODES dip65: \"{K_C}\" is HELD (present at the first read): \"live\" stays at log until the key reads something else (write \"log\", then \"live\")")));
+        }
+        self.c = cm;
         self.p = rg::Params { fgn_min: pick(&c.fgn, d.fgn_min, self.p.fgn_min), launch_fp: pick(&c.lfp, d.launch_fp, self.p.launch_fp.clone()), mass: pick(&c.mass, d.mass, self.p.mass.clone()) };
         self.tipmap = pick(&c.tipmap, TIPMAP_DEF.to_string(), self.tipmap.clone());
         let now_s = self.state();
@@ -206,7 +231,12 @@ impl Rg65 {
                 if was_a == Mode::Off { " | mints created before now are not covered (cov false: never skipped)" } else { "" }),
         };
         let b = if self.b == Mode::Log { "HOLDFLOOR (rule B) LOG: T2 / re-arm fills and landings with a cascade verdict get small_floor {n, below, would_abort} (2+ of the 0.5..3% non-trigger holders under 90% of their signing bag); no transaction changes" } else { "HOLDFLOOR (rule B) OFF" };
-        let c = if self.c == Mode::Log { "FRESHWHALE (rule C) LOG: re-arm arm records get nohist {would_skip} (r5.wh_dumps == 0)" } else { "FRESHWHALE (rule C) OFF" };
+        // dip74: the live text and the held mark exist only with a "live" value (log / off: dip73's texts)
+        let c = match self.c {
+            Mode::Live => "FRESHWHALE (rule C) LIVE: a re-arm window whose arm verdict nohist.would_skip is true (r5.wh_dumps == 0: its largest remaining holder has no dump history) is NOT armed (skip rearm_nohist); no r5 value = armed; the armed windows' records get nohist as in log".to_string(),
+            Mode::Log => format!("FRESHWHALE (rule C) LOG{}: re-arm arm records get nohist {{would_skip}} (r5.wh_dumps == 0)", if self.held_c { " [live HELD]" } else { "" }),
+            Mode::Off => "FRESHWHALE (rule C) OFF".to_string(),
+        };
         format!("{a} | {b} | {c}")
     }
 
@@ -354,7 +384,24 @@ impl PsLive {
             if live { "no window" } else { "armed as usual" }));
     }
 
-    /// the arm record (a window armed): "fleetra" (rule A on) and "nohist" (rule C log); the verdict kept for the window's fill
+    /// dip74 RULE C LIVE: is this arm one rule C skips now ("rearm_nohist": "live" and the arm verdict nohist.would_skip true, i.e.
+    /// r5.wh_dumps == 0)? False at off / log, without an r5 value, for a holder with dump history. No count
+    pub(super) fn rg65_c_live(&self, r5: Option<&serde_json::Value>) -> bool { self.rg65.c == Mode::Live && r5.and_then(rg::nohist) == Some(true) }
+    /// rule C's live skip (rearm_arm, after rule A, before the window gets an id; counted) -> the skip record's "nohist"
+    pub(super) fn rg65_arm_c(&mut self) -> serde_json::Value {
+        let n = &mut self.rg65.n;
+        n.c_arms += 1; n.c_would += 1; n.c_skipped += 1;
+        serde_json::json!({"would_skip": true, "name": NAME_C, "mode": "live"})
+    }
+    /// rule C's live skip's line
+    pub(super) fn rg65_line_c(&self, mint: &Pk, dump: &psrearm::RDump, r5: Option<&serde_json::Value>) {
+        let t = &dump.tr;
+        let h: String = r5.and_then(|j| j["holder"].as_str()).map_or_else(|| "?".to_string(), |s| s.chars().take(8).collect());
+        self.line(format!("  PRESEND LIVE REARM FRESHWHALE SKIP {} | dump {} {:.1}% slot {} | the largest remaining holder {} has no dump history (r5.wh_dumps 0): rule C live | no window",
+            b58(mint), &b58(&t.user)[..8], t.tok as f64 / pl::SUPPLY * 100.0, t.s, h));
+    }
+
+    /// the arm record (a window armed): "fleetra" (rule A on) and "nohist" (rule C log / live); the verdict kept for the window's fill
     pub(super) fn rg65_arm_rec(&mut self, r: &mut serde_json::Value, id: u64, v: Option<&rg::Verdict>) {
         if let Some(v) = v {
             let mut j = v.json(self.rg65.a.s());
@@ -362,11 +409,13 @@ impl PsLive {
             r["fleetra"] = j.clone();
             self.rg65.keep(id, j);
         }
-        if self.rg65.c == Mode::Log {
+        if self.rg65.c != Mode::Off {
             let nh = rg::nohist(&r["r5"]);
             self.rg65.n.c_arms += 1;
             match nh { Some(true) => self.rg65.n.c_would += 1, None => self.rg65.n.c_none += 1, _ => {} }
             r["nohist"] = serde_json::json!({"would_skip": nh, "name": NAME_C});
+            // dip74: an armed window's record says the rule was live (log: dip73's field)
+            if self.rg65.c == Mode::Live { r["nohist"]["mode"] = "live".into(); }
         }
     }
 
@@ -409,6 +458,8 @@ impl PsLive {
             r.a.s().to_uppercase(), if r.held { " (live HELD)" } else { "" }, r.core.mints(), r.core.wallets(), n.arms, n.would[0], n.would[1], n.would[2], n.skipped[0], n.skipped[1], n.skipped[2],
             n.uncov, n.unjudged, tm, r.b.s().to_uppercase(), n.b_fills, n.b_abort, n.b_lands, n.b_land_abort, r.c.s().to_uppercase(), n.c_arms, n.c_would,
             if r.ctl_errors > 0 { format!(" (control errors {})", r.ctl_errors) } else { String::new() })
+            // dip74: only once a "live" of rule C was read (else dip73's line)
+            + &(if r.u74 { format!(" | DIP74 FRESHWHALE {}{}: skipped live {}", r.c.s().to_uppercase(), if r.held_c { " (live HELD)" } else { "" }, n.c_skipped) } else { String::new() })
     }
 
     /// run_end's part (None until a dip65 key was in the control file)
@@ -418,13 +469,16 @@ impl PsLive {
         let n = &r.n;
         let c = &r.core.c;
         let split = |v: &[u64; 3]| serde_json::json!({"a1": v[0], "a2": v[1], "both": v[2]});
-        Some(serde_json::json!({K_A: r.a.s(), K_B: r.b.s(), K_C: r.c.s(), "held": r.held, "keys": serde_json::Value::Object(r.state().into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
+        let mut fin = serde_json::json!({K_A: r.a.s(), K_B: r.b.s(), K_C: r.c.s(), "held": r.held, "keys": serde_json::Value::Object(r.state().into_iter().map(|(k, v)| (k.to_string(), v)).collect()),
             "a": {"arms": n.arms, "would": split(&n.would), "skipped": split(&n.skipped), "uncovered": n.uncov, "a1_unjudged": n.unjudged, "skip_records": n.skip_recs, "known": r.core.known.len(),
                 "state": {"mints": r.core.mints(), "wallets": r.core.wallets(), "creates": c.creates, "trades": c.trades, "tracked_trades": c.tracked_trades, "first_buys": c.first_buys,
                     "evicted": c.evicted, "refused_creates": c.refused_creates, "ovf_wallets": c.ovf_wallets, "peak_mints": c.peak_mints, "peak_wallets": c.peak_wallets},
                 "tipmap": {"path": r.tipmap, "accounts": r.tips.as_ref().map(|t| t.len()), "loads": r.tip_loads, "errors": r.tip_errs, "err": r.tip_err}},
             "b": {"fills": n.b_fills, "would_abort": n.b_abort, "lands": n.b_lands, "lands_would_abort": n.b_land_abort},
             "c": {"arms": n.c_arms, "would_skip": n.c_would, "no_r5": n.c_none},
-            "ctl_changes": r.ctl_changes, "ctl_errors": r.ctl_errors}))
+            "ctl_changes": r.ctl_changes, "ctl_errors": r.ctl_errors});
+        // dip74: only once a "live" of rule C was read (else dip73's run_end part)
+        if r.u74 { fin["dip74"] = serde_json::json!({"held_c": r.held_c, "c": {"skipped": n.c_skipped}}); }
+        Some(fin)
     }
 }

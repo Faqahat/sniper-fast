@@ -15,8 +15,8 @@
 //                                         rearm_no_holder, rearm_untradeable, rearm_blocked_*); a deterministic draw on the dump's signature
 //                                         (FNV-1a): the same dump is in or out on every replay
 //   "rearm_skip_shadow_per_min": 1..600   absent 30: records per minute at most (every reason; the rest dropped and counted)
-// FULL (every skip written): every FILTER skip: fresh_holders, rearm_fleet_fp (FLEETSHIELD A1 / A2), rearm_blocklist, rearm_holder_loss,
-// rearm_r5, rearm_wh_loss, rearm_m2_unseen, rearm_cap, rearm_cr_*, rearm_s1_*, rearm_toolmark, ... (any reason not SAMPLED).
+// FULL (every skip written): every FILTER skip: fresh_holders, rearm_fleet_fp (FLEETSHIELD A1 / A2), rearm_nohist (dip74: FRESHWHALE
+// live), rearm_blocklist, rearm_holder_loss, rearm_r5, rearm_wh_loss, rearm_m2_unseen, rearm_cap, rearm_cr_*, rearm_s1_*, rearm_toolmark, ... (any reason not SAMPLED).
 // RECORD presend_live_rearm_skip_shadow {why, mint, dump {slot, idx, sig, seller, pct}, lo, hi, drop, k, size, sample, t}; status part
 // " | RA SKIP SHADOW ..."; run_end "dip73_rss". The paper reads the record only with "paper": "on" (no paper: the records only).
 // =====================================================================================================================
@@ -32,7 +32,8 @@ pub const CAP_DEF: u64 = 30;
 pub const SAMPLED: [&str; 3] = ["rearm_age", "rearm_no_holder", "rearm_untradeable"];
 pub const SAMPLED_PREFIX: &str = "rearm_blocked_";
 /// the filter skips the owner named (always full; also covered by the rule above)
-pub const FULL: [&str; 5] = ["fresh_holders", "rearm_fleet_fp", "rearm_blocklist", "rearm_holder_loss", "rearm_r5"];
+/// dip74: + "rearm_nohist" (FRESHWHALE live, rule C): its skipped windows are written in full, so the paper scores what it skips
+pub const FULL: [&str; 6] = ["fresh_holders", "rearm_fleet_fp", "rearm_blocklist", "rearm_holder_loss", "rearm_r5", "rearm_nohist"];
 const CTL_EVERY: Duration = Duration::from_secs(10);
 
 /// the control file's keys (pure: unit-tested). `mode`: Some(true) log, Some(false) off; each Err = refused (the old value stays)
