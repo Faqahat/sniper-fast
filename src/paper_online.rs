@@ -1216,7 +1216,7 @@ mod tests {
         let st = o.poll(&m, true);
         let r = st.iter().find(|s| s.kind == "e5f").map(|s| s.rec.clone()).expect("settled");
         assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["tries"].as_u64()),
-            (Some("paper_window"), Some("e5f"), Some("E5F"), Some("e5f_window"), Some("log"), Some(12 * 4)));
+            (Some("paper_window"), Some("e5f"), Some("E5F"), Some("dry_sender"), Some("log"), Some(12 * 4)));
         assert!(st.iter().all(|s| s.kind != "rearm" && s.kind != "rearm_skip"));
     }
     fn tmodel() -> Model {
