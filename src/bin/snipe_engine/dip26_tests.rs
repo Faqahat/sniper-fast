@@ -1745,3 +1745,7 @@ mod dip61_rearm;
 // dip62f (size_t2 / size_rearm up and down; the re-arm positions' own exit): its own file, a child of this one (it uses these helpers)
 #[path = "dip62f_tests.rs"]
 mod dip62f;
+
+// dip75 (the size tiers "size_t2_tier" / "size_rearm_tier"): its own file, a child of this one (it uses these helpers)
+#[path = "dip75_tier_tests.rs"]
+mod dip75_tier;

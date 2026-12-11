@@ -562,6 +562,14 @@ impl PsLive {
         let b = self.bd.as_ref()?;
         Some(rec_json(b, &b.verdict(mint, slot, self.sh.bd.live_of(true))))
     }
+    /// dip75 size tiers: the exact LIST depth of `mint` at `slot` (= an arm record's botdepth.n). None: the gate off, the organic
+    /// source, no good list
+    pub(super) fn bd_list_depth(&self, mint: &Pk, slot: u64) -> Option<u32> {
+        let b = self.bd.as_ref()?;
+        if b.org.is_some() || !matches!(b.gate, Gate::List { .. }) { return None; }
+        let v = b.verdict(mint, slot, false);
+        v.ok.then_some(v.n)
+    }
     /// a new window's copy (None: the gate off or no good list)
     pub(super) fn bd_snap(&self, mint: &Pk) -> Option<Snap> { self.bd.as_ref().and_then(|b| b.snap(mint)) }
     /// the executed feed's trade: into the book; the mint's armed window's copy when it changed (list: O(1) for an unlisted wallet)

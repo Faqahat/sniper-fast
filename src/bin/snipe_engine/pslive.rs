@@ -403,6 +403,8 @@ pub mod ps73_sell;
 pub mod ps73_rss;
 /// dip75: "tbal_prune": a largest-accounts read clears from the true-balance book what it proves gone (hot key; off | log | on)
 pub mod ps75_prune;
+/// dip75: SIZE TIERS: "size_t2_tier" / "size_rearm_tier" (hot keys; a T2 / re-arm window whose arm passes the tier rule is armed larger)
+pub mod ps75_tier;
 /// dip55 sell flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55SFLAGS: [&str; 3] = ["--sell-tip-lamports", "--sell-tip-mode", "--sell-land-stats"];
 // dip55 MH1 LIVE: the real trade path of the Mayhem rule behind an interlock (nothing of it runs without --presend-live-mh1-live-allow on)
@@ -3191,6 +3193,8 @@ pub struct PsLive {
     rg65: ps65_rg::Rg65,
     /// dip75: "tbal_prune" (the key, its counters)
     pr75: ps75_prune::Pr75,
+    /// dip75: the size tiers (the keys, the windows armed under them, the counters)
+    tr75: ps75_tier::Tr75,
     /// dip67 GRAD-DUMP (nothing while "gd" was never in the control file)
     pub(crate) gd67: gd67::Gd67,
     /// dip68 CROWDEXIT (nothing until a crowdexit key is in the control file)
@@ -3461,7 +3465,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3531,6 +3535,8 @@ impl PsLive {
         p.rss73_start();
         // dip75: "tbal_prune"'s first read (nothing without the key)
         p.pr75_start();
+        // dip75: the size tiers' first read (nothing without their keys)
+        p.tr75_start();
         // dip70 PAPER: its control keys' first read (nothing without "paper": "on"); the writer thread tees its records
         p.pp70_start(false);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
@@ -4217,6 +4223,10 @@ impl PsLive {
         if wide.is_none() { self.par.insert((mint_s.clone(), sig_s.clone(), t.j as i64), (t.s, trig.clone())); }
         // dip41: the wide window's size (T2: the pre-send size)
         let spend = match wide { Some((k, _)) => self.wd.as_ref().map_or(self.cfg.spend, |w| w.size_of(k)), None => self.size_t2_47() };
+        // dip75 SIZE TIER (None without "size_t2_tier": dip74): a T2 trigger whose whale has wh_n >= N ledger positions and whose buy is
+        // >= B SOL takes the tier's size, here, for everything below (its paper43 row, its window, its records)
+        let tier75 = if wide.is_none() { self.tr75_t2(&whale, t.sol) } else { None };
+        let spend = match tier75 { Some((true, s)) => s, _ => spend };
         let launch = launch_of(&t.mint);
         // dip43 A9: the create-slot / young-age gates' control keys ("log": the verdict is kept in would43, the trigger goes on; live: dip42)
         let (cs_hit, ya_hit) = (age_slots == 0 && !self.cfg.create_slot, age_slots < self.cfg.min_age_slots);
@@ -4462,6 +4472,8 @@ impl PsLive {
         self.f47_arm(id);
         // dip62f: a T2 window at a size that is not the start's keeps it (nothing without the "size_t2" key)
         if wide.is_none() { self.f47_t2_size(id, spend); }
+        // dip75: the window's tier verdict, for its fill / realized records and the counters (nothing without "size_t2_tier")
+        self.tr75_arm(id, false, tier75);
         // dip47 FUNDER-CLUSTER log (log only; nothing with it off)
         let _ = self.fu47_event(id, &t.mint, "arm", t.s);
         // dip47 (log only): the window's group at its arm (the first tries' state until the next trade; nothing with the flag off)
@@ -4478,6 +4490,8 @@ impl PsLive {
             "lim0": t.p() * (1.0 - self.cfg.drop), "dry": self.cfg.dry});
         // dip51: the dense front this window paces at (absent when off)
         if let Some((fs, fk)) = self.cfg.d51.front_for(false) { r["front"] = serde_json::json!([fs, fk]); }
+        // dip75 (only with "size_t2_tier"): tier true|false ("spend" above = the window's size)
+        if let Some((tr, _)) = tier75 { r["tier"] = tr.into(); }
         // dip48 fresh-holders skip (log mode / below the threshold): its verdict on the arm record; kept for the fill record
         if let Some(x) = fs48.as_ref() { let j = psctl47::fresh_json(x); r["fresh_skip"] = j.clone(); self.f47.fresh_w.insert(id, j); }
         // dip41: a wide window says so (its values kept for its fill / realized); a T2 arm carries the whale's dumper ledger values
@@ -4602,6 +4616,8 @@ impl PsLive {
         if rearm { rec["kind"] = "rearm".into(); rec["spend"] = spend.into(); }
         // dip62f: a T2 window armed at a size that is not the start's says its size (dipmon reads a fill's "spend")
         else if self.f47.ws.contains_key(&att.w) { rec["spend"] = spend.into(); }
+        // dip75 size tiers (only a window armed while its arm's size key was set): the fill says its tier and its size
+        if let Some(tr) = self.tr75_fill(att.w) { rec["tier"] = tr.into(); rec["spend"] = spend.into(); }
         // dip41: a wide window's fill (its size, the whale's ledger values at the arm)
         if let Some((k, v)) = self.wd_win(att.w) { rec["kind"] = k.key().into(); rec["spend"] = spend.into(); rec[k.field()] = v.json(k); }
         // dip52: a PRE-DL7 window's fill (its size, its holder)
@@ -5265,6 +5281,8 @@ impl PsLive {
                 let mhz = self.mh1_rz(w).or_else(|| self.bt_rz(w)).or_else(|| self.wf1l_rz(w)).or_else(|| self.pf1_rz(w)).or_else(|| self.sch69_rz(w)).or_else(|| self.lc71_rz(w));
                 // dip55: the result into its sell arms' totals (None with the sell stats off)
                 let ssz = self.ss55_rz();
+                // dip75 size tiers: a window armed while its arm's size key was set: its tier on the record, its result counted (None else)
+                let t75 = self.tr75_rz(w);
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut bs = Vec::with_capacity(buys.len());
@@ -5278,6 +5296,8 @@ impl PsLive {
                     if let Some(z) = &ssz { let _ = z.send((pid, pnl)); }
                     if let Some(z) = &rz { z.add(rearm, pnl); }
                     let (mut rec, line) = realized_out(w, pid, &mint, pnl, &buys, &bs, nb, ns, sells.len(), rearm);
+                    // dip75 size tiers (only a window armed under its arm's size key)
+                    if let Some((z, re, tier)) = &t75 { z.add(*re, *tier, pnl); rec["tier"] = (*tier).into(); }
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
@@ -5402,6 +5422,8 @@ impl PsLive {
         if self.rss73.ctl.is_some() { self.rss73_ctl_check(false); }
         // dip75: "tbal_prune"'s key (nothing without the control file)
         if self.pr75.ctl.is_some() { self.pr75_ctl_check(false); }
+        // dip75: the size tiers' keys (nothing without the control file)
+        if self.tr75.ctl.is_some() { self.tr75_ctl_check(false); }
         // dip70 PAPER: its control keys / its thread's slot clock / its drift warnings (nothing without a control file)
         if self.pp70.ctl.is_some() { self.pp70_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
@@ -5914,7 +5936,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -6154,6 +6176,7 @@ impl PsLive {
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
         if let Some(j) = self.rss73_finish() { fin["dip73_rss"] = j; }
         if let Some(j) = self.pr75_finish() { fin["dip75_prune"] = j; }
+        if let Some(j) = self.tr75_finish() { fin["dip75_tier"] = j; }
         // dip70 PAPER: its final settle and per-arm numbers (only once a paper key was in the control file)
         if let Some(j) = self.pp70_finish() { fin["dip70_paper"] = j; }
         if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
@@ -6352,7 +6375,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6402,6 +6425,8 @@ impl PsLive {
         p.rss73_start();
         // dip75: "tbal_prune"'s first read (nothing without the key)
         p.pr75_start();
+        // dip75: the size tiers' first read (nothing without their keys)
+        p.tr75_start();
         // dip70 PAPER: no writer thread here: rec() tees its records (nothing without "paper": "on")
         p.pp70_start(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)

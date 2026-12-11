@@ -475,16 +475,21 @@ impl PsLive {
         let (k, drop, dry) = (self.d61_rearm_k(), self.cfg.drop, self.cfg.dry);
         // the holders when a waiting window arms (the record's "holders" are the check's: the paper's)
         let holders_arm = deferred.map(|_| self.det.holders_at_least(&mint, RE_BIG, &self.user).unwrap_or_default());
+        // dip75 SIZE TIER (None without "size_rearm_tier": dip74): >= M listed bots on the token at the arm's slot -> the tier's size
+        let tier75 = self.tr75_re(&mint, self.rm.as_ref().map_or(0, |r| r.clock));
         self.wid += 1;
         let id = self.wid;
         let Some(rm) = self.rm.as_mut() else { return };
         let (spend, gap) = (rm.cfg.spend, rm.cfg.gap);
+        let spend = match tier75 { Some((true, s)) => s, _ => spend };
         let en_slot = dump.tr.s + RE_WAIT + gap;
         let arm_slot = rm.clock;
         let (vsol, vtok, fr, pos) = rm.cur.get(&mint).copied().unwrap_or((dump.tr.vsol, dump.tr.vtok, dump.tr.fr(), dump.tr.pos()));
         let deferred_ms = deferred.map_or(0.0, |d| d.0);
         rm.wins.insert(id, RWin { mint, dump_slot: dump.tr.s, arm_slot, en_slot, others: 0, qdec: None, stop: None, deferred_ms, n_holders: holders.len() });
         rm.note_id(id);
+        // dip75: a tier window's own size (w_spend: its fill is costed / valued at it)
+        if spend != rm.cfg.spend { rm.ids.insert(id, spend); }
         rm.st.windows += 1;
         if deferred.is_some() { rm.st.deferred_armed += 1; }
         // the window starts at once (the paper's t_arm: no +50 ms)
@@ -501,6 +506,8 @@ impl PsLive {
             spend, rearm: true, ob6, grd: grd_set(&self.det, self.cfg.ann, &mint, &self.user, dump.tr.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&mint), bd: self.bd_snap(&mint), g43: self.g43_set(&mint), p46: None, rfl: self.rf47_snap(&mint), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);
         self.f47_arm(id);
+        // dip75: the window's tier verdict, for its fill / realized records and the counters (nothing without "size_rearm_tier")
+        self.tr75_arm(id, true, tier75);
         let _ = self.fu47_event(id, &mint, "arm", dump.tr.s);
         // dip47 (log only): the re-arm window's group at its arm, on the guard set's slot (nothing with the flag off)
         if self.cfg.grpsign { self.g47_snap(id, &mint, pos, dump.tr.s); }
@@ -520,6 +527,8 @@ impl PsLive {
         // dip51: the dense front this window paces at (absent when off)
         if let Some((fs, fk)) = self.cfg.d51.front_for(true) { r["front"] = serde_json::json!([fs, fk]); }
         if let Some(h) = &holders_arm { r["holders_arm"] = holders_json(h); }
+        // dip75 (only with "size_rearm_tier"): tier true|false ("spend" above = the window's size)
+        if let Some((tr, _)) = tier75 { r["tier"] = tr.into(); }
         let r5_arm = r5.clone();
         if let Some(j) = r5 { r["r5"] = j; }
         // dip65 (only with its keys): rule A's verdict ("fleetra", kept for the window's fill), rule C's flag ("nohist", from r5)
