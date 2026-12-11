@@ -374,6 +374,40 @@ pub fn own_fail_note(sig: &[u8], payer: Option<&[u8]>, slot: u64, index: u64, fe
 /// the recorded failure of `sig` (taken: a second call gets None)
 pub fn own_fail_take(sig: &[u8; 64]) -> Option<OwnFail> { OWN_FAIL.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig) }
 
+/// dip75 E5F TAP (log-only shadow arm "E5F"; OFF until `e5f_watch` hands over at least one signer: then the executed feed's thread makes
+/// one relaxed load + up to E5F_SIGNERS 32-byte compares per executed OK transaction): the BLOCK INDEX of an executed OK transaction
+/// paid by a watched signer, by signature. Such a transaction has no pump event when its program decides not to buy, so no ExecInfo
+/// carries its index. Bounded (the oldest go past E5F_MAX); the probe takes them.
+pub const E5F_SIGNERS: usize = 8;
+pub const E5F_MAX: usize = 8_192;
+static E5F_N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static E5F_KEYS: std::sync::LazyLock<RwLock<Vec<Pk>>> = std::sync::LazyLock::new(Default::default);
+type E5fMap = (rustc_hash::FxHashMap<[u8; 64], u64>, std::collections::VecDeque<[u8; 64]>);
+static E5F_IDX: std::sync::LazyLock<std::sync::Mutex<E5fMap>> = std::sync::LazyLock::new(Default::default);
+/// the watched signers (at most E5F_SIGNERS; an empty list = off again)
+pub fn e5f_watch(signers: &[Pk]) {
+    let v: Vec<Pk> = signers.iter().copied().take(E5F_SIGNERS).collect();
+    let n = v.len();
+    *E5F_KEYS.write().unwrap_or_else(|e| e.into_inner()) = v;
+    E5F_N.store(n, Ordering::Release);
+}
+#[inline]
+pub fn e5f_on() -> bool { E5F_N.load(Ordering::Relaxed) != 0 }
+/// an executed OK transaction (the executed feed's thread): its index kept when its fee payer is a watched signer
+#[inline]
+pub fn e5f_note(sig: &[u8], payer: Option<&[u8]>, index: u64) {
+    if E5F_N.load(Ordering::Relaxed) == 0 { return; }
+    let Some(p) = payer else { return };
+    if !E5F_KEYS.read().unwrap_or_else(|e| e.into_inner()).iter().any(|k| &k[..] == p) { return; }
+    let Ok(s) = <[u8; 64]>::try_from(sig) else { return };
+    let mut g = E5F_IDX.lock().unwrap_or_else(|e| e.into_inner());
+    let (m, order) = &mut *g;
+    if m.insert(s, index).is_none() { order.push_back(s); }
+    while order.len() > E5F_MAX { if let Some(k) = order.pop_front() { m.remove(&k); } }
+}
+/// the recorded index of `sig` (taken: a second call gets None)
+pub fn e5f_take(sig: &[u8; 64]) -> Option<u64> { E5F_IDX.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig) }
+
 /// dip43 A3 TRUE-BALANCE BOOK (snipe_engine --presend-live-tbal on; src/ps43_book.rs): an executed pump tx's post_token_balances (proto tag
 /// 8), by signature: (mint, owner, token account, raw amount) of every non-WSOL entry. OFF until `tbal_on()` (then the executed feed's
 /// thread decodes them for txs with pump events only); bounded like OWN_FAIL (the oldest go past TBAL_MAX); the probe takes them.

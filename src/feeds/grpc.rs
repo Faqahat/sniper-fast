@@ -448,6 +448,10 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
                 m.err.as_ref().map(|e| &e.err[..]).unwrap_or(&[]));
         }
     }
+    // dip75 E5F TAP (off unless the engine's "e5f": "log" key set watched signers: one relaxed load here): an OK tx's block index
+    if ok && crate::feeds::e5f_on() {
+        crate::feeds::e5f_note(&info.signature, pb.message.as_ref().and_then(|x| x.account_keys.first()).map(|k| &k[..]), info.index);
+    }
     // dip49 RIVAL TAP (off unless snipe_engine --presend-live-rival-gate turned it on): a failed tx with a slippage-type error
     if !ok && crate::feeds::RIVAL_TAP.get().is_some() {
         if let (Some(m), Some(msg)) = (&meta, pb.message.as_ref()) {

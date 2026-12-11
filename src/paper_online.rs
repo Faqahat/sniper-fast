@@ -523,6 +523,12 @@ impl Online {
                     if let Some(d) = self.dry.get_mut(ix) { d.shadow = Some((why, sample)); }
                 }
             }
+            // dip75 E5F (log only): the shadow window of the rival-follow arm, written at its close with its final [lo, hi], our limit's
+            // drop, k and size; its own arm "e5f" (name E5F: RA's landing library and exit, borrowed)
+            "e5f_window" => {
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                push(self, "e5f", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "e5f_window", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)
@@ -1190,6 +1196,28 @@ mod tests {
         // a sampled reason keeps its rate on the record (the monitor weights it 1 / sample)
         o.on_rec(&serde_json::json!({"ev": "presend_live_rearm_skip_shadow", "why": "rearm_age", "mint": "M", "lo": 1005, "hi": 1025, "drop": 0.12, "sample": 0.1}));
         assert_eq!(o.dry.last().and_then(|d| d.shadow.clone()), Some(("rearm_age".to_string(), 0.1)));
+    }
+    /// dip75 E5F (log only): the rival-follow shadow window's record -> a dry window of the arm "e5f" (name E5F: our limit (1 - drop) x the
+    /// latest price, the record's k / size, RA's landing library borrowed, the sell one slot after the landing); a window without an
+    /// armed slot (hi < lo) is none; the RA arms get nothing
+    #[test]
+    fn dip75_e5f_window_record() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let m = tmodel();
+        mint_every_slot(&mut o, "M", 1010, 1040);
+        o.on_rec(&serde_json::json!({"ev": "e5f_window", "w": 2, "mint": "M", "mode": "log", "lo": 1021, "hi": 1024, "k": 12, "size": 500_000_000u64, "drop": 0.12, "close": "would_fill"}));
+        assert_eq!(o.dry.len(), 1);
+        let d = &o.dry[0];
+        assert_eq!((d.kind.as_str(), d.lo, d.hi, d.k, d.size, d.lim, d.src, d.open), ("e5f", 1021, 1024, 12, 500_000_000, Lim::Drop(0.12), "e5f_window", false));
+        let a = o.arm("e5f");
+        assert_eq!((a.name, a.group, a.exit.clone(), a.tpsl, a.log_window), ("E5F", "rearm", pa::Exit::TimerSlots { slots: 1 }, None, Some("e5f_window")));
+        o.on_rec(&serde_json::json!({"ev": "e5f_window", "w": 3, "mint": "M", "lo": 1031, "hi": 1030, "k": 12, "size": 500_000_000u64, "drop": 0.12}));
+        assert_eq!(o.dry.len(), 1, "no armed slot: no paper window");
+        let st = o.poll(&m, true);
+        let r = st.iter().find(|s| s.kind == "e5f").map(|s| s.rec.clone()).expect("settled");
+        assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["tries"].as_u64()),
+            (Some("paper_window"), Some("e5f"), Some("E5F"), Some("e5f_window"), Some("log"), Some(12 * 4)));
+        assert!(st.iter().all(|s| s.kind != "rearm" && s.kind != "rearm_skip"));
     }
     fn tmodel() -> Model {
         Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},
