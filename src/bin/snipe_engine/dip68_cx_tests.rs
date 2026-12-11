@@ -17,7 +17,7 @@ use snipe_guard::logic as sgl;
 const S: u64 = 1_000_000_000;
 const USER: Pk = [0x5Au8; 32];
 
-fn ctx(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<Out>) {
+pub(super) fn ctx(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<Out>) {
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-max-fills", "100",
         "--presend-live-fee-budget-sol", "0.1", "--presend-live-size-sol", "0.4", "--presend-live-rearm", "on", "--presend-live-rearm-size-sol", "0.3"].iter().map(|s| s.to_string()).collect();
     a.extend(extra.iter().map(|s| s.to_string()));
@@ -27,12 +27,12 @@ fn ctx(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<Out>) {
     let _ = drain(&orx);
     (p, orx)
 }
-fn drain(orx: &crossbeam_channel::Receiver<Out>) -> (Vec<serde_json::Value>, Vec<String>) {
+pub(super) fn drain(orx: &crossbeam_channel::Receiver<Out>) -> (Vec<serde_json::Value>, Vec<String>) {
     let (mut r, mut l) = (Vec::new(), Vec::new());
     for o in orx.try_iter() { match o { Out::Rec(v) => r.push(v), Out::Line(x) => l.push(x) } }
     (r, l)
 }
-const BOOK: [&str; 5] = ["--presend-live-tbal", "on", "--presend-live-fam-log", "--presend-live-cascade", "on"];
+pub(super) const BOOK: [&str; 5] = ["--presend-live-tbal", "on", "--presend-live-fam-log", "--presend-live-cascade", "on"];
 
 #[test]
 fn dip68_cx_ctl_parse() {
@@ -129,7 +129,7 @@ fn dip68_cx_held_verify_and_modes() {
     assert!(p.cx68.mode == M3::Log && !p.cx68.want_live && l.iter().any(|x| x.contains("--presend-live-guard set")), "{l:?}");
 }
 /// the live tests share the sender's statics
-static CX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub(super) static CX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// the sets: a window's set follows the book (its arm, the trades), the trigger and ours out; a try's set at its signing; the verdicts
 /// at the fill / a later try's landing; live: the sender's floors (real accounts from the book, else the ATA of the mint's program)

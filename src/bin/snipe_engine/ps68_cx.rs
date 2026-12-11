@@ -27,6 +27,13 @@
 //   <= 100; [0.5, 3.0])  "crowdexit_program": base58 (CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ)  "crowdexit_allowlist": base58 | null
 //   (none: our wallet must be compiled into the program)
 // Rule B's small_floor (now HOLDFLOOR) is untouched (its own key, its own field) for the comparison.
+// dip74 (the r129 leak: three re-arm fills with would_abort true, all on tries that carried NO guard, -0.19 SOL: two were the window's
+// first try, signed 2-9 ms before the arm's snapshot arrived, one a window whose snapshot read was rate-limited; ~/sniper-handoff/dip74):
+//   "crowdexit_nosnap": "on" | "off" (absent = off = dip73 byte for byte: the key is not even named in a record). on: a window on a
+//      mint the true-balance book has tracked FROM ITS CREATE gets its live floors WITHOUT waiting for a snapshot of the mint (the
+//      book's band holders from the post balances since the create, their real token accounts): the tries signed before the arm's
+//      snapshot arrives, and every try of a window whose snapshot read failed, carry the guard instead of going out as Lighthouse
+//      tries; such a try's record says crowdexit.nosnap true. A mint first seen after its create still needs the snapshot.
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
@@ -43,6 +50,8 @@ pub const K_BAND: &str = "crowdexit_band";
 pub const K_PROG: &str = "crowdexit_program";
 pub const K_AL: &str = "crowdexit_allowlist";
 pub const KEYS: [&str; 7] = [K_CX, K_K, K_N, K_FLOOR, K_BAND, K_PROG, K_AL];
+/// dip74: live floors without a snapshot of the mint (a mint tracked from its create); absent = off = dip73
+pub const K_NS: &str = "crowdexit_nosnap";
 pub const PROGRAM_DEF: &str = "CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 /// a window's sets kept (the newest at the end), the per-try sets / landing verdicts (bounded)
@@ -51,7 +60,9 @@ const SIG_MAX: usize = 50_000;
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's view
 /// the live set of a window as the SENDER reads it: the guard (holders mode, the CROWDEXIT params) and its floors
-pub struct CxLive { pub g: ps43_guard::G43, pub h: ps43_guard::HSet }
+pub struct CxLive { pub g: ps43_guard::G43, pub h: ps43_guard::HSet,
+    /// dip74: built without a true-balance snapshot of the mint ("crowdexit_nosnap": "on"; false on every set without the key)
+    pub nosnap: bool }
 /// one atomic for the sender while CROWDEXIT is not live (nothing else is read)
 static CX_ON: AtomicBool = AtomicBool::new(false);
 static CX_SETS: Mutex<Option<FxHashMap<u64, Arc<CxLive>>>> = Mutex::new(None);
@@ -82,6 +93,8 @@ pub fn try_json(c: &CxLive, nf: usize, dropped: usize) -> serde_json::Value {
     let mut j = serde_json::json!({"name": NAME, "n_floors": nf, "max_viol": c.g.max_leavers, "set": c.h.n});
     if dropped > 0 { j["dropped"] = dropped.into(); }
     if nf == 0 { j["reason"] = "size".into(); }
+    // dip74: floors from the book alone (no snapshot of the mint yet / at all); never with the key absent
+    if c.nosnap { j["nosnap"] = true.into(); }
     j
 }
 
@@ -90,6 +103,8 @@ pub fn try_json(c: &CxLive, nf: usize, dropped: usize) -> serde_json::Value {
 pub struct Ctl {
     pub mode: Kv<M3>, pub k: Kv<u8>, pub n: Kv<u8>, pub floor: Kv<f64>, pub band: Kv<(f64, f64)>, pub prog: Kv<Pk>, pub al: Kv<Option<Pk>>,
     pub errs: Vec<(&'static str, String)>, pub any: bool,
+    /// dip74 "crowdexit_nosnap"
+    pub nosnap: Kv<bool>,
 }
 type O<'a> = &'a serde_json::Map<String, serde_json::Value>;
 fn kv<T>(o: O, k: &'static str, errs: &mut Vec<(&'static str, String)>, null_ok: bool, f: impl Fn(&serde_json::Value) -> Result<T, String>) -> Kv<T> {
@@ -117,8 +132,9 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
     });
     let prog = kv(o, K_PROG, &mut e, false, pk_of);
     let al = kv(o, K_AL, &mut e, true, |x| if x.is_null() { Ok(None) } else { pk_of(x).map(Some) });
-    let any = KEYS.iter().any(|k| o.get(*k).is_some_and(|x| !x.is_null()));
-    Ok(Ctl { mode, k, n, floor, band, prog, al, errs: e, any })
+    let nosnap = kv(o, K_NS, &mut e, false, |x| match x.as_str() { Some("on") => Ok(true), Some("off") => Ok(false), _ => Err("on | off".to_string()) });
+    let any = KEYS.iter().any(|k| o.get(*k).is_some_and(|x| !x.is_null())) || nosnap != Kv::Absent;
+    Ok(Ctl { mode, k, n, floor, band, prog, al, errs: e, any, nosnap })
 }
 
 /// where live stands
@@ -145,12 +161,14 @@ pub struct Cx68 {
     pub land_v: FxHashMap<[u8; 64], serde_json::Value>,
     pub vres: Arc<Mutex<Option<std::result::Result<String, String>>>>,
     pub n: Cnt68, pub ctl_changes: u64, pub ctl_errors: u64,
+    /// dip74 "crowdexit_nosnap": on; the key was ever in the file (only then it is named in the records / the state)
+    pub nosnap: bool, pub ns_seen: bool,
 }
 impl Default for Cx68 {
     fn default() -> Cx68 {
         Cx68 { ctl: None, used: false, first_done: false, held: false, mode: M3::Off, want_live: false, live: LiveSt::No, p: cxr::Params::default(),
             program: arbx::tx::pk(PROGRAM_DEF), allowlist: None, sets: FxHashMap::default(), sig: FxHashMap::default(), land_v: FxHashMap::default(),
-            vres: Arc::new(Mutex::new(None)), n: Cnt68::default(), ctl_changes: 0, ctl_errors: 0 }
+            vres: Arc::new(Mutex::new(None)), n: Cnt68::default(), ctl_changes: 0, ctl_errors: 0, nosnap: false, ns_seen: false }
     }
 }
 impl Cx68 {
@@ -158,8 +176,11 @@ impl Cx68 {
     pub fn on(&self) -> bool { self.mode != M3::Off }
     pub fn is_live(&self) -> bool { self.live == LiveSt::Live }
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
-        vec![(K_CX, (if self.want_live && self.mode != M3::Off { "live" } else { self.mode.s() }).into()), (K_K, self.p.k.into()), (K_N, self.p.n.into()), (K_FLOOR, self.p.floor.into()),
-            (K_BAND, serde_json::json!([self.p.band.0, self.p.band.1])), (K_PROG, b58(&self.program).into()), (K_AL, self.allowlist.map(|a| b58(&a)).into())]
+        let mut v: Vec<(&'static str, serde_json::Value)> = vec![(K_CX, (if self.want_live && self.mode != M3::Off { "live" } else { self.mode.s() }).into()), (K_K, self.p.k.into()), (K_N, self.p.n.into()), (K_FLOOR, self.p.floor.into()),
+            (K_BAND, serde_json::json!([self.p.band.0, self.p.band.1])), (K_PROG, b58(&self.program).into()), (K_AL, self.allowlist.map(|a| b58(&a)).into())];
+        // dip74: named only once the key was in the file (a run without it: dip73's records)
+        if self.ns_seen { v.push((K_NS, (if self.nosnap { "on" } else { "off" }).into())); }
+        v
     }
     /// the guard of the live sets (holders mode, the CROWDEXIT params)
     pub fn guard(&self) -> ps43_guard::G43 {
@@ -174,8 +195,9 @@ impl Cx68 {
             M3::Off => format!("{NAME} OFF: nothing"),
             m => format!("{NAME} {}{}{}: at each T2 / re-arm try's signing the top {} holders with {}%..{}% of the supply (ours and the trigger out, the dev in), floor {} x the signing bag; at landing would_abort = {} or more below -> fill / landing records get crowdexit {{...}}{} | HOLDFLOOR (rule B, small_floor) untouched",
                 m.s().to_uppercase(), if self.held { " [live HELD]" } else { "" }, self.live_word(), self.p.n, self.p.band.0, self.p.band.1, self.p.floor, self.p.k,
-                if self.want_live { format!(" | live: snipe-guard {} at index 2 (deadline + floors, max_viol {}) instead of Lighthouse on tries whose set can fail{}", b58(&self.program), cxr::max_viol(self.p.k),
-                    self.allowlist.map(|a| format!(", allowlist {}", b58(&a))).unwrap_or_default()) } else { String::new() }),
+                if self.want_live { format!(" | live: snipe-guard {} at index 2 (deadline + floors, max_viol {}) instead of Lighthouse on tries whose set can fail{}{}", b58(&self.program), cxr::max_viol(self.p.k),
+                    self.allowlist.map(|a| format!(", allowlist {}", b58(&a))).unwrap_or_default(),
+                    if self.nosnap { " | crowdexit_nosnap ON: a mint tracked from its create gets its floors without waiting for a snapshot (the tries before the arm's snapshot / of a window whose snapshot read failed carry the guard)" } else { "" }) } else { String::new() }),
         }
     }
 }
@@ -218,7 +240,12 @@ impl PsLive {
             self.cx68.ctl_errors += 1;
             self.cx68_out(false, serde_json::json!({"key": k, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip68: \"{k}\" REFUSED ({e}): the old value stays"));
         }
+        // dip74 "crowdexit_nosnap": named from its first appearance on (before `was`: its change is a record like any key's)
+        if c.nosnap != Kv::Absent { self.cx68.ns_seen = true; }
+        let ns = match c.nosnap { Kv::Absent => false, Kv::Val(b) => b, Kv::Bad => self.cx68.nosnap };
+        let ns_changed = ns != self.cx68.nosnap;
         let was = self.cx68.state();
+        self.cx68.nosnap = ns;
         let x = &mut self.cx68;
         fn pick<T: Clone>(v: &Kv<T>, def: T, old: T) -> T { match v { Kv::Absent => def, Kv::Val(x) => x.clone(), Kv::Bad => old } }
         let d = cxr::Params::default();
@@ -274,6 +301,11 @@ impl PsLive {
             self.cx68_out(true, serde_json::json!({"dip68": obj(&now_s), "was": {"dip68": obj(&was)}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip68: {what} ({path}) | {m}"));
         }
         if self.cx68.live == LiveSt::Verifying { self.cx68_verify(); }
+        // dip74: "crowdexit_nosnap" switched while live: the armed windows' floors follow at once
+        if ns_changed && self.cx68.is_live() {
+            let ids: Vec<(u64, Pk)> = self.cx68.sets.keys().filter_map(|id| self.wins.get(id).map(|w| (*id, w.mint))).collect();
+            for (id, m) in ids { self.cx68_wset(id, &m); }
+        }
     }
 
     /// GOING LIVE: the guard checked by simulation (ps43_guard::verify: fail closed). The answer is taken in the tick
@@ -350,7 +382,11 @@ impl PsLive {
             while q.len() > Q_MAX { q.pop_front(); }
         }
         if self.cx68.is_live() {
-            let live = (b.snap(mint).is_some() && cxr::can_fail(&set, &self.cx68.p)).then(|| {
+            // dip74 "crowdexit_nosnap" (off: a snapshot of the mint is needed, as dip73): a mint the book has tracked from its create
+            // needs none (its holders and their token accounts come from the post balances since the create)
+            let snap = b.snap(mint).is_some();
+            let nosnap = !snap && self.cx68.nosnap && b.create_slot(mint).is_some_and(|s| s > 0);
+            let live = ((snap || nosnap) && cxr::can_fail(&set, &self.cx68.p)).then(|| {
                 let prog = if self.launches.get(mint).is_some_and(|l| !l.is_create_v2) { *arbx::pda::TOKEN_PROGRAM } else { *arbx::pda::TOKEN_2022 };
                 let mut h = ps43_guard::HSet::default();
                 for (w, s) in set.iter().take(ps43_guard::MAXN) {
@@ -360,7 +396,7 @@ impl PsLive {
                 }
                 h.why = ps43_guard::WHY_OK;
                 h.t_snap = arbx::fast::mono_ns();
-                Arc::new(CxLive { g: self.cx68.guard(), h })
+                Arc::new(CxLive { g: self.cx68.guard(), h, nosnap })
             });
             sets_put(id, live);
         }
@@ -467,3 +503,7 @@ impl Att {
 #[cfg(test)]
 #[path = "dip68_cx_tests.rs"]
 mod dip68_cx_tests;
+// dip74: "crowdexit_nosnap" (absent = dip73; on: live floors without a snapshot on a mint tracked from its create)
+#[cfg(test)]
+#[path = "dip74_cx_tests.rs"]
+mod dip74_cx_tests;
