@@ -6650,6 +6650,9 @@ mod dip63_golden_tests;
 #[cfg(test)]
 #[path = "dip65_tests.rs"]
 mod dip65_tests;
+#[cfg(test)]
+#[path = "dip77_golden_tests.rs"]
+mod dip77_golden_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

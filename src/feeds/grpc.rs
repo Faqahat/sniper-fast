@@ -428,6 +428,35 @@ pub fn hm1_tx(slot: u64, idx: u64, t: u64, ok: bool, m: &PbMeta, pb: &PbTransact
     Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: None, trades: Vec::new(), creates: Vec::new(), mayhem: false, tb: Vec::new(), sol_up: Vec::new(), light, keys: all })
 }
 
+/// dip77 LWR3: one executed OK pump tx as the study's tape held it (collect.py + xa.cpp; src/lwr3.rs decode): its first 12 "Program data:"
+/// payloads, its changed token accounts (the pre balances' accounts first, then post-only ones; pre != post), its fee, its CU price (a v1
+/// tx: none, as getBlock's JSON shows no ComputeBudget price), the positive SOL deltas of the collector's tip accounts (the preload's
+/// tipmap, or a base58 key starting with "noz"). Pure: unit-tested
+pub fn lw3_tx(m: &PbMeta, pb: &PbTransaction, tx: Option<&Tx>, lw: &[Vec<u8>], lr: &[Vec<u8>]) -> crate::lwr3::LwTx {
+    let ev: Vec<&str> = m.log_messages.iter().filter_map(|l| l.strip_prefix("Program data: ")).map(|s| s.trim()).take(crate::lwr3::MAX_EV).collect();
+    let amt = |b: &PbTokenBalance| b.ui_token_amount.as_ref().and_then(|u| u.amount.parse::<u64>().ok()).unwrap_or(0);
+    let mut tb: Vec<(u32, Option<(Pk, Pk)>, u64, u64)> = Vec::with_capacity(m.pre_token_balances.len() + 2);
+    for b in &m.pre_token_balances { tb.push((b.account_index, hash32(&b.mint).zip(hash32(&b.owner)), amt(b), 0)); }
+    for b in &m.post_token_balances {
+        if let Some(r) = tb.iter_mut().find(|r| r.0 == b.account_index) { r.3 = amt(b); continue; }
+        tb.push((b.account_index, hash32(&b.mint).zip(hash32(&b.owner)), 0, amt(b)));
+    }
+    let tb: Vec<(Pk, Pk, u64, u64)> = tb.into_iter().filter(|r| r.2 != r.3).filter_map(|r| r.1.map(|(mi, ow)| (mi, ow, r.2, r.3))).collect();
+    let keys: &[Vec<u8>] = pb.message.as_ref().map_or(&[], |x| &x.account_keys[..]);
+    let n = m.pre_balances.len().min(m.post_balances.len()).min(keys.len() + lw.len() + lr.len());
+    let tips = crate::feeds::lw3_tips();
+    let mut tip = 0u64;
+    for j in 0..n {
+        let (a, b) = (m.pre_balances[j], m.post_balances[j]);
+        if b <= a { continue; }
+        let k = keys.get(j).or_else(|| lw.get(j.wrapping_sub(keys.len()))).or_else(|| lr.get(j.wrapping_sub(keys.len() + lw.len())));
+        let Some(k) = k.and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok()) else { continue };
+        if tips.as_ref().is_some_and(|t| t.contains(&k)) || bs58::encode(k).into_string().starts_with("noz") { tip += b - a; }
+    }
+    let cup = tx.and_then(|t| if t.v1 { None } else { t.cu_price_micro });
+    crate::lwr3::decode(&ev, &tb, m.fee, cup, tip)
+}
+
 /// One executed transaction from a transaction stream: its exec.jsonl v2 record (src/rec/exec.rs, built and written on
 /// the recorder's chain writer; once per (signature, slot): `recent`) and the item to forward. `roles`: the watched
 /// accounts (exec `watched`, `pools`)
@@ -473,6 +502,8 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
         let mayhem = !creates.is_empty() && crate::dip::logs_have_mayhem(&m.log_messages);
         // dip43 A3 (off unless snipe_engine --presend-live-tbal on): the tx's post token balances for the true-balance book (side channel)
         if crate::feeds::TBAL_ON.get().is_some() { crate::feeds::tbal_note(&info.signature, tok_bals(m, &pb, &lw, &lr)); }
+        // dip77 LWR3 TAP (off unless the engine's "lwr3" key turned it on: one relaxed load): the tx's extras for the LWR3 book (side channel)
+        if !trades.is_empty() && crate::feeds::lw3_is_on() { crate::feeds::lw3_note(&info.signature, lw3_tx(m, &pb, tx.as_ref(), &lw, &lr)); }
         // dip68 MC1 (off unless MC1 turned it on): a create's name / uri / the tx's first instruction name, by mint (side channel)
         if !creates.is_empty() && crate::feeds::CMETA_ON.get().is_some() { crate::feeds::cmeta_note_logs(&m.log_messages); }
         Some(Arc::new(crate::feeds::ExecInfo { index: info.index, fee: m.fee, ok, trades, creates, mayhem }))
@@ -800,6 +831,48 @@ pub async fn accounts_once(url: &str, token: Option<&str>, mut list: tokio::sync
 
 #[cfg(test)]
 mod tests {
+    /// dip77 LWR3 TAP: the extras as the collector + xa.cpp take them: the first 12 "Program data" payloads, the changed token accounts in
+    /// the collector's order (the user's balance after the tx), the tips (the preload's accounts + base58 "noz.."), the CU price (v0 only)
+    #[test]
+    fn dip77_lw3_tx_as_the_collector() {
+        let (mint, user, cr) = ([5u8; 32], [6u8; 32], [6u8; 32]);
+        let mut raw = vec![0u8; 266];
+        raw[..8].copy_from_slice(&crate::lwr3::TRADE_DISC);
+        raw[8..40].copy_from_slice(&mint);
+        raw[40..48].copy_from_slice(&300_000_000u64.to_le_bytes());
+        raw[56] = 1;
+        raw[57..89].copy_from_slice(&user);
+        raw[97..105].copy_from_slice(&40_000_000_000u64.to_le_bytes());
+        raw[105..113].copy_from_slice(&800_000_000_000_000u64.to_le_bytes());
+        raw[161..169].copy_from_slice(&95u64.to_le_bytes());
+        raw[169..177].copy_from_slice(&2_850_000u64.to_le_bytes());
+        raw[177..209].copy_from_slice(&cr);
+        raw[209..217].copy_from_slice(&30u64.to_le_bytes());
+        raw[217..225].copy_from_slice(&900_000u64.to_le_bytes());
+        use base64::Engine as _;
+        let line = format!("Program data: {}", base64::engine::general_purpose::STANDARD.encode(&raw));
+        let mut logs = vec!["Program log: Instruction: Buy".to_string()];
+        for _ in 0..13 { logs.push(line.clone()); }
+        let (b58m, b58u) = (bs58::encode(mint).into_string(), bs58::encode(user).into_string());
+        let tbal = |i: u32, m: &str, o: &str, a: &str| PbTokenBalance { account_index: i, mint: m.into(), owner: o.into(), ui_token_amount: Some(PbUiAmount { decimals: 6, amount: a.into() }), program_id: String::new() };
+        let noz: Pk = <[u8; 32]>::try_from(bs58::decode(format!("noz{}", "2".repeat(40))).into_vec().unwrap()).unwrap();
+        assert!(bs58::encode(noz).into_string().starts_with("noz"));
+        let tipk: Pk = [8u8; 32];
+        let m = PbMeta { fee: 15_000, log_messages: logs, pre_token_balances: vec![tbal(3, &b58m, &b58u, "100")], post_token_balances: vec![tbal(3, &b58m, &b58u, "7100"), tbal(4, &b58m, &b58u, "9")],
+            pre_balances: vec![10_000_000, 0, 50, 0, 0], post_balances: vec![9_000_000, 1_000, 70, 0, 0], ..Default::default() };
+        // keys: payer, the tip account, a "noz" account (a positive delta of 20), two token accounts
+        let pb = PbTransaction { signatures: vec![], message: Some(PbMessage { account_keys: vec![vec![1u8; 32], tipk.to_vec(), noz.to_vec(), vec![11u8; 32], vec![12u8; 32]], ..Default::default() }) };
+        crate::feeds::lw3_on(vec![tipk]);
+        let mut t = crate::tx::Tx::default();
+        t.cu_price_micro = Some(1234);
+        let x = lw3_tx(&m, &pb, Some(&t), &[], &[]);
+        assert_eq!((x.fee, x.cup, x.tip, x.nev, x.rows.len()), (15_000, Some(1234), 1_000 + 20, 12, 12), "12 payloads; tips = the tip account + the noz account");
+        let r = x.rows[0];
+        assert_eq!((r.qa, r.buy, r.creator, r.vsol, r.vtok, r.ubal, r.fbps, r.cbps), (300_000_000 + 2_850_000 + 900_000, true, true, 40_000_000_000, 800_000_000_000_000, Some(7100), 95, 30));
+        t.v1 = true;
+        assert_eq!(lw3_tx(&m, &pb, Some(&t), &[], &[]).cup, None, "a v1 tx: no ComputeBudget price on the tape");
+    }
+
     /// 11-10 fix (r76): an account closed in the tx (pre balance, no post balance) is booked at 0; accounts still open keep their post amount
     #[test]
     fn tok_bals_books_closed_accounts_at_zero() {

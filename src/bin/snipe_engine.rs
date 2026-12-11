@@ -5895,7 +5895,7 @@ fn spawn_realized_x(rpc: rpc::Rpc, mint: Pk, buy_sig: String, sells: Vec<(String
         let run = ACCT.realized.fetch_add(pnl, Ordering::SeqCst) + pnl;
         // dip62r: a hot live regular position's result also goes to its own budget (one load and "" for every other position)
         // dip62s: an LR1 position's result goes to its own budget too (one more load and "" for every other position)
-        let tag = if dipmode::reg_rz_hook(&mint, pnl, src) { " [reg]" } else if dipmode::lr1_rz_hook(&mint, pnl, src) { " [lr1]" } else { "" };
+        let tag = if dipmode::reg_rz_hook(&mint, pnl, src) { " [reg]" } else if dipmode::lr1_rz_hook(&mint, pnl, src) { " [lr1]" } else if dipmode::lwr3_rz_hook(&mint, pnl, src) { " [lwr3]" } else { "" };
         eprintln!("  REALIZED mint={} pnl={:+.6} SOL source={src} run_realized={:+.6} SOL{tag}", b58(&mint), pnl as f64 / 1e9, run as f64 / 1e9);
         if let Some((cost_est, hold_s, dec, buy_tips, fee_est)) = info {
             {

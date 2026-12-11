@@ -58,6 +58,9 @@ pub mod dx1;
 pub mod lr1;
 // dip63: one generic tree-ensemble evaluator over a slice (PF1's; LR1 / DX1 / HM1 keep their own)
 pub mod gbt;
+// dip77 LWR3 (launchwatch reactive arm R3): the study's tape rows, events, 93 inputs, wallet ledger, the frozen model's trigger (pure;
+// the engine wrapper is src/bin/snipe_engine/lwr3ctl.rs)
+pub mod lwr3;
 // dip63 PF1 (payer, first dump): the model file, the payer table, the live counts, the create facts, the decision, the window, the paper
 // (pure; the engine wrapper is src/bin/snipe_engine/ps63_pf1.rs + pf1ctl.rs, the replay src/bin/pf1_replay.rs)
 pub mod pf1;

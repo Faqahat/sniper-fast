@@ -433,6 +433,38 @@ pub fn tbal_take(sig: &[u8; 64]) -> Option<Vec<TokBal>> {
     TBAL.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig)
 }
 
+/// dip77 LWR3 TAP (off unless snipe_engine's "lwr3" key turned it on: one relaxed load per executed pump tx): the tx's extras the study's
+/// tape had and the executed feed's ExecInfo does not (src/lwr3.rs LwTx: the first 12 "Program data" payloads' SOL-curve rows with the
+/// TradeEvent's creator / fees / the user's token balance after the tx, nev, the CU price, the tips to the collector's tip accounts), by
+/// signature; the main loop takes them at the tx (bounded, as TBAL)
+pub static LW3_ON: AtomicBool = AtomicBool::new(false);
+static LW3_TIPS: RwLock<Option<Arc<HashSet<Pk>>>> = RwLock::new(None);
+type Lw3Map = (rustc_hash::FxHashMap<[u8; 64], crate::lwr3::LwTx>, std::collections::VecDeque<[u8; 64]>);
+static LW3: std::sync::LazyLock<std::sync::Mutex<Lw3Map>> = std::sync::LazyLock::new(Default::default);
+pub const LW3_MAX: usize = 20_000;
+/// turn the tap on; a non-empty list replaces the tip accounts (the preload's: the collector's tipmap)
+pub fn lw3_on(tips: Vec<Pk>) {
+    if !tips.is_empty() { *LW3_TIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tips.into_iter().collect())); }
+    LW3_ON.store(true, Ordering::SeqCst);
+}
+#[inline]
+pub fn lw3_is_on() -> bool { LW3_ON.load(Ordering::Relaxed) }
+/// the tip accounts in force (None: none yet)
+pub fn lw3_tips() -> Option<Arc<HashSet<Pk>>> { LW3_TIPS.read().unwrap_or_else(|e| e.into_inner()).clone() }
+/// the feed's side: one executed OK pump tx's extras
+pub fn lw3_note(sig: &[u8], v: crate::lwr3::LwTx) {
+    let Ok(s) = <[u8; 64]>::try_from(sig) else { return };
+    let mut g = LW3.lock().unwrap_or_else(|e| e.into_inner());
+    let (m, order) = &mut *g;
+    if m.insert(s, v).is_none() { order.push_back(s); }
+    while order.len() > LW3_MAX { if let Some(k) = order.pop_front() { m.remove(&k); } }
+}
+/// the extras of `sig` (taken)
+pub fn lw3_take(sig: &[u8; 64]) -> Option<crate::lwr3::LwTx> {
+    if !lw3_is_on() { return None; }
+    LW3.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig)
+}
+
 /// dip68 MC1 (off unless snipe_engine's MC1 turned it on: one load per executed create tx): each create's name / uri (its CreateEvent) and the
 /// tx's first "Program log: Instruction: X" name (the collector's ixn[0]: the study's "route"), by mint; the main loop takes them at the create
 pub static CMETA_ON: std::sync::OnceLock<()> = std::sync::OnceLock::new();
