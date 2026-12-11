@@ -955,20 +955,39 @@ pub fn stall_round(w: &mut st::Watch, p: Option<&mut PsLive>, log: &DipLog, now_
 pub struct LargestReq { pub w: u64, pub mint: Pk, pub curve: Pk, pub at: Instant }
 /// its answer: (context slot of the accounts read, (owner, token account, amount) per listed account) or the error
 #[derive(Clone, Debug)]
-pub struct LargestRes { pub req: LargestReq, pub read: std::result::Result<(u64, Vec<(Pk, Pk, u64)>), String>, pub ms: f64 }
+pub struct LargestRes { pub req: LargestReq, pub read: std::result::Result<(u64, Vec<(Pk, Pk, u64)>), String>, pub ms: f64,
+    /// dip75: the LIST itself (the first call): its own context slot, how many accounts it listed, the smallest listed amount, the
+    /// listed addresses (None: no list, or one of its amounts did not parse). Read only by "tbal_prune" (ps75_prune.rs)
+    pub top: Option<arbx::ps43_book::TopList> }
 /// reads in flight (each one its own task; a busy arm writes a record and is skipped, never queued)
 pub static LARGEST_INFLIGHT: AtomicU64 = AtomicU64::new(0);
 pub const LARGEST_MAX: u64 = 6;
 pub const LARGEST_TIMEOUT: Duration = Duration::from_millis(2500);
 
-/// the read: the mint's 20 largest token accounts, then their owner + amount in one getMultipleAccounts (closed ones: absent / null)
-pub async fn largest_read(rpc: &rpc::Rpc, mint: &Pk) -> std::result::Result<(u64, Vec<(Pk, Pk, u64)>), String> {
+/// dip75: the list's own facts from getTokenLargestAccounts' answer (pure: unit-tested): its context slot, the accounts it lists, the
+/// smallest listed amount, the addresses. None: no context slot, an entry without an address / a raw amount (never guessed)
+pub fn top_of(v: &serde_json::Value) -> Option<arbx::ps43_book::TopList> {
+    let slot = v["context"]["slot"].as_u64()?;
+    let list = v["value"].as_array()?;
+    let mut t = arbx::ps43_book::TopList { slot, n: list.len(), min: u64::MAX, accts: Vec::with_capacity(list.len()) };
+    for a in list {
+        t.accts.push(bs58::decode(a["address"].as_str()?).into_vec().ok().and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())?);
+        t.min = t.min.min(a["amount"].as_str()?.parse::<u64>().ok()?);
+    }
+    if list.is_empty() { t.min = 0; }
+    Some(t)
+}
+
+/// the read: the mint's 20 largest token accounts, then their owner + amount in one getMultipleAccounts (closed ones: absent / null).
+/// dip75: + the list's own facts (the second element; the first is dip74's answer exactly)
+pub async fn largest_read(rpc: &rpc::Rpc, mint: &Pk) -> (std::result::Result<(u64, Vec<(Pk, Pk, u64)>), String>, Option<arbx::ps43_book::TopList>) {
     let run = async {
         let b = rpc::Bounds::fetch(LARGEST_TIMEOUT, 1);
         let v = rpc.call_bounded("getTokenLargestAccounts", serde_json::json!([b58(mint), {"commitment": "processed"}]), b).await.map_err(|e| rpc::scrub(&e.msg))?.value;
         let list = v["value"].as_array().ok_or("largest: no value list")?;
+        let top = top_of(&v);
         let accs: Vec<String> = list.iter().filter_map(|a| a["address"].as_str().map(String::from)).collect();
-        if accs.is_empty() { return Ok((v["context"]["slot"].as_u64().unwrap_or(0), vec![])); }
+        if accs.is_empty() { return Ok(((v["context"]["slot"].as_u64().unwrap_or(0), vec![]), top)); }
         let b = rpc::Bounds::fetch(LARGEST_TIMEOUT, 1);
         let m = rpc.call_bounded("getMultipleAccounts", serde_json::json!([accs, {"encoding": "base64", "commitment": "processed", "dataSlice": {"offset": 32, "length": 40}}]), b)
             .await.map_err(|e| rpc::scrub(&e.msg))?.value;
@@ -982,9 +1001,13 @@ pub async fn largest_read(rpc: &rpc::Rpc, mint: &Pk) -> std::result::Result<(u64
             let Ok(d) = base64::engine::general_purpose::STANDARD.decode(s) else { continue };
             if let Some((owner, amount)) = pslog35::acct_parse(&d, true) { out.push((owner, acct, amount)); }
         }
-        Ok((slot, out))
+        Ok::<_, String>(((slot, out), top))
     };
-    match tokio::time::timeout(LARGEST_TIMEOUT, run).await { Ok(r) => r, Err(_) => Err(format!("timeout {} ms", LARGEST_TIMEOUT.as_millis())) }
+    match tokio::time::timeout(LARGEST_TIMEOUT, run).await {
+        Ok(Ok((r, top))) => (Ok(r), top),
+        Ok(Err(e)) => (Err(e), None),
+        Err(_) => (Err(format!("timeout {} ms", LARGEST_TIMEOUT.as_millis())), None),
+    }
 }
 
 impl PsLive {
@@ -1007,7 +1030,11 @@ impl PsLive {
             Ok((slot, hold)) => {
                 rec["slot"] = (*slot).into();
                 rec["n"] = hold.len().into();
+                // dip75 "tbal_prune" (None with the key absent / off: nothing is computed): what this read proves gone, planned on the
+                // book as it is; counted (and with "on" cleared) right after the read's own snapshot, BEFORE the sets below are rebuilt
+                let plan = self.pr75_plan(&q.mint, r.top.as_ref(), hold);
                 if let Some(b) = self.d43.book.as_mut() { b.snapshot_top(q.mint, q.curve, hold, *slot, arbx::fast::mono_ns()); }
+                if let Some(p) = plan { rec["prune"] = self.pr75_done(&q.mint, r.top.as_ref(), hold, p); }
                 if self.cfg.c43.cascade { if let Some(&id) = self.armed.get(&q.mint) { self.wset43(id, &q.mint); } }
                 self.g43_refresh(&q.mint);
                 self.cx68_mint(&q.mint);

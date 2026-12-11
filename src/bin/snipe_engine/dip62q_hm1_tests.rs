@@ -15,7 +15,7 @@ fn asked(c: &mut Ctx, m: &Pk) -> usize { let n = c.cmds.iter().filter(|x| matche
 /// the read's answer: (owner, amount) per listed account (each owner's test account)
 fn answer(c: &mut Ctx, tk: &Tk, read: Vec<(Pk, u64)>) {
     let req = ps43::LargestReq { w: 0, mint: tk.mint, curve: tk.launch.bonding_curve, at: Instant::now() };
-    c.p.largest_done(ps43::LargestRes { req, read: Ok((1, read.into_iter().map(|(o, a)| (o, tacct(&o, &tk.mint), a)).collect())), ms: 5.0 }); c.pump();
+    c.p.largest_done(ps43::LargestRes { req, read: Ok((1, read.into_iter().map(|(o, a)| (o, tacct(&o, &tk.mint), a)).collect())), ms: 5.0, top: None }); c.pump();
 }
 fn go(c: &Ctx, tk: &Tk) -> Vec<serde_json::Value> { c.ev("presend_live_hm1_go").into_iter().filter(|g| g["mint"] == b58(&tk.mint)).collect() }
 fn read_ctx(hf: &str) -> Ctx {
@@ -123,7 +123,7 @@ fn dip62q_hm1_missing_and_fallback() {
     let (t6, _) = htoken(&mut c, 6, 6000, w(0x66));
     c.clock(6011);
     let req = ps43::LargestReq { w: 0, mint: t6.mint, curve: t6.launch.bonding_curve, at: Instant::now() };
-    c.p.largest_done(ps43::LargestRes { req, read: Err("rpc 429".into()), ms: 7.0 }); c.pump();
+    c.p.largest_done(ps43::LargestRes { req, read: Err("rpc 429".into()), ms: 7.0, top: None }); c.pump();
     c.clock(6012);
     assert_eq!((go(&c, &t6)[0]["live_skip"].as_str(), go(&c, &t6)[0]["read_class"].as_str()), (Some("hm1_read_error"), Some("error")));
 

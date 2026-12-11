@@ -1053,7 +1053,7 @@ fn dip62o_hm1_read_at_arm() {
     let asked = |c: &mut Ctx, m: &Pk| { let n = c.cmds.iter().filter(|x| matches!(x, Cmd::Largest(q) if q.mint == *m)).count(); c.cmds.clear(); n };
     let answer = |c: &mut Ctx, tk: &Tk, read: std::result::Result<Vec<(Pk, u64)>, String>, ms: f64| {
         let req = ps43::LargestReq { w: 0, mint: tk.mint, curve: tk.launch.bonding_curve, at: Instant::now() };
-        c.p.largest_done(ps43::LargestRes { req, read: read.map(|v| (1, v.into_iter().map(|(o, a)| (o, tacct(&o, &tk.mint), a)).collect())), ms }); c.pump();
+        c.p.largest_done(ps43::LargestRes { req, read: read.map(|v| (1, v.into_iter().map(|(o, a)| (o, tacct(&o, &tk.mint), a)).collect())), ms, top: None }); c.pump();
     };
     let go = |c: &Ctx, tk: &Tk| c.ev("presend_live_hm1_go").into_iter().filter(|g| g["mint"] == b58(&tk.mint)).collect::<Vec<_>>();
     let rd = |c: &Ctx, tk: &Tk| c.ev("presend_live_hm1_read").into_iter().rfind(|g| g["mint"] == b58(&tk.mint)).unwrap();
