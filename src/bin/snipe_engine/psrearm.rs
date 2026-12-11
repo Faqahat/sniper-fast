@@ -443,9 +443,12 @@ impl PsLive {
         }
         // dip65 RULE A (only with "rearm_fleetra" log / live; decided last, before the window gets an id): the verdict on the state now;
         // live and A1 or A2 -> the window is not armed (presend_live_skip "rearm_fleet_fp" + its line); log -> a would-skip line only
+        // dip74 RULE C LIVE ("rearm_nohist": "live"; false at off / log: dip73's path): the arm verdict nohist.would_skip (r5.wh_dumps == 0)
+        let c74 = self.rg65_c_live(r5.as_ref());
         let ra65 = self.rg65_arm(&mint, &dump.tr.user);
         if let Some((v, live)) = &ra65 {
-            if v.would_skip() { self.rg65_line(if *live { None } else { Some(self.wid + 1) }, &mint, &dump, v, *live); }
+            // (rule A's log would-skip line says "armed as usual": not written for a window rule C skips below)
+            if v.would_skip() && (*live || !c74) { self.rg65_line(if *live { None } else { Some(self.wid + 1) }, &mint, &dump, v, *live); }
             if *live {
                 let slot = self.rm.as_ref().map_or(0, |r| r.clock);
                 let mut ex = serde_json::json!({"check_slot": chk_slot, "arm_slot": slot, "en_slot": dump.tr.s + RE_WAIT + self.rm.as_ref().map_or(0, |r| r.cfg.gap),
@@ -454,6 +457,19 @@ impl PsLive {
                 self.rearm_skip(super::ps65_rg::WHY_A, &mint, &dump, ex);
                 return;
             }
+        }
+        // dip74 RULE C LIVE (decided after rule A, before the window gets an id, exactly as rule A's live path): the window is NOT armed:
+        // presend_live_skip "rearm_nohist" {nohist, r5, rule A's arm verdict when it is on} + its line; no try is sent for that window
+        if c74 {
+            let nh = self.rg65_arm_c();
+            self.rg65_line_c(&mint, &dump, r5.as_ref());
+            let slot = self.rm.as_ref().map_or(0, |r| r.clock);
+            let mut ex = serde_json::json!({"check_slot": chk_slot, "arm_slot": slot, "en_slot": dump.tr.s + RE_WAIT + self.rm.as_ref().map_or(0, |r| r.cfg.gap),
+                "holders": holders_json(&holders), "deferred": deferred.map(|d| d.1), "deferred_ms": deferred.map_or(0.0, |d| d.0), "nohist": nh});
+            if let Some((v, _)) = &ra65 { let mut j = v.json(self.rg65.a.s()); j["name"] = super::ps65_rg::NAME_A.into(); ex["fleetra"] = j; }
+            if let Some(j) = &r5 { ex["r5"] = j.clone(); }
+            self.rearm_skip(super::ps65_rg::WHY_C, &mint, &dump, ex);
+            return;
         }
         // dip61: the re-arm's own k ("rearm_k" not set: the run's, as before)
         let (k, drop, dry) = (self.d61_rearm_k(), self.cfg.drop, self.cfg.dry);

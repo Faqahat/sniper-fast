@@ -416,7 +416,8 @@ impl PsLive {
         if let Some(j) = self.cx68.land_v.remove(sig) {
             self.cx68.n.lands += 1;
             if j["would_abort"] == true { self.cx68.n.lands_abort += 1; }
-            if r.get("guard_abort").is_some_and(|g| g["kind"] == "floors") { self.cx68.n.guard_aborts += 1; }
+            // dip74: not a failure at HOLDFLOOR's floors (guard_abort.by; absent on every try without rule B live)
+            if r.get("guard_abort").is_some_and(|g| g["kind"] == "floors" && g.get("by").is_none()) { self.cx68.n.guard_aborts += 1; }
             r["crowdexit"] = j;
         }
         self.cx68.sig.remove(sig);

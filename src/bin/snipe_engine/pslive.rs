@@ -401,6 +401,8 @@ pub mod ps55_sell;
 pub mod ps73_sell;
 /// dip73 part 4: the RA skip shadow (log only; hot key rearm_skip_shadow)
 pub mod ps73_rss;
+/// dip74: HOLDFLOOR (rule B, "small_floor") LIVE on chain in the re-arm tries (our snipe-guard; no program change)
+pub mod ps74_hf;
 /// dip55 sell flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55SFLAGS: [&str; 3] = ["--sell-tip-lamports", "--sell-tip-mode", "--sell-land-stats"];
 // dip55 MH1 LIVE: the real trade path of the Mayhem rule behind an interlock (nothing of it runs without --presend-live-mh1-live-allow on)
@@ -2060,6 +2062,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip68 CROWDEXIT live: a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors (None: today's try, one atomic)
             let cx68 = if sc.cfg.g43.is_none() && probe.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps68_cx::live_set(w.id) } else { None };
             let nofloors = nofloors && cx68.is_none();
+            // dip74 HOLDFLOOR live: a RE-ARM try whose rule B set can fail carries its floors on chain (None: rule B not live, a T2 / any
+            // other window, no set that can fail: one relaxed load, the try below is dip73's)
+            let hf74 = if w.rearm && sc.cfg.g43.is_none() && probe.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps74_hf::live_set(w.id) } else { None };
+            let mut ht74 = ps74_hf::HfTry::default();
             let gt = if let Some(l) = &lc71 {
                 // dip71: an LC try = OUR snipe-guard ASSERT (deadline + one 1-token floor per leader, max_viol n - 1) at index 2, no band
                 ps43_guard::try_ixs_k46(Some(&l.g), w.id, false, false, &l.h, t0, sc.user, deadline, bh, None, |d| guard_ix_enc(sc.guard, d), |gix| {
@@ -2067,6 +2073,15 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     speed16::add_ll(&mut ixs, speed16::loaded_limit());
                     (ixs, roles)
                 })
+            } else if let Some(h) = &hf74 {
+                // dip74: rule B's floors = the guard instruction (no CROWDEXIT guard on this try) or a second ASSERT behind CROWDEXIT's
+                let (gt, t) = ps74_hf::try_ixs(cx68.as_deref(), h, true, w.id, t0, sc.user, deadline, bh, |d| guard_ix_enc(sc.guard, d), |gix| {
+                    let (mut ixs, roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
+                    speed16::add_ll(&mut ixs, speed16::loaded_limit());
+                    (ixs, roles)
+                });
+                ht74 = t;
+                gt
             } else {
             ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), t0, sc.user, deadline, bh, band_live, |d| guard_ix_enc(sc.guard, d), |gix| {
                 let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
@@ -2099,6 +2114,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if cx68.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
             // dip71: an LC try's guard failure (no leader holds: "floors") is decoded at its landing too
             if lc71.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
+            // dip74: a HOLDFLOOR try's guard failure too; what it carried of rule B, for its landing
+            if hf74.is_some() { if gt.used { ps43_guard::sg_l_note(&sig); } ps74_hf::note_try(&sig, &ht74); }
             let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
             let tag = pl::PS_TAG | seq;
             let t_send = arbx::feeds::clock::now_ns();
@@ -2181,6 +2198,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             }
             // dip68 CROWDEXIT live: the guard this try carried (nothing for any other try)
             if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
+            // dip74 HOLDFLOOR live: what this re-arm try carried of rule B (nothing for any other try)
+            if let Some(h) = &hf74 { rec["holdfloor"] = ps74_hf::try_json(h, &ht74); }
             // dip46: a real try that bypassed A/B'd filters says which; a PROBE's record is presend_live_probe (the real try's limit and min_out kept)
             if ab46 != 0 { rec["ab46"] = psprobe46::ab_names(ab46).into(); }
             // dip63: a base A/B cell's try (nothing for every other try)
@@ -3747,8 +3766,12 @@ impl PsLive {
         self.land_note43(&a.tx.sig, &att.mint, &res);
         // dip68 CROWDEXIT: a later try failing ata_exists (live: a try the guard aborted) gets its own set's verdict at its position
         if self.cx68.on() { self.cx68_land_note(&a.tx.sig, &att.mint, &res, &err); }
+        // dip74 HOLDFLOOR live: a try that failed AT rule B's floors gets its own set's verdict at its position (nothing for any other try)
+        self.hf74_land_note(&a.tx.sig, &att, &err);
         // dip43 C2: a snipe-guard try's failure at the guard, decoded ("deadline" stays; any other kind "guard_abort"; nothing with it off)
         let (res, _) = ps43_guard::reclassify_sg(self.cfg.g43.as_ref(), att.w, ps43_guard::sg_l_has(&att.sig), res, &err);
+        // dip74: a failure at rule B's SECOND instruction (behind CROWDEXIT's guard): "guard_abort" too (nothing for any other try)
+        let res = ps74_hf::second_res(&att.sig, &att.roles, &err).unwrap_or(res);
         // dip52b: a PRE-DL7 try that failed at its holder check (nothing for any other try)
         let res = if self.pd7_w(att.w) { ps52_predl7::holder_result(&err, &att.roles).map_or(res, |r| r.to_string()) } else { res };
         self.st.fees += fee;
@@ -5471,7 +5494,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.hf74_land(&r, &l.att.sig); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -5755,6 +5778,8 @@ impl PsLive {
         // dip43 C2: the guard's decoded abort {kind, idx, cnt, gap_bucket, ...} (a snipe-guard try that failed at the guard; nothing with it off)
         if matches!(l.res.as_str(), "deadline" | "guard_abort" | "guard_other") {
             if let (_, Some(x)) = ps43_guard::reclassify_sg(self.cfg.g43.as_ref(), a.w, ps43_guard::sg_l_has(&a.sig), "deadline".into(), &l.err) { j["guard_abort"] = x; }
+            // dip74: a failure at HOLDFLOOR's floors says so (guard_abort.by; nothing for any other try)
+            self.hf74_land_tag(&mut j, a, &l.err);
         }
         if l.res == "unseen" { return j; }
         let idx = l.idx.unwrap_or(u32::MAX as u64) as u32;

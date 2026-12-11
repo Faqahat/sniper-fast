@@ -527,10 +527,19 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         // dip68 CROWDEXIT live (as the base sender): a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors
         let cx68 = if sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps68_cx::live_set(w.id) } else { None };
         let nofloors = nofloors && cx68.is_none();
+        // dip74 HOLDFLOOR live (as the base sender): a RE-ARM copy whose rule B set can fail carries its floors on chain; the second
+        // instruction (behind CROWDEXIT's guard) only on the plain v3 shape (a lean / marker copy keeps its instruction indices)
+        let hf74 = if w.rearm && sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps74_hf::live_set(w.id) } else { None };
+        let mut ht74 = ps74_hf::HfTry::default();
         let gt = if let Some(l) = &lc71 {
             // dip71: an LC copy = OUR snipe-guard ASSERT (deadline + one 1-token floor per leader, max_viol n - 1) at index 2, no band
             ps43_guard::try_ixs_k46(Some(&l.g), w.id, false, false, &l.h, x.t0, sc.user, deadline, bh, None,
                 |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
+        } else if let Some(h) = &hf74 {
+            let (gt, t) = ps74_hf::try_ixs(cx68.as_deref(), h, !lean_on && !marker, w.id, x.t0, sc.user, deadline, bh,
+                |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) });
+            ht74 = t;
+            gt
         } else {
         ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
             |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
@@ -546,6 +555,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if gt.l_arm { ps43_guard::sg_l_note(&sig); }
         if cx68.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
         if lc71.is_some() && gt.used { ps43_guard::sg_l_note(&sig); }
+        // dip74: a HOLDFLOOR copy's guard failure is decoded at its landing too; what it carried of rule B
+        if hf74.is_some() { if gt.used { ps43_guard::sg_l_note(&sig); } ps74_hf::note_try(&sig, &ht74); }
         let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
         let tag = pl::PS_TAG | seq;
         let t_send = arbx::feeds::clock::now_ns();
@@ -589,6 +600,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             rec["guard"] = j;
         }
         if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
+        // dip74 HOLDFLOOR live: what this re-arm copy carried of rule B (nothing for any other copy)
+        if let Some(h) = &hf74 { rec["holdfloor"] = ps74_hf::try_json(h, &ht74); }
         // dip71: an LC copy says so, with the guard it carried
         if let Some(l) = &lc71 { rec["kind"] = "lc".into(); rec["lc"] = ps71_lc::try_json(l, gt.nf, raw.len()); }
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }

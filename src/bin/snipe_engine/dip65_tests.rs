@@ -106,7 +106,7 @@ fn dip65_golden_absent_equals_dip63() {
 }
 
 // ---- the keys, the HOLD, the refusals, the modes back and forth -----------------------------------------------------------------
-use super::ps65_rg::{self, ctl_parse as rg_parse};
+use super::ps65_rg::ctl_parse as rg_parse;
 use super::ps55_mh1::Kv;
 use super::ps52_predl7::Mode;
 use arbx::dip::{CreateEvent, TradeEvent};
@@ -137,8 +137,9 @@ fn dip65_ctl_parse() {
     for (b, k, why) in [(&br#"{"rearm_fleetra": "on"}"#[..], "rearm_fleetra", "off | log | live"), (br#"{"rearm_fleetra_fgn_min": 1}"#, "rearm_fleetra_fgn_min", "2..1000"),
         (br#"{"rearm_fleetra_fgn_min": 10.5}"#, "rearm_fleetra_fgn_min", "2..1000"), (br#"{"rearm_fleetra_launch_fp": [[35000]]}"#, "rearm_fleetra_launch_fp", "pairs"),
         (br#"{"rearm_fleetra_launch_fp": [[35000, 0]]}"#, "rearm_fleetra_launch_fp", "pairs"), (br#"{"rearm_fleetra_mass": [[1, "jito", null]]}"#, "rearm_fleetra_mass", "both set"),
-        (br#"{"rearm_fleetra_tipmap": ""}"#, "rearm_fleetra_tipmap", "path"), (br#"{"small_floor": "live"}"#, "small_floor", "live needs the on-chain guard: not built"),
-        (br#"{"small_floor": "on"}"#, "small_floor", "off | log"), (br#"{"rearm_nohist": "live"}"#, "rearm_nohist", "log only")] {
+        (br#"{"rearm_fleetra_tipmap": ""}"#, "rearm_fleetra_tipmap", "path"),
+        // dip74: "live" is a value of both keys now (dip74_tests.rs); anything else is refused as before
+        (br#"{"small_floor": "on"}"#, "small_floor", "off | log | live"), (br#"{"rearm_nohist": "yes"}"#, "rearm_nohist", "off | log | live")] {
         let c = rg_parse(b).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == k && c.errs[0].1.contains(why), "{}: {:?}", String::from_utf8_lossy(b), c.errs);
     }
@@ -273,12 +274,16 @@ fn dip65_held_refused_and_modes_back_and_forth() {
     c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "log""#));
     assert_eq!(c.p.rg65.a, Mode::Live);
     assert!(c.lines.iter().any(|l| l.contains("dip65: rearm_fleetra \"log\" -> \"live\"") && l.contains("FLEETSHIELD (rule A) LIVE") && l.contains("NOT armed")), "{:?}", c.lines);
-    // refusals keep the old values: small_floor live (the guard is not built), fgn_min 1, nohist live, a bad launch_fp
+    // refusals keep the old values: a bad small_floor, fgn_min 1, a bad nohist, a bad launch_fp (dip74: "live" is a value of both rule B's
+    // and rule C's key now: dip74_tests.rs; here rule B's "live" is refused for another reason: this run has no cascade sets)
     let n0 = c.p.rg65.ctl_errors;
-    c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "live", "rearm_fleetra_fgn_min": 1, "rearm_nohist": "live", "rearm_fleetra_launch_fp": "35000/260000""#));
+    c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "on", "rearm_fleetra_fgn_min": 1, "rearm_nohist": "yes", "rearm_fleetra_launch_fp": "35000/260000""#));
     assert_eq!((c.p.rg65.a, c.p.rg65.b, c.p.rg65.c, c.p.rg65.p.fgn_min, c.p.rg65.p.launch_fp.clone(), c.p.rg65.ctl_errors), (Mode::Live, Mode::Log, Mode::Off, 10, vec![(35_000, 260_000)], n0 + 4));
-    assert!(c.lines.iter().any(|l| l.contains("\"small_floor\" REFUSED") && l.contains("live needs the on-chain guard: not built")), "{:?}", c.lines);
-    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "rearm_nohist" && r["err"].as_str().unwrap().contains("log only")));
+    assert!(c.lines.iter().any(|l| l.contains("\"small_floor\" REFUSED") && l.contains("off | log | live")), "{:?}", c.lines);
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "rearm_nohist" && r["err"].as_str().unwrap().contains("off | log | live")));
+    c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "live""#));
+    assert_eq!((c.p.rg65.b, c.p.rg65.b_want, c.p.rg65.ctl_errors), (Mode::Log, false, n0 + 5), "rule B live without --presend-live-cascade on: refused, stays log");
+    assert!(c.lines.iter().any(|l| l.contains("\"small_floor\" REFUSED") && l.contains("--presend-live-cascade on")), "{:?}", c.lines);
     // the numbers: fgn_min 12, A2 off, back
     c.apply(&with(r#""rearm_fleetra": "live", "small_floor": "log", "rearm_fleetra_fgn_min": 12, "rearm_fleetra_launch_fp": []"#));
     assert_eq!((c.p.rg65.p.fgn_min, c.p.rg65.p.launch_fp.len()), (12, 0));

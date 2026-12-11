@@ -642,6 +642,8 @@ impl PsLive {
         if q.back().is_some_and(|x| *x.1 == *s) { return; }
         q.push_back((arbx::feeds::clock::now_ns(), s));
         while q.len() > 8 { q.pop_front(); }
+        // dip74 HOLDFLOOR live: a re-arm window's on-chain floors from this set (nothing unless rule B is live)
+        self.hf74_wset(id, mint);
     }
     /// A5: a registered try's set at its signing (the window's set valid at its send time)
     pub(super) fn sign43(&mut self, a: &Att) {
