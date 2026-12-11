@@ -31,6 +31,33 @@ struct TTok {
 /// a snapshot's pseudo account (the RPC read gives owner + amount, not the account): replaced by the owner's first real post
 pub const SNAP_ACCT: Pk = [0u8; 32];
 
+/// dip75: how many accounts a largest-accounts read lists at most (getTokenLargestAccounts: the 20 largest token accounts of the mint)
+pub const TOP_N: usize = 20;
+
+/// dip75: what a largest-accounts read says about its LIST (the first call; the amounts and owners of the listed accounts come from a
+/// second call, possibly a slot later): the list's own context slot, how many accounts it listed, the smallest listed amount, the
+/// listed token accounts
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TopList { pub slot: u64, pub n: usize, pub min: u64, pub accts: Vec<Pk> }
+
+/// dip75 "tbal_prune": what a top-N read PROVES GONE from the book (`TBook::prune_plan`; nothing changes until `prune_apply`)
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrunePlan {
+    /// (owner, token account, booked amount) to clear, the largest first
+    pub cut: Vec<(Pk, Pk, u64)>,
+    /// owners that lose an account
+    pub owners: usize,
+    /// the read listed fewer than TOP_N accounts: every token account of the mint is in it (the line is 0)
+    pub short: bool,
+    /// the line: an unlisted account booked ABOVE it is not on chain any more (the smallest listed amount; 0 for a short list)
+    pub line: u64,
+    /// nothing was judged, and why
+    pub skip: Option<&'static str>,
+    /// counted, never cut: an unlisted owner's pseudo entry above the line under a FULL list (it may be the sum of several accounts,
+    /// each under the line); an unlisted account above the line of an owner that IS in the list (the rule is about unlisted owners)
+    pub pseudo_kept: usize, pub listed_extra: usize,
+}
+
 /// the book
 #[derive(Debug, Default)]
 pub struct TBook {
@@ -101,6 +128,55 @@ impl TBook {
             match v.iter_mut().find(|x| x.0 == *a) { Some(x) => x.1 = *amt, None => v.push((*a, *amt)) }
             t.upd.insert(*o, slot);
         }
+    }
+
+    /// dip75 "tbal_prune": THE RULE (pure: the book is not changed). A top-N largest-accounts read of `mint` (`top`: its list; `hold`:
+    /// the (owner, account, amount) of the listed accounts that the second call returned) proves gone every booked account of an owner
+    /// that is NOT in the list and was not updated in the book after the list's own context slot, whose booked amount is ABOVE the
+    /// smallest listed amount (were it on chain, the list would hold it), or of ANY amount when the read listed fewer than TOP_N
+    /// accounts (then every token account of the mint is listed). An owner is "in the list" when the second call returned one of its
+    /// accounts or one of its booked accounts is a listed address. Never judged: the curve; an owner updated after the list's slot; an
+    /// equal amount; a pseudo entry under a full list; a read that is empty, older than the book's newest snapshot, or without the
+    /// mint's own curve account in it (not this mint's answer / a token off the curve).
+    pub fn prune_plan(&self, mint: &Pk, top: &TopList, hold: &[(Pk, Pk, u64)]) -> PrunePlan {
+        let mut p = PrunePlan::default();
+        let Some(t) = self.toks.get(mint) else { p.skip = Some("untracked"); return p };
+        if top.n == 0 || top.accts.is_empty() { p.skip = Some("empty_list"); return p; }
+        if t.snap.is_some_and(|s| s.0 > top.slot) { p.skip = Some("older_than_snapshot"); return p; }
+        if t.curve != [0u8; 32] && !hold.iter().any(|h| h.0 == t.curve) { p.skip = Some("no_curve_account"); return p; }
+        p.short = top.n < TOP_N;
+        p.line = if p.short { 0 } else { top.min };
+        for (o, v) in &t.own {
+            if *o == t.curve || t.upd.get(o).is_some_and(|u| *u > top.slot) { continue; }
+            let listed = hold.iter().any(|h| h.0 == *o) || v.iter().any(|x| x.0 != SNAP_ACCT && top.accts.contains(&x.0));
+            let mut hit = false;
+            for (a, amt) in v {
+                if *amt <= p.line || (*a != SNAP_ACCT && top.accts.contains(a)) { continue; }
+                if listed { p.listed_extra += 1; continue; }
+                if *a == SNAP_ACCT && !p.short { p.pseudo_kept += 1; continue; }
+                p.cut.push((*o, *a, *amt));
+                hit = true;
+            }
+            if hit { p.owners += 1; }
+        }
+        p.cut.sort_unstable_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+        p
+    }
+
+    /// dip75 "tbal_prune": "on": the plan's accounts are cleared (booked at 0; the owner counts as updated at the list's slot, so a
+    /// later post or read still wins). -> accounts cleared (an entry that changed since the plan is left alone)
+    pub fn prune_apply(&mut self, mint: &Pk, plan: &PrunePlan, list_slot: u64) -> usize {
+        let Some(t) = self.toks.get_mut(mint) else { return 0 };
+        let mut n = 0;
+        for (o, a, amt) in &plan.cut {
+            let Some(v) = t.own.get_mut(o) else { continue };
+            let Some(x) = v.iter_mut().find(|x| x.0 == *a && x.1 == *amt) else { continue };
+            x.1 = 0;
+            n += 1;
+            let u = t.upd.entry(*o).or_default();
+            *u = (*u).max(list_slot);
+        }
+        n
     }
 
     /// dip43c: the owner's largest REAL token account of `mint` (None: unknown, or only the RPC pseudo entry): the guard's floor goes on it
@@ -184,6 +260,89 @@ mod tests {
     use super::*;
     fn pk(b: u8) -> Pk { [b; 32] }
     fn tb(mint: u8, owner: u8, acct: u8, amount: u64) -> TokBal { TokBal { mint: pk(mint), owner: pk(owner), acct: pk(acct), amount } }
+
+    /// dip75 "tbal_prune": the rule on a FULL list (20 accounts, the smallest 100): an unlisted owner booked above the line is cut, one
+    /// at the line or under it is kept, one updated after the list's slot is kept, a listed owner is kept (its other account is only
+    /// counted), an owner with several accounts loses only those above the line, a pseudo entry is kept, the curve is never judged
+    #[test]
+    fn dip75_prune_full_list() {
+        let (m, c) = (pk(1), pk(99));
+        let mut b = TBook::new();
+        b.create(m, 100, c);
+        // the book before the read (posts of pump txs, slots 101..109)
+        b.post(&tb(1, 10, 110, 5_000), 101);     // a ghost: booked 5,000, not in the list
+        b.post(&tb(1, 11, 111, 100), 101);       // exactly the line: kept
+        b.post(&tb(1, 12, 112, 99), 101);        // under the line: kept
+        b.post(&tb(1, 13, 113, 7_000), 121);     // updated AFTER the list's slot (120): kept
+        b.post(&tb(1, 14, 114, 900), 102);       // listed (its account 114 is in the list)
+        b.post(&tb(1, 14, 115, 800), 102);       //   its other, unlisted account above the line: counted, kept
+        b.post(&tb(1, 15, 116, 3_000), 103);     // several accounts: 3,000 and 400 above the line (cut), 50 under it (kept)
+        b.post(&tb(1, 15, 117, 50), 103);
+        b.post(&tb(1, 15, 118, 400), 104);
+        b.post(&tb(1, 16, 119, 2_000), 105);     // listed by ADDRESS only (the second call returned nothing for it: closed in between)
+        b.post(&TokBal { mint: m, owner: pk(17), acct: SNAP_ACCT, amount: 9_000 }, 106);   // a pseudo entry (no account known): kept under a full list
+        b.post(&tb(1, 18, 120, 6_000), 120);     // updated IN the list's slot: judged (the read is at least as new)
+        // the read: 20 accounts (the curve's 98, the owner 14's 114, the closed 119, 17 fillers), the smallest 100, at slot 120
+        let mut accts: Vec<Pk> = vec![pk(98), pk(114), pk(119)];
+        accts.extend((0..17u8).map(|i| pk(200 + i)));
+        let top = TopList { slot: 120, n: 20, min: 100, accts };
+        let mut hold: Vec<(Pk, Pk, u64)> = vec![(c, pk(98), 1_000_000), (pk(14), pk(114), 950)];
+        hold.extend((0..17u8).map(|i| (pk(150 + i), pk(200 + i), 100 + i as u64)));
+        let p = b.prune_plan(&m, &top, &hold);
+        assert_eq!((p.skip, p.short, p.line), (None, false, 100));
+        assert_eq!(p.cut, vec![(pk(18), pk(120), 6_000), (pk(10), pk(110), 5_000), (pk(15), pk(116), 3_000), (pk(15), pk(118), 400)], "the largest first");
+        assert_eq!((p.owners, p.pseudo_kept, p.listed_extra), (3, 1, 1));
+        // the plan changes nothing ("log")
+        assert_eq!((b.true_balance(&m, &pk(10)), b.true_balance(&m, &pk(15)), b.true_balance(&m, &pk(18))), (Some(5_000), Some(3_450), Some(6_000)));
+        // "on": the read's snapshot, then the plan
+        b.snapshot_top(m, c, &hold, 121, 7);
+        assert_eq!(b.prune_apply(&m, &p, top.slot), 4);
+        assert_eq!((b.true_balance(&m, &pk(10)), b.true_balance(&m, &pk(18))), (Some(0), Some(0)), "gone");
+        assert_eq!(b.true_balance(&m, &pk(15)), Some(50), "only its accounts above the line");
+        assert_eq!((b.true_balance(&m, &pk(11)), b.true_balance(&m, &pk(12))), (Some(100), Some(99)), "at / under the line: kept");
+        assert_eq!(b.true_balance(&m, &pk(13)), Some(7_000), "updated after the list's slot: kept");
+        assert_eq!(b.true_balance(&m, &pk(14)), Some(950 + 800), "a listed owner: its listed account takes the read's amount, the other is kept");
+        assert_eq!((b.true_balance(&m, &pk(16)), b.true_balance(&m, &pk(17))), (Some(2_000), Some(9_000)), "listed by address / a pseudo entry: kept");
+        assert!(!b.top_holders(&m, 40).iter().any(|h| h.0 == pk(10) || h.0 == pk(18)), "no ghost among the holders");
+        // a later post of a cut owner wins again; a second apply finds nothing to do
+        assert_eq!(b.prune_apply(&m, &p, top.slot), 0);
+        b.post(&tb(1, 10, 110, 123), 125);
+        assert_eq!(b.true_balance(&m, &pk(10)), Some(123));
+        // the same book, the next read: nothing left above the line but the kept ones
+        let p2 = b.prune_plan(&m, &TopList { slot: 126, ..top.clone() }, &hold);
+        assert_eq!((p2.cut.clone(), p2.pseudo_kept, p2.listed_extra), (vec![(pk(13), pk(113), 7_000), (pk(10), pk(110), 123)], 1, 1), "by slot 126 the owner 13 is not newer than the list any more");
+    }
+
+    /// dip75: a SHORT list (fewer than 20 accounts = every token account of the mint): any unlisted amount goes, pseudo entries too;
+    /// the reads that are never judged
+    #[test]
+    fn dip75_prune_short_list_and_skips() {
+        let (m, c) = (pk(1), pk(99));
+        let mut b = TBook::new();
+        b.create(m, 100, c);
+        b.post(&tb(1, 10, 110, 5), 101);                                                   // a tiny ghost
+        b.post(&TokBal { mint: m, owner: pk(17), acct: SNAP_ACCT, amount: 9_000 }, 106);   // a pseudo entry
+        b.post(&tb(1, 14, 114, 900), 102);                                                 // listed
+        b.post(&tb(1, 13, 113, 7), 121);                                                   // newer than the list
+        let top = TopList { slot: 120, n: 2, min: 950, accts: vec![pk(98), pk(114)] };
+        let hold = vec![(c, pk(98), 1_000_000), (pk(14), pk(114), 950)];
+        let p = b.prune_plan(&m, &top, &hold);
+        assert_eq!((p.skip, p.short, p.line, p.owners), (None, true, 0, 2));
+        assert_eq!(p.cut, vec![(pk(17), SNAP_ACCT, 9_000), (pk(10), pk(110), 5)]);
+        // never judged: an untracked mint, an empty list, a read older than the book's newest snapshot, an answer without the curve's account
+        assert_eq!(b.prune_plan(&pk(2), &top, &hold).skip, Some("untracked"));
+        assert_eq!(b.prune_plan(&m, &TopList { n: 0, accts: vec![], ..top.clone() }, &[]).skip, Some("empty_list"));
+        assert_eq!(b.prune_plan(&m, &top, &hold[1..]).skip, Some("no_curve_account"));
+        b.snapshot_top(m, c, &hold, 130, 1);
+        assert_eq!(b.prune_plan(&m, &top, &hold).skip, Some("older_than_snapshot"));
+        assert!(b.prune_plan(&m, &top, &hold).cut.is_empty() && b.true_balance(&m, &pk(10)) == Some(5));
+        // a mint first seen by a read (no create: its curve unknown): judged without the curve check
+        let m3 = pk(3);
+        b.snapshot_top(m3, [0u8; 32], &[(pk(14), pk(114), 950)], 110, 1);
+        b.post(&TokBal { mint: m3, owner: pk(10), acct: pk(110), amount: 5 }, 111);
+        let p = b.prune_plan(&m3, &TopList { slot: 120, n: 1, min: 950, accts: vec![pk(114)] }, &[(pk(14), pk(114), 950)]);
+        assert_eq!((p.skip, p.cut), (None, vec![(pk(10), pk(110), 5)]));
+    }
 
     #[test]
     fn dip43_book_true_balance_and_top() {
