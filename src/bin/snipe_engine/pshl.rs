@@ -120,9 +120,11 @@ pub struct HlSt {
     pub ctl_changes: u64, pub ctl_errors: u64,
     /// dip43 A9: the control file version whose "botdepth": "log" was refused (one record per version)
     pub bd_refused_noted: Option<std::time::SystemTime>,
+    /// dip75: the same for "botdepth_rearm": "log"
+    pub bdr_refused_noted: Option<std::time::SystemTime>,
 }
 impl Default for HlSt {
-    fn default() -> HlSt { HlSt { keys: FxHashMap::default(), saved: 0, skips: [0; 2], would: [0; 2], live: [true; 2], rearm: None, ctl: None, ctl_changes: 0, ctl_errors: 0, bd_refused_noted: None } }
+    fn default() -> HlSt { HlSt { keys: FxHashMap::default(), saved: 0, skips: [0; 2], would: [0; 2], live: [true; 2], rearm: None, ctl: None, ctl_changes: 0, ctl_errors: 0, bd_refused_noted: None, bdr_refused_noted: None } }
 }
 
 impl PsLive {
@@ -180,6 +182,7 @@ impl PsLive {
         // (before: the first bad key stopped the whole read). Only a file that is not a JSON object changes nothing at all
         let live0 = self.hls.live;
         let hr0 = self.hls.rearm;
+        let bdr0 = self.sh.bd.rearm_mode();
         let parsed = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
             let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("bad JSON: {e}"))?;
             if !v.is_object() { return Err("not an object".to_string()); }
@@ -196,10 +199,12 @@ impl PsLive {
             let t = (m, one("skip2", ctl_parse_s2(&b)), one("blocklist_send", ctl_parse_bls(&b)), one("s1", ctl_parse_s1(&b)), one("botdepth", psbd::ctl_parse_bd(&b)), one("widedumper", psdl::ctl_parse_wd(&b)), one("qf2", psdl::ctl_parse_qf(&b)));
             // dip73 "holder_rearm": absent = None (follow "holder"); a bad value keeps the old one
             let hr = match ctl_parse_hr(&b) { Ok(x) => x, Err(e) => { bad.push(("holder_rearm", e)); hr0 } };
-            Ok(((t, hr), bad))
+            // dip75 "botdepth_rearm": absent = None (the re-arm follows the run's bot-depth mode); a bad value keeps the old one
+            let bdr = match psbd::ctl_parse_bdr(&b) { Ok(x) => x, Err(e) => { bad.push(("botdepth_rearm", e)); bdr0 } };
+            Ok(((t, hr, bdr), bad))
         });
         match parsed {
-            Ok((((m, s2, bls, s1, bd, wdk, qfk), hr_new), bad)) => {
+            Ok((((m, s2, bls, s1, bd, wdk, qfk), hr_new, bdr), bad)) => {
                 for (k, e) in bad {
                     self.hls.ctl_errors += 1;
                     self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "t": arbx::feeds::clock::now_ns()}));
@@ -236,9 +241,20 @@ impl PsLive {
                 let qf_old = self.wd.as_ref().and_then(|w| w.qf.as_ref()).map(|q| q.live);
                 let qf_new = match (qfk, qf_old) { (Some(x), Some(_)) => Some(x), _ => qf_old };
                 let hr_old = self.hls.rearm;
-                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old && hr_new == hr_old { return; }
+                // dip75 "botdepth_rearm": the re-arm lane's own bot-depth mode (only with the gate on; else ignored). As "botdepth": "log" is
+                // REFUSED (the old value stays) unless the engine started with --presend-live-botdepth-allow-log
+                let bdr_old = bdr0;
+                let bdr_refused = bdr == Some(false) && self.cfg.bd.is_some() && !self.cfg.c43.bd_allow_log;
+                let bdr_new = if self.cfg.bd.is_none() || bdr_refused { bdr_old } else { bdr };
+                if bdr_refused && self.hls.bdr_refused_noted != mt {
+                    self.hls.bdr_refused_noted = mt;
+                    self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "botdepth_rearm_refused": "log needs --presend-live-botdepth-allow-log: the re-arm's mode stays", "path": path, "t": arbx::feeds::clock::now_ns()}));
+                    self.line(format!("  PRESEND LIVE LEDGER control file {path}: \"botdepth_rearm\": \"log\" REFUSED (bot depth is locked to live; start with --presend-live-botdepth-allow-log to allow it)"));
+                }
+                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old && hr_new == hr_old && bdr_new == bdr_old { return; }
                 self.hls.rearm = hr_new;
                 self.sh.bd.live.store(bd_new, Ordering::SeqCst);
+                self.sh.bd.rearm.store(match bdr_new { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::SeqCst);
                 if let (Some(w), Some(x)) = (self.wd.as_mut(), wd_new) { w.wide.live = x; }
                 if let (Some(q), Some(x)) = (self.wd.as_mut().and_then(|w| w.qf.as_mut()), qf_new) { q.live = x; }
                 self.hls.live = m;
@@ -263,6 +279,10 @@ impl PsLive {
                 // dip73: only once "holder_rearm" was set (None = "holder", the re-arm follows it)
                 let hr = |x: Option<bool>| x.map_or("holder", s);
                 if hr_new.is_some() || hr_old.is_some() { r["holder_rearm"] = hr(hr_new).into(); r["was"]["holder_rearm"] = hr(hr_old).into(); }
+                // dip75: only once "botdepth_rearm" was set (None = "botdepth": the re-arm follows the run's mode)
+                let br = |x: Option<bool>| x.map_or("botdepth", s);
+                if bdr_new.is_some() || bdr_old.is_some() { r["botdepth_rearm"] = br(bdr_new).into(); r["was"]["botdepth_rearm"] = br(bdr_old).into(); }
+                if bdr.is_some() && self.cfg.bd.is_none() { r["botdepth_rearm_ignored"] = "needs --presend-live-botdepth".into(); }
                 self.rec(r);
                 self.line(format!("  PRESEND LIVE LEDGER MODES: whale {} -> {}, holder {} -> {}{}{} ({path})", s(old[0]), s(m[0]), s(old[1]), s(m[1]),
                     match (s2_old, s2_new) { (Some(o), Some(n)) => format!(", skip2 gate {} -> {}", pslog36::mode_str(o), pslog36::mode_str(n)), _ => String::new() },
@@ -270,7 +290,8 @@ impl PsLive {
                     + &if self.cfg.bd.is_some() { format!(", bot depth {} -> {}", s(bd_old), s(bd_new)) } else { String::new() }
                     + &match (wd_old, wd_new) { (Some(o), Some(n)) => format!(", wide dumper {} -> {}", s(o), s(n)), _ => String::new() }
                     + &match (qf_old, qf_new) { (Some(o), Some(n)) => format!(", qf2 {} -> {}", s(o), s(n)), _ => String::new() }
-                    + &if hr_new.is_some() || hr_old.is_some() { format!(", holder_rearm {} -> {}", hr(hr_old), hr(hr_new)) } else { String::new() });
+                    + &if hr_new.is_some() || hr_old.is_some() { format!(", holder_rearm {} -> {}", hr(hr_old), hr(hr_new)) } else { String::new() }
+                    + &if bdr_new.is_some() || bdr_old.is_some() { format!(", botdepth_rearm {} -> {} (the re-arm's own bot-depth mode: log = its tries are sent, the would-withhold verdict stays on the records; T2 keeps the run's mode)", br(bdr_old), br(bdr_new)) } else { String::new() });
             }
             Err(e) => {
                 self.hls.ctl_errors += 1;

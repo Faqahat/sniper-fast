@@ -315,6 +315,8 @@ impl Org {
 #[derive(Debug, Default)]
 pub struct BdShared {
     pub live: AtomicBool,
+    /// dip75 "botdepth_rearm": the re-arm lane's own mode: 0 = it follows `live` (dip74), 1 = log, 2 = live
+    pub rearm: std::sync::atomic::AtomicU8,
     /// withheld (live), would-withhold (log), passed, sent with no list / in the organic warm-up (fail open)
     pub withheld: [AtomicU64; 2], pub would: [AtomicU64; 2], pub passed: [AtomicU64; 2], pub open: [AtomicU64; 2],
     /// windows with >= 1 withheld (live) / would-withhold (log) attempt
@@ -339,6 +341,17 @@ impl BdV {
     }
 }
 
+impl BdShared {
+    /// the mode of a lane: T2 = the run's; the re-arm = its own once "botdepth_rearm" is set, else the run's (dip74)
+    #[inline]
+    pub fn live_of(&self, rearm: bool) -> bool {
+        if rearm { match self.rearm.load(Ordering::Relaxed) { 1 => return false, 2 => return true, _ => {} } }
+        self.live.load(Ordering::Relaxed)
+    }
+    /// the re-arm lane's own mode (None: it follows the run's)
+    pub fn rearm_mode(&self) -> Option<bool> { match self.rearm.load(Ordering::Relaxed) { 1 => Some(false), 2 => Some(true), _ => None } }
+}
+
 /// the rule on counts
 pub fn rule(g: &Gate, n: u32, q: u32) -> bool {
     match g { Gate::List { min, .. } => n < *min, Gate::Org(o) => n < o.dmin || q < o.qmin }
@@ -348,7 +361,8 @@ pub fn rule(g: &Gate, n: u32, q: u32) -> bool {
 #[inline]
 pub fn check(bs: &BdShared, g: &Gate, snap: Option<&Snap>, slot: u64, rearm: bool) -> BdV {
     let k = rearm as usize;
-    let live = bs.live.load(Ordering::Relaxed);
+    // dip75: the lane's mode (a re-arm try: "botdepth_rearm" once set; absent: the run's, as dip74)
+    let live = bs.live_of(rearm);
     let Some(s) = snap else {
         bs.open[k].fetch_add(1, Ordering::Relaxed);
         return BdV { n: 0, q: 0, block: false, raw: false, live, ok: false };
@@ -510,6 +524,16 @@ pub fn ctl_parse_bd(b: &[u8]) -> std::result::Result<Option<bool>, String> {
     match mode("botdepth_mode", false)? { Some(m) => Ok(Some(m)), None => mode("botdepth", true) }
 }
 
+/// dip75: the control file's "botdepth_rearm" key: Ok(None) absent / null (the re-arm follows the run's bot-depth mode), Ok(Some(live)),
+/// Err (refused: the old value stays)
+pub fn ctl_parse_bdr(b: &[u8]) -> std::result::Result<Option<bool>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    match v.get("botdepth_rearm").filter(|x| !x.is_null()) {
+        None => Ok(None),
+        Some(x) => match x.as_str() { Some("live") => Ok(Some(true)), Some("log") => Ok(Some(false)), _ => Err(format!("botdepth_rearm: '{x}' (live | log)")) },
+    }
+}
+
 /// an arm / skip / fill record's object of a verdict
 fn rec_json(b: &Bd, v: &BdV) -> serde_json::Value {
     let mode = mode_str(v.live);
@@ -532,6 +556,11 @@ impl PsLive {
     pub(super) fn bd_json(&self, mint: &Pk, slot: u64) -> Option<serde_json::Value> {
         let b = self.bd.as_ref()?;
         Some(rec_json(b, &b.verdict(mint, slot, self.sh.bd.live.load(Ordering::Relaxed))))
+    }
+    /// dip75: the same for a RE-ARM arm / skip record: the re-arm lane's mode ("botdepth_rearm"; absent: bd_json exactly)
+    pub(super) fn bd_json_ra(&self, mint: &Pk, slot: u64) -> Option<serde_json::Value> {
+        let b = self.bd.as_ref()?;
+        Some(rec_json(b, &b.verdict(mint, slot, self.sh.bd.live_of(true))))
     }
     /// a new window's copy (None: the gate off or no good list)
     pub(super) fn bd_snap(&self, mint: &Pk) -> Option<Snap> { self.bd.as_ref().and_then(|b| b.snap(mint)) }
@@ -617,8 +646,11 @@ impl PsLive {
                 org.trips.keys().filter(|w| org.quick(w)).count(), org.trips_total),
             _ => String::new(),
         };
-        format!(" | BOT DEPTH {} {src}: withheld T2/re-arm {} (windows {}), would (log) {} (windows {}), passed {}, fail open {}",
-            if s.live.load(Ordering::Relaxed) { "LIVE" } else { "LOG" }, l(&s.withheld), s.wins_held.load(Ordering::Relaxed), l(&s.would), s.wins_would.load(Ordering::Relaxed), l(&s.passed), l(&s.open))
+        format!(" | BOT DEPTH {}{} {src}: withheld T2/re-arm {} (windows {}), would (log) {} (windows {}), passed {}, fail open {}",
+            if s.live.load(Ordering::Relaxed) { "LIVE" } else { "LOG" },
+            // dip75: the re-arm lane's own mode, only once "botdepth_rearm" was set
+            s.rearm_mode().map(|x| format!(" (re-arm {})", if x { "LIVE" } else { "LOG" })).unwrap_or_default(),
+            l(&s.withheld), s.wins_held.load(Ordering::Relaxed), l(&s.would), s.wins_would.load(Ordering::Relaxed), l(&s.passed), l(&s.open))
     }
     /// run_end's part (None with the gate off); organic: the state saved
     pub(super) fn bd_finish(&mut self) -> Option<serde_json::Value> {
@@ -634,6 +666,8 @@ impl PsLive {
         let mut j = serde_json::json!({"src": b.gate.src(), "mode": mode_str(s.live.load(Ordering::Relaxed)),
             "withheld": a(&s.withheld), "would": a(&s.would), "passed": a(&s.passed), "open": a(&s.open), "windows_held": s.wins_held.load(Ordering::Relaxed),
             "windows_would": s.wins_would.load(Ordering::Relaxed)});
+        // dip75: only once "botdepth_rearm" was set
+        if let Some(x) = s.rearm_mode() { j["rearm_mode"] = mode_str(x).into(); }
         match (&b.gate, &b.org) {
             (Gate::List { min, slots }, _) => { j["min"] = (*min).into(); j["slots"] = (*slots).into(); j["list"] = b.n_list().into(); j["loaded"] = b.set.is_some().into();
                 j["reloads"] = b.reloads.into(); j["reload_fails"] = b.reload_fails.into(); j["mints"] = b.book.mints().into(); }

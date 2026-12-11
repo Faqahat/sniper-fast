@@ -547,6 +547,131 @@ fn dip73_holder_rearm_key() {
     let _ = std::fs::remove_file(&p);
 }
 
+/// dip75 "botdepth_rearm" (the lead 11 Dec 2026, the audit's P6 plan; modelled on "holder_rearm"): absent = the re-arm follows the run's
+/// bot-depth mode (dip74: no new field / line / status part); "log" = the re-arm's tries are SENT, the would-withhold verdict stays on
+/// its records (mode "log", block true, the would counters) while T2 is still withheld on the run's "live"; "live" under a run in log =
+/// the re-arm alone is gated; "log" is refused without --presend-live-botdepth-allow-log (as "botdepth": "log"); a bad value is refused
+/// and the old one stays; the key removed = follow the run again; without the gate the key is ignored
+#[test]
+fn dip75_botdepth_rearm_key() {
+    use super::psbd;
+    let (a, b, whale) = (w(0xA1), w(0xB1), w(0xEE));
+    let (p, l) = (tmp("bdr75"), tmp("bdr75-list"));
+    // the list: one bot (w 0x33, the re-arm token's buyer at 1001..1004): depth 1 < MIN 2 on the re-arm token, 0 on the T2 token
+    std::fs::write(&l, serde_json::json!([b58(&w(0x33))]).to_string()).unwrap();
+    assert_eq!(psbd::ctl_parse_bdr(br#"{"botdepth_rearm": "live"}"#), Ok(Some(true)));
+    assert_eq!(psbd::ctl_parse_bdr(br#"{"botdepth": "live", "botdepth_rearm": "log"}"#), Ok(Some(false)));
+    assert_eq!(psbd::ctl_parse_bdr(br#"{"botdepth": "log"}"#), Ok(None));
+    assert_eq!(psbd::ctl_parse_bdr(br#"{"botdepth_rearm": null}"#), Ok(None));
+    assert!(psbd::ctl_parse_bdr(br#"{"botdepth_rearm": "on"}"#).is_err() && psbd::ctl_parse_bdr(br#"{"botdepth_rearm": true}"#).is_err());
+    // the pure rule: the re-arm lane's own mode once set, T2 always the run's
+    let bs = psbd::BdShared::default();
+    bs.live.store(true, Ordering::SeqCst);
+    assert_eq!((bs.rearm_mode(), bs.live_of(false), bs.live_of(true)), (None, true, true));
+    bs.rearm.store(1, Ordering::SeqCst);
+    assert_eq!((bs.rearm_mode(), bs.live_of(false), bs.live_of(true)), (Some(false), true, false));
+    bs.live.store(false, Ordering::SeqCst);
+    bs.rearm.store(2, Ordering::SeqCst);
+    assert_eq!((bs.rearm_mode(), bs.live_of(false), bs.live_of(true)), (Some(true), false, true));
+    let ctx = |ctl: &str, allow: bool| {
+        std::fs::write(&p, ctl).unwrap();
+        let mut f = vec!["--presend-live-rearm", "on", "--presend-live-botdepth", "2:100", "--presend-live-botdepth-list", l.as_str(), "--presend-live-botdepth-mode", "live",
+            "--presend-live-ledger-control", p.as_str()];
+        if allow { f.push("--presend-live-botdepth-allow-log"); }
+        let mut c = Ctx::new(&f);
+        c.p.ledger_ctl_open();
+        c
+    };
+    let drain = |c: &mut Ctx| { for o in c.orx.try_iter() { match o { Out::Rec(v) => c.recs.push(v), Out::Line(l) => c.lines.push(l) } } };
+    // the sender's check of the armed window of a mint (the re-arm's or T2's)
+    let chk = |c: &Ctx, mint: &Pk, rearm: bool, slot: u64| {
+        let sw = c.p.sh.wins.lock().unwrap().iter().find(|x| x.mint == *mint && x.rearm == rearm).cloned().expect("the window");
+        psbd::check(&c.p.sh.bd, &c.p.cfg.bd.unwrap(), sw.bd.as_ref(), slot, sw.rearm)
+    };
+    let ra_arm = |c: &Ctx| c.ev("presend_live_arm").into_iter().find(|r| r["kind"] == "rearm").expect("the re-arm armed");
+    let named = |c: &Ctx| c.recs.iter().any(|r| r.to_string().contains("botdepth_rearm")) || c.lines.iter().any(|x| x.contains("botdepth_rearm") || x.contains("(re-arm "));
+
+    // 1. absent: dip74. The re-arm follows the run's mode (live): withheld; the key named nowhere
+    let mut c = ctx(r#"{"botdepth": "live"}"#, true);
+    let tk = c.rearm(a, b);
+    drain(&mut c);
+    assert!(ra_arm(&c)["botdepth"] == serde_json::json!({"n": 1, "min": 2, "slots": 100, "block": true, "mode": "live"}), "{}", ra_arm(&c)["botdepth"]);
+    let v = chk(&c, &tk.mint, true, 1009);
+    assert!(v.block && v.live && v.withhold(), "{v:?}");
+    assert_eq!(c.p.sh.bd.rearm_mode(), None);
+    assert!(!named(&c) && !c.p.status().contains("(re-arm ") && c.p.status().contains("BOT DEPTH LIVE >= 2"), "{}", c.p.status());
+    let end = c.p.finish(1010, None);
+    assert!(end["botdepth"].get("rearm_mode").is_none() && end["botdepth"]["withheld"]["rearm"] == 1, "{}", end["botdepth"]);
+
+    // 2. "log" under a run in live: the re-arm's tries are sent, the verdict stays on the records; T2 is still withheld
+    let mut c = ctx(r#"{"botdepth": "live", "botdepth_rearm": "log"}"#, true);
+    assert!(c.p.sh.bd.live.load(Ordering::SeqCst));
+    assert_eq!(c.p.sh.bd.rearm_mode(), Some(false));
+    let tk = c.rearm(a, b);
+    let t2 = c.t2(whale);
+    drain(&mut c);
+    assert!(ra_arm(&c)["botdepth"] == serde_json::json!({"n": 1, "min": 2, "slots": 100, "block": true, "mode": "log"}), "{}", ra_arm(&c)["botdepth"]);
+    let v = chk(&c, &tk.mint, true, 1009);
+    assert!(v.block && !v.live && !v.withhold() && v.n == 1, "the re-arm: counted, sent: {v:?}");
+    let t2arm = c.ev("presend_live_arm").into_iter().find(|r| r["kind"] != "rearm").expect("T2 armed");
+    assert!(t2arm["botdepth"]["mode"] == "live" && t2arm["botdepth"]["block"] == true, "{}", t2arm["botdepth"]);
+    let v = chk(&c, &t2.mint, false, 1006);
+    assert!(v.block && v.live && v.withhold(), "T2 keeps the run's mode: {v:?}");
+    let m = c.ev("presend_live_ledger_mode");
+    assert!(m.len() == 1 && m[0]["botdepth_rearm"] == "log" && m[0]["was"]["botdepth_rearm"] == "botdepth" && m[0]["botdepth"] == "live", "{m:?}");
+    assert!(c.lines.iter().any(|x| x.contains("botdepth_rearm botdepth -> log")), "{:?}", c.lines);
+    assert!(c.p.status().contains("BOT DEPTH LIVE (re-arm LOG) >= 2"), "{}", c.p.status());
+    let end = c.p.finish(1010, None);
+    assert!(end["botdepth"]["rearm_mode"] == "log" && end["botdepth"]["mode"] == "live" && end["botdepth"]["would"]["rearm"] == 1 && end["botdepth"]["withheld"]["rearm"] == 0
+        && end["botdepth"]["withheld"]["t2"] == 1, "{}", end["botdepth"]);
+
+    // 3. "live" under a run in log: the re-arm alone is gated; a bad value keeps it; the key removed = the run's mode again
+    let mut c = ctx(r#"{"botdepth": "log", "botdepth_rearm": "live"}"#, true);
+    assert!(!c.p.sh.bd.live.load(Ordering::SeqCst));
+    assert_eq!(c.p.sh.bd.rearm_mode(), Some(true));
+    let tk = c.rearm(a, b);
+    let t2 = c.t2(whale);
+    assert!(chk(&c, &tk.mint, true, 1009).withhold() && !chk(&c, &t2.mint, false, 1006).withhold());
+    assert!(ra_arm(&c)["botdepth"]["mode"] == "live" && c.p.status().contains("BOT DEPTH LOG (re-arm LIVE)"), "{}", c.p.status());
+    std::fs::write(&p, r#"{"botdepth": "log", "botdepth_rearm": "maybe"}"#).unwrap();
+    c.p.ledger_ctl_check(true);
+    drain(&mut c);
+    assert_eq!(c.p.sh.bd.rearm_mode(), Some(true), "a bad value: the old one stays");
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == "botdepth_rearm"));
+    std::fs::write(&p, r#"{"botdepth": "log"}"#).unwrap();
+    c.p.ledger_ctl_check(true);
+    drain(&mut c);
+    assert_eq!(c.p.sh.bd.rearm_mode(), None);
+    assert!(!chk(&c, &tk.mint, true, 1009).withhold(), "the run's log again");
+    let m = c.ev("presend_live_ledger_mode");
+    assert!(m.last().unwrap()["botdepth_rearm"] == "botdepth" && m.last().unwrap()["was"]["botdepth_rearm"] == "live", "{m:?}");
+    assert!(!c.p.status().contains("(re-arm "));
+
+    // 4. the lock: "log" without --presend-live-botdepth-allow-log is refused (one record per file version); "live" is taken
+    let mut c = ctx(r#"{"botdepth_rearm": "log"}"#, false);
+    c.p.ledger_ctl_check(true);
+    drain(&mut c);
+    assert_eq!(c.p.sh.bd.rearm_mode(), None);
+    let m = c.ev("presend_live_ledger_mode");
+    assert!(m.len() == 1 && m[0]["botdepth_rearm_refused"].is_string() && m[0].get("botdepth_rearm").is_none(), "{m:?}");
+    assert!(c.lines.iter().filter(|x| x.contains("\"botdepth_rearm\": \"log\" REFUSED")).count() == 1, "{:?}", c.lines);
+    let tk = c.rearm(a, b);
+    assert!(chk(&c, &tk.mint, true, 1009).withhold(), "still the run's live");
+    std::fs::write(&p, r#"{"botdepth_rearm": "live"}"#).unwrap();
+    c.p.ledger_ctl_check(true);
+    assert_eq!(c.p.sh.bd.rearm_mode(), Some(true));
+
+    // 5. without the gate the key does nothing (no record of its own)
+    std::fs::write(&p, r#"{"botdepth_rearm": "log"}"#).unwrap();
+    let mut c = Ctx::new(&["--presend-live-rearm", "on", "--presend-live-holder-loss", "2:0.10:0.05", "--presend-live-ledger-control", &p]);
+    c.p.ledger_ctl_open();
+    drain(&mut c);
+    assert_eq!(c.p.sh.bd.rearm_mode(), None);
+    assert!(c.ev("presend_live_ledger_mode").is_empty() && !c.p.status().contains("re-arm LOG"), "{:?}", c.recs);
+    let _ = std::fs::remove_file(&p);
+    let _ = std::fs::remove_file(&l);
+}
+
 /// the control file: log mode = the verdict logged (hl_would / wh_would), nothing skipped; a change is re-read and logged; a bad file keeps
 /// the last good modes
 #[test]

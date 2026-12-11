@@ -734,6 +734,8 @@ impl PsLive {
         // dip62m: the bot depth gate's MODE under its own name (before: written as "botdepth" here and overwritten by the spec below,
         // so the mode never showed); only with the gate on
         if self.cfg.bd.is_some() { put("botdepth_mode", s(self.sh.bd.live.load(Ordering::Relaxed))); }
+        // dip75: the re-arm lane's own bot-depth mode, only once "botdepth_rearm" was set
+        if let (true, Some(x)) = (self.cfg.bd.is_some(), self.sh.bd.rearm_mode()) { put("botdepth_rearm", s(x)); }
         // dip43 A9 arm-time gates
         for (i, k) in ps43::G43::KEYS.iter().enumerate() {
             let g = self.d43.g;
