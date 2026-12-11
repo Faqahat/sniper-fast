@@ -98,6 +98,9 @@ pub const K_MVSOL: &str = "lr1_mid_max_vsol";
 pub const K_MGAP: &str = "lr1_mid_gap_slots";
 pub const KEYS: [&str; 26] = [K_MODE, K_SIZE, K_SEL, K_TAU, K_RMIN, K_RNTR, K_RNOSELL, K_RCURVE, K_GUARD, K_EXIT, K_NEAR, K_MODEL, K_FREQ, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU,
     K_FAM, K_MMIN, K_MRATE, K_MCAP, K_MWAL, K_MSCORE, K_MVSOL, K_MGAP];
+/// dip76: the PAIRED probe test (owner OK 11 Dec 2026): "off" | "v1" | "aa". Its own key, outside KEYS (dip62s's 26): absent / "off" =
+/// dip75 byte for byte; shown in the run_end only when on
+pub const K_PAIR: &str = "lr1_pair";
 /// dip72: the keys shown in the run_end only when one left its default
 const K72: [&str; 4] = [K_MWAL, K_MSCORE, K_MVSOL, K_MGAP];
 pub const SIZE_DEF: u64 = 200_000_000;
@@ -120,6 +123,19 @@ impl Mode {
     pub fn parse(s: &str) -> Option<Mode> { match s { "off" => Some(Mode::Off), "log" => Some(Mode::Log), "probe" => Some(Mode::Probe), "live" => Some(Mode::Live), _ => None } }
     pub fn sends(self) -> bool { matches!(self, Mode::Probe | Mode::Live) }
 }
+/// dip76: the paired probe test. V1: every LR1 probe (lr1 "probe") gets a TWIN sent at the same moment through the same lanes on its own
+/// durable nonce, built as a v1 transaction (SIMD-0385: the same instructions and accounts, the CU limit / price / loaded-data limit in the
+/// header instead of ComputeBudget instructions); Aa: the twin is a second v0 probe (the A/A control: the pair's own noise and the
+/// first-write order's bias). Both can never fill (min_out u64::MAX); both are journaled as lr1_probe with recipe "base" / "v1" / "aa" and
+/// one pair id
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pair { Off, V1, Aa }
+impl Pair {
+    pub fn s(self) -> &'static str { match self { Pair::Off => "off", Pair::V1 => "v1", Pair::Aa => "aa" } }
+    pub fn parse(s: &str) -> Option<Pair> { match s { "off" => Some(Pair::Off), "v1" => Some(Pair::V1), "aa" => Some(Pair::Aa), _ => None } }
+    /// the twin's recipe name in its records
+    pub fn recipe(self) -> &'static str { match self { Pair::Off => "base", Pair::V1 => "v1", Pair::Aa => "aa" } }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sel { Model, Rule }
 impl Sel {
@@ -136,12 +152,14 @@ pub struct Keys {
     pub fam: lr1::Family, pub mid: lr1::MidCfg,
     /// dip72: the mid family's wallet filter / vSOL ceiling / gap, the wallet table's path
     pub mx: lr1::MidExt, pub mwal: Option<String>,
+    /// dip76: the paired probe test (Off = dip75)
+    pub pair: Pair,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { size: SIZE_DEF.min(cap), sel: Sel::Model, tau: TAU_DEF, rule: lr1::Rule::L1, guard: GUARD_DEF, exit: EXIT_DEF, near: true, model: MODEL_DEF.into(), freq: FREQ_DEF.into(),
             max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None, cu: None, fam: lr1::Family::Create, mid: lr1::MidCfg::default(),
-            mx: lr1::MidExt::default(), mwal: None }
+            mx: lr1::MidExt::default(), mwal: None, pair: Pair::Off }
     }
     /// the probes' fee budget in force
     pub fn probe_cap(&self) -> u64 { self.probe_fee_cap.unwrap_or(self.fee_cap) }
@@ -159,6 +177,8 @@ pub struct Ctl {
     pub pfee: Kv<u64>, pub cu: Kv<u64>, pub fam: Kv<lr1::Family>, pub mmin: Kv<u64>, pub mrate: Kv<f64>, pub mcap: Kv<u32>,
     /// dip72
     pub mwal: Kv<String>, pub mscore: Kv<f64>, pub mvsol: Kv<u64>, pub mgap: Kv<u64>,
+    /// dip76
+    pub pair: Kv<Pair>,
     pub errs: Vec<(&'static str, String)>, pub any: bool,
 }
 
@@ -219,7 +239,8 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         mscore: kv(o, K_MSCORE, &mut e, "a score, -1000000..1000000", |x| num_in(x, -1e6, 1e6)),
         mvsol: kv(o, K_MVSOL, &mut e, "SOL of virtual reserve, 10..100", |x| sol_in(x, 10.0, 100.0)),
         mgap: kv(o, K_MGAP, &mut e, "slots, an integer 1..100000", |x| x.as_u64().filter(|n| (1..=100_000).contains(n))),
-        errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
+        pair: kv(o, K_PAIR, &mut e, "off | v1 | aa", |x| x.as_str().and_then(Pair::parse)),
+        errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()) || get(o, K_PAIR).is_some(),
     };
     Ok(Ctl { errs: e, ..c })
 }
@@ -266,6 +287,8 @@ pub struct Lr1 {
     /// dip72: the mid wallet table's loader (the path + mtime read, loading, its result slot, the last error)
     wal_at: Option<(String, Option<std::time::SystemTime>)>, wal_loading: bool, wal_rx: Arc<std::sync::Mutex<Option<(String, std::result::Result<lr1::MidWallets, String>)>>>,
     pub wal_err: Option<String>,
+    /// dip76: the paired probe test's twins in flight and its counts (empty / zero with lr1_pair off)
+    pub pairs: super::lr1pair::Pairs,
 }
 
 impl Lr1 {
@@ -275,7 +298,7 @@ impl Lr1 {
             p_pos: Vec::new(), p_next: 0, skips: BTreeMap::new(), ctl_changes: 0, ctl_errors: 0, ctl: ctl.map(|p| (p, None, Instant::now())),
             model: None, model_at: None, model_err: None, freq: None, freq_at: None, freq_err: None, book: lr1::Book::new(&[user]), paper: lr1::Paper::default(), next_id: 0,
             g_all: None, g_near: None, pap_n: 0, pap_all: [0.0; 4], pap_all_n: 0, pap_near: [0.0; 4], pap_near_n: 0, hist: VecDeque::new(),
-            wal_at: None, wal_loading: false, wal_rx: Arc::new(std::sync::Mutex::new(None)), wal_err: None }
+            wal_at: None, wal_loading: false, wal_rx: Arc::new(std::sync::Mutex::new(None)), wal_err: None, pairs: Default::default() }
     }
     /// LR1 follows the tape (log, probe, live)
     #[inline]
@@ -307,7 +330,8 @@ impl Lr1 {
             (K_EXIT, k.exit.into()), (K_NEAR, onoff(k.near).into()), (K_MODEL, k.model.clone().into()), (K_FREQ, k.freq.clone().into()), (K_FILLS, k.max_fills.into()),
             (K_LOSS, sol(k.loss_cap).into()), (K_FEE, sol(k.fee_cap).into()), (K_PFEE, k.probe_fee_cap.map(sol).into()), (K_CU, k.cu.into()),
             (K_FAM, k.fam.s().into()), (K_MMIN, sol(k.mid.min_buy).into()), (K_MRATE, k.mid.rate.into()), (K_MCAP, k.mid.max_per_hour.into()),
-            (K_MWAL, k.mwal.clone().into()), (K_MSCORE, k.mx.min_score.into()), (K_MVSOL, sol(k.mx.max_vsol).into()), (K_MGAP, k.mx.gap.into())]
+            (K_MWAL, k.mwal.clone().into()), (K_MSCORE, k.mx.min_score.into()), (K_MVSOL, sol(k.mx.max_vsol).into()), (K_MGAP, k.mx.gap.into()),
+            (K_PAIR, k.pair.s().into())]
     }
 
     /// the control file's LR1 keys (`got`: ctl_parse of the file; a missing file = "{}")
@@ -362,6 +386,7 @@ impl Lr1 {
             fam: pick(&c.fam, d.fam, k.fam),
             mid: lr1::MidCfg { min_buy: pick(&c.mmin, d.mid.min_buy, k.mid.min_buy), rate: pick(&c.mrate, d.mid.rate, k.mid.rate), max_per_hour: pick(&c.mcap, d.mid.max_per_hour, k.mid.max_per_hour) },
             mx: d.mx, mwal: match &c.mwal { Kv::Absent => None, Kv::Val(x) => Some(x.clone()), Kv::Bad => k.mwal.clone() },
+            pair: pick(&c.pair, d.pair, k.pair),
         };
         // dip72: the wallet filter follows its path key; the min score / vSOL ceiling / gap
         self.k.mx = lr1::MidExt { wallets: self.k.mwal.is_some(), min_score: match &c.mscore { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.mx.min_score },
@@ -432,6 +457,9 @@ impl Lr1 {
     }
     /// a live LR1 position's realized P&L (lamports)
     pub fn on_realized(&mut self, pnl: i64) -> Vec<Out> { self.realized += pnl; self.rz_n += 1; self.budget_check() }
+    /// dip76: a paired twin's landed fee (it always fails): the probes' fee budget (two probes per pick count double); its position is
+    /// the pair's (lr1pair), never in the probes' own counts above
+    pub fn on_twin_fee(&mut self, fee: u64) -> Vec<Out> { self.fee_probe += fee; self.budget_check() }
 
     /// the control file (every ~10 s on its mtime; `force`: now) and, while LR1 is on, the model / frequent-wallet files (on their mtime)
     pub fn check(&mut self, force: bool) -> Vec<Out> {
@@ -572,7 +600,7 @@ impl Lr1 {
             k.cu.map_or("-".to_string(), |c| c.to_string()),
             self.model.as_ref().map_or("none".to_string(), |m| m.id.clone()), self.freq.as_ref().map_or("none".to_string(), |f| format!("{}w", f.set.len())),
             if self.skips.is_empty() { String::new() } else { format!(" | skips {{{}}}", self.skips.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ")) })
-            + &self.mid_line()
+            + &self.mid_line() + &self.pairs.line(self.k.pair)
     }
     /// dip71: the mid family's part of the status line ("" with the create family)
     pub fn mid_line(&self) -> String {
@@ -612,7 +640,8 @@ impl Lr1 {
         let mid_shown = self.k.fam != lr1::Family::Create || self.k.mid != lr1::MidCfg::default();
         let x72 = self.k.x72();
         self.used.then(|| serde_json::json!({"mode": self.mode.s(), "held": self.held, "keys": serde_json::Value::Object(self.state().into_iter()
-            .filter(|(k, _)| mid_shown || ![K_FAM, K_MMIN, K_MRATE, K_MCAP].contains(k)).filter(|(k, _)| x72 || !K72.contains(k)).map(|(k, v)| (k.to_string(), v)).collect()),
+            .filter(|(k, _)| mid_shown || ![K_FAM, K_MMIN, K_MRATE, K_MCAP].contains(k)).filter(|(k, _)| x72 || !K72.contains(k))
+            .filter(|(k, _)| *k != K_PAIR || self.pairs.shown(self.k.pair)).map(|(k, v)| (k.to_string(), v)).collect()),
             "triggers": self.n_trig, "passes": self.n_pass, "would_fire": self.n_would, "skips": self.skips,
             "paper": {"done": self.pap_n, "m0_greedy": self.pap_all, "n_greedy": self.pap_all_n, "m0_near": self.pap_near, "n_near": self.pap_near_n, "open_at_end": self.paper.open.len()},
             "probe": {"sent": self.p_sent, "landed": self.p_landed, "not_landed": self.p_not_landed, "impossible_fills": self.p_impossible, "next_slot": self.p_next, "pos_q": self.probe_q(), "fees": self.fee_probe},
@@ -621,6 +650,8 @@ impl Lr1 {
             "model": self.model.as_ref().map(|m| m.meta.clone()), "model_err": self.model_err, "freq": self.freq.as_ref().map(|f| f.meta.clone()), "freq_err": self.freq_err,
             "book": format!("{:?}", self.book.st)})).map(|mut j| {
             // dip71: the mid family's numbers (only with it in force: the create family's run_end is dip62s's)
+            // dip76: the paired test's counts (only once it was on)
+            if self.pairs.shown(self.k.pair) { j["pair"] = self.pairs.json(); }
             if self.book.is_mid() { j["family"] = "mid".into(); j["mid"] = serde_json::json!({"stats": format!("{:?}", self.book.mst), "median_all": self.probe_med_all(),
                 "late_share": self.probe_late().0, "resolved": self.probe_late().1});
                 // dip72: the wallet filter's counts and its table (only with a dip72 key off its default)
@@ -665,7 +696,9 @@ pub fn rz_drain() -> Vec<(Pk, i64, &'static str)> {
 /// the buyer's wallet-table score; the send as fired (recipe, CU limit / price, copies); a profile buy's failed-tx fee (its own CU limit x
 /// price + 5,000: the land poll's fee instead of --cu-limit x --cu-price-micro)
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Note { pub wscore: Option<f32>, pub send: Option<serde_json::Value>, pub fee: Option<u64> }
+pub struct Note { pub wscore: Option<f32>, pub send: Option<serde_json::Value>, pub fee: Option<u64>,
+    /// dip76: the paired probe test: this probe's pair ({id, side, recipe, tx_version, first, ...}; None: not paired = dip75's record)
+    pub pair: Option<serde_json::Value> }
 static NOTES_ON: AtomicBool = AtomicBool::new(false);
 static NOTES: std::sync::LazyLock<std::sync::Mutex<HashMap<u64, Note>>> = std::sync::LazyLock::new(Default::default);
 fn notes() -> std::sync::MutexGuard<'static, HashMap<u64, Note>> { NOTES.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -683,6 +716,13 @@ pub fn note_send(id: u64, send: serde_json::Value, fee: Option<u64>) {
     let n = g.entry(id).or_default();
     n.send = Some(send); n.fee = fee;
 }
+/// dip76: a paired probe's pair fields (its lr1_probe record carries them as "pair")
+pub fn note_pair(id: u64, pair: serde_json::Value) {
+    NOTES_ON.store(true, Ordering::SeqCst);
+    let mut g = notes();
+    if g.len() > 4_096 { g.clear(); }
+    g.entry(id).or_default().pair = Some(pair);
+}
 pub fn note_get(id: u64) -> Option<Note> { if !NOTES_ON.load(Ordering::Relaxed) { return None; } notes().get(&id).cloned() }
 pub fn note_fee(id: u64) -> Option<u64> { note_get(id).and_then(|n| n.fee) }
 pub fn note_drop(id: u64) { if NOTES_ON.load(Ordering::Relaxed) { notes().remove(&id); } }
@@ -695,6 +735,8 @@ pub fn send_desc(recipe: &str, cell: Option<usize>, cu_limit: u64, cu_price: u64
 /// signature landed: {slot, idx} and the error; the others null: one nonce / one signature, at most one copy can land)
 pub fn probe_note_fields(o: &mut serde_json::Map<String, serde_json::Value>, n: &Note, landed_sig: &str, slot: Option<u64>, idx: Option<u64>, err: &Option<String>) {
     if let (Some(w), Some(m)) = (n.wscore, o.get_mut("mid").and_then(|m| m.as_object_mut())) { m.insert("w_score".into(), lr1::f32j(w)); }
+    // dip76: a paired probe's pair (id, side, recipe, tx version, which was written first)
+    if let Some(p) = &n.pair { o.insert("pair".into(), p.clone()); }
     let Some(sd) = n.send.as_ref() else { return };
     for k in ["recipe", "recipe_cell", "cu_limit", "cu_price", "fee_basis"] { o.insert(k.into(), sd[k].clone()); }
     let copies: Vec<serde_json::Value> = sd["copies"].as_array().map(|a| a.iter().map(|c| {
@@ -824,12 +866,18 @@ pub(super) fn on_trigger(l: &mut Lr1, t: lr1::Trig, cx: &TrigCx, open: &mut Hash
         let lp = Lr1Pos { probe, id: tid, hold: l.k.exit, cu: l.k.cu, logged: false, land: None, mid: t.mid.map(|m| (t.sol, m.slot_buys, m.slot_buy_sol, m.age)) };
         // dip72: the buyer's table score for this buy's records (a table in force only)
         if let Some(w) = t.mid.and_then(|m| m.wscore) { note_wscore(tid, w); }
+        // dip76: a PROBE's paired twin (lr1_pair "v1" / "aa"; off = dip75): its own LR1 id
+        let twin = (probe && l.k.pair != Pair::Off).then(|| (l.next_id(), l.k.pair));
         let rq = FireReq { a: cx.a, idx: cx.idx, mint, launch, sig: cx.sig, min_out, spend: size, fan: fan.clone(), meta: meta.clone(), keys: cx.toks.get(&mint).and_then(|tk| tk.keys),
             lat: [cx.t_loop, t_d0, t_d1], score: pred.unwrap_or(f64::NAN), vsol: t.vsol, vtok: t.vtok, dev: false, reg: false, lr1: Some(lp),
-            line: FireLine::Lr1 { pred: pred.map_or(f64::NAN, |p| p * 1e3), sol: t.row.amt as f64, ntr: t.x[11], probe } };
+            line: FireLine::Lr1 { pred: pred.map_or(f64::NAN, |p| p * 1e3), sol: t.row.amt as f64, ntr: t.x[11], probe }, twin };
         match fire_exec(env, rq, open, pend) {
-            Ok(()) => { if probe { l.p_sent += 1; sent = Some("probe"); } else { l.sent += 1; sent = Some("live"); } }
-            Err(()) => { fire_err = true; l.skip("prepare_failed"); note_drop(tid); }
+            Ok(tw) => {
+                if probe { l.p_sent += 1; sent = Some("probe"); } else { l.sent += 1; sent = Some("live"); }
+                // dip76: the twin is watched until its land poll closes it; a skip is counted
+                match tw { Some(super::lr1pair::TwinOut::Sent(x)) => l.pairs.add(*x), Some(super::lr1pair::TwinOut::Skipped(why)) => l.pairs.skip(why), None => {} }
+            }
+            Err(()) => { fire_err = true; l.skip("prepare_failed"); note_drop(tid); if let Some((x, _)) = twin { note_drop(x); } }
         }
     }
     // the paper: the token's first pass (the study's per-token gap), the study's one-position greedy as flags

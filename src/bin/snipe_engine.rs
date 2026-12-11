@@ -6637,6 +6637,15 @@ mod fastfire {
         ixs
     }
 
+    /// a nonce variant's wire bytes from its message and signature: v0 = the count byte 1, the signature, the message (dip75's nv_sign);
+    /// dip76: a v1 message (0x81 first) = the message, then the signature (SIMD-0385 keeps its signatures at the END, no count byte)
+    pub fn wire_of(msg: &[u8], sig: &[u8; 64]) -> Vec<u8> {
+        let mut raw = Vec::with_capacity(65 + msg.len());
+        if msg.first() == Some(&0x81) { raw.extend_from_slice(msg); raw.extend_from_slice(sig); return raw; }
+        raw.push(1); raw.extend_from_slice(sig); raw.extend_from_slice(msg);
+        raw
+    }
+
     /// NONCE: the template of one variant shape (tip amount or none, spend), compiled from the probe keys as make_template:
     /// probe_nonce() is the nonce account, PROBE_BH the nonce value, probe_tip(0) the tip account
     pub fn make_nonce_template(user: Pk, tip: Option<u64>, spend: u64, guard: Option<GuardEnc>) -> std::result::Result<Template, String> {
@@ -6769,6 +6778,14 @@ mod fastfire {
         }
         for l in get().unwrap().summary() { eprintln!("FAST: {l}"); }
         Ok(())
+    }
+
+    /// dip76 tests: a FAST path with no connection (every path the async kind; nothing can be written: the tests only prepare and sign)
+    #[cfg(test)]
+    pub fn for_test(key: &SigningKey, user: Pk, paths: &[Arc<send::Path>]) -> Fast {
+        Fast { key: key.clone(), user, main: paths[0].clone(), fps: paths.iter().map(|p| Fp { path: p.clone(), kind: Kind::Slow }).collect(), templates: Mutex::new(HashMap::new()),
+            ntemplates: Mutex::new(HashMap::new()), handle: tokio::runtime::Handle::current(), junk: false, verify: false, trace: None, next_id: AtomicU64::new(1),
+            verified: AtomicU64::new(0), mismatched: AtomicU64::new(0), presign: None, fast_derive: false }
     }
 
     /// the buy's mint-dependent keys (the template's VarKeys), as prepare derives them (unit-tested against pda::ata)
@@ -7142,7 +7159,25 @@ mod fastfire {
         /// `prepare_nonce_on` with the token's keys already derived (`var_keys`; None: derived here, as before)
         #[allow(clippy::too_many_arguments)]
         fn prepare_nonce_keys(&self, launch: &Launch, slot: u64, min_out: u64, cr: [u64; 6], spend: Option<u64>, nonce: (Pk, [u8; 32]), fan: Vec<Arc<send::Path>>,
-                            mut meta: lat::Meta, t0: u64, keys: Option<fast::VarKeys>) -> Result<Prep> {
+                            meta: lat::Meta, t0: u64, keys: Option<fast::VarKeys>) -> Result<Prep> {
+            self.prepare_nonce_fmt(launch, slot, min_out, cr, spend, nonce, fan, meta, t0, keys, false)
+        }
+
+        /// dip76 (the paired v0 / v1 probe test, lr1_pair): `prepare_nonce_route` with every variant built as a v1 (SIMD-0385) transaction:
+        /// the SAME instructions and accounts as the v0 variant (nonce_variant_ixs) minus the ComputeBudget ones, their CU limit / price /
+        /// loaded-data limit in the v1 header (build::v1_from_ixs), always a full compile (no template), signed at the END (nv_sign).
+        /// `v1` false = prepare_nonce_route exactly (the A/A twin of lr1_pair "aa")
+        #[allow(clippy::too_many_arguments)]
+        pub fn prepare_nonce_twin(&self, launch: &Launch, slot: u64, min_out: u64, cr: [u64; 6], spend: Option<u64>, nonce: (Pk, [u8; 32]), fan: Vec<Arc<send::Path>>,
+                                  meta: lat::Meta, keys: Option<fast::VarKeys>, v1: bool) -> Result<Prep> {
+            let t0 = fast::mono_ns();
+            self.prepare_nonce_fmt(launch, slot, min_out, cr, spend, nonce, fan, meta, t0, keys, v1)
+        }
+
+        /// `prepare_nonce_keys` in a format: v0 (dip75, `v1` false: the template patch, else the full v0 compile) or v1 (dip76)
+        #[allow(clippy::too_many_arguments)]
+        fn prepare_nonce_fmt(&self, launch: &Launch, slot: u64, min_out: u64, cr: [u64; 6], spend: Option<u64>, nonce: (Pk, [u8; 32]), fan: Vec<Arc<send::Path>>,
+                            mut meta: lat::Meta, t0: u64, keys: Option<fast::VarKeys>, v1: bool) -> Result<Prep> {
             let spend = spend.unwrap_or_else(Self::default_spend);
             if fan.is_empty() { bail!("no send path to fan out to"); }
             let fpi: Vec<usize> = fan.iter().map(|p| self.fps.iter().position(|f| f.path.name == p.name).unwrap_or(usize::MAX)).collect();
@@ -7163,13 +7198,17 @@ mod fastfire {
             for (tip, paths) in groups {
                 let mut msg: Vec<u8> = Vec::with_capacity(1232);
                 let tk: Vec<Pk> = tip.iter().map(|t| t.0).collect();
-                let fast_built = self.ntemplate(tip.map(|t| t.1), spend).and_then(|t| t.patch_nonce(&mut msg, &vars, &tk, &nonce.0, &nonce.1, min_out, deadline)).is_some();
+                // dip76: a v1 variant is never template-built (the templates are v0)
+                let fast_built = !v1 && self.ntemplate(tip.map(|t| t.1), spend).and_then(|t| t.patch_nonce(&mut msg, &vars, &tk, &nonce.0, &nonce.1, min_out, deadline)).is_some();
                 if !fast_built {
                     let ixs = nonce_variant_ixs(self.user, launch, nonce.0, tip, spend, min_out, guard.zip(deadline));
-                    msg = build::compile_v0(self.user, &ixs, nonce.1, &[], &[]).map_err(|e| anyhow::anyhow!(e))?.bytes;
+                    msg = if v1 { build::v1_from_ixs(self.user, &ixs, nonce.1).map_err(|e| anyhow::anyhow!(e))?.0.bytes }
+                          else { build::compile_v0(self.user, &ixs, nonce.1, &[], &[]).map_err(|e| anyhow::anyhow!(e))?.bytes };
                 }
-                if 65 + msg.len() > 1232 {
-                    bail!("the nonce variant for {} is {} bytes > 1232", paths.iter().map(|&i| fan[i].name.as_str()).collect::<Vec<_>>().join("+"), 65 + msg.len());
+                // the wire size: v0 = count byte + signature + message; dip76 v1 = message + signature
+                let wire = if v1 { 64 + msg.len() } else { 65 + msg.len() };
+                if wire > 1232 {
+                    bail!("the nonce variant for {} is {} bytes > 1232", paths.iter().map(|&i| fan[i].name.as_str()).collect::<Vec<_>>().join("+"), wire);
                 }
                 nvars.push(NVar { tip, paths, msg, fast_built, signed: false, sig: [0u8; 64], sig58: String::new(), raw: Vec::new(), payload: Arc::new(Vec::new()), sign_ns: 0 });
             }
@@ -7206,7 +7245,13 @@ mod fastfire {
 
         /// NONCE: the full compile of one variant (the reference its template patch must equal byte for byte)
         fn reference_nonce(&self, launch: &Launch, tip: Option<(Pk, u64)>, nonce: (Pk, [u8; 32]), min_out: u64, deadline: Option<u64>, spend: u64) -> Option<Vec<u8>> {
+            self.reference_nonce_fmt(launch, tip, nonce, min_out, deadline, spend, false)
+        }
+        /// dip76: `reference_nonce` in a format (v1: build::v1_from_ixs of the same instructions)
+        #[allow(clippy::too_many_arguments)]
+        fn reference_nonce_fmt(&self, launch: &Launch, tip: Option<(Pk, u64)>, nonce: (Pk, [u8; 32]), min_out: u64, deadline: Option<u64>, spend: u64, v1: bool) -> Option<Vec<u8>> {
             let ixs = nonce_variant_ixs(self.user, launch, nonce.0, tip, spend, min_out, SLOT_GUARD.get().map(|g| g.0).zip(deadline));
+            if v1 { return build::v1_from_ixs(self.user, &ixs, nonce.1).ok().map(|m| m.0.bytes); }
             build::compile_v0(self.user, &ixs, nonce.1, &[], &[]).ok().map(|m| m.bytes)
         }
 
@@ -7220,8 +7265,10 @@ mod fastfire {
             let vk = self.key.verifying_key();
             for (k, v) in nf.vars.iter().enumerate().filter(|(_, v)| v.signed) {
                 let mut w: Vec<String> = Vec::new();
-                if self.reference_nonce(&p.launch, v.tip, (nf.acct, nf.value), p.min_out, p.deadline, p.spend).as_deref() != Some(&v.msg[..]) { w.push("message != its full compile".into()); }
-                if v.raw.get(65..) != Some(&v.msg[..]) || vk.verify_strict(&v.msg, &ed25519_dalek::Signature::from_bytes(&v.sig)).is_err() { w.push("signature".into()); }
+                // dip76: a v1 variant (0x81 first): its own full compile, the signature after the message
+                let v1 = v.msg.first() == Some(&0x81);
+                if self.reference_nonce_fmt(&p.launch, v.tip, (nf.acct, nf.value), p.min_out, p.deadline, p.spend, v1).as_deref() != Some(&v.msg[..]) { w.push("message != its full compile".into()); }
+                if v.raw != wire_of(&v.msg, &v.sig) || vk.verify_strict(&v.msg, &ed25519_dalek::Signature::from_bytes(&v.sig)).is_err() { w.push("signature".into()); }
                 if v.raw.len() > 1232 { w.push(format!("{} bytes > 1232", v.raw.len())); }
                 if v.payload.len() != v.raw.len() || v.payload[1..] != v.raw[1..] || (v.payload[0] == 0) != self.junk { w.push("payload".into()); }
                 match arbx::tx::parse_wire(&v.raw) {
@@ -7426,8 +7473,7 @@ mod fastfire {
             let t = fast::mono_ns();
             let var = &mut nf.vars[v];
             let sig = self.presign.as_ref().and_then(|ps| ps.sign(&var.msg)).unwrap_or_else(|| self.key.sign(&var.msg).to_bytes());
-            let mut raw = Vec::with_capacity(65 + var.msg.len());
-            raw.push(1); raw.extend_from_slice(&sig); raw.extend_from_slice(&var.msg);
+            let raw = wire_of(&var.msg, &sig);
             let mut payload = raw.clone();
             if self.junk { payload[0] = 0; }
             let mut body = Vec::with_capacity(2048);

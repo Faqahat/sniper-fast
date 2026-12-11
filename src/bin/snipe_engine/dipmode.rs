@@ -37,6 +37,9 @@ pub use regctl::rz_hook as reg_rz_hook;
 // records (lr1ctl.rs; the pure parts: src/lr1.rs). Nothing of it runs while no LR1 key is in the ledger control file
 #[path = "lr1ctl.rs"]
 mod lr1ctl;
+// dip76: the paired probe test (lr1_pair "v1" / "aa": a twin of every LR1 probe, v1 or v0, same trigger, lanes and moment)
+#[path = "lr1pair.rs"]
+mod lr1pair;
 pub use lr1ctl::rz_hook as lr1_rz_hook;
 // dip63: the send profile keys ("send_profiles", "send_<arm>", "send_<arm>_ab") and the snapshot the senders will read (part 1: none does)
 #[path = "sendctl.rs"]
@@ -122,7 +125,9 @@ fn with_var(mut j: serde_json::Value, var: Option<serde_json::Value>) -> serde_j
     j
 }
 
-enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg) }
+enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg),
+    /// dip76: a paired twin's land poll (its LR1 id)
+    TwinLand(u64, Landed) }
 
 const TXC: f64 = 0.0008;    // the replay's per-tx cost (value math for TP / SL, as the study)
 /// dip15: the run ends this long after the pre-send stop even if its bookkeeping never goes idle (AMS run 17, 10-25: 9 attempts
@@ -865,6 +870,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 }
             }
         }
+        // dip76: a paired twin landed (it always fails): its block index -> its lr1_probe record (lr1_pair off: one empty-map test)
+        if a.executed == Some(false) && a.exec.is_none() && lr1.pairs.any() { lr1_twin_exec(&mut lr1, &a, &mut own_idx, clock2, &log); }
         // PRE-SEND LIVE: our failed attempts (no pump event, so no ExecInfo) and the feed's slot for the sender
         if let Some(p) = pslive.as_mut() { p.on_arrival(&a, slot_now); }
         // SHRED FIRE (dip14): an executed arrival confirms its tx (no longer pending on its tokens); a shred arrival is classified once
@@ -1215,7 +1222,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             // FIRE (dip62s: this code moved unchanged into fire_exec, which the LR1 arm's live and probe buys use too)
             let fenv = FireEnv { f: fast.expect("checked above"), npool, defer, wclock, first_seen: &first_seen, feed_names: &feed_names, held: &held, log: &log, rpc, mtx: &mtx, user };
             let rq = FireReq { a: &a, idx: x.index, mint: e.mint, launch, sig: &sig, min_out, spend: spend_p, fan, meta, keys: tk.keys, lat: [t_loop, t_d0, t_d1], score: d.score,
-                vsol: tr.vsol, vtok: tr.vtok, dev: tk.dev, reg: hot.is_some(), lr1: None, line: FireLine::Dump { age: d.age, sell: d.feats[1], drop: d.feats[2] } };
+                vsol: tr.vsol, vtok: tr.vtok, dev: tk.dev, reg: hot.is_some(), lr1: None, line: FireLine::Dump { age: d.age, sell: d.feats[1], drop: d.feats[2] }, twin: None };
             if fire_exec(&fenv, rq, &mut open, &mut pend).is_err() { skip("prepare_failed", &mut skipped); continue; }
             n_fired += 1;
         }
@@ -1574,6 +1581,8 @@ struct FireEnv<'a> {
 struct FireReq<'a> {
     a: &'a arbx::feeds::Arrival, idx: u64, mint: Pk, launch: Launch, sig: &'a str, min_out: u64, spend: u64, fan: Vec<Arc<send::Path>>, meta: lat::Meta,
     keys: Option<arbx::fast::VarKeys>, lat: [u64; 3], score: f64, vsol: u64, vtok: u64, dev: bool, reg: bool, lr1: Option<Lr1Pos>, line: FireLine,
+    /// dip76: an LR1 probe's paired twin to send with it (its own LR1 id, the mode; None = dip75)
+    twin: Option<(u64, lr1ctl::Pair)>,
 }
 /// the FIRE line's own part (written after the writes)
 enum FireLine { Dump { age: f64, sell: f64, drop: f64 }, Lr1 { pred: f64, sol: f64, ntr: f32, probe: bool } }
@@ -1584,8 +1593,9 @@ enum FireLine { Dump { age: f64, sell: f64, drop: f64 }, Lr1 { pred: f64, sol: f
 /// Err(()): the prepare failed, nothing was sent (the caller's pick_skip "prepare_failed"). The only additions, for an LR1 buy alone:
 /// its own CU price (a cu_scope around the prepare; None = --cu-price-micro), its "kind" / "lr1_id" in the fire record, a probe's fire
 /// record named "lr1_probe_fire" (and its timing record "lr1_probe"), its line
-fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>) -> std::result::Result<(), ()> {
-    let FireReq { a, idx, mint, launch, sig, min_out, spend: spend_p, fan, meta, keys, lat: [t_loop, t_d0, t_d1], score, vsol, vtok, dev, reg, lr1, line } = q;
+/// dip76: Ok(Some(..)) = what was done about an LR1 probe's paired twin (lr1_pair on); Ok(None) = no pair asked (dip75)
+fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>) -> std::result::Result<Option<lr1pair::TwinOut>, ()> {
+    let FireReq { a, idx, mint, launch, sig, min_out, spend: spend_p, fan, meta, keys, lat: [t_loop, t_d0, t_d1], score, vsol, vtok, dev, reg, lr1, line, twin } = q;
     let (f, npool, log, user) = (e.f, e.npool, e.log, e.user);
     let probe = lr1.is_some_and(|l| l.probe);
     // dip63: this buy's REACTIVE SEND PROFILE ("send_regular" / "send_lr1"; A/B by the mint): its lanes instead of the fan, its CU limit /
@@ -1618,13 +1628,38 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
         None => match f.prepare_on(&launch, a.slot, min_out, cr, sp63.as_ref().and_then(|s| s.fan.clone()), Some(spend_p)) { Ok(p) => p, Err(err) => { eprintln!("  DIP prepare {} failed: {err:#}", b58(&mint)); return Err(()); } },
     };
     if let Some(p) = sp63.as_ref().and_then(|s| s.prof.as_ref()) { prep.meta.route = format!("sp:{}", p.name); }
+    // dip76: an LR1 probe's PAIRED twin (lr1_pair "v1" / "aa"; None = dip75, nothing here runs): prepared now, before either is written,
+    // on its OWN durable nonce (both can land), on the base's own fan and route (the same lanes and tips), v1 or v0; not paired (a skip):
+    // a send profile buy (one tx, no nonce), the base without its nonce fan, no second nonce account ready, the twin's prepare failed
+    let mut tw = None;
+    let mut tw_skip: Option<&'static str> = None;
+    if let Some((_, mode)) = twin {
+        if !probe || min_out != u64::MAX { tw_skip = Some("not_a_probe"); }
+        else if sp_on { tw_skip = Some("send_profile"); }
+        else if prep.nonce.is_none() { tw_skip = Some("base_no_nonce"); }
+        else {
+            match npool.and_then(|np| np.take()) {
+                None => tw_skip = Some("no_nonce"),
+                Some(l2) => match f.prepare_nonce_twin(&launch, a.slot, min_out, cr, Some(spend_p), (l2.key, l2.value), prep.fan.clone(), prep.meta.clone(), keys, mode == lr1ctl::Pair::V1) {
+                    Ok(p2) => tw = Some((p2, l2)),
+                    Err(err) => { if let Some(np) = npool { np.give_back(&l2); } eprintln!("  LR1 PAIR {} twin prepare failed: {err:#}", b58(&mint)); tw_skip = Some("twin_prepare_failed"); }
+                },
+            }
+        }
+    }
+    // dip76: an odd pair id writes the twin first, an even one the base (the write order's bias cancels over the pairs)
+    let tw_first = tw.is_some() && lr1.is_some_and(|l| l.id % 2 == 1);
     let t_p1 = arbx::feeds::clock::now_ns();
+    let rec_tw0 = if tw_first { tw.as_mut().map(|t| (f.fire(&mut t.0), arbx::feeds::clock::now_ns())) } else { None };
     let rec = f.fire(&mut prep);
+    let rec_tw = if tw_first { rec_tw0 } else { tw.as_mut().map(|t| (f.fire(&mut t.0), arbx::feeds::clock::now_ns())) };
     // ---- everything below runs after the writes ----
     // B2 (--dip-defer): this dump's held dump / pick records now, before its fire record (the same order as without)
     e.held.flush(log);
     // NONCE: the account is out of rotation until its value changes (a variant landed / failed) or deadline + 150 slots
     if let (Some(np), Some(l)) = (npool, lease.as_ref()) { if prep.nonce.is_some() { np.fired(l, prep.deadline); } }
+    // dip76: the twin's nonce account likewise
+    if let (Some(np), Some((p2, l2))) = (npool, tw.as_ref()) { np.fired(l2, p2.deadline); }
     let pos = match sp63.as_ref().and_then(|s| s.prof.as_ref()) {
         // dip63: a profile buy's fee at its own CU limit / price
         Some(p) => Pos::new(mint, spend_p, 5_000 + prep.meta.tips + p.cu_limit as u64 * p.copy_price(0, 0) / 1_000_000, &prep.meta.sig),
@@ -1656,6 +1691,10 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     if reg { fj["kind"] = "reg".into(); }
     // dip62s: an LR1 buy (its decision record lr1_decision has the same id; "dump_sig" is the trigger's signature) and its CU price
     if let Some(l) = lr1 { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+    // dip76: a paired base probe's pair fields (its records say recipe "base" and the pair; a skip says why it went alone)
+    if let (Some(l), Some((tid, mode))) = (lr1, twin) {
+        lr1ctl::note_pair(l.id, lr1pair::pair_json(l.id, mode, false, tw.is_some().then_some(tid), tw.is_some().then_some(tw_first), tw_skip));
+    }
     // dip72: an LR1 buy sent with a send profile / A/B cell (or with a wallet table in force): its send for its lr1_probe record (recipe,
     // CU limit / price, one copy per signed tx); a profile buy's failed-tx fee at its own CU limit / price (the land poll's)
     if let Some(l) = lr1.filter(|l| sp63.is_some() || lr1ctl::note_has(l.id)) {
@@ -1703,13 +1742,79 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
             let _ = mtx2.send(Msg::Land(mint, l));
         });
     }
+    // dip76: the paired twin's records, its land poll, the twin handed back (never a position)
+    let tw_out = match (twin, tw, rec_tw, lr1) {
+        (Some((tid, mode)), Some((p2, l2)), Some((rec2, t_fire2)), Some(l)) =>
+            Some(lr1pair::TwinOut::Sent(Box::new(twin_sent(e, TwinCx { a, idx, mint, launch: &launch, sig, min_out, spend: spend_p, vsol, vtok, score, l, tid, mode, tw_first, t_fire2, nonce: l2.key }, p2, rec2, pend)))),
+        (Some(_), _, _, _) => Some(lr1pair::TwinOut::Skipped(tw_skip.unwrap_or("twin_not_sent"))),
+        _ => None,
+    };
     open.insert(mint, LivePos { mint, launch, dump_sig: sig.to_string(), dump_slot: a.slot, dump_idx: idx, t_dump_rx: a.t_rx, dump_vsol: vsol, dump_vtok: vtok,
         score, t_fire_ns: t_fire, buy_sig: prep.meta.sig.clone(), buy_sig_b: prep.sig, route: prep.meta.route.clone(), leader: prep.meta.leader.clone(),
         client: prep.meta.client.clone(), tips: prep.meta.tips, spend: spend_p, min_out, send_slot: a.slot, land: None, tokens: 0, sol_in: 0, buy_ok: None,
         exit: None, sell_land: None, pos: Some(pos), fired_at: Instant::now(), vars, reg, lr1 });
     // NONCE --fast-verify (off the hot path): every sent variant vs its own full compile, signature, requests and tips
     if prep.nonce.is_some() && f.verify_on() { tokio::spawn(async move { f.trace_prep(&prep) }); }
-    Ok(())
+    Ok(tw_out)
+}
+
+/// dip76: what a written twin's records need of its fire
+struct TwinCx<'a> {
+    a: &'a arbx::feeds::Arrival, idx: u64, mint: Pk, launch: &'a Launch, sig: &'a str, min_out: u64, spend: u64, vsol: u64, vtok: u64, score: f64,
+    /// the base probe's LR1 (its id = the pair id), the twin's own id, the mode, the twin written first, its last write's clock, its nonce account
+    l: Lr1Pos, tid: u64, mode: lr1ctl::Pair, tw_first: bool, t_fire2: u64, nonce: Pk,
+}
+
+/// dip76: a written twin (after both fires): its fire record (lr1_probe_fire, recipe "v1" / "aa", the pair), its note (its lr1_probe record's
+/// recipe / copies / pair), its timing record (kind "lr1_probe_twin"), its line, its land poll (signature statuses only: Msg::TwinLand),
+/// its position RECORD (never in `open`); a --fast-verify check of its variants off the hot path
+fn twin_sent(e: &FireEnv, c: TwinCx, mut p2: fastfire::Prep, rec2: fastfire::FireRec, pend: &mut Vec<Pend>) -> lr1pair::Twin {
+    let (f, log) = (e.f, e.log);
+    let a = c.a;
+    let vars2: Vec<Var> = p2.variants().into_iter().map(|(sig, sig_b, tip, tip_acct, paths)| Var { sig, sig_b, tip, tip_acct, paths }).collect();
+    let v1 = c.mode == lr1ctl::Pair::V1;
+    // the base's CU limit / price (the twin is built under the same; in v1 they are its header's)
+    let (cl, cp) = (arg_u64("--cu-limit", 120_000), c.l.cu.unwrap_or_else(|| arg_u64("--cu-price-micro", 3_000_000)));
+    let fee_basis = 5_000 + cl * cp / 1_000_000;
+    let pair = lr1pair::pair_json(c.l.id, c.mode, true, Some(c.tid), Some(c.tw_first), None);
+    let tag = if speed16::route_on() { p2.id } else { 0 };
+    pend.push(Pend { kind: "lr1_probe_twin", mint: b58(&c.mint), buy_sig: p2.meta.sig.clone(), dump_sig_b: a.tx.sig, buy_sig_b: p2.sig, t_dump_rx: a.t_rx, t_fire: c.t_fire2,
+                     due: Instant::now() + Duration::from_secs(3), more: vars2.iter().skip(1).map(|v| v.sig_b).collect(), via: "", win: None, tag });
+    let mut fj = serde_json::json!({"ev": "lr1_probe_fire", "mint": b58(&c.mint), "dump_sig": c.sig, "buy_sig": p2.meta.sig, "slot": a.slot, "t_dump_rx": a.t_rx, "t_fire": c.t_fire2,
+        "decision_us": (c.t_fire2 as i64 - a.t_rx as i64) as f64 / 1e3, "route": p2.meta.route, "leader": p2.meta.leader, "client": p2.meta.client,
+        "tips": p2.meta.tips, "min_out": c.min_out, "spend": c.spend, "dev": false, "deadline": p2.deadline, "bytes": p2.raw.len(), "tx_version": if v1 { "v1" } else { "v0" },
+        "writes": rec2.w.iter().map(|(n, k, a0, a1, st)| serde_json::json!({"path": n, "kind": k, "t0": a0, "t1": a1, "st": st})).collect::<Vec<_>>(),
+        "kind": "lr1probe", "lr1_id": c.tid, "exit_slots": c.l.hold, "cu_price": c.l.cu, "recipe": c.mode.recipe(), "pair": pair.clone()});
+    if let Some(n) = &p2.nonce {
+        fj["nonce"] = serde_json::json!({"acct": b58(&n.acct), "value": b58(&n.value), "variants": vars2.iter().map(var_json).collect::<Vec<_>>(),
+            "per_path": p2.fan.iter().enumerate().map(|(i, pth)| { let v = &n.vars[n.vi[i]];
+                serde_json::json!({"path": pth.name, "sig": if v.signed { Some(v.sig58.clone()) } else { None }, "tip": v.tip.map_or(0, |t| t.1)}) }).collect::<Vec<_>>()});
+    }
+    log.w(fj);
+    let copies: Vec<serde_json::Value> = vars2.iter().map(|v| serde_json::json!({"sig": v.sig, "lanes": v.paths, "tip": v.tip, "tip_acct": v.tip_acct.map(|a| b58(&a))})).collect();
+    lr1ctl::note_send(c.tid, lr1ctl::send_desc(c.mode.recipe(), None, cl, cp, copies), Some(fee_basis));
+    lr1ctl::note_pair(c.tid, pair);
+    eprintln!("  DIP LR1 PAIR {} twin {} ({} bytes, {} written first) | pair {} | route {} | buy {} | nonce {} x{} variants", b58(&c.mint), c.mode.recipe(), p2.raw.len(),
+        if c.tw_first { "twin" } else { "base" }, c.l.id, p2.meta.route, p2.meta.sig, &b58(&c.nonce)[..8], vars2.len());
+    {
+        let (rpc2, mtx2, slot, tid) = (e.rpc.clone(), e.mtx.clone(), a.slot, c.tid);
+        let all: Vec<(String, [u8; 64])> = vars2.iter().map(|v| (v.sig.clone(), v.sig_b)).collect();
+        let (s1, b1, bhv) = (p2.meta.sig.clone(), p2.sig, p2.bh_valid);
+        tokio::spawn(async move {
+            let to = Duration::from_millis(arg_u64("--land-timeout-ms", 8_000));
+            // signature statuses only (Watch::None): the token account is the base's too
+            let l = if all.is_empty() { poll_land(&rpc2, s1, b1, slot, to, Watch::None, bhv).await } else { poll_land_any(&rpc2, all, slot, to, Watch::None).await };
+            let _ = mtx2.send(Msg::TwinLand(tid, l));
+        });
+    }
+    let pos = LivePos { mint: c.mint, launch: c.launch.clone(), dump_sig: c.sig.to_string(), dump_slot: a.slot, dump_idx: c.idx, t_dump_rx: a.t_rx, dump_vsol: c.vsol, dump_vtok: c.vtok,
+        score: c.score, t_fire_ns: c.t_fire2, buy_sig: p2.meta.sig.clone(), buy_sig_b: p2.sig, route: p2.meta.route.clone(), leader: p2.meta.leader.clone(),
+        client: p2.meta.client.clone(), tips: p2.meta.tips, spend: c.spend, min_out: c.min_out, send_slot: a.slot, land: None, tokens: 0, sol_in: 0, buy_ok: None,
+        exit: None, sell_land: None, pos: None, fired_at: Instant::now(), vars: vars2, reg: false,
+        lr1: Some(Lr1Pos { probe: true, id: c.tid, hold: c.l.hold, cu: c.l.cu, logged: false, land: None, mid: c.l.mid }) };
+    // --fast-verify (off the hot path): the twin's variants vs their own full compile (v1: build::v1_from_ixs), signature, requests, tips
+    if p2.nonce.is_some() && f.verify_on() { p2.min_out = c.min_out; tokio::spawn(async move { f.trace_prep(&p2) }); }
+    lr1pair::Twin { id: c.tid, pair: c.l.id, mode: c.mode, pos, fee_basis, twin_first: c.tw_first }
 }
 
 /// no new buys (kill switch, end of run)
@@ -1832,7 +1937,11 @@ fn lr1_probe_land(p: &mut LivePos, slot: u64, idx: Option<u64>, fee: Option<u64>
 /// dip62s: an LR1 buy that did not fill, closed by its land poll: live -> its failed fee / not landed; a probe -> its fee, its position
 /// (lr1_probe written here when the executed feed did not see it)
 fn lr1_resolve(lr1: &mut lr1ctl::Lr1, p: &LivePos, x: Lr1Pos, land_slot: Option<u64>, fail_fee: u64, err: Option<String>, log: &DipLog) {
+    // dip76: a paired base probe's final result for its lr1_pair record (lr1_pair off: one empty-map test)
+    let side = (x.probe && lr1.pairs.has_pair(x.id)).then(|| lr1pair::Side { landed: match (x.land, land_slot) { (Some((s, i, _)), _) => Some((s, i)), (None, Some(s)) => Some((s, None)), _ => None },
+        sig: p.buy_sig.clone(), err: err.clone() });
     lr1_resolve_inner(lr1, p, x, land_slot, fail_fee, err, log);
+    if let Some(s) = side { if let Some(r) = lr1.pairs.side_done(x.id, false, s) { log.w(r); } }
     // dip72: the buy is closed: its note goes
     lr1ctl::note_drop(x.id);
 }
@@ -1852,6 +1961,59 @@ fn lr1_resolve_inner(lr1: &mut lr1ctl::Lr1, p: &LivePos, x: Lr1Pos, land_slot: O
         }
         (None, None) => { log.w(lr1_probe_rec(p, x.id, None, None, None, err, None, "rpc_poll")); lr1.p_not_landed += 1; }
     }
+}
+
+/// dip76: the executed feed saw a paired twin land (it always fails; never a position): its block index, fee, error -> its lr1_probe record
+/// (its fee is counted when its land poll closes it), as lr1_probe_land does for the base probe
+fn lr1_twin_exec(lr1: &mut lr1ctl::Lr1, a: &arbx::feeds::Arrival, own_idx: &mut rustc_hash::FxHashMap<u64, (u64, u64)>, clock2: bool, log: &DipLog) {
+    let Some(id) = lr1.pairs.twin_of(&a.tx.sig) else { return };
+    let Some(t) = lr1.pairs.twin_mut(id) else { return };
+    let p = &mut t.pos;
+    let Some(mut l) = p.lr1 else { return };
+    if l.logged { return; }
+    p.buy_ok = Some(false);
+    p.adopt(&a.tx.sig);
+    let k8 = u64::from_be_bytes(a.tx.sig[..8].try_into().unwrap());
+    let of = arbx::feeds::own_fail_take(&a.tx.sig);
+    if clock2 { if let Some(o) = &of { own_idx.insert(k8, (o.slot, o.index)); } }
+    let of = of.map(|f| (Some(f.index), f.fee, Some(f.err))).or_else(|| own_idx.get(&k8).map(|x| (Some(x.1), 0, None)));
+    let (idx, fee, err) = match of { Some((i, f, e)) => (i, Some(f).filter(|f| *f > 0), e), None => (None, None, None) };
+    l.logged = true;
+    l.land = Some((a.slot, idx, fee));
+    p.lr1 = Some(l);
+    log.w(lr1_probe_rec(p, id, Some(a.slot), idx, fee, err, Some(a.t_rx), "exec"));
+    eprintln!("  LR1 PAIR TWIN LANDED {} pair {} slot +{}{} ({} ms after the trigger)", b58(&p.mint), t.pair, a.slot as i64 - p.dump_slot as i64,
+        match idx { Some(i) if a.slot == p.dump_slot => format!(" position +{}", i as i64 - p.dump_idx as i64), Some(i) => format!(" index {i}"), None => String::new() },
+        (a.t_rx as i64 - p.t_dump_rx as i64) as f64 / 1e6);
+}
+
+/// dip76: a paired twin's land poll closed it: its lr1_probe record when the executed feed did not write it, its fee into the probes' fee
+/// budget, its side of the lr1_pair record; a twin that FILLED (impossible: min_out u64::MAX) is loud: it is no position, nothing sells it
+fn lr1_twin_land(lr1: &mut lr1ctl::Lr1, id: u64, l: Landed, log: &DipLog) {
+    let Some(mut t) = lr1.pairs.take(id) else { return };
+    let err = l.err.as_ref().map(|e| e.to_string());
+    log.w(serde_json::json!({"ev": "lr1_pair_poll", "lr1_id": id, "pair": t.pair, "mint": b58(&t.pos.mint), "sig": l.sig, "ok": l.ok, "land_slot": l.land_slot, "via": l.via, "err": l.err}));
+    if l.via == "status" { if let Some(b) = bs58::decode(&l.sig).into_vec().ok().and_then(|b| <[u8; 64]>::try_from(b).ok()) { t.pos.adopt(&b); } }
+    if l.ok && l.land_slot.is_some() {
+        lr1.p_impossible += 1;
+        log.w(serde_json::json!({"ev": "lr1_probe_filled", "kind": "lr1probe", "id": id, "pair": t.pair, "twin": true, "mint": b58(&t.pos.mint), "slot": l.land_slot, "via": "rpc_poll",
+            "t": arbx::feeds::clock::now_ns()}));
+        eprintln!("  LR1 PAIR TWIN FILLED?! {} slot {:?}: IMPOSSIBLE (min_out u64::MAX): the twin is NO position, nothing sells it: sell by hand (--sell-held)", b58(&t.pos.mint), l.land_slot);
+        tg::raise(arbx::alerts::Level::Warning, "dip_lr1_twin_filled", &b58(&t.pos.mint), "⚠️", "LR1 PAIR TWIN FILLED (impossible)",
+            arbx::alerts::format::Body::new().kv("mint", b58(&t.pos.mint)).txt("the twin is no position: sell by hand (--sell-held)"), false);
+    }
+    let x = t.pos.lr1.unwrap_or(Lr1Pos { probe: true, id, hold: 1, cu: None, logged: false, land: None, mid: None });
+    let landed = match (x.land, l.land_slot) {
+        (Some((s, idx, fee)), _) => { lr1_emit(lr1.on_twin_fee(fee.unwrap_or(t.fee_basis)), log); Some((s, idx)) }
+        (None, Some(s)) => {
+            log.w(lr1_probe_rec(&t.pos, id, Some(s), None, None, err.clone(), None, "rpc_poll"));
+            lr1_emit(lr1.on_twin_fee(t.fee_basis), log);
+            Some((s, None))
+        }
+        (None, None) => { log.w(lr1_probe_rec(&t.pos, id, None, None, None, err.clone(), None, "rpc_poll")); None }
+    };
+    if let Some(r) = lr1.pairs.side_done(t.pair, true, lr1pair::Side { landed, sig: t.pos.buy_sig.clone(), err }) { log.w(r); }
+    lr1ctl::note_drop(id);
 }
 
 /// dip62s: the paper positions whose slots are complete -> lr1_paper; the book's create slots past (only while LR1 is on)
@@ -1875,6 +2037,8 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
     match m {
         // PRE-SEND LIVE: routed to the probe by the event loop (never here)
         Msg::Ps(_) => {}
+        // dip76: a paired twin's land poll
+        Msg::TwinLand(id, l) => lr1_twin_land(lr1, id, l, log),
         Msg::Land(mint, l) => {
             let Some(p) = open.get_mut(&mint) else { return };
             log.w(serde_json::json!({"ev": "land_poll", "mint": b58(&mint), "sig": l.sig, "ok": l.ok, "land_slot": l.land_slot, "via": l.via, "err": l.err}));
@@ -2717,3 +2881,8 @@ mod dip71_lr1mid_tests;
 #[cfg(test)]
 #[path = "dip72_tests.rs"]
 mod dip72_tests;
+// dip76 (12-11): the paired probe test (lr1_pair "v1" / "aa"): the key, the twin's bytes (v1: build::v1_from_ixs; aa: v0), the default
+// probe's bytes = dip75's formula, the pair registry and its joined record, the probe record's pair fields (dip76_tests.rs)
+#[cfg(test)]
+#[path = "dip76_tests.rs"]
+mod dip76_tests;

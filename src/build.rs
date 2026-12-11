@@ -761,6 +761,81 @@ pub fn sign_v1(msg: &Message, key: &ed25519_dalek::SigningKey) -> Vec<u8> {
 /// as ComputeBudget instructions in a legacy / v0 transaction, rounded up)
 pub fn v1_priority_fee(cu_limit: u32, cu_price_micro: u64) -> u64 { (cu_limit as u64 * cu_price_micro).div_ceil(1_000_000) }
 
+/// dip76: what a legacy / v0 instruction list's ComputeBudget instructions ask for, as a v1 transaction carries it in its header
+/// (`v1_from_ixs`): the CU limit, the CU price (micro-lamports; 0 without a SetComputeUnitPrice), the TOTAL priority fee in lamports
+/// (`v1_priority_fee`: exactly what the same limit x price costs as instructions), the loaded-accounts data limit (without a
+/// SetLoadedAccountsDataSizeLimit: 64 MiB, the legacy / v0 runtime's own default; a v1 header without it would mean 0) and whether it
+/// came from an instruction
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct V1Budget { pub cu_limit: u32, pub cu_price_micro: u64, pub priority_fee: u64, pub loaded_limit: u32, pub loaded_from_ix: bool }
+
+/// dip76 (the paired v0 / v1 probe test, owner OK 11 Dec 2026): the v1 (SIMD-0385) form of a legacy / v0 buy built from `ixs`: the SAME
+/// instructions and accounts minus the ComputeBudget instructions, whose CU limit / CU price / loaded-data limit go into the v1 header
+/// (`V1Budget`), compiled by `compile_v1` (WF1's, dip62: landed on mainnet). Refused: no SetComputeUnitLimit (a v1 header without it
+/// means 0 CU), a RequestHeapFrame (not carried), any other or malformed ComputeBudget instruction
+pub fn v1_from_ixs(payer: Pk, ixs: &[Ix], blockhash: [u8; 32]) -> Result<(Message, V1Budget), String> {
+    let (mut limit, mut price, mut loaded): (Option<u32>, Option<u64>, Option<u32>) = (None, None, None);
+    let mut rest: Vec<Ix> = Vec::with_capacity(ixs.len());
+    for ix in ixs {
+        if ix.program != COMPUTE_BUDGET { rest.push(ix.clone()); continue; }
+        let d = &ix.data;
+        match (d.first(), d.len()) {
+            (Some(2), 5) => limit = Some(u32::from_le_bytes(d[1..5].try_into().unwrap())),
+            (Some(3), 9) => price = Some(u64::from_le_bytes(d[1..9].try_into().unwrap())),
+            (Some(4), 5) => loaded = Some(u32::from_le_bytes(d[1..5].try_into().unwrap())),
+            (Some(1), _) => return Err("a RequestHeapFrame instruction (v1 carries no heap request here)".into()),
+            _ => return Err(format!("an unknown ComputeBudget instruction {:?}", d.iter().take(9).collect::<Vec<_>>())),
+        }
+    }
+    let cu_limit = limit.ok_or("no SetComputeUnitLimit instruction (a v1 header without the CU limit means 0 CU)")?;
+    let cu_price_micro = price.unwrap_or(0);
+    let b = V1Budget { cu_limit, cu_price_micro, priority_fee: v1_priority_fee(cu_limit, cu_price_micro), loaded_limit: loaded.unwrap_or(MAX_LOADED_DATA), loaded_from_ix: loaded.is_some() };
+    Ok((compile_v1(payer, &rest, blockhash, b.cu_limit, b.priority_fee, b.loaded_limit)?, b))
+}
+
+/// dip76: a v1 message's fields as they are on the wire (`v1_decode` / `v1_encode`; the tests' round trip against mainnet transactions):
+/// the header, the config mask, the lifetime, the addresses, the config values (4 bytes per mask bit, in bit order), the instructions
+/// (program index, account indices, data)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct V1Parts { pub header: [u8; 3], pub mask: u32, pub lifetime: [u8; 32], pub keys: Vec<Pk>, pub config: Vec<u8>, pub ixs: Vec<(u8, Vec<u8>, Vec<u8>)> }
+
+/// dip76: decode a v1 MESSAGE (0x81 first; the signatures not included) -> its parts and the bytes it used
+pub fn v1_decode(m: &[u8]) -> Option<(V1Parts, usize)> {
+    let mut p = 0usize;
+    let mut take = |n: usize| -> Option<&[u8]> { let s = m.get(p..p + n)?; p += n; Some(s) };
+    if take(1)? != [0x81] { return None; }
+    let h = take(3)?;
+    let header = [h[0], h[1], h[2]];
+    let mask = u32::from_le_bytes(take(4)?.try_into().ok()?);
+    let lifetime: [u8; 32] = take(32)?.try_into().ok()?;
+    let c = take(2)?;
+    let (nix, nkeys) = (c[0] as usize, c[1] as usize);
+    let mut keys = Vec::with_capacity(nkeys);
+    for _ in 0..nkeys { keys.push(<[u8; 32]>::try_from(take(32)?).ok()?); }
+    let config = take(4 * mask.count_ones() as usize)?.to_vec();
+    let mut hdrs = Vec::with_capacity(nix);
+    for _ in 0..nix { let x = take(4)?; hdrs.push((x[0], x[1] as usize, u16::from_le_bytes([x[2], x[3]]) as usize)); }
+    let mut ixs = Vec::with_capacity(nix);
+    for (prog, na, nd) in hdrs { let a = take(na)?.to_vec(); let d = take(nd)?.to_vec(); ixs.push((prog, a, d)); }
+    Some((V1Parts { header, mask, lifetime, keys, config, ixs }, p))
+}
+
+/// dip76: the wire bytes of a v1 message's parts (SIMD-0385; the same layout `compile_v1` writes)
+pub fn v1_encode(v: &V1Parts) -> Vec<u8> {
+    let mut b = Vec::with_capacity(44 + 32 * v.keys.len() + v.config.len() + v.ixs.iter().map(|x| 4 + x.1.len() + x.2.len()).sum::<usize>());
+    b.push(0x81);
+    b.extend(v.header);
+    b.extend(v.mask.to_le_bytes());
+    b.extend(v.lifetime);
+    b.push(v.ixs.len() as u8);
+    b.push(v.keys.len() as u8);
+    for k in &v.keys { b.extend(k); }
+    b.extend(&v.config);
+    for (p, a, d) in &v.ixs { b.push(*p); b.push(a.len() as u8); b.extend((d.len() as u16).to_le_bytes()); }
+    for (_, a, d) in &v.ixs { b.extend(a); b.extend(d); }
+    b
+}
+
 /// signed wire bytes: one signature (the payer's), then the message
 pub fn sign(msg: &Message, key: &ed25519_dalek::SigningKey) -> Vec<u8> {
     use ed25519_dalek::Signer;
@@ -1204,5 +1279,119 @@ mod tests {
         // (the logs' decoder moved to src/proglog.rs with WP-05: `proglog::tests::delivered_reads_the_out_records`)
         let e = serde_json::json!({ "InstructionError": [3, { "Custom": 1314390018u64 }] });
         assert_eq!(custom_code(&e), Some(ERR_PROFIT));
+    }
+
+    // ---- dip76: the v1 twin of a v0 buy (the paired v0 / v1 probe test) -------------------------------------------------------
+
+    /// four REAL mainnet v1 transactions (public getTransaction base64, cached by the rivalsend study 11 Dec 2026): (sig, wire bytes)
+    fn dip76_fixtures() -> Vec<(String, Vec<u8>)> {
+        use base64::Engine as _;
+        let j: serde_json::Value = serde_json::from_str(include_str!("../testdata/dip76/v1_mainnet_txs.json")).unwrap();
+        j["txs"].as_array().unwrap().iter()
+            .map(|t| (t["sig"].as_str().unwrap().to_string(), base64::engine::general_purpose::STANDARD.decode(t["b64"].as_str().unwrap()).unwrap())).collect()
+    }
+
+    /// the v1 wire format against MAINNET: each real v1 transaction decodes whole and re-encodes byte for byte; its payer's signature (the
+    /// LAST 64 bytes, no count prefix) verifies over the message bytes INCLUDING the 0x81 version byte (the signing domain sign_v1 uses);
+    /// tx::parse_wire reads it whole (v1, its CU limit / priority fee as the config says) and send's first_signature names it. The one
+    /// whose keys are in first-use order (compile_v1's rule) is rebuilt from its own instructions and config by compile_v1 byte for byte
+    #[test]
+    fn dip76_v1_mainnet_round_trip() {
+        let fx = dip76_fixtures();
+        assert_eq!(fx.len(), 4);
+        let mut rebuilt = 0;
+        for (sig, raw) in &fx {
+            let nsig = raw[1] as usize;
+            let mlen = raw.len() - 64 * nsig;
+            let (v, used) = v1_decode(&raw[..mlen]).unwrap_or_else(|| panic!("{sig}: decode"));
+            assert_eq!(used, mlen, "{sig}: the message ends where the signatures start");
+            assert_eq!(v1_encode(&v), raw[..mlen].to_vec(), "{sig}: re-encode");
+            let s: [u8; 64] = raw[mlen..mlen + 64].try_into().unwrap();
+            assert_eq!(bs58::encode(s).into_string(), *sig, "the first signature is the transaction id");
+            let vk = ed25519_dalek::VerifyingKey::from_bytes(&v.keys[0]).unwrap();
+            vk.verify_strict(&raw[..mlen], &ed25519_dalek::Signature::from_bytes(&s)).unwrap_or_else(|e| panic!("{sig}: signature over the message: {e}"));
+            let (tx, n) = crate::tx::parse_wire(raw).unwrap();
+            assert!(tx.v1 && n == raw.len() && tx.sig == s && tx.keys == v.keys, "{sig}");
+            assert_eq!(crate::send::first_signature(raw).as_deref(), Some(sig.as_str()));
+            let word = |i: usize| u32::from_le_bytes(v.config[4 * i..4 * i + 4].try_into().unwrap());
+            if v.mask == 0b1111 {
+                assert_eq!(tx.cu_price_micro, Some(word(0) as u64 | (word(1) as u64) << 32), "{sig}");
+                assert_eq!(tx.cu_limit, Some(word(2)), "{sig}");
+                // keys in compile_v1's first-use order: compile_v1 on its own instructions gives the mainnet message
+                let (ns, ros, rou) = (v.header[0] as usize, v.header[1] as usize, v.header[2] as usize);
+                let meta = |i: u8| { let i = i as usize; Meta { key: v.keys[i], signer: i < ns, writable: if i < ns { i < ns - ros } else { i < v.keys.len() - rou } } };
+                let ixs: Vec<Ix> = v.ixs.iter().map(|(p, a, d)| Ix { program: v.keys[*p as usize], accounts: a.iter().map(|i| meta(*i)).collect(), data: d.clone() }).collect();
+                if let Ok(m) = compile_v1(v.keys[0], &ixs, v.lifetime, word(2), word(0) as u64 | (word(1) as u64) << 32, word(3)) {
+                    if m.bytes == raw[..mlen] { rebuilt += 1; }
+                }
+            } else {
+                assert_eq!(v.mask, 0b1100, "{sig}: the fixture without a priority fee");
+                assert_eq!((tx.cu_price_micro, tx.cu_limit), (None, Some(word(0))), "{sig}");
+            }
+        }
+        assert!(rebuilt >= 1, "compile_v1 reproduces the first-use-order mainnet transaction");
+    }
+
+    /// a probe-shaped buy (nonce advance first, a tip, CU limit / price, the token account, the buy, the loaded-data limit last): its v1
+    /// form carries the SAME instructions and accounts minus the three ComputeBudget ones, whose values sit in the header (priority fee =
+    /// limit x price rounded up, exactly what the instructions cost); signed it parses, verifies, names its signature, pays the same tip
+    /// to a slow-path lane's tip accounts (send::verify_copy, the async send's last check); the defaults and the refusals
+    #[test]
+    fn dip76_v1_from_ixs_is_the_v0_buy_without_compute_budget() {
+        let (payer, nonce, tip, bh) = ([7u8; 32], [8u8; 32], [9u8; 32], [0x5Au8; 32]);
+        let buy = Ix { program: [60; 32], accounts: vec![r([61; 32]), w([62; 32]), w([63; 32]), w([64; 32]), s(payer), r(*SYSTEM_PROGRAM), r(*TOKEN_PROGRAM), r([65; 32])],
+            data: [[102u8, 6, 61, 18, 1, 231, 94, 1]].concat().into_iter().chain(5u64.to_le_bytes()).chain(u64::MAX.to_le_bytes()).collect() };
+        let ata = Ix { program: *ATA_PROGRAM, accounts: vec![s(payer), w([66; 32]), r(payer), r([61; 32]), r(*SYSTEM_PROGRAM), r(*TOKEN_PROGRAM)], data: vec![1] };
+        let full = vec![advance_nonce_ix(nonce, payer), transfer_ix(payer, tip, 1_000_000), cu_limit_ix(100_000), cu_price_ix(5_000_000), ata.clone(), buy.clone(),
+            loaded_data_limit_ix(16 << 20)];
+        let key = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let v0 = sign(&compile_v0(payer, &full, bh, &[], &[]).unwrap(), &key);
+        let (m, b) = v1_from_ixs(payer, &full, bh).unwrap();
+        assert_eq!(b, V1Budget { cu_limit: 100_000, cu_price_micro: 5_000_000, priority_fee: 500_000, loaded_limit: 16 << 20, loaded_from_ix: true });
+        let raw = sign_v1(&m, &key);
+        assert!(raw.len() < v0.len() && raw.len() <= 1232, "{} vs {}", raw.len(), v0.len());
+        let (t0, _) = crate::tx::parse_wire(&v0).unwrap();
+        let (t1, n) = crate::tx::parse_wire(&raw).unwrap();
+        assert!(t1.v1 && !t0.v1 && n == raw.len());
+        assert_eq!((t1.cu_limit, t1.cu_price_micro, t1.cu_price()), (Some(100_000), Some(500_000), Some(5_000_000)));
+        assert_eq!((t0.cu_limit, t0.cu_price()), (t1.cu_limit, t1.cu_price()), "the same limit and price as the v0 buy");
+        // the same instructions in the same order with the same accounts (keys, signer, writable) and data, minus ComputeBudget
+        let resolved = |t: &crate::tx::Tx| -> Vec<(Pk, Vec<(Pk, bool, bool)>, Vec<u8>)> {
+            t.ixs.iter().filter(|ix| t.keys[ix.program as usize] != COMPUTE_BUDGET)
+                .map(|ix| (t.keys[ix.program as usize], ix.accounts.iter().map(|a| (t.keys[*a as usize], (*a as usize) < t.num_signers as usize, t.is_writable(*a as usize))).collect(), ix.data.clone())).collect()
+        };
+        assert_eq!(resolved(&t1), resolved(&t0));
+        assert_eq!(resolved(&t1).len(), 4);
+        assert!(t1.ixs.iter().all(|ix| t1.keys[ix.program as usize] != COMPUTE_BUDGET) && !t1.keys.contains(&COMPUTE_BUDGET), "no ComputeBudget left");
+        assert_eq!((t1.num_signers, t1.num_ro_signed, t1.num_ro_unsigned + 1), (t0.num_signers, t0.num_ro_signed, t0.num_ro_unsigned));
+        // the header's values on the wire (mask 0b1111: priority fee u64, CU limit, loaded-data limit)
+        let (v, _) = v1_decode(&m.bytes).unwrap();
+        assert_eq!((v.mask, v.lifetime, v.config.clone()), (0b1111, bh, [500_000u64.to_le_bytes().to_vec(), 100_000u32.to_le_bytes().to_vec(), (16u32 << 20).to_le_bytes().to_vec()].concat()));
+        // signed over the message, signature last
+        let sig: [u8; 64] = raw[raw.len() - 64..].try_into().unwrap();
+        key.verifying_key().verify_strict(&m.bytes, &ed25519_dalek::Signature::from_bytes(&sig)).unwrap();
+        assert_eq!(crate::send::first_signature(&raw), Some(bs58::encode(sig).into_string()));
+        // the slow send path's last check passes both, paying the same tip to the lane's tip accounts
+        for k in [crate::config::SendKind::Nozomi, crate::config::SendKind::ZeroSlot, crate::config::SendKind::Glaive, crate::config::SendKind::Soyas, crate::config::SendKind::Rpc] {
+            assert!(crate::send::verify_copy(&raw, k, &[tip], "lane").is_ok() && crate::send::verify_copy(&v0, k, &[tip], "lane").is_ok(), "{k:?}");
+        }
+        assert!(crate::send::verify_copy(&raw, crate::config::SendKind::Helius, &[tip], "helius").is_ok(), "the v1 priority fee is the Helius price check's");
+        // defaults: no loaded-data instruction -> 64 MiB (the v0 runtime's own default); no price -> no priority fee
+        let (_, b) = v1_from_ixs(payer, &full[..6], bh).unwrap();
+        assert_eq!((b.loaded_limit, b.loaded_from_ix), (MAX_LOADED_DATA, false));
+        let nop: Vec<Ix> = full.iter().filter(|ix| !(ix.program == COMPUTE_BUDGET && ix.data[0] == 3)).cloned().collect();
+        let (m2, b) = v1_from_ixs(payer, &nop, bh).unwrap();
+        assert_eq!((b.cu_price_micro, b.priority_fee), (0, 0));
+        assert_eq!(crate::tx::parse_wire(&sign_v1(&m2, &key)).unwrap().0.cu_price_micro, Some(0));
+        // refused: no CU limit; a heap request; an unknown / malformed ComputeBudget instruction
+        let nol: Vec<Ix> = full.iter().filter(|ix| !(ix.program == COMPUTE_BUDGET && ix.data[0] == 2)).cloned().collect();
+        assert!(v1_from_ixs(payer, &nol, bh).err().unwrap().contains("SetComputeUnitLimit"));
+        let heap = Ix { program: COMPUTE_BUDGET, accounts: vec![], data: vec![1, 0, 0, 1, 0] };
+        assert!(v1_from_ixs(payer, &[full.clone(), vec![heap]].concat(), bh).err().unwrap().contains("RequestHeapFrame"));
+        let odd = Ix { program: COMPUTE_BUDGET, accounts: vec![], data: vec![2, 1] };
+        assert!(v1_from_ixs(payer, &[full.clone(), vec![odd]].concat(), bh).err().unwrap().contains("unknown ComputeBudget"));
+        // the price x limit rounding is the instructions' (1 micro-lamport x 100,000 CU = 0.1 lamport -> 1)
+        let one: Vec<Ix> = full.iter().map(|ix| if ix.program == COMPUTE_BUDGET && ix.data[0] == 3 { cu_price_ix(1) } else { ix.clone() }).collect();
+        assert_eq!(v1_from_ixs(payer, &one, bh).unwrap().1.priority_fee, 1);
     }
 }
