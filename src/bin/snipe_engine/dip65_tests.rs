@@ -12,7 +12,7 @@ use super::*;
 pub(super) const DIP63_GOLDEN_RA: &str = "471bd1ea157da45d40af6c7a99e1193c812730aff773362add03cc8bfa6cc16e";
 
 /// r124's re-arm / cascade / annotation / whale-ledger flags (the ones the parity tapes can run without an RPC) + the control file
-fn ra_flags(ctl: &str) -> Vec<String> {
+pub(super) fn ra_flags(ctl: &str) -> Vec<String> {
     ["--presend-live-rearm", "on", "--presend-live-rearm-size-sol", "0.3", "--presend-live-ann", "on", "--presend-live-fam-log", "--presend-live-cascade", "on",
         "--presend-live-wh-loss", "2:0.207", "--presend-live-wh-loss-mode", "sum", "--presend-live-ledger-control", ctl].iter().map(|s| s.to_string()).collect()
 }
@@ -42,7 +42,7 @@ pub(super) fn golden_ra_lines(ctl_json: &str) -> Option<Vec<(u8, Vec<String>)>> 
 
 /// a line without the re-arm's wall-clock figures golden_pass keeps (measured on dip63: the only fields two passes in one process differ
 /// in): "deferred_ms" (anywhere) and "arm_ms_after_dump" of the records; the "armed after waiting N ms" of the REARM ARM line
-fn norm_wall(l: &str) -> String {
+pub(super) fn norm_wall(l: &str) -> String {
     fn deep(v: &mut serde_json::Value) {
         match v {
             serde_json::Value::Object(o) => { o.remove("deferred_ms"); o.remove("arm_ms_after_dump"); for x in o.values_mut() { deep(x); } }
@@ -117,7 +117,7 @@ const CREATOR: Pk = [0xC1u8; 32];
 const S: u64 = 1_000_000_000;
 fn pct(x: f64) -> u64 { (x / 100.0 * pl::SUPPLY) as u64 }
 fn w(k: u8) -> Pk { [k; 32] }
-fn tipmap_path() -> String { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/dip65/tipmap_collect.json").display().to_string() }
+pub(super) fn tipmap_path() -> String { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/dip65/tipmap_collect.json").display().to_string() }
 /// an Astralane tip account of the collector's tip map
 fn astra() -> Pk { bs58::decode("astrazznxsGUhWShqgNtAdfrzP2G83DzcWVJDxwV9bF").into_vec().unwrap().try_into().unwrap() }
 

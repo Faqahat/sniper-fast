@@ -6569,6 +6569,11 @@ mod dip73_tests;
 #[cfg(test)]
 #[path = "dip73_rss_tests.rs"]
 mod dip73_rss_tests;
+// dip74 (12-11): FRESHWHALE (rule C) and HOLDFLOOR (rule B) LIVE: the keys, the first-read hold, rule C's live skip, rule B's live try
+// bytes, the control file's reload; the goldens (the keys at their dip73 values = dip73's lines, measured on 6f9b2e16)
+#[cfg(test)]
+#[path = "dip74_tests.rs"]
+mod dip74_tests;
 #[cfg(test)]
 #[path = "dip56_tests.rs"]
 mod dip56_tests;
