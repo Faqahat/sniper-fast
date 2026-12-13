@@ -736,6 +736,8 @@ impl PsLive {
         if self.cfg.bd.is_some() { put("botdepth_mode", s(self.sh.bd.live.load(Ordering::Relaxed))); }
         // dip75: the re-arm lane's own bot-depth mode, only once "botdepth_rearm" was set
         if let (true, Some(x)) = (self.cfg.bd.is_some(), self.sh.bd.rearm_mode()) { put("botdepth_rearm", s(x)); }
+        // dip78: the re-arm check's blocklist rule ("RA blocklist"), only once "blocklist_rearm" was set and with the blocklist on (absent = live, dip77)
+        if let (true, Some(x)) = (self.bl.is_some(), self.hls.bl_rearm) { put("blocklist_rearm", s(x)); }
         // dip43 A9 arm-time gates
         for (i, k) in ps43::G43::KEYS.iter().enumerate() {
             let g = self.d43.g;

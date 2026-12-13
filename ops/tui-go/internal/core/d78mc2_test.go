@@ -100,3 +100,32 @@ func TestD78MC2Absent(t *testing.T) {
 		t.Fatal("an MC2 block on a run without MC2")
 	}
 }
+
+// dip78 "blocklist_rearm": "log": a re-arm arm carrying bl_would (the check's blocklist hit that would have skipped it) -> the FILTERS LOG row
+// "RA blocklist (log)" scored on its real fill; the filter state's key -> the CONTROL STATE line "RA blocklist (live|log)"
+func TestD78BlocklistRearm(t *testing.T) {
+	recs := []string{
+		`{"ev":"run_start","t":1797100000000000000}`,
+		`{"changed":{},"ev":"presend_live_filter_state","fh":"abc","fv":2,"src":"control","state":{"blocklist_rearm":"log","whale":"live"},"t":1797100000100000000}`,
+		`{"bl_would":{"pct":7.5,"role":"dumper","wallet":"WaLLetBL78xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","why":"dumper r130"},"check_slot":1003,"dump":{"mint":"MintB78","sig":"DB78","slot":1000,"t":1797100001000000000},` +
+			`"en_slot":1023,"ev":"presend_live_arm","kind":"rearm","mint":"MintB78","spend":550000000,"t":1797100001100000000,"w":21}`,
+		`{"ev":"presend_live_fill","kind":"rearm","mint":"MintB78","sig":"FB78","slot":1004,"sol_in":550000000,"spend":550000000,"t":1797100001200000000,"tokens":1000,"w":21}`,
+		`{"ev":"presend_live_realized","kind":"rearm","mint":"MintB78","pnl":-40000000,"t":1797100002000000000,"w":21}`,
+	}
+	M := d52Model(t, recs)
+	R := M.Filt.Report("", nil)
+	row, ok := R.Row("bl_rearm")
+	if !ok || row.Type != "LOG" || row.Name != "RA blocklist (log)" || row.Blocked != 1 || row.LoseN != 1 {
+		t.Fatalf("the RA blocklist log row: %+v (ok %v)", row, ok)
+	}
+	v, _ := d52View(M)
+	sec := d52Sec(M.D52.Report(v, M), "control")
+	if sec == nil || !strings.Contains(strings.Join(sec.Lines, "\n"), "RA blocklist (live|log) (key \"blocklist_rearm\"): LOG") {
+		t.Fatalf("the control state line: %v", sec)
+	}
+	// absent: neither
+	M2 := d52Model(t, recs[:1])
+	if _, ok := M2.Filt.Report("", nil).Row("bl_rearm"); ok {
+		t.Fatal("no bl_would: no row")
+	}
+}

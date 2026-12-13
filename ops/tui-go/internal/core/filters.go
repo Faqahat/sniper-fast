@@ -144,6 +144,8 @@ type fRec struct {
 	WhMeanHit *bool `json:"wh_mean_hit"`
 	WhWould   *bool `json:"wh_would"`
 	HlWould   *bool `json:"hl_would"`
+	// dip78 "blocklist_rearm": "log": a re-arm arm whose check a blocklist hit would have skipped ({wallet, role, pct, why})
+	BlWould json.RawMessage `json:"bl_would"`
 	// dip37 HYBRID-2 (--presend-live-m2seen-log): the arm's verdict and its inputs
 	H2Keep *bool    `json:"h2_keep"`
 	Nd     *float64 `json:"nd"`
@@ -222,6 +224,8 @@ type fLog35 struct {
 	hlWould     bool
 	bd          bool // dip39: bot depth in log mode would have withheld the filling attempt
 	bdWhy       string
+	blRa        bool // dip78: "blocklist_rearm" log: the re-arm check's blocklist hit would have skipped the arm
+	blRaWhy     string
 }
 
 // fF3: dip32's log-only arm fields: QUIET3-A (T2 quiet token + whale with <= 3 dumps) and the fresh holders (TAIL G3 at >= 35%).
@@ -338,6 +342,8 @@ type FiltAcc struct {
 	bdOrd   []FKey
 	bdHeld  int
 	anyBdLg bool
+	// dip78: a re-arm arm carried bl_would ("blocklist_rearm": "log")
+	anyBlRa bool
 	// dip36 blocklist per-send check (presend_live_blocklist_withheld): withheld sends by window
 	blWin  map[FKey]*fWithWin
 	blOrd  []FKey
@@ -874,6 +880,17 @@ func (F *FiltAcc) feed(ev, line []byte) {
 			x.whWould = r.WhWould != nil && *r.WhWould
 			x.hlWould = r.HlWould != nil && *r.HlWould
 		}
+		if len(r.BlWould) > 0 && string(r.BlWould) != "null" { // dip78 RA blocklist in log mode
+			var b struct {
+				Wallet, Role, Why string
+				Pct               float64
+			}
+			_ = json.Unmarshal(r.BlWould, &b)
+			F.anyBlRa = true
+			x := F.l35(k)
+			x.blRa = true
+			x.blRaWhy = fmt.Sprintf("listed %s %s (%.2f%%): %s", b.Role, shortW(b.Wallet), b.Pct, b.Why)
+		}
 		if r.H2Keep != nil { // dip37 HYBRID-2 (log only)
 			F.anyH2 = true
 			x := F.l35(k)
@@ -1255,6 +1272,8 @@ func LogRuleName(key string) string {
 		return "whale loss (log)"
 	case "hl_logmode":
 		return "holder loss (log)"
+	case "bl_rearm":
+		return "RA blocklist (log)"
 	case "botdepth":
 		return "bot depth"
 	}
@@ -2013,6 +2032,8 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 			switch key {
 			case "crlog":
 				return x.crWhy
+			case "bl_rearm":
+				return x.blRaWhy
 			case "eqgrp":
 				return x.eqWhy
 			case "fam":
@@ -2168,6 +2189,10 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 	// dip37 HYBRID-2 (log only): the arm rule nd >= 1 AND (re-arm OR T2 age >= 30) would not have kept it
 	if F.anyH2 || F.d37 {
 		logrule("h2", "HYBRID-2 gate (log)", pick35(func(x *fLog35) bool { return x.h2 }), "real fills; h2_keep false: no M2-scored dump before the trigger, or T2 age < 30")
+	}
+	// dip78 "blocklist_rearm": "log": the re-arm fills a blocklist hit would have skipped at their check
+	if F.anyBlRa {
+		logrule("bl_rearm", "RA blocklist (log)", pick35(func(x *fLog35) bool { return x.blRa }), "real fills; re-arm windows armed while \"blocklist_rearm\" was log: a listed dumper / holder / launcher would have skipped the check")
 	}
 	// dip39 bot depth in log mode (the control file): the fills whose filling attempt it would have withheld
 	if F.anyBdLg {
@@ -2329,7 +2354,7 @@ func logWhy(key string, f *fFill, gcrWhy string) string {
 	if key == "gcr" {
 		return gcrWhy
 	}
-	if key == "q3a" || key == "fresh" || key == "fpnb" || key == "skip2" || key == "botdepth" || LogRuleOf(key) != nil { // dip32: preformatted from the arm's "f3" (passed in gcrWhy's place); dip36 fpnb
+	if key == "q3a" || key == "fresh" || key == "fpnb" || key == "skip2" || key == "botdepth" || key == "bl_rearm" || LogRuleOf(key) != nil { // dip32: preformatted from the arm's "f3" (passed in gcrWhy's place); dip36 fpnb
 		return gcrWhy
 	}
 	if f == nil || f.ann == nil {

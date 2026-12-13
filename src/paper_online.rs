@@ -1246,7 +1246,7 @@ mod tests {
         let st = o.poll(&m, true);
         let r = st.iter().find(|s| s.kind == "mc2").map(|s| s.rec.clone()).expect("settled");
         assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["tries"].as_u64()),
-            (Some("paper_window"), Some("mc2"), Some("MC2"), Some("mc2_window"), Some("log"), Some(8 * 4)));
+            (Some("paper_window"), Some("mc2"), Some("MC2"), Some("dry_sender"), Some("log"), Some(8 * 4)));
         // the gate's V_max on the signing vSOL: the 2.0 SOL line at 40, 4.08 % at 50, the band top 90, none below
         assert_eq!((pa::gate07_vmax(40_000_000_000), pa::gate07_vmax(50_000_000_000), pa::gate07_vmax(120_000_000_000), pa::gate07_vmax(1_000_000_000)),
             (38_000_000_000, 47_960_000_000, 90_000_000_000, 0));

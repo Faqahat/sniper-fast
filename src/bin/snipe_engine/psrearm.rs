@@ -221,6 +221,8 @@ impl PsLive {
         // dip42 (log-only; only with the flag on): the 2NUM family on the token now
         if let Some(j) = self.f2_json(true, mint, self.sh.slot.load(Ordering::Relaxed)) { r["fam2"] = j; }
         if let (Some(o), serde_json::Value::Object(x)) = (r.as_object_mut(), extra) { for (k, v) in x { o.insert(k, v); } }
+        // dip78: a log-mode blocklist hit of this check (the arm's own gates skipped it; nothing at live / absent)
+        if let Some((m, j)) = self.hls.bl_would_pend.take() { if m == *mint { r["bl_would"] = j; } }
         // dip65 RULE A (only with "rearm_fleetra" log / live): every re-arm skip record carries the verdict now ("fleetra")
         self.rg65_skip(&mut r, mint, &dump.tr.user);
         self.rec(r);
@@ -332,6 +334,11 @@ impl PsLive {
         let (r5_live, re_live) = (self.d43.g.rearm_r5, self.d43.g.rearm);
         // dip47 re-arm cap per mint (nothing without the flag / key)
         let cap47 = self.rearm_cap47(&mint);
+        // dip78 "blocklist_rearm" (absent / live = dip77: a hit skips "rearm_blocklist"): log = no skip; the hit is recorded as bl_would on the
+        // check's skip / arm / defer record (the window arms normally)
+        let bl_live = self.hls.bl_rearm != Some(false);
+        let blw = if bl_live { None } else { blh.as_ref().map(|h| serde_json::json!({"wallet": b58(&h.0), "role": h.1, "pct": (h.2 * 1000.0).round() / 1000.0, "why": h.3.clone()})) };
+        if blw.is_some() { self.hls.bl_would_n += 1; }
         let Some(rm) = self.rm.as_mut() else { return };
         rm.st.checks += 1;
         let en_slot = c.dump.tr.s + RE_WAIT + rm.cfg.gap;
@@ -351,7 +358,7 @@ impl PsLive {
             _ if whg.is_some_and(|g| g.0) && wh_live => Some("rearm_wh_loss"),
             _ if hlg.is_some() && hl_live => Some("rearm_holder_loss"),
             _ if h2skip => Some("rearm_m2_unseen"),
-            _ if blh.is_some() => Some("rearm_blocklist"),
+            _ if blh.is_some() && bl_live => Some("rearm_blocklist"),
             _ if cap47.is_some() => Some("rearm_cap"),
             _ => None,
         };
@@ -386,6 +393,8 @@ impl PsLive {
             if let Some((n, cap)) = cap47.filter(|_| w == "rearm_cap") { x["rearm_fills"] = n.into(); x["cap"] = cap.into(); }
             if let Some(j) = r5 { x["r5"] = j; }
             if let Some(j) = crj { x["cr"] = j; }
+            // dip78: a log-mode blocklist hit (nothing at live / absent)
+            if let Some(j) = &blw { x["bl_would"] = j.clone(); }
             // dip37: the ledger's view of the dumper (only with it on)
             if let Some((_, h)) = &whg { pswh::wh_fields(&mut x, &self.cfg, &c.dump.tr.user, h); }
             if let Some((nd, mx)) = h2v { psh2::fields(&mut x, nd, mx, true, 0, self.cfg.rearm.spend); }
@@ -411,11 +420,14 @@ impl PsLive {
             return;
         }
         let launch = launch.expect("checked: rearm_blocked_launch otherwise");
+        // dip78: a log-mode blocklist hit goes on this check's arm record (or a skip record of the arm's own gates; nothing at live / absent)
+        if let Some(j) = &blw { self.hls.bl_would_pend = Some((mint, j.clone())); }
         // our position / its margin / our token account on the token: the window waits (never a second fill, never a double fill)
         if let Some(b) = self.rearm_block(&mint) {
             let mut r = serde_json::json!({"ev": "presend_live_rearm_defer", "kind": "rearm", "mint": b58(&mint), "dump": c.dump.json(), "check_slot": slot, "en_slot": en_slot,
                 "holders": hj, "why": b});
             if let Some(j) = &r5 { r["r5"] = j.clone(); }
+            if let Some(j) = blw { r["bl_would"] = j; self.hls.bl_would_pend = None; }
             self.rec(r);
             if let Some(rm) = self.rm.as_mut() {
                 rm.st.deferred += 1;
@@ -534,6 +546,8 @@ impl PsLive {
         if let Some((tr, _)) = tier75 { r["tier"] = tr.into(); }
         let r5_arm = r5.clone();
         if let Some(j) = r5 { r["r5"] = j; }
+        // dip78: a log-mode blocklist hit of this check (nothing at live / absent)
+        if let Some((m, j)) = self.hls.bl_would_pend.take() { if m == mint { r["bl_would"] = j; } }
         // dip65 (only with its keys): rule A's verdict ("fleetra", kept for the window's fill), rule C's flag ("nohist", from r5)
         self.rg65_arm_rec(&mut r, id, ra65.as_ref().map(|x| &x.0));
         // dip27 (log-only): only with the annotations on (off: dip26's record)

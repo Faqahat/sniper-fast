@@ -292,3 +292,55 @@ fn dip37c_blocklist_per_send_reload_and_control() {
     assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["blocklist_send"] == "live" && r["was"]["blocklist_send"] == "log"));
     std::fs::remove_file(&ctl).unwrap();
 }
+
+/// dip78 "blocklist_rearm" (the ledger control file; absent = live = dip77): live = the re-arm check's blocklist skip as before; log = no skip,
+/// the window ARMS and its arm record carries bl_would {wallet, role, pct, why}; a hot flip (log -> live) is picked up at the next read; the
+/// key in the ledger-mode record and the filter state only once set
+#[test]
+fn dip78_blocklist_rearm_live_log_and_flip() {
+    // it arms a re-arm window and reads a control file (the f47 hot keys' readers too): one at a time with the sender / ACCT tests
+    let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let _acct = super::ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (a, b) = (w(0xA2), w(0xB2));
+    let pa = list("ra78", &[a]);
+    let ctl = std::env::temp_dir().join(format!("dip78-blr-{}.json", std::process::id())).display().to_string();
+    let run = |body: &str| {
+        std::fs::write(&ctl, body).unwrap();
+        let mut c = Ctx::new(&["--presend-live-rearm", "on", "--presend-live-blocklist", &pa, "--presend-live-wh-loss", "2:0.207", "--presend-live-ledger-control", &ctl]);
+        // the run's first read of the control file (PsLive::start does it; the tests' probe does not)
+        c.p.ledger_ctl_open();
+        c.rearm(a, b);
+        c
+    };
+    let skipped = |c: &Ctx| c.ev("presend_live_skip").iter().any(|r| r["why"] == "rearm_blocklist") && !c.ev("presend_live_arm").iter().any(|r| r["kind"] == "rearm");
+    // ABSENT: the skip, no trace of the key anywhere
+    let c0 = run("{}");
+    assert!(skipped(&c0), "absent = live (dip77)");
+    assert!(c0.recs.iter().all(|r| !r.to_string().contains("blocklist_rearm") && r.get("bl_would").is_none()));
+    // LIVE: the skip as before; the key named in the ledger-mode record
+    let c1 = run(r#"{"blocklist_rearm": "live"}"#);
+    assert!(skipped(&c1));
+    let s0: Vec<String> = dip26_tests::s47(&c0.ev("presend_live_skip")).iter().map(|r| r.to_string()).collect();
+    let s1: Vec<String> = dip26_tests::s47(&c1.ev("presend_live_skip")).iter().map(|r| r.to_string()).collect();
+    assert_eq!(s0, s1, "live: the same skip record as absent");
+    // LOG: no skip; the window arms; its arm record carries the would-skip
+    let mut c2 = run(r#"{"blocklist_rearm": "log"}"#);
+    assert!(!c2.ev("presend_live_skip").iter().any(|r| r["why"] == "rearm_blocklist"));
+    let arm = c2.ev("presend_live_arm").into_iter().find(|r| r["kind"] == "rearm").expect("armed in log mode");
+    let bw = &arm["bl_would"];
+    assert!(bw["wallet"] == b58(&a) && bw["role"] == "dumper" && bw["pct"] == 0.0 && bw["why"].is_string(), "{arm}");
+    assert_eq!(c2.p.hls.bl_would_n, 1);
+    let lm = c2.ev("presend_live_ledger_mode").into_iter().find(|r| r.get("blocklist_rearm").is_some()).expect("the key's change record");
+    assert!(lm["blocklist_rearm"] == "log" && lm["was"]["blocklist_rearm"] == "live", "{lm}");
+    assert!(c2.lines.iter().any(|l| l.contains("RA blocklist live -> log")), "{:?}", c2.lines);
+    c2.p.fs_refresh("control");
+    for o in c2.orx.try_iter() { match o { Out::Rec(v) => c2.recs.push(v), Out::Line(l) => c2.lines.push(l) } }
+    assert!(c2.ev("presend_live_filter_state").last().is_some_and(|r| r["state"]["blocklist_rearm"] == "log"), "the control state");
+    // A HOT FLIP back to live: picked up at the next read
+    std::fs::write(&ctl, r#"{"blocklist_rearm": "live"}"#).unwrap();
+    c2.p.ledger_ctl_check(true);
+    for o in c2.orx.try_iter() { match o { Out::Rec(v) => c2.recs.push(v), Out::Line(l) => c2.lines.push(l) } }
+    assert_eq!(c2.p.hls.bl_rearm, Some(true));
+    assert!(c2.lines.iter().any(|l| l.contains("RA blocklist log -> live")));
+    let _ = std::fs::remove_file(&ctl);
+}

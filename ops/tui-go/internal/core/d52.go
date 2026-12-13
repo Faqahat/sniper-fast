@@ -1391,6 +1391,11 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 			mj.Set(m, anyList(ks))
 		}
 		J.Set("fv", A.fv).Set("modes", mj)
+		// dip78: the re-arm check's blocklist rule (only once "blocklist_rearm" was set)
+		if r, ok := A.fsCur["blocklist_rearm"]; ok {
+			s.Lines = append(s.Lines, "RA blocklist (live|log) (key \"blocklist_rearm\"): "+strings.ToUpper(rawStr(r))+" (log = a listed wallet no longer skips the re-arm check: the window arms, bl_would recorded)")
+			J.Set("blocklist_rearm", rawStr(r))
+		}
 	}
 	// every paper kind's mode (predl7: off | log | live): the newest of the filter state, the ledger-mode record, the kind's
 	// own records
