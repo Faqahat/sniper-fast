@@ -407,6 +407,8 @@ pub fn e5f_note(sig: &[u8], payer: Option<&[u8]>, index: u64) {
 }
 /// the recorded index of `sig` (taken: a second call gets None)
 pub fn e5f_take(sig: &[u8; 64]) -> Option<u64> { E5F_IDX.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig) }
+/// dip78: the recorded index of `sig` WITHOUT taking it (MC2 reads a try E5F will take after it; the map stays bounded)
+pub fn e5f_peek(sig: &[u8; 64]) -> Option<u64> { E5F_IDX.lock().unwrap_or_else(|e| e.into_inner()).0.get(sig).copied() }
 
 /// dip43 A3 TRUE-BALANCE BOOK (snipe_engine --presend-live-tbal on; src/ps43_book.rs): an executed pump tx's post_token_balances (proto tag
 /// 8), by signature: (mint, owner, token account, raw amount) of every non-WSOL entry. OFF until `tbal_on()` (then the executed feed's

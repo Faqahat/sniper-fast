@@ -45,7 +45,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip73: a skipped re-arm window's shadow (ps73_rss.rs; LOG ONLY: the paper arm "rearm_skip", never the live RA's numbers)
         | "presend_live_rearm_skip_shadow"
         // dip75 E5F (log only): the rival-follow shadow window (ps75_e5f.rs; the paper arm "e5f")
-        | "e5f_window")
+        | "e5f_window"
+        // dip78 MC2: the E5-follow window (ps78_mc2.rs; the paper arm "mc2")
+        | "mc2_window")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 

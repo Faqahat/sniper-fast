@@ -34,13 +34,15 @@ import (
 var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1", "sch": "SCH"}
 
 // laneKind: a record's "kind" in the older T2 / RA tables (Filters, skips, v5 fills, dip43 fills): "RA" = the re-arm, "SCH" = the dip69
-// SCH arm (T2's path, never a T2 window: no shadow), any other kind "T2" as before.
+// SCH arm (T2's path, never a T2 window: no shadow), "MC2" = the dip78 arm (its own lane), any other kind "T2" as before.
 func laneKind(k string) string {
 	switch k {
 	case "rearm", "RA":
 		return "RA"
 	case "sch":
 		return "SCH"
+	case "mc2": // dip78: MC2's live fills are never T2's in these tables
+		return "MC2"
 	}
 	return "T2"
 }
@@ -559,6 +561,7 @@ type D52Acc struct {
 	d68      *d68Acc           // dip68: PF2's honest landing (pf1_window_end "land"; nil: none)
 	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
+	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d69      *d69Acc           // dip69: SCH's sch_* / presend_sch_* records, its lines and kind "sch" records (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
@@ -720,6 +723,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d69Feed(ev, line) { // dip69 (d69sch.go): SCH's sch_* / presend_sch_* records (consumed); its kind's live / control records (looked at)
+		return
+	}
+	if D != nil && D.d78mc2Feed(ev, line) { // dip78 (d78mc2.go): MC2's mc2_* records (consumed); its kind's live tries / realized (looked at)
 		return
 	}
 	if D == nil || len(ev) < 14 || ev[0] != 'p' {
@@ -911,6 +917,9 @@ func (D *D52Acc) ledgerMode(line []byte) {
 		if dk == "dip69" { // dip69 SCH: {"sch": {"sch": mode, "sch_size": ..}} (d69sch.go; taken out of m)
 			D.ctlNested(t, dk, "sch", m, was[dk])
 		}
+		if dk == "dip78" { // dip78 MC2: {"mc2": {"mc2": mode, "mc2_size": ..}} (d78mc2.go; taken out of m)
+			D.ctlNested(t, dk, "mc2", m, was[dk])
+		}
 		for k, v := range m {
 			val := fsVal(v)
 			D.ctl[k] = d52Ctl{Val: val, Src: dk, T: t}
@@ -972,6 +981,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d68cxEnd(o)  // dip68 CROWDEXIT
 	D.d68mc1End(o) // dip68 MC1
 	D.d69End(o)    // dip69 SCH
+	D.d78mc2End(o) // dip78 MC2
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1532,6 +1542,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD68CX())    // dip68
 	add(D.secD68MC1())   // dip68
 	add(D.secD69(v))     // dip69
+	add(D.secD78MC2())   // dip78
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

@@ -266,7 +266,8 @@ impl PsLive {
         self.e5f.k = k.clone();
         self.e5f.on = k.on;
         if !k.on { self.e5f.last = FxHashMap::default(); self.e5f.cool.clear(); }
-        arbx::feeds::e5f_watch(&if k.on { k.src.iter().map(|s| s.signer).collect::<Vec<_>>() } else { Vec::new() });
+        // dip78: the tap is shared with MC2 (the union of both arms' signers; MC2 off: exactly E5F's list, as dip75)
+        self.mc2_tap();
         self.e5f.ctl_changes += 1;
         let (jn, jw) = (k.json(), was.json());
         let ch: Vec<String> = jn.as_object().unwrap().iter().filter(|(x, v)| jw.get(x.as_str()) != Some(*v)).map(|(x, v)| format!("{x} {} -> {v}", jw[x.as_str()])).collect();

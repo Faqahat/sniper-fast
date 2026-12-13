@@ -116,7 +116,8 @@ impl Ctx {
 }
 const ON: &str = r#"{"e5f": "log"}"#;
 /// the tests that switch the arm on share the feed's process-wide tap: one at a time
-static E5F_TESTS: Mutex<()> = Mutex::new(());
+/// dip78: shared with MC2's tests (the tap is the union of both arms' signers)
+use super::super::TAP_TESTS as E5F_TESTS;
 
 /// THE KEYS (pure): the modes, "live" refused, the sources and their mint account index, the ranges
 #[test]

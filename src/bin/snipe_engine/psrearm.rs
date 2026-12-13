@@ -306,7 +306,10 @@ impl PsLive {
         self.sch69_take_over(&mint);
         // dip71: an armed LC window gives the token up too ("superseded": RA wins)
         self.lc71_take_over(&mint);
+        // dip78: an MC2 PROBE window gives the token up ("superseded"); a live MC2 window keeps it (this check: rearm_blocked_live_armed, recorded)
+        self.mc2_take_over(&mint);
         let armed = self.armed.get(&mint).copied();
+        if armed.is_some() && !halted && holders.as_ref().is_some_and(|h| !h.is_empty()) { self.mc2_blocked_note(&mint, "rearm"); }
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);
         let lwhy = launch_refusal(launch.as_ref(), self.allow_holder);

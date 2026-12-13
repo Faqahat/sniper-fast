@@ -105,7 +105,9 @@ struct PWin { mint: Pk, en_slot: u64, cap: u64 }
 #[derive(Clone, Debug)]
 struct Story { payer: Pk, c: u64, raw: f64, size: u64, exit: u64, sell: Option<(u64, u32)>, sent: u64, end: Option<&'static str>, fill: Option<serde_json::Value>, l: Land68,
     /// dip68: an MC1 window riding this machinery (its counts, budgets and records are MC1's: ps68_mc1)
-    ext: bool }
+    ext: bool,
+    /// dip78: with `ext`, an MC2 window (its counts, budgets and records are MC2's: ps78_mc2)
+    m2: bool }
 
 /// dip68 PF2: a live window's own tries while it is armed: tries sent per send slot, landings (slot, block index, filled), its profile
 #[derive(Clone, Debug, Default)]
@@ -195,17 +197,23 @@ impl PsLive {
     /// the realized record's tag ("kind": "pf1")
     pub(super) fn pf1_tag(&self, w: u64) -> Option<(&'static str, &'static str, serde_json::Value)> {
         let s = self.pf1.ids.get(&w)?;
+        if s.ext && s.m2 { return Some(("mc2", "mc2", serde_json::json!({"size": s.size, "exit": s.exit, "sent": s.sent, "end": s.end, "fill": s.fill}))); }
         if s.ext { return Some(("mc1", "mc1", serde_json::json!({"size": s.size, "exit": s.exit, "sent": s.sent, "end": s.end, "fill": s.fill}))); }
         Some(("pf1", "pf1", serde_json::json!({"create_slot": s.c, "raw": s.raw, "payer": b58(&s.payer), "first_sell": s.sell.map(|x| [x.0, x.1 as u64]), "size": s.size, "exit": s.exit,
             "sent": s.sent, "end": s.end, "fill": s.fill})))
     }
     /// the realized task's channel back (a PF1 position's result -> its loss budget)
     pub(super) fn pf1_rz(&self, w: u64) -> Option<crossbeam_channel::Sender<(u64, i64)>> {
+        if self.pf1.ids.get(&w).is_some_and(|s| s.ext && s.m2) { return Some(self.mc2_rz()); }
         if self.pf1.ids.get(&w).is_some_and(|s| s.ext) { return Some(self.mc68_rz()); }
         self.pf1.is_win(w).then(|| self.pf1.rz_tx.clone())
     }
     /// dip68: is window `w` an MC1 window on this machinery
     pub(super) fn pf1_ext(&self, w: u64) -> bool { self.pf1.ids.get(&w).is_some_and(|s| s.ext) }
+    /// dip78: is window `w` an MC2 window on this machinery
+    pub(super) fn pf1_m2(&self, w: u64) -> bool { self.pf1.ids.get(&w).is_some_and(|s| s.ext && s.m2) }
+    /// dip68 / dip78: the records' kind of a window on this machinery ("mc2" / "mc1" / "pf1")
+    pub(super) fn pf1_kname(&self, w: u64) -> &'static str { if self.pf1_m2(w) { "mc2" } else if self.mc68_w(w) { "mc1" } else { "pf1" } }
 
     /// the control's outputs: record, line, Telegram
     fn pf1_emit(&mut self, outs: Vec<COut>) {
@@ -369,7 +377,7 @@ impl PsLive {
         let l = &mut self.pf1;
         l.wins.insert(id, PWin { mint, en_slot, cap: en_slot });
         l.by_mint.insert(mint, id);
-        l.ids.insert(id, Story { payer, c: slot, raw, size: k.size, exit: k.exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default(), ext: false });
+        l.ids.insert(id, Story { payer, c: slot, raw, size: k.size, exit: k.exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default(), ext: false, m2: false });
         l.ids_q.push_back(id);
         let mut n = 0;
         while l.ids_q.len() > IDS && n < 64 {
@@ -404,8 +412,44 @@ impl PsLive {
         let l = &mut self.pf1;
         l.wins.insert(id, PWin { mint, en_slot: hi, cap: hi });
         l.by_mint.insert(mint, id);
-        l.ids.insert(id, Story { payer: user, c: lo.saturating_sub(1), raw: 0.0, size, exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default(), ext: true });
+        l.ids.insert(id, Story { payer: user, c: lo.saturating_sub(1), raw: 0.0, size, exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default(), ext: true, m2: false });
         l.ids_q.push_back(id);
+        id
+    }
+    /// dip78: ARM an MC2 LIVE window on this machinery (ps78_mc2): armed slots lo ..= hi, its size, the sell `exit` slots after the landing.
+    /// The sender reads it from Shared.m2 (never sh.pf1: MC2's own send path, ps78_mc2::send_try); `k` = the pace until its first slot.
+    /// Its story is pruned with PF1's (ended windows without an open position)
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn pf1_arm_mc2(&mut self, mint: Pk, lo: u64, hi: u64, vsol: u64, vtok: u64, fr: f64, pos: (u64, u32, i32), launch: Launch, size: u64, exit: u64, k: u32) -> u64 {
+        self.wid += 1;
+        let id = self.wid;
+        let st_ns = arbx::fast::mono_ns();
+        let slot_ns = match arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) { 0 => 400_000_000, us => us * 1_000 };
+        self.launches.insert(mint, launch.clone());
+        // the sender's registry FIRST (the sender must never see this window without it: it would take another path)
+        self.sh.m2.put(id, ps78_mc2::M2W { probe: false, lo });
+        self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot: hi, vsol, vtok, fr, pos, pace: pl::Pace::new(st_ns, k as u64, slot_ns), n: 0, done: false,
+            spend: size, rearm: false, ob6: 0.0, grd: Grd::default(), fpg: None, fab: None, blk: None, bd: None, g43: Default::default(), p46: None, rfl: Default::default(), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None });
+        self.armed.insert(mint, id);
+        self.f47_arm(id);
+        self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
+        let user = self.user;
+        self.wins.insert(id, Win { id, mint, whale: user, trig_slot: lo.saturating_sub(1), en_slot: hi, armed_at: Instant::now(), stop_at: None, sent: 0, resolved: 0, unseen: 0,
+            last_deadline: 0, disarmed: None, filled: false, checked: false, quiet: 0, qj: None, qkey: None, q_others: None, dl: None, excl: Vec::new() });
+        let open: FxHashSet<u64> = self.pos.values().map(|x| x.w).collect();
+        let l = &mut self.pf1;
+        l.wins.insert(id, PWin { mint, en_slot: hi, cap: hi });
+        l.by_mint.insert(mint, id);
+        l.ids.insert(id, Story { payer: user, c: lo.saturating_sub(1), raw: 0.0, size, exit, sell: None, sent: 0, end: None, fill: None, l: Land68::default(), ext: true, m2: true });
+        l.ids_q.push_back(id);
+        let mut n = 0;
+        while l.ids_q.len() > IDS && n < 64 {
+            n += 1;
+            let Some(o) = l.ids_q.pop_front() else { break };
+            if l.wins.contains_key(&o) || open.contains(&o) { l.ids_q.push_back(o); continue; }
+            l.ids.remove(&o);
+            self.sp63.trig.remove(&o);
+        }
         id
     }
     /// dip68: an MC1 window's last slot moves (a fire inside it)
@@ -460,14 +504,15 @@ impl PsLive {
         self.sh.pf1.del(id);
         let s = self.pf1.ids.get_mut(&id)?;
         // dip68: an MC1 window: its end is MC1's (mc1_live_end with the same honest landing), PF1's counts untouched
+        // dip78: an MC2 window likewise (mc2_live_end)
         if s.ext {
             let why = match why { "expired" => "max_slots", "filled" => "fill", x => x };
             s.end = Some(why);
             let l68 = std::mem::take(&mut s.l);
-            let (sent, lo) = (s.sent, s.c + 1);
+            let (sent, lo, m2) = (s.sent, s.c + 1, s.m2);
             let land = land68(&l68, lo, w.en_slot.min(self.sh.cur_slot().max(lo)), self.sp63.exec_slot.saturating_sub(1), None);
             let _ = self.sh.pf1.wsk_take(id);
-            self.mc68_end(id, why, land);
+            if m2 { self.mc2_end(id, why, land); } else { self.mc68_end(id, why, land); }
             return Some(serde_json::json!({"end": why, "sent": sent, "last_slot": w.en_slot}));
         }
         let why = match why { "expired" => if s.sell.is_some() && w.en_slot < w.cap { "after_sell" } else { "max_slots" }, "filled" => "fill", x => x };
@@ -497,7 +542,7 @@ impl PsLive {
 
     /// drain_atts: a registered PF1 try (its own counts; dip68 PF2: its send slot and profile while the window is armed)
     pub(super) fn pf1_att(&mut self, a: &Att) {
-        if self.pf1_ext(a.w) { self.mc68_att(a); }
+        if self.pf1_m2(a.w) { self.mc2_att(a); } else if self.pf1_ext(a.w) { self.mc68_att(a); }
         let live = self.pf1.wins.contains_key(&a.w);
         if let Some(s) = self.pf1.ids.get_mut(&a.w) {
             s.sent += 1;
@@ -518,7 +563,7 @@ impl PsLive {
         if let Some(s) = self.pf1.ids.get_mut(&w) { if s.l.lands.len() < LANDS_MAX { s.l.lands.push((slot, idx.map(|i| i as u32), filled)); } }
     }
     /// resolve(): a PF1 try's result (the T2 per-path tables never see it)
-    pub(super) fn pf1_resolved(&mut self, att: &Att, res: &str) { if self.pf1_ext(att.w) { self.mc68_resolved(res); return; } if res != "ok" && res != "unseen" { self.pf1.st.failed += 1; } }
+    pub(super) fn pf1_resolved(&mut self, att: &Att, res: &str) { if self.pf1_m2(att.w) { self.mc2_resolved(res); return; } if self.pf1_ext(att.w) { self.mc68_resolved(res); return; } if res != "ok" && res != "unseen" { self.pf1.st.failed += 1; } }
     /// a landed FAILED PF1 try's fee / a PF1 window's setup / close fee: PF1's own budgets (never the run's 24 h fee budget)
     pub(super) fn pf1_fee(&mut self, fee: u64, t_ns: u64) {
         self.pf1.st.fee_failed += fee;
@@ -533,6 +578,7 @@ impl PsLive {
     pub(super) fn pf1_fill(&mut self, att: &Att, t: &pl::Trade, fee: u64, window_open: bool) -> Option<serde_json::Value> {
         if !self.pf1_w(att.w) { return None; }
         self.pf1_landed(att.w, t.s, Some(t.i as u64), true);
+        if self.pf1_m2(att.w) { return self.mc2_fill(att, t, fee); }
         if self.pf1_ext(att.w) { return self.mc68_fill(att, t, fee); }
         let s = self.pf1.ids.get(&att.w)?.clone();
         let st = &mut self.pf1.st;
@@ -555,11 +601,13 @@ impl PsLive {
         let n = self.pos.values().filter(|p| self.pf1.is_win(p.w) && !self.pf1_ext(p.w)).count() as u64;
         self.sh.pf1.open_pos.store(n, Ordering::Relaxed);
         self.mc68_pos_sync();
+        if !self.mc2.live.is_empty() { self.mc2_pos_sync(); }
     }
-    pub(super) fn pf1_exit_note(&mut self, w: u64, why: &'static str) { if self.pf1_ext(w) { self.mc68_exit_note(w, why); return; } if self.pf1.is_win(w) { *self.pf1.st.exits.entry(why).or_default() += 1; } }
+    pub(super) fn pf1_exit_note(&mut self, w: u64, why: &'static str) { if self.pf1_m2(w) { self.mc2_exit_note(w, why); return; } if self.pf1_ext(w) { self.mc68_exit_note(w, why); return; } if self.pf1.is_win(w) { *self.pf1.st.exits.entry(why).or_default() += 1; } }
     /// close_pos: a PF1 position is done
     pub(super) fn pf1_close(&mut self, p: &PPos, sold: bool) {
         if !self.pf1_w(p.w) { return; }
+        if self.pf1_m2(p.w) { self.mc2_close_pos(sold); self.pf1_pos_sync(); return; }
         if self.pf1_ext(p.w) { self.mc68_close(sold); self.pf1_pos_sync(); return; }
         self.pf1.st.closed += 1;
         if !sold { self.pf1.st.unsold += 1; }

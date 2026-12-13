@@ -529,6 +529,13 @@ impl Online {
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "e5f", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "e5f_window", u(v, "k"), u(v, "size"), false, None);
             }
+            // dip78 MC2: the E5-follow window's record, written at its close with its final [lo, hi], its mean planned tries per slot and size;
+            // its own arm "mc2" (the gate t07 as the limit). A window with a live part has its real tries (the live arm): no dry window then
+            "mc2_window" => {
+                if v.get("live").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                push(self, "mc2", lo, hi, Lim::Gate07, DryGuard::None, "mc2_window", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)
@@ -1127,6 +1134,8 @@ pub fn dry_tries(d: &MintTape, w: &DryWin, slot_start: &dyn Fn(u64) -> (u64, u64
                 Lim::RatioSign(r) => r * price,
                 Lim::RatioBase(r) => r * base.unwrap_or(price),
                 Lim::Vsol(v) => { let (vs, vt) = (d.vs[k] as f64, d.vt[k] as f64); (v as f64) * (v as f64) / (vs * vt) }
+                // dip78 MC2: the gate's V_max on the signing curve (0: no allowed state = a limit no curve meets)
+                Lim::Gate07 => { let v = pa::gate07_vmax(d.vs[k]) as f64; let (vs, vt) = (d.vs[k] as f64, d.vt[k] as f64); v * v / (vs * vt) }
             } };
             n += 1;
             out.push(Att { t: Some(t), sig: format!("dry:{}:{n}", w.id), slot: Some(s), lim: Some(lim), p: Some(price), spend: Some(tier.map_or(w.size, |t| t.0)), cu: Some(1_000_000),
@@ -1218,6 +1227,29 @@ mod tests {
         assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["tries"].as_u64()),
             (Some("paper_window"), Some("e5f"), Some("E5F"), Some("dry_sender"), Some("log"), Some(12 * 4)));
         assert!(st.iter().all(|s| s.kind != "rearm" && s.kind != "rearm_skip"));
+    }
+    /// dip78 MC2: the E5-follow window's record -> a dry window of the arm "mc2" (the decoded gate t07 as the limit, the record's k / size, RA's
+    /// landing library borrowed, the sell one slot after the landing); a window with a live part: none (its real tries are the live arm)
+    #[test]
+    fn dip78_mc2_window_record() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let m = tmodel();
+        mint_every_slot(&mut o, "M", 1010, 1040);
+        o.on_rec(&serde_json::json!({"ev": "mc2_window", "w": 2, "mint": "M", "mode": "log", "lo": 1021, "hi": 1024, "k": 8, "size": 250_000_000u64, "live": null, "close": "would_fill"}));
+        assert_eq!(o.dry.len(), 1);
+        let d = &o.dry[0];
+        assert_eq!((d.kind.as_str(), d.lo, d.hi, d.k, d.size, d.lim, d.src), ("mc2", 1021, 1024, 8, 250_000_000, Lim::Gate07, "mc2_window"));
+        let a = o.arm("mc2");
+        assert_eq!((a.name, a.group, a.exit.clone(), a.tpsl, a.log_window), ("MC2", "rearm", pa::Exit::TimerSlots { slots: 1 }, None, Some("mc2_window")));
+        o.on_rec(&serde_json::json!({"ev": "mc2_window", "w": 3, "mint": "M", "mode": "live", "lo": 1031, "hi": 1033, "k": 8, "size": 250_000_000u64, "live": {"w": 7}}));
+        assert_eq!(o.dry.len(), 1, "a window with a live part: its own tries");
+        let st = o.poll(&m, true);
+        let r = st.iter().find(|s| s.kind == "mc2").map(|s| s.rec.clone()).expect("settled");
+        assert_eq!((r["ev"].as_str(), r["arm"].as_str(), r["name"].as_str(), r["src"].as_str(), r["mode"].as_str(), r["tries"].as_u64()),
+            (Some("paper_window"), Some("mc2"), Some("MC2"), Some("mc2_window"), Some("log"), Some(8 * 4)));
+        // the gate's V_max on the signing vSOL: the 2.0 SOL line at 40, 4.08 % at 50, the band top 90, none below
+        assert_eq!((pa::gate07_vmax(40_000_000_000), pa::gate07_vmax(50_000_000_000), pa::gate07_vmax(120_000_000_000), pa::gate07_vmax(1_000_000_000)),
+            (38_000_000_000, 47_960_000_000, 90_000_000_000, 0));
     }
     fn tmodel() -> Model {
         Model::from_bytes(br#"{"version": "t", "scheme": ["rb", "flb"], "offset_mode": "ratio", "cells": {"*|*|*": [[[3, true, 0.0, 1.0, 1.0]]]},

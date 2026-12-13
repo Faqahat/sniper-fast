@@ -95,6 +95,15 @@ pub enum Lim {
     RatioBase(f64),
     /// a fixed vSOL ceiling (BT's lim_vsol, WF1's B x 1.135): fills while the curve's vSOL <= v
     Vsol(u64),
+    /// dip78 MC2: the decoded E5 gate t07 on the curve at the try's signing (S): fills while vSOL <= S - max(2.0 SOL, 4.08 % of S)
+    /// (the gate's V_max; the band's top 90 SOL), i.e. the limit price at V_max on the signing curve's k
+    Gate07,
+}
+
+/// dip78 MC2: the gate's V_max for the signing vSOL `s` (lamports): s - max(2.0 SOL, ceil(40,800 ppm of s)), <= 90 SOL (0: none)
+pub fn gate07_vmax(s: u64) -> u64 {
+    let rel = (s as u128 * 40_800).div_ceil(1_000_000) as u64;
+    s.checked_sub(2_000_000_000u64.max(rel)).map_or(0, |v| v.min(90_000_000_000))
 }
 
 /// an arm's caps and one-position rules (live; the dry sender applies them to its paper fills so log reads what live would have sent)
@@ -153,6 +162,11 @@ pub fn table() -> Vec<PaperArm> {
         // slot after the rival's first try, 12 tries per slot at our 0.88 limit, 0.5 SOL, RA's landing library (borrowed); the sell one
         // slot after the landing (the study's replay: ~/sniper-studies/sniper-e5clone-1211 S1_shadow_spec A.5), no value exit
         a("e5f", "E5F", "rearm", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 500_000_000, none, Some("e5f_window")),
+        // dip78 MC2 (ps78_mc2.rs): the E5-follow arm's would-window [lo, hi] (the same slot or the next as the source's first try, open while its
+        // tries keep coming, + 2 slots), the record's k = the mean planned tries per slot (24 Jito / Agave, 8 batched leaders, half from window
+        // slot 6), the decoded gate t07 as the limit (Lim::Gate07), mc2_size 0.25 SOL, deadline + 1, RA's landing library (borrowed), the sell one
+        // slot after the landing; its live budgets 150 fills / 0.10 SOL fees / 0.15 SOL loss. A live window's own tries are the live part (dip70)
+        a("mc2", "MC2", "rearm", Exit::TimerSlots { slots: 1 }, None, PLAIN, 16, 1, 250_000_000, Caps { max_fills: 150, max_positions: 2, fee_budget: 100_000_000, loss_cap: 150_000_000, ..none }, Some("mc2_window")),
         // SCH: T2's path and exit (ps69_sch), its would-window in log
         a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
         // dip70a MC1 (ps68_mc1): mc1_k 12 tries per armed slot, the slot deadline + 1, base 0.5 SOL (the tiers: paper_online), the sell

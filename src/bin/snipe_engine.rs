@@ -6149,6 +6149,12 @@ mod lat {
 
     pub struct Book { base: u64, idx: Vec<u32>, names: Vec<String>, client: HashMap<String, String> }
     pub static BOOK: RwLock<Option<Book>> = RwLock::new(None);
+    /// dip78 tests: a leader book from slot `base`: slot base + i is led by "L{i}" with clientId clients[i] (None: no book, as at a start)
+    #[cfg(test)]
+    pub fn test_book(base: u64, clients: Option<&[&str]>) {
+        *BOOK.write().unwrap() = clients.map(|cs| Book { base, idx: (0..cs.len() as u32).collect(), names: (0..cs.len()).map(|i| format!("L{i}")).collect(),
+            client: cs.iter().enumerate().map(|(i, c)| (format!("L{i}"), c.to_string())).collect() });
+    }
 
     pub fn class(client: &str) -> &'static str {
         match client {

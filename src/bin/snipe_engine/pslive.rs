@@ -407,6 +407,10 @@ pub mod ps75_prune;
 pub mod ps75_tier;
 /// dip75: E5F, the LOG-ONLY shadow arm that follows a rival's on-chain tries ("e5f": off | log; nothing is ever sent)
 pub mod ps75_e5f;
+/// dip78: MC2 "E5-follow", the arm that follows the E5 family's on-chain tries with their decoded gate ("mc2": off | log | probe | live;
+/// every mc2 key absent = dip77 byte for byte): its control reader and the arm
+pub mod mc2ctl;
+pub mod ps78_mc2;
 /// dip55 sell flags (here: check_flags reads every "--flag" literal of this file's source)
 pub const D55SFLAGS: [&str; 3] = ["--sell-tip-lamports", "--sell-tip-mode", "--sell-land-stats"];
 // dip55 MH1 LIVE: the real trade path of the Mayhem rule behind an interlock (nothing of it runs without --presend-live-mh1-live-allow on)
@@ -1658,6 +1662,8 @@ struct Shared {
     sp63: pssend63::Sh63,
     /// dip63 part 3: the live PF1 windows' values by window id, PF1's open positions and send counts (empty while PF1 has no live window)
     pf1: ps63_pf1::Sh1,
+    /// dip78 MC2: its probe / live windows by id, the executed slot, its sender keys / rate bucket / counts (idle while MC2 has no window)
+    m2: ps78_mc2::Sh2,
 }
 
 impl Shared {
@@ -1747,6 +1753,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let bits62g: FxHashMap<String, Vec<u64>> = sc.routes.iter().map(|(c, v)| (c.clone(), v.iter().map(|r| ps62g::bit(&names62g, &r.path.name)).collect())).collect();
     // dip63: the send profiles (idle while every arm is on base: one version load per pass)
     let mut s63 = pssend63::Snd63::new(&sc);
+    // dip78 MC2: its windows' per-slot pace (idle while MC2 has no probe / live window)
+    let mut m2s = ps78_mc2::SendM2::default();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1762,11 +1770,25 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         let act63 = s63.active();
         let mut setups63: Vec<SWin> = Vec::new();
         if act63 { s63.begin(); }
+        // dip78 MC2: its due windows (sent after every other due try of the pass); its keys read once per pass when it has a window
+        let mut due2: Vec<(SWin, ps78_mc2::M2W)> = Vec::new();
+        let mut m2k: Option<ps78_mc2::SKeys> = None;
         {
             let mut g = sh.wins.lock().unwrap();
             for w in g.iter_mut() {
                 if w.done { continue; }
                 any = true;
+                // dip78 MC2: its own pace (per-slot tries by the slot leader's client), never a send profile (one relaxed load while MC2 has no window;
+                // the main loop registers a window before it pushes it and removes it before it unregisters it: never seen half-registered)
+                if let Some(m) = sh.m2.get(w.id) {
+                    if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot || slot < m.lo { continue; }
+                    let k2 = *m2k.get_or_insert_with(|| sh.m2.keys());
+                    let slot_ns = match arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) { 0 => 400_000_000, us => us * 1_000 };
+                    if m2s.due(w, &m, &k2, slot, now, slot_ns) { w.n += 1; due2.push((w.clone(), m)); }
+                    continue;
+                }
+                // dip78: a window in MC2's probe id space never takes any other path
+                if ps78_mc2::is_probe_id(w.id) { continue; }
                 if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
                 if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot { continue; }
                 // dip55: an MH1 window is silent until its first armed slot (its first try goes the moment the slot clock reaches it)
@@ -2198,6 +2220,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             }
             let _ = out.send(Out::Rec(rec));
         }
+        // dip78 MC2: its due tries LAST of the pass (lowest priority: the shared buckets only above their reserve, then its own cap)
+        for (w, m) in due2 { ps78_mc2::send_try(&sh, &mut sc, &mut global, &mut tctr, &out, &atx, &w, m, slot, arbx::fast::mono_ns(), &bits62g, &mut body, &mut req, &mut warned); }
+        if sh.m2.n_wins() > 0 { m2s.gc(&sh.m2); }
         // idle: 5 ms steps; armed: 0.5 ms (the pace's resolution)
         std::thread::sleep(if any { Duration::from_micros(500) } else { Duration::from_millis(5) });
     }
@@ -3199,6 +3224,8 @@ pub struct PsLive {
     tr75: ps75_tier::Tr75,
     /// dip75: E5F (log only): its keys, the open shadow windows, the counters
     e5f: ps75_e5f::E5f,
+    /// dip78 MC2 (ps78_mc2.rs; idle until "mc2" leaves off)
+    mc2: ps78_mc2::Mc2,
     /// dip67 GRAD-DUMP (nothing while "gd" was never in the control file)
     pub(crate) gd67: gd67::Gd67,
     /// dip68 CROWDEXIT (nothing until a crowdexit key is in the control file)
@@ -3260,7 +3287,7 @@ impl PsLive {
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::run(), pf1: Default::default() });
+            sp63: pssend63::Sh63::run(), pf1: Default::default(), m2: Default::default() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let bd = cfg.bd.map(|g| psbd::Bd::open(g, cfg.bd_list.as_deref(), cfg.bd_state.as_deref(), &user));
@@ -3469,7 +3496,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3543,6 +3570,8 @@ impl PsLive {
         p.tr75_start();
         // dip75: E5F's first read (nothing without its key)
         p.e5f_start();
+        // dip78: MC2's first read (nothing without its key; a "probe" / "live" there is HELD)
+        p.mc2_start();
         // dip70 PAPER: its control keys' first read (nothing without "paper": "on"); the writer thread tees its records
         p.pp70_start(false);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
@@ -3597,6 +3626,8 @@ impl PsLive {
             // dip63: a lean window's setup tx (not a try: its own book; nothing while every arm is on base)
             if a.sp.as_ref().is_some_and(|s| s.setup) { self.setup_reg63(a); continue; }
             // dip46: a probe goes to its own book (none of the real tries' counts, quiet slots, accounting); a real try's A/B bypasses tag its window
+            // dip78: an MC2 probe goes to MC2's own book (its own id space)
+            if ps78_mc2::is_probe_id(a.w) { self.mc2_probe_reg(&a); continue; }
             if a.x46.probe.is_some() { self.p46_reg(a); continue; }
             if a.x46.ab != 0 { self.p46_ab_send(a.w, a.x46.ab); }
             if let Some(w) = self.wins.get_mut(&a.w) { w.sent += 1; w.last_deadline = w.last_deadline.max(a.deadline); }
@@ -3695,6 +3726,9 @@ impl PsLive {
         // dip53 MH1 (log only): the agent's tx first seen before execution (nothing without the flag)
         if self.mh1.is_some() { self.mh1_arrival(a); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
+        // dip78 MC2 (one branch while "mc2" is off): its slot clock, the executed slot (S freshness); a source's OK try (before E5F: the
+        // tap's index of a try E5F also follows is read, not taken, by MC2)
+        if self.mc2.on && a.executed.is_some() { self.mc2_arrival(a); }
         // dip75 E5F (log only; one branch while "e5f" is off): the arm's slot clock; a source signer's executed OK tx = a try
         if self.e5f.on && a.executed == Some(true) { self.e5f_arrival(a); }
         // dip57 BT: our slot clock's changes; the executed feed entering a new slot (nothing without the flags)
@@ -3711,6 +3745,8 @@ impl PsLive {
         self.drain_atts();
         // dip62: a WF1 lane probe try's landing (its own book; nothing without the probe flags)
         if self.wf1l.as_ref().is_some_and(|l| l.probe.is_some()) && self.wf1l_probe_arrival(a) { return; }
+        // dip78: an MC2 probe's landing (its own book; nothing with no MC2 probe try registered)
+        if !self.mc2.patts.is_empty() && self.mc2_probe_arrival(a) { return; }
         // dip46: a probe's landing (its own book; nothing of the real tries' fees / budget / counts)
         if !self.p46.atts.is_empty() && self.p46_arrival(a) { return; }
         let Some((att, done)) = self.atts.get_mut(&a.tx.sig) else { return };
@@ -3746,8 +3782,9 @@ impl PsLive {
             self.resolve(&att, &res);
             self.pf1_landed(att.w, a.slot, idx, false); // dip68 PF2: the window's landing (pf1_window_end "land")
             let m1 = self.mc68_w(att.w);
+            let m2 = self.pf1_m2(att.w);
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
-            if m1 { self.mc68_fee(fee); } else { self.pf1_fee(fee, a.t_rx); }
+            if m2 { self.mc2_fee(fee, a.t_rx); } else if m1 { self.mc68_fee(fee); } else { self.pf1_fee(fee, a.t_rx); }
             return;
         }
         if mh {
@@ -3851,6 +3888,8 @@ impl PsLive {
         for id in ids { self.disarm(id, "stopped"); }
         // dip26: the re-arm's candidates and waiting windows end (nothing without it)
         self.rearm_stop_all();
+        // dip78: MC2's probe windows end (nothing without one)
+        if !self.mc2.pby.is_empty() { self.mc2_end_probes("stopped"); }
         self.line(format!("  PRESEND LIVE STOPPED ({why}): no new attempts; open positions finish their exit | fills {} / {} | failed-attempt fees {:.6} / {:.6} SOL", self.st.fills, self.cfg.max_fills,
             self.st.fees as f64 / 1e9, self.cfg.fee_budget as f64 / 1e9));
         self.rec(serde_json::json!({"ev": "presend_live_stop", "why": why, "t": arbx::feeds::clock::now_ns(), "fills": self.st.fills, "fees": self.st.fees}));
@@ -3901,7 +3940,7 @@ impl PsLive {
         if let Some(x) = mh { r["kind"] = "mh1".into(); r["mh1"] = x; }
         if let Some((k, x)) = bt { r["kind"] = k.into(); r["bt"] = x; }
         if let Some(x) = wf { r["kind"] = "wf1".into(); r["wf1"] = x; }
-        if let Some(x) = pf { let k = if self.mc68_w(id) { "mc1" } else { "pf1" }; r["kind"] = k.into(); r[k] = x; }
+        if let Some(x) = pf { let k = self.pf1_kname(id); r["kind"] = k.into(); r[k] = x; }
         if let Some(x) = sc { r["kind"] = "sch".into(); r["sch"] = x; }
         if let Some(x) = lc { r["kind"] = "lc".into(); r["lc"] = x; }
         // dip41: a wide window's end
@@ -3943,6 +3982,8 @@ impl PsLive {
         // dip45 (log-only): the watched tokens' trades to the fleet shadow, before anything decides on this tx (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.exec(a, x); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
+        // dip78 MC2: the windows waiting for their probe / live part get it now, before anything arms on this tx (nothing while none waits)
+        if !self.mc2.arm_q.is_empty() { self.mc2_arm_pend(&launch_of, reactive_open); }
         // dip37 HYBRID-2: the dumps dipmode recorded (this tx's and earlier) into the counter, before any trigger of this tx (nothing without it)
         if let Some(h) = self.h2.as_mut() { h.drain(); h.prune(&self.det, slot_now); }
         // dip26 RE-ARM: the executed feed's slot clock first (a new slot: the re-arm windows' stops, the candidates' holders checks), as
@@ -3989,13 +4030,17 @@ impl PsLive {
             self.pf1_trade(a.slot, x.index as u32, e);
             // dip75 E5F (log only; one branch while "e5f" is off): the mint's newest curve state; a shadow window's tape and verdicts
             if self.e5f.on { self.e5f_trade(&t); }
+            // dip78 MC2 (one branch while "mc2" is off): the mint's newest curve, R1, a window's tape and verdicts, a probe's curve
+            if self.mc2.on { self.mc2_trade(&t); }
             // our own trades: a pre-sent attempt filled / our pre-send sell landed
             if e.user == self.user {
                 if e.buy {
                     self.drain_atts();
                     if self.atts.contains_key(&a.tx.sig) { self.fill(&t, x.fee, reactive_open(&e.mint)); }
                     // dip46: a probe can never fill (min_out u64::MAX); if one ever did, it is never booked as a fill (orphan path, loud)
-                    else if !self.p46.atts.is_empty() { self.p46_impossible_fill(&t); }
+                    else if !self.p46.atts.is_empty() && self.p46_impossible_fill(&t) {}
+                    // dip78: an MC2 probe likewise (nothing with no MC2 probe try registered)
+                    else if !self.mc2.patts.is_empty() { self.mc2_impossible_fill(&t); }
                 } else if let Some(p) = self.pos.get_mut(&e.mint) {
                     // dip19: every sell landing is kept (a round's remainder sell, a follow-up round's): the curve P&L sums them all
                     p.sell_lands.push((a.slot, x.index, a.t_rx, e.sol));
@@ -4260,6 +4305,8 @@ impl PsLive {
             else if reactive_open(&t.mint) { Some("reactive_position") }
             // no / legacy / mayhem / non-vanilla launch accounts (dip26: the rule shared with the re-arm, unchanged)
             else { psrearm::launch_refusal(launch.as_ref(), self.allow_holder) };
+        // dip78: a live MC2 window holds the token: recorded as MC2's overlap (one branch; nothing else changes)
+        if why == Some("blocked_armed") { self.mc2_blocked_note(&t.mint, "t2"); }
         // dip23 v2 (log-only): the candidate's features at this trigger (the ring holds the token's trades before it), for the records
         let v2 = self.v2.as_mut().map(|r| r.feats(&t.mint, t.t_rx, t.p_pre()).json());
         // dip20 QUIET: the four signals (skip on; every trigger, for the records and the shadow's paper), the ARM RULE (last: only a
@@ -4460,6 +4507,8 @@ impl PsLive {
         self.sch69_take_over(&t.mint);
         // dip71: and an armed LC window ("superseded": T2 wins)
         self.lc71_take_over(&t.mint);
+        // dip78: and an MC2 PROBE window (a live MC2 window is in `armed`: this trigger was blocked_armed)
+        self.mc2_take_over(&t.mint);
         self.launches.insert(t.mint, launch.clone());
         self.wid += 1;
         let id = self.wid;
@@ -4646,7 +4695,7 @@ impl PsLive {
         // dip57: a BT window's fill (its size, its state, where it stands behind the crossing sell)
         if let Some((k, j)) = bt_fill { rec["kind"] = k.into(); rec["spend"] = spend.into(); rec["bt"] = j; }
         if let Some(j) = wf_fill { rec["kind"] = "wf1".into(); rec["spend"] = spend.into(); rec["wf1"] = j; }
-        if let Some(j) = pf_fill { let k = if self.mc68_w(att.w) { "mc1" } else { "pf1" }; rec["kind"] = k.into(); rec["spend"] = spend.into(); rec[k] = j; }
+        if let Some(j) = pf_fill { let k = self.pf1_kname(att.w); rec["kind"] = k.into(); rec["spend"] = spend.into(); rec[k] = j; }
         if let Some(j) = sch_fill { rec["kind"] = "sch".into(); rec["spend"] = spend.into(); rec["sch"] = j; }
         if let Some(j) = lc_fill { rec["kind"] = "lc".into(); rec["spend"] = spend.into(); rec["lc"] = j; }
         // dip38 PSM12-S1 (log only): the window's verdict at its arm (nothing with the log off)
@@ -4789,11 +4838,11 @@ impl PsLive {
         self.line(format!("  PRESEND LIVE FILL w{} {} {:.3} SOL -> {} tokens | slot {} (+{} after the send, {:.0} ms send->seen) | path {} ({}) | fills {}/{}{}", att.w, b58(&t.mint),
             t.sol as f64 / 1e9, t.tok, t.s, t.s.saturating_sub(att.slot), (t.t_rx as i64 - att.t_send as i64) as f64 / 1e6, att.path, att.client, if mh { self.mh1.as_ref().and_then(|d| d.lv.as_ref()).map_or(0, |l| l.fills()) } else if let Some(k) = btk { self.bt.as_ref().map_or(0, |d| d.fills((k == "bt2") as usize)) } else { self.st.fills },
             if mh { self.mh1.as_ref().and_then(|d| d.lv.as_ref()).map_or(0, |l| l.v.max_fills) } else if btk.is_some() { self.bt.as_ref().map_or(0, |d| d.v.max_fills) } else { self.cfg.max_fills },
-            if rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { (if self.mc68_w(att.w) { " [mc1]" } else { " [pf1]" }).to_string() } else if self.sch69_w(att.w) { " [sch]".to_string() } else if self.lc71_w(att.w) { " [lc]".to_string() } else { String::new() }));
+            if rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { format!(" [{}]", self.pf1_kname(att.w)) } else if self.sch69_w(att.w) { " [sch]".to_string() } else if self.lc71_w(att.w) { " [lc]".to_string() } else { String::new() }));
         if mh { self.mh1_budget_check(); return; }
         if btk.is_some() { self.bt_budget_check(); return; }
         if wfk { self.wf1l_budget_check(); return; }
-        if pfk { if self.mc68_w(att.w) { self.mc68_fill_budget(); } else { self.pf1_fill_budget(); } return; }
+        if pfk { if self.pf1_m2(att.w) { self.mc2_fill_budget(); } else if self.mc68_w(att.w) { self.mc68_fill_budget(); } else { self.pf1_fill_budget(); } return; }
         // dip69: an SCH fill: its budgets / stops (nothing for any other window)
         if self.sch69_w(att.w) { self.sch69_fill_done(); }
         // dip71: an LC fill: its budgets / stops (nothing for any other window)
@@ -4832,7 +4881,8 @@ impl PsLive {
         // dip63 part 3: a PF1 position's exit says so; its sell is the plain sell round
         let pfk = self.pf1.is_win(p.w);
         let m1k = !self.mc68.live.is_empty() && self.mc68.live.contains_key(&p.w);
-        if pfk { r["kind"] = (if m1k { "mc1" } else { "pf1" }).into(); }
+        let m2k = pfk && !self.mc2.live.is_empty() && self.mc2.live.contains_key(&p.w);
+        if pfk { r["kind"] = (if m2k { "mc2" } else if m1k { "mc1" } else { "pf1" }).into(); }
         // dip69: an SCH position's exit says so (its exit is T2's)
         let schk = self.sch69.is_w(p.w);
         if schk { r["kind"] = "sch".into(); }
@@ -4841,7 +4891,7 @@ impl PsLive {
         if lck { r["kind"] = "lc".into(); }
         let (pid, pw, held) = (p.pid, p.w, slot as i64 - p.land.0 as i64);
         let l = format!("  PRESEND LIVE EXIT {} {why} slot {slot} (held {} slots){}{}", b58(mint), slot as i64 - p.land.0 as i64, if val.is_nan() { String::new() } else { format!(" value x{val:.3}") },
-            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else if pfk { (if m1k { " [mc1]" } else { " [pf1]" }).to_string() } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() });
+            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else if pfk { (if m2k { " [mc2]" } else if m1k { " [mc1]" } else { " [pf1]" }).to_string() } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() });
         if mh { self.mh1_exit_note(pw, why, slot, val, held); }
         if schk { self.sch69_exit_note(pw, why); }
         if lck { self.lc71_exit_note(pw, why); }
@@ -5015,7 +5065,7 @@ impl PsLive {
         if p.rearm { r["kind"] = "rearm".into(); }
         if mh { r["kind"] = "mh1".into(); }
         if let Some(k) = btk { r["kind"] = k.into(); }
-        if pfk { r["kind"] = (if self.mc68_w(p.w) { "mc1" } else { "pf1" }).into(); }
+        if pfk { r["kind"] = self.pf1_kname(p.w).into(); }
         let schk = self.sch69_w(p.w);
         if schk { r["kind"] = "sch".into(); self.sch69_close(p.w, sold); }
         let lck = self.lc71_w(p.w);
@@ -5024,7 +5074,7 @@ impl PsLive {
         self.line(format!("  PRESEND LIVE CLOSED {} {} via {why}; curve PnL {}{}{}", b58(&mint), if sold { "sold" } else { "UNSOLD (retrying in the background)" },
             feed_pnl.map(|v| format!("{:+.4} SOL", v as f64 / 1e9)).unwrap_or("?".into()),
             if p.buys.len() > 1 || p.round > 1 { format!(" ({} buys, {} sell round(s), every one in the P&L)", p.buys.len(), p.round) } else { String::new() },
-            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { (if self.mc68_w(p.w) { " [mc1]" } else { " [pf1]" }).to_string() } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() }));
+            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if pfk { format!(" [{}]", self.pf1_kname(p.w)) } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() }));
         if mh { self.mh1_close(&p, sold); }
         if btk.is_some() { self.bt_close(&p, sold); }
         if wfk { self.wf1l_close(&p, sold); }
@@ -5436,6 +5486,8 @@ impl PsLive {
         if self.tr75.ctl.is_some() { self.tr75_ctl_check(false); }
         // dip75: E5F's keys (nothing without the control file)
         if self.e5f.ctl.is_some() { self.e5f_ctl_check(false); }
+        // dip78: MC2's keys / realized results / probe landings / status (nothing without the control file)
+        if self.mc2.ctl.is_some() || self.mc2.used { self.mc2_tick(slot_now); }
         // dip70 PAPER: its control keys / its thread's slot clock / its drift warnings (nothing without a control file)
         if self.pp70.ctl.is_some() { self.pp70_tick(slot_now); }
         // dip39: the bot depth book's prune and its list's reload check (nothing with it off)
@@ -5513,7 +5565,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.mc2_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -5948,7 +6000,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -6191,6 +6243,8 @@ impl PsLive {
         if let Some(j) = self.tr75_finish() { fin["dip75_tier"] = j; }
         // dip75 E5F: its open shadow windows end here (their records before the paper's final settle)
         if let Some(j) = self.e5f_finish() { fin["dip75_e5f"] = j; }
+        // dip78 MC2: its open windows end here (their records before the paper's final settle)
+        if let Some(j) = self.mc2_finish() { fin["dip78_mc2"] = j; }
         // dip70 PAPER: its final settle and per-arm numbers (only once a paper key was in the control file)
         if let Some(j) = self.pp70_finish() { fin["dip70_paper"] = j; }
         if let Some(j) = self.gd67_finish() { fin["dip67"] = j; }
@@ -6367,7 +6421,7 @@ impl PsLive {
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
             build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::test(), pf1: Default::default() });
+            sp63: pssend63::Sh63::test(), pf1: Default::default(), m2: Default::default() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let mut det = pl::Detector::new(cfg.whale_pct);
         // dip27: the hold clocks only with the annotations on (as a run)
@@ -6389,7 +6443,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6443,6 +6497,8 @@ impl PsLive {
         p.tr75_start();
         // dip75: E5F's first read (nothing without its key)
         p.e5f_start();
+        // dip78: MC2's first read (nothing without its key; a "probe" / "live" there is HELD)
+        p.mc2_start();
         // dip70 PAPER: no writer thread here: rec() tees its records (nothing without "paper": "on")
         p.pp70_start(true);
         // dip55: the sell tip A/B / the sell landing stats (nothing without their flags)
@@ -6469,6 +6525,9 @@ impl PsLive {
 /// dip19 tests: the tests that open pre-send positions move the process-wide ACCT counters (one asserts they come back): one at a time
 #[cfg(test)]
 static ACCT_TESTS: Mutex<()> = Mutex::new(());
+/// dip78: the tests that switch the feed's process-wide E5F tap (E5F's and MC2's) run one at a time
+#[cfg(test)]
+static TAP_TESTS: Mutex<()> = Mutex::new(());
 
 // dip19 (10-26 PKT): the w51 regression (FRA run 22), the kept-open account's close rules, the P&L over every buy, the run's end list,
 // the golden bytes with --presend-live off. Declared here (not at the crate root as dip16-18's) to reach the probe's state machine
@@ -6653,6 +6712,9 @@ mod dip65_tests;
 #[cfg(test)]
 #[path = "dip77_golden_tests.rs"]
 mod dip77_golden_tests;
+#[cfg(test)]
+#[path = "dip78_golden_tests.rs"]
+mod dip78_golden_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]
@@ -6749,7 +6811,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         {
             let mut g = sh.cr.lock().unwrap();
@@ -6809,7 +6871,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default() };
         let m = 60_000_000_000u64;
         let t0 = 1_000 * m;
         assert_eq!(breaker_note(&sh, &b, -300_000_000, t0), None, "one big loss: not yet");
@@ -6824,7 +6886,7 @@ mod tests {
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default() };
         assert!(breaker_paused(&sh2));
         sh2.brk_until.store(arbx::fast::mono_ns().saturating_sub(1), Ordering::SeqCst);
         assert!(!breaker_paused(&sh2));
