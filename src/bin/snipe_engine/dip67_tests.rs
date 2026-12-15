@@ -235,6 +235,9 @@ fn live_ctx(extra_keys: &str) -> (Ctx, tokio::runtime::Runtime) {
 /// at once; the sell lands -> the position's net; a second graduation exits on the timer; a late trigger is not sent
 #[test]
 fn dip67_live_fire_fill_guard_timer() {
+    // dip79: this test sets and clears the process-wide blockhash cache (live_ctx): one at a time with the sender tests, which read it
+    // (it cleared the cache under a running dip63_pf1_sender_base_profile_position_and_lean_interlock: that test's 0 tries in a full run)
+    let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut c, rt) = live_ctx("");
     let _g = rt.enter();
@@ -338,6 +341,9 @@ fn dip67_live_fire_fill_guard_timer() {
 /// THE BUDGETS: a hit sends GD back to log by itself and holds it there; "log" then "live" releases it
 #[test]
 fn dip67_budgets_back_to_log() {
+    // dip79: this test sets and clears the process-wide blockhash cache (live_ctx): one at a time with the sender tests, which read it
+    // (it cleared the cache under a running dip63_pf1_sender_base_profile_position_and_lean_interlock: that test's 0 tries in a full run)
+    let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut c, rt) = live_ctx(r#", "gd_max_fills": 1"#);
     let _g = rt.enter();
