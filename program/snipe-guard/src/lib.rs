@@ -1,4 +1,5 @@
-//! snipe-guard v0.4 (dip43 Builder C: v0.2; dip62: + the WF1 instruction = v0.3; dip68: + a 4th compiled wallet = v0.4). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
+//! snipe-guard v0.5 (dip43 Builder C: v0.2; dip62: + the WF1 instruction = v0.3; dip68: + a 4th compiled wallet = v0.4; dip79: 16 floors
+//! + a second threshold over the first floors = v0.5). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
 //! built ELF carries no text (checked by `program/snipe-guard-svm`: strings scan, syscall audit).
 //!
 //! ONE assert-only instruction the engine places in a pre-sent pump.fun buy BEFORE the pump instruction of the same transaction
@@ -9,6 +10,7 @@
 //!   DEADLINE  Clock.slot <= deadline                              (= today's Lighthouse AssertSysvarClock)
 //!   CURVE     lo <= curve token balance <= hi                     (price band; optional)
 //!   FLOORS    at most `max_viol` of n listed token accounts below their floor (onchain G-A: holders leaving = abort)
+//!             v0.5, optional: AND at most `max_viol_a` of the FIRST n_a of them (group A) below their floor
 //!
 //! and, BEFORE any of those, AUTH: account 0 must be a SIGNER whose key is one of our wallets: compiled in (`logic::COMPILED`,
 //! zero extra bytes) or listed in the allowlist account (a PDA of this program, passed LAST, read only when the signer is not
@@ -22,12 +24,13 @@
 //!
 //! Design rules: no allocation, no logging, no panics (every index is checked; the panic handler aborts without a message),
 //! no CPI on the assert path, holds no funds (the allowlist PDA holds only its own rent), bounded loops (<= 20 accounts,
-//! <= 12 floors, <= 16 listed wallets). Syscalls: sol_get_clock_sysvar, sol_set_return_data (echo only),
+//! <= 16 floors, <= 16 listed wallets). Syscalls: sol_get_clock_sysvar, sol_set_return_data (echo only),
 //! sol_create_program_address (allowlist only), sol_try_find_program_address + sol_invoke_signed_c (INIT only), abort.
 //!
 //! Instruction data, little-endian, byte 0 = op:
-//!   ASSERT  [OP_ASSERT, flags, (deadline u64)?, (lo u64, hi u64)?, (n u8, max_viol u8, n x floor u32 WHOLE tokens)?]
-//!           flags: 0x01 deadline, 0x02 curve, 0x04 floors, 0x80 echo (return data on success); any other bit = refused.
+//!   ASSERT  [OP_ASSERT, flags, (deadline u64)?, (lo u64, hi u64)?, (n u8, max_viol u8, (ga u8)?, n x floor u32 WHOLE tokens)?]
+//!           flags: 0x01 deadline, 0x02 curve, 0x04 floors, 0x08 group A (v0.5; only with 0x04), 0x80 echo (return data on success);
+//!           any other bit = refused.
 //!           accounts: [wallet (signer)] [curve token account]? [n floor token accounts]? [allowlist PDA]? (the last only when the
 //!           wallet is not compiled in)
 //!   INIT    [OP_AL_INIT, bump, admin 32, lamports u64]   accounts: payer (s,w), list (w), upgrade authority (s), programdata, system
@@ -51,6 +54,17 @@
 //! EPykqBmD…), so its ASSERT (deadline + k-of-n floors in the pre-sent buy) passes AUTH without the allowlist PDA. In the ELF the
 //! unrolled key compare grows by one key (8 instructions). The other three entries, every op, check, code and the WF1 path are
 //! unchanged (ops/guard/UPGRADE_V04.md).
+//!
+//! v0.5 (dip79; ops/guard/UPGRADE_V05.md): TWO changes to ASSERT's FLOORS check, nothing else.
+//!   (1) MAX_FLOORS 12 -> 16 (wallet + curve + 16 floors + allowlist = 19 accounts: still <= MAX_ACCOUNTS 20, the old path).
+//!   (2) A SECOND THRESHOLD in the same instruction, behind a NEW flag bit 0x08 (F_GROUP_A; v0.4 refuses the bit: "data / flags").
+//!       With it ONE byte `ga` follows `max_viol`: low nibble n_a (1..=15, n_a <= n: the FIRST n_a floors are group A; 0 = no
+//!       group A, then the high nibble must be 0 too), high nibble max_viol_a (< n_a). The instruction aborts when MORE THAN
+//!       max_viol_a of group A are below their floor -> Fail { kind: K_FLOORS_A 10, idx: the worst of group A, cnt, gap }, else when
+//!       MORE THAN max_viol of ALL n are below -> K_FLOORS as before. "3 of today's 8 OR 4 of all 16" = n 16, max_viol 3, ga 0x28.
+//!   AN INSTRUCTION WITHOUT THE BIT IS PARSED AND CHECKED EXACTLY AS v0.4 DID (the same bytes, the same answers, the same codes); the
+//!   only difference a v0.4-format instruction can see is that 13..=16 floors are now accepted instead of "data / n".
+//!   The echo's n nibble is n & 15: 16 floors echo 0 (n = 0 is refused, so 0 can only mean 16).
 #![cfg_attr(target_os = "solana", no_std)]
 
 pub mod logic {
@@ -73,12 +87,15 @@ pub mod logic {
     pub const F_DEADLINE: u8 = 0x01;
     pub const F_CURVE: u8 = 0x02;
     pub const F_FLOORS: u8 = 0x04;
+    /// v0.5: one more byte after max_viol: the group-A threshold over the first floors (only with F_FLOORS)
+    pub const F_GROUP_A: u8 = 0x08;
     pub const F_ECHO: u8 = 0x80;
-    pub const F_ALL: u8 = F_DEADLINE | F_CURVE | F_FLOORS | F_ECHO;
+    pub const F_ALL: u8 = F_DEADLINE | F_CURVE | F_FLOORS | F_GROUP_A | F_ECHO;
 
-    /// the most floor accounts one instruction may list (a 1,232-byte try fits about 8 next to the buy)
-    pub const MAX_FLOORS: usize = 12;
-    /// the most accounts the program parses (wallet + curve + 12 floors + allowlist = 15)
+    /// the most floor accounts one instruction may list (v0.5: 16, was 12; a 1,232-byte try fits 8 next to the buy, 14-15 with the
+    /// buy's lookup table)
+    pub const MAX_FLOORS: usize = 16;
+    /// the most accounts the program parses (wallet + curve + 16 floors + allowlist = 19)
     pub const MAX_ACCOUNTS: usize = 20;
     /// floors are in whole tokens (pump tokens have 6 decimals)
     pub const UNIT: u64 = 1_000_000;
@@ -118,6 +135,8 @@ pub mod logic {
     pub const K_ADMIN: u8 = 8;
     /// v0.3: the WF1 instruction's failures; idx = SPEC 9.2's error number
     pub const K_WF1: u8 = 9;
+    /// v0.5: more than max_viol_a of group A (the first n_a floors) below their floor; idx = the worst of group A, cnt = how many of it
+    pub const K_FLOORS_A: u8 = 10;
     pub const W_HOLD: u8 = 1;
     pub const W_SLOT: u8 = 2;
     pub const W_OWN: u8 = 3;
@@ -140,6 +159,8 @@ pub mod logic {
     pub const D_BAND: u8 = 5;
     pub const D_TRAILING: u8 = 6;
     pub const D_VIOL: u8 = 7;
+    /// v0.5: the group-A byte: n_a > n, max_viol_a >= n_a, n_a 0 with a threshold, or the flag without F_FLOORS
+    pub const D_GROUP: u8 = 8;
     // ACCTS sub-reasons
     pub const X_COUNT: u8 = 1;
     pub const X_MANY: u8 = 2;
@@ -161,7 +182,7 @@ pub mod logic {
     pub const M_DATA: u8 = 13;
     pub const M_SYSTEM: u8 = 14;
 
-    /// why an instruction failed: kind (1..=8), idx (sub-reason, or the failing holder's index), cnt (holders below their floor),
+    /// why an instruction failed: kind (1..=10), idx (sub-reason, or the failing holder's index), cnt (holders below their floor),
     /// gap (a coarse bucket of how far: slots late, % beyond the band, % of the floor still held)
     #[derive(Clone, Copy, PartialEq, Eq)]
     #[cfg_attr(not(target_os = "solana"), derive(Debug))]
@@ -271,14 +292,28 @@ pub mod logic {
             if t < lo { return Err(Fail { kind: K_CURVE_HIGH, idx: 0, cnt: 0, gap: bps_bucket(lo - t, lo) }); }
             if t > hi { return Err(Fail { kind: K_CURVE_DEEP, idx: 0, cnt: 0, gap: bps_bucket(t - hi, hi) }); }
         }
+        // v0.5: the group-A bit needs the floors
+        if flags & F_GROUP_A != 0 && flags & F_FLOORS == 0 { return Err(Fail::new(K_DATA, D_GROUP)); }
         if flags & F_FLOORS != 0 {
             let n = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
             let max_viol = *data.get(o + 1).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
             o += 2;
             if n == 0 || n > MAX_FLOORS { return Err(Fail::new(K_DATA, D_N)); }
             if max_viol >= n { return Err(Fail::new(K_DATA, D_VIOL)); }
+            // v0.5 group A: one byte, low nibble n_a (the first n_a floors), high nibble max_viol_a. Without the bit: n_a = 0, the loop
+            // below is v0.4's
+            let (mut n_a, mut max_viol_a) = (0usize, 0usize);
+            if flags & F_GROUP_A != 0 {
+                let ga = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+                o += 1;
+                n_a = ga & 15;
+                max_viol_a = ga >> 4;
+                if n_a > n || (n_a == 0 && max_viol_a != 0) || (n_a != 0 && max_viol_a >= n_a) { return Err(Fail::new(K_DATA, D_GROUP)); }
+            }
             if data.len() < o + 4 * n { return Err(Fail::new(K_DATA, D_SHORT)); }
             let (mut viol, mut worst, mut worst_pct, mut margin) = (0usize, 0usize, u64::MAX, u64::MAX);
+            // group A's own count and worst (its floors come first: the state after floor n_a - 1)
+            let (mut viol_a, mut worst_a, mut worst_pct_a) = (0usize, 0usize, u64::MAX);
             for k in 0..n {
                 let floor = (u32_at(data, o + 4 * k).ok_or(Fail::new(K_DATA, D_SHORT))? as u64).saturating_mul(UNIT);
                 let amt = amount(a + k).ok_or(Fail::new(K_ACCTS, X_COUNT))?;
@@ -288,9 +323,14 @@ pub mod logic {
                     viol += 1;
                     if pct < worst_pct { worst_pct = pct; worst = k; }
                 } else if pct < margin { margin = pct; }
+                if k + 1 == n_a { viol_a = viol; worst_a = worst; worst_pct_a = worst_pct; }
             }
             o += 4 * n;
             a += n;
+            // group A first (today's rule), then the threshold over all
+            if n_a != 0 && viol_a > max_viol_a {
+                return Err(Fail { kind: K_FLOORS_A, idx: worst_a as u8, cnt: viol_a.min(15) as u8, gap: short_bucket(worst_pct_a) });
+            }
             if viol > max_viol {
                 return Err(Fail { kind: K_FLOORS, idx: worst as u8, cnt: viol.min(15) as u8, gap: short_bucket(worst_pct) });
             }
@@ -394,6 +434,9 @@ pub mod client {
         pub max_viol: u8,
         /// return data on success (3 bytes; the try's later ATA create overwrites it: for simulation / the smoke test)
         pub echo: bool,
+        /// v0.5: group A = (n_a, max_viol_a): at most max_viol_a of the FIRST n_a floors may be below (None: one threshold, the v0.4
+        /// bytes). Needs floors; n_a 1..=15, n_a <= floors, max_viol_a < n_a (the program refuses anything else: "data / group")
+        pub group_a: Option<(u8, u8)>,
     }
     /// (key, signer, writable)
     pub type Meta = ([u8; 32], bool, bool);
@@ -404,6 +447,7 @@ pub mod client {
             if self.deadline.is_some() { f |= F_DEADLINE; }
             if self.curve.is_some() { f |= F_CURVE; }
             if !self.floors.is_empty() { f |= F_FLOORS; }
+            if !self.floors.is_empty() && self.group_a.is_some() { f |= F_GROUP_A; }
             if self.echo { f |= F_ECHO; }
             f
         }
@@ -416,6 +460,7 @@ pub mod client {
             if !self.floors.is_empty() {
                 d.push(self.floors.len() as u8);
                 d.push(self.max_viol);
+                if let Some((n_a, mv_a)) = self.group_a { d.push((n_a & 15) | (mv_a << 4)); }
                 for (_, f) in &self.floors { d.extend(f.to_le_bytes()); }
             }
             d
@@ -471,7 +516,7 @@ pub mod client {
         let raw = code.wrapping_sub(K2).wrapping_mul(M_INV) ^ K1;
         if raw > 0xFFFF { return None; }
         let f = Fail { kind: (raw & 15) as u8, idx: ((raw >> 4) & 15) as u8, cnt: ((raw >> 8) & 15) as u8, gap: ((raw >> 12) & 15) as u8 };
-        if !(K_AUTH..=K_WF1).contains(&f.kind) { return None; }
+        if !(K_AUTH..=K_FLOORS_A).contains(&f.kind) { return None; }
         // v0.3: a WF1 failure carries only its sub-reason
         if f.kind == K_WF1 && !((W_HOLD..=W_FLOOR).contains(&f.idx) && f.cnt == 0 && f.gap == 0) { return None; }
         Some(f)
@@ -479,7 +524,7 @@ pub mod client {
 
     pub fn kind_name(k: u8) -> &'static str {
         match k { K_AUTH => "auth", K_DATA => "data", K_ACCTS => "accounts", K_DEADLINE => "deadline", K_CURVE_HIGH => "curve_high",
-            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", K_WF1 => "wf1", _ => "?" }
+            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", K_WF1 => "wf1", K_FLOORS_A => "floors_a", _ => "?" }
     }
     /// the sub-reason of auth / data / accounts / admin failures (None for the checks, whose idx is a holder index)
     pub fn sub_name(kind: u8, idx: u8) -> Option<&'static str> {
@@ -487,7 +532,7 @@ pub mod client {
             (K_AUTH, A_NO_ACCOUNTS) => "no_accounts", (K_AUTH, A_NOT_SIGNER) => "not_signer", (K_AUTH, A_NO_LIST) => "not_ours_no_list",
             (K_AUTH, A_LIST_OWNER) => "list_owner", (K_AUTH, A_LIST_LEN) => "list_len", (K_AUTH, A_LIST_ADDR) => "list_addr", (K_AUTH, A_NOT_LISTED) => "not_listed",
             (K_DATA, D_OP) => "op", (K_DATA, D_FLAGS) => "flags", (K_DATA, D_SHORT) => "short", (K_DATA, D_N) => "n", (K_DATA, D_BAND) => "band",
-            (K_DATA, D_TRAILING) => "trailing", (K_DATA, D_VIOL) => "max_viol",
+            (K_DATA, D_TRAILING) => "trailing", (K_DATA, D_VIOL) => "max_viol", (K_DATA, D_GROUP) => "group",
             (K_ACCTS, X_COUNT) => "count", (K_ACCTS, X_MANY) => "too_many", (K_ACCTS, X_CLOCK) => "clock", (K_ACCTS, X_DUP) => "dup",
             (K_ADMIN, M_COUNT) => "count", (K_ADMIN, M_SIGNER) => "signer", (K_ADMIN, M_PROGDATA) => "programdata", (K_ADMIN, M_NOT_AUTHORITY) => "not_authority",
             (K_ADMIN, M_LIST_ADDR) => "list_addr", (K_ADMIN, M_LIST_STATE) => "list_state", (K_ADMIN, M_NOT_ADMIN) => "not_admin", (K_ADMIN, M_FULL) => "full",
@@ -503,7 +548,7 @@ pub mod client {
         match kind {
             K_DEADLINE => ["0", "1 slot", "2 slots", "3-4 slots", "5-8 slots", "9-16 slots", "17-64 slots", ">64 slots"].get(gap as usize).copied().unwrap_or("?"),
             K_CURVE_HIGH | K_CURVE_DEEP => ["0", "<0.5%", "0.5-1%", "1-2%", "2-5%", "5-10%", "10-20%", ">=20%"].get(gap as usize).copied().unwrap_or("?"),
-            K_FLOORS => ["0% held (sold out / closed)", "<25% of floor", "25-50%", "50-75%", "75-90%", "90-100%"].get(gap as usize).copied().unwrap_or("?"),
+            K_FLOORS | K_FLOORS_A => ["0% held (sold out / closed)", "<25% of floor", "25-50%", "50-75%", "75-90%", "90-100%"].get(gap as usize).copied().unwrap_or("?"),
             _ => "",
         }
     }
