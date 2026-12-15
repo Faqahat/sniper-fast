@@ -91,6 +91,8 @@ pub mod logic {
     pub const F_GROUP_A: u8 = 0x08;
     pub const F_ECHO: u8 = 0x80;
     pub const F_ALL: u8 = F_DEADLINE | F_CURVE | F_FLOORS | F_GROUP_A | F_ECHO;
+    /// the flags of the one-threshold form (v0.4's F_ALL)
+    pub const F_ONE: u8 = F_DEADLINE | F_CURVE | F_FLOORS | F_ECHO;
 
     /// the most floor accounts one instruction may list (v0.5: 16, was 12; a 1,232-byte try fits 8 next to the buy, 14-15 with the
     /// buy's lookup table)
@@ -270,7 +272,75 @@ pub mod logic {
     /// `amount(i)` = the token amount of balance account i (None past the last), `n_bal` = how many balance accounts the
     /// instruction carries. Checks run in flag order and stop at the first failure. -> the echo bytes (return data with F_ECHO):
     /// [flags, n_floors | violators << 4, tightest margin bucket of the holders at or above their floor (0: none)]
+    /// v0.5: an ASSERT whose flags carry the group bit is checked by `assert_checks_ga`; every other instruction by
+    /// `assert_checks_one` = v0.4's checks, line for line (MAX_FLOORS apart)
+    #[inline(always)]
     pub fn assert_checks(data: &[u8], slot: impl FnOnce() -> Option<u64>, amount: impl Fn(usize) -> Option<u64>, n_bal: usize) -> Result<[u8; 3], Fail> {
+        if data.first() == Some(&OP_ASSERT) && data.get(1).is_some_and(|f| *f & F_GROUP_A != 0) { return assert_checks_ga(data, slot, amount, n_bal); }
+        assert_checks_one(data, slot, amount, n_bal)
+    }
+
+    /// ONE THRESHOLD (every instruction without the group bit): v0.4's `assert_checks`, unchanged but for MAX_FLOORS
+    #[inline(always)]
+    pub fn assert_checks_one(data: &[u8], slot: impl FnOnce() -> Option<u64>, amount: impl Fn(usize) -> Option<u64>, n_bal: usize) -> Result<[u8; 3], Fail> {
+        if data.first() != Some(&OP_ASSERT) { return Err(Fail::new(K_DATA, D_OP)); }
+        let flags = *data.get(1).ok_or(Fail::new(K_DATA, D_SHORT))?;
+        if flags & !F_ONE != 0 || flags & !F_ECHO == 0 { return Err(Fail::new(K_DATA, D_FLAGS)); }
+        let (mut o, mut a) = (2usize, 0usize);
+        let mut echo = [flags & !F_ECHO, 0u8, 0u8];
+        if flags & F_DEADLINE != 0 {
+            let dl = u64_at(data, o).ok_or(Fail::new(K_DATA, D_SHORT))?;
+            o += 8;
+            let now = slot().ok_or(Fail::new(K_ACCTS, X_CLOCK))?;
+            if now > dl { return Err(Fail { kind: K_DEADLINE, idx: 0, cnt: 0, gap: late_bucket(now - dl) }); }
+        }
+        if flags & F_CURVE != 0 {
+            let lo = u64_at(data, o).ok_or(Fail::new(K_DATA, D_SHORT))?;
+            let hi = u64_at(data, o + 8).ok_or(Fail::new(K_DATA, D_SHORT))?;
+            o += 16;
+            if lo > hi { return Err(Fail::new(K_DATA, D_BAND)); }
+            let t = amount(a).ok_or(Fail::new(K_ACCTS, X_COUNT))?;
+            a += 1;
+            if t < lo { return Err(Fail { kind: K_CURVE_HIGH, idx: 0, cnt: 0, gap: bps_bucket(lo - t, lo) }); }
+            if t > hi { return Err(Fail { kind: K_CURVE_DEEP, idx: 0, cnt: 0, gap: bps_bucket(t - hi, hi) }); }
+        }
+        if flags & F_FLOORS != 0 {
+            let n = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+            let max_viol = *data.get(o + 1).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+            o += 2;
+            if n == 0 || n > MAX_FLOORS { return Err(Fail::new(K_DATA, D_N)); }
+            if max_viol >= n { return Err(Fail::new(K_DATA, D_VIOL)); }
+            if data.len() < o + 4 * n { return Err(Fail::new(K_DATA, D_SHORT)); }
+            let (mut viol, mut worst, mut worst_pct, mut margin) = (0usize, 0usize, u64::MAX, u64::MAX);
+            for k in 0..n {
+                let floor = (u32_at(data, o + 4 * k).ok_or(Fail::new(K_DATA, D_SHORT))? as u64).saturating_mul(UNIT);
+                let amt = amount(a + k).ok_or(Fail::new(K_ACCTS, X_COUNT))?;
+                // percent of the floor held (a floor of 0 always holds)
+                let pct = if floor == 0 { u64::MAX } else { amt.saturating_mul(100) / floor };
+                if amt < floor {
+                    viol += 1;
+                    if pct < worst_pct { worst_pct = pct; worst = k; }
+                } else if pct < margin { margin = pct; }
+            }
+            o += 4 * n;
+            a += n;
+            if viol > max_viol {
+                return Err(Fail { kind: K_FLOORS, idx: worst as u8, cnt: viol.min(15) as u8, gap: short_bucket(worst_pct) });
+            }
+            echo[1] = (n as u8 & 15) | ((viol as u8 & 15) << 4);
+            echo[2] = if margin == u64::MAX { 0 } else { margin_bucket(margin) };
+        }
+        if o != data.len() { return Err(Fail::new(K_DATA, D_TRAILING)); }
+        if a != n_bal { return Err(Fail::new(K_ACCTS, X_COUNT)); }
+        Ok(echo)
+    }
+
+    /// v0.5 TWO THRESHOLDS (an ASSERT whose flags carry F_GROUP_A; its own function: the path above keeps v0.4's code). The same
+    /// checks in the same order; in the floors block ONE byte `ga` follows max_viol: low nibble n_a (the FIRST n_a floors are group
+    /// A; 0 = none, then the byte must be 0), high nibble max_viol_a. More than max_viol_a of group A below -> K_FLOORS_A (its own
+    /// worst and count), else more than max_viol of all n below -> K_FLOORS. The bit without the floors flag: D_GROUP
+    #[inline(never)]
+    pub fn assert_checks_ga(data: &[u8], slot: impl FnOnce() -> Option<u64>, amount: impl Fn(usize) -> Option<u64>, n_bal: usize) -> Result<[u8; 3], Fail> {
         if data.first() != Some(&OP_ASSERT) { return Err(Fail::new(K_DATA, D_OP)); }
         let flags = *data.get(1).ok_or(Fail::new(K_DATA, D_SHORT))?;
         if flags & !F_ALL != 0 || flags & !F_ECHO == 0 { return Err(Fail::new(K_DATA, D_FLAGS)); }
@@ -292,51 +362,42 @@ pub mod logic {
             if t < lo { return Err(Fail { kind: K_CURVE_HIGH, idx: 0, cnt: 0, gap: bps_bucket(lo - t, lo) }); }
             if t > hi { return Err(Fail { kind: K_CURVE_DEEP, idx: 0, cnt: 0, gap: bps_bucket(t - hi, hi) }); }
         }
-        // v0.5: the group-A bit needs the floors
-        if flags & F_GROUP_A != 0 && flags & F_FLOORS == 0 { return Err(Fail::new(K_DATA, D_GROUP)); }
-        if flags & F_FLOORS != 0 {
-            let n = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
-            let max_viol = *data.get(o + 1).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
-            o += 2;
-            if n == 0 || n > MAX_FLOORS { return Err(Fail::new(K_DATA, D_N)); }
-            if max_viol >= n { return Err(Fail::new(K_DATA, D_VIOL)); }
-            // v0.5 group A: one byte, low nibble n_a (the first n_a floors), high nibble max_viol_a. Without the bit: n_a = 0, the loop
-            // below is v0.4's
-            let (mut n_a, mut max_viol_a) = (0usize, 0usize);
-            if flags & F_GROUP_A != 0 {
-                let ga = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
-                o += 1;
-                n_a = ga & 15;
-                max_viol_a = ga >> 4;
-                if n_a > n || (n_a == 0 && max_viol_a != 0) || (n_a != 0 && max_viol_a >= n_a) { return Err(Fail::new(K_DATA, D_GROUP)); }
-            }
-            if data.len() < o + 4 * n { return Err(Fail::new(K_DATA, D_SHORT)); }
-            let (mut viol, mut worst, mut worst_pct, mut margin) = (0usize, 0usize, u64::MAX, u64::MAX);
-            // group A's own count and worst (its floors come first: the state after floor n_a - 1)
-            let (mut viol_a, mut worst_a, mut worst_pct_a) = (0usize, 0usize, u64::MAX);
-            for k in 0..n {
-                let floor = (u32_at(data, o + 4 * k).ok_or(Fail::new(K_DATA, D_SHORT))? as u64).saturating_mul(UNIT);
-                let amt = amount(a + k).ok_or(Fail::new(K_ACCTS, X_COUNT))?;
-                // percent of the floor held (a floor of 0 always holds)
-                let pct = if floor == 0 { u64::MAX } else { amt.saturating_mul(100) / floor };
-                if amt < floor {
-                    viol += 1;
-                    if pct < worst_pct { worst_pct = pct; worst = k; }
-                } else if pct < margin { margin = pct; }
-                if k + 1 == n_a { viol_a = viol; worst_a = worst; worst_pct_a = worst_pct; }
-            }
-            o += 4 * n;
-            a += n;
-            // group A first (today's rule), then the threshold over all
-            if n_a != 0 && viol_a > max_viol_a {
-                return Err(Fail { kind: K_FLOORS_A, idx: worst_a as u8, cnt: viol_a.min(15) as u8, gap: short_bucket(worst_pct_a) });
-            }
-            if viol > max_viol {
-                return Err(Fail { kind: K_FLOORS, idx: worst as u8, cnt: viol.min(15) as u8, gap: short_bucket(worst_pct) });
-            }
-            echo[1] = (n as u8 & 15) | ((viol as u8 & 15) << 4);
-            echo[2] = if margin == u64::MAX { 0 } else { margin_bucket(margin) };
+        // the group bit needs the floors
+        if flags & F_FLOORS == 0 { return Err(Fail::new(K_DATA, D_GROUP)); }
+        let n = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+        let max_viol = *data.get(o + 1).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+        o += 2;
+        if n == 0 || n > MAX_FLOORS { return Err(Fail::new(K_DATA, D_N)); }
+        if max_viol >= n { return Err(Fail::new(K_DATA, D_VIOL)); }
+        let ga = *data.get(o).ok_or(Fail::new(K_DATA, D_SHORT))? as usize;
+        o += 1;
+        let (n_a, max_viol_a) = (ga & 15, ga >> 4);
+        if n_a > n || (n_a == 0 && max_viol_a != 0) || (n_a != 0 && max_viol_a >= n_a) { return Err(Fail::new(K_DATA, D_GROUP)); }
+        if data.len() < o + 4 * n { return Err(Fail::new(K_DATA, D_SHORT)); }
+        let (mut viol, mut worst, mut worst_pct, mut margin) = (0usize, 0usize, u64::MAX, u64::MAX);
+        // group A's own count and worst (its floors come first: the state after floor n_a - 1)
+        let (mut viol_a, mut worst_a, mut worst_pct_a) = (0usize, 0usize, u64::MAX);
+        for k in 0..n {
+            let floor = (u32_at(data, o + 4 * k).ok_or(Fail::new(K_DATA, D_SHORT))? as u64).saturating_mul(UNIT);
+            let amt = amount(a + k).ok_or(Fail::new(K_ACCTS, X_COUNT))?;
+            let pct = if floor == 0 { u64::MAX } else { amt.saturating_mul(100) / floor };
+            if amt < floor {
+                viol += 1;
+                if pct < worst_pct { worst_pct = pct; worst = k; }
+            } else if pct < margin { margin = pct; }
+            if k + 1 == n_a { viol_a = viol; worst_a = worst; worst_pct_a = worst_pct; }
         }
+        o += 4 * n;
+        a += n;
+        // group A first (today's rule), then the threshold over all
+        if n_a != 0 && viol_a > max_viol_a {
+            return Err(Fail { kind: K_FLOORS_A, idx: worst_a as u8, cnt: viol_a.min(15) as u8, gap: short_bucket(worst_pct_a) });
+        }
+        if viol > max_viol {
+            return Err(Fail { kind: K_FLOORS, idx: worst as u8, cnt: viol.min(15) as u8, gap: short_bucket(worst_pct) });
+        }
+        echo[1] = (n as u8 & 15) | ((viol as u8 & 15) << 4);
+        echo[2] = if margin == u64::MAX { 0 } else { margin_bucket(margin) };
         if o != data.len() { return Err(Fail::new(K_DATA, D_TRAILING)); }
         if a != n_bal { return Err(Fail::new(K_ACCTS, X_COUNT)); }
         Ok(echo)

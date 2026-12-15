@@ -402,7 +402,9 @@ fn v03_v04_same_answers_and_cu_except_the_new_wallet() {
         let n_acc = ix.accounts.len();
         let assert_path = ix.data.first() == Some(&OP_ASSERT) && (1..=MAX_ACCOUNTS).contains(&n_acc) && ix.accounts[0].is_signer;
         let key0 = ix.accounts.first().map(|a| a.pubkey);
-        if assert_path && key0.is_some_and(|k| is_compiled(&k.to_bytes())) {
+        // (dip79: the host crate is v0.5 now; its reference knows the flag bit 0x08, which v0.4 refuses: a damaged flags byte that
+        // carries it is left to the v0.3 / v0.4 comparison below. tests/v05.rs compares v0.5 with the reference on both forms)
+        if assert_path && key0.is_some_and(|k| is_compiled(&k.to_bytes())) && !ix.data.get(1).is_some_and(|f| f & F_GROUP_A != 0) {
             // v0.4 = the reference, for all four compiled wallets
             n_ref += 1;
             let want = reference(&e, &ix).map_err(|f| TransactionError::InstructionError(1, InstructionError::Custom(code(f))));

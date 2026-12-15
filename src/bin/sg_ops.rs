@@ -10,6 +10,8 @@
 //!   sg_ops verify   --cluster C --program-id ID [--so FILE] [--expect-authority PUBKEY]   on-chain bytes == the build
 //!   sg_ops smoke    --cluster C --program-id ID [--wallet PUBKEY] [--payer PUBKEY]        simulate pass + aborts, decoded
 //!   sg_ops smoke-wf1 --cluster C --program-id ID [--payer PUBKEY]                        dip62: simulate the WF1 instruction (v0.3): must abort "no_watched_holder"
+//!   sg_ops smoke-v05 --cluster C --program-id ID [--wallet PUBKEY] [--payer PUBKEY] [--allowlist PDA]   dip79: simulate v0.5's 16 floors
+//!                  and the group-A threshold (pass / floors_a / floors); on v0.4 every case answers "data / n" or "data / flags": NOT UPGRADED
 //!   sg_ops sim-wf1 --cluster C --program-id ID --mint MINT --holder-wallet W --payer P [--loaded BYTES]   dip62: simulate the engine's
 //!                  v1 SHAPES (the lane probe, a full try nobody holds, a full try a watched wallet holds): CU + loaded data per case
 //!   sg_ops allow-init   --cluster C --program-id ID --payer KP --authority KP --admin PUBKEY [--yes]
@@ -169,9 +171,10 @@ fn decode_err(e: &serde_json::Value) -> String {
     match c.and_then(|c| sgc::decode(c as u32).map(|f| (c, f))) { Some((c, f)) => format!("= {}", reason(&f, c as u32)), None => String::new() }
 }
 fn reason(f: &sgl::Fail, code: u32) -> String {
-    let sub = sgc::sub_name(f.kind, f.idx).map(|s| format!(" {s}")).unwrap_or_else(|| if f.kind == sgl::K_FLOORS { format!(" holder #{}", f.idx) } else { String::new() });
+    let fl = f.kind == sgl::K_FLOORS || f.kind == sgl::K_FLOORS_A;
+    let sub = sgc::sub_name(f.kind, f.idx).map(|s| format!(" {s}")).unwrap_or_else(|| if fl { format!(" holder #{}", f.idx) } else { String::new() });
     let gap = sgc::gap_text(f.kind, f.gap);
-    format!("{}{}{}{} ({code:#010x})", sgc::kind_name(f.kind), sub, if f.kind == sgl::K_FLOORS { format!(", {} below", f.cnt) } else { String::new() },
+    format!("{}{}{}{} ({code:#010x})", sgc::kind_name(f.kind), sub, if fl { format!(", {} below", f.cnt) } else { String::new() },
         if gap.is_empty() { String::new() } else { format!(", {gap}") })
 }
 
@@ -278,6 +281,11 @@ fn run() -> Result<()> {
         "smoke-wf1" => {
             let cx = cx()?;
             smoke_wf1(&cx, pk(&need("--program-id")?)?, pk(&arg("--payer").unwrap_or_else(|| AMS.into()))?)?;
+        }
+        // dip79: v0.5's 16 floors and the group-A threshold (simulation only, no key)
+        "smoke-v05" => {
+            let cx = cx()?;
+            smoke_v05(&cx, pk(&need("--program-id")?)?, pk(&arg("--wallet").unwrap_or_else(|| AMS.into()))?, arg("--payer").map(|s| pk(&s)).transpose()?, arg("--allowlist").map(|s| pk(&s)).transpose()?)?;
         }
         // dip62b: the engine's own v1 transactions, simulated (no key, nothing sent)
         "sim-wf1" => {
@@ -416,6 +424,50 @@ fn smoke(cx: &Cx, p: Pk, wallet: Pk, payer: Option<Pk>, list: Option<Pk>, curve_
     Ok(())
 }
 
+/// dip79 post-upgrade SMOKE of v0.5 (simulateTransaction only: sigVerify off, nothing sent, no key): 16 floors and the group-A
+/// threshold on accounts that do not exist (a never-created account holds 0: a floor of 0 tokens holds, a floor of 1 token is below).
+/// On v0.4 the 16-floor cases answer "data / n" and the group cases "data / flags": NOT UPGRADED (every case then FAILs here).
+/// `wallet` must pass AUTH (compiled in, or listed with --allowlist); `payer` only has to exist with a few lamports.
+fn smoke_v05(cx: &Cx, p: Pk, wallet: Pk, payer: Option<Pk>, list: Option<Pk>) -> Result<()> {
+    let payer = payer.unwrap_or(wallet);
+    let s = cx.slot()?;
+    let gone = |b: u8| -> Pk { let mut k = [0u8; 32]; k[0] = 0x5e; k[1] = b; k[31] = 3; k };
+    // n floors: the accounts in `below` get a floor of 1 token (they hold 0: below), the others a floor of 0 (they hold)
+    let fl = |n: u8, below: &[u8]| -> Vec<(Pk, u32)> { (0..n).map(|i| (gone(i), below.contains(&i) as u32)).collect() };
+    let g = |n: u8, below: &[u8], max_viol: u8, ga: Option<(u8, u8)>| sgc::Guard { deadline: Some(s + 50), floors: fl(n, below), max_viol, group_a: ga, echo: true, ..Default::default() };
+    // (name, the guard, the kind wanted: None = pass)
+    let cases: Vec<(&str, sgc::Guard, Option<u8>)> = vec![
+        ("PASS 16 floors, nobody below (v0.4: data / n)", g(16, &[], 3, None), None),
+        ("PASS 16 floors, 3 of 16 below at max_viol 3", g(16, &[0, 9, 15], 3, None), None),
+        ("ABORT 16 floors, 4 below: floors", g(16, &[0, 9, 14, 15], 3, None), Some(sgl::K_FLOORS)),
+        ("PASS 16 floors + group A (8, max_viol 2), 2 of group A + 1 outside below (v0.4: data / flags)", g(16, &[0, 7, 8], 3, Some((8, 2))), None),
+        ("ABORT 3 of the first 8 below: floors_a (today's rule inside the wide set)", g(16, &[0, 3, 7], 3, Some((8, 2))), Some(sgl::K_FLOORS_A)),
+        ("ABORT 4 below outside group A: floors (the threshold over all)", g(16, &[8, 9, 14, 15], 3, Some((8, 2))), Some(sgl::K_FLOORS)),
+        ("PASS 12 floors + group A (8, max_viol 2), nobody below", g(12, &[], 2, Some((8, 2))), None),
+        ("ABORT a group larger than the floors: data / group", g(4, &[], 1, Some((5, 1))), Some(sgl::K_DATA)),
+    ];
+    println!("SMOKE-V05 {} on {} (simulation only; wallet {}, payer {}, slot {s})", b58(&p), cx.cluster, b58(&wallet), b58(&payer));
+    let mut bad = 0;
+    let mut old = 0;
+    for (name, gd, want) in cases {
+        let raw = cx.wire(payer, &[build::cu_limit_ix(40_000), guard_ix(p, &gd, wallet, list, true)], &[])?;
+        let v = cx.simulate(&raw)?;
+        let err = &v["err"];
+        let got = err.get("InstructionError").filter(|x| x.get(0).and_then(|i| i.as_u64()) == Some(1)).and_then(|x| x.get(1)).and_then(|x| x.get("Custom")).and_then(|x| x.as_u64())
+            .and_then(|c| sgc::decode(c as u32).map(|f| (f, c as u32)));
+        let ok = match (want, &got) { (None, _) => err.is_null(), (Some(k), Some((f, _))) => f.kind == k && (k != sgl::K_DATA || f.idx == sgl::D_GROUP), _ => false };
+        if got.as_ref().is_some_and(|(f, _)| f.kind == sgl::K_DATA && (f.idx == sgl::D_N || f.idx == sgl::D_FLAGS)) { old += 1; }
+        let ret = v["returnData"]["data"][0].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).map(|b| format!(" echo {b:?}")).unwrap_or_default();
+        println!("  {} {:<98} {} CU {}{}", if ok { "ok  " } else { "FAIL" }, name, v["unitsConsumed"], if err.is_null() { "passed".into() } else { format!("{err} {}", got.map(|(f, c)| reason(&f, c)).unwrap_or_default()) }, ret);
+        if !ok { bad += 1; }
+    }
+    if bad > 0 {
+        bail!("SMOKE-V05 FAIL: {bad} case(s){}", if old > 0 { format!(": {old} answered \"data / n\" or \"data / flags\" = THE PROGRAM ON CHAIN IS v0.4 (12 floors, one threshold): NOT UPGRADED") } else { String::new() });
+    }
+    println!("SMOKE-V05 PASS (floors_a idx 0 cnt 3 = {:#010x}; data / group = {:#010x})", sgl::code(sgl::Fail { kind: sgl::K_FLOORS_A, idx: 0, cnt: 3, gap: 0 }), sgl::code(sgl::Fail::new(sgl::K_DATA, sgl::D_GROUP)));
+    Ok(())
+}
+
 /// dip62 post-upgrade SMOKE of the WF1 instruction: simulateTransaction only (sigVerify off, nothing sent, no key). The engine's own
 /// instruction (arbx::wf1_live::guard_ix: op 0x57, 40 watched accounts that do not exist, T = u64::MAX) must fail at the guard with
 /// the WF1 code "no_watched_holder" (SPEC error 1). On the v0.2 program the same call answers ACCTS / too_many: NOT UPGRADED.
@@ -521,15 +573,16 @@ fn sim_wf1(cx: &Cx, p: Pk, mint: Pk, holder: Pk, payer: Pk, loaded: u32) -> Resu
 
 fn print_codes() {
     println!("| kind | idx | meaning | example code (cnt 0, gap 0) |\n|---|---|---|---|");
-    for kind in sgl::K_AUTH..=sgl::K_WF1 {
+    for kind in sgl::K_AUTH..=sgl::K_FLOORS_A {
         for idx in 0..16u8 {
             if let Some(s) = sgc::sub_name(kind, idx) { println!("| {} ({kind}) | {idx} | {s} | {:#010x} |", sgc::kind_name(kind), sgl::code(sgl::Fail::new(kind, idx))); }
         }
-        if matches!(kind, sgl::K_DEADLINE | sgl::K_CURVE_HIGH | sgl::K_CURVE_DEEP | sgl::K_FLOORS) {
+        let fl = kind == sgl::K_FLOORS || kind == sgl::K_FLOORS_A;
+        if matches!(kind, sgl::K_DEADLINE | sgl::K_CURVE_HIGH | sgl::K_CURVE_DEEP) || fl {
             for gap in 0..8u8 {
                 let t = sgc::gap_text(kind, gap);
-                if t == "?" || (gap == 0 && kind != sgl::K_FLOORS) { continue; }
-                println!("| {} ({kind}) | {} | gap {gap}: {t} | {:#010x} |", sgc::kind_name(kind), if kind == sgl::K_FLOORS { "holder #" } else { "0" }, sgl::code(sgl::Fail { kind, idx: 0, cnt: if kind == sgl::K_FLOORS { 2 } else { 0 }, gap }));
+                if t == "?" || (gap == 0 && !fl) { continue; }
+                println!("| {} ({kind}) | {} | gap {gap}: {t} | {:#010x} |", sgc::kind_name(kind), if fl { "holder #" } else { "0" }, sgl::code(sgl::Fail { kind, idx: 0, cnt: if fl { 2 } else { 0 }, gap }));
             }
         }
     }

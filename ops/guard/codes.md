@@ -5,7 +5,7 @@ A failed guard returns `ProgramError::Custom(code)`. `code = ((raw ^ K1) * M + K
 
 | bits | field | meaning |
 |---|---|---|
-| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin, 9 wf1 (v0.3) |
+| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin, 9 wf1 (v0.3), 10 floors_a (v0.5) |
 | 4-7 | idx | auth/data/accounts/admin: the sub-reason below; floors: the index (in the try's `guard.floors`) of the holder furthest below its floor |
 | 8-11 | cnt | floors: how many holders were below (capped 15) |
 | 12-15 | gap | how far: deadline = slots late (1: 1, 2: 2, 3: 3-4, 4: 5-8, 5: 9-16, 6: 17-64, 7: >64); curve = beyond the band edge (1: <0.5%, 2: 0.5-1%, 3: 1-2%, 4: 2-5%, 5: 5-10%, 6: 10-20%, 7: >=20%); floors = what the worst holder still holds of its floor (0: nothing, sold out / closed, 1: <25%, 2: 25-50%, 3: 50-75%, 4: 75-90%, 5: 90-100%) |
@@ -43,6 +43,27 @@ one). Failures are kind 9 (`wf1`), idx = SPEC 9.2's error number, cnt = gap = 0:
 | wf1 (9) | 6 | curve_below_floor | 0x9724f513 |
 
 The engine maps them to the try results g1_no_holder .. g6_floor (`arbx::wf1_live::classify`). ops/guard/UPGRADE_WF1.md.
+
+## v0.5 (dip79): 16 floors and the group-A threshold
+
+`[op 0x54, flags, (deadline u64)?, (lo u64, hi u64)?, (n u8, max_viol u8, (ga u8)?, n x floor u32)?]`: n up to 16 (v0.4: 12); the
+new flag 0x08 (only with the floors flag 0x04) puts ONE byte `ga` behind `max_viol`: low nibble n_a (the FIRST n_a floors are group A;
+1..15, n_a <= n; 0 = no group A, then the byte must be 0x00), high nibble max_viol_a (< n_a). More than max_viol_a of group A below ->
+kind 10 `floors_a` (idx = the worst holder OF GROUP A, cnt = how many of group A are below, gap as floors); else more than max_viol of
+all n below -> kind 7 `floors` as before. A v0.4 program answers the new flag with `data / flags` and 13..16 floors with `data / n`.
+The echo's n nibble is n & 15 (16 floors: 0).
+
+| kind | idx | meaning | example code |
+|---|---|---|---|
+| data (2) | 8 | group (the group byte: n_a > n, max_viol_a >= n_a, n_a 0 with a threshold, or the flag without floors) | 0x1e4ce4ae |
+| floors_a (10) | holder # | gap 0: 0% held (sold out / closed) | 0xa0b2bdc6 (cnt 2) |
+| floors_a (10) | holder # | gap 1: <25% of floor | 0xc1c3edc6 (cnt 2) |
+| floors_a (10) | holder # | gap 2: 25-50% | 0xe2d51dc6 (cnt 2) |
+| floors_a (10) | holder # | gap 3: 50-75% | 0x03e64dc6 (cnt 2); idx 0 cnt 3: 0xf5f760c6 |
+| floors_a (10) | holder # | gap 4: 75-90% | 0x24f77dc6 (cnt 2) |
+| floors_a (10) | holder # | gap 5: 90-100% | 0x4608adc6 (cnt 2) |
+
+The engine logs both as `guard_abort {kind: "floors" | "floors_a", idx, cnt, ...}` (result `guard_abort`). ops/guard/UPGRADE_V05.md.
 
 ## Table (generated: `sg-ops.sh codes`)
 
