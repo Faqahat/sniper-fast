@@ -535,6 +535,8 @@ impl PsLive {
             last_deadline: 0, disarmed: None, filled: false, checked: false, quiet: 0, qj: None, qkey: None, q_others: None, dl: None, excl: holders.iter().map(|h| h.0).collect() });
         // dip68 CROWDEXIT: the re-arm window's first set (its dumper out; nothing with it off)
         self.cx68_wset(id, &mint);
+        // dip79 CROWDEXIT2: the re-arm window's first WIDE set (nothing with it off)
+        self.cx2_wset(id, &mint);
         let lim0 = vsol as f64 / vtok.max(1) as f64 * (1.0 - drop);
         let mut r = serde_json::json!({"ev": "presend_live_arm", "kind": "rearm", "w": id, "mint": b58(&mint), "dump": dump.json(), "holders": holders_json(&holders), "gap": gap,
             "check_slot": chk_slot, "arm_slot": arm_slot, "en_slot": en_slot, "arm_ms_after_dump": (chk_t as i64 - dump.tr.t_rx as i64) as f64 / 1e6 + deferred_ms,

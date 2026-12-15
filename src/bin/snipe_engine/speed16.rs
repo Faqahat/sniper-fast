@@ -31,6 +31,10 @@ pub const LL_MAX: u64 = 64 << 20;
 /// the tips, a nonce account and the RecentBlockhashes sysvar are ~8 KB in all, measured)
 pub const LL_PER_TX: u64 = 64 << 10;
 static LOADED_LIMIT: OnceLock<u32> = OnceLock::new();
+/// dip79: what the buy's fixed accounts load, as the start-up check measured it on chain (None: no --loaded-data-limit, no check)
+static LL_FIXED_SUM: OnceLock<u64> = OnceLock::new();
+/// dip79 "buy_alt": the measured fixed sum (a try with the lookup table needs it + LL_PER_TX + the table under its limit)
+pub fn ll_fixed_sum() -> Option<u64> { LL_FIXED_SUM.get().copied() }
 
 /// the limit every buy carries (None: off, dip15)
 #[inline]
@@ -108,6 +112,7 @@ pub async fn ll_verify(rpc: &rpc::Rpc, limit: u32) -> Result<String> {
     }
     rows.sort_by(|a, b| b.0.cmp(&a.0));
     let need = sum + LL_PER_TX;
+    let _ = LL_FIXED_SUM.set(sum);
     let top = rows.iter().take(3).map(|(b, n)| format!("{n} {:.2} MB", *b as f64 / 1e6)).collect::<Vec<_>>().join(", ");
     if (limit as u64) < need {
         bail!("--loaded-data-limit {limit}: the buy's fixed accounts load {sum} B on chain now ({top}); with the token's own accounts it needs >= {need}: every buy would fail");

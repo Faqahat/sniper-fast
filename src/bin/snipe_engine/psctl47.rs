@@ -821,6 +821,9 @@ impl PsLive {
         // dip65: the rug guard's keys, only once one was in the control file (else dip63's state, its hash unchanged)
         if let Some(j) = self.rg65_fs() { put("dip65", j); }
         if let Some(j) = self.cx68_fs() { put("dip68_crowdexit", j); }
+        // dip79: CROWDEXIT2's keys and the buy table's, only once one was in the control file (else dip78's state, its hash unchanged)
+        if let Some(j) = self.cx2_fs() { put("dip79_crowdexit2", j); }
+        if let Some(j) = self.alt79_fs() { put("dip79_buy_alt", j); }
         if let Some(j) = self.mc68_fs() { put("dip68_mc1", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }

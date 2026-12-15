@@ -525,21 +525,31 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let tip = r.path.tip(0).map(|(acct, l)| (acct, lane.tip.unwrap_or(l)));
         let lr: std::cell::Cell<Option<plean::LeanRoles>> = std::cell::Cell::new(None);
         // dip68 CROWDEXIT live (as the base sender): a T2 / re-arm try whose set can fail carries OUR snipe-guard with its floors
-        let cx68 = if sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() { ps68_cx::live_set(w.id) } else { None };
+        let cx_kind = sc.cfg.g43.is_none() && w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none();
+        // dip79 CROWDEXIT2 live (as the base sender): the WIDE set wins on the try
+        let cx79 = if cx_kind { ps79_cx2::live_set(w.id) } else { None };
+        let is79 = cx79.is_some();
+        let cx68 = if is79 { cx79 } else if cx_kind { ps68_cx::live_set(w.id) } else { None };
         let nofloors = nofloors && cx68.is_none();
+        let cap79 = if cx68.is_some() { ps79_cx2::max_floors() } else { usize::MAX };
+        // dip79 "buy_alt" (as the base sender): a T2 / re-arm v3 copy compiled with the buy's lookup table; never a lean try / a marker try
+        let a79 = ps79_alt::for_try(w.id, ll, || w.p46.is_none() && w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none() && !lean_on && !marker && !ps69_sch::is_win(w.id));
+        let alt79 = a79.as_ref().and_then(|t| t.alt(&w.launch.buyback_fee_recipient));
+        let alts79: &[&build::Alt] = match &alt79 { Some(a) => std::slice::from_ref(a), None => &[] };
+        let keep79: &[Pk] = match (&alt79, &tip) { (Some(_), Some(t)) => std::slice::from_ref(&t.0), _ => &[] };
         let gt = if let Some(l) = &lc71 {
             // dip71: an LC copy = OUR snipe-guard ASSERT (deadline + one 1-token floor per leader, max_viol n - 1) at index 2, no band
             ps43_guard::try_ixs_k46(Some(&l.g), w.id, false, false, &l.h, x.t0, sc.user, deadline, bh, None,
                 |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
         } else {
-        ps43_guard::try_ixs_k46(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
-            |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
+        ps43_guard::try_ixs_k79(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), x.t0, sc.user, deadline, bh, band_live,
+            cap79, cx68.as_ref().and_then(|c| c.ga), alts79, keep79, |d| guard_ix_enc(sc.guard, d), |gix| { let (ixs, roles, l) = copy_ixs(sc.user, w, min_out, cu_lim, price, gix, tip, ll, lean_on, marker); lr.set(l); (ixs, roles) })
         };
         // dip71: an LC copy goes out only with EVERY leader floor
         if lc71.as_ref().is_some_and(|l| !gt.used || gt.nf != l.h.n as usize) { skip_w(sh, w, "lc_guard_size"); continue; }
         let (ixs, roles) = (&gt.ixs, gt.roles);
         if w.pd7.as_ref().is_some_and(|x| x.h.is_some()) && !pshm1::has_check(ixs, w.pd7.as_ref().and_then(|x| x.hold).map(|h| h.0)) { skip_w(sh, w, "hm1_no_check"); continue; }
-        let raw = match build::compile_v0(sc.user, ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skip_w(sh, w, "build_error"); warn_once(out, warned, "sp_build", &e); continue; } };
+        let raw = match build::compile_v0(sc.user, ixs, bh, alts79, keep79) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skip_w(sh, w, "build_error"); warn_once(out, warned, "sp_build", &e); continue; } };
         if raw.len() > 1232 { skip_w(sh, w, "too_big"); warn_once(out, warned, "sp_size", &format!("{} bytes", raw.len())); continue; }
         let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
         if let Err(e) = r.path.check(&raw) { skip_w(sh, w, "path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); continue; }
@@ -588,7 +598,12 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
             if gt.ab_nf { j["ab46"] = "bypass".into(); j["n_floors"] = 0.into(); j["reason"] = "ab46_bypass".into(); }
             rec["guard"] = j;
         }
-        if let Some(c) = &cx68 { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
+        if let Some(c) = &cx68 {
+            if is79 { rec["crowdexit2"] = ps79_cx2::try_json(c, gt.nf, gt.dropped); ps79_cx2::note_try(&sig, gt.nf, gt.dropped); }
+            else { rec["crowdexit"] = ps68_cx::try_json(c, gt.nf, gt.dropped); ps68_cx::note_try(gt.nf, gt.dropped); }
+        }
+        // dip79 "buy_alt": the copy's mark (only with a table in use)
+        if let Some(t) = &a79 { t.note(&sig, &mut rec); }
         // dip71: an LC copy says so, with the guard it carried
         if let Some(l) = &lc71 { rec["kind"] = "lc".into(); rec["lc"] = ps71_lc::try_json(l, gt.nf, raw.len()); }
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }

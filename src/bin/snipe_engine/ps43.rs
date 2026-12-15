@@ -694,6 +694,7 @@ impl PsLive {
         // dip43 merge: the guard's holder floors from this snapshot at once (holders mode only)
         self.g43_refresh(&req.mint);
         self.cx68_mint(&req.mint);
+        self.cx2_mint(&req.mint);
         let n = self.cfg.c43.fanout? as usize;
         let flag = recv_n >= n;
         self.d43.fan_w.insert(req.w, (recv_n, flag));
@@ -1038,6 +1039,7 @@ impl PsLive {
                 if self.cfg.c43.cascade { if let Some(&id) = self.armed.get(&q.mint) { self.wset43(id, &q.mint); } }
                 self.g43_refresh(&q.mint);
                 self.cx68_mint(&q.mint);
+                self.cx2_mint(&q.mint);
             }
         }
         self.rec(rec);

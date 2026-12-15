@@ -23,7 +23,8 @@
 //            chain refuses our wallet EPykqB.. (not compiled in): upgrade to v0.4 (ops/guard/UPGRADE_V04.md) or init the allowlist and
 //            write "crowdexit_allowlist". Refused with --presend-live-guard set (its own floors), and without the true-balance book.
 //      A "live" at the run's FIRST read is HELD at log until the key reads something else (write "log", then "live").
-//   "crowdexit_k": 1..8 (3)  "crowdexit_n": 1..8 (8; k <= n)  "crowdexit_floor": 0.5..0.99 (0.9)  "crowdexit_band": [lo, hi] % (0 <= lo < hi
+//   "crowdexit_k": 1..12 (3)  "crowdexit_n": 1..12 (8; k <= n; dip79: was 1..8. 12 = the guard program v0.4's limit; how many a try
+//   carries is capped by "guard_max_floors" (ps79_cx2.rs) and by the 1,232 bytes: 8 without the buy's lookup table "buy_alt")  "crowdexit_floor": 0.5..0.99 (0.9)  "crowdexit_band": [lo, hi] % (0 <= lo < hi
 //   <= 100; [0.5, 3.0])  "crowdexit_program": base58 (CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ)  "crowdexit_allowlist": base58 | null
 //   (none: our wallet must be compiled into the program)
 // Rule B's small_floor (now HOLDFLOOR) is untouched (its own key, its own field) for the comparison.
@@ -62,7 +63,10 @@ const SIG_MAX: usize = 50_000;
 /// the live set of a window as the SENDER reads it: the guard (holders mode, the CROWDEXIT params) and its floors
 pub struct CxLive { pub g: ps43_guard::G43, pub h: ps43_guard::HSet,
     /// dip74: built without a true-balance snapshot of the mint ("crowdexit_nosnap": "on"; false on every set without the key)
-    pub nosnap: bool }
+    pub nosnap: bool,
+    /// dip79 CROWDEXIT2's group A: (the first n_a floors, max_viol_a): the guard program v0.5's second threshold. None: one threshold
+    /// (every CROWDEXIT set; a wide set without "crowdexit2_k_a")
+    pub ga: Option<(u8, u8)> }
 /// one atomic for the sender while CROWDEXIT is not live (nothing else is read)
 static CX_ON: AtomicBool = AtomicBool::new(false);
 static CX_SETS: Mutex<Option<FxHashMap<u64, Arc<CxLive>>>> = Mutex::new(None);
@@ -367,7 +371,7 @@ impl PsLive {
     /// is window `id` a T2 / re-arm window (the kinds CROWDEXIT covers)
     /// dip69: never an SCH window (its tries are the plain T2 path; its record says CROWDEXIT's verdict at the would-fill instead)
     /// dip71: nor an LC window (its tries carry the leader-floor guard)
-    fn cx68_kind_ok(&self, id: u64) -> bool { !(self.pd7_w(id) || self.mh1_w(id) || self.bt_w(id) || self.wf1l_w(id) || self.pf1_w(id) || self.sch69_w(id) || self.lc71_w(id)) }
+    pub(super) fn cx68_kind_ok(&self, id: u64) -> bool { !(self.pd7_w(id) || self.mh1_w(id) || self.bt_w(id) || self.wf1l_w(id) || self.pf1_w(id) || self.sch69_w(id) || self.lc71_w(id)) }
 
     /// A WINDOW'S SET NOW (its arm, every trade of its mint, every snapshot): the log queue; in live the sender's floors
     pub(super) fn cx68_wset(&mut self, id: u64, mint: &Pk) {
@@ -389,14 +393,15 @@ impl PsLive {
             let live = ((snap || nosnap) && cxr::can_fail(&set, &self.cx68.p)).then(|| {
                 let prog = if self.launches.get(mint).is_some_and(|l| !l.is_create_v2) { *arbx::pda::TOKEN_PROGRAM } else { *arbx::pda::TOKEN_2022 };
                 let mut h = ps43_guard::HSet::default();
-                for (w, s) in set.iter().take(ps43_guard::MAXN) {
+                // dip79: up to the set's own n ("crowdexit_n" <= 12; was MAXN = 10 with n <= 8: the same sets)
+                for (w, s) in set.iter().take(ps43_guard::HCAP) {
                     let acct = b.acct_of(mint, w).unwrap_or_else(|| arbx::pda::ata(w, mint, &prog));
                     h.f[h.n as usize] = (acct, cxr::floor_tokens(*s, self.cx68.p.floor), *w);
                     h.n += 1;
                 }
                 h.why = ps43_guard::WHY_OK;
                 h.t_snap = arbx::fast::mono_ns();
-                Arc::new(CxLive { g: self.cx68.guard(), h, nosnap })
+                Arc::new(CxLive { g: self.cx68.guard(), h, nosnap, ga: None })
             });
             sets_put(id, live);
         }
@@ -452,7 +457,8 @@ impl PsLive {
         if let Some(j) = self.cx68.land_v.remove(sig) {
             self.cx68.n.lands += 1;
             if j["would_abort"] == true { self.cx68.n.lands_abort += 1; }
-            if r.get("guard_abort").is_some_and(|g| g["kind"] == "floors") { self.cx68.n.guard_aborts += 1; }
+            // dip79: a try that carried CROWDEXIT2's set is counted there
+            if r.get("guard_abort").is_some_and(|g| g["kind"] == "floors") && ps79_cx2::carried(sig).is_none() { self.cx68.n.guard_aborts += 1; }
             r["crowdexit"] = j;
         }
         self.cx68.sig.remove(sig);

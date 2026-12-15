@@ -45,8 +45,8 @@ fn dip68_cx_ctl_parse() {
     assert_eq!(c.prog, Kv::Val(arbx::tx::pk(PROGRAM_DEF)));
     assert!(matches!(c.al, Kv::Val(Some(_))));
     assert_eq!(ctl_parse(br#"{"crowdexit_allowlist": null}"#).unwrap().al, Kv::Val(None), "null = no allowlist");
-    for (b, k, why) in [(&br#"{"crowdexit": "on"}"#[..], K_CX, "off | log | live"), (br#"{"crowdexit_k": 0}"#, K_K, "1..8"), (br#"{"crowdexit_k": 9}"#, K_K, "1..8"),
-        (br#"{"crowdexit_n": 2.5}"#, K_N, "1..8"), (br#"{"crowdexit_floor": 1.0}"#, K_FLOOR, "0.5..0.99"), (br#"{"crowdexit_band": [3.0, 0.5]}"#, K_BAND, "lo < hi"),
+    for (b, k, why) in [(&br#"{"crowdexit": "on"}"#[..], K_CX, "off | log | live"), (br#"{"crowdexit_k": 0}"#, K_K, "1..12"), (br#"{"crowdexit_k": 13}"#, K_K, "1..12"),
+        (br#"{"crowdexit_n": 2.5}"#, K_N, "1..12"), (br#"{"crowdexit_n": 13}"#, K_N, "1..12"), (br#"{"crowdexit_floor": 1.0}"#, K_FLOOR, "0.5..0.99"), (br#"{"crowdexit_band": [3.0, 0.5]}"#, K_BAND, "lo < hi"),
         (br#"{"crowdexit_band": [0.5]}"#, K_BAND, "[lo, hi]"), (br#"{"crowdexit_program": "xyz"}"#, K_PROG, "base58"), (br#"{"crowdexit_allowlist": 3}"#, K_AL, "base58")] {
         let c = ctl_parse(b).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == k && c.errs[0].1.contains(why), "{}: {:?}", String::from_utf8_lossy(b), c.errs);

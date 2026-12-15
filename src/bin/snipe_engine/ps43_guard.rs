@@ -45,6 +45,9 @@ pub fn sg_l_has(sig: &[u8; 64]) -> bool { SG_L.lock().unwrap().as_ref().is_some_
 
 /// the most holder floors one try carries (a 1,232-byte try fits about 8 next to the buy; the builder drops from the tail)
 pub const MAXN: usize = 10;
+/// dip79: the room of a window's floor set (HSet): 16 = the guard program v0.5's limit. MAXN stays the limit of --presend-live-guard-holders
+/// and of the LEADCOPY set; CROWDEXIT ("crowdexit_n" <= 12) and CROWDEXIT2 ("crowdexit2_n" <= 16) fill up to their n
+pub const HCAP: usize = 16;
 /// pump tokens: 1e9 whole tokens of 6 decimals
 const SUPPLY: f64 = 1e15;
 
@@ -159,11 +162,17 @@ impl G43 {
     }
     /// one floor fewer (a try over 1,232 bytes); 0 when no more than max_leavers would be left (a check that cannot fail)
     pub fn shrink(&self, nf: usize) -> usize { let x = nf.saturating_sub(1); if x <= self.max_leavers as usize { 0 } else { x } }
+    /// dip79: `shrink` with a group A (`ga` None: `shrink` exactly): 0 when neither threshold could be reached any more
+    pub fn shrink_ga(&self, nf: usize, ga: Option<(u8, u8)>) -> usize { let x = nf.saturating_sub(1); if ga_can_fail(x, self.max_leavers, ga) { x } else { 0 } }
 
     /// the guard instruction (the first `nf` floors of the window's set)
-    pub fn ix(&self, user: Pk, deadline: u64, h: &HSet, nf: usize, curve: Option<(Pk, u64)>) -> build::Ix {
+    pub fn ix(&self, user: Pk, deadline: u64, h: &HSet, nf: usize, curve: Option<(Pk, u64)>) -> build::Ix { self.ix_ga(user, deadline, h, nf, curve, None) }
+    /// dip79: `ix` with a group A (`ga` = (n_a, max_viol_a) of the WHOLE set; None: `ix` exactly): the instruction carries the two
+    /// thresholds only while group A is a real part of the `nf` floors carried (`ga_eff`)
+    pub fn ix_ga(&self, user: Pk, deadline: u64, h: &HSet, nf: usize, curve: Option<(Pk, u64)>, ga: Option<(u8, u8)>) -> build::Ix {
+        let (mv, ga) = ga_eff(nf, self.max_leavers, ga);
         let g = sgc::Guard { deadline: Some(deadline), floors: h.f[..nf.min(h.n as usize)].iter().map(|(a, f, _)| (*a, *f)).collect(),
-            max_viol: if nf > 0 { self.max_leavers } else { 0 }, curve: curve.map(|(a, hi)| (a, 0, hi)), ..Default::default() };
+            max_viol: if nf > 0 { mv } else { 0 }, curve: curve.map(|(a, hi)| (a, 0, hi)), group_a: if nf > 0 { ga } else { None }, ..Default::default() };
         guard_ix(self.program, &g, user, self.allowlist)
     }
 
@@ -270,6 +279,28 @@ pub fn try_ixs_k(g: Option<&G43>, w_id: u64, rearm: bool, h: &HSet, now: u64, us
 #[allow(clippy::too_many_arguments)]
 pub fn try_ixs_k46(g: Option<&G43>, w_id: u64, rearm: bool, nofloors: bool, h: &HSet, now: u64, user: Pk, deadline: u64, bh: [u8; 32], curve: Option<(Pk, u64)>,
                lighthouse: impl Fn(u64) -> build::Ix, body: impl Fn(build::Ix) -> (Vec<build::Ix>, pl::Roles)) -> GTry {
+    try_ixs_k79(g, w_id, rearm, nofloors, h, now, user, deadline, bh, curve, usize::MAX, None, &[], &[], lighthouse, body)
+}
+/// dip79: the rule `nf` carried floors encode for a set whose group A is `ga` = (n_a, max_viol_a) and whose threshold over all is
+/// `max_viol`: group A stays while it is a strict head of the carried floors; once the floors carried are no more than group A, ONE
+/// threshold over them says both rules: the smaller max_viol. -> (max_viol over all, group A)
+#[inline]
+pub fn ga_eff(nf: usize, max_viol: u8, ga: Option<(u8, u8)>) -> (u8, Option<(u8, u8)>) {
+    match ga { Some((na, mva)) if (na as usize) < nf => (max_viol, Some((na, mva))), Some((_, mva)) => (max_viol.min(mva), None), None => (max_viol, None) }
+}
+/// dip79: can `nf` carried floors fail at all (a threshold can be reached)
+#[inline]
+pub fn ga_can_fail(nf: usize, max_viol: u8, ga: Option<(u8, u8)>) -> bool { let (mv, g) = ga_eff(nf, max_viol, ga); nf > mv as usize || g.is_some_and(|(na, mva)| na > mva) }
+/// dip79: try_ixs_k46 with (1) `cap` = the most floors the guard program on chain accepts (the hot key "guard_max_floors"; usize::MAX: no
+/// cap, try_ixs_k46 exactly): a set with more members carries its first `cap` (the biggest holders), the rest counted in `dropped`; a
+/// cap that leaves no more than max_leavers = a check that cannot fail = deadline only; and (2) `alts` / `keep` = the lookup tables the
+/// try is compiled with and the accounts that stay static with them ("buy_alt": the size loop then measures the message WITH the
+/// table, so more floors fit by themselves; empty: try_ixs_k46 exactly). The caller compiles the returned instructions with the SAME
+/// `alts` / `keep`. (3) `ga` = the set's group A (n_a, max_viol_a): the guard program v0.5's second threshold over the first n_a floors
+/// (None: one threshold, try_ixs_k46 exactly).
+#[allow(clippy::too_many_arguments)]
+pub fn try_ixs_k79(g: Option<&G43>, w_id: u64, rearm: bool, nofloors: bool, h: &HSet, now: u64, user: Pk, deadline: u64, bh: [u8; 32], curve: Option<(Pk, u64)>,
+               cap: usize, ga: Option<(u8, u8)>, alts: &[&build::Alt], keep: &[Pk], lighthouse: impl Fn(u64) -> build::Ix, body: impl Fn(build::Ix) -> (Vec<build::Ix>, pl::Roles)) -> GTry {
     let Some(g) = g.filter(|g| g.uses(w_id) || curve.is_some()) else {
         let (ixs, roles) = body(lighthouse(deadline));
         return GTry { ixs, roles, used: false, nf: 0, dropped: 0, l_arm: false, curve_hi: None, rearm_nf: false, ab_nf: false };
@@ -278,12 +309,14 @@ pub fn try_ixs_k46(g: Option<&G43>, w_id: u64, rearm: bool, nofloors: bool, h: &
     let rearm_nf = !l_arm && rearm && !g.floor_rearm;
     let ab_nf = !l_arm && !rearm_nf && nofloors && g.mode == Mode::Holders;
     let mut nf = if l_arm || rearm_nf || ab_nf { 0 } else { g.n_floors(h, now) };
-    let (mut ixs, mut roles) = body(g.ix(user, deadline, h, nf, curve));
     let mut dropped = 0usize;
-    while nf > 0 && build::compile_v0(user, &ixs, bh, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 > 1232) {
-        nf = g.shrink(nf);
+    // dip79: the program's own limit first (never with cap = usize::MAX)
+    if nf > cap { dropped = nf - cap; nf = if ga_can_fail(cap, g.max_leavers, ga) { cap } else { 0 }; }
+    let (mut ixs, mut roles) = body(g.ix_ga(user, deadline, h, nf, curve, ga));
+    while nf > 0 && build::compile_v0(user, &ixs, bh, alts, keep).is_ok_and(|m| m.bytes.len() + 65 > 1232) {
+        nf = g.shrink_ga(nf, ga);
         dropped += 1;
-        (ixs, roles) = body(g.ix(user, deadline, h, nf, curve));
+        (ixs, roles) = body(g.ix_ga(user, deadline, h, nf, curve, ga));
     }
     GTry { ixs, roles, used: true, nf, dropped, l_arm, curve_hi: curve.map(|c| c.1), rearm_nf, ab_nf }
 }
@@ -301,7 +334,7 @@ pub const WHY_FEW: u8 = 3;
 
 /// a window's holder floors as the sender copies them (no allocation): (token account, floor in whole tokens, wallet)
 #[derive(Clone, Copy, Debug, Default)]
-pub struct HSet { pub n: u8, pub f: [(Pk, u32, Pk); MAXN], pub why: u8, /// mono ns of the snapshot the set was built from
+pub struct HSet { pub n: u8, pub f: [(Pk, u32, Pk); HCAP], pub why: u8, /// mono ns of the snapshot the set was built from
     pub t_snap: u64 }
 impl HSet {
     pub fn age_ms(&self, now: u64) -> u64 { now.saturating_sub(self.t_snap) / 1_000_000 }
