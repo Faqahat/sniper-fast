@@ -1,0 +1,13 @@
+WIDE GUARD + BUY TABLE (dip79: CROWDEXIT2 = a second, wider holder set next to CROWDEXIT; buy_alt = the buy's lookup table and its landing A/B)
+CROWDEXIT2 LIVE ON CHAIN · CROWDEXIT's own set, then the biggest holders of 0.3..3.0% up to 16 members · abort at 4 below OR 3 of the first 8 (group A: needs guard v0.5), floor 0.85 x the signing bag · floors a try carries at most (guard_max_floors) 16
+  fills judged 4 (RA 1 T2 3): flagged (would_abort) 2 = 50% · of them wins 1 +0.0400, losses 1 -0.2500 · NET of the flagged -0.2100 (2 closed) · passed 2 realized +0.0100 (2) · set members avg 9.8
+  landings judged 2 (ata_exists 1 guard_abort 1): would_abort 2 = 100%
+  LIVE: tries with the wide guard 2, with floors 2, floors per try 11.5, tries with floors dropped (program cap / size) 2 · fills whose try carried it 0 · guard aborts 1 (floors_a 1) · guard checks passed 1, failed 1
+BUY TABLE (key "buy_alt"): BuyA1tTa.. ON · 11 addresses, 9 taken by index (245 bytes saved a try), 2 extra (a launch's buyback fee recipient) · FROZEN · engine's last state: on · A/B (key "buy_alt_ab") ON: windows with id mod 4 = 2, 3 WITH the table, the others without
+  landing A/B             tries   landed  unseen  same-slot  median idx  fills   realized
+  WITH the table              4        4       0      75.0%         120      2    -0.2100
+  without the table           4        2       1      50.0%         400      2    +0.0100
+  same-slot = landed in the slot the try was sent into · median idx = the landed tries' place in their block (smaller = earlier) · they are our normal tries: the measurement costs nothing
+refused dip79 keys 1 (last crowdexit2_recent: "crowdexit2_recent": 9 (an integer 0..8))
+engine's run_end dip79_crowdexit2: fills 4, fills_carried 0, fills_would_abort 2, guard_aborts 1, guard_max_floors 16, held false, lands 2, lands_would_abort 2, live live, mode live, name CROWDEXIT2, tries 2, verifies 2, want_live true
+engine's run_end dip79_buy_alt: frozen true, name BUY-ALT, state on, tries_with 4, tries_without_ab 4, tries_without_ll 0

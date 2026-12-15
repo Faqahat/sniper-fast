@@ -1,0 +1,85 @@
+{
+ "crowdexit2": {
+  "mode": "live",
+  "live": "ON CHAIN",
+  "held": false,
+  "k": "4",
+  "n": "16",
+  "floor": "0.85",
+  "band": "[0.3,3.0]",
+  "base": "cx",
+  "recent": "0",
+  "recent_band": "[0.2,3.0]",
+  "k_a": "3",
+  "n_a": "8",
+  "guard_max_floors": "16",
+  "flagged": {
+   "fills": 2,
+   "realized_n": 2,
+   "realized": -210000000,
+   "losers": 1,
+   "loss": -250000000,
+   "winners": 1,
+   "win": 40000000
+  },
+  "passed": {
+   "fills": 2,
+   "realized_n": 2,
+   "realized": 10000000,
+   "losers": 1,
+   "loss": -50000000,
+   "winners": 1,
+   "win": 60000000
+  },
+  "flagged_by": {},
+  "kinds": {
+   "RA": 1,
+   "T2": 3
+  },
+  "set_members": 39,
+  "lands": 2,
+  "lands_would_abort": 2,
+  "land_res": {
+   "ata_exists": 1,
+   "guard_abort": 1
+  },
+  "tries": 2,
+  "tries_with_floors": 2,
+  "floors": 23,
+  "dropped": 2,
+  "fills_carried": 0,
+  "guard_aborts": {
+   "floors_a": 1
+  },
+  "checks_ok": 1,
+  "checks_failed": 1
+ },
+ "buy_alt": {
+  "table": "BuyA1tTab1e11111111111111111111111111111111",
+  "state": "on",
+  "ab": "on",
+  "loads": 1,
+  "refusals": 0,
+  "with": {
+   "tries": 4,
+   "landed": 4,
+   "unseen": 0,
+   "same_slot": 3,
+   "median_idx": 120,
+   "fills": 2,
+   "realized_n": 2,
+   "realized": -210000000
+  },
+  "without": {
+   "tries": 4,
+   "landed": 2,
+   "unseen": 1,
+   "same_slot": 1,
+   "median_idx": 400,
+   "fills": 2,
+   "realized_n": 2,
+   "realized": 10000000
+  }
+ },
+ "refused": 1
+}

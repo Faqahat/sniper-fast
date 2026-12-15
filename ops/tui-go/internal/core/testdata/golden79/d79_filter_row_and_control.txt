@@ -1,0 +1,11 @@
+FILTERS LOG row: CROWDEXIT2 (log) | type LOG | flagged 2 | wins 1 | losses 1 | note: real fills; the wide holder set ("crowdexit2" keys): its threshold of holders below 90% of their signing bag at our landing
+BUY_ALT (key "buy_alt"): BuyA1tTab1e11111111111111111111111111111111 · since 7:00:00 AM (control file) · changes: 7:00 AM – -> BuyA1tTab1e11111111111111111111111111111111
+BUY_ALT_AB (key "buy_alt_ab"): ON · since 7:00:00 AM (control file) · changes: 7:00 AM off -> on
+CROWDEXIT2 (key "crowdexit2"): LIVE · since 7:00:03 AM (control file) · changes: 7:00 AM log -> live
+CROWDEXIT2_BASE (key "crowdexit2_base"): CX · since 7:00:00 AM (control file)
+CROWDEXIT2_FLOOR (key "crowdexit2_floor"): 0.85 · since 7:00:03 AM (control file) · changes: 7:00 AM 0.9 -> 0.85
+CROWDEXIT2_K (key "crowdexit2_k"): 4 · since 7:00:03 AM (control file) · changes: 7:00 AM 3 -> 4
+CROWDEXIT2_K_A (key "crowdexit2_k_a"): 3 · since 7:00:03 AM (control file) · changes: 7:00 AM 0 -> 3
+CROWDEXIT2_N (key "crowdexit2_n"): 16 · since 7:00:03 AM (control file) · changes: 7:00 AM 16 -> 8, 7:00 AM 8 -> 16
+CROWDEXIT2_RECENT (key "crowdexit2_recent"): 0 · since 7:00:03 AM (control file) · changes: 7:00 AM 0 -> 4, 7:00 AM 4 -> 0, 7:00 AM REFUSED ("crowdexit2_recent": 9 (an integer 0..8)), stays 
+GUARD_MAX_FLOORS (key "guard_max_floors"): 16 · since 7:00:03 AM (control file) · changes: 7:00 AM 12 -> 16

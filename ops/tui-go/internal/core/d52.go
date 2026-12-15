@@ -562,6 +562,7 @@ type D52Acc struct {
 	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
+	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d69      *d69Acc           // dip69: SCH's sch_* / presend_sch_* records, its lines and kind "sch" records (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
@@ -723,6 +724,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d69Feed(ev, line) { // dip69 (d69sch.go): SCH's sch_* / presend_sch_* records (consumed); its kind's live / control records (looked at)
+		return
+	}
+	if D != nil && D.d79Feed(ev, line) { // dip79 (d79.go): crowdexit2_live, buy_alt_table (consumed); crowdexit2 / alt fields of tries / landings / fills (looked at)
 		return
 	}
 	if D != nil && D.d78mc2Feed(ev, line) { // dip78 (d78mc2.go): MC2's mc2_* records (consumed); its kind's live tries / realized (looked at)
@@ -982,6 +986,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d68mc1End(o) // dip68 MC1
 	D.d69End(o)    // dip69 SCH
 	D.d78mc2End(o) // dip78 MC2
+	D.d79End(o)    // dip79 CROWDEXIT2 / the buy table
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1439,6 +1444,9 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 			}
 		}
 		l := ctlName(k) + " (key \"" + k + "\"): " + strings.ToUpper(orQ(mode))
+		if k == "buy_alt" { // dip79: an address: as written (base58 is case-sensitive)
+			l = ctlName(k) + " (key \"" + k + "\"): " + orQ(mode)
+		}
 		if t != 0 {
 			l += " " + G.Sep + " since " + T12(float64(t), true) + " (" + src + ")"
 		}
@@ -1548,6 +1556,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD68MC1())   // dip68
 	add(D.secD69(v))     // dip69
 	add(D.secD78MC2())   // dip78
+	add(D.secD79())      // dip79
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

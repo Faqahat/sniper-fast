@@ -128,7 +128,7 @@ func (D *D52Acc) d68cxFeed(ev, line []byte) bool {
 	case "presend_live_ledger_mode":
 		if ok, _ := o["ok"].(bool); !ok {
 			k, _ := o["key"].(string)
-			if !strings.HasPrefix(k, "crowdexit") {
+			if !strings.HasPrefix(k, "crowdexit") || strings.HasPrefix(k, "crowdexit2") { // dip79: crowdexit2's refusals are its own block's (d79.go)
 				return false
 			}
 			e, _ := o["err"].(string)

@@ -1,5 +1,24 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip79 (12-16): dipmon-go-71
+
+- **WIDE GUARD + BUY TABLE** (`d79.go`; absent without a dip79 field / record / key: an older journal's output unchanged).
+  CROWDEXIT2 (the engine's second, wider holder set next to CROWDEXIT, key `crowdexit2` off | log | live): the mode (HELD, the guard
+  check pending / REFUSED), the set in words (CROWDEXIT's own set / the biggest of a band / the most recent buyers; the thresholds:
+  k of all, or k_a of the first n_a), `guard_max_floors`; the fills judged: FLAGGED (would_abort) with their wins, losses and NET,
+  the passed ones; landings judged; live tries (floors per try, dropped for the program's cap / size, fills whose try carried the
+  wide guard, guard aborts by kind `floors` / `floors_a`, guard checks). THE BUY TABLE (key `buy_alt`): the table's state (reading /
+  ON: addresses, taken by index, bytes saved, frozen or not / REFUSED / SWITCHED OFF) and the **landing A/B table** (key `buy_alt_ab`:
+  windows with id mod 4 = 2, 3 with the table): tries, landed, unseen, same-slot %, median block index, fills, realized, WITH /
+  without the table, from the `"alt"` mark on presend_attempt / presend_attempt_land / presend_live_fill.
+- **FILTERS LOG row "CROWDEXIT2 (log)"** (`cx2`): the fills the wide set flagged, scored on their real results (flagged, wins, losses,
+  net) as every log row.
+- **CONTROL STATE** names every dip79 key with its value and its last changes (the generic ledger-mode reader); `buy_alt` is shown as
+  written (an address: not upper-cased). CROWDEXIT's own block no longer takes `crowdexit2`'s hold / refusals for its own.
+- Tests: `TestD79Records`, `TestD79Stages`, `TestD79Golden` (testdata/golden79: the block's text and JSON, the filter row, the CONTROL
+  lines; `-update79` rewrites), `TestD79Absent`. Build: `OUT=/home/it/sniper-handoff/dip79/dipmon-go-71 sh build.sh` (the vendor
+  directory copied from dip78; it is git-ignored).
+
 ## dip69 (12-08): dipmon-go-69
 
 - **SCH** (`d69sch.go`, the scheduled-dumper arm, key `sch`; absent without an SCH record / line / key: an older journal's output

@@ -177,6 +177,17 @@ type fRec struct {
 		Min   *float64 `json:"min"`
 		Slots *float64 `json:"slots"`
 	} `json:"botdepth"`
+	// dip79 CROWDEXIT2 on a fill: the wide holder set's verdict at our buy's position (next to crowdexit)
+	Crowdexit2 *struct {
+		WouldAbort *bool    `json:"would_abort"`
+		N          *float64 `json:"n"`
+		Below      *float64 `json:"below"`
+		K          *float64 `json:"k"`
+		NA         *float64 `json:"n_a"`
+		KA         *float64 `json:"k_a"`
+		BelowA     *float64 `json:"below_a"`
+		By         *string  `json:"by"`
+	} `json:"crowdexit2"`
 }
 
 // fGateWin: a window the dip36 no-bot gate withheld sends of (presend_live_fpnb_window)
@@ -226,6 +237,8 @@ type fLog35 struct {
 	bdWhy       string
 	blRa        bool // dip78: "blocklist_rearm" log: the re-arm check's blocklist hit would have skipped the arm
 	blRaWhy     string
+	cx2         bool // dip79: CROWDEXIT2 (the wide holder set) would have aborted the fill
+	cx2Why      string
 }
 
 // fF3: dip32's log-only arm fields: QUIET3-A (T2 quiet token + whale with <= 3 dumps) and the fresh holders (TAIL G3 at >= 35%).
@@ -344,6 +357,8 @@ type FiltAcc struct {
 	anyBdLg bool
 	// dip78: a re-arm arm carried bl_would ("blocklist_rearm": "log")
 	anyBlRa bool
+	// dip79: a fill carried a crowdexit2 verdict
+	anyCx2 bool
 	// dip36 blocklist per-send check (presend_live_blocklist_withheld): withheld sends by window
 	blWin  map[FKey]*fWithWin
 	blOrd  []FKey
@@ -998,6 +1013,18 @@ func (F *FiltAcc) feed(ev, line []byte) {
 				x.bd = b.Block != nil && *b.Block
 				x.bdWhy = fmt.Sprintf("bot depth %.0f listed bots in %.0f slots (min %.0f)", fz(b.N), fz(b.Slots), fz(b.Min))
 			}
+			if c := r.Crowdexit2; c != nil { // dip79: the wide set's verdict at the fill
+				F.anyCx2 = true
+				x := F.l35(k)
+				x.cx2 = c.WouldAbort != nil && *c.WouldAbort
+				x.cx2Why = fmt.Sprintf("wide set: %.0f of %.0f holders below their floor (abort at %.0f)", fz(c.Below), fz(c.N), fz(c.K))
+				if c.KA != nil && fz(c.KA) > 0 {
+					x.cx2Why += fmt.Sprintf(", %.0f of the first %.0f (abort at %.0f)", fz(c.BelowA), fz(c.NA), fz(c.KA))
+				}
+				if c.By != nil && *c.By == "a" {
+					x.cx2Why += ": today's rule (group A)"
+				}
+			}
 		}
 	case "presend_live_realized":
 		k := FKey{w, r.Mint}
@@ -1274,6 +1301,8 @@ func LogRuleName(key string) string {
 		return "holder loss (log)"
 	case "bl_rearm":
 		return "RA blocklist (log)"
+	case "cx2":
+		return "CROWDEXIT2 (log)"
 	case "botdepth":
 		return "bot depth"
 	}
@@ -2034,6 +2063,8 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				return x.crWhy
 			case "bl_rearm":
 				return x.blRaWhy
+			case "cx2":
+				return x.cx2Why
 			case "eqgrp":
 				return x.eqWhy
 			case "fam":
@@ -2193,6 +2224,10 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 	// dip78 "blocklist_rearm": "log": the re-arm fills a blocklist hit would have skipped at their check
 	if F.anyBlRa {
 		logrule("bl_rearm", "RA blocklist (log)", pick35(func(x *fLog35) bool { return x.blRa }), "real fills; re-arm windows armed while \"blocklist_rearm\" was log: a listed dumper / holder / launcher would have skipped the check")
+	}
+	// dip79 CROWDEXIT2: the real fills the wide holder set would have aborted (flagged = would_abort at our buy's position)
+	if F.anyCx2 {
+		logrule("cx2", "CROWDEXIT2 (log)", pick35(func(x *fLog35) bool { return x.cx2 }), "real fills; the wide holder set (\"crowdexit2\" keys): its threshold of holders below 90% of their signing bag at our landing")
 	}
 	// dip39 bot depth in log mode (the control file): the fills whose filling attempt it would have withheld
 	if F.anyBdLg {
