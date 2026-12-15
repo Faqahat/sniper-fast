@@ -76,10 +76,12 @@ pub enum Det {
 
 /// a wallet on a token: its balance, its trades (dip20 QUIET: who traded before a trigger), its trigger states. dip27: `fb` = the
 /// slot of its first buy of the token (0: none), `fs` = its first sell after that buy was taken into its hold clock
+/// dip79 (CROWDEXIT2's "most recent buyers"): `lbs` / `lbi` = its LAST buy of the token: slots after the token's create (saturating)
+/// and the block index (capped at 65,535); meaningful only with fb > 0. They sit in the struct's padding: `Wal` stays 32 bytes.
 #[derive(Clone, Copy, Debug, Default)]
-struct Wal { bal: i64, n: u32, became: bool, ins: bool, trig: bool, sold: bool, fb: u64, fs: bool }
+struct Wal { bal: i64, n: u32, became: bool, ins: bool, trig: bool, sold: bool, fb: u64, fs: bool, lbs: u32, lbi: u16 }
 /// dip47: an empty wallet (grp_now's buffer filler)
-static WAL0: Wal = Wal { bal: 0, n: 0, became: false, ins: false, trig: false, sold: false, fb: 0, fs: false };
+static WAL0: Wal = Wal { bal: 0, n: 0, became: false, ins: false, trig: false, sold: false, fb: 0, fs: false, lbs: 0, lbi: 0 };
 /// dip47: the empty key (grp_now's buffer filler)
 static PK0: Pk = [0u8; 32];
 
@@ -204,6 +206,9 @@ impl Detector {
         // dip27: the token's recent buys (the lone-whale count: every buy, the trigger's own included) and a wallet's hold clock
         if t.buy {
             if w.fb == 0 { w.fb = t.s.max(1); }
+            // dip79: its last buy's position (arrival order is not block order: keep the later one)
+            let lb = (t.s.saturating_sub(s0).min(u32::MAX as u64) as u32, t.i.min(u16::MAX as u32) as u16);
+            if lb >= (w.lbs, w.lbi) { w.lbs = lb.0; w.lbi = lb.1; }
             tk.rb.push_back((t.s, t.user));
             while tk.rb.front().is_some_and(|f| f.0 + RB_SLOTS < t.s) { tk.rb.pop_front(); }
         } else if self.track && w.fb > 0 && !w.fs {
@@ -294,6 +299,13 @@ impl Detector {
             if u != not && !seen.contains(&u) { seen.push(u); }
         }
         Some(seen.len() as u32)
+    }
+
+    /// dip79 CROWDEXIT2: the position of a wallet's LAST buy of a followed token as one number that grows with (slot, block index):
+    /// (slot << 16) | index. 0: not followed, or the wallet never bought it on the curve (tokens received by transfer)
+    pub fn last_buy_pos(&self, mint: &Pk, w: &Pk) -> u64 {
+        let Some(tk) = self.toks.get(mint).filter(|t| !t.out) else { return 0 };
+        tk.wal.get(w).filter(|x| x.fb > 0).map_or(0, |x| ((tk.s0 + x.lbs as u64) << 16) | x.lbi as u64)
     }
 
     /// dip71 LEADCOPY: a wallet's first buy slot on a followed token (None: not followed, or it never bought it)
@@ -553,6 +565,33 @@ mod tests {
         (q, v + x_net, t - q)
     }
     fn chain_sell(v: u64, t: u64, q: u64) -> (u64, u64) { let o = (v as u128 * q as u128 / (t as u128 + q as u128)) as u64; (v - o, t + q) }
+
+    /// dip79: a wallet's LAST buy position (CROWDEXIT2's "most recent buyers"): later buys win, arrival order is not block order,
+    /// sells do not move it, a wallet that never bought has none; the two fields live in the struct's padding
+    #[test]
+    fn dip79_last_buy_position() {
+        assert_eq!(std::mem::size_of::<Wal>(), 32, "the last-buy fields fit the padding: no memory per wallet added");
+        let (mint, a, b, c) = ([7u8; 32], [1u8; 32], [2u8; 32], [3u8; 32]);
+        let mut d = Detector::new(6.0);
+        d.create(mint, 1_000, [9u8; 32], [9u8; 32], false);
+        let mut out = Vec::new();
+        let mut tr = |d: &mut Detector, u: Pk, s: u64, i: u32, buy: bool| d.trade(&Trade { mint, s, i, j: 0, sig: [0; 64], user: u, buy, sol: 1_000_000, tok: 1_000_000_000, vsol: 40_000_000_000,
+            vtok: 800_000_000_000_000, fbps: 95, cbps: 30, t_rx: 0 }, &mut out);
+        tr(&mut d, a, 1_001, 5, true);
+        tr(&mut d, b, 1_001, 9, true);
+        assert!(d.last_buy_pos(&mint, &b) > d.last_buy_pos(&mint, &a), "the same slot: the later block index");
+        tr(&mut d, a, 1_003, 0, true);
+        assert!(d.last_buy_pos(&mint, &a) > d.last_buy_pos(&mint, &b), "a later slot");
+        let pa = d.last_buy_pos(&mint, &a);
+        tr(&mut d, a, 1_002, 700, true);
+        assert_eq!(d.last_buy_pos(&mint, &a), pa, "an EARLIER buy arriving late does not move it back");
+        tr(&mut d, a, 1_009, 1, false);
+        assert_eq!(d.last_buy_pos(&mint, &a), pa, "a sell is not a buy");
+        assert_eq!(pa, (1_003u64 << 16) | 0);
+        assert_eq!((d.last_buy_pos(&mint, &c), d.last_buy_pos(&[8u8; 32], &a)), (0, 0), "never bought / a token not followed");
+        tr(&mut d, c, 1_050, 70_000, true);
+        assert_eq!(d.last_buy_pos(&mint, &c), (1_050u64 << 16) | 65_535, "the block index is capped, the slot is exact");
+    }
 
     /// the limit math: an attempt signed at a curve state fills (its min-out is met) exactly when the curve it meets is at or below
     /// (1 - drop) x the signing price, on any curve state reached by sells (a dump) or buys; never at >= 100 SOL
