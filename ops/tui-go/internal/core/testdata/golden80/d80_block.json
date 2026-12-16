@@ -1,0 +1,96 @@
+{
+ "mode": "log",
+ "held": true,
+ "stop": "loss_cap_balance (wallet balance down 0.4060 SOL >= 0.4000)",
+ "spent": 5300000,
+ "pairs": 3,
+ "balance_drop": 406000000,
+ "plans": 5,
+ "would_fire": 4,
+ "fired": 3,
+ "not_fired": {
+  "log (plan only)": 1,
+  "max_per_hour": 1
+ },
+ "landed": 2,
+ "landed_failed": 0,
+ "unseen": 2,
+ "sells": 1,
+ "unsold": 0,
+ "cells": {
+  "L": {
+   "pairs": 1,
+   "b_first": 0,
+   "ordered": 1,
+   "unordered": 0,
+   "dropped": 0,
+   "same_slot": 0,
+   "a": {
+    "landed": 1
+   },
+   "b": {
+    "landed": 1
+   },
+   "spill_a": 0,
+   "spill_b": 1,
+   "round_trip": -2100000
+  },
+  "F": {
+   "pairs": 1,
+   "b_first": 1,
+   "ordered": 1,
+   "unordered": 0,
+   "dropped": 0,
+   "same_slot": 1,
+   "a": {
+    "landed": 1
+   },
+   "b": {
+    "landed": 1
+   },
+   "spill_a": 0,
+   "spill_b": 0,
+   "round_trip": -3200000
+  },
+  "P": {
+   "pairs": 1,
+   "b_first": 0,
+   "ordered": 0,
+   "unordered": 0,
+   "dropped": 1,
+   "same_slot": 0,
+   "a": {
+    "unseen": 1
+   },
+   "b": {
+    "unseen": 1
+   },
+   "spill_a": 0,
+   "spill_b": 0,
+   "round_trip": 0
+  }
+ },
+ "lanes": {
+  "astralane-tt": {
+   "sent": 1,
+   "won": 0,
+   "unseen": 0
+  },
+  "nozomi": {
+   "sent": 6,
+   "won": 2,
+   "unseen": 2
+  },
+  "speedlanding-tt": {
+   "sent": 1,
+   "won": 1,
+   "unseen": 0
+  },
+  "staked-rpc": {
+   "sent": 6,
+   "won": 1,
+   "unseen": 2
+  }
+ },
+ "refused": 1
+}

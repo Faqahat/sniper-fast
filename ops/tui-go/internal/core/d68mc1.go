@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 )
 
@@ -261,7 +262,13 @@ func (D *D52Acc) ctlNested(t int64, src, mod string, m map[string]json.RawMessag
 	delete(m, mod)
 	var w map[string]json.RawMessage
 	_ = json.Unmarshal(was[mod], &w)
-	for k, v := range in {
+	ks := make([]string, 0, len(in)) // dipmon-go-72: sorted (a map's order is random; the change list keeps the last 12)
+	for k := range in {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	for _, k := range ks {
+		v := in[k]
 		now := fsVal(v)
 		old, had := "", false
 		if x, ok := w[k]; ok {

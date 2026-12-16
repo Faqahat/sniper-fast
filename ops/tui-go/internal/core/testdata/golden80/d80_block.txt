@@ -1,0 +1,12 @@
+TWIN TEST (dip80: the reactive LWR3 twin landing test: two real buys per accepted LWR3 pick from the test's own wallet; L = A vs B-lanes, F = A vs B-fee, P = A vs A)
+TWIN TEST LOG (live HELD at log: write "log", then "live") · STOPPED: loss_cap_balance (wallet balance down 0.4060 SOL >= 0.4000) · wallet TwinWa11.., 6 nonce accounts · balance +0.0440
+spend (fees + tips + buys - sells, the budget file's: across runs) +0.0053 of the hard stop -0.4 SOL · wallet balance drop +0.4060 · pairs 3 of the stop-and-read 60 · cells L/F/P {"L":70,"F":15,"P":15} · twin size 0.01 SOL
+picks planned 5 · would fire 4 · fired 3 · not fired: log (plan only) 1 max_per_hour 1 · twins landed 2, landed failed 0, unseen 2 · sells 1
+  cell              pairs  A in/unseen  B in/unseen      B first  same slot  dropped  spill A/B  round trip
+  L (B-lanes)           1          1/0          1/0       0/1 0%          0        0        0/1     -0.0021
+  F (B-fee)             1          1/0          1/0     1/1 100%          1        0        0/0     -0.0032
+  P (placebo)           1          0/1          0/1        0/0 -          0        1        0/0     +0.0000
+  in = in a block (landed or landed failed) / unseen · B first: earlier slot, then lower block index (both unseen: dropped) · trades ahead per twin: ops/rtwin/rtwin_ahead.py (the paper side)
+lanes (twin copies sent / in the landed variant / in an unseen twin): astralane-tt 1/0/0, nozomi 6/2/2, speedlanding-tt 1/1/0, staked-rpc 6/1/2
+refused dip80 keys 1 (last rtwin_lanes: "rtwin_lanes": {"JitoLabs":["astralane-ps"]} (never a -ps lane))
+engine's run_end dip80_rtwin: closed 3, fired 3, held true, keys.rtwin_loss_cap 0.4, keys.rtwin_stop_pairs 60, mode log

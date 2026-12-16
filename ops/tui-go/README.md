@@ -1,5 +1,19 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip80 (12-16): dipmon-go-72
+
+- **TWIN TEST** (`d80.go`; absent without an rtwin record / key: an older journal's output unchanged). The reactive LWR3 twin landing
+  test (engine key `rtwin` off | log | live; two real buys per accepted LWR3 pick from the test's own wallet): the mode (HELD, STOPPED
+  with the stop's reason), the wallet / its nonce accounts / its balance, the SPEND (the budget file's, across runs) against the hard stop
+  `rtwin_loss_cap` and the wallet's balance drop, the pairs against the stop-and-read marker `rtwin_stop_pairs`; the plans (would fire,
+  fired, why not); the twins landed / landed failed / unseen, the sells (UNSOLD warns); **per cell** (L = A vs B-lanes, F = A vs B-fee,
+  P = A vs A): pairs, A / B in a block / unseen, B first (earlier slot, then lower block index; both unseen = dropped), same slot, spill
+  A / B, the round trip (the placebo off its 0.35-0.65 band after 20 ordered pairs warns); **per lane**: twin copies sent / in the landed
+  variant / in an unseen twin (a lane over 30 % unseen after 20 sends warns: the plan's read check).
+- **CONTROL STATE** names every rtwin key (the generic ledger-mode reader).
+- Tests: `TestD80Records`, `TestD80Stages`, `TestD80Golden` (testdata/golden80; `-update80` rewrites), `TestD80Absent`. The trades
+  ahead per twin are the paper side's: `ops/rtwin/rtwin_ahead.py`.
+
 ## dip79 (12-16): dipmon-go-71
 
 - **WIDE GUARD + BUY TABLE** (`d79.go`; absent without a dip79 field / record / key: an older journal's output unchanged).
