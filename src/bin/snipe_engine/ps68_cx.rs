@@ -70,6 +70,27 @@ pub struct CxLive { pub g: ps43_guard::G43, pub h: ps43_guard::HSet,
 /// one atomic for the sender while CROWDEXIT is not live (nothing else is read)
 static CX_ON: AtomicBool = AtomicBool::new(false);
 static CX_SETS: Mutex<Option<FxHashMap<u64, Arc<CxLive>>>> = Mutex::new(None);
+/// tests (dip79): the thread of the ONE test that drives CROWDEXIT's process-wide live state (CX_ON / CX_SETS / CX_N). `cx68_start`
+/// resets that state, and EVERY test's `PsLive::for_test` runs it: a reset from another test's thread between this test's "verified"
+/// and its read made `dip68_cx_sets_sign_fill_land_and_live_floors` fail with "a live set for the window" (seen once in 17 full
+/// runs). While a test owns the state, only its own thread's `cx68_start` resets it.
+#[cfg(test)]
+static CX_OWNER: Mutex<Option<std::thread::ThreadId>> = Mutex::new(None);
+#[cfg(test)]
+pub(super) struct Owner;
+#[cfg(test)]
+impl Owner {
+    pub(super) fn take() -> Owner { *CX_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id()); Owner }
+}
+#[cfg(test)]
+impl Drop for Owner {
+    fn drop(&mut self) { *CX_OWNER.lock().unwrap_or_else(|e| e.into_inner()) = None; }
+}
+#[cfg(test)]
+fn statics_mine() -> bool { CX_OWNER.lock().unwrap_or_else(|e| e.into_inner()).is_none_or(|t| t == std::thread::current().id()) }
+#[cfg(not(test))]
+#[inline(always)]
+fn statics_mine() -> bool { true }
 /// THE SENDER: window `id`'s live set (None: CROWDEXIT not live, no set that can fail, or not a T2 / re-arm try)
 #[inline]
 pub fn live_set(id: u64) -> Option<Arc<CxLive>> {
@@ -208,9 +229,11 @@ impl Cx68 {
 
 impl PsLive {
     pub(super) fn cx68_start(&mut self) {
-        sets_clear();
-        for c in &CX_N { c.store(0, Ordering::Relaxed); }
-        CX_ON.store(false, Ordering::Relaxed);
+        if statics_mine() {
+            sets_clear();
+            for c in &CX_N { c.store(0, Ordering::Relaxed); }
+            CX_ON.store(false, Ordering::Relaxed);
+        }
         self.cx68 = Cx68 { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() };
         self.cx68_ctl_check(true);
     }

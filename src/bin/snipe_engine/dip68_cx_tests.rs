@@ -79,6 +79,7 @@ fn dip68_cx_absent_is_off() {
 #[test]
 fn dip68_cx_held_verify_and_modes() {
     let _g = CX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _own = super::Owner::take(); // dip79: other tests' PsLive::for_test leave CROWDEXIT's process-wide live state alone meanwhile
     // no true-balance book: refused, stays off
     let (mut p, orx) = ctx(&[]);
     p.cx68_apply(ctl_parse(br#"{"crowdexit": "log"}"#), "t");
@@ -136,6 +137,7 @@ pub(super) static CX_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn dip68_cx_sets_sign_fill_land_and_live_floors() {
     let _g = CX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _own = super::Owner::take(); // dip79: other tests' PsLive::for_test leave CROWDEXIT's process-wide live state alone meanwhile
     let (mut p, orx) = ctx(&BOOK);
     p.cx68_apply(ctl_parse(br#"{"crowdexit": "log"}"#), "t");
     let mint: Pk = [0x77; 32];
@@ -249,6 +251,7 @@ fn dip68_cx_live_try_bytes() {
 fn dip68_golden_cx_off_and_log() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let _g = CX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _own = super::Owner::take(); // dip79: other tests' PsLive::for_test leave CROWDEXIT's process-wide live state alone meanwhile
     arbx::feeds::own_fail_watch([0x5Au8; 32]);
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let _g2 = rt.enter();

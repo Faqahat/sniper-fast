@@ -38,6 +38,7 @@ fn posts(p: &mut PsLive, mint: Pk) {
 #[test]
 fn dip74_cx_nosnap_floors() {
     let _g = CX_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _own = super::Owner::take(); // dip79: other tests' PsLive::for_test leave CROWDEXIT's process-wide live state alone meanwhile
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let _e = rt.enter();
     let (mut p, orx) = ctx(&BOOK);
