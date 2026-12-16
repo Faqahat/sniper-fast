@@ -17,7 +17,7 @@ loses its "exactly 3 of the 8" catches (REPLAY: −0.52 SOL in-sample as a swap,
 | | on chain today (v0.4) | after the upgrade (v0.5) |
 |---|---|---|
 | Program | `CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ` | the same id |
-| File | `program/snipe-guard/release/snipe_guard_v04.so` (= `release/snipe_guard.so`) | `program/snipe-guard/release/snipe_guard_v05.so` |
+| File | `program/snipe-guard/release/snipe_guard_v04.so` | `program/snipe-guard/release/snipe_guard_v05.so` |
 | sha256 | `58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52` | **`b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce`** |
 | Size | 17,616 bytes | **20,904 bytes (+3,288)** |
 | Room in the programdata | 26,016 bytes | 20,904 fit: **5,112 bytes spare, no extend** |
@@ -29,8 +29,9 @@ loses its "exactly 3 of the 8" catches (REPLAY: −0.52 SOL in-sample as a swap,
 n × floor u32)?]`. v0.5 adds ONE flag bit and ONE byte: with flag **0x08** (only together with the floors bit 0x04) one byte `ga`
 follows `max_viol`: low nibble `n_a` (1..15, `n_a <= n`; 0 = no group A, then the high nibble must be 0), high nibble `max_viol_a`
 (`< n_a`). "3 of today's 8 OR 4 of all 16" = `n 16, max_viol 3, ga 0x28`.
-- **An instruction without bit 0x08 is parsed and checked exactly as v0.4 did**: the same bytes, the same answers, the same codes. The
-  only thing a v0.4-format instruction can notice is that 13..16 floors are now accepted instead of `data / n`.
+- **An instruction without bit 0x08 is parsed and checked as v0.4 did**: the same bytes, the same answers, the same codes (its
+  compute units: +0..48, below). The only other thing a v0.4-format instruction can notice is that 13..16 floors are now accepted
+  instead of `data / n`.
 - **v0.4 refuses the new form** (`data / flags`): an engine that sends it before the upgrade fails closed (the buy does not happen).
   The engine does not rely on that: going live with a group A, or with more than 12 floors, is checked by simulation first.
 - New abort kind **`floors_a`** (10): idx = the worst holder of group A, cnt = how many of group A are below; new refusal
@@ -38,12 +39,14 @@ follows `max_viol`: low nibble `n_a` (1..15, `n_a <= n`; 0 = no group A, then th
   `ops/guard/codes.md`.
 - The echo's n nibble is `n & 15`: 16 floors echo 0 (n = 0 is refused, so 0 can only mean 16).
 
-**Source change** (`program/snipe-guard/src/lib.rs`): `MAX_FLOORS` 12 → 16; `F_GROUP_A`, `K_FLOORS_A`, `D_GROUP`; in
-`logic::assert_checks` the group byte's parse and, in the floors loop, the count of group A taken after its last floor; the client's
-`Guard.group_a`. 
-**How the old form stays v0.4's.** The first v0.5 build put the group byte into v0.4's check function: it worked, but every old
-instruction paid for the two extra counters (8 floors +108 CU). The released build keeps v0.4's function as it was
-(`assert_checks_one`: v0.4's lines but for `MAX_FLOORS`) and puts the two-threshold check into its OWN function
+**Source change** (`program/snipe-guard/src/lib.rs`): `MAX_FLOORS` 12 → 16; `F_GROUP_A`, `K_FLOORS_A`, `D_GROUP`;
+`logic::assert_checks` now only looks at the flag bit and calls `assert_checks_one` (v0.4's checks) or `assert_checks_ga` (the same
+checks + the group byte; group A's count is taken after its last floor); the client's `Guard.group_a`.
+
+**How the old form stays v0.4's.** The first v0.5 build put the group byte into v0.4's loop: it worked, but every old instruction
+paid for the extra counters (8 floors 1,775 → 2,089 CU; curve + 12 floors 3,047, over `svm.rs`'s own 3,000 limit). A second one
+(the grouped loop in its own function, branched from inside v0.4's) still cost +108 CU at 8 floors. The released build keeps v0.4's
+function as it was (`assert_checks_one`: v0.4's lines but for `MAX_FLOORS`) and puts the two-threshold check into its OWN function
 (`assert_checks_ga`, entered only when the flags carry 0x08). Measured on the 900-case differential: an old-format instruction costs
 **0 to 48 CU more** than on v0.4 (the dispatch on the flag byte and the compiler's register choices; +36 at most on a passing floors
 check; 8 floors +28..34, 12 floors +36..44), with the same answer and the same code on every one.
@@ -52,10 +55,10 @@ more** (2,131 → 2,542): the second check function (a copy of the deadline / cu
 dispatch; `.rodata` (48 bytes) is unchanged; the same 7 syscalls (the same hashes) as v0.4, all registered on mainnet
 (`elf_syscalls_registered_on_mainnet`). No new syscall, no allocation, no CPI, no new account read.
 
-**Reproducible.** Toolchain as `build_sbf.sh`: cargo-build-sbf 4.4.0, platform-tools v1.57 / Rust
-1.95.0, `--arch v3`, `--locked`. The pinned toolchain folder of the older builds (`/home/it/sniper-data/plan1110/onchain/toolchain`)
-is gone from this host; the build used the host's installed copy of the same release through `SG_TOOLCHAIN` (a folder of links;
-`~/.local/share/solana/install/active_release`, `~/.cache/solana/v1.57`) and a cargo home with the crates of the two `Cargo.lock`
+**Reproducible.** Built by `build_sbf.sh` (`--arch v3`, `--locked`, platform-tools v1.57 / Rust 1.95.0). The pinned toolchain
+folder of the older builds (`/home/it/sniper-data/plan1110/onchain/toolchain`) is gone from this host; the build used the host's
+installed agave tools through `SG_TOOLCHAIN` (a folder of links: `~/.local/share/solana/install/active_release`, whose
+`cargo-build-sbf` reports 4.4.0 where the pinned tarball's reported 4.5.0, and `~/.cache/solana/v1.57` = the same platform-tools) and a cargo home with the crates of the two `Cargo.lock`
 files fetched from crates.io. **Check of that toolchain: the UNCHANGED v0.4 source (`git archive dip78 program/snipe-guard`) built on
 it gives `58767be5…6f34b52` = the v0.4 file = the chain**, so v0.5 = v0.4 + exactly this change. v0.5 built three times (the script
 + two more target dirs): the same `b49c36f8…`. Strings scan: PASS (only `.text .shstrtab .rodata` and three 4-byte runs).
@@ -203,7 +206,8 @@ $G smoke-wf1 --cluster $RPC --program-id $P --payer 7RbmHNNHMvByKUyzJAy8xSpo4Get
 $G smoke-v05 --cluster $RPC --program-id $P --wallet $W --allowlist $AL --payer 7RbmHNNHMvByKUyzJAy8xSpo4Getk7iUDm4RW7H6Ln9T
 #   SMOKE-V05 PASS: 16 floors pass; 4 of 16 below -> floors; 3 of the first 8 below -> floors_a; a bad group byte -> data / group
 $G allow-list --cluster $RPC --program-id $P     # the allowlist as before (admin, today's wallet)
-# then: cp $NEW program/snipe-guard/release/snipe_guard.so and commit (sg_ops verify's default --so and test_svm.sh follow the chain)
+# then: cp $NEW program/snipe-guard/release/snipe_guard.so and commit (sg_ops verify's default --so and test_svm.sh follow the chain;
+#       today that file is still v0.3's)
 
 # ---- 4. THE ENGINE (hot keys of the ledger control file; START_dip79.md) ----
 #   "guard_max_floors": 16          the engine may now carry up to 16 floors (bytes still decide: 14-15 with the buy's table)
@@ -244,4 +248,5 @@ control-file lines.
 - `sg_ops smoke-v05` (new): the post-upgrade check above. `sg_ops`'s reason text names `floors_a` holders as it does `floors`.
 - `program/snipe-guard-svm/tests/v04.rs` compares the v0.4 file with the host reference: instructions whose flags carry the new bit
   0x08 (by the test's own damage step) are left to its v0.3 / v0.4 comparison; `tests/v05.rs` compares v0.5 with the reference on both forms.
-- `bash program/snipe-guard/test_svm.sh` defaults to `release/snipe_guard.so` (v0.4 until the post-upgrade `cp`).
+- `bash program/snipe-guard/test_svm.sh` defaults to `release/snipe_guard.so`, which in the repo is still the v0.3 FILE (sha
+  `6837a5fb…`: the `cp` after the v0.4 upgrade was never committed). Give it `SNIPE_GUARD_SO=…/release/snipe_guard_v05.so`.

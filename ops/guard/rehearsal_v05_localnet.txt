@@ -1,0 +1,394 @@
+== THROWAWAY keys: upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ | payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV | a trading wallet that is NOT compiled in 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H
+== v0.4 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 17616 bytes | v0.5 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce 20904 bytes
+== local validator 4.3.2 on http://127.0.0.1:18979 (pid 623769)
+
+== 1. PRE-CHECKS on v0.4
+
+Program Id: CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ
+Owner: BPFLoaderUpgradeab1e11111111111111111111111
+ProgramData Address: ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9
+Authority: D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+Last Deployed In Slot: 0
+Data Length: 26016 (0x65a0) bytes
+Balance: 0.18227544 SOL
+
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 0, 26016 bytes, 0.182275 SOL)
+  build    sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (17616 bytes)
+  on chain sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (first 17616 bytes), 8400 trailing bytes all zero
+  upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+VERIFY PASS
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 5)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 859 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      496 CU {"InstructionError":[1,{"Custom":2171419988}]} deadline, 5-8 slots (0x816d3d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      875 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            282 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+-- smoke-v05 BEFORE the upgrade must FAIL (v0.4 on chain)
+SMOKE-V05 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 5)
+  FAIL PASS 16 floors, nobody below (v0.4: data / n)                                                      1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL PASS 16 floors, 3 of 16 below at max_viol 3                                                        1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL ABORT 16 floors, 4 below: floors                                                                   1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL PASS 16 floors + group A (8, max_viol 2), 2 of group A + 1 outside below (v0.4: data / flags)      1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT 3 of the first 8 below: floors_a (today's rule inside the wide set)                          1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT 4 below outside group A: floors (the threshold over all)                                     1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL PASS 12 floors + group A (8, max_viol 2), nobody below                                             1014 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT a group larger than the floors: data / group                                                 550 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+sg_ops: SMOKE-V05 FAIL: 8 case(s): 8 answered "data / n" or "data / flags" = THE PROGRAM ON CHAIN IS v0.4 (12 floors, one threshold): NOT UPGRADED
+(failed as expected: not upgraded)
+
+== 2. the allowlist (as on mainnet: the upgrade authority initialised it, today's AMS wallet is LISTED, not compiled in)
+ALLOW-INIT on http://127.0.0.1:18979: PDA GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp admin D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ (payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ)
+allowlist initialized: PDA GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp admin D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ (2ocp7Pg6qKeV6Dofxk5G1fPvriBKbPkJa1sC29YYByD8mqVMSnfJpp6iVznxVaMi6SDo947hVTJqirTDUFeEf8Pt)
+ALLOW-ADD 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H on http://127.0.0.1:18979 (list GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp, admin D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ)
+done: 5Wqn4wh2PkC9KSK3PKrmxob8xd9TFKTCjYT36nrwjCqtP6sExvAaGXGkhyqsBSF8Ym782trsAMERrvc3w7GrhrqL
+allowlist PDA GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp (bump 254)
+  admin D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ  bump 254  rent 0.004691 SOL  wallets 1/16
+  - 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H
+  compiled in: AMS EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR FRA 2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE FRZ FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 39)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 2502 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      2143 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      2518 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            340 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+
+== 3. THE UPGRADE v0.4 -> v0.5 (no extend: 20904 <= 26016)
+=========================================================================
+Recover the intermediate account's ephemeral keypair file with
+`solana-keygen recover` and the following 12-word seed phrase:
+=========================================================================
+arena shy tissue narrow custom visa offer merge lonely dolphin learn glow
+=========================================================================
+To resume a deploy, pass the recovered keypair as the
+[BUFFER_SIGNER] to `solana program deploy` or `solana program write-buffer'.
+Or to recover the account's lamports, use:
+=========================================================================
+solana program close ACw7nmHXzFZSNoBoEmj5oVvJED19xWKuXmLZQDikoxhz
+=========================================================================
+Program Id: CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ
+
+Signature: Asd5FzX9hX33Bb9xcfh7bvar4Zr8hZCfRf7yz7h2kntQ6hC9n85hBHNuzgj63pfBRpiWBLYHPhEAxqqMGPwnnkE
+
+payer balance before 499999988.995283961 SOL, after 499999988.995033979 SOL (the buffer's rent came back; the difference is fees)
+
+== 4. POST-CHECKS on v0.5
+
+Program Id: CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ
+Owner: BPFLoaderUpgradeab1e11111111111111111111111
+ProgramData Address: ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9
+Authority: D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+Last Deployed In Slot: 43
+Data Length: 26016 (0x65a0) bytes
+Balance: 0.18227544 SOL
+
+dump: first 20904 bytes sha256 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce, non-zero bytes behind them: 0
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 43, 26016 bytes, 0.182275 SOL)
+  build    sha256 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce (20904 bytes)
+  on chain sha256 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce (first 20904 bytes), 5112 trailing bytes all zero
+  upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+VERIFY PASS
+-- verify against v0.4 must FAIL
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 43, 26016 bytes, 0.182275 SOL)
+  build    sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (17616 bytes)
+  on chain sha256 1c15cd9ce7e99c0376951d4b246aba2f45de0808d41cf0552999f2c426e81f0a (first 17616 bytes), 8400 trailing bytes NOT ZERO
+  upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+sg_ops: VERIFY FAIL: the on-chain program is NOT this build
+(failed as expected)
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 44)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 881 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      508 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      890 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    301 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            286 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 44)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 2526 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      2153 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      2535 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    301 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            348 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+SMOKE-WF1 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 44)
+  ok   ABORT 40 watched slots + own + curve, none exists (a failed try) 1073 CU wf1 no_watched_holder (0x59c1c183)
+  ok   ABORT 3 watched accounts (padded to 21), none exists           651 CU wf1 no_watched_holder (0x59c1c183)
+  ok   ABORT n = 0 (bad data)                                         1011 CU wf1 bad_data (0x15671773)
+SMOKE-WF1 PASS (WF1 codes: 1 = 0x59c1c183, 2 = 0x9aa0b053, 3 = 0xdb7f9f23, 4 = 0x15671773, 5 = 0x56460643, 6 = 0x9724f513)
+SMOKE-V05 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 44)
+  ok   PASS 16 floors, nobody below (v0.4: data / n)                                                      2351 CU passed echo [5, 0, 0]
+  ok   PASS 16 floors, 3 of 16 below at max_viol 3                                                        2526 CU passed echo [5, 48, 0]
+  ok   ABORT 16 floors, 4 below: floors                                                                   2474 CU {"InstructionError":[1,{"Custom":155384973}]} floors holder #0, 4 below, 0% held (sold out / closed) (0x0942fc8d)
+  ok   PASS 16 floors + group A (8, max_viol 2), 2 of group A + 1 outside below (v0.4: data / flags)      2834 CU passed echo [13, 48, 0]
+  ok   ABORT 3 of the first 8 below: floors_a (today's rule inside the wide set)                          2722 CU {"InstructionError":[1,{"Custom":2462306502}]} floors_a holder #0, 3 below, 0% held (sold out / closed) (0x92c3d0c6)
+  ok   ABORT 4 below outside group A: floors (the threshold over all)                                     2786 CU {"InstructionError":[1,{"Custom":38503949}]} floors holder #8, 4 below, 0% held (sold out / closed) (0x024b860d)
+  ok   PASS 12 floors + group A (8, max_viol 2), nobody below                                             2176 CU passed echo [13, 12, 0]
+  ok   ABORT a group larger than the floors: data / group                                                 807 CU {"InstructionError":[1,{"Custom":508355758}]} data group (0x1e4ce4ae)
+SMOKE-V05 PASS (floors_a idx 0 cnt 3 = 0x92c3d0c6; data / group = 0x1e4ce4ae)
+SMOKE-V05 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 44)
+  ok   PASS 16 floors, nobody below (v0.4: data / n)                                                      3996 CU passed echo [5, 0, 0]
+  ok   PASS 16 floors, 3 of 16 below at max_viol 3                                                        4171 CU passed echo [5, 48, 0]
+  ok   ABORT 16 floors, 4 below: floors                                                                   4119 CU {"InstructionError":[1,{"Custom":155384973}]} floors holder #0, 4 below, 0% held (sold out / closed) (0x0942fc8d)
+  ok   PASS 16 floors + group A (8, max_viol 2), 2 of group A + 1 outside below (v0.4: data / flags)      4479 CU passed echo [13, 48, 0]
+  ok   ABORT 3 of the first 8 below: floors_a (today's rule inside the wide set)                          4367 CU {"InstructionError":[1,{"Custom":2462306502}]} floors_a holder #0, 3 below, 0% held (sold out / closed) (0x92c3d0c6)
+  ok   ABORT 4 below outside group A: floors (the threshold over all)                                     4431 CU {"InstructionError":[1,{"Custom":38503949}]} floors holder #8, 4 below, 0% held (sold out / closed) (0x024b860d)
+  ok   PASS 12 floors + group A (8, max_viol 2), nobody below                                             3821 CU passed echo [13, 12, 0]
+  ok   ABORT a group larger than the floors: data / group                                                 2452 CU {"InstructionError":[1,{"Custom":508355758}]} data group (0x1e4ce4ae)
+SMOKE-V05 PASS (floors_a idx 0 cnt 3 = 0x92c3d0c6; data / group = 0x1e4ce4ae)
+allowlist PDA GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp (bump 254)
+  admin D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ  bump 254  rent 0.004691 SOL  wallets 1/16
+  - 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H
+  compiled in: AMS EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR FRA 2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE FRZ FRZh63L6L8m3MEPwHVimRkWPzwSgizr22Z6wvpWTyTWS
+
+== 5. ROLLBACK to v0.4 and forward again
+==========================================================================
+Recover the intermediate account's ephemeral keypair file with
+`solana-keygen recover` and the following 12-word seed phrase:
+==========================================================================
+moon carbon defense gold excite team chimney denial badge build truly idea
+==========================================================================
+To resume a deploy, pass the recovered keypair as the
+[BUFFER_SIGNER] to `solana program deploy` or `solana program write-buffer'.
+Or to recover the account's lamports, use:
+==========================================================================
+solana program close 5TrfTrwzY4RbKt9Zko5igGf5BwaY9pBLcUPjve6i8Xk3
+==========================================================================
+Program Id: CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ
+
+Signature: 4TVhqa4cYv3VFM3wLZ4td3rv57UyzzXMviQV9U5XkGXJaqArgwULvf5Vohumq6gJeEDyG8Li71EXR7uWxriyAqTa
+
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 48, 26016 bytes, 0.182275 SOL)
+  build    sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (17616 bytes)
+  on chain sha256 58767be5acd845bb33f24486add9a7c8529d333ea8f095d00d96d0d7c6f34b52 (first 17616 bytes), 8400 trailing bytes all zero
+  upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+VERIFY PASS
+SMOKE CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 49)
+  ok   PASS deadline +50, 2 floors of 0 on empty accounts, echo 2502 CU passed echo [5, 2, 0]
+  ok   ABORT deadline -50                                      2143 CU {"InstructionError":[1,{"Custom":3280969044}]} deadline, 17-64 slots (0xc38f9d54)
+  ok   ABORT 2 of 2 holders gone (G-A: more than 1 below)      2518 CU {"InstructionError":[1,{"Custom":1557957261}]} floors holder #0, 2 below, 0% held (sold out / closed) (0x5cdc8a8d)
+  ok   ABORT another signer                                    297 CU {"InstructionError":[1,{"Custom":2079266443}]} auth not_ours_no_list (0x7bef168b)
+  ok   ABORT our wallet not signing                            340 CU {"InstructionError":[1,{"Custom":990914491}]} auth not_signer (0x3b1027bb)
+SMOKE PASS
+SMOKE-V05 CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979 (simulation only; wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x, payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV, slot 49)
+  FAIL PASS 16 floors, nobody below (v0.4: data / n)                                                      1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL PASS 16 floors, 3 of 16 below at max_viol 3                                                        1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL ABORT 16 floors, 4 below: floors                                                                   1436 CU {"InstructionError":[1,{"Custom":566796270}]} data n (0x21c89fee)
+  FAIL PASS 16 floors + group A (8, max_viol 2), 2 of group A + 1 outside below (v0.4: data / flags)      1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT 3 of the first 8 below: floors_a (today's rule inside the wide set)                          1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT 4 below outside group A: floors (the threshold over all)                                     1246 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL PASS 12 floors + group A (8, max_viol 2), nobody below                                             1014 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+  FAIL ABORT a group larger than the floors: data / group                                                 550 CU {"InstructionError":[1,{"Custom":2801940686}]} data flags (0xa70238ce)
+sg_ops: SMOKE-V05 FAIL: 8 case(s): 8 answered "data / n" or "data / flags" = THE PROGRAM ON CHAIN IS v0.4 (12 floors, one threshold): NOT UPGRADED
+(v0.4 again: smoke-v05 fails as expected)
+===========================================================================
+Recover the intermediate account's ephemeral keypair file with
+`solana-keygen recover` and the following 12-word seed phrase:
+===========================================================================
+moral unaware dutch blood way coil neutral pistol heavy book message flight
+===========================================================================
+To resume a deploy, pass the recovered keypair as the
+[BUFFER_SIGNER] to `solana program deploy` or `solana program write-buffer'.
+Or to recover the account's lamports, use:
+===========================================================================
+solana program close GBdcQp2faXJggzd6njp1HrYoTFPqQsmPdZdvoYiM1L7a
+===========================================================================
+Program Id: CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ
+
+Signature: 2HV6oeHzR6MUgZk7x2NGPiG55SRBx6jzK9GpsdudZs97ox2vtiiZiwvf9CT6up91zXJmgUnExRvu3WBh31cD4WNP
+
+VERIFY CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ on http://127.0.0.1:18979: programdata ABmSK92cvRyZf69FJGRFssGNqiRzJTLbGfwyB46y78D9 (deployed slot 53, 26016 bytes, 0.182275 SOL)
+  build    sha256 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce (20904 bytes)
+  on chain sha256 b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce (first 20904 bytes), 5112 trailing bytes all zero
+  upgrade authority D8mUDytW3fAXvBPtkhCW3FRSgR9ZHEokdMe1VqhzoEUZ
+VERIFY PASS
+
+== 6. THE BUY'S LOOKUP TABLE for the wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H (BUY_ALT.md)
+the buy's lookup table for the trading wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H (11 addresses):
+   0  4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf  readonly  REQUIRED  pump global
+   1  So11111111111111111111111111111111111111112   readonly  REQUIRED  WSOL mint
+   2  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb   readonly  REQUIRED  Token-2022 program
+   3  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA   readonly  REQUIRED  Token program
+   4  8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt  readonly  REQUIRED  pump fee config
+   5  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1  readonly  REQUIRED  pump event authority
+   6  52RBco4qVwRwTcQ3f1owq4BLvADBoeav5WHTQAWZ2tTm  writable  REQUIRED  our WSOL token account
+   7  9J4KqJM7b5LKx5Cxan9PYEvd6kiy8Mmhe9jpBvQvmsNe  writable  REQUIRED  our pump volume accumulator
+   8  11111111111111111111111111111111              readonly  optional  System program (a try without a tip)
+   9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  readonly  optional  guard allowlist account
+  10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  writable  optional  pump buyback fee recipient (the buy's account 13)
+a T2 / re-arm try names them by index: 1 bytes each instead of 32; the table itself costs 34 bytes in the message:
+  the 8 required alone:                      214 bytes saved
+  + the guard's allowlist account (a guard try):  245 bytes saved
+  + the launch's buyback fee recipient:           276 bytes saved (only for a launch whose recipient is in the table)
+never from the table: the wallet (signer), the programs the try invokes, the tip account, the mint / curve accounts, the holder floors.
+-- create: DRY RUN (a public key only: nothing can be sent)
+the buy's lookup table for the trading wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H (11 addresses):
+   0  4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf  readonly  REQUIRED  pump global
+   1  So11111111111111111111111111111111111111112   readonly  REQUIRED  WSOL mint
+   2  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb   readonly  REQUIRED  Token-2022 program
+   3  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA   readonly  REQUIRED  Token program
+   4  8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt  readonly  REQUIRED  pump fee config
+   5  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1  readonly  REQUIRED  pump event authority
+   6  52RBco4qVwRwTcQ3f1owq4BLvADBoeav5WHTQAWZ2tTm  writable  REQUIRED  our WSOL token account
+   7  9J4KqJM7b5LKx5Cxan9PYEvd6kiy8Mmhe9jpBvQvmsNe  writable  REQUIRED  our pump volume accumulator
+   8  11111111111111111111111111111111              readonly  optional  System program (a try without a tip)
+   9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  readonly  optional  guard allowlist account
+  10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  writable  optional  pump buyback fee recipient (the buy's account 13)
+a T2 / re-arm try names them by index: 1 bytes each instead of 32; the table itself costs 34 bytes in the message:
+  the 8 required alone:                      214 bytes saved
+  + the guard's allowlist account (a guard try):  245 bytes saved
+  + the launch's buyback fee recipient:           276 bytes saved (only for a launch whose recipient is in the table)
+never from the table: the wallet (signer), the programs the try invokes, the tip account, the mint / curve accounts, the holder floors.
+TABLE ADDRESS 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P (the lookup-table program's address of authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV and recent slot 22)
+payer balance 499999988.994564 SOL; the table's rent is about 0.003731 SOL (408 bytes; it comes back only if the table is closed, never once it is frozen)
+create + extend: 4 instruction(s), 676 bytes, fee payer and table authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV
+    | Program ComputeBudget111111111111111111111111111111 invoke [1]
+    | Program ComputeBudget111111111111111111111111111111 success
+    | Program ComputeBudget111111111111111111111111111111 invoke [1]
+    | Program ComputeBudget111111111111111111111111111111 success
+    | Program AddressLookupTab1e1111111111111111111111111 invoke [1]
+    | Program log: Instruction: CreateLookupTable
+    | Program 11111111111111111111111111111111 invoke [2]
+    | Program 11111111111111111111111111111111 success
+    | Program 11111111111111111111111111111111 invoke [2]
+    | Program 11111111111111111111111111111111 success
+    | Program 11111111111111111111111111111111 invoke [2]
+    | Program 11111111111111111111111111111111 success
+    | Program AddressLookupTab1e1111111111111111111111111 consumed 10490 of 59700 compute units
+    | Program AddressLookupTab1e1111111111111111111111111 success
+    | Program AddressLookupTab1e1111111111111111111111111 invoke [1]
+    | Program log: Instruction: ExtendLookupTable
+    | Program 11111111111111111111111111111111 invoke [2]
+    | Program 11111111111111111111111111111111 success
+    | Program AddressLookupTab1e1111111111111111111111111 consumed 9010 of 49210 compute units
+    | Program AddressLookupTab1e1111111111111111111111111 success
+DRY RUN on http://127.0.0.1:18979: the simulation PASSED (19800 CU). NOTHING WAS SENT. To send: the same command with --send and --payer-keypair.
+-- create: the real send (LOCAL validator only)
+the buy's lookup table for the trading wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H (11 addresses):
+   0  4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf  readonly  REQUIRED  pump global
+   1  So11111111111111111111111111111111111111112   readonly  REQUIRED  WSOL mint
+   2  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb   readonly  REQUIRED  Token-2022 program
+   3  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA   readonly  REQUIRED  Token program
+   4  8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt  readonly  REQUIRED  pump fee config
+   5  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1  readonly  REQUIRED  pump event authority
+   6  52RBco4qVwRwTcQ3f1owq4BLvADBoeav5WHTQAWZ2tTm  writable  REQUIRED  our WSOL token account
+   7  9J4KqJM7b5LKx5Cxan9PYEvd6kiy8Mmhe9jpBvQvmsNe  writable  REQUIRED  our pump volume accumulator
+   8  11111111111111111111111111111111              readonly  optional  System program (a try without a tip)
+   9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  readonly  optional  guard allowlist account
+  10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  writable  optional  pump buyback fee recipient (the buy's account 13)
+a T2 / re-arm try names them by index: 1 bytes each instead of 32; the table itself costs 34 bytes in the message:
+  the 8 required alone:                      214 bytes saved
+  + the guard's allowlist account (a guard try):  245 bytes saved
+  + the launch's buyback fee recipient:           276 bytes saved (only for a launch whose recipient is in the table)
+never from the table: the wallet (signer), the programs the try invokes, the tip account, the mint / curve accounts, the holder floors.
+TABLE ADDRESS 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P (the lookup-table program's address of authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV and recent slot 22)
+payer balance 499999988.994564 SOL; the table's rent is about 0.003731 SOL (408 bytes; it comes back only if the table is closed, never once it is frozen)
+create + extend: 4 instruction(s), 676 bytes, fee payer and table authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV
+SENT on http://127.0.0.1:18979: dqnM2UuDH2gtDabrDpiK7EPG6WG8V9Hg16ynyXZLFnY7BpYy4u69twCRafTvhfb7fvrWBtYgPduKc6SLW5v4FXv
+CONFIRMED in slot 54
+NOT USABLE YET: a block producer drops a transaction whose table extension it has not rooted. The engine (and this tool) use the table 32 slots after the extension is FINAL, about 30 s from now.
+Wait for it: buyalt_ops show --wait --cluster <C> --table 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P --wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H
+
+-- THE TRAP (measured here): the table is created and extended, a SIMULATION that names it passes at once, but a transaction
+   that names it is DROPPED by the block producer until the extension is rooted. The engine's check says so:
+buyalt_ops: NOT USABLE by the engine for wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H: the table exists at confirmed commitment (slot 55, 11 addresses, extended in slot 54) but is NOT FINAL yet
+(not usable yet: as expected)
+   slots now: processed 55, finalized 24
+probe --early: DEMONSTRATION, the table is used before its extension is rooted
+probe: a v0 transaction of 291 bytes that loads 10 of the table's 11 usable addresses by index (lookups in the message: 1)
+PROBE PASSED on http://127.0.0.1:18979 (450 CU): the cluster resolved every usable address of the table in a simulation. NOTHING WAS SENT.
+guard-probe --early: DEMONSTRATION, the table is used before its extension is rooted
+guard-probe: 12 floors, wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 716 bytes with the table (1 lookup table in the message), 713 bytes without
+sent (the preflight simulation PASSED): 4muYZVZm8Z1HFkRSXoto1y3KPtsWqw9nzYLd2jdvv7eDnqdo1NRWvzqEKJXiXiCfjrXuHxGhXpmjAHAJpTgPZnzE
+buyalt_ops: NOT IN A BLOCK after 30 s (preflight passed): the block producer dropped it: 4muYZVZm8Z1HFkRSXoto1y3KPtsWqw9nzYLd2jdvv7eDnqdo1NRWvzqEKJXiXiCfjrXuHxGhXpmjAHAJpTgPZnzE
+(dropped without a trace although its preflight passed: as expected)
+
+-- the same once the extension is rooted long enough (the engine's rule: FINALIZED read + 32 slots)
+table 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P on http://127.0.0.1:18979 (FINALIZED read at slot 96): 11 addresses, last extended in slot 54 (it then held 0), active, NOT frozen (authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV: it can extend, deactivate and close the table; the engine re-reads it every 30 s)
+    0  4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf  pump global
+    1  So11111111111111111111111111111111111111112   WSOL mint
+    2  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb   Token-2022 program
+    3  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA   Token program
+    4  8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt  pump fee config
+    5  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1  pump event authority
+    6  52RBco4qVwRwTcQ3f1owq4BLvADBoeav5WHTQAWZ2tTm  our WSOL token account
+    7  9J4KqJM7b5LKx5Cxan9PYEvd6kiy8Mmhe9jpBvQvmsNe  our pump volume accumulator
+    8  11111111111111111111111111111111              System program (a try without a tip)
+    9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  guard allowlist account
+   10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  pump buyback fee recipient (the buy's account 13)
+USABLE by the engine for wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H: 10 addresses taken by index (276 bytes saved on a try that names them all), 1 extra as buyback fee recipients. Write: "buy_alt": "2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P"
+   slots now: processed 127, finalized 96
+probe: a v0 transaction of 291 bytes that loads 10 of the table's 11 usable addresses by index (lookups in the message: 1)
+PROBE PASSED on http://127.0.0.1:18979 (450 CU): the cluster resolved every usable address of the table in a simulation. NOTHING WAS SENT.
+probe: a v0 transaction of 291 bytes that loads 10 of the table's 11 usable addresses by index (lookups in the message: 1)
+LANDED on http://127.0.0.1:18979 in slot 128: a block producer resolved the table | jHrdp3aaqBfccn4WnoTKQa75ZaZcqYdwq7bDbgkdGBB3W8vGxJ87pktGY7JbWUoLBkz7np7ngwnWHcLZATBbwm6
+-- a table of ANOTHER wallet is refused by the engine's check
+table 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P on http://127.0.0.1:18979 (FINALIZED read at slot 97): 11 addresses, last extended in slot 54 (it then held 0), active, NOT frozen (authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV: it can extend, deactivate and close the table; the engine re-reads it every 30 s)
+    0  4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf  pump global
+    1  So11111111111111111111111111111111111111112   WSOL mint
+    2  TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb   Token-2022 program
+    3  TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA   Token program
+    4  8Wf5TiAheLUqBrKXeYg2JtAFFMWtKdG2BSFgqUcPVwTt  pump fee config
+    5  Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1  pump event authority
+    6  52RBco4qVwRwTcQ3f1owq4BLvADBoeav5WHTQAWZ2tTm  (an extra: taken only as a launch's buyback fee recipient)
+    7  9J4KqJM7b5LKx5Cxan9PYEvd6kiy8Mmhe9jpBvQvmsNe  (an extra: taken only as a launch's buyback fee recipient)
+    8  11111111111111111111111111111111              System program (a try without a tip)
+    9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  (an extra: taken only as a launch's buyback fee recipient)
+   10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  pump buyback fee recipient (the buy's account 13)
+buyalt_ops: NOT USABLE by the engine for wallet EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x: the table lacks 2 of the 8 required addresses: our WSOL token account AV4ivdRxgvwiZX4bUWCzDn6zm36Wc3rgRPZ8UJztVDsa, our pump volume accumulator DigkC5GtWkjKiVSmwDiA6E4wjodKGmw1NVFhKKKURpxX
+(refused as expected)
+-- extend with one more buyback fee recipient: the table stays usable with what it held; the new address joins 32 final slots later
+  + 5YxQFdt3Tr9zJLvkFccqXVUwhdTWJQc1fFg2YPbxvxEu
+extend: 3 instruction(s), 335 bytes, fee payer and table authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV
+SENT on http://127.0.0.1:18979: 4JeffLkBsPVkDgWngKQ6sbmhyesFAompmBejkbd8MayawAQdYz78niAqTwLDkNWnWwUD2r7ctUptM9JPvWihLpGh
+CONFIRMED in slot 129
+the new address(es): usable 32 slots after this extension is FINAL (about 30 s; `show --wait`); the engine re-reads a table that is not frozen every 30 s and takes them then. The addresses the table held before stay usable throughout.
+    9  GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp  guard allowlist account
+   10  A7hAgCzFw14fejgCp387JUJRMNyz4j89JKnhtKU8piqW  pump buyback fee recipient (the buy's account 13)
+USABLE by the engine for wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H: 10 addresses taken by index (276 bytes saved on a try that names them all), 1 extra as buyback fee recipients. Write: "buy_alt": "2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P"
+
+== 7. THE GUARD IN A TRANSACTION THAT NAMES THE TABLE (the listed wallet signs; the allowlist account comes by index)
+guard-probe: 12 floors, wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 716 bytes with the table (1 lookup table in the message), 713 bytes without
+GUARD-PROBE on http://127.0.0.1:18979: the guard PASSED in simulation, 3621 CU (the whole transaction: ComputeBudget + the guard). NOTHING WAS SENT.
+guard-probe: 16 floors + group A (8, max_viol 2), wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 865 bytes with the table (1 lookup table in the message), 862 bytes without
+GUARD-PROBE on http://127.0.0.1:18979: the guard PASSED in simulation, 4350 CU (the whole transaction: ComputeBudget + the guard). NOTHING WAS SENT.
+-- sent and executed for real on the local validator: 12 floors, 16 floors, 16 floors + group A
+guard-probe: 12 floors, wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 716 bytes with the table (1 lookup table in the message), 713 bytes without
+sent (the preflight simulation PASSED): 45ZMSudDRSFk7cibBvjXCATBQxptvJMUUBQp9pptyhXuPZf5H8rqFjNwZ3BEvnN2GEbHnB68vKBHzhu8Mi9nH8Zz
+LANDED on http://127.0.0.1:18979 in slot 130: the guard PASSED | 3621 CU (the whole transaction) | 1 address(es) loaded from the table | 45ZMSudDRSFk7cibBvjXCATBQxptvJMUUBQp9pptyhXuPZf5H8rqFjNwZ3BEvnN2GEbHnB68vKBHzhu8Mi9nH8Zz
+guard-probe: 16 floors, wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 864 bytes with the table (1 lookup table in the message), 861 bytes without
+sent (the preflight simulation PASSED): 5eQ3QeCxHhAys2x62UMTc7KL9uH8D7FancR6627ekAjLL5CwaGyjkH32JvdLY3xTdHqY8gjX3vvck6FHNJgDbbvG
+LANDED on http://127.0.0.1:18979 in slot 131: the guard PASSED | 4041 CU (the whole transaction) | 1 address(es) loaded from the table | 5eQ3QeCxHhAys2x62UMTc7KL9uH8D7FancR6627ekAjLL5CwaGyjkH32JvdLY3xTdHqY8gjX3vvck6FHNJgDbbvG
+guard-probe: 16 floors + group A (8, max_viol 2), wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H through the allowlist GCvd3m9sBRXyceWQAC3nJSgViHcYFXCXMwjvsDch2zxp: 865 bytes with the table (1 lookup table in the message), 862 bytes without
+sent (the preflight simulation PASSED): 2Q86BNs9MnHGgsXyx1q9mwqHhyCGHwPYorNV8UaFC1cmUPHLFUHqdH1WNsrTaYn8Xbsn3kpfbPmkfyohxTFr2Ry3
+LANDED on http://127.0.0.1:18979 in slot 133: the guard PASSED | 4350 CU (the whole transaction) | 1 address(es) loaded from the table | 2Q86BNs9MnHGgsXyx1q9mwqHhyCGHwPYorNV8UaFC1cmUPHLFUHqdH1WNsrTaYn8Xbsn3kpfbPmkfyohxTFr2Ry3
+
+== 8. freeze (dry run, then for real), and nothing can change it afterwards
+FREEZE 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P (12 addresses): IRREVERSIBLE. Afterwards nobody can extend it (no new buyback recipient, no new allowlist account: that needs a NEW table and a new "buy_alt" key), deactivate it or close it; its rent stays locked.
+freeze: 3 instruction(s), 261 bytes, fee payer and table authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV
+    | Program ComputeBudget111111111111111111111111111111 invoke [1]
+    | Program ComputeBudget111111111111111111111111111111 success
+    | Program ComputeBudget111111111111111111111111111111 invoke [1]
+    | Program ComputeBudget111111111111111111111111111111 success
+    | Program AddressLookupTab1e1111111111111111111111111 invoke [1]
+    | Program log: Instruction: FreezeLookupTable
+    | Program AddressLookupTab1e1111111111111111111111111 consumed 1517 of 19700 compute units
+    | Program AddressLookupTab1e1111111111111111111111111 success
+DRY RUN on http://127.0.0.1:18979: the simulation PASSED (1817 CU). NOTHING WAS SENT. To send: the same command with --send and --payer-keypair.
+FREEZE 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P (12 addresses): IRREVERSIBLE. Afterwards nobody can extend it (no new buyback recipient, no new allowlist account: that needs a NEW table and a new "buy_alt" key), deactivate it or close it; its rent stays locked.
+buyalt_ops: a real freeze needs --send AND --freeze-forever
+(--send without --freeze-forever refused as expected)
+FREEZE 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P (12 addresses): IRREVERSIBLE. Afterwards nobody can extend it (no new buyback recipient, no new allowlist account: that needs a NEW table and a new "buy_alt" key), deactivate it or close it; its rent stays locked.
+freeze: 3 instruction(s), 261 bytes, fee payer and table authority GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV
+SENT on http://127.0.0.1:18979: 5rU7p2d7Gbh3nK64D5gaoXUigDHgeofNnpa35h7osWsw9CxNt5ZVHtoM5EDssPvUGW1t69qE1qke7HKGqUXZm55x
+CONFIRMED in slot 134
+-- the engine's (finalized) read sees the freeze once it is final
+table 2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P on http://127.0.0.1:18979 (FINALIZED read at slot 161): 12 addresses, last extended in slot 129 (it then held 11), active, FROZEN (it can never change)
+USABLE by the engine for wallet 6RXbQTezEyTzN6o9RAvUtatTmUrojhsTXu1E4WwQya7H: 10 addresses taken by index (276 bytes saved on a try that names them all), 2 extra as buyback fee recipients. Write: "buy_alt": "2GXCGVt6uBCxDkUNEmP6uYqmJJiLFQMQfoMMx2iEkW5P"
+buyalt_ops: the table's authority is None (None = frozen), not the payer GtunYwAML4KYbVKa81DoVJNJGy5HGoAxB27gV6xjCWhV: only the authority can extend
+(a frozen table cannot be extended: refused as expected)
+-- keystore paths are refused (a COPY of the throwaway payer under a folder named like the real one: no real key is named here)
+buyalt_ops: /home/it/sniper-handoff/dip79/scratch/localnet/sniper-keys/program-payer.json: refusing to read an engine keystore (buyalt_ops only takes a solana-keygen JSON keypair you name for it)
+(refused as expected)
+
+== REHEARSAL PASS
+rehearsal rc=0

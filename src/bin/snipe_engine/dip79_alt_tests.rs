@@ -7,7 +7,7 @@
 //  * the table changes NOTHING but where the keys come from: the same instructions on the same accounts with the same signer /
 //    writable flags; the wallet, every invoked program, the tip account, the mint / curve accounts and every holder floor account stay
 //    static keys
-//  * the engine's handling: read -> check -> on; refused aloud (missing address, deactivated, extended this slot, not a table, the RPC
+//  * the engine's handling: read -> check -> on; refused aloud (missing address, deactivated, extension not rooted yet, not a table, the RPC
 //    down at the first read); an RPC error on a re-read changes nothing; a table that turns bad is switched off; null = off; the A/B
 //    rule (bit 1 of the window id), the loaded-data rule, the marks on landing / fill records, the A/B counts
 //  * THE REAL SENDER THREAD (dry): no key = the bytes of a dip78 try and no field; the table: "alt": true and exactly the bytes saved;
@@ -113,7 +113,7 @@ fn dip79_buy_bytes_table() {
         build::compile_v0(u, &ixs, [9; 32], alts, keep).unwrap().bytes.len() + 65
     };
     // the tables: our wallet's (the 8 required + the System program + the allowlist + the default buyback recipient)
-    let view_of = |u: &Pk, al: Option<Pk>| ba::View::new(&table(tkey, &addrs_of(u, al, &[]), 100, 0, true, u64::MAX), u, &al.into_iter().collect::<Vec<_>>(), 101).unwrap();
+    let view_of = |u: &Pk, al: Option<Pk>| ba::View::new(&table(tkey, &addrs_of(u, al, &[]), 100, 0, true, u64::MAX), u, &al.into_iter().collect::<Vec<_>>(), 132).unwrap();
     let (v_al, v_comp) = (view_of(&user, Some(allow)), view_of(&comp, None));
     let dbb = *snipe::DEFAULT_BUYBACK;
     let mut rows: Vec<String> = Vec::new();
@@ -187,7 +187,7 @@ fn dip79_alt_same_transaction_semantics() {
     let mut addrs = addrs_of(&user, Some(allow), &[]);
     addrs.extend([hs.f[0].0, hs.f[5].0, w.mint, w.launch.bonding_curve, tip.unwrap().0, *snipe::PUMP, arbx::pda::ata(&user, &w.mint, &arbx::pda::TOKEN_2022)]);
     let t = table(tkey, &addrs, 100, 0, false, u64::MAX);
-    let view = ba::View::new(&t, &user, &[allow], 101).unwrap();
+    let view = ba::View::new(&t, &user, &[allow], 132).unwrap();
     let gix = guard16(Some(allow)).ix_ga(user, 461_000_123, &hs, 12, None, None);
     let (mut ixs, _) = att_ixs_fee(user, &w, 1_234_567, 110_000, 50_000, gix, tip);
     speed16::add_ll(&mut ixs, Some(16_777_216));
@@ -270,16 +270,23 @@ fn dip79_alt_load_refuse_reread_ab_and_records() {
     // the same answer again (the 30 s re-read): said once
     p.alt79_set_read(Ok((table(tkey, &good[1..], 100, 0, false, u64::MAX), 600)));
     assert!(drain(&orx).0.is_empty());
-    // REFUSED: read in the very slot of its extension (the addresses are usable from the next slot); one slot later: ON
+    // REFUSED: its extension (slot 700) is not ROOT_MARGIN = 32 slots behind the FINALIZED slot of the read yet (a block producer
+    // drops a try whose table extension is not rooted on it: measured, rehearsal_v05_localnet.txt). Said once while it waits; then ON
     p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 700)));
-    assert!(matches!(&p.alt79.st, St::Refused(e) if e.contains("usable only from the next slot")), "{:?}", p.alt79.st);
+    assert!(matches!(&p.alt79.st, St::Refused(e) if e.contains("usable only from finalized slot 732")), "{:?}", p.alt79.st);
+    assert!(drain(&orx).0.iter().any(|x| x["ev"] == "presend_live_ledger_mode" && x["ok"] == false && x["key"] == K_ALT));
+    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 731)));
+    assert!(matches!(&p.alt79.st, St::Refused(_)) && drain(&orx).0.is_empty() && for_try(2, None, || true).is_none(), "one slot short: still refused, said once");
+    // a FROZEN table that still waits for its margin is read again in 30 s, not in 10 min
+    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, true, u64::MAX), 731)));
+    assert!(matches!(&p.alt79.st, St::Refused(_)) && p.alt79.next_read.is_some_and(|t| t <= Instant::now() + RECHECK), "{:?}", p.alt79.st);
     let _ = drain(&orx);
-    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 701)));
+    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 732)));
     let (r, l) = drain(&orx);
     assert!(p.alt79.is_on() && p.alt79.loads == 1);
     let rec = r.iter().find(|x| x["ev"] == "buy_alt_table" && x["ok"] == true).expect("the load record");
     assert_eq!((rec["table"].as_str(), rec["n_addrs"].as_u64(), rec["frozen"].as_bool(), rec["slot"].as_u64(), rec["taken"].as_array().map(|a| a.len()), rec["other"].as_array().map(|a| a.len())),
-        (Some(TABLE), Some(11), Some(false), Some(701), Some(9), Some(2)), "8 required + the System program taken; the two buyback recipients as extras: {rec}");
+        (Some(TABLE), Some(11), Some(false), Some(732), Some(9), Some(2)), "8 required + the System program taken; the two buyback recipients as extras: {rec}");
     assert!(l.iter().any(|x| x.contains("BUY-ALT ON") && x.contains("NOT frozen") && x.contains("re-read every 30 s")), "{l:?}");
     let t = for_try(2, None, || true).expect("a table in use");
     assert!(t.table && t.alt(&[0x61; 32]).unwrap().index.len() == 10 && t.alt(&[0x99; 32]).unwrap().index.len() == 9);
@@ -289,6 +296,28 @@ fn dip79_alt_load_refuse_reread_ab_and_records() {
     assert!(crate::altc::fill(&mut own) && own.loaded == Some((vec![good[6]], vec![good[0]])), "{:?}", own.loaded);
     // a re-read: the same table = nothing; an RPC error = nothing (the tries keep the table)
     p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 900)));
+    assert!(drain(&orx).0.is_empty());
+    // the same table answered by an RPC that is far BEHIND (finalized slot 705 < 732): finality does not go back, nothing changes
+    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 705)));
+    assert!(p.alt79.is_on() && drain(&orx).0.is_empty() && p.alt79.table.as_ref().is_some_and(|x| x.1 == 900));
+    // THE TABLE IS EXTENDED WHILE IN USE (one more buyback recipient, slot 2000): the tries keep the table with what it held before;
+    // the new address joins only ROOT_MARGIN finalized slots later (a re-read of the SAME account: the usable part changed)
+    let mut more = good.clone();
+    more.push([0x62; 32]);
+    let n0 = good.len() as u8;
+    p.alt79_set_read(Ok((table(tkey, &more, 2_000, n0, false, u64::MAX), 2_010)));
+    let (r, _) = drain(&orx);
+    assert!(p.alt79.is_on() && r.iter().any(|x| x["ev"] == "buy_alt_table" && x["ok"] == true && x["reload"] == true && x["n_addrs"] == 12 && x["other"].as_array().map(|a| a.len()) == Some(2)), "{r:?}");
+    assert_eq!(for_try(2, None, || true).unwrap().alt(&[0x62; 32]).unwrap().index.len(), 9, "the new recipient is not usable yet: the base view");
+    p.alt79_set_read(Ok((table(tkey, &more, 2_000, n0, false, u64::MAX), 2_031)));
+    assert!(drain(&orx).0.is_empty());
+    p.alt79_set_read(Ok((table(tkey, &more, 2_000, n0, false, u64::MAX), 2_032)));
+    let (r, _) = drain(&orx);
+    assert!(r.iter().any(|x| x["ev"] == "buy_alt_table" && x["reload"] == true && x["other"].as_array().map(|a| a.len()) == Some(3)), "{r:?}");
+    assert_eq!(for_try(2, None, || true).unwrap().alt(&[0x62; 32]).unwrap().index.len(), 10, "rooted long enough: taken by index");
+    // back to the first table for the rest of the test
+    p.alt79_set_read(Ok((table(tkey, &good, 700, 0, false, u64::MAX), 2_100)));
+    let _ = drain(&orx);
     p.alt79_set_read(Err(Bad::Rpc("timed out".into())));
     assert!(p.alt79.is_on() && p.alt79.read_errs == 1 && drain(&orx).0.is_empty() && for_try(2, None, || true).is_some());
     // THE A/B: windows with bit 1 of their id set carry the table, the others do not; both are marked
@@ -317,11 +346,11 @@ fn dip79_alt_load_refuse_reread_ab_and_records() {
     p.alt79_fill(&mut fill, &s_without);
     assert_eq!(fill["alt"], false);
     let fin = p.alt79_finish().unwrap();
-    assert_eq!(fin["ab"]["with"], serde_json::json!({"tries": 7, "landed": 1, "unseen": 1, "same_slot": 1, "same_slot_pct": 100.0, "median_idx": 120, "fills": 0}), "{fin}");
+    assert_eq!(fin["ab"]["with"], serde_json::json!({"tries": 9, "landed": 1, "unseen": 1, "same_slot": 1, "same_slot_pct": 100.0, "median_idx": 120, "fills": 0}), "{fin}");
     assert_eq!(fin["ab"]["without"], serde_json::json!({"tries": 5, "landed": 1, "unseen": 0, "same_slot": 0, "same_slot_pct": 0.0, "median_idx": 30, "fills": 1}), "{fin}");
     assert!(p.alt79_status().contains("BUY-ALT") && p.alt79_status().contains("A/B") && p.alt79_fs().unwrap()["state"] == "on");
     // the loaded-data rule: a try whose own limit would not cover the table goes without it (counted); the limit's need
-    live_put(Some(Arc::new(AltLive { view: ba::View::new(&table(tkey, &good, 700, 0, false, u64::MAX), &USER, &[], 701).unwrap(), ab: false, ll_need: 14 << 20 })));
+    live_put(Some(Arc::new(AltLive { view: ba::View::new(&table(tkey, &good, 700, 0, false, u64::MAX), &USER, &[], 732).unwrap(), ab: false, ll_need: 14 << 20 })));
     assert!(!for_try(2, Some(13 << 20), || true).unwrap().table && for_try(2, Some(14 << 20), || true).unwrap().table && for_try(2, None, || true).unwrap().table);
     assert_eq!(tries_n()[2], 1);
     // the guard allowlist in force joins the view at the next tick (the table must hold it)
@@ -412,7 +441,7 @@ async fn dip79_alt_real_sender_dry() {
     // (2) THE TABLE: our wallet's fixed accounts + the default buyback recipient (the launch's): 9 accounts by index
     let tkey = arbx::tx::pk(TABLE);
     let t = table(tkey, &addrs_of(&user, None, &[]), 100, 0, true, u64::MAX);
-    let view = || ba::View::new(&t, &user, &[], 101).unwrap();
+    let view = || ba::View::new(&t, &user, &[], 132).unwrap();
     live_put(Some(Arc::new(AltLive { view: view(), ab: false, ll_need: ll_need() })));
     let r1 = phase(&ids);
     assert!(r1.len() >= 20 && r1.iter().all(|r| r["alt"] == true && r["bytes"] == b0 - (9 * 31 - 34)), "{:?}", r1.first());

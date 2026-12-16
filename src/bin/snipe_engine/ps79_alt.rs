@@ -11,8 +11,12 @@
 //   "buy_alt": null | "<base58 table address>"      absent / null = off.
 //      A table address: the engine READS the table (getAccountInfo through the RPC role "alt": nothing is sent) and checks it
 //      (arbx::buy_alt::Table::check): it exists, is owned by the lookup-table program, is NOT deactivated, holds EVERY required
-//      address of OUR wallet, and none of them was added in the slot it was read at (an address is usable only from the slot after
-//      its extension). Then every T2 / re-arm try is compiled with the table: `compile_v0(user, ixs, bh, &[table view], &[tip])`.
+//      address of OUR wallet, and its last extension is ROOTED: the read is at FINALIZED commitment and the extension must be
+//      32 slots behind it (arbx::buy_alt::ROOT_MARGIN). A block producer resolves the table against its rooted bank: a try that
+//      names a table extension it has not rooted is DROPPED WITHOUT A TRACE although it passes simulation (measured on a local
+//      validator, ops/guard/rehearsal_v05_localnet.txt). So a table created a few seconds ago is refused ("usable only from
+//      finalized slot N") and switched on by the 30 s re-read once it is. Then every T2 / re-arm try is compiled with the table:
+//      `compile_v0(user, ixs, bh, &[table view], &[tip])`.
 //      REFUSED ALOUD, AND THE TRIES STAY AS THEY ARE (no table), when the read fails, the account is missing / not a table /
 //      deactivated / lacks an address, or the run's loaded-data limit would not cover it: presend_live_ledger_mode {ok: false, key:
 //      "buy_alt", err, dip79: true} + "PRESEND LIVE LEDGER MODES dip79: "buy_alt" REFUSED (..)". An RPC failure is retried every
@@ -150,10 +154,10 @@ pub enum Bad {
 pub enum St { Off, Reading, On, Refused(String) }
 
 /// ONE READ of the table (getAccountInfo through the RPC role "alt": primary and fallback raced; nothing is sent) -> (the table, the
-/// slot the answer is from)
+/// slot the answer is from). FINALIZED commitment: what the engine sees is rooted (the block producers' view; ba::Table::active_len)
 pub async fn fetch(rpc: &rpc::Rpc, table: Pk) -> std::result::Result<(ba::Table, u64), Bad> {
     use base64::Engine as _;
-    let v = call2(rpc, "getAccountInfo(alt)", serde_json::json!([b58(&table), { "encoding": "base64", "commitment": "confirmed" }])).await
+    let v = call2(rpc, "getAccountInfo(alt)", serde_json::json!([b58(&table), { "encoding": "base64", "commitment": "finalized" }])).await
         .map_err(|e| Bad::Rpc(redact(&format!("{e:#}")).chars().take(200).collect()))?;
     let slot = v["context"]["slot"].as_u64().unwrap_or(0);
     if v["value"].is_null() { return Err(Bad::Table(format!("the account {} does not exist (missing, or closed)", b58(&table)))); }
@@ -345,11 +349,18 @@ impl PsLive {
             Ok((t, slot)) => {
                 if t.key != want { return; }
                 let first = !self.alt79.is_on();
-                let changed = self.alt79.table.as_ref().is_none_or(|x| x.0 != t);
-                self.alt79.next_read = Some(Instant::now() + if t.frozen() { RECHECK_FROZEN } else { RECHECK });
+                // finality does not go back: the same account answered by an RPC that is BEHIND (the role races two) keeps the
+                // latest finalized slot it was seen at (else a lagging answer could un-root an extension and flip the table off)
+                let slot = match &self.alt79.table { Some((pt, ps)) if *pt == t => slot.max(*ps), _ => slot };
+                // changed: the account, or how much of it is usable (an extension that has now been rooted long enough)
+                let changed = self.alt79.table.as_ref().is_none_or(|x| x.0 != t || x.0.active_len(x.1) != t.active_len(slot));
+                // a frozen table IN USE is read again every 10 min; anything else (not frozen, refused, an extension still waiting
+                // for its root margin) every 30 s
+                let settled = t.frozen() && t.active_len(slot) == t.addrs.len();
+                self.alt79.next_read = Some(Instant::now() + if settled { RECHECK_FROZEN } else { RECHECK });
                 self.alt79.table = Some((t.clone(), slot));
                 if !(first || changed) { return; }
-                if !self.alt79_publish() { return; }
+                if !self.alt79_publish() { self.alt79.next_read = Some(Instant::now() + RECHECK); return; }
                 self.alt79.loads += 1;
                 let live = ALT_LIVE.lock().unwrap().clone();
                 let Some(live) = live else { return };

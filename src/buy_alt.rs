@@ -25,8 +25,12 @@
 // The mint, the bonding curve and its two token accounts, our token account of the mint and every holder floor account are per
 // token: they are never in the engine's view of the table, so they always stay static.
 //
-// "ADDED" IS NOT "USABLE": an address is usable in a transaction only from the slot AFTER the one that extended the table with it
-// (`Table::active_len`); a table being deactivated is refused.
+// "ADDED" IS NOT "USABLE" (`Table::active_len`). The runtime's rule is "from the slot AFTER the one that extended the table", but
+// that is not enough to LAND: a block producer resolves a transaction's table against its ROOTED bank (measured on a local agave
+// 4.3.2 validator, ops/guard/rehearsal_v05_localnet.txt: a try sent 3 slots after the extension passes simulation and preflight and
+// is then DROPPED without a trace, `num_dropped_on_parsing_and_sanitization`; the same try lands once the extension's slot is
+// final). So the engine reads the table at FINALIZED commitment and uses an extension only ROOT_MARGIN slots after it (leaders whose
+// own root is a little behind the cluster's). A table being deactivated is refused.
 // =====================================================================================================================
 use crate::build::{Alt, Ix, Meta};
 use crate::tx::Pk;
@@ -116,16 +120,21 @@ impl Table {
     }
     pub fn active(&self) -> bool { self.deactivation_slot == u64::MAX }
     pub fn frozen(&self) -> bool { self.authority.is_none() }
-    /// how many of its addresses a transaction executed in `slot` can load (the runtime's rule: the addresses of an extension are
-    /// usable only AFTER the slot that added them)
+    /// how many of its addresses a try can name, `slot` = the slot of a FINALIZED read of the account: all of them once the last
+    /// extension is ROOT_MARGIN slots behind the finalized slot (block producers resolve the table against their rooted bank: an
+    /// extension that is not rooted there DROPS the transaction silently), else only the ones the table held before it (they are in a
+    /// finalized read: rooted)
     pub fn active_len(&self, slot: u64) -> usize {
-        if slot > self.last_extended_slot { self.addrs.len() } else { (self.last_extended_start as usize).min(self.addrs.len()) }
+        if slot >= self.last_extended_slot.saturating_add(ROOT_MARGIN) { self.addrs.len() } else { (self.last_extended_start as usize).min(self.addrs.len()) }
     }
+    /// the finalized slot from which every address is usable
+    pub fn usable_from(&self) -> u64 { self.last_extended_slot.saturating_add(ROOT_MARGIN) }
     pub fn index_of(&self, k: &Pk) -> Option<usize> { self.addrs.iter().position(|a| a == k) }
 
-    /// THE CHECK before the engine uses the table for `need` in `slot` (the slot its account was read at): active, and every needed
-    /// address in it AND already usable. Err: the refusal's text
+    /// THE CHECK before the engine uses the table for `need`, `slot` = the slot its account was read at (a FINALIZED read): active,
+    /// and every needed address in it AND already usable. Err: the refusal's text
     pub fn check(&self, need: &[Entry], slot: u64) -> Result<(), String> {
+        // (the refusal's text does not name `slot`: the same refusal read again 30 s later is the same text, said once)
         if !self.active() { return Err(format!("the table is DEACTIVATED (since slot {}): it stops resolving and can be closed", self.deactivation_slot)); }
         let live = self.active_len(slot);
         let mut missing: Vec<String> = Vec::new();
@@ -138,7 +147,7 @@ impl Table {
             }
         }
         if !missing.is_empty() { return Err(format!("the table lacks {} of the {} required addresses: {}", missing.len(), need.len(), missing.join(", "))); }
-        if !early.is_empty() { return Err(format!("the table was extended in slot {} (read at slot {slot}): {} usable only from the next slot (the engine reads the table again by itself)", self.last_extended_slot, early.join(", "))); }
+        if !early.is_empty() { return Err(format!("the table was extended in slot {}: {} usable only from finalized slot {} = {ROOT_MARGIN} slots after the extension is final (block producers drop a transaction whose table extension is not rooted; the engine reads the table again by itself)", self.last_extended_slot, early.join(", "), self.usable_from())); }
         Ok(())
     }
 }
@@ -207,7 +216,7 @@ pub fn create_ix(authority: Pk, payer: Pk, recent_slot: u64) -> (Ix, Pk) {
     data.push(bump);
     (Ix { program: alt_program(), accounts: vec![m(table, false, true), m(authority, true, false), m(payer, true, true), m(*pda::SYSTEM_PROGRAM, false, false)], data }, table)
 }
-/// ExtendLookupTable (instruction 2): the new addresses are usable from the NEXT slot. accounts: the table (w), the authority (s),
+/// ExtendLookupTable (instruction 2): the new addresses resolve from the next slot, but LAND only once that slot is rooted (`ROOT_MARGIN`). accounts: the table (w), the authority (s),
 /// the payer (s, w), the System program
 pub fn extend_ix(table: Pk, authority: Pk, payer: Pk, addrs: &[Pk]) -> Ix {
     let mut data = 2u32.to_le_bytes().to_vec();
@@ -222,6 +231,9 @@ pub fn freeze_ix(table: Pk, authority: Pk) -> Ix {
 }
 /// the most addresses one extend instruction carries next to a create in one 1,232-byte transaction (payer = authority)
 pub const EXTEND_MAX: usize = 20;
+/// slots between a table extension and its use, counted on FINALIZED slots (the extension must be rooted on the block producer: see
+/// the head of this file; 32 slots = about 13 s more than the cluster's own finality)
+pub const ROOT_MARGIN: u64 = 32;
 
 #[cfg(test)]
 mod tests {
@@ -275,14 +287,20 @@ mod tests {
         assert!(Table::parse(key, &k(1), &account(u64::MAX, 0, 0, None, &addrs)).unwrap_err().contains("not the address lookup table program"));
         assert!(Table::parse(key, &prog, &[0u8; 57]).is_err());
         assert!(Table::parse(key, &prog, &[0u8; 56]).unwrap_err().contains("state 0"));
-        // the slot rule: read in the slot of its extension nothing is usable yet; one slot later all of it
+        // the slot rule (finalized slots): nothing of an extension is usable until it is ROOT_MARGIN slots behind the finalized
+        // slot of the read; from then on all of it
         let need = required(&user);
-        assert!(t.check(&need, 1000).unwrap_err().contains("usable only from the next slot"));
-        assert_eq!((t.active_len(1000), t.active_len(1001)), (0, 12));
-        t.check(&need, 1001).unwrap();
-        // an older part stays usable while a later extension is still in its slot
+        assert_eq!(ROOT_MARGIN, 32);
+        for early in [1000, 1001, 1031] {
+            let e = t.check(&need, early).unwrap_err();
+            assert!(e.contains("usable only from finalized slot 1032") && e.contains("extended in slot 1000"), "{e}");
+            assert_eq!(t.active_len(early), 0);
+        }
+        assert_eq!((t.active_len(1032), t.usable_from()), (12, 1032));
+        t.check(&need, 1032).unwrap();
+        // an older part stays usable while a later extension is not rooted long enough
         let t2 = Table::parse(key, &prog, &account(u64::MAX, 2000, 10, Some(k(9)), &addrs)).unwrap();
-        assert_eq!(t2.active_len(2000), 10);
+        assert_eq!((t2.active_len(2000), t2.active_len(2031), t2.active_len(2032)), (10, 10, 12));
         t2.check(&need, 2000).unwrap();
         // deactivated; an address missing
         let td = Table::parse(key, &prog, &account(1500, 1000, 0, Some(k(9)), &addrs)).unwrap();
@@ -292,16 +310,16 @@ mod tests {
         assert!(e.contains("lacks 1 of the 8") && e.contains("pump global"), "{e}");
         assert!(tm.frozen());
         // THE VIEW: the 8 required + the System program + the allowlist given; one buyback view per other address
-        let v = View::new(&t, &user, &[k(0x77)], 1001).unwrap();
+        let v = View::new(&t, &user, &[k(0x77)], 1032).unwrap();
         assert_eq!(v.base.index.len(), 10);
         assert_eq!(v.with_bb.len(), 2, "the default buyback recipient and the one given");
         assert_eq!(v.for_buyback(&k(0x78)).index.len(), 11);
         assert_eq!(v.for_buyback(&k(0x99)).index.len(), 10, "a recipient the table does not hold: the base view");
         for (a, _, i) in &v.taken { assert_eq!(t.addrs[*i as usize], *a); }
         // no allowlist in force: it is not taken even though the table holds it (it becomes one more 'buyback' view nobody asks for)
-        let v2 = View::new(&t, &user, &[], 1001).unwrap();
+        let v2 = View::new(&t, &user, &[], 1032).unwrap();
         assert_eq!((v2.base.index.len(), v2.with_bb.len()), (9, 3));
-        // a table extended this slot with the optional part: only the usable part is in the view
+        // a table just extended with the optional part: only the usable part is in the view
         let v3 = View::new(&t2, &user, &[k(0x77)], 2000).unwrap();
         assert_eq!((v3.base.index.len(), v3.with_bb.len()), (10, 0));
     }
