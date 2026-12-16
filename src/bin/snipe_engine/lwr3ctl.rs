@@ -488,7 +488,8 @@ fn lwr3_f32j(v: f32) -> serde_json::Value { if v.is_finite() { v.to_string().par
 
 /// ONE EXECUTED OK TX into the book (its creates first: the caller), its picks -> the live checks / the send / the records. Returns the
 /// mints LWR3 would fire on in this tx (LR1 never fires on them in this tx)
-pub(super) fn on_tx(l: &mut Lwr3, lw: &lwr3::LwTx, cx: &super::lr1ctl::TrigCx, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>, log: &DipLog) -> Vec<Pk> {
+/// dip80: `rt` = the reactive twin test (rtwin.rs): after LWR3's own decision on a pick, its twins (nothing while the test is off)
+pub(super) fn on_tx(l: &mut Lwr3, lw: &lwr3::LwTx, cx: &super::lr1ctl::TrigCx, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>, log: &DipLog, rt: &mut super::rtwin::Rtwin) -> Vec<Pk> {
     let mut trigs = std::mem::take(&mut l.trigs);
     trigs.clear();
     let t = cx.a.t_rx as f64 / 1e9;
@@ -505,7 +506,7 @@ pub(super) fn on_tx(l: &mut Lwr3, lw: &lwr3::LwTx, cx: &super::lr1ctl::TrigCx, o
         }
         l.n_sel += 1;
         if !tr.accepted { l.n_gap += 1; }
-        if on_pick(l, tr, cx, open, pend, log) { won.push(tr.mint); }
+        if on_pick(l, tr, cx, open, pend, log, rt) { won.push(tr.mint); }
     }
     l.trigs = trigs;
     won
@@ -513,7 +514,7 @@ pub(super) fn on_tx(l: &mut Lwr3, lw: &lwr3::LwTx, cx: &super::lr1ctl::TrigCx, o
 
 /// one PICK (score >= theta; `accepted` false = within the gap): the live checks on the real state, the send (probe / live), the record.
 /// true: a would-fire (LR1 stands down on this trade)
-fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>, log: &DipLog) -> bool {
+fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut HashMap<Pk, LivePos>, pend: &mut Vec<Pend>, log: &DipLog, rt: &mut super::rtwin::Rtwin) -> bool {
     use super::lr1ctl::{live_why, min_out, send_kind, Chk};
     let t_d0 = arbx::feeds::clock::now_ns();
     let tid = l.next_id();
@@ -553,5 +554,14 @@ fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut
         "min_out": if l.mode.sends() || l.mode == Mode::Log { Some(mo) } else { None }, "leader": meta.leader, "client": meta.client, "route": meta.route,
         "feat_score_us": tr.ns as f64 / 1e3, "dec_us": (now as i64 - cx.a.t_rx as i64) as f64 / 1e3, "model": l.model.as_ref().map(|m| m.id.clone()),
         "wallets": l.book.led.as_ref().map(|w| w.id.clone()), "ledger_day": l.book.led.as_ref().map(|w| w.day), "x": tr.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()}));
+    // dip80: the reactive twin test on this pick (its own wallet, gate and records; nothing while it is off). The trading wallet's state on
+    // the token (a position LWR3 just opened, a pre-send arm's) keeps the twins off it
+    if rt.on() {
+        let base = super::rtwinctl::Gate { accepted: tr.accepted, launch: chk.launch, skip_client: chk.skip_client, no_fire: chk.no_fire, paused: chk.paused,
+            blocklisted: chk.blocklisted, main_on_token: if open.contains_key(&mint) { Some("main_open") } else { chk.blocks.or(chk.more) }, can_fire: cx.env.is_some(),
+            ..Default::default() };
+        super::rtwin::on_pick(rt, super::rtwin::PickCx { lwr3_id: tid, mint, launch, trig_user: tr.user, trig_sol: tr.sol, vsol: tr.vsol, vtok: tr.vtok, fbps: tr.fbps,
+            cbps: tr.cbps, base, cx }, pend, log);
+    }
     would
 }

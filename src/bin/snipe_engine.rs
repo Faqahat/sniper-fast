@@ -1891,11 +1891,24 @@ async fn run(probe: &Probe, key: SigningKey, user: Pk, rpc: Arc<rpc::Rpc>, warm_
     if let Some(p) = PRIMARY_URL.get() { xrpc::init(p, FALLBACK_URL.get().map(|s| s.as_str())); xrpc::start_monitor(); }
     // ---- NONCE tools (--create-nonces N --nonce-out FILE / --close-nonces FILE; only --live sends): the keystore was
     // unlocked as for a run; no send path, no feed
+    // dip80 --nonce-wallet FILE: the same tools for ANOTHER wallet (the reactive twin test's own: a solana-keygen JSON keypair, mode 0600, never
+    // the trading wallet): its accounts at create_with_seed(that wallet, "dip-nonce-<i>"), authority = that wallet, it pays fees and rent.
+    // Without the flag: the keystore's wallet, as before
+    let (nkey, nuser) = match arg("--nonce-wallet").filter(|_| has("--create-nonces") || arg("--close-nonces").is_some()) {
+        Some(f) => {
+            let k = dipmode::rtwin_keypair_file(&f).with_context(|| format!("--nonce-wallet {f}"))?;
+            let u: Pk = k.verifying_key().to_bytes();
+            if u == user { bail!("--nonce-wallet {f} is the trading wallet {}: the twin test needs its own", b58(&u)); }
+            eprintln!("NONCE TOOLS for the wallet in {f}: {} (not the keystore's {})", b58(&u), b58(&user));
+            (k, u)
+        }
+        None => (key.clone(), user),
+    };
     if has("--create-nonces") {
         let out = arg("--nonce-out").context("--create-nonces N needs --nonce-out FILE (the accounts file the engine then reads with --nonce-accounts)")?;
-        return noncefan::create(&key, user, &rpc, arg_u64("--create-nonces", 0), &out, live).await;
+        return noncefan::create(&nkey, nuser, &rpc, arg_u64("--create-nonces", 0), &out, live).await;
     }
-    if let Some(f) = arg("--close-nonces") { return noncefan::close(&key, user, &rpc, &f, live).await; }
+    if let Some(f) = arg("--close-nonces") { return noncefan::close(&nkey, nuser, &rpc, &f, live).await; }
     // ALT cache: the known launchpad tables + --alt-cache-file + --alt-preload, before any feed starts
     altc::init(rpc.clone()).await;
     // M-3 (audit 3): --buy-max-slot-delta N: the on-chain slot deadline, verified by simulation now or no start (fail closed)
@@ -6567,9 +6580,12 @@ mod fastfire {
     use std::sync::atomic::AtomicU64;
     use std::sync::{Mutex, OnceLock};
 
+    /// dip80: Clone (every connection is an Arc): the reactive twin test's second Fast shares them (twin_fast)
+    #[derive(Clone)]
     pub enum Kind { Http { conn: Arc<FastConn>, json: bool }, Udp, Jito, JitoH2 { conn: Arc<FastH2>, jito: Arc<send::jito::Jito> }, Slow }
     /// jito-h2 fires: tag -> tx signature (the result stream joins bundles by signature)
     static TAGSIG: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
+    #[derive(Clone)]
     pub struct Fp { pub path: Arc<send::Path>, pub kind: Kind }
 
     pub struct Fast {
@@ -6579,7 +6595,9 @@ mod fastfire {
         pub fps: Vec<Fp>,
         templates: Mutex<HashMap<Vec<u64>, Option<Arc<Template>>>>,
         /// NONCE (--nonce-fanout): the durable-nonce variants' templates, per (tip amount or none, spend)
-        ntemplates: Mutex<HashMap<(Option<u64>, u64, Option<u64>), Option<Arc<Template>>>>,
+        /// dip80: + the CU limit override in force (cu_lim_ovr; None in every nonce prepare before dip80: a reactive send profile buy never
+        /// takes a nonce), so the twin test's own CU limit never meets a template compiled under another
+        ntemplates: Mutex<HashMap<(Option<u64>, u64, Option<u64>, Option<u32>), Option<Arc<Template>>>>,
         handle: tokio::runtime::Handle,
         pub junk: bool,
         verify: bool,
@@ -6786,6 +6804,19 @@ mod fastfire {
         Ok(())
     }
 
+    impl Fast {
+        /// dip80 (the reactive twin test, rtwin.rs): the SAME send paths (their connections, [[send]] rate budgets, the ack thread) signing for
+        /// ANOTHER wallet (the test's own probe wallet): its own templates (compiled for that wallet), its own prep ids (from 2^48: never a
+        /// main buy's ack tag, never the pre-send tag bit 2^62), no presigner, no --fast-verify trace. The main Fast is untouched
+        pub fn twin_fast(&self, key: &SigningKey, user: Pk) -> Fast {
+            Fast { key: key.clone(), user, main: self.main.clone(), fps: self.fps.clone(), templates: Mutex::new(HashMap::new()), ntemplates: Mutex::new(HashMap::new()),
+                handle: self.handle.clone(), junk: self.junk, verify: false, trace: None, next_id: AtomicU64::new(1 << 48), verified: AtomicU64::new(0),
+                mismatched: AtomicU64::new(0), presign: None, fast_derive: self.fast_derive }
+        }
+        /// dip80: the wallet this Fast signs for
+        pub fn user_pk(&self) -> Pk { self.user }
+    }
+
     /// dip76 tests: a FAST path with no connection (every path the async kind; nothing can be written: the tests only prepare and sign)
     #[cfg(test)]
     pub fn for_test(key: &SigningKey, user: Pk, paths: &[Arc<send::Path>]) -> Fast {
@@ -6956,7 +6987,7 @@ mod fastfire {
         /// NONCE: the template of a variant shape (tip amount or none, spend), built once (None: no template, full compile)
         fn ntemplate(&self, tip: Option<u64>, spend: u64) -> Option<Arc<Template>> {
             // dip62s: the CU price override in force (None: dip62r's shapes)
-            let k = (tip, spend, cu_ovr());
+            let k = (tip, spend, cu_ovr(), cu_lim_ovr());
             if let Some(t) = self.ntemplates.lock().unwrap().get(&k) { return t.clone(); }
             let t = make_nonce_template(self.user, tip, spend, SLOT_GUARD.get().map(|g| g.0))
                 .map_err(|e| eprintln!("FAST: no nonce template for tip {tip:?} + spend {spend}: {e} (full compile for this shape)")).ok().map(Arc::new);
@@ -7985,7 +8016,7 @@ mod noncefan {
     }
 
     /// the raw account values of `keys` (getMultipleAccounts, base64, confirmed; both RPCs raced): (context slot, values)
-    async fn read_raw(rpc: &rpc::Rpc, keys: &[Pk]) -> Result<(u64, Vec<serde_json::Value>)> {
+    pub async fn read_raw(rpc: &rpc::Rpc, keys: &[Pk]) -> Result<(u64, Vec<serde_json::Value>)> {
         let ks: Vec<String> = keys.iter().map(b58).collect();
         let v = call2(rpc, "getMultipleAccounts", serde_json::json!([ks, { "encoding": "base64", "commitment": "confirmed" }])).await?;
         let vals = v["value"].as_array().context("getMultipleAccounts: no value")?.clone();
@@ -8034,7 +8065,7 @@ mod noncefan {
     }
 
     /// the reads of the FIRED accounts (one getMultipleAccounts per tick); an account comes back only on a successful read
-    fn start_refresher(pool: Arc<Pool>, rpc: Arc<rpc::Rpc>, user: Pk, stop: Arc<AtomicBool>) {
+    pub fn start_refresher(pool: Arc<Pool>, rpc: Arc<rpc::Rpc>, user: Pk, stop: Arc<AtomicBool>) {
         tokio::spawn(async move {
             let (mut tick, mut errs, mut last_err): (u64, u64, Option<Instant>) = (0, 0, None);
             while !stop.load(Ordering::Relaxed) {

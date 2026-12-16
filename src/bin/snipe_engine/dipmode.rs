@@ -46,6 +46,19 @@ pub use lr1ctl::rz_hook as lr1_rz_hook;
 #[path = "lwr3ctl.rs"]
 mod lwr3ctl;
 pub use lwr3ctl::rz_hook as lwr3_rz_hook;
+// dip80 THE REACTIVE LWR3 TWIN LANDING TEST (owner OK 16 Dec 2026): its hot keys / pure rules (rtwinctl.rs) and its engine side (rtwin.rs: the
+// test's own wallet, two real twins per accepted LWR3 pick, their landings and sells). Nothing of it runs while no "rtwin*" key is in the
+// ledger control file
+#[path = "rtwinctl.rs"]
+mod rtwinctl;
+#[path = "rtwin.rs"]
+mod rtwin;
+/// dip80 (--nonce-wallet FILE, the nonce tools for the twin test's wallet): the solana-keygen JSON keypair of a file only its owner can read
+pub fn rtwin_keypair_file(path: &str) -> Result<SigningKey> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path)?.permissions().mode();
+    rtwin::parse_keypair(&std::fs::read(path)?, Some(mode)).map_err(|e| anyhow::anyhow!(e))
+}
 // dip63: the send profile keys ("send_profiles", "send_<arm>", "send_<arm>_ab") and the snapshot the senders will read (part 1: none does)
 #[path = "sendctl.rs"]
 pub mod sendctl;
@@ -133,7 +146,9 @@ fn with_var(mut j: serde_json::Value, var: Option<serde_json::Value>) -> serde_j
 
 enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg),
     /// dip76: a paired twin's land poll (its LR1 id)
-    TwinLand(u64, Landed) }
+    TwinLand(u64, Landed),
+    /// dip80: the reactive twin test's land polls / sells / wallet load / balance reads (routed by the event loop to rtwin, never on_msg)
+    Rt(rtwin::RtMsg) }
 
 const TXC: f64 = 0.0008;    // the replay's per-tx cost (value math for TP / SL, as the study)
 /// dip15: the run ends this long after the pre-send stop even if its bookkeeping never goes idle (AMS run 17, 10-25: 9 attempts
@@ -638,6 +653,10 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     let mut lwr3 = lwr3ctl::Lwr3::new(live && fast.is_some(), cap_lamports, pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()));
     lwr3_emit(lwr3.check(true), &log);
     let mut lwr3_warm: Option<(u64, Option<u64>)> = None;
+    // dip80: the reactive twin test's hot keys (the same control file; nothing runs until an "rtwin*" key is in it). The first read now (a
+    // "live" in the file now is HELD at log); live only in a run that sends
+    let mut rtwin = rtwin::Rtwin::new(live && fast.is_some(), cap_lamports, user, pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()));
+    rtwin::emit(rtwin.c.check(true), &log);
     // dip63: the send profile keys (the same control file) and the profile file; the lanes = this run's [[send]] entries (enabled in the
     // TOML and built). Part 1: the snapshot is published but no sender reads it (every arm on its dip62s path); nothing without the file
     let mut sendc = sendctl::SendCtl::new(pslive.as_ref().and_then(|p| p.cfg.ledger_ctl.clone()),
@@ -678,7 +697,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             let _ = DIP_STOP_WHY.set(why);
         }
         // PRE-SEND LIVE: its positions finish their exit and its attempts resolve before the run ends
-        if stopping && open.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) {
+        // dip80: an open twin pair finishes its sell first (none while the test is off)
+        if stopping && open.is_empty() && rtwin.pairs.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) {
             if let Some(p) = pslive.as_ref().filter(|p| !p.idle()) {
                 eprintln!("  PRESEND LIVE: run end {} s after the stop with state left: {} (finish() resolves the attempts as unseen)", PS_END_GRACE.as_secs(), p.not_idle_why());
             }
@@ -750,6 +770,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         }
         // dip63: the send keys and the profile file (every ~10 s on their mtimes; nothing without the control file)
         if sendc.ctl.is_some() { send_emit(sendc.check(false), &log); }
+        // dip80: the twin test's keys (every ~10 s), its wallet load, balance reads, exits and closes (nothing without an "rtwin*" key)
+        if rtwin.c.ctl.is_some() { rtwin::emit(rtwin.tick(slot_now, rpc, path, &mtx, &log), &log); }
         let wait = pslive.as_ref().and_then(|p| p.next_exit_in()).map_or(Duration::from_millis(500), |d| d.min(Duration::from_millis(500)));
         let ev = if busy {
             // B2 (--dip-busy-poll): the positions' messages first, then the feed channel (spun 1 ms at a time; 500 ms quiet = the timeout)
@@ -764,11 +786,13 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 }
             }
             if let Some(m) = msg {
-                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } } m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3) }
+                match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
+                    Msg::Rt(m) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
+                    m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3) }
                 continue;
             }
             if closed {
-                if open.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) { break; }
+                if open.is_empty() && rtwin.pairs.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) { break; }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
             match got {
@@ -783,6 +807,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             m = mrx.recv() => {
                 match m {
                     Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
+                    Some(Msg::Rt(m)) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
                     Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3),
                     None => {}
                 }
@@ -792,7 +817,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 Ok(Some(e)) => e,
                 // every feed died: never leave a position behind; the wall-clock backstop in time_exits sells it
                 Ok(None) => {
-                    if open.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) { break; }
+                    if open.is_empty() && rtwin.pairs.is_empty() && pslive.as_ref().is_none_or(|p| p.can_end(PS_END_GRACE)) { break; }
                     tokio::time::sleep(Duration::from_millis(200)).await;
                     time_exits(&mut open, slot_now, hold, &log, &key_arc, user, rpc, path, &mtx);
                     if let Some(p) = pslive.as_mut() { p.reactive_open(open.len()); p.tick(slot_now, Some(&first_seen)); }
@@ -815,7 +840,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 // dip62r: the regular key's part ("" until a regular key was in the control file)
                 // dip62s: the LR1 part ("" until an LR1 key was in the control file)
                 // dip63: the send profiles' part ("" until a send key / a profile file with profiles)
-                format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()) + &lwr3.line(), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
+                format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()) + &lwr3.line() + &rtwin.line(), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
             let cutoff = Duration::from_secs_f64(max_age_s + 300.0);
             toks.retain(|m, t| t.t_created.elapsed() < cutoff || open.contains_key(m));
             if m2.is_some() { m2toks.retain(|m, _| toks.contains_key(m)); }
@@ -906,6 +931,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         }
         // dip76: a paired twin landed (it always fails): its block index -> its lr1_probe record (lr1_pair off: one empty-map test)
         if a.executed == Some(false) && a.exec.is_none() && lr1.pairs.any() { lr1_twin_exec(&mut lr1, &a, &mut own_idx, clock2, &log); }
+        // dip80: a twin of the test failed on chain (its block index / fee / error from the side channel; one empty-map test while off)
+        if a.executed == Some(false) && rtwin.watching(&a.tx.sig) { rtwin.on_failed(&a.tx.sig, a.slot, &log); }
         // PRE-SEND LIVE: our failed attempts (no pump event, so no ExecInfo) and the feed's slot for the sender
         if let Some(p) = pslive.as_mut() { p.on_arrival(&a, slot_now); }
         // SHRED FIRE (dip14): an executed arrival confirms its tx (no longer pending on its tokens); a shred arrival is classified once
@@ -964,7 +991,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                     let fenv = fast.filter(|_| live).map(|f| FireEnv { f, npool, defer, wclock, first_seen: &first_seen, feed_names: &feed_names, held: &held, log: &log, rpc, mtx: &mtx, user });
                     let cx = lr1ctl::TrigCx { a: &a, idx: x.index, j: 0, sig: &sig, fbps: 0, cbps: 0, toks: &toks, near: near.as_ref(), skip_clients: skip_clients.as_deref(),
                         max_inflight, pslive: pslive.as_ref(), allow_holder, path, t_loop, env: fenv.as_ref() };
-                    lwr3ctl::on_tx(&mut lwr3, &lw, &cx, &mut open, &mut pend, &log)
+                    lwr3ctl::on_tx(&mut lwr3, &lw, &cx, &mut open, &mut pend, &log, &mut rtwin)
                 }
                 None => { if !x.trades.is_empty() { lwr3.tx_missing += 1; } Vec::new() }
             }
@@ -978,6 +1005,10 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             // PRE-SEND SHADOW: the dip counters before this trade (what the reactive bot did on it goes into the shadow's records)
             if presend.is_some() { ps_marks.push([n_dumps, n_env, n_picks, n_fired, m2st.picks]); }
             let user_s = b58(&e.user);
+            // dip80: the tape of a token with an open twin pair (one empty-map test while none is open); the twin test wallet's trades (a
+            // twin's buy / a pair's sell; one Option test while it is not loaded)
+            if !rtwin.pairs.is_empty() { rtwin.tape(&a.tx.sig, &e.mint, a.slot, x.index, j, &e.user, e.buy, e.sol, e.tok, a.t_rx, &log); }
+            if rtwin.user().is_some_and(|u| u == e.user) { rtwin.on_trade(&a.tx.sig, &e.mint, e.buy, a.slot, x.index, a.t_rx, e.tok, e.sol, x.fee, &log); }
             // our own trades: buy landed / sell landed
             if e.user == user {
                 if let Some(p) = open.get_mut(&e.mint) {
@@ -1382,6 +1413,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     if let Some(j) = lr1.json() { re["lr1"] = j; eprintln!("=== DIP{}", lr1.line()); }
     // dip77: LWR3's part (only once an "lwr3*" key was in the control file)
     if let Some(j) = lwr3.json() { re["dip77_lwr3"] = j; eprintln!("=== DIP{}", lwr3.line()); }
+    // dip80: the twin test's part (only once an "rtwin*" key was in the control file)
+    if let Some(j) = rtwin.json() { re["dip80_rtwin"] = j; eprintln!("=== DIP{}", rtwin.line()); }
     // dip63 (only once a send key was in the control file or the profile file had profiles)
     if let Some(j) = sendc.json() { re["send_profiles"] = j; eprintln!("=== DIP{}", sendc.line()); }
     if PL_ON.load(Ordering::Relaxed) { re["profit_lock"] = serde_json::json!({"peak": PL_PEAK.load(Ordering::Relaxed), "floor": PL_FLOOR.load(Ordering::Relaxed)}); }
@@ -2151,6 +2184,8 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
         Msg::Ps(_) => {}
         // dip76: a paired twin's land poll
         Msg::TwinLand(id, l) => lr1_twin_land(lr1, id, l, log),
+        // dip80: routed by the event loop to the twin test (never here)
+        Msg::Rt(_) => {}
         Msg::Land(mint, l) => {
             let Some(p) = open.get_mut(&mint) else { return };
             log.w(serde_json::json!({"ev": "land_poll", "mint": b58(&mint), "sig": l.sig, "ok": l.ok, "land_slot": l.land_slot, "via": l.via, "err": l.err}));
@@ -3008,3 +3043,8 @@ mod dip76_tests;
 #[cfg(test)]
 #[path = "dip77_lwr3_tests.rs"]
 mod dip77_lwr3_tests;
+// dip80 (12-16): the reactive LWR3 twin landing test: its keys, pure rules, the twins' bytes, a pair's life (dip80_rtwin_tests.rs); the golden
+// (every rtwin key in the control file = the dip63 digest) is dip80_golden_tests.rs, a child of pslive beside dip77's
+#[cfg(test)]
+#[path = "dip80_rtwin_tests.rs"]
+mod dip80_rtwin_tests;

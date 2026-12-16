@@ -357,13 +357,18 @@ pub struct OwnFail { pub slot: u64, pub index: u64, pub fee: u64, pub err: Strin
 type OwnFailMap = (rustc_hash::FxHashMap<[u8; 64], OwnFail>, std::collections::VecDeque<[u8; 64]>);
 static OWN_FAIL: std::sync::LazyLock<std::sync::Mutex<OwnFailMap>> = std::sync::LazyLock::new(Default::default);
 pub const OWN_FAIL_MAX: usize = 20_000;
+/// dip80: a SECOND watched payer (the reactive twin test's probe wallet; unset = dip79: one OnceLock read more per failed tx)
+pub static OWN_FAIL_PAYER2: std::sync::OnceLock<Pk> = std::sync::OnceLock::new();
 /// start recording the failed executed transactions paid by `payer`
 pub fn own_fail_watch(payer: Pk) { let _ = OWN_FAIL_PAYER.set(payer); }
-/// a failed executed transaction (the executed feed's thread): recorded when its fee payer is the watched wallet
+/// dip80: also record the failed executed transactions paid by `payer` (the twin test's wallet; the first one set stays for the process)
+pub fn own_fail_watch2(payer: Pk) { let _ = OWN_FAIL_PAYER2.set(payer); }
+/// a failed executed transaction (the executed feed's thread): recorded when its fee payer is the watched wallet (dip80: or the second)
 #[inline]
 pub fn own_fail_note(sig: &[u8], payer: Option<&[u8]>, slot: u64, index: u64, fee: u64, err: &[u8]) {
-    let Some(p) = OWN_FAIL_PAYER.get() else { return };
-    if payer != Some(&p[..]) { return; }
+    let (p1, p2) = (OWN_FAIL_PAYER.get(), OWN_FAIL_PAYER2.get());
+    if p1.is_none() && p2.is_none() { return; }
+    if !(p1.is_some_and(|p| payer == Some(&p[..])) || p2.is_some_and(|p| payer == Some(&p[..]))) { return; }
     let Ok(s) = <[u8; 64]>::try_from(sig) else { return };
     let e = rec::tx_error(err);
     let mut g = OWN_FAIL.lock().unwrap_or_else(|e| e.into_inner());
