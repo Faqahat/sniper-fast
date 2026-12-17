@@ -1,0 +1,2 @@
+LC1 (key "lc1"): LOG · since 2:33:27 PM (control file) · changes: 2:33 PM REFUSED (held (start)), stays log, 2:33 PM off -> log, 2:33 PM log -> catch, 2:33 PM catch -> probe, 2:33 PM probe -> log, 2:33 PM REFUSED (held (max_fills)), stays log
+LC1_LEADERS (key "lc1_leaders"): /ROOT/DIP/LC1_LEADERS_SEAT40.JSON · since 2:33:20 PM (control file) · changes: 2:33 PM /root/dip/lc1_leaders.json -> /root/dip/lc1_leaders_seat40.json

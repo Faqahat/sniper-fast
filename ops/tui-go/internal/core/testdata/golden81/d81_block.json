@@ -1,0 +1,85 @@
+{
+ "mode": "log",
+ "held": "max_fills",
+ "stop": "max_fills (1 fills >= 1)",
+ "warn": "only 41% of the last 500 landed tries landed in their TARGET slot",
+ "armed_now": 0,
+ "creates": 2,
+ "armed": 1,
+ "not_armed": {
+  "dev_sol": 1
+ },
+ "tries": 7,
+ "landed": 6,
+ "unseen": 1,
+ "on_target": 4,
+ "early": 1,
+ "late": 1,
+ "catch_tries": 5,
+ "live_tries": 2,
+ "results": {
+  "6042": 1,
+  "g1_no_holder": 4,
+  "ok": 1,
+  "unseen": 1
+ },
+ "lanes": {
+  "astralane-ps": {
+   "tries": 1,
+   "landed": 0,
+   "unseen": 1,
+   "on_target": 0,
+   "early": 0,
+   "late": 0
+  },
+  "flashblock-ps": {
+   "tries": 4,
+   "landed": 4,
+   "unseen": 0,
+   "on_target": 2,
+   "early": 1,
+   "late": 1
+  },
+  "speedlanding-ps": {
+   "tries": 2,
+   "landed": 2,
+   "unseen": 0,
+   "on_target": 2,
+   "early": 0,
+   "late": 0
+  }
+ },
+ "rate_drops": 15,
+ "events": 4,
+ "events_armed": 3,
+ "caught": 2,
+ "miss": {
+  "all_before": 1,
+  "not_armed": 1
+ },
+ "seat_hist": [
+  0,
+  1,
+  1,
+  0,
+  0
+ ],
+ "seat_known": 2,
+ "tries_before": 2,
+ "tries_after": 2,
+ "fills": 1,
+ "fill_seat_hist": [
+  0,
+  1,
+  0,
+  0,
+  0
+ ],
+ "closed": 1,
+ "wins": 1,
+ "realized_sol": 0.035,
+ "fees_failed": 5000,
+ "fees_catch": 20000,
+ "refused": 1,
+ "impossible_fills": 0
+}

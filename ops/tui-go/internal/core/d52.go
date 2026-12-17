@@ -43,6 +43,8 @@ func laneKind(k string) string {
 		return "SCH"
 	case "mc2": // dip78: MC2's live fills are never T2's in these tables
 		return "MC2"
+	case "lc1": // dip81: nor LC1's
+		return "LC1"
 	}
 	return "T2"
 }
@@ -564,6 +566,7 @@ type D52Acc struct {
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
+	d81      *d81Acc           // dip81: LC1's lc1_* records (nil: none)
 	d69      *d69Acc           // dip69: SCH's sch_* / presend_sch_* records, its lines and kind "sch" records (nil: none)
 	do       *d62O             // dip62m..o: the shadow arms SP / DX / HM (nil: none)
 	d63      *d63Acc           // dip63: SEND PROFILES, PF1, the PD7 variants' exit keys (nil: none of their lines / records)
@@ -728,6 +731,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d79Feed(ev, line) { // dip79 (d79.go): crowdexit2_live, buy_alt_table (consumed); crowdexit2 / alt fields of tries / landings / fills (looked at)
+		return
+	}
+	if D != nil && D.d81Feed(ev, line) { // dip81 (d81.go): LC1's lc1_* records (consumed); its ledger-mode records (looked at)
 		return
 	}
 	if D != nil && D.d80Feed(ev, line) { // dip80 (d80.go): the twin test's rtwin_* records (consumed); its ledger-mode records (looked at)
@@ -925,6 +931,9 @@ func (D *D52Acc) ledgerMode(line []byte) {
 		if dk == "dip69" { // dip69 SCH: {"sch": {"sch": mode, "sch_size": ..}} (d69sch.go; taken out of m)
 			D.ctlNested(t, dk, "sch", m, was[dk])
 		}
+		if dk == "dip81" { // dip81 LC1: {"lc1": {"lc1": mode, "lc1_k": ..}} (d81.go; taken out of m)
+			D.ctlNested(t, dk, "lc1", m, was[dk])
+		}
 		if dk == "dip78" { // dip78 MC2: {"mc2": {"mc2": mode, "mc2_size": ..}} (d78mc2.go; taken out of m)
 			D.ctlNested(t, dk, "mc2", m, was[dk])
 		}
@@ -1000,6 +1009,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d78mc2End(o) // dip78 MC2
 	D.d79End(o)    // dip79 CROWDEXIT2 / the buy table
 	D.d80End(o)    // dip80 the twin test
+	D.d81End(o)    // dip81 LC1
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1571,6 +1581,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD78MC2())   // dip78
 	add(D.secD79())      // dip79
 	add(D.secD80())      // dip80
+	add(D.secD81())      // dip81
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
 	add(D.secLanes())

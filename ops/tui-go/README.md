@@ -1,5 +1,23 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip81 (12-18): dipmon-go-73
+
+Additive on `dipmon-go-72`; a journal without `lc1_*` records / an `lc1` key gives the same output as before (`TestD81Absent`). Code:
+`internal/core/d81.go` (fed from `D52Acc.feed`), tests `internal/core/d81_test.go` + `testdata/golden81`.
+
+- **LC1 block** (after TWIN TEST; JSON section `d81`): the mode (held / the STOPPED ITSELF banner / the on-target WARNING), armed now,
+  armed of creates and why not, the lists; tries resolved / landed / unseen and ON TARGET / early / late (overall and per lane: the try's
+  landing slot against its target slot), rate drops, the results; the lanes the engine saw a catch try land on; leader events, armed +
+  sending, CAUGHT %, tries landed before / after the leader in his slot, the miss reasons; **THE SEAT** histogram 0 / 1 / 2 / 3 / 4+
+  (`trades_behind` of the first try landed after the leader, in every sending mode) and the seat 0-1 share (the go / no-go line); fills
+  (their seats), closed, wins, realized, failed-try fees, catch fees, the leader-exit counts; the budgets left (the engine's `lc1_state`).
+- **CONTROL STATE**: `LC1 (key "lc1")` and every `lc1_*` key with its changes and refusals (`presend_live_ledger_mode` `dip81`).
+- **P&L BY ARM KIND**: the `LC1` row comes from the generic kind split (`"kind":"lc1"` on tries / fills / realized); `laneKind("lc1")` =
+  `LC1` (an LC1 fill is never a T2 fill in the older tables).
+- **RUN P&L**: a landed CATCH try's fee (`lc1_try` with `"catch":true`) is added to the run's failed-try fees and to the LC1 row
+  (`Model.jLC1Try`): catch tries have no `presend_attempt_land` record (the engine keeps them in LC1's own book), but their fee is SOL the
+  wallet paid. A probe / live try's failed fee is counted once, from its `presend_attempt_land` record, as every arm's.
+
 ## dip80 (12-16): dipmon-go-72
 
 - **TWIN TEST** (`d80.go`; absent without an rtwin record / key: an older journal's output unchanged). The reactive LWR3 twin landing

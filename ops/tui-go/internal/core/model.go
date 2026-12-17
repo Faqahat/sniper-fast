@@ -786,6 +786,9 @@ func (M *Model) feedOne(line, ev []byte) {
 	case "presend_attempt_land":
 		M.jAttemptLand(line)
 		return
+	case "lc1_try": // dip81: a landed catch try's fee is in the run's failed-try fees (RUN P&L)
+		M.jLC1Try(line)
+		return
 	case "pick":
 		M.jcur().Picks++
 		return
