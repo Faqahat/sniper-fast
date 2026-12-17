@@ -24,6 +24,12 @@ pub fn offline(a: &crate::Args) -> Result<()> {
     let cfg = TapeCfg { tapes: a.kestrel_tapes.clone(), ex: a.kestrel_ex.clone(), bfb: a.kestrel_bfb.clone(), until_run: a.kestrel_until_run.clone(),
         model: Some(a.kestrel_model.clone()).filter(|p| std::path::Path::new(p).exists()) };
     if let Some(f) = &a.kestrel_rawcheck { return rawcheck(f); }
+    if let Some(runs) = &a.kestrel_live_replay {
+        let out = a.kestrel_parity.clone().ok_or_else(|| anyhow::anyhow!("--kestrel-live-replay needs --kestrel-parity OUT"))?;
+        let r = live_replay(a, runs, &out).map_err(|e| anyhow::anyhow!("kestrel live replay: {e}"))?;
+        println!("{}", serde_json::to_string_pretty(&r)?);
+        return Ok(());
+    }
     if let Some(out) = &a.kestrel_build_state {
         let r = kestrel_tape::build_state(&cfg, out).map_err(|e| anyhow::anyhow!("kestrel build state: {e}"))?;
         println!("{}", serde_json::to_string_pretty(&r)?);
@@ -33,6 +39,97 @@ pub fn offline(a: &crate::Args) -> Result<()> {
         println!("{}", serde_json::to_string_pretty(&r)?);
     }
     Ok(())
+}
+
+/// --kestrel-live-replay RUN[,RUN...] --kestrel-state SNAP --kestrel-parity OUT: the LIVE adapter (Live::on_exec + the
+/// first-shred scoring) fed from the raw tape records of the runs, in chunk order: the executed feed = each tape tx's
+/// events (TradeEvent / CreateEvent from its "ev" log data), err, index; each stream launch is scored at its create record
+/// BEFORE its own execution is fed (as at the first shred), own-tx fields from the tape record. Output = the parity format.
+pub fn live_replay(a: &crate::Args, runs: &str, out: &str) -> Result<serde_json::Value, String> {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let t0 = std::time::Instant::now();
+    let live = Live::open(&a.kestrel_model, &a.kestrel_state, a.kestrel_thr, a.kestrel_create_fee_bps)?;
+    let tapes = a.kestrel_tapes.trim_end_matches('/');
+    let f = std::fs::File::create(out).map_err(|e| format!("{out}: {e}"))?;
+    let mut w = std::io::BufWriter::new(f);
+    w.write_all(b"KPAR0001").and_then(|_| w.write_all(&(NF as u32).to_le_bytes())).map_err(|e| e.to_string())?;
+    let (mut n_rec, mut n_scored, mut n_tx, mut n_skip) = (0u64, 0u64, 0u64, 0u64);
+    let mut scored: FxHashSet<String> = FxHashSet::default();
+    for run in runs.split(',') {
+        let mut want: FxHashMap<String, kestrel_tape::La> = FxHashMap::default();
+        for la in kestrel_tape::read_launches(&format!("{tapes}/{run}/launches.jsonl")) {
+            if la.ixn.iter().any(|x| x == "InitializeMayhemState") { continue; }
+            want.entry(la.mint.clone()).or_insert(la);
+        }
+        let dir = format!("{tapes}/{run}/txs");
+        let mut files: Vec<String> = std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("txs_")).collect();
+        files.sort();
+        for fname in files {
+            let data = std::process::Command::new("gzip").arg("-dc").arg(format!("{dir}/{fname}")).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+            for line in data.split(|b| *b == b'\n') {
+                let Ok(r) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
+                n_rec += 1;
+                let (Some(s), Some(i)) = (r["s"].as_u64(), r["i"].as_u64()) else { continue };
+                // the state already holds every slot before its end (as a probe started after the snapshot): skip them
+                if s < live.snap_cur { n_skip += 1; continue; }
+                let ok = r["err"].is_null();
+                let mut trades = Vec::new();
+                let mut creates = Vec::new();
+                for e in r["ev"].as_array().map(|v| v.as_slice()).unwrap_or(&[]) {
+                    let Some(b) = e.as_str().and_then(|x| base64::engine::general_purpose::STANDARD.decode(x.trim_end_matches('=').to_string() + &"=".repeat((4 - x.trim_end_matches('=').len() % 4) % 4)).ok()) else { continue };
+                    if let Some(t) = arbx::dip::trade_event_raw(&b) { trades.push(t); } else if let Some(c) = arbx::dip::create_event_raw(&b) { creates.push(c); }
+                }
+                if trades.is_empty() && creates.is_empty() { continue; }
+                n_tx += 1;
+                let signers: Vec<Pk> = r["signers"].as_array().map(|v| v.iter().filter_map(|x| x.as_str()).filter_map(crate::logic::parse_pk).collect()).unwrap_or_default();
+                let mayhem = r["ixn"].as_array().is_some_and(|v| v.iter().any(|x| x.as_str() == Some("InitializeMayhemState")));
+                // the first shred of each stream launch created here: score it before its own execution is known
+                if ok {
+                    for c in &creates {
+                        let m = bs58::encode(c.mint).into_string();
+                        let Some(la) = want.get(&m) else { continue };
+                        if !scored.insert(m.clone()) { continue; }
+                        let bc = bs58::encode(c.bonding_curve).into_string();
+                        let cp0 = r["tb"].as_array().and_then(|v| v.iter().find(|e| e[0].as_str() == Some(&m) && e[1].as_str() == Some(&bc))).and_then(|e| e[3].as_f64()).unwrap_or(1e15);
+                        let tip: f64 = r["tips"].as_array().map(|v| v.iter().filter_map(|t| t[1].as_f64()).sum()).unwrap_or(0.0);
+                        let f32n = |v: &serde_json::Value| v.as_f64().map(|x| (x as f32) as f64);
+                        let own = Own { name: la.name.clone(), sym: la.symbol.clone(), uri: la.uri.clone(), bt: r["bt"].as_i64().unwrap_or(la.bt),
+                            fee: f32n(&r["fee"]).unwrap_or(f64::NAN), tip: (tip as f32) as f64, ns: signers.len() as f64, cul: f32n(&r["cul"]), cup: f32n(&r["cup"]), ixn: la.ixn.clone(), cp0 };
+                        let x = {
+                            let mut st = live.st.lock().unwrap();
+                            st.advance(s);
+                            st.features(h64pk(&c.creator), h64pk(&c.user), &py_lower(&la.symbol), &la.uri, s, &own)
+                        };
+                        let sc = live.model.score(&x);
+                        let mut rec = Vec::with_capacity(72 + NF * 4);
+                        let mut mb = m.as_bytes().to_vec(); mb.resize(44, 0);
+                        rec.extend(&mb); rec.extend(s.to_le_bytes()); rec.extend((i as u32).to_le_bytes()); rec.extend(n_scored.to_le_bytes()); rec.extend(sc.to_le_bytes());
+                        for v in &x { rec.extend((*v as f32).to_le_bytes()); }
+                        w.write_all(&rec).map_err(|e| e.to_string())?;
+                        n_scored += 1;
+                    }
+                }
+                // the executed feed: a synthetic tx (payer + one create_v2 ix per create carrying its strings, for the history's symbol / uri)
+                let mut tx = Tx { keys: signers.clone(), num_signers: signers.len() as u8, ..Default::default() };
+                tx.keys.push(*snipe::PUMP);
+                for c in &creates {
+                    let m = bs58::encode(c.mint).into_string();
+                    let (sy, ur) = want.get(&m).map(|l| (l.symbol.clone(), l.uri.clone())).unwrap_or_default();
+                    let mut d = snipe::CREATE_V2_DISC.to_vec();
+                    for st in ["", sy.as_str(), ur.as_str()] { d.extend((st.len() as u32).to_le_bytes()); d.extend(st.as_bytes()); }
+                    tx.ixs.push(arbx::tx::Ix { program: (tx.keys.len() - 1) as u8, accounts: vec![], data: d });
+                }
+                let fee = r["fee"].as_u64().unwrap_or(0);
+                let xi = arbx::feeds::ExecInfo { index: i, fee, ok, trades, creates, mayhem };
+                let _ = live.on_exec(s, &tx, &xi);
+            }
+        }
+        eprintln!("kestrel live replay: {run} scored {n_scored} txs {n_tx} ({} s)", t0.elapsed().as_secs());
+    }
+    w.flush().map_err(|e| e.to_string())?;
+    let st = live.st.lock().unwrap();
+    Ok(serde_json::json!({ "out": out, "records": n_rec, "skipped_before_state": n_skip, "snapshot_cur": live.snap_cur, "event_txs": n_tx, "scored": n_scored, "state": st.summary(), "live": live.stats.lock().unwrap().clone(), "secs": t0.elapsed().as_secs() }))
 }
 
 /// --kestrel-rawcheck FILE: raw create txs (getTransaction base64 + meta logs, tools/fetch_creates.py) -> the first-shred

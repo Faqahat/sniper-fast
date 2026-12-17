@@ -20,7 +20,7 @@ pub struct TapeCfg { pub tapes: String, pub ex: String, pub bfb: String, pub unt
 #[derive(Clone, Debug)]
 pub struct La { pub mint: String, pub name: String, pub symbol: String, pub uri: String, pub user: String, pub creator: String, pub slot: u64, pub idx: u32, pub bt: i64, pub ixn: Vec<String> }
 
-fn read_launches(path: &str) -> Vec<La> {
+pub fn read_launches(path: &str) -> Vec<La> {
     let Ok(f) = std::fs::File::open(path) else { return Vec::new() };
     let mut out = Vec::new();
     for l in std::io::BufReader::new(f).split(b'\n') {

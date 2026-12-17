@@ -25,6 +25,8 @@ mod logic;
 mod route;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod kestrel_tests;
 
 use anyhow::{bail, Context, Result};
 use arbx::config::{self, SendKind};
@@ -245,6 +247,9 @@ pub struct Args {
     /// OFFLINE: raw create txs (tools/fetch_creates.py JSON lines) -> the first-shred own-tx fields + their truth (stdout)
     #[arg(long)]
     kestrel_rawcheck: Option<String>,
+    /// OFFLINE: the live adapter fed from these runs' raw tape (comma list; with --kestrel-state and --kestrel-parity OUT)
+    #[arg(long)]
+    kestrel_live_replay: Option<String>,
     /// KESTREL: write all 122 inputs of EVERY scored create into its kestrel_score record (default: picks only)
     #[arg(long)]
     kestrel_log_x: bool,
@@ -469,7 +474,7 @@ fn main() -> Result<()> {
     if let Some(f) = a.replay_launches.clone() { return replay(&a, &f); }
     if let Some(f) = a.entry_validate.clone() { return entry_validate(&a, &f); }
     if let Some(n) = a.bench { return bench::run(n.clamp(10, 100_000), a.pin_core, a.warm_ms); }
-    if a.kestrel_build_state.is_some() || a.kestrel_parity.is_some() || a.kestrel_rawcheck.is_some() { return kestrel_live::offline(&a); }
+    if a.kestrel_build_state.is_some() || a.kestrel_parity.is_some() || a.kestrel_rawcheck.is_some() || a.kestrel_live_replay.is_some() { return kestrel_live::offline(&a); }
     let _ = dotenvy::from_filename(&a.env_file);
     let live = match a.mode.as_str() { "live" => true, "shadow" => false, m => bail!("--mode {m}: shadow|live") };
     let caps = validate_caps(&CapArgs { live, size_sol: a.size_sol, max_buys: a.max_buys, max_spend_sol: a.max_spend_sol, kill_below_sol: a.kill_below,

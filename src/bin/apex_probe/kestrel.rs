@@ -787,7 +787,7 @@ pub fn ix_feats(x: &[String]) -> [f64; 10] {
 // ==================================================================================================================
 // the model (LightGBM text, regression, 122 inputs; sha256-checked) — the evaluator of src/fpnb.rs
 // ==================================================================================================================
-pub struct KModel { pub m: arbx::fpnb::Model, pub sha256: String, pub path: String }
+pub struct KModel { pub m: arbx::fpnb::Model, pub sha256: String }
 impl KModel {
     pub fn load(path: &str) -> Result<KModel, String> {
         use sha2::Digest;
@@ -796,7 +796,7 @@ impl KModel {
         if sha != MODEL_SHA256 { return Err(format!("{path}: sha256 {sha} is not the frozen KESTREL-Lite model {MODEL_SHA256}")); }
         let m = arbx::fpnb::Model::parse_with(&txt, NF, "objective=regression")?;
         if m.trees.len() != 300 { return Err(format!("{path}: {} trees, the frozen model has 300", m.trees.len())); }
-        Ok(KModel { m, sha256: sha, path: path.to_string() })
+        Ok(KModel { m, sha256: sha })
     }
     /// the prediction (mSOL): sum of the trees on the float32 inputs
     pub fn score(&self, x: &[f64; NF]) -> f64 { self.m.raw(x) }
