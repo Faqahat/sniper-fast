@@ -257,10 +257,38 @@ pub const CREATE_EVENT_DISC: [u8; 8] = [27, 114, 169, 77, 222, 235, 99, 118];
 fn create_event(raw: &[u8]) -> Option<CreateEvent> {
     if raw.len() < 8 || raw[..8] != CREATE_EVENT_DISC { return None; }
     let mut o = 8usize;
-    for _ in 0..3 { let n = u32::from_le_bytes(raw.get(o..o + 4)?.try_into().ok()?) as usize; o += 4 + n; }
+    // dip81: where the third string (the metadata URI) sits (read only while the tap is on)
+    let mut uri = (0usize, 0usize);
+    for j in 0..3 { let n = u32::from_le_bytes(raw.get(o..o + 4)?.try_into().ok()?) as usize; if j == 2 { uri = (o + 4, n); } o += 4 + n; }
     let pk = |j: usize| -> Option<Pk> { raw.get(o + 32 * j..o + 32 * (j + 1)).and_then(|b| b.try_into().ok()) };
-    Some(CreateEvent { mint: pk(0)?, bonding_curve: pk(1)?, user: pk(2)?, creator: pk(3)? })
+    let e = CreateEvent { mint: pk(0)?, bonding_curve: pk(1)?, user: pk(2)?, creator: pk(3)? };
+    if URI_TAP.load(std::sync::atomic::Ordering::Relaxed) { if let Some(u) = raw.get(uri.0..uri.0.saturating_add(uri.1)) { uri_note(&e.mint, u); } }
+    Some(e)
 }
+
+/// dip81 LC1: THE CREATE-URI TAP (OFF until `uri_tap(true)`: then the thread that decodes a CreateEvent keeps its metadata URI by mint,
+/// one relaxed load per create while off). The CreateEvent itself is unchanged (no other code sees the URI). At most URI_MAX mints are
+/// kept (the oldest leave); a URI longer than 512 bytes or not UTF-8 is not kept
+static URI_TAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub const URI_MAX: usize = 8_192;
+type UriMap = (rustc_hash::FxHashMap<Pk, String>, std::collections::VecDeque<Pk>);
+static URIS: std::sync::LazyLock<std::sync::Mutex<UriMap>> = std::sync::LazyLock::new(Default::default);
+pub fn uri_tap(on: bool) {
+    URI_TAP.store(on, std::sync::atomic::Ordering::Relaxed);
+    if !on { let mut g = URIS.lock().unwrap_or_else(|e| e.into_inner()); g.0.clear(); g.1.clear(); }
+}
+pub fn uri_tap_on() -> bool { URI_TAP.load(std::sync::atomic::Ordering::Relaxed) }
+fn uri_note(mint: &Pk, uri: &[u8]) {
+    if uri.len() > 512 { return; }
+    let Ok(s) = std::str::from_utf8(uri) else { return };
+    let mut g = URIS.lock().unwrap_or_else(|e| e.into_inner());
+    if g.0.insert(*mint, s.to_string()).is_none() { g.1.push_back(*mint); }
+    while g.1.len() > URI_MAX { if let Some(m) = g.1.pop_front() { g.0.remove(&m); } }
+}
+/// the tapped metadata URI of a created mint (taken: once)
+pub fn uri_take(mint: &Pk) -> Option<String> { URIS.lock().unwrap_or_else(|e| e.into_inner()).0.remove(mint) }
+/// tests: a create's URI as the tap would have kept it
+pub fn uri_test_note(mint: &Pk, uri: &str) { uri_note(mint, uri.as_bytes()); }
 
 /// pump CreateEvents from an executed tx's log lines ("Program data: <base64>")
 pub fn create_events(logs: &[String]) -> Vec<CreateEvent> {
