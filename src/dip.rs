@@ -329,6 +329,44 @@ pub fn trade_events_from_inner(inner_data: &[Vec<u8>]) -> Vec<TradeEvent> {
 
 #[cfg(test)]
 mod tests {
+    /// dip81: the create-URI tap keeps the third string of a CreateEvent by mint, only while it is on; the event itself is unchanged
+    #[test]
+    fn dip81_create_uri_tap() {
+        let ev = |mint: u8, uri: &str| -> Vec<u8> {
+            let mut b = CREATE_EVENT_DISC.to_vec();
+            for s in ["Some Name", "SYM", uri] { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); }
+            for k in [mint, 0xB2, 0xC3, 0xD4] { b.extend([k; 32]); }
+            b
+        };
+        // off (the default): the event is parsed as ever, no URI is kept
+        assert!(!uri_tap_on());
+        let e = create_event_raw(&ev(0x71, "https://meta.uxento.io/a.json")).unwrap();
+        assert_eq!((e.mint, e.bonding_curve, e.user, e.creator), ([0x71; 32], [0xB2; 32], [0xC3; 32], [0xD4; 32]));
+        assert_eq!(uri_take(&[0x71; 32]), None);
+        // on: the same event (byte for byte the same CreateEvent) + its URI by mint, taken once
+        uri_tap(true);
+        let e2 = create_event_raw(&ev(0x71, "https://meta.uxento.io/a.json")).unwrap();
+        assert_eq!(e2, e);
+        assert_eq!(uri_take(&[0x71; 32]).as_deref(), Some("https://meta.uxento.io/a.json"));
+        assert_eq!(uri_take(&[0x71; 32]), None);
+        // an empty URI, one over 512 bytes, a truncated event: no panic, the event's own rules unchanged
+        assert!(create_event_raw(&ev(0x72, "")).is_some());
+        assert_eq!(uri_take(&[0x72; 32]).as_deref(), Some(""));
+        assert!(create_event_raw(&ev(0x73, &"x".repeat(600))).is_some());
+        assert_eq!(uri_take(&[0x73; 32]), None);
+        let full = ev(0x74, "https://gg.sc/x");
+        assert!(create_event_raw(&full[..full.len() - 1]).is_none());
+        assert_eq!(uri_take(&[0x74; 32]), None, "an event that does not parse keeps nothing");
+        // through the log lines, as the executed feed reads it
+        use base64::Engine as _;
+        let line = format!("Program data: {}", base64::engine::general_purpose::STANDARD.encode(ev(0x75, "https://ipfs.filebase.io/ipfs/Qm")));
+        assert_eq!(create_events(&[line]).len(), 1);
+        assert_eq!(uri_take(&[0x75; 32]).as_deref(), Some("https://ipfs.filebase.io/ipfs/Qm"));
+        // off again: the kept URIs are dropped
+        let _ = create_event_raw(&ev(0x76, "https://gg.sc/y"));
+        uri_tap(false);
+        assert_eq!(uri_take(&[0x76; 32]), None);
+    }
     use super::*;
     fn load_json(p: &str) -> Option<Value> { std::fs::read_to_string(p).ok().and_then(|s| serde_json::from_str(&s).ok()) }
 
