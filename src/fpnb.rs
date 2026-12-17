@@ -120,6 +120,16 @@ impl Model {
     pub fn parse(txt: &str) -> Result<Model, String> {
         if !txt.lines().any(|l| l.trim() == "objective=binary sigmoid:1") { return Err("not a binary sigmoid:1 model".into()); }
         if !txt.lines().any(|l| l.trim() == format!("max_feature_idx={}", N_FEAT - 1)) { return Err("max_feature_idx is not 152".into()); }
+        Self::parse_trees(txt, N_FEAT)
+    }
+    /// KESTREL (apex_probe --select kestrel): the same evaluator for another frozen model: `objective` = its exact objective
+    /// line (e.g. "objective=regression"), `n_feat` = its input count
+    pub fn parse_with(txt: &str, n_feat: usize, objective: &str) -> Result<Model, String> {
+        if !txt.lines().any(|l| l.trim() == objective) { return Err(format!("not a '{objective}' model")); }
+        if !txt.lines().any(|l| l.trim() == format!("max_feature_idx={}", n_feat - 1)) { return Err(format!("max_feature_idx is not {}", n_feat - 1)); }
+        Self::parse_trees(txt, n_feat)
+    }
+    fn parse_trees(txt: &str, n_feat: usize) -> Result<Model, String> {
         let body = txt.split("end of trees").next().ok_or("no trees")?;
         let mut trees = Vec::new();
         for blk in body.split("\nTree=").skip(1) {
@@ -138,7 +148,7 @@ impl Model {
             if dt.iter().any(|d| d & 1 != 0) { return Err("categorical decision".into()); }
             let t = Tree { thr: f64s("threshold")?, dl: dt.iter().map(|d| d & 2 != 0).collect(), mt: dt.iter().map(|d| ((d >> 2) & 3) as u8).collect(),
                 left: i64s("left_child")?.into_iter().map(|v| v as i32).collect(), right: i64s("right_child")?.into_iter().map(|v| v as i32).collect(), feat, leaf };
-            if [t.thr.len(), t.dl.len(), t.left.len(), t.right.len()].iter().any(|&n| n != nl - 1) || t.feat.iter().any(|&f| f >= N_FEAT) { return Err("bad tree shape".into()); }
+            if [t.thr.len(), t.dl.len(), t.left.len(), t.right.len()].iter().any(|&n| n != nl - 1) || t.feat.iter().any(|&f| f >= n_feat) { return Err("bad tree shape".into()); }
             trees.push(t);
         }
         if trees.is_empty() { return Err("no trees".into()); }

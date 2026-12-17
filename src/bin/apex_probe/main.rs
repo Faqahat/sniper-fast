@@ -18,6 +18,9 @@
 mod bench;
 mod entry;
 mod fastbuild;
+mod kestrel;
+mod kestrel_live;
+mod kestrel_tape;
 mod logic;
 mod route;
 #[cfg(test)]
@@ -205,6 +208,49 @@ pub struct Args {
     /// replay: watch every creator with >= this many launches in the file (when --watchlist does not exist)
     #[arg(long, default_value_t = 3)]
     replay_min_launches: usize,
+    /// which creates are bought: watchlist (default: --watchlist + --match, unchanged) | kestrel (KESTREL-Lite: every create is
+    /// scored at its first shred with the frozen launchbest-1217 model and picked if score >= --kestrel-thr; the watchlist is not read)
+    #[arg(long, default_value = "watchlist")]
+    select: String,
+    /// KESTREL: the frozen model (LightGBM text; sha256 checked at load)
+    #[arg(long, default_value = kestrel::MODEL_DEFAULT)]
+    kestrel_model: String,
+    /// KESTREL: the warm-start state (kestrel_build_state.sh on the tape host)
+    #[arg(long, default_value = "/root/apex/kestrel/kestrel_state.kst")]
+    kestrel_state: String,
+    /// KESTREL: pick if the model's prediction (mSOL) >= this
+    #[arg(long, default_value_t = 0.0)]
+    kestrel_thr: f64,
+    /// KESTREL: pump's fee on a non-creator buy in the create slot (bps) for the first-or-revert min_out (MEASURED 225 = 2.25%)
+    #[arg(long, default_value_t = 225)]
+    kestrel_create_fee_bps: u64,
+    /// OFFLINE (tape host): replay the tapes and write the KESTREL warm-start state to this file
+    #[arg(long)]
+    kestrel_build_state: Option<String>,
+    /// OFFLINE (tape host): replay the tapes and write every stream launch's 122 features + score (parity with the study)
+    #[arg(long)]
+    kestrel_parity: Option<String>,
+    /// OFFLINE: the collector's tape folder
+    #[arg(long, default_value = "/data/tapes/collect")]
+    kestrel_tapes: String,
+    /// OFFLINE: the ex.py row extraction (one folder per run)
+    #[arg(long, default_value = "/home/it/sniper-data/kestrel-1218/ex")]
+    kestrel_ex: String,
+    /// OFFLINE: the base group's backfill_20261109b chunk list (pipe.py bfb_base_ts.txt)
+    #[arg(long, default_value = "/home/it/sniper-data/kestrel-1218/bfb_base_ts.txt")]
+    kestrel_bfb: String,
+    /// OFFLINE: last run to replay (default: every run in --kestrel-ex)
+    #[arg(long)]
+    kestrel_until_run: Option<String>,
+    /// OFFLINE: raw create txs (tools/fetch_creates.py JSON lines) -> the first-shred own-tx fields + their truth (stdout)
+    #[arg(long)]
+    kestrel_rawcheck: Option<String>,
+    /// KESTREL: write all 122 inputs of EVERY scored create into its kestrel_score record (default: picks only)
+    #[arg(long)]
+    kestrel_log_x: bool,
+    /// OFFLINE --kestrel-parity: write launches from this slot on
+    #[arg(long, default_value_t = 0)]
+    kestrel_parity_from_slot: u64,
 }
 
 // ==================================================================================================================
@@ -397,6 +443,8 @@ struct Shared {
     /// APEX-3 entry score (--entry-filter / --entry-model): None = not scored
     entry_mode: entry::EntryMode,
     entry: Option<entry::EntryModel>,
+    /// KESTREL-Lite (--select kestrel): the state + the frozen model (None = the watchlist selection, unchanged)
+    kestrel: Option<Arc<kestrel_live::Live>>,
 }
 
 impl Shared {
@@ -421,6 +469,7 @@ fn main() -> Result<()> {
     if let Some(f) = a.replay_launches.clone() { return replay(&a, &f); }
     if let Some(f) = a.entry_validate.clone() { return entry_validate(&a, &f); }
     if let Some(n) = a.bench { return bench::run(n.clamp(10, 100_000), a.pin_core, a.warm_ms); }
+    if a.kestrel_build_state.is_some() || a.kestrel_parity.is_some() || a.kestrel_rawcheck.is_some() { return kestrel_live::offline(&a); }
     let _ = dotenvy::from_filename(&a.env_file);
     let live = match a.mode.as_str() { "live" => true, "shadow" => false, m => bail!("--mode {m}: shadow|live") };
     let caps = validate_caps(&CapArgs { live, size_sol: a.size_sol, max_buys: a.max_buys, max_spend_sol: a.max_spend_sol, kill_below_sol: a.kill_below,
@@ -466,7 +515,9 @@ fn main() -> Result<()> {
     let cfg_path = a.config.clone().context("--config is required (wallet, rpc_url, [[feed]], [[send]])")?;
     let cfg: Cfg = toml::from_str(&std::fs::read_to_string(&cfg_path).with_context(|| format!("reading {cfg_path}"))?)
         .with_context(|| format!("parsing {cfg_path}"))?;
-    let watch = load_watch(&a.watchlist).with_context(|| format!("--watchlist {}", a.watchlist))?;
+    let kestrel_on = match a.select.as_str() { "watchlist" => false, "kestrel" => true, x => bail!("--select {x}: watchlist|kestrel") };
+    if kestrel_on && live { bail!("REFUSED: --select kestrel is SHADOW-ONLY in this build (no live KESTREL buys without the owner's OK and a live build)"); }
+    let watch = if kestrel_on { HashSet::new() } else { load_watch(&a.watchlist).with_context(|| format!("--watchlist {}", a.watchlist))? };
     if live && watch.is_empty() { bail!("REFUSED: the watchlist is empty"); }
 
     // wallet: live = the keystore (hidden passphrase prompt, as the dip engine); shadow = a throwaway signer
@@ -635,6 +686,15 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
     let fcfg: Vec<config::Feed> = cfg.feeds.iter().filter(|f| f.enabled).cloned().collect();
     if fcfg.is_empty() { bail!("no enabled [[feed]] in --config"); }
     if !fcfg.iter().any(|f| matches!(f.kind, config::FeedKind::YellowstoneTx)) { say("NOTE: no yellowstone-tx (executed) feed: landing index + buyers ahead come from getBlock only".into()); }
+    let kestrel = if a.select == "kestrel" {
+        if !fcfg.iter().any(|f| matches!(f.kind, config::FeedKind::YellowstoneTx)) { bail!("REFUSED: --select kestrel needs a yellowstone-tx (executed) feed: the launch history is built from it"); }
+        let t = Instant::now();
+        let k = kestrel_live::Live::open(&a.kestrel_model, &a.kestrel_state, a.kestrel_thr, a.kestrel_create_fee_bps).map_err(|e| anyhow::anyhow!("REFUSED: KESTREL: {e}"))?;
+        let (age_h, last) = (k.snap_meta["last_launch_bt"].as_i64().map(|b| (entry::now_bt() - b) as f64 / 3600.0), k.snap_meta["last_launch_slot"].as_u64());
+        say(format!("KESTREL-Lite: model {} (sha256 {}.., 300 trees), pick if score >= {}; state {} loaded in {:.1} s: last launch slot {:?}, {:.2} h old; {}",
+            a.kestrel_model, &k.model.sha256[..12], a.kestrel_thr, a.kestrel_state, t.elapsed().as_secs_f64(), last, age_h.unwrap_or(f64::NAN), k.st.lock().unwrap().summary()));
+        Some(Arc::new(k))
+    } else { None };
     let mut interest = snipe::pump_interest();
     interest.keys.insert(*snipe::PUMP_ROUTER);
     let (ftx, frx) = crossbeam_channel::unbounded::<Event>();
@@ -648,7 +708,7 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
         bundle_hint: RwLock::new(Arc::new(parse_bundle_hints(&std::fs::read_to_string(&a.watchlist).unwrap_or_default()))), rec, sig_watch: Mutex::new(HashMap::new()),
         sightings: Mutex::new(HashMap::new()), mint_recs: Mutex::new(HashMap::new()), curve: Mutex::new(HashMap::new()), touched: Mutex::new(Vec::new()),
         seq: AtomicU64::new(1), open_tasks: AtomicUsize::new(0), routes, fast: fastk, sell_path, sell_fb, guard, nonce, fastb, tpls, unlanded: Mutex::new(Vec::new()),
-        feed_names: fs.names.clone(), worst, a: a.clone(), entry_mode: entry.0, entry: entry.1,
+        feed_names: fs.names.clone(), worst, a: a.clone(), entry_mode: entry.0, entry: entry.1, kestrel: kestrel.clone(),
     });
     sh.rec.ev("start", serde_json::json!({ "mode": a.mode, "payer": b58(&user), "watch": sh.watch.read().unwrap().len(), "size": caps.size, "max_buys": caps.max_buys,
         "max_spend": caps.max_spend, "kill_below": caps.kill_below, "max_runtime_s": caps.max_runtime_s, "hold_ms": caps.hold_ms, "buy_guard": caps.buy_guard,
@@ -659,6 +719,12 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
         "cu_limit": a.cu_limit, "cu_price": a.cu_price_micro, "feeds": fs.names.clone(), "match": a.match_on,
         "entry_filter": a.entry_filter, "entry_model": sh.entry.as_ref().map(|m| serde_json::json!({ "path": a.entry_model, "name": m.name, "sha256": m.sha256, "thr": m.thr,
             "trees": m.n_trees(), "creators": m.n_creators(), "data_end_bt": m.data_end_bt, "u_default": m.u_default })) }));
+    if let Some(k) = &sh.kestrel {
+        sh.rec.ev("kestrel_start", serde_json::json!({ "model": a.kestrel_model, "model_sha256": k.model.sha256, "thr": a.kestrel_thr, "state": a.kestrel_state,
+            "state_meta": { "last_launch_slot": k.snap_meta["last_launch_slot"], "last_launch_bt": k.snap_meta["last_launch_bt"], "built_at_unix": k.snap_meta["built_at_unix"],
+                "until_run": k.snap_meta["until_run"], "launches_scored": k.snap_meta["replay"]["launches_scored"] },
+            "state": k.st.lock().unwrap().summary(), "create_fee_bps": a.kestrel_create_fee_bps, "log_x": a.kestrel_log_x }));
+    }
 
     // ---- background: blockhash, balance, nonce refresh, watchlist reload, leader book, fast acks
     spawn_pollers(&sh);
@@ -959,14 +1025,48 @@ fn on_create(sh: &Arc<Shared>, a: feeds::Arrival, t_hot: u64, h: &mut Hot) {
     if !h.seen.insert(launch.mint) { return; }
     h.order.push_back(launch.mint);
     if h.order.len() > 50_000 { if let Some(m) = h.order.pop_front() { h.seen.remove(&m); } }
+    if sh.kestrel.is_some() { return kestrel_create(sh, a, launch, kind, t_hot, h); }
     let w = sh.watch.read().unwrap().clone();
     let ev = event_creator(&launch);
     let Some(mkey) = sh.match_on.key(&w, &ev, &launch.creator, a.tx.keys.first()) else { return };
-    decide(sh, &a, launch, kind, t_hot, h, Who { ev, mkey });
+    decide(sh, &a, launch, kind, t_hot, h, Who { ev, mkey }, None);
+}
+
+/// KESTREL (--select kestrel): every create is scored at its first shred; a pick goes to the (shadow) decision
+fn kestrel_create(sh: &Arc<Shared>, a: feeds::Arrival, launch: Launch, kind: &str, t_hot: u64, h: &mut Hot) {
+    let Some(k) = sh.kestrel.clone() else { return };
+    let t0 = now_ns();
+    let sc = k.score(&a.tx, &launch, a.slot);
+    let t1 = now_ns();
+    let signer = a.tx.keys.first().copied().unwrap_or([0u8; 32]);
+    let x: Vec<serde_json::Value> = sc.x.iter().map(|v| if v.is_nan() { serde_json::Value::Null } else { serde_json::json!(v) }).collect();
+    let mut r = serde_json::json!({ "mint": b58(&launch.mint), "slot": a.slot, "poh": a.poh.as_ref().map(|p| format!("{p:?}")), "kind": kind, "feed": sh.feed_names.get(a.feed as usize),
+        "signer": b58(&signer), "user": b58(&sc.own.user), "creator": b58(&sc.own.creator), "score": sc.score, "thr": k.thr, "pick": sc.pick, "n_features_nan": sc.n_nan,
+        "decision_us": t1.saturating_sub(a.t_rx) / 1000, "score_us": sc.us, "hot_wait_us": t0.saturating_sub(a.t_rx) / 1000,
+        "state_age": { "exec_lag_slots": sc.exec_lag, "snapshot_gap_slots": sc.snap_gap },
+        "sol_quote": sc.sol_quote, "mayhem": launch.is_mayhem, "dev_src": sc.own.dev_src, "ix_src": sc.own.ix_src, "meta_src": sc.own.meta_src,
+        "dev_sol": sc.x[0], "symbol": sc.own.own.sym, "gmgn": gmgn(&launch.mint) });
+    if sc.pick || sh.a.kestrel_log_x { r["x"] = serde_json::Value::Array(x); }
+    k.note_scored(launch.mint, a.slot, &sc.own.own);
+    {
+        let mut s = k.stats.lock().unwrap();
+        s.scored += 1;
+        if sc.pick { s.picks += 1; }
+        if !sc.sol_quote { s.skipped_nonsol += 1; }
+        if launch.is_mayhem { s.skipped_mayhem += 1; }
+    }
+    sh.rec.ev("kestrel_score", r);
+    if sc.pick {
+        let kp = serde_json::json!({ "score": sc.score, "thr": k.thr, "n_features_nan": sc.n_nan, "decision_us": t1.saturating_sub(a.t_rx) / 1000, "dev_src": sc.own.dev_src });
+        decide(sh, &a, launch, kind, t_hot, h, Who { ev: sc.own.creator, mkey: signer }, Some(kp));
+    }
 }
 
 /// executed feed: our landings, and every tx on a tracked mint (create, buys, sells) for the position analysis
 fn on_exec(sh: &Arc<Shared>, a: &feeds::Arrival, ok: bool) {
+    if let (Some(k), Some(x)) = (&sh.kestrel, a.exec.as_ref()) {
+        for r in k.on_exec(a.slot, &a.tx, x) { sh.rec.ev("kestrel_create_exec", r); }
+    }
     let ours = sh.sig_watch.lock().unwrap().contains_key(&a.tx.sig);
     let e = a.exec.as_ref();
     if ours {
@@ -1074,7 +1174,7 @@ struct Window { legs: Vec<(bool, u64, u64)>, exact: bool, why: Option<&'static s
 struct Who { ev: Pk, mkey: Pk }
 
 /// the decision and (live) the fire. No RPC, no file I/O before the sends: records go to the writer thread afterwards.
-fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_hot: u64, h: &mut Hot, who: Who) {
+fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_hot: u64, h: &mut Hot, who: Who, kpick: Option<serde_json::Value>) {
     let t_dec0 = now_ns();
     let c = &sh.caps;
     let sol_quote = snipe::create_quote_mint(&a.tx).is_none();
@@ -1120,6 +1220,19 @@ fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_ho
         }
     } else { snipe::CURVE_VQ0 + launch.dev_buy_lamports };
     let (expected, min_out) = if first { first_min_out(vq, c.size, sh.a.first_tol) } else { let e = expected_tokens(launch.dev_buy_lamports, c.size); (e, buy_min_out(e, c.buy_guard)) };
+    // KESTREL: the guard it WOULD use live: non-creator create-slot buys pay --kestrel-create-fee-bps (MEASURED 2.25%), the
+    // create's own legs 1.25%; min_out of our spend at the create-slot fee. The buy itself (shadow) is unchanged.
+    let kguard = kpick.as_ref().map(|_| {
+        // the window's legs = the create tx's legs (snipe::bundle_legs) then the bundle txs' legs
+        let ncl = match snipe::bundle_legs(&a.tx, &launch.mint) { Some(snipe::Legs::Buys(v)) => v.len().min(legs.len()), _ => 0 };
+        let fb = sh.a.kestrel_create_fee_bps;
+        let cl = kestrel_live::create_legs_fee(&a.tx, &launch);
+        let g = match (&cl, first) { (Some(cl), true) => kestrel_live::kestrel_guard(cl, &legs[ncl..], fb, c.size, sh.a.first_tol), _ => None };
+        let create_known = cl.is_some() && !matches!(win.as_ref().and_then(|w| w.why), Some("create_legs_unknown"));
+        serde_json::json!({ "create_slot_fee_bps": fb, "create_legs": cl.as_ref().map(|v| v.len()), "bundle_legs": legs.len() - ncl, "vq_state": g.map(|x| x.0),
+            "expected_tokens": g.map(|x| x.1), "min_out": g.map(|x| x.2), "first_tol": sh.a.first_tol, "min_out_old_125bps": min_out, "legs_known": exact && g.is_some(),
+            "create_legs_known": create_known, "why_unknown": why_inexact.or(if g.is_none() { Some("a_leg_would_fail_or_unreadable") } else { None }), "bundle_end": win.as_ref().map(|w| w.end) })
+    });
 
     // ---- copies
     let (fan, meta) = sh.routes.fan(a.slot);
@@ -1217,6 +1330,8 @@ fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_ho
         "rx_to_built_us": us(t_built, a.t_rx), "rx_to_first_write_us": (t_first_write > 0).then(|| us(t_first_write, a.t_rx)), "rx_to_sent_us": us(t_sent, a.t_rx),
         "queue_len": h.rx.len(), "gmgn": gmgn(&launch.mint) });
     if !sh.live {
+        let mut r = r;
+        if let (Some(k), Some(o)) = (kpick, r.as_object_mut()) { o.insert("kestrel".into(), k); o.insert("kestrel_guard".into(), kguard.clone().unwrap_or_default()); }
         sh.rec.ev("buy_shadow", r);
         say(format!("SHADOW BUY #{id} {} creator {} slot {} {} {} | {} copies | feed->hot {} us, window {} us, build+sign {} us, rx->signed {} us", b58(&launch.mint), b58(&launch.creator), a.slot,
             meta.route, meta.client, copies.len(), us(t_hot, a.t_rx), us(t_state, t_dec0), us(t_built, t_b0), us(t_built, a.t_rx)));
