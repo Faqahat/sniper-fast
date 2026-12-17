@@ -55,18 +55,26 @@ pub fn live_replay(a: &crate::Args, runs: &str, out: &str) -> Result<serde_json:
     let mut w = std::io::BufWriter::new(f);
     w.write_all(b"KPAR0001").and_then(|_| w.write_all(&(NF as u32).to_le_bytes())).map_err(|e| e.to_string())?;
     let (mut n_rec, mut n_scored, mut n_tx, mut n_skip) = (0u64, 0u64, 0u64, 0u64);
+    let mut lat_us: Vec<u64> = Vec::new();
     let mut scored: FxHashSet<String> = FxHashSet::default();
+    // the runs' chunks merged by their wall-clock name (a run's 20-min tail overlaps the next run's start: block order)
+    let mut want: FxHashMap<String, kestrel_tape::La> = FxHashMap::default();
+    let mut files: Vec<(String, String)> = Vec::new();
     for run in runs.split(',') {
-        let mut want: FxHashMap<String, kestrel_tape::La> = FxHashMap::default();
         for la in kestrel_tape::read_launches(&format!("{tapes}/{run}/launches.jsonl")) {
             if la.ixn.iter().any(|x| x == "InitializeMayhemState") { continue; }
             want.entry(la.mint.clone()).or_insert(la);
         }
         let dir = format!("{tapes}/{run}/txs");
-        let mut files: Vec<String> = std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| n.starts_with("txs_")).collect();
-        files.sort();
-        for fname in files {
-            let data = std::process::Command::new("gzip").arg("-dc").arg(format!("{dir}/{fname}")).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
+        for e in std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.filter_map(|e| e.ok()) {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with("txs_") { files.push((n.clone(), format!("{dir}/{n}"))); }
+        }
+    }
+    files.sort();
+    {
+        for (_, path) in &files {
+            let data = std::process::Command::new("gzip").arg("-dc").arg(path).stderr(std::process::Stdio::null()).output().map(|o| o.stdout).unwrap_or_default();
             for line in data.split(|b| *b == b'\n') {
                 let Ok(r) = serde_json::from_slice::<serde_json::Value>(line) else { continue };
                 n_rec += 1;
@@ -96,12 +104,14 @@ pub fn live_replay(a: &crate::Args, runs: &str, out: &str) -> Result<serde_json:
                         let f32n = |v: &serde_json::Value| v.as_f64().map(|x| (x as f32) as f64);
                         let own = Own { name: la.name.clone(), sym: la.symbol.clone(), uri: la.uri.clone(), bt: r["bt"].as_i64().unwrap_or(la.bt),
                             fee: f32n(&r["fee"]).unwrap_or(f64::NAN), tip: (tip as f32) as f64, ns: signers.len() as f64, cul: f32n(&r["cul"]), cup: f32n(&r["cup"]), ixn: la.ixn.clone(), cp0 };
+                        let tq = std::time::Instant::now();
                         let x = {
                             let mut st = live.st.lock().unwrap();
                             st.advance(s);
                             st.features(h64pk(&c.creator), h64pk(&c.user), &py_lower(&la.symbol), &la.uri, s, &own)
                         };
                         let sc = live.model.score(&x);
+                        lat_us.push(tq.elapsed().as_nanos() as u64 / 1000);
                         let mut rec = Vec::with_capacity(72 + NF * 4);
                         let mut mb = m.as_bytes().to_vec(); mb.resize(44, 0);
                         rec.extend(&mb); rec.extend(s.to_le_bytes()); rec.extend((i as u32).to_le_bytes()); rec.extend(n_scored.to_le_bytes()); rec.extend(sc.to_le_bytes());
@@ -125,11 +135,13 @@ pub fn live_replay(a: &crate::Args, runs: &str, out: &str) -> Result<serde_json:
                 let _ = live.on_exec(s, &tx, &xi);
             }
         }
-        eprintln!("kestrel live replay: {run} scored {n_scored} txs {n_tx} ({} s)", t0.elapsed().as_secs());
+        eprintln!("kestrel live replay: {runs} scored {n_scored} txs {n_tx} ({} s)", t0.elapsed().as_secs());
     }
     w.flush().map_err(|e| e.to_string())?;
     let st = live.st.lock().unwrap();
-    Ok(serde_json::json!({ "out": out, "records": n_rec, "skipped_before_state": n_skip, "snapshot_cur": live.snap_cur, "event_txs": n_tx, "scored": n_scored, "state": st.summary(), "live": live.stats.lock().unwrap().clone(), "secs": t0.elapsed().as_secs() }))
+    lat_us.sort_unstable();
+    let q = |f: f64| lat_us.get(((lat_us.len() as f64 - 1.0) * f) as usize).copied();
+    Ok(serde_json::json!({ "score_us_p50_p90_p99_max": [q(0.5), q(0.9), q(0.99), lat_us.last()], "out": out, "records": n_rec, "skipped_before_state": n_skip, "snapshot_cur": live.snap_cur, "event_txs": n_tx, "scored": n_scored, "state": st.summary(), "live": live.stats.lock().unwrap().clone(), "secs": t0.elapsed().as_secs() }))
 }
 
 /// --kestrel-rawcheck FILE: raw create txs (getTransaction base64 + meta logs, tools/fetch_creates.py) -> the first-shred
