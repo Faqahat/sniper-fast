@@ -98,6 +98,9 @@ pub mod bt;
 pub mod ps43_book;
 /// dip36 FP-NOBOT (log-only): the frozen no-follower-bot filter (models, inputs, chain store)
 pub mod fpnb;
+/// dip82 KESTREL-Lite: the 122 first-shred launch features of launchbest-1217, the frozen LightGBM model, the warm-start state and the
+/// live adapter (moved from the FRA probe src/bin/apex_probe: the probe and the dip engine's "kestrel" arm share this code)
+pub mod kestrel;
 // dip67 GRAD-DUMP: PumpSwap events, pool math, buy / sell builders, the fleet bags, the trigger and its paper (pure)
 pub mod gd;
 pub mod probe;

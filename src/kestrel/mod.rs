@@ -122,9 +122,11 @@ pub fn np_std(a: &[f64]) -> f64 {
 // ==================================================================================================================
 // Python str predicates (tables generated from the study's Python 3.14: kestrel_unitab.rs)
 // ==================================================================================================================
-#[path = "kestrel_unitab.rs"]
+
 #[allow(clippy::all)]
 mod unitab;
+/// the live adapter (own-tx fields, legs, guard, executed-feed rows, the scorer)
+pub mod live;
 fn in_ranges(t: &[(u32, u32)], c: u32) -> bool {
     match t.binary_search_by(|&(a, b)| if c < a { std::cmp::Ordering::Greater } else if c > b { std::cmp::Ordering::Less } else { std::cmp::Ordering::Equal }) { Ok(_) => true, Err(_) => false }
 }
@@ -787,14 +789,14 @@ pub fn ix_feats(x: &[String]) -> [f64; 10] {
 // ==================================================================================================================
 // the model (LightGBM text, regression, 122 inputs; sha256-checked) — the evaluator of src/fpnb.rs
 // ==================================================================================================================
-pub struct KModel { pub m: arbx::fpnb::Model, pub sha256: String }
+pub struct KModel { pub m: crate::fpnb::Model, pub sha256: String }
 impl KModel {
     pub fn load(path: &str) -> Result<KModel, String> {
         use sha2::Digest;
         let txt = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"))?;
         let sha = sha2::Sha256::digest(txt.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
         if sha != MODEL_SHA256 { return Err(format!("{path}: sha256 {sha} is not the frozen KESTREL-Lite model {MODEL_SHA256}")); }
-        let m = arbx::fpnb::Model::parse_with(&txt, NF, "objective=regression")?;
+        let m = crate::fpnb::Model::parse_with(&txt, NF, "objective=regression")?;
         if m.trees.len() != 300 { return Err(format!("{path}: {} trees, the frozen model has 300", m.trees.len())); }
         Ok(KModel { m, sha256: sha })
     }

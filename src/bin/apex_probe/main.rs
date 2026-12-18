@@ -18,7 +18,8 @@
 mod bench;
 mod entry;
 mod fastbuild;
-mod kestrel;
+/// KESTREL-Lite's features / state / model live in the library (dip82: shared with the dip engine)
+pub use arbx::kestrel;
 mod kestrel_live;
 mod kestrel_tape;
 mod logic;
@@ -1149,23 +1150,8 @@ fn entry_bundle_tx(sh: &Shared, w: &mut Window, tx: &arbx::tx::Tx, mint: &Pk) {
     }
 }
 
-/// one shred tx seen during a create's bundle window
-#[derive(Debug, PartialEq)]
-pub enum Step { Bundle(Vec<(bool, u64, u64)>), NotPlain, MovedOn, Other }
-
-/// classify it: a buy of the mint in the create's slot = a bundle leg; another pump tx touching the mint there = not a plain
-/// buy (state unknown); the create's OWN feed showing a later tx of that slot on another mint, or a later slot = moved on
-/// (that feed delivers a slot in block order and the creator bundle sits right after the create); anything else = other
-pub fn window_step(c_slot: u64, c_feed: u16, mint: &Pk, slot: u64, feed: u16, tx: &arbx::tx::Tx) -> Step {
-    if slot == c_slot {
-        match snipe::bundle_legs(tx, mint) {
-            Some(snipe::Legs::Buys(v)) => Step::Bundle(v),
-            Some(_) => Step::NotPlain,
-            None if feed == c_feed => Step::MovedOn,
-            None => Step::Other,
-        }
-    } else if feed == c_feed && slot > c_slot { Step::MovedOn } else { Step::Other }
-}
+/// one shred tx seen during a create's bundle window and its classifier: arbx::kestrel::live (dip82: shared with the dip engine)
+pub use arbx::kestrel::live::{window_step, Step};
 
 /// what the creator-bundle window saw: the legs (create's + bundle), whether the state is exact, the bundle txs found,
 /// why it ended (no_wait | count | moved_on | timeout), the creator's watchlist hint, how long it waited, items pulled
