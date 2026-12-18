@@ -1,5 +1,21 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip82 (12-18): dipmon-go-74
+
+Additive on `dipmon-go-73`; a journal without `kestrel_*` records / a `kestrel` key gives the same output as before (`TestD82Absent`,
+the dip81 journal included). Code: `internal/core/d82.go` (fed from `D52Acc.feed`), tests `internal/core/d82_test.go` + `testdata/golden82`.
+
+- **KESTREL block** (after LC1; JSON section `d82`): the mode (held / the STOPPED ITSELF banner), the model + state load (gap in minutes
+  against `kestrel_state_max_age_min`; probe / live REFUSED shown in warn when the state is too old; LOAD FAILED with the reason, e.g. the
+  model's sha256), creates scored and picks (per hour, from `kestrel_state`), **LEGS KNOWN** share of the shred picks (the
+  `kestrel_legs_unknown` rule), the decision time p50 / p99, the creates not scored (Mayhem / non-SOL / ...), the decisions (would_buy,
+  buy, legs_unknown, legs_unreadable, late, blocked_armed, max_open, ...), tries resolved / landed / unseen / **REVERTS** and their fees,
+  the results and lanes, fills (median trades behind the create), closed, realized, the paper value by decision, the budgets left, the
+  first-shred own-field check at the executed create (dev buy inexact count), refused keys.
+- **CONTROL STATE**: `KESTREL (key "kestrel")` and every `kestrel_*` key with its changes and refusals (`presend_live_ledger_mode` `dip82`).
+- **P&L BY ARM KIND**: the `KESTREL` row from the generic kind split (`"kind":"kestrel"` on tries / fills / realized); `laneKind("kestrel")`
+  = `KESTREL`. **RUN P&L**: KESTREL's failed tries are `presend_attempt_land` records like every arm's (no special case).
+
 ## dip81 (12-18): dipmon-go-73
 
 Additive on `dipmon-go-72`; a journal without `lc1_*` records / an `lc1` key gives the same output as before (`TestD81Absent`). Code:
