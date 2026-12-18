@@ -325,10 +325,17 @@ pub struct Pend {
 }
 /// a pick followed on the executed feed (its paper value, its tape for trades behind)
 #[derive(Clone, Debug)]
-pub struct PickT { pub c: u64, pub c_idx: Option<u32>, pub tokens: u64, pub size: u64, pub fr: f64, pub decision: &'static str, pub tape: Vec<(u64, u32)>, pub end: Option<(u64, u64, u64)>, pub w: Option<u64>, pub at: Instant }
+pub struct PickT { pub c: u64, pub c_idx: Option<u32>, pub tokens: u64, pub size: u64, pub fr: f64, pub decision: &'static str, pub tape: Vec<(u64, u32)>, pub end: Option<(u64, u64, u64)>, pub w: Option<u64>, pub at: Instant,
+    /// dip82b: the size band of kestrel_size_table (None: the flat size)
+    pub band: Option<kc::Band> }
 /// an open KESTREL position's story
 #[derive(Clone, Debug)]
-pub struct PosK { pub w: u64, pub mint: Pk, pub sig: [u8; 64], pub c: u64, pub slot: u64, pub idx: u32, pub size: u64, pub tokens: u64, pub behind: Option<u64>, pub sell: Option<(u64, String)>, pub closed: Option<Instant>, pub done: bool }
+pub struct PosK { pub w: u64, pub mint: Pk, pub sig: [u8; 64], pub c: u64, pub slot: u64, pub idx: u32, pub size: u64, pub tokens: u64, pub behind: Option<u64>, pub sell: Option<(u64, String)>, pub closed: Option<Instant>, pub done: bool,
+    /// dip82b: the size band (None: the flat size)
+    pub band: Option<kc::Band> }
+/// dip82b: one size band's totals (kestrel_state "by_size", run_end): decided buys / would-buys, fills, wins, realized, the paper
+#[derive(Clone, Debug, Default)]
+pub struct BandN { pub i: usize, pub min: f64, pub size: u64, pub buys: u64, pub fills: u64, pub wins: u64, pub realized: i64, pub rz_n: u64, pub paper_n: u64, pub paper: i64 }
 #[derive(Clone, Debug, Default)]
 pub struct Cnt {
     pub shred_creates: u64, pub not_scored: BTreeMap<&'static str, u64>, pub scored: u64, pub picks: u64, pub exec_src: u64, pub nan_picks: u64,
@@ -339,6 +346,12 @@ pub struct Cnt {
     pub fills: u64, pub wins: u64, pub realized: i64, pub rz_n: u64, pub behind: Vec<u64>, pub exits: BTreeMap<&'static str, u64>, pub closed: u64, pub unsold: u64, pub superseded: u64,
     pub paper_n: u64, pub paper: i64, pub paper_by: BTreeMap<&'static str, (u64, i64)>,
     pub win_ends: BTreeMap<&'static str, u64>, pub exec_checks: u64, pub dev_inexact: u64,
+    /// dip82b: per size band (only picks sized by kestrel_size_table; empty = no "by_size" anywhere)
+    pub by_band: BTreeMap<String, BandN>,
+}
+impl Cnt {
+    /// dip82b: the band's totals
+    pub fn band(&mut self, b: &kc::Band) -> &mut BandN { self.by_band.entry(b.label()).or_insert_with(|| BandN { i: b.i, min: b.min, size: b.size, ..Default::default() }) }
 }
 /// the load state
 #[derive(Clone, Debug, Default)]
@@ -450,7 +463,7 @@ impl PsLive {
         let new = kc::keys_after(&c, &old, self.cfg.size_cap);
         if new != old {
             let (mut was, mut now) = (serde_json::Map::new(), serde_json::Map::new());
-            for k in kc::KEYS.iter() { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
+            for k in kc::KEYS.iter().chain(std::iter::once(&kc::K_TABLE)) { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
             self.kes.k = new;
             self.kes.ctl_changes += 1;
             let l = format!("  PRESEND LIVE LEDGER MODES dip82: KESTREL keys {} ({path})", now.iter().map(|(k, v)| format!("{k} {} -> {v}", was.get(k).cloned().unwrap_or_default())).collect::<Vec<_>>().join(", "));
@@ -514,8 +527,8 @@ impl PsLive {
         match self.kes.mode {
             Mode::Off => "KESTREL OFF: nothing runs, nothing loaded".to_string(),
             Mode::Log => format!("KESTREL LOG: every standard SOL create scored at its first shred (thr {}), the would-buy and its paper value recorded; NOTHING is sent | legs unknown: {}", k.thr, k.lu.s()),
-            m => format!("KESTREL {}: REAL BUYS of {:.3} SOL at the create slot / +1 (first-or-revert, tol {:.1}%, create-slot fee {:.2}%), {} tries, exit {} slot(s) after the fill | legs unknown: {} | budgets: {} fills, loss {:.2} SOL, revert fees {:.2} SOL, {} h, open <= {}; P&L <= 0 after {} fills stops it",
-                m.s().to_uppercase(), sol(k.size), k.tol * 100.0, k.fee_bps as f64 / 100.0, k.tries, k.exit, k.lu.s(), k.max_fills, sol(k.loss_cap), sol(k.revert_fee), k.max_hours, k.max_open, kc::STOP_PNL_FILLS),
+            m => format!("KESTREL {}: REAL BUYS of {} at the create slot / +1 (first-or-revert, tol {:.1}%, create-slot fee {:.2}%), {} tries, exit {} slot(s) after the fill | legs unknown: {} | budgets: {} fills, loss {:.2} SOL, revert fees {:.2} SOL, {} h, open <= {}; P&L <= 0 after {} fills stops it",
+                m.s().to_uppercase(), k.table_s().map_or(format!("{:.3} SOL", sol(k.size)), |t| format!("sizes by score [{t}] (min_score:SOL)")), k.tol * 100.0, k.fee_bps as f64 / 100.0, k.tries, k.exit, k.lu.s(), k.max_fills, sol(k.loss_cap), sol(k.revert_fee), k.max_hours, k.max_open, kc::STOP_PNL_FILLS),
         }
     }
     /// the thread (once; the tests run the core inline) and the model + state load
@@ -682,8 +695,11 @@ impl PsLive {
             let n = &mut self.kes.n;
             n.paper_n += 1; n.paper += v;
             let e = n.paper_by.entry(p.decision).or_default(); e.0 += 1; e.1 += v;
-            self.rec(json!({"ev": "kestrel_paper", "mint": b58(&m), "create_slot": p.c, "decision": p.decision, "size": sol(p.size), "tokens": p.tokens, "exit_slots": exit, "end_slot": end.0,
-                "end_vsol": sol(end.1), "value": v as f64 / 1e9, "note": "seat right behind the bundle in the create slot, own impact and fixed costs (fees, tips) not in it", "t": arbx::feeds::clock::now_ns()}));
+            if let Some(b) = p.band { let bn = n.band(&b); bn.paper_n += 1; bn.paper += v; }
+            let mut r = json!({"ev": "kestrel_paper", "mint": b58(&m), "create_slot": p.c, "decision": p.decision, "size": sol(p.size), "tokens": p.tokens, "exit_slots": exit, "end_slot": end.0,
+                "end_vsol": sol(end.1), "value": v as f64 / 1e9, "note": "seat right behind the bundle in the create slot, own impact and fixed costs (fees, tips) not in it", "t": arbx::feeds::clock::now_ns()});
+            if let Some(b) = p.band { r["size_band"] = b.json(); }
+            self.rec(r);
         }
         // a stale pick (no curve seen) leaves
         if self.kes.picks.len() > PICKS_MAX { self.kes.picks.retain(|_, p| p.at.elapsed() < Duration::from_secs(120)); }
@@ -734,7 +750,9 @@ impl PsLive {
         // the rule's decision: made at the score (skip / buy), or at the wait's end (wait)
         let go = match p.go0 { Some(Go::Wait) | None => kc::legs_go(legs, k.lu, waited, k.wait_us), Some(g) => g };
         let go = if go == Go::Wait { Go::Buy { exact: true } } else { go };
-        let g = kc::guard(p.create_legs.as_deref(), p.launch.dev_buy_lamports, &p.bundle, k.fee_bps, k.size, k.tol);
+        // dip82b: the pick's own size (kestrel_size_table by its score; no table = the flat kestrel_size_sol)
+        let (size, band) = k.size_for(s.score);
+        let g = kc::guard(p.create_legs.as_deref(), p.launch.dev_buy_lamports, &p.bundle, k.fee_bps, size, k.tol);
         let cur = self.sh.cur_slot();
         let dl = kc::deadline(p.slot);
         let mode = self.kes.mode;
@@ -766,19 +784,20 @@ impl PsLive {
                 self.kes.seq += 1;
                 let kw = KW { lo: p.slot, hi: dl, min_out, tries: k.tries, seq: self.kes.seq };
                 let vtok = ((snipe::CURVE_VQ0 as u128 * snipe::CURVE_VT0 as u128) / vq.max(1) as u128) as u64;
-                let id = self.pf1_arm_kes(mint, kw, vq, vtok, arbx::presend::fee_rate(k.fee_bps - kc::CREATOR_BPS, kc::CREATOR_BPS), (p.slot, 0, 0), p.launch.clone(), k.size, k.exit, k.tries);
+                let id = self.pf1_arm_kes(mint, kw, vq, vtok, arbx::presend::fee_rate(k.fee_bps - kc::CREATOR_BPS, kc::CREATOR_BPS), (p.slot, 0, 0), p.launch.clone(), size, k.exit, k.tries);
                 self.kes.lw.insert(id, mint);
                 self.kes.n.buys += 1;
                 wid = Some(id);
-                self.line(format!("  KESTREL BUY w{id} {} score {:.4} >= {} | {:.3} SOL, min_out {} (fee {:.2}%, tol {:.1}%), deadline slot {dl} | legs {} ({} bundle legs) | decided {} us after the first shred",
-                    b58(&mint), s.score, k.thr, sol(k.size), min_out, k.fee_bps as f64 / 100.0, k.tol * 100.0, legs.s(), p.n_bundle, waited));
+                self.line(format!("  KESTREL BUY w{id} {} score {:.4} >= {} | {:.3} SOL{}, min_out {} (fee {:.2}%, tol {:.1}%), deadline slot {dl} | legs {} ({} bundle legs) | decided {} us after the first shred",
+                    b58(&mint), s.score, k.thr, sol(size), band.map_or(String::new(), |b| format!(" (band {})", b.label())), min_out, k.fee_bps as f64 / 100.0, k.tol * 100.0, legs.s(), p.n_bundle, waited));
             } else { self.kes.n.would += 1; }
+            if let Some(b) = band { self.kes.n.band(&b).buys += 1; }
             let _ = exp;
         }
         // the pick's paper value (every pick with a guard: the decisions compared later)
         if let Some((_, exp, _)) = g {
             if self.kes.picks.len() < PICKS_MAX {
-                self.kes.picks.insert(mint, PickT { c: p.slot, c_idx: None, tokens: exp, size: k.size, fr: 0.0125, decision, tape: Vec::new(), end: None, w: wid, at: Instant::now() });
+                self.kes.picks.insert(mint, PickT { c: p.slot, c_idx: None, tokens: exp, size, fr: 0.0125, decision, tape: Vec::new(), end: None, w: wid, at: Instant::now(), band });
             }
         }
         let gj = g.map(|(vq, exp, mo)| json!({"vq_state": vq, "expected_tokens": exp, "min_out": mo, "create_slot_fee_bps": k.fee_bps, "first_tol": k.tol, "deadline_slot": dl,
@@ -787,6 +806,7 @@ impl PsLive {
             "create_legs_known": p.create_legs.is_some(), "rule": k.lu.s()});
         let mut r = self.kes_score_rec(&s, decision, Some(lj), gj, wid);
         r["legs_known"] = (p.legs0 == Some(Legs::Known)).into();
+        if let Some(b) = band { r["size"] = sol(size).into(); r["size_band"] = b.json(); }
         self.rec(r);
     }
     /// the kestrel_score record
@@ -807,6 +827,7 @@ impl PsLive {
     fn kes_try_done(&mut self, att: &Att, res: &str, err: &str, fee: u64, land: Option<(u64, Option<u64>)>) {
         let behind = land.and_then(|(s, i)| { let p = self.kes.picks.get(&att.mint)?; Some(kc::trades_between(&p.tape, (p.c, p.c_idx?), (s, i? as u32))) });
         let c = self.kes.picks.get(&att.mint).map(|p| p.c);
+        let band = self.kes.picks.get(&att.mint).and_then(|p| p.band).or_else(|| self.kes.pos.get(&att.w).and_then(|x| x.band));
         let n = &mut self.kes.n;
         let lane = n.lanes.entry(att.path.clone()).or_default();
         match land { Some(_) => lane[1] += 1, None => lane[2] += 1 }
@@ -814,10 +835,12 @@ impl PsLive {
         if land.is_some() { n.landed += 1; } else { n.unseen += 1; }
         let acked = pl::ack_of(att.tag).is_some_and(|a| (200..300).contains(&a.0));
         if land.is_some() { self.kes.unseen_run = 0; } else if acked { self.kes.unseen_run += 1; }
-        self.rec(json!({"ev": "kestrel_try", "w": att.w, "sig": sig58(&att.sig), "mint": b58(&att.mint), "lane": att.path, "leader_client": att.client, "create_slot": c, "send_slot": att.slot, "deadline": att.deadline,
+        let mut r = json!({"ev": "kestrel_try", "w": att.w, "sig": sig58(&att.sig), "mint": b58(&att.mint), "lane": att.path, "leader_client": att.client, "create_slot": c, "send_slot": att.slot, "deadline": att.deadline,
             "land_slot": land.map(|l| l.0), "index": land.and_then(|l| l.1), "slots_after_create": land.and_then(|l| c.map(|c| l.0.saturating_sub(c))), "trades_behind": behind, "res": res,
             "revert_reason": if res == "ok" || res == "unseen" { serde_json::Value::Null } else { res.into() }, "err": if err.is_empty() { serde_json::Value::Null } else { err.into() }, "fee": fee,
-            "min_out": att.min_out, "tip": att.tip, "t": arbx::feeds::clock::now_ns()}));
+            "min_out": att.min_out, "tip": att.tip, "t": arbx::feeds::clock::now_ns()});
+        if let Some(b) = band { r["size"] = sol(att.x46.spend).into(); r["size_band"] = b.json(); }
+        self.rec(r);
     }
     /// pf1_att (drain_atts): a registered try
     pub(super) fn kes_att(&mut self, a: &Att) { self.kes.n.tries += 1; self.kes.n.lanes.entry(a.path.clone()).or_default()[0] += 1; }
@@ -842,13 +865,17 @@ impl PsLive {
         self.kes.n.fills += 1;
         self.kes.bought.insert(mint);
         let (c, behind) = self.kes.picks.get(&mint).map_or((None, None), |p| (Some(p.c), p.c_idx.map(|ci| kc::trades_between(&p.tape, (p.c, ci), (t.s, t.i)))));
+        let band = self.kes.picks.get(&mint).and_then(|p| p.band);
+        if let Some(b) = band { self.kes.n.band(&b).fills += 1; }
         if let Some(b) = behind { self.kes.n.behind.push(b); }
         self.kes_try_done(att, "ok", "", fee, Some((t.s, Some(t.i as u64))));
-        self.kes.pos.insert(att.w, PosK { w: att.w, mint, sig: att.sig, c: c.unwrap_or(0), slot: t.s, idx: t.i, size: t.sol, tokens: t.tok, behind, sell: None, closed: None, done: false });
+        self.kes.pos.insert(att.w, PosK { w: att.w, mint, sig: att.sig, c: c.unwrap_or(0), slot: t.s, idx: t.i, size: t.sol, tokens: t.tok, behind, sell: None, closed: None, done: false, band });
         let j = json!({"name": kc::NAME, "create_slot": c, "slot": t.s, "idx": t.i, "slots_after_create": c.map(|c| t.s.saturating_sub(c)), "send_slot": att.slot, "size": att.x46.spend, "tokens": t.tok, "sol_in": t.sol,
             "trades_behind": behind, "min_out": att.min_out, "fee": fee, "tip": att.tip, "path": att.path});
-        self.rec(json!({"ev": "kestrel_fill", "w": att.w, "mint": b58(&mint), "sig": sig58(&att.sig), "create_slot": c, "slot": t.s, "index": t.i, "size": sol(t.sol), "tokens": t.tok, "min_out": att.min_out,
-            "trades_behind": behind, "lane": att.path, "fee": fee, "tip": att.tip, "t": arbx::feeds::clock::now_ns()}));
+        let mut r = json!({"ev": "kestrel_fill", "w": att.w, "mint": b58(&mint), "sig": sig58(&att.sig), "create_slot": c, "slot": t.s, "index": t.i, "size": sol(t.sol), "tokens": t.tok, "min_out": att.min_out,
+            "trades_behind": behind, "lane": att.path, "fee": fee, "tip": att.tip, "t": arbx::feeds::clock::now_ns()});
+        if let Some(b) = band { r["spend"] = sol(att.x46.spend).into(); r["size_band"] = b.json(); }
+        self.rec(r);
         Some(j)
     }
     pub(super) fn kes_fill_budget(&mut self) { self.kes_stop_check(); }
@@ -875,8 +902,14 @@ impl PsLive {
         x.done = true;
         let x = x.clone();
         let n = &self.kes.n;
-        self.rec(json!({"ev": "kestrel_realized", "w": w, "mint": b58(&x.mint), "sig": sig58(&x.sig), "create_slot": x.c, "slot": x.slot, "size": sol(x.size), "trades_behind": x.behind,
-            "realized": realized.map(|r| r as f64 / 1e9), "total": n.realized as f64 / 1e9, "n": n.rz_n, "t": arbx::feeds::clock::now_ns()}));
+        let mut r = json!({"ev": "kestrel_realized", "w": w, "mint": b58(&x.mint), "sig": sig58(&x.sig), "create_slot": x.c, "slot": x.slot, "size": sol(x.size), "trades_behind": x.behind,
+            "realized": realized.map(|r| r as f64 / 1e9), "total": n.realized as f64 / 1e9, "n": n.rz_n, "t": arbx::feeds::clock::now_ns()});
+        if let Some(b) = x.band {
+            let bn = n.by_band.get(&b.label());
+            r["size_band"] = b.json();
+            r["band_total"] = bn.map(|v| json!({"fills": v.fills, "wins": v.wins, "realized": v.realized as f64 / 1e9, "n": v.rz_n})).unwrap_or(serde_json::Value::Null);
+        }
+        self.rec(r);
     }
     /// pf1_end (disarm): a live KESTREL window ended
     pub(super) fn kes_end(&mut self, id: u64, why: &'static str, land: serde_json::Value) {
@@ -937,6 +970,7 @@ impl PsLive {
         for (w, pnl) in rz {
             self.kes.n.realized += pnl; self.kes.n.rz_n += 1;
             if pnl > 0 { self.kes.n.wins += 1; }
+            if let Some(b) = self.kes.pos.get(&w).and_then(|x| x.band) { let bn = self.kes.n.band(&b); bn.realized += pnl; bn.rz_n += 1; if pnl > 0 { bn.wins += 1; } }
             self.kes_realized_rec(w, Some(pnl));
         }
         let late: Vec<u64> = self.kes.pos.values().filter(|p| !p.done && p.closed.is_some_and(|t| t.elapsed() >= Duration::from_secs(120))).map(|p| p.w).collect();
@@ -981,6 +1015,11 @@ impl PsLive {
         j["budgets_left"] = json!({"fills": k.max_fills.saturating_sub(n.fills), "loss": sol(k.loss_cap) + (n.realized.min(0) as f64 / 1e9), "revert_fee": left(k.revert_fee, n.revert_fee), "hours": (k.max_hours - bs / 3600.0).max(0.0),
             "pnl_stop_after": kc::STOP_PNL_FILLS.saturating_sub(n.rz_n)});
         j["hours_buy"] = json!(bs / 3600.0);
+        // dip82b: per size band (only when kestrel_size_table sized a pick)
+        if !n.by_band.is_empty() {
+            j["by_size"] = serde_json::Value::Object(n.by_band.iter().map(|(l, v)| (l.clone(), json!({"i": v.i, "min_score": v.min, "size": sol(v.size), "buys": v.buys, "fills": v.fills, "wins": v.wins,
+                "realized": v.realized as f64 / 1e9, "realized_n": v.rz_n, "paper_n": v.paper_n, "paper": v.paper as f64 / 1e9}))).collect());
+        }
         j["open"] = self.sh.kes.open_pos.load(Ordering::Relaxed).into(); j["windows"] = l.lw.len().into(); j["trips"] = l.trips.into();
         j["keys"] = l.state();
         j

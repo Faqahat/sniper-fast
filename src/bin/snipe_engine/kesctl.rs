@@ -25,6 +25,11 @@
 //   budgets (probe / live; each one reached = back to LOG, held): "kestrel_max_fills" 100 | "kestrel_loss_cap_sol" 0.5 (realized) |
 //        "kestrel_revert_fee_budget_sol" 0.3 (failed tries' fees) | "kestrel_max_hours" 12 | realized P&L <= 0 after 60 closed fills
 //        (fixed) | "kestrel_max_open" 2 (1..8: a gate, never a stop)
+//   dip82b SIZE BY SCORE: "kestrel_size_table" [[min_score, size_sol], ..] (1..8 bands, min_score strictly rising, -100..100; sizes
+//        0.01..1.0 and <= --max-sol): a pick's size = the size of the highest band whose min_score <= its score; a score below the
+//        lowest band = the lowest band's size. ABSENT (or null) = the flat kestrel_size_sol (dip82 byte for byte: the key is not in
+//        KEYS, not in the records' key lists while absent, no band field anywhere). The guard (min_out at the create-slot fee), the
+//        window's spend, the balance gate and the paper value all take the pick's own size.
 // =====================================================================================================================
 use super::ps55_mh1::Kv;
 
@@ -46,6 +51,42 @@ pub const DEADLINE_SLOTS: u64 = 1;
 pub const SIZE_MAX: u64 = 1_000_000_000;
 /// pump's creator fee (bps) and the protocol fee of a buy after the create slot (1.25% in all: the creator's own legs)
 pub const CREATOR_BPS: u64 = arbx::kestrel::live::CREATOR_FEE_BPS;
+/// dip82b: the size-by-score table (NOT in KEYS: absent = dip82's records byte for byte)
+pub const K_TABLE: &str = "kestrel_size_table";
+/// dip82b: the table's band count limit
+pub const BANDS_MAX: usize = 8;
+
+/// dip82b: one band of kestrel_size_table chosen for a pick (its index, its min score, its size in lamports)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band { pub i: usize, pub min: f64, pub size: u64 }
+impl Band {
+    /// the band's name in the records / summaries: "b<i> >=<min_score> <size SOL>"
+    pub fn label(&self) -> String { format!("b{} >={} {}", self.i, self.min, self.size as f64 / 1e9) }
+    pub fn json(&self) -> Value { json!({"i": self.i, "min_score": self.min, "size": self.size as f64 / 1e9, "label": self.label()}) }
+}
+/// dip82b: the band of `score` (pure): the highest band whose min_score <= score; below the lowest (or a NaN score) = the lowest
+pub fn band_of(t: &[(f64, u64)], score: f64) -> Option<Band> {
+    if t.is_empty() { return None; }
+    let i = t.iter().rposition(|b| b.0 <= score).unwrap_or(0);
+    Some(Band { i, min: t[i].0, size: t[i].1 })
+}
+/// dip82b: kestrel_size_table's value against its rules (pure): the bands, or why the value is refused
+pub fn table_of(x: &Value, cap: u64) -> std::result::Result<Vec<(f64, u64)>, String> {
+    let k = K_TABLE;
+    let a = x.as_array().ok_or_else(|| format!("\"{k}\": {x} (a list of [min_score, size_sol] bands)"))?;
+    if a.is_empty() || a.len() > BANDS_MAX { return Err(format!("\"{k}\": {} bands (1..{BANDS_MAX})", a.len())); }
+    let hi = SIZE_MAX.min(cap.max(10_000_000));
+    let mut v: Vec<(f64, u64)> = Vec::with_capacity(a.len());
+    for (i, b) in a.iter().enumerate() {
+        let p = b.as_array().filter(|p| p.len() == 2).ok_or_else(|| format!("\"{k}\": band {i} {b} (a pair [min_score, size_sol])"))?;
+        let m = p[0].as_f64().filter(|f| f.is_finite() && *f >= -100.0 && *f <= 100.0).ok_or_else(|| format!("\"{k}\": band {i} min_score {} (a number -100 .. 100)", p[0]))?;
+        let sz = sol_of(&p[1], k, 0.01, 1.0).map_err(|_| format!("\"{k}\": band {i} size {} (SOL, 0.01 .. 1)", p[1]))?;
+        if sz > hi { return Err(format!("\"{k}\": band {i} size {} (SOL, <= {} = --max-sol)", p[1], hi as f64 / 1e9)); }
+        if let Some(l) = v.last() { if m <= l.0 { return Err(format!("\"{k}\": band {i} min_score {m} not above band {} ({}): the bands must be sorted by min_score, rising", i - 1, l.0)); } }
+        v.push((m, sz));
+    }
+    Ok(v)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { Off, Log, Probe, Live }
@@ -68,6 +109,8 @@ pub struct Keys {
     pub model: String, pub state: String, pub max_age_min: u64, pub thr: f64, pub log_x: bool,
     pub size: u64, pub tol: f64, pub fee_bps: u64, pub lu: Lu, pub wait_us: u64, pub tries: u32, pub cu_price: u64,
     pub exit: u64, pub max_open: u64, pub max_fills: u64, pub loss_cap: u64, pub revert_fee: u64, pub max_hours: f64,
+    /// dip82b kestrel_size_table: [(min_score, size lamports)], rising; None = the flat `size`
+    pub table: Option<Vec<(f64, u64)>>,
     /// --max-sol (the per-buy cap): the size never exceeds it
     pub cap: u64,
 }
@@ -81,7 +124,7 @@ fn f_of(x: &Value, k: &str, lo: f64, hi: f64) -> std::result::Result<f64, String
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { model: MODEL_DEF.into(), state: STATE_DEF.into(), max_age_min: 30, thr: 0.0, log_x: false, size: 250_000_000u64.min(cap.max(10_000_000)), tol: 0.01, fee_bps: 225, lu: Lu::Skip,
-            wait_us: 2_000, tries: 2, cu_price: 0, exit: 3, max_open: 2, max_fills: 100, loss_cap: 500_000_000, revert_fee: 300_000_000, max_hours: 12.0, cap }
+            wait_us: 2_000, tries: 2, cu_price: 0, exit: 3, max_open: 2, max_fills: 100, loss_cap: 500_000_000, revert_fee: 300_000_000, max_hours: 12.0, table: None, cap }
     }
     /// one key's value as the records show it
     pub fn get(&self, k: &str) -> Value {
@@ -91,7 +134,9 @@ impl Keys {
             "kestrel_log_x" => json!(if self.log_x { "on" } else { "off" }), "kestrel_size_sol" => s(self.size), "kestrel_first_tol" => json!(self.tol), "kestrel_create_fee_bps" => json!(self.fee_bps),
             "kestrel_legs_unknown" => json!(self.lu.s()), "kestrel_bundle_wait_us" => json!(self.wait_us), "kestrel_tries" => json!(self.tries), "kestrel_cu_price" => json!(self.cu_price),
             "kestrel_exit_slots" => json!(self.exit), "kestrel_max_open" => json!(self.max_open), "kestrel_max_fills" => json!(self.max_fills), "kestrel_loss_cap_sol" => s(self.loss_cap),
-            "kestrel_revert_fee_budget_sol" => s(self.revert_fee), "kestrel_max_hours" => json!(self.max_hours), _ => Value::Null,
+            "kestrel_revert_fee_budget_sol" => s(self.revert_fee), "kestrel_max_hours" => json!(self.max_hours),
+            K_TABLE => self.table.as_ref().map_or(Value::Null, |t| t.iter().map(|b| json!([b.0, b.1 as f64 / 1e9])).collect::<Vec<_>>().into()),
+            _ => Value::Null,
         }
     }
     /// one key's value against its range: set, or the reason it is refused (nothing changes then)
@@ -121,23 +166,37 @@ impl Keys {
             "kestrel_loss_cap_sol" => self.loss_cap = sol_of(x, k, 0.001, 20.0)?,
             "kestrel_revert_fee_budget_sol" => self.revert_fee = sol_of(x, k, 0.001, 20.0)?,
             "kestrel_max_hours" => self.max_hours = f_of(x, k, 0.01, 72.0)?,
+            K_TABLE => self.table = if x.is_null() { None } else { Some(table_of(x, self.cap)?) },
             _ => return Err(format!("\"{k}\": unknown KESTREL key")),
         }
         Ok(())
     }
-    pub fn json(&self) -> Value { Value::Object(KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect()) }
+    /// every key (dip82b: kestrel_size_table only while it is set: absent = dip82's object byte for byte)
+    pub fn json(&self) -> Value {
+        let mut m: serde_json::Map<String, Value> = KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect();
+        if self.table.is_some() { m.insert(K_TABLE.to_string(), self.get(K_TABLE)); }
+        Value::Object(m)
+    }
+    /// dip82b: a pick's size and its band (None: no table = the flat kestrel_size_sol)
+    pub fn size_for(&self, score: f64) -> (u64, Option<Band>) {
+        match self.table.as_deref().and_then(|t| band_of(t, score)) { Some(b) => (b.size, Some(b)), None => (self.size, None) }
+    }
+    /// dip82b: the table as one short text ("-1:0.25 0:0.5 3:1") or None
+    pub fn table_s(&self) -> Option<String> { self.table.as_ref().map(|t| t.iter().map(|b| format!("{}:{}", b.0, b.1 as f64 / 1e9)).collect::<Vec<_>>().join(" ")) }
 }
 
 #[derive(Debug, PartialEq)]
 pub struct Ctl { pub mode: Kv<Mode>, pub vals: Vec<(&'static str, Kv<Value>)>, pub errs: Vec<(&'static str, String)>,
     /// the file names a kestrel key at all
-    pub any: bool }
+    pub any: bool,
+    /// dip82b: kestrel_size_table (Absent = the flat size)
+    pub table: Kv<Value> }
 
 /// the control file's KESTREL keys (pure). Err: not a JSON object (nothing changes)
 pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
-    let mut c = Ctl { mode: Kv::Absent, vals: Vec::with_capacity(KEYS.len()), errs: Vec::new(), any: false };
+    let mut c = Ctl { mode: Kv::Absent, vals: Vec::with_capacity(KEYS.len()), errs: Vec::new(), any: false, table: Kv::Absent };
     match o.get(K_MODE) {
         None | Some(Value::Null) => {}
         Some(x) => { c.any = true; match x.as_str().and_then(Mode::parse) { Some(m) => c.mode = Kv::Val(m), None => { c.mode = Kv::Bad; c.errs.push((K_MODE, format!("\"{K_MODE}\": {x} (off | log | probe | live)"))); } } }
@@ -149,7 +208,11 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
             Some(x) => { c.any = true; match scratch.set(k, x) { Ok(()) => c.vals.push((k, Kv::Val(x.clone()))), Err(e) => { c.vals.push((k, Kv::Bad)); c.errs.push((k, e)); } } }
         }
     }
-    for k in o.keys().filter(|k| k.starts_with("kestrel_") && !KEYS.contains(&k.as_str())) { c.any = true; c.errs.push(("kestrel_?", format!("\"{k}\": unknown KESTREL key"))); }
+    match o.get(K_TABLE) {
+        None | Some(Value::Null) => {}
+        Some(x) => { c.any = true; match scratch.set(K_TABLE, x) { Ok(()) => c.table = Kv::Val(x.clone()), Err(e) => { c.table = Kv::Bad; c.errs.push((K_TABLE, e)); } } }
+    }
+    for k in o.keys().filter(|k| k.starts_with("kestrel_") && !KEYS.contains(&k.as_str()) && k.as_str() != K_TABLE) { c.any = true; c.errs.push(("kestrel_?", format!("\"{k}\": unknown KESTREL key"))); }
     Ok(c)
 }
 
@@ -159,6 +222,8 @@ pub fn keys_after(c: &Ctl, old: &Keys, cap: u64) -> Keys {
     for (key, v) in &c.vals {
         match v { Kv::Absent => {}, Kv::Val(x) => { let _ = k.set(key, x); } Kv::Bad => { let _ = k.set(key, &old.get(key)); } }
     }
+    // dip82b: the table (absent = none; refused = the old one)
+    match &c.table { Kv::Absent => {}, Kv::Val(x) => { let _ = k.set(K_TABLE, x); } Kv::Bad => { k.table = old.table.clone(); } }
     k
 }
 

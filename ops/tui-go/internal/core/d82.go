@@ -11,6 +11,9 @@ package core
 //   kestrel_stop        KESTREL went back to log by itself (a budget / the stage stop / the watchdog)
 //   presend_live_ledger_mode dip82   the keys go into D.ctl by the generic reader (CONTROL STATE); here: the hold, the refusals
 //   run_end.dip82_kestrel            the engine's totals
+// dip82b (dipmon-go-74b): KESTREL's size by score ("kestrel_size_table"): kestrel_score / kestrel_fill / kestrel_realized carry
+// "size_band" {i, min_score, size, label} only while the table is set -> one "by size" line (buys, fills, wins, realized per band) and
+// the JSON's "by_size"; no size_band in any record (dip82, or the table absent) = the block exactly as dipmon-go-74's.
 // Every kestrel_* record is consumed here; the ledger-mode records only looked at. KESTREL's tries / fills / realized results are the
 // run's own records ("kind":"kestrel"): RUN P&L and the per-arm table count them as every arm's (no special case).
 
@@ -40,6 +43,36 @@ type d82Acc struct {
 	load                                map[string]any
 	state, end                          map[string]any
 	execN, devInexact                   int64
+	bands                               map[string]*d82Band // dip82b: per size band (nil: no size_band seen)
+}
+
+// d82Band: one size band's totals (dip82b)
+type d82Band struct {
+	i                     int64
+	min, size             float64
+	buys, fills, wins, rz int64
+	realized              float64
+}
+
+// d82b: the band of a record's "size_band" (nil: none)
+func (A *d82Acc) d82b(o map[string]any) *d82Band {
+	b := mapOf(o["size_band"])
+	if b == nil {
+		return nil
+	}
+	l, _ := b["label"].(string)
+	if A.bands == nil {
+		A.bands = map[string]*d82Band{}
+	}
+	x := A.bands[l]
+	if x == nil {
+		i, _ := numOf(b["i"])
+		m, _ := numOf(b["min_score"])
+		z, _ := numOf(b["size"])
+		x = &d82Band{i: int64(i), min: m, size: z}
+		A.bands[l] = x
+	}
+	return x
 }
 
 var d82DipKey = []byte(`"dip82"`)
@@ -101,6 +134,11 @@ func (D *D52Acc) d82Feed(ev, line []byte) bool {
 			}
 		}
 		A.decisions[str("decision")]++
+		if d := str("decision"); d == "buy" || d == "would_buy" {
+			if b := A.d82b(o); b != nil {
+				b.buys++
+			}
+		}
 	case "kestrel_try":
 		A.tries++
 		A.lanes[str("lane")]++
@@ -118,6 +156,9 @@ func (D *D52Acc) d82Feed(ev, line []byte) bool {
 		}
 	case "kestrel_fill":
 		A.fills++
+		if b := A.d82b(o); b != nil {
+			b.fills++
+		}
 		if b, ok := num("trades_behind"); ok {
 			A.behind = append(A.behind, b)
 		}
@@ -129,6 +170,13 @@ func (D *D52Acc) d82Feed(ev, line []byte) bool {
 			A.realized += r
 			if r > 0 {
 				A.wins++
+			}
+			if b := A.d82b(o); b != nil {
+				b.rz++
+				b.realized += r
+				if r > 0 {
+					b.wins++
+				}
 			}
 		}
 	case "kestrel_paper":
@@ -175,6 +223,14 @@ func d82Median(v []float64) (float64, bool) {
 		return s[n/2], true
 	}
 	return (s[n/2-1] + s[n/2]) / 2, true
+}
+
+// d82Size: the size part of the tries line: the flat size, or the size-by-score table while it is set (dip82b)
+func d82Size(key func(k, def string) string) string {
+	if t := key("kestrel_size_table", ""); t != "" && t != "null" {
+		return "sizes by score " + t + " ([min_score, SOL])"
+	}
+	return "size " + key("kestrel_size_sol", "0.25") + " SOL"
 }
 
 // secD82: the KESTREL block (nil: no kestrel record / key in the file).
@@ -252,7 +308,7 @@ func (D *D52Acc) secD82() *D43Section {
 	}
 	// 3: the tries
 	l = "tries resolved " + IC(A.tries) + sep + "landed " + IC(A.landed) + " " + d68Pct(A.landed, A.tries) + sep + "unseen " + IC(A.unseen) + sep + "REVERTS " + IC(A.reverts) + " (fees " + F(float64(A.revertFee)/LAM, 6) + " SOL)" +
-		sep + key("kestrel_tries", "2") + " tries / pick, size " + key("kestrel_size_sol", "0.25") + " SOL, tol " + key("kestrel_first_tol", "0.01") + ", create-slot fee " + key("kestrel_create_fee_bps", "225") + " bps, CU price " + key("kestrel_cu_price", "0")
+		sep + key("kestrel_tries", "2") + " tries / pick, " + d82Size(key) + ", tol " + key("kestrel_first_tol", "0.01") + ", create-slot fee " + key("kestrel_create_fee_bps", "225") + " bps, CU price " + key("kestrel_cu_price", "0")
 	s.Lines = append(s.Lines, l)
 	if len(A.res) > 0 {
 		s.Lines = append(s.Lines, "results: "+flatCounts(A.res)+sep+"lanes: "+flatCounts(A.lanes))
@@ -276,6 +332,25 @@ func (D *D52Acc) secD82() *D43Section {
 		l += sep + "paper SOL by decision: " + strings.Join(p, ", ")
 	}
 	s.Lines = append(s.Lines, l)
+	// dip82b: per size band
+	var byJ *JObj
+	if len(A.bands) > 0 {
+		ls := make([]string, 0, len(A.bands))
+		for k := range A.bands {
+			ls = append(ls, k)
+		}
+		sort.Slice(ls, func(a, b int) bool {
+			return A.bands[ls[a]].i < A.bands[ls[b]].i || (A.bands[ls[a]].i == A.bands[ls[b]].i && ls[a] < ls[b])
+		})
+		p := make([]string, 0, len(ls))
+		byJ = &JObj{}
+		for _, k := range ls {
+			b := A.bands[k]
+			p = append(p, k+": buys "+IC(b.buys)+", fills "+IC(b.fills)+", wins "+IC(b.wins)+", realized "+F(b.realized, 4)+" SOL over "+IC(b.rz))
+			byJ.Set(k, (&JObj{}).Set("buys", b.buys).Set("fills", b.fills).Set("wins", b.wins).Set("realized_sol", b.realized).Set("realized_n", b.rz))
+		}
+		s.Lines = append(s.Lines, "by size: "+strings.Join(p, sep))
+	}
 	if bl := mapOf(st["budgets_left"]); bl != nil {
 		s.Lines = append(s.Lines, "budgets left: fills "+IC(n(bl, "fills"))+" of "+key("kestrel_max_fills", "100")+sep+"loss "+F(f(bl, "loss"), 4)+" of "+key("kestrel_loss_cap_sol", "0.5")+" SOL"+sep+
 			"revert fees "+F(f(bl, "revert_fee"), 4)+" of "+key("kestrel_revert_fee_budget_sol", "0.3")+" SOL"+sep+F(f(bl, "hours"), 2)+" of "+key("kestrel_max_hours", "12")+" h"+sep+
@@ -299,5 +374,8 @@ func (D *D52Acc) secD82() *D43Section {
 	J.Set("mode", mode).Set("held", A.held).Set("stop", stop).Set("loaded", loadOK).Set("scored", A.scored).Set("picks", A.picks).Set("legs_known", A.legsKnown).Set("picks_shred", A.pickShred).
 		Set("decisions", d69J(A.decisions)).Set("tries", A.tries).Set("landed", A.landed).Set("unseen", A.unseen).Set("reverts", A.reverts).Set("revert_fees", A.revertFee).Set("results", d69J(A.res)).
 		Set("fills", A.fills).Set("closed", A.exits).Set("realized_sol", A.realized).Set("realized_n", A.rz).Set("wins", A.wins).Set("refused", A.refused)
+	if byJ != nil {
+		J.Set("by_size", byJ)
+	}
 	return s
 }

@@ -838,3 +838,7 @@ fn dip82_kes_real_state_load_measure() {
     eprintln!("dip82 REAL STATE {path}: {} bytes, loaded in {secs:.1} s, gap {:?} s, peak RSS {} MB before -> {} MB after the load; 60 recorded creates scored (picks {picks}), score us p50 {} max {}",
         l.bytes, l.gap_s, rss0 / 1024, rss1 / 1024, us[us.len() / 2], us[us.len() - 1]);
 }
+
+// dip82b: KESTREL's size by score (kestrel_size_table): a child of these tests (their Ctx, recorded creates, state files)
+#[path = "dip82b_size_tests.rs"]
+mod dip82b_size_tests;
