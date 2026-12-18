@@ -130,10 +130,13 @@ pub const MAX_SPEND_HARD_SOL: f64 = 5.0;
 
 /// Refusal logic for the start. Live needs every cap explicitly bounded: --kill-below and --max-runtime-min have no
 /// default and must be given; the others have the owner's defaults (size 0.05 <= 0.25, 20 buys, 1.5 SOL at risk).
-pub fn validate_caps(a: &CapArgs) -> Result<Caps, String> {
+pub fn validate_caps(a: &CapArgs) -> Result<Caps, String> { validate_caps_max(a, MAX_SIZE_SOL) }
+
+/// validate_caps with another hard size cap (--select kestrel: kestrel_trade::KESTREL_MAX_SIZE_SOL; every other mode MAX_SIZE_SOL)
+pub fn validate_caps_max(a: &CapArgs, max_size_sol: f64) -> Result<Caps, String> {
     let fin = |x: f64, n: &str| if x.is_finite() { Ok(x) } else { Err(format!("{n}: not a number")) };
     let size = fin(a.size_sol, "--size-sol")?;
-    if !(size > 0.0 && size <= MAX_SIZE_SOL + 1e-12) { return Err(format!("--size-sol {size}: must be > 0 and <= {MAX_SIZE_SOL}")); }
+    if !(size > 0.0 && size <= max_size_sol + 1e-12) { return Err(format!("--size-sol {size}: must be > 0 and <= {max_size_sol}")); }
     if a.max_buys == 0 || a.max_buys > 200 { return Err(format!("--max-buys {}: must be 1..200", a.max_buys)); }
     let spend = fin(a.max_spend_sol, "--max-spend-sol")?;
     if !(spend > 0.0 && spend <= MAX_SPEND_HARD_SOL) { return Err(format!("--max-spend-sol {spend}: must be > 0 and <= {MAX_SPEND_HARD_SOL}")); }

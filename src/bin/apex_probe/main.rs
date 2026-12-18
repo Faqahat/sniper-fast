@@ -22,12 +22,15 @@ mod fastbuild;
 pub use arbx::kestrel;
 mod kestrel_live;
 mod kestrel_tape;
+mod kestrel_trade;
 mod logic;
 mod route;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod kestrel_tests;
+#[cfg(test)]
+mod kestrel_trade_tests;
 
 use anyhow::{bail, Context, Result};
 use arbx::config::{self, SendKind};
@@ -221,8 +224,8 @@ pub struct Args {
     /// KESTREL: the warm-start state (kestrel_build_state.sh on the tape host)
     #[arg(long, default_value = "/root/apex/kestrel/kestrel_state.kst")]
     kestrel_state: String,
-    /// KESTREL: pick if the model's prediction (mSOL) >= this
-    #[arg(long, default_value_t = 0.0)]
+    /// KESTREL: pick if the model's prediction (mSOL) >= this (a negative value may be given as `--kestrel-thr -1.0`)
+    #[arg(long, default_value_t = 0.0, allow_negative_numbers = true)]
     kestrel_thr: f64,
     /// KESTREL: pump's fee on a non-creator buy in the create slot (bps) for the first-or-revert min_out (MEASURED 225 = 2.25%)
     #[arg(long, default_value_t = 225)]
@@ -257,6 +260,35 @@ pub struct Args {
     /// OFFLINE --kestrel-parity: write launches from this slot on
     #[arg(long, default_value_t = 0)]
     kestrel_parity_from_slot: u64,
+    /// KESTREL LIVE: required with --select kestrel --mode live, exactly I-UNDERSTAND (live KESTREL buys never start by accident)
+    #[arg(long)]
+    kestrel_live_ack: Option<String>,
+    /// KESTREL LIVE: refuse a warm-start state whose last launch is older than this many minutes
+    #[arg(long, default_value_t = 30.0)]
+    kestrel_state_max_age_min: f64,
+    /// KESTREL LIVE: size by score, JSON '[[min_score, size_sol], ...]' (the highest band whose min_score <= the score; below the
+    /// lowest = the lowest band; sizes <= 1 SOL); absent = --size-sol for every pick
+    #[arg(long)]
+    kestrel_size_table: Option<String>,
+    /// KESTREL LIVE: a pick whose bundle legs are not known: skip (default) | wait (the bundle window gets --bundle-wait-us more,
+    /// then as skip) | buy (priced on the readable legs / the dev-buy estimate)
+    #[arg(long, default_value = "skip")]
+    kestrel_legs_unknown: String,
+    /// KESTREL LIVE: sell everything this many slots after the landing slot (the probe's sell path)
+    #[arg(long, default_value_t = 3)]
+    kestrel_exit_slots: u64,
+    /// KESTREL LIVE: positions open at once (1..3; replaces --max-open for KESTREL)
+    #[arg(long, default_value_t = 2)]
+    kestrel_max_open: usize,
+    /// KESTREL LIVE: stop new buys when the realized P&L is <= -this (SOL)
+    #[arg(long, default_value_t = 0.5)]
+    kestrel_loss_cap: f64,
+    /// KESTREL LIVE: stop new buys when the reverted buys' fees reach this (SOL)
+    #[arg(long, default_value_t = 0.2)]
+    kestrel_revert_budget: f64,
+    /// KESTREL LIVE: stop new buys when the realized P&L is <= 0 after this many fills
+    #[arg(long, default_value_t = 60)]
+    kestrel_stop_after_fills: u64,
 }
 
 // ==================================================================================================================
@@ -451,6 +483,51 @@ struct Shared {
     entry: Option<entry::EntryModel>,
     /// KESTREL-Lite (--select kestrel): the state + the frozen model (None = the watchlist selection, unchanged)
     kestrel: Option<Arc<kestrel_live::Live>>,
+    /// KESTREL LIVE (--select kestrel --mode live only; None everywhere else): limits, size table, legs rule, exit, the book
+    kl: Option<KLive>,
+    /// KESTREL LIVE: v3 templates for the size-table sizes other than caps.size, by (size, lane shape)
+    tpls_sz: HashMap<(u64, fastbuild::TplKey), arbx::fast::Template>,
+    /// the worst case's lane parts (dearest buy tip, dearest priority, sell tips): worst_for(size)
+    wparts: (u64, u64, u64),
+}
+
+/// KESTREL LIVE settings, checked in main() before the passphrase prompt
+#[derive(Clone, Debug)]
+struct KCfg { lim: kestrel_trade::Limits, table: Option<Vec<(f64, u64)>>, lu: kestrel_trade::Lu, exit_slots: u64, state_age_min: f64 }
+
+/// KESTREL LIVE at run time
+struct KLive {
+    cfg: KCfg,
+    book: Mutex<kestrel_trade::Book>,
+    /// one buy per mint (every mint a KESTREL buy was fired for)
+    bought: Mutex<kestrel_trade::OncePerMint>,
+}
+
+/// what the live-KESTREL refusal needs from the command line (clap's value sources: --max-spend-sol / --max-buys given or not)
+fn kestrel_live_req<'a>(a: &'a Args, am: &clap::ArgMatches, live: bool) -> kestrel_trade::LiveReq<'a> {
+    let given = |id: &str| am.value_source(id) == Some(clap::parser::ValueSource::CommandLine);
+    kestrel_trade::LiveReq { live, kestrel: a.select == "kestrel", kill_below: a.kill_below, minutes: a.max_runtime_min, max_spend_given: given("max_spend_sol"),
+        max_buys_given: given("max_buys"), ack: a.kestrel_live_ack.as_deref(), first_or_revert: !a.no_first_or_revert, max_slot_delta: a.max_slot_delta, slot_guard: !a.no_slot_guard }
+}
+
+/// --select kestrel --mode live: the KESTREL flags, the state's age and the model's sha256 (no network, no key)
+fn kestrel_live_cfg(a: &Args, caps: &Caps) -> std::result::Result<KCfg, String> {
+    let lu = kestrel_trade::Lu::parse(&a.kestrel_legs_unknown)?;
+    if !(1..=40).contains(&a.kestrel_exit_slots) { return Err(format!("--kestrel-exit-slots {}: 1..40", a.kestrel_exit_slots)); }
+    if !(1..=3).contains(&a.kestrel_max_open) { return Err(format!("--kestrel-max-open {}: 1..3", a.kestrel_max_open)); }
+    let sol = |x: f64, n: &str| if x.is_finite() && x > 0.0 && x <= 5.0 { Ok((x * 1e9).round() as u64) } else { Err(format!("{n} {x}: SOL, > 0 and <= 5")) };
+    let loss_cap = sol(a.kestrel_loss_cap, "--kestrel-loss-cap")?;
+    let revert_budget = sol(a.kestrel_revert_budget, "--kestrel-revert-budget")?;
+    if !(1..=100_000).contains(&a.kestrel_stop_after_fills) { return Err(format!("--kestrel-stop-after-fills {}: 1..100000", a.kestrel_stop_after_fills)); }
+    if !(a.kestrel_state_max_age_min > 0.0 && a.kestrel_state_max_age_min <= 1440.0) { return Err(format!("--kestrel-state-max-age-min {}: > 0 and <= 1440", a.kestrel_state_max_age_min)); }
+    let table = a.kestrel_size_table.as_deref().map(|t| kestrel_trade::parse_table(t, kestrel_trade::KESTREL_MAX_SIZE_SOL)).transpose()?;
+    let meta = kestrel_trade::peek_state_meta(&a.kestrel_state)?;
+    let age = kestrel_trade::state_age_min(&meta, entry::now_bt());
+    if let Some(why) = kestrel_trade::state_age_refusal(true, age, a.kestrel_state_max_age_min) { return Err(why); }
+    kestrel::KModel::load(&a.kestrel_model).map_err(|e| format!("KESTREL model: {e}"))?;
+    let kill_below = caps.kill_below.ok_or("--kill-below missing")?;
+    Ok(KCfg { lim: kestrel_trade::Limits { max_buys: caps.max_buys, max_spend: caps.max_spend, max_open: a.kestrel_max_open, loss_cap, revert_budget,
+        stop_after_fills: a.kestrel_stop_after_fills, kill_below }, table, lu, exit_slots: a.kestrel_exit_slots, state_age_min: age.unwrap_or(f64::NAN) })
 }
 
 impl Shared {
@@ -458,7 +535,18 @@ impl Shared {
         if !self.stopping.swap(true, Ordering::SeqCst) {
             say(format!("STOP NEW BUYS: {why} (open positions finish their exit, then the end check)"));
             self.rec.ev("stop", serde_json::json!({ "why": why }));
+            if let Some(k) = &self.kl {
+                let l = self.ledger.lock().unwrap().clone();
+                let b = { let mut b = k.book.lock().unwrap(); b.stopped.get_or_insert_with(|| why.to_string()); b.json() };
+                say(format!("KESTREL STOP: {why} | buys {} open {} realized {} SOL", l.buys_fired, l.open, sol(l.realized)));
+                self.rec.ev("kestrel_stop", serde_json::json!({ "why": why, "buys": l.buys_fired, "open": l.open, "open_worst": l.open_worst, "realized": l.realized, "book": b }));
+            }
         }
+    }
+    /// the worst case of one round trip at `size` (the run's dearest lane, its sell tries)
+    fn worst_for(&self, size: u64) -> u64 {
+        let (mt, mp, st) = self.wparts;
+        worst_cost(size, mt, self.a.cu_limit, cu_price_for(mp, self.a.cu_limit), st, self.a.sell_cu_limit, self.a.sell_cu_price_micro, 3)
     }
     fn balance(&self) -> Option<u64> { let b = self.balance.load(Ordering::Relaxed); (b != u64::MAX).then_some(b) }
     fn blockhash(&self, max_age: Duration) -> Option<[u8; 32]> {
@@ -471,16 +559,24 @@ impl Shared {
 // ==================================================================================================================
 
 fn main() -> Result<()> {
-    let a = Args::parse();
+    let am = <Args as clap::CommandFactory>::command().get_matches();
+    let a = <Args as clap::FromArgMatches>::from_arg_matches(&am).map_err(|e| e.exit()).unwrap();
     if let Some(f) = a.replay_launches.clone() { return replay(&a, &f); }
     if let Some(f) = a.entry_validate.clone() { return entry_validate(&a, &f); }
     if let Some(n) = a.bench { return bench::run(n.clamp(10, 100_000), a.pin_core, a.warm_ms); }
     if a.kestrel_build_state.is_some() || a.kestrel_parity.is_some() || a.kestrel_rawcheck.is_some() || a.kestrel_live_replay.is_some() { return kestrel_live::offline(&a); }
     let _ = dotenvy::from_filename(&a.env_file);
     let live = match a.mode.as_str() { "live" => true, "shadow" => false, m => bail!("--mode {m}: shadow|live") };
-    let caps = validate_caps(&CapArgs { live, size_sol: a.size_sol, max_buys: a.max_buys, max_spend_sol: a.max_spend_sol, kill_below_sol: a.kill_below,
-        max_runtime_min: a.max_runtime_min, max_open: a.max_open, buy_guard: a.buy_guard, sell_guard: a.sell_guard, hold_ms: a.hold_ms })
+    let kestrel_sel = a.select == "kestrel";
+    let caps = validate_caps_max(&CapArgs { live, size_sol: a.size_sol, max_buys: a.max_buys, max_spend_sol: a.max_spend_sol, kill_below_sol: a.kill_below,
+        max_runtime_min: a.max_runtime_min, max_open: a.max_open, buy_guard: a.buy_guard, sell_guard: a.sell_guard, hold_ms: a.hold_ms },
+        if kestrel_sel { kestrel_trade::KESTREL_MAX_SIZE_SOL } else { MAX_SIZE_SOL })
         .map_err(|e| anyhow::anyhow!("REFUSED: {e}"))?;
+    // KESTREL LIVE: every refusal BEFORE the passphrase prompt (flags, the state's age, the model's sha256, the limits)
+    let kcfg = if kestrel_sel && live {
+        if let Some(why) = kestrel_trade::live_refusal(&kestrel_live_req(&a, &am, live)) { bail!("REFUSED: {why}"); }
+        Some(kestrel_live_cfg(&a, &caps).map_err(|e| anyhow::anyhow!("REFUSED: {e}"))?)
+    } else { None };
     if live && a.no_slot_guard { bail!("REFUSED: --no-slot-guard is shadow-only (the on-chain deadline is what stops a late buy)"); }
     if !(0..=3).contains(&a.max_slot_delta) { bail!("REFUSED: --max-slot-delta must be 0..3"); }
     if a.cu_price_micro > 50_000_000 || a.sell_cu_price_micro > 50_000_000 { bail!("REFUSED: CU price above 50M micro-lamports"); }
@@ -522,9 +618,8 @@ fn main() -> Result<()> {
     let cfg: Cfg = toml::from_str(&std::fs::read_to_string(&cfg_path).with_context(|| format!("reading {cfg_path}"))?)
         .with_context(|| format!("parsing {cfg_path}"))?;
     let kestrel_on = match a.select.as_str() { "watchlist" => false, "kestrel" => true, x => bail!("--select {x}: watchlist|kestrel") };
-    if kestrel_on && live { bail!("REFUSED: --select kestrel is SHADOW-ONLY in this build (no live KESTREL buys without the owner's OK and a live build)"); }
     let watch = if kestrel_on { HashSet::new() } else { load_watch(&a.watchlist).with_context(|| format!("--watchlist {}", a.watchlist))? };
-    if live && watch.is_empty() { bail!("REFUSED: the watchlist is empty"); }
+    if live && !kestrel_on && watch.is_empty() { bail!("REFUSED: the watchlist is empty"); }
 
     // wallet: live = the keystore (hidden passphrase prompt, as the dip engine); shadow = a throwaway signer
     let (key, user) = if live || a.unlock {
@@ -547,7 +642,7 @@ fn main() -> Result<()> {
     let excl = a.pin_core;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(6)
         .on_thread_start(move || { if let Some(c) = excl { arbx::fast::exclude_core(c); } }).enable_all().build()?;
-    let r = rt.block_on(run(a, cfg, caps, live, key, user, Arc::new(rpc::Rpc::new(rpc_url)), watch, match_on, route_spec, (entry_mode, entry_model)));
+    let r = rt.block_on(run(a, cfg, caps, live, key, user, Arc::new(rpc::Rpc::new(rpc_url)), watch, match_on, route_spec, (entry_mode, entry_model), kcfg));
     // never wait for the runtime / feed / keep-alive threads: flush the records, exit
     match r {
         Ok(()) => hard_exit(0),
@@ -562,12 +657,30 @@ fn load_watch(path: &str) -> Result<HashSet<Pk>> {
 
 #[allow(clippy::too_many_arguments)]
 async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: Pk, rpc: Arc<rpc::Rpc>, watch: HashSet<Pk>, match_on: MatchOn,
-             route_spec: HashMap<String, Vec<LaneSpec>>, entry: (entry::EntryMode, Option<entry::EntryModel>)) -> Result<()> {
+             mut route_spec: HashMap<String, Vec<LaneSpec>>, entry: (entry::EntryMode, Option<entry::EntryModel>), kcfg: Option<KCfg>) -> Result<()> {
     // mainnet only (a wrong-cluster RPC would feed blockhashes and balances)
     let g = tokio::time::timeout(Duration::from_secs(10), rpc.call("getGenesisHash", serde_json::json!([]))).await
         .map_err(|_| anyhow::anyhow!("getGenesisHash timed out: refusing to start"))?.map_err(|e| anyhow::anyhow!("getGenesisHash: {}", redact(&format!("{e:#}"))))?;
     if g.as_str() != Some(MAINNET_GENESIS) { bail!("rpc_url genesis {g} is not mainnet: refusing to start"); }
     let infra_stop = Arc::new(AtomicBool::new(false));
+
+    // ---- lanes whose host does not resolve (FRA 18 Dec: bolt fails DNS): live = dropped, loudly; shadow = named only
+    {
+        let hosts: HashMap<String, Option<String>> = cfg.sends.iter().map(|sp| (sp.name.clone(), config::expand(&sp.url).and_then(|u| kestrel_trade::url_host(&u)))).collect();
+        let mut probe_spec = route_spec.clone();
+        match kestrel_trade::drop_unresolved(&mut probe_spec, &hosts, kestrel_trade::resolves) {
+            Ok(bad) if bad.is_empty() => {}
+            Ok(bad) => {
+                for (p, h) in &bad {
+                    if live { say(format!("!!! LANE DROPPED: path '{p}' host {h} does not resolve (DNS): its lanes are left out of every class !!!")); }
+                    else { say(format!("NOTE: path '{p}' host {h} does not resolve (DNS): a live run drops its lanes (shadow keeps them: never sent)")); }
+                }
+                if live { route_spec = probe_spec; }
+            }
+            Err(e) if live => bail!("REFUSED: lanes: {e}"),
+            Err(e) => say(format!("NOTE: lanes: {e} (shadow: kept)")),
+        }
+    }
 
     // ---- send paths: only those the routes / sells name
     let mut want: Vec<String> = route_spec.values().flatten().map(|l| l.path.clone()).collect();
@@ -687,6 +800,21 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
         }
         say(format!("TEMPLATES: {} lane shape(s) compiled", tpls.len()));
     }
+    // KESTREL LIVE: the size table's other sizes get their own templates (a pick's spend is baked into its template)
+    let mut tpls_sz: HashMap<(u64, fastbuild::TplKey), arbx::fast::Template> = HashMap::new();
+    if let (Some(fx), "lanes", Some(t)) = (&fastb, a.recipe.as_str(), kcfg.as_ref().and_then(|k| k.table.as_ref())) {
+        let mut sizes: Vec<u64> = t.iter().map(|b| b.1).filter(|s| *s != caps.size).collect();
+        sizes.sort_unstable(); sizes.dedup();
+        for sz in sizes {
+            for key in tpls.keys().copied().collect::<Vec<_>>() {
+                match fx.template(sz, a.cu_limit, key.0, key.1, guard.filter(|_| key.2)) {
+                    Ok(tp) => { tpls_sz.insert((sz, key), tp); }
+                    Err(e) => say(format!("TEMPLATE size {} tip {:?} prio {}: {e} (that lane full-builds)", sz as f64 / 1e9, key.0, key.1)),
+                }
+            }
+        }
+        if !tpls_sz.is_empty() { say(format!("TEMPLATES (KESTREL size table): {} more", tpls_sz.len())); }
+    }
     let (rec, rec_h) = Recorder::open(&a.out)?;
     // ---- feeds
     let fcfg: Vec<config::Feed> = cfg.feeds.iter().filter(|f| f.enabled).cloned().collect();
@@ -697,6 +825,9 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
         let t = Instant::now();
         let k = kestrel_live::Live::open(&a.kestrel_model, &a.kestrel_state, a.kestrel_thr, a.kestrel_create_fee_bps).map_err(|e| anyhow::anyhow!("REFUSED: KESTREL: {e}"))?;
         let (age_h, last) = (k.snap_meta["last_launch_bt"].as_i64().map(|b| (entry::now_bt() - b) as f64 / 3600.0), k.snap_meta["last_launch_slot"].as_u64());
+        if live {
+            if let Some(why) = kestrel_trade::state_age_refusal(true, age_h.map(|h| h * 60.0), a.kestrel_state_max_age_min) { bail!("REFUSED: {why} (re-checked after the load)"); }
+        }
         say(format!("KESTREL-Lite: model {} (sha256 {}.., 300 trees), pick if score >= {}; state {} loaded in {:.1} s: last launch slot {:?}, {:.2} h old; {}",
             a.kestrel_model, &k.model.sha256[..12], a.kestrel_thr, a.kestrel_state, t.elapsed().as_secs_f64(), last, age_h.unwrap_or(f64::NAN), k.st.lock().unwrap().summary()));
         Some(Arc::new(k))
@@ -715,6 +846,8 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
         sightings: Mutex::new(HashMap::new()), mint_recs: Mutex::new(HashMap::new()), curve: Mutex::new(HashMap::new()), touched: Mutex::new(Vec::new()),
         seq: AtomicU64::new(1), open_tasks: AtomicUsize::new(0), routes, fast: fastk, sell_path, sell_fb, guard, nonce, fastb, tpls, unlanded: Mutex::new(Vec::new()),
         feed_names: fs.names.clone(), worst, a: a.clone(), entry_mode: entry.0, entry: entry.1, kestrel: kestrel.clone(),
+        kl: kcfg.clone().map(|c| KLive { cfg: c, book: Mutex::new(kestrel_trade::Book::default()), bought: Mutex::new(kestrel_trade::OncePerMint::default()) }), tpls_sz,
+        wparts: (max_tips, max_prio, sell_tips),
     });
     sh.rec.ev("start", serde_json::json!({ "mode": a.mode, "payer": b58(&user), "watch": sh.watch.read().unwrap().len(), "size": caps.size, "max_buys": caps.max_buys,
         "max_spend": caps.max_spend, "kill_below": caps.kill_below, "max_runtime_s": caps.max_runtime_s, "hold_ms": caps.hold_ms, "buy_guard": caps.buy_guard,
@@ -730,6 +863,22 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
             "state_meta": { "last_launch_slot": k.snap_meta["last_launch_slot"], "last_launch_bt": k.snap_meta["last_launch_bt"], "built_at_unix": k.snap_meta["built_at_unix"],
                 "until_run": k.snap_meta["until_run"], "launches_scored": k.snap_meta["replay"]["launches_scored"] },
             "state": k.st.lock().unwrap().summary(), "create_fee_bps": a.kestrel_create_fee_bps, "log_x": a.kestrel_log_x }));
+    }
+    if let Some(k) = &sh.kl {
+        let c = &k.cfg;
+        let sizes: Vec<u64> = match &c.table { Some(t) => t.iter().map(|b| b.1).collect(), None => vec![caps.size] };
+        let worst_max = sizes.iter().map(|s| sh.worst_for(*s)).max().unwrap_or(worst);
+        if worst_max > c.lim.max_spend { bail!("REFUSED: --max-spend-sol {:.4} is below one pick's worst case {:.4} (the largest size)", c.lim.max_spend as f64 / 1e9, worst_max as f64 / 1e9); }
+        say(format!("KESTREL LIVE: pick if score >= {} | size {} | legs unknown: {} | guard: min_out at the create-slot fee {} bps, tol {}, deadline create+{} | exit {} slots after the landing | max open {} | max buys {} | max open exposure {:.4} SOL | loss cap {:.4} | revert-fee budget {:.4} | stop if P&L <= 0 after {} fills | kill below {:.4} | state {:.1} min old",
+            a.kestrel_thr, c.table.as_ref().map(|t| format!("by score [{}]", kestrel_trade::table_s(t))).unwrap_or(format!("{} SOL flat", caps.size as f64 / 1e9)), c.lu.s(),
+            a.kestrel_create_fee_bps, a.first_tol, a.max_slot_delta, c.exit_slots, c.lim.max_open, c.lim.max_buys, c.lim.max_spend as f64 / 1e9, c.lim.loss_cap as f64 / 1e9,
+            c.lim.revert_budget as f64 / 1e9, c.lim.stop_after_fills, c.lim.kill_below as f64 / 1e9, c.state_age_min));
+        for s in &sizes { say(format!("KESTREL LIVE: worst case per round trip at {} SOL = {:.4} SOL", *s as f64 / 1e9, sh.worst_for(*s) as f64 / 1e9)); }
+        sh.rec.ev("kestrel_live_start", serde_json::json!({ "thr": a.kestrel_thr, "size_flat": caps.size, "size_table": c.table, "legs_unknown": c.lu.s(),
+            "create_fee_bps": a.kestrel_create_fee_bps, "first_tol": a.first_tol, "deadline_slots": a.max_slot_delta, "exit_slots": c.exit_slots, "max_open": c.lim.max_open,
+            "max_buys": c.lim.max_buys, "max_spend": c.lim.max_spend, "loss_cap": c.lim.loss_cap, "revert_budget": c.lim.revert_budget, "stop_after_fills": c.lim.stop_after_fills,
+            "kill_below": c.lim.kill_below, "state_age_min": c.state_age_min, "state_max_age_min": a.kestrel_state_max_age_min, "worst_by_size": sizes.iter().map(|s| (s, sh.worst_for(*s))).collect::<Vec<_>>(),
+            "templates_extra": sh.tpls_sz.len() }));
     }
 
     // ---- background: blockhash, balance, nonce refresh, watchlist reload, leader book, fast acks
@@ -759,6 +908,7 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
     if live {
         let b = sh.balance().context("REFUSED: wallet balance unknown")?;
         let k = caps.kill_below.unwrap_or(0);
+        let worst = match sh.kl.as_ref().and_then(|k| k.cfg.table.as_ref()) { Some(t) => t.iter().map(|x| sh.worst_for(x.1)).max().unwrap_or(worst), None => worst };
         if b < k + worst { bail!("REFUSED: balance {:.4} SOL is below --kill-below {:.4} + one worst-case round trip {:.4}", b as f64 / 1e9, k as f64 / 1e9, worst as f64 / 1e9); }
         say(format!("wallet balance {:.4} SOL", b as f64 / 1e9));
     }
@@ -827,6 +977,16 @@ async fn run(a: Args, cfg: Cfg, caps: Caps, live: bool, key: SigningKey, user: P
     let summary = serde_json::json!({ "buys_fired": l.buys_fired, "realized_lamports": l.realized, "realized_sol": l.realized as f64 / 1e9, "runtime_s": sh.t_start.elapsed().as_secs(),
         "balance_end": sh.balance() });
     sh.rec.ev("summary", summary.clone());
+    if let Some(k) = &sh.kl {
+        let b = k.book.lock().unwrap().clone();
+        let picks = sh.kestrel.as_ref().map(|x| { let s = x.stats.lock().unwrap(); (s.scored, s.picks) }).unwrap_or((0, 0));
+        sh.rec.ev("kestrel_summary", serde_json::json!({ "scored": picks.0, "picks": picks.1, "buys_fired": l.buys_fired, "realized": l.realized, "book": b.json(),
+            "runtime_s": sh.t_start.elapsed().as_secs(), "balance_end": sh.balance() }));
+        say(format!("KESTREL SUMMARY: scored {} picks {} | tries {} fills {} reverts {} not landed {} unsold {} | realized {} SOL | revert fees {:.4} | stop: {} | skips {:?}",
+            picks.0, picks.1, b.all.tries, b.all.fills, b.all.reverts, b.all.not_landed, b.all.unsold, sol(l.realized), b.all.revert_fees as f64 / 1e9,
+            b.stopped.as_deref().unwrap_or("-"), b.skips));
+        for (bl, t) in &b.band { say(format!("KESTREL SUMMARY band {bl}: tries {} fills {} reverts {} not landed {} P&L {} SOL", t.tries, t.fills, t.reverts, t.not_landed, sol(t.pnl))); }
+    }
     say(format!("APEX_PROBE DONE: buys {} realized {} SOL runtime {:.0} min (records {})", l.buys_fired, sol(l.realized), sh.t_start.elapsed().as_secs_f64() / 60.0, a.out));
     SHUTDOWN_DONE.store(true, Ordering::SeqCst);
     sh.infra_stop.store(true, Ordering::SeqCst);
@@ -1100,7 +1260,7 @@ fn on_exec(sh: &Arc<Shared>, a: &feeds::Arrival, ok: bool) {
 /// FIRST-OR-REVERT state: the create tx's own buy legs + the creator-bundle buys of the same slot seen in the shreds within
 /// --bundle-wait-us (other events are put aside and handled right after the fire). -> (legs, exact, bundle txs seen,
 /// first bundle sighting µs after the create, why not exact)
-fn bundle_window(sh: &Arc<Shared>, a: &feeds::Arrival, mint: &Pk, creator: &Pk, h: &mut Hot) -> Window {
+fn bundle_window(sh: &Arc<Shared>, a: &feeds::Arrival, mint: &Pk, creator: &Pk, h: &mut Hot, extra_us: u64) -> Window {
     let mut w = Window { legs: Vec::new(), exact: true, why: None, n: 0, first_us: None, end: "no_wait", hint: None, waited_us: 0, pulled: 0, eb: Vec::new(), eb_end: false, eb_unseen: 0 };
     match snipe::bundle_legs(&a.tx, mint) {
         Some(snipe::Legs::Buys(v)) => w.legs.extend(v),
@@ -1110,6 +1270,8 @@ fn bundle_window(sh: &Arc<Shared>, a: &feeds::Arrival, mint: &Pk, creator: &Pk, 
     w.hint = sh.bundle_hint.read().unwrap().get(creator).copied();
     let (wait, expect) = bundle_plan(&sh.a.bundle_wait, w.hint, sh.a.bundle_wait_us);
     if wait == 0 { return w; }
+    // KESTREL LIVE --kestrel-legs-unknown wait: a longer window (still ends at once on moved_on); 0 everywhere else
+    let wait = wait + extra_us;
     let t0 = Instant::now();
     let t_end = t0 + Duration::from_micros(wait);
     let mut sigs: HashSet<[u8; 64]> = HashSet::new();
@@ -1166,6 +1328,8 @@ struct Who { ev: Pk, mkey: Pk }
 
 /// the decision and (live) the fire. No RPC, no file I/O before the sends: records go to the writer thread afterwards.
 fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_hot: u64, h: &mut Hot, who: Who, kpick: Option<serde_json::Value>) {
+    // KESTREL LIVE has its own decision (size by score, its guard, its gate); the shadow and the watchlist never go there
+    if sh.live && sh.kl.is_some() { if let Some(kp) = kpick { return decide_kestrel(sh, a, launch, kind, t_hot, h, who, kp); } }
     let t_dec0 = now_ns();
     let c = &sh.caps;
     let sol_quote = snipe::create_quote_mint(&a.tx).is_none();
@@ -1193,7 +1357,7 @@ fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_ho
 
     // ---- the price we accept
     let first = !sh.a.no_first_or_revert;
-    let win = if first { Some(bundle_window(sh, a, &launch.mint, &who.mkey, h)) } else { None };
+    let win = if first { Some(bundle_window(sh, a, &launch.mint, &who.mkey, h, 0)) } else { None };
     // ---- APEX-3 entry score: gate (on) before signing; log mode records it after the sends (no latency added)
     let mut entry_rec: Option<serde_json::Value> = None;
     if sh.entry_mode == entry::EntryMode::On {
@@ -1341,12 +1505,212 @@ fn decide(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_ho
     let sh2 = sh.clone();
     let guard_task = TaskGuard(sh.clone());
     let t = Trade { id, launch, create_sig: a.tx.sig, create_slot: a.slot, create_t_rx: a.t_rx, t_decide: t_dec0, sigs: copies.iter().map(|c| c.sig).collect(),
-        deadline: deadline.map(|d| d.1), worst, expected, min_out, copies: copy_meta, meta };
+        deadline: deadline.map(|d| d.1), worst, expected, min_out, copies: copy_meta, meta, k: None };
     sh.handle.spawn(async move {
         let _g = guard_task;
         let id = t.id;
         if let Err(e) = manage(sh2, t).await { say(format!("TRADE #{id} task error: {e:#}")); }
     });
+}
+
+/// KESTREL LIVE: one pick -> its size (band), the gate (its own worst case), the bundle window, the legs rule, FIRST-OR-REVERT at
+/// the create-slot fee for its size, deadline create + 1, the copies (the probe's lanes / nonce / fast build), the trade task.
+/// No RPC, no file I/O before the sends (records go to the writer thread afterwards).
+#[allow(clippy::too_many_arguments)]
+fn decide_kestrel(sh: &Arc<Shared>, a: &feeds::Arrival, launch: Launch, kind: &str, t_hot: u64, h: &mut Hot, who: Who, kp: serde_json::Value) {
+    let t_dec0 = now_ns();
+    let Some(k) = sh.kl.as_ref() else { return };
+    let c = &sh.caps;
+    let score = kp["score"].as_f64().unwrap_or(f64::NAN);
+    let (size, band) = kestrel_trade::size_for(k.cfg.table.as_deref(), c.size, score);
+    let blabel = band.map(|b| b.label()).unwrap_or_else(|| "flat".to_string());
+    let worst = sh.worst_for(size);
+    let sol_quote = snipe::create_quote_mint(&a.tx).is_none();
+    let kskip = |why: &str, extra: serde_json::Value| {
+        k.book.lock().unwrap().skipped(why);
+        let mut r = serde_json::json!({ "mint": b58(&launch.mint), "creator": b58(&launch.creator), "signer": a.tx.keys.first().map(b58), "slot": a.slot, "kind": kind,
+            "score": score, "band": band.map(|b| b.json()), "size": size, "worst": worst, "skip": why, "gmgn": gmgn(&launch.mint) });
+        if let (Some(o), Some(x)) = (r.as_object_mut(), extra.as_object()) { for (kk, v) in x { o.insert(kk.clone(), v.clone()); } }
+        sh.rec.ev("kestrel_skip", r);
+        say(format!("KESTREL pick {} (score {score:.3}, {blabel}) skipped: {why}", b58(&launch.mint)));
+    };
+    if let Some(why) = skip_reason(&launch, sol_quote, sh.a.allow_legacy, sh.a.allow_mayhem) { kskip(why, serde_json::json!({})); return; }
+    if k.bought.lock().unwrap().taken(&launch.mint) { kskip("already_bought", serde_json::json!({})); return; }
+    // gate + commit under the ledger lock (then the book's: the same order everywhere)
+    {
+        let mut l = sh.ledger.lock().unwrap();
+        let g = { let b = k.book.lock().unwrap(); kestrel_trade::gate(c, &k.cfg.lim, &l, &b, worst, sh.balance(), sh.t_start.elapsed().as_secs(), sh.stopping.load(Ordering::SeqCst)) };
+        match g {
+            Gate::Go => { l.buys_fired += 1; l.open += 1; l.open_worst += worst; }
+            Gate::Skip(why) => { drop(l); kskip(why, serde_json::json!({})); return; }
+            Gate::Stop(why) => { drop(l); kskip(why, serde_json::json!({})); sh.stop(why); return; }
+        }
+    }
+    if !k.bought.lock().unwrap().take(launch.mint) {
+        { let mut l = sh.ledger.lock().unwrap(); l.open -= 1; l.open_worst -= worst; l.buys_fired -= 1; }
+        kskip("already_bought", serde_json::json!({})); return;
+    }
+    let release = |sh: &Arc<Shared>| {
+        { let mut l = sh.ledger.lock().unwrap(); l.open -= 1; l.open_worst -= worst; l.buys_fired -= 1; }
+        k.bought.lock().unwrap().give_back(&launch.mint);
+    };
+
+    // ---- the window + the legs (exactly the shadow's: its `legs_known`), then the guard at this pick's size
+    let w = bundle_window(sh, a, &launch.mint, &who.mkey, h, kestrel_trade::extra_wait_us(k.cfg.lu, sh.a.bundle_wait_us));
+    let t_state = now_ns();
+    let legs = w.legs.clone();
+    let mut exact = w.exact;
+    let mut why_unknown = w.why;
+    if curve_after_legs(&legs).is_none() { exact = false; why_unknown = why_unknown.or(Some("a_leg_would_fail")); }
+    let ncl = match snipe::bundle_legs(&a.tx, &launch.mint) { Some(snipe::Legs::Buys(v)) => v.len().min(legs.len()), _ => 0 };
+    let fb = sh.a.kestrel_create_fee_bps;
+    let cl = kestrel_live::create_legs_fee(&a.tx, &launch);
+    let g_real = cl.as_ref().and_then(|cl| kestrel_live::kestrel_guard(cl, &legs[ncl..], fb, size, sh.a.first_tol));
+    let legs_known = exact && g_real.is_some();
+    let g = if legs_known { g_real } else if k.cfg.lu == kestrel_trade::Lu::Buy {
+        kestrel_trade::guard(cl.as_deref(), if cl.is_none() { launch.dev_buy_lamports } else { 0 }, &legs[ncl..], fb, size, sh.a.first_tol)
+    } else { None };
+    let wj = serde_json::json!({ "legs": legs.len(), "create_legs": cl.as_ref().map(|v| v.len()), "bundle_legs": legs.len() - ncl, "bundle_end": w.end, "bundle_seen": w.n,
+        "bundle_waited_us": w.waited_us, "why_unknown": why_unknown.or(if g_real.is_none() { Some("a_leg_would_fail_or_unreadable") } else { None }), "legs_known": legs_known,
+        "legs_rule": k.cfg.lu.s() });
+    let exact_buy = match kestrel_trade::legs_decide(k.cfg.lu, legs_known, g.is_some()) {
+        Ok(x) => x,
+        Err(why) => { release(sh); kskip(why, serde_json::json!({ "window": wj })); return; }
+    };
+    let Some((vq, expected, min_out)) = g else { release(sh); kskip("legs_unpriceable", serde_json::json!({ "window": wj })); return; };
+
+    // ---- copies (the probe's live machinery at this pick's spend + min_out)
+    let (fan, meta) = sh.routes.fan(a.slot);
+    let deadline = sh.guard.map(|gx| (gx, a.slot + sh.a.max_slot_delta));
+    let cfgb = BuyCfg { user: sh.user, spend: size, min_out, cu_limit: sh.a.cu_limit, cu_price: sh.a.cu_price_micro, guard: deadline };
+    let lanes_mode = sh.a.recipe == "lanes";
+    let lease = sh.nonce.as_ref().and_then(|n| n.take());
+    if lanes_mode && lease.is_none() { release(sh); kskip("no_nonce_ready", serde_json::json!({ "window": wj })); return; }
+    let Some(bh) = sh.blockhash(Duration::from_secs(20)) else { release(sh); kskip("blockhash_stale", serde_json::json!({ "window": wj })); return; };
+    let t_b0 = now_ns();
+    let id = sh.seq.fetch_add(1, Ordering::Relaxed);
+    if let (Some(np), Some((i, _, v)), Some((_, dl))) = (&sh.nonce, lease, deadline) { np.fired(i, v, dl); }
+    let mut sends: Vec<serde_json::Value> = Vec::new();
+    let mut t_first_write = 0u64;
+    let mut copies: Vec<Copy> = Vec::new();
+    let mut t_built = 0u64;
+    let mut lane_info: Vec<(Pk, u64)> = Vec::new();
+    let mut build_paths: Vec<&'static str> = Vec::new();
+    let built: std::result::Result<(), String> = if lanes_mode {
+        let lc: Vec<LaneCopy> = fan.iter().map(|l| {
+            let p = &sh.routes.paths[l.pi];
+            let tip = p.tip(0).map(|(acct, min)| (acct, l.tip.unwrap_or(min))).filter(|t| t.1 > 0);
+            LaneCopy { pi: l.pi, tip, prio: l.prio.unwrap_or(sh.a.prio_lamports) }
+        }).collect();
+        lane_info = lc.iter().map(|x| (x.tip.map_or([0u8; 32], |t| t.0), x.prio)).collect();
+        let n = lease.map(|(_, kk, v)| (kk, v)).unwrap_or(([0xEEu8; 32], [0xDDu8; 32]));
+        let mut r = Ok(());
+        let fk = sh.fastb.as_ref().map(|f| f.keys(&launch));
+        let mut tbuf: Vec<u8> = Vec::with_capacity(1232);
+        for ln in &lc {
+            let key = (ln.tip.map(|t| t.1).filter(|t| *t > 0), ln.prio, deadline.is_some());
+            // the template of this pick's size (its spend is baked in): the run's own at caps.size, the table's others
+            let tpl = if size == c.size { sh.tpls.get(&key) } else { sh.tpls_sz.get(&(size, key)) };
+            build_paths.push(match (&sh.fastb, tpl.is_some()) { (Some(_), true) => "template", (Some(_), false) => "fast", _ => "lib" });
+            let one = match (&sh.fastb, &fk, tpl) {
+                (Some(f), Some(kk), Some(t)) => match f.lane_copy_tpl(t, kk, n, ln, min_out, deadline.map(|d| d.1), &mut tbuf) {
+                    Some(cp) => Ok(vec![cp]),
+                    None => f.lane_copy(&cfgb, kk, n, ln).map(|cp| vec![cp]),
+                },
+                (Some(f), Some(kk), None) => f.lane_copy(&cfgb, kk, n, ln).map(|cp| vec![cp]),
+                _ => build_lane_copies(&sh.key, &cfgb, &launch, n, std::slice::from_ref(ln)),
+            };
+            match one {
+                Ok(mut v) => {
+                    let cp = v.remove(0);
+                    if t_built == 0 { t_built = now_ns(); }
+                    fire_copy(sh, id, &cp, t_dec0, &mut sends, &mut t_first_write, &mut h.buf);
+                    copies.push(cp);
+                }
+                Err(e) => { r = Err(e); break; }
+            }
+        }
+        r
+    } else {
+        let pp: Vec<(Option<(Pk, u64)>, &[Pk])> = fan.iter().map(|l| (sh.routes.paths[l.pi].tip(0), sh.routes.paths[l.pi].tip_accounts())).collect();
+        let groups: Vec<(Option<(Pk, u64)>, Vec<usize>)> = tip_groups(&pp).into_iter().map(|(t, v)| (t, v.into_iter().map(|j| fan[j].pi).collect())).collect();
+        match build_copies(&sh.key, &cfgb, &launch, bh, lease.map(|(_, kk, v)| (kk, v)), &groups) {
+            Ok(v) => {
+                t_built = now_ns();
+                for cp in &v { fire_copy(sh, id, cp, t_dec0, &mut sends, &mut t_first_write, &mut h.buf); }
+                copies = v;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    };
+    if let Err(e) = built {
+        if copies.is_empty() { release(sh); kskip("build_failed", serde_json::json!({ "err": e, "window": wj })); return; }
+        say(format!("BUILD of a later lane failed after {} copies went out: {e}", copies.len()));
+    }
+    {
+        let mut sw = sh.sig_watch.lock().unwrap();
+        for cp in &copies { sw.insert(cp.sig, id); }
+    }
+    let t_sent = now_ns();
+    k.book.lock().unwrap().tried(&blabel);
+
+    // ---- the records (after the sends)
+    let us = |x: u64, y: u64| x.saturating_sub(y) / 1000;
+    let copy_meta: Vec<CopyMeta> = copies.iter().enumerate().map(|(i, cp)| CopyMeta {
+        sig: cp.sig, raw: cp.raw.clone(), path: cp.paths.iter().map(|&pi| sh.routes.paths[pi].name.clone()).collect::<Vec<_>>().join("+"),
+        tip: cp.tip, prio: lane_info.get(i).map_or(sh.a.cu_limit as u64 * sh.a.cu_price_micro / 1_000_000, |x| x.1) }).collect();
+    let kt = KTrade { score, band, blabel: blabel.clone(), size, legs_known };
+    let copies_j: Vec<serde_json::Value> = copy_meta.iter().map(|m| serde_json::json!({ "sig": bs58::encode(m.sig).into_string(), "lane": m.path, "tip": m.tip, "prio": m.prio, "bytes": m.raw.len() })).collect();
+    let r = serde_json::json!({ "id": id, "mint": b58(&launch.mint), "creator": b58(&launch.creator), "ev_creator": b58(&who.ev), "match_key": b58(&who.mkey),
+        "signer": a.tx.keys.first().map(b58), "create_sig": a.tx.sig_b58(), "holder_reward": launch.is_holder_reward,
+        "slot": a.slot, "kind": kind, "feed": sh.feed_names.get(a.feed as usize), "dev_buy": launch.dev_buy_lamports, "mayhem": launch.is_mayhem, "cashback": launch.is_cashback,
+        "route": meta, "recipe": sh.a.recipe, "first_or_revert": true, "state_exact": exact_buy, "state_why": why_unknown, "legs": legs.len(), "bundle_seen": w.n, "bundle_end": w.end,
+        "bundle_waited_us": w.waited_us, "bundle_pulled": w.pulled, "q_at_dequeue": h.q_at_dequeue, "build_paths": build_paths, "vq_state": vq, "spend": size,
+        "expected_tokens": expected, "min_out": min_out, "deadline_slot": deadline.map(|d| d.1), "nonce": lease.map(|l| b58(&l.1)), "copies": copies_j.clone(), "sends": sends,
+        "t_rx": a.t_rx, "t_decoded": a.t_decoded, "t_hot": t_hot, "t_decide": t_dec0, "t_built": t_built, "t_sent": t_sent,
+        "feed_to_hot_us": us(t_hot, a.t_rx), "hot_to_decide_us": us(t_dec0, t_hot), "bundle_window_us": us(t_state, t_dec0), "build_sign_us": us(t_built, t_b0),
+        "rx_to_built_us": us(t_built, a.t_rx), "rx_to_first_write_us": (t_first_write > 0).then(|| us(t_first_write, a.t_rx)), "rx_to_sent_us": us(t_sent, a.t_rx),
+        "queue_len": h.rx.len(), "kestrel": kp.clone(), "kestrel_pick": kt.json(), "gmgn": gmgn(&launch.mint) });
+    track_mint(sh, launch.mint);
+    sh.touched.lock().unwrap().push(launch.clone());
+    say(format!("KESTREL BUY SENT #{id} {} score {score:.3} {blabel} size {} SOL slot {} {} {} | {} copies | min_out {} | rx->first write {} us | {}", b58(&launch.mint),
+        size as f64 / 1e9, a.slot, meta.route, meta.client, copies.len(), min_out, if t_first_write > 0 { us(t_first_write, a.t_rx) } else { us(t_sent, a.t_rx) }, gmgn(&launch.mint)));
+    sh.rec.ev("buy_sent", r);
+    sh.rec.ev("kestrel_try", serde_json::json!({ "id": id, "mint": b58(&launch.mint), "slot": a.slot, "score": score, "thr": kp["thr"], "band": band.map(|b| b.json()),
+        "band_label": blabel, "size": size, "worst": worst, "expected_tokens": expected, "min_out": min_out, "vq_state": vq, "create_slot_fee_bps": fb, "first_tol": sh.a.first_tol,
+        "exact": exact_buy, "window": wj, "deadline_slot": deadline.map(|d| d.1), "copies": copies_j, "route": meta.route, "client": meta.client,
+        "decision_us": kp["decision_us"], "rx_to_first_write_us": (t_first_write > 0).then(|| us(t_first_write, a.t_rx)), "gmgn": gmgn(&launch.mint) }));
+    sh.open_tasks.fetch_add(1, Ordering::SeqCst);
+    // --max-buys reached: no new buys (the open ones finish their exits)
+    if sh.ledger.lock().unwrap().buys_fired >= k.cfg.lim.max_buys { sh.stop("max_buys"); }
+    let sh2 = sh.clone();
+    let guard_task = TaskGuard(sh.clone());
+    let t = Trade { id, launch, create_sig: a.tx.sig, create_slot: a.slot, create_t_rx: a.t_rx, t_decide: t_dec0, sigs: copies.iter().map(|cp| cp.sig).collect(),
+        deadline: deadline.map(|d| d.1), worst, expected, min_out, copies: copy_meta, meta, k: Some(kt) };
+    sh.handle.spawn(async move {
+        let _g = guard_task;
+        let id = t.id;
+        if let Err(e) = manage(sh2, t).await { say(format!("TRADE #{id} task error: {e:#}")); }
+    });
+}
+
+/// KESTREL LIVE: a closed buy -> its book line, `kestrel_realized`, and the auto-stops (loss cap, revert-fee budget, P&L <= 0
+/// after N fills). `pnl` = the trade's P&L from the balance changes (unknown parts charged at the worst case, as the ledger)
+fn kestrel_close(sh: &Arc<Shared>, t: &Trade, o: kestrel_trade::Outcome, pnl: i64, known: bool, sold: bool, extra: serde_json::Value) {
+    let (Some(kt), Some(k)) = (&t.k, &sh.kl) else { return };
+    let charged = if known { pnl } else { pnl.min(-(t.worst as i64)) };
+    let realized = sh.ledger.lock().unwrap().realized;
+    let (stop, all) = { let mut b = k.book.lock().unwrap(); b.closed(&kt.blabel, o, charged, sold); (kestrel_trade::auto_stop(&k.cfg.lim, realized, &b), b.all.clone()) };
+    let mut r = serde_json::json!({ "id": t.id, "mint": b58(&t.launch.mint), "outcome": o.s(), "pnl": pnl, "pnl_known": known, "charged": charged,
+        "fees": if o == kestrel_trade::Outcome::Reverted { Some(-charged) } else { None }, "sold": sold, "pick": kt.json(), "create_slot": t.create_slot,
+        "run": { "realized": realized, "tries": all.tries, "fills": all.fills, "reverts": all.reverts, "not_landed": all.not_landed, "revert_fees": all.revert_fees },
+        "gmgn": gmgn(&t.launch.mint) });
+    if let (Some(ro), Some(x)) = (r.as_object_mut(), extra.as_object()) { for (kk, v) in x { ro.insert(kk.clone(), v.clone()); } }
+    sh.rec.ev("kestrel_realized", r);
+    say(format!("KESTREL #{} {} {} {} SOL ({}) | run: realized {} SOL, fills {}, reverts {}, revert fees {:.4}", t.id, o.s(), b58(&t.launch.mint), sol(charged), kt.blabel,
+        sol(realized), all.fills, all.reverts, all.revert_fees as f64 / 1e9));
+    if let Some(why) = stop { sh.stop(why); }
 }
 
 /// the APEX-3 entry score of a watched create (None: no model). -> (passes the threshold, record). Inputs (entry.rs doc):
@@ -1482,7 +1846,18 @@ fn untrack_mint(sh: &Arc<Shared>, m: &Pk) -> Vec<ExecRec> { sh.curve.lock().unwr
 // ==================================================================================================================
 
 struct Trade { id: u64, launch: Launch, create_sig: [u8; 64], create_slot: u64, create_t_rx: u64, t_decide: u64, sigs: Vec<[u8; 64]>, deadline: Option<u64>, worst: u64,
-    expected: u64, min_out: u64, copies: Vec<CopyMeta>, meta: route::Meta }
+    expected: u64, min_out: u64, copies: Vec<CopyMeta>, meta: route::Meta,
+    /// KESTREL LIVE: the pick (None = a watchlist buy: unchanged)
+    k: Option<KTrade> }
+
+/// a live KESTREL buy: its score, its band, its size, how its legs were
+#[derive(Clone, Debug)]
+struct KTrade { score: f64, band: Option<kestrel_trade::Band>, blabel: String, size: u64, legs_known: bool }
+impl KTrade {
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({ "score": self.score, "band": self.band.map(|b| b.json()), "band_label": self.blabel, "size": self.size, "legs_known": self.legs_known })
+    }
+}
 
 /// landed: (sig, slot, ok, via, index if known, our TradeEvent (tokens, sol, vsol, vtok))
 type Land = ([u8; 64], u64, bool, &'static str, Option<u64>, Option<(u64, u64, u64, u64)>);
@@ -1532,6 +1907,7 @@ async fn manage(sh: Arc<Shared>, t: Trade) -> Result<()> {
         say(format!("BUY #{} NOT LANDED {} (deadline slot {:?}){}", t.id, b58(&m), dl, if shred.is_some() { " — but seen in shreds (dropped / failed?)" } else { "" }));
         let (pnl, known) = finish(&sh, &t, 0, Vec::new()).await;
         attempt(&sh, &t, None, None, pnl, known);
+        kestrel_close(&sh, &t, kestrel_trade::Outcome::NotLanded, pnl, known, false, serde_json::json!({ "deadline_slot": dl, "seen_in_shreds": shred.is_some() }));
         return Ok(());
     };
     let sig58 = bs58::encode(sig).into_string();
@@ -1542,13 +1918,20 @@ async fn manage(sh: Arc<Shared>, t: Trade) -> Result<()> {
         let (err, line) = tx_error(&sh.rpc, &sig58).await;
         base["err"] = err.clone(); base["err_line"] = line.clone().into(); base["why"] = "failed_on_chain".into();
         sh.rec.ev("buy_failed", base);
-        say(format!("BUY #{} REVERTED on chain {} slot {} (create +{}): {}", t.id, b58(&m), slot, slot as i64 - t.create_slot as i64, line.unwrap_or_default()));
+        say(format!("BUY #{} REVERTED on chain {} slot {} (create +{}): {}", t.id, b58(&m), slot, slot as i64 - t.create_slot as i64, line.clone().unwrap_or_default()));
         {
             let sh2 = sh.clone();
             let (id, cs, cslot) = (t.id, t.create_sig, t.create_slot);
             tokio::spawn(async move { block_position(sh2, id, m, cs, cslot, sig, slot).await });
         }
         let (pnl, known) = finish(&sh, &t, 0, vec![sig]).await;
+        if t.k.is_some() {
+            let (ixi, code) = err_code(&err);
+            let role = ixi.and_then(|i| t.copies.iter().find(|c| c.sig == sig).map(|c| ix_role(&c.raw, i)));
+            let lane = t.copies.iter().find(|c| c.sig == sig).map(|c| c.path.clone());
+            kestrel_close(&sh, &t, kestrel_trade::Outcome::Reverted, pnl, known, false, serde_json::json!({ "slot": slot, "index": idx, "slot_delta": slot as i64 - t.create_slot as i64,
+                "lane": lane, "revert": { "err": err.clone(), "err_line": line, "err_code": code, "err_ix": role } }));
+        }
         attempt(&sh, &t, Some((sig, slot, false, idx)), Some(err), pnl, known);
         return Ok(());
     }
@@ -1565,19 +1948,54 @@ async fn manage(sh: Arc<Shared>, t: Trade) -> Result<()> {
     base["tokens"] = tokens.into(); base["buy_sol"] = te.map(|x| x.1).into(); base["expected_tokens"] = t.expected.into(); base["min_out"] = t.min_out.into();
     base["fill_vs_expected"] = tokens.map(|k| t.expected as f64 / k.max(1) as f64).into();
     sh.rec.ev("buy_landed", base.clone());
+    if let Some(kt) = &t.k {
+        // where we landed vs the create (the executed feed so far: the create, the txs between, ours)
+        let recs = sh.mint_recs.lock().unwrap().get(&m).cloned().unwrap_or_default();
+        let p = position(&recs, Some(&t.create_sig), &sig, &sh.user);
+        sh.rec.ev("kestrel_fill", serde_json::json!({ "id": t.id, "mint": b58(&m), "pick": kt.json(), "slot": slot, "index": idx, "create_slot": t.create_slot,
+            "slot_delta": slot as i64 - t.create_slot as i64, "idx_delta": p.as_ref().and_then(|x| x.idx_delta), "trades_behind_create": p.as_ref().map(|x| x.txs_between),
+            "buy_txs_ahead": p.as_ref().map(|x| x.buy_txs_ahead), "buyers_ahead": p.as_ref().map(|x| x.buyers_ahead), "sol_ahead": p.as_ref().map(|x| x.sol_ahead),
+            "tokens": tokens, "buy_sol": te.map(|x| x.1), "expected_tokens": t.expected, "min_out": t.min_out, "fill_vs_expected": tokens.map(|kk| t.expected as f64 / kk.max(1) as f64),
+            "create_to_shred_ms": shred.map(|s| ms(s.0, t.create_t_rx)), "via": via, "gmgn": gmgn(&m) }));
+    }
     say(format!("BUY #{} LANDED {} slot {} (create +{}) idx {:?} | create->our shred {} ms | tokens {:?} | price x{:.3} expected", t.id, b58(&m), slot,
         slot as i64 - t.create_slot as i64, idx, shred.map(|s| format!("{:.1}", ms(s.0, t.create_t_rx))).unwrap_or("-".into()), tokens,
         tokens.map(|k| t.expected as f64 / k.max(1) as f64).unwrap_or(f64::NAN)));
 
-    // ---- 2. hold from our confirmed fill
-    let hold_end = t_known + Duration::from_millis(sh.caps.hold_ms);
-    tokio::time::sleep_until(tokio::time::Instant::from_std(hold_end)).await;
+    // ---- 2. hold from our confirmed fill (KESTREL: until the newest slot seen is the landing slot + --kestrel-exit-slots)
+    let mut kexit: Option<serde_json::Value> = None;
+    match (&t.k, &sh.kl) {
+        (Some(_), Some(k)) => {
+            let n = k.cfg.exit_slots;
+            let fb = Duration::from_millis(kestrel_trade::exit_fallback_ms(n));
+            let why = loop {
+                if kestrel_trade::exit_due(slot, n, sh.max_slot.load(Ordering::Relaxed)) { break "slots"; }
+                if t_known.elapsed() >= fb { break "time_fallback"; }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            };
+            kexit = Some(serde_json::json!({ "land_slot": slot, "exit_slots": n, "target_slot": slot + n, "decided_slot": sh.max_slot.load(Ordering::Relaxed), "why": why,
+                "fill_to_decision_ms": t_known.elapsed().as_secs_f64() * 1e3 }));
+        }
+        _ => {
+            let hold_end = t_known + Duration::from_millis(sh.caps.hold_ms);
+            tokio::time::sleep_until(tokio::time::Instant::from_std(hold_end)).await;
+        }
+    }
 
     // ---- 3. sell everything (no RPC between the decision and the send: cached blockhash, known amount)
     let amount = match tokens { Some(a) => a, None => token_balance(&sh.rpc, &ata, "confirmed").await.ok().flatten().unwrap_or(0) };
     let mut all = vec![sig];
+    let mut ksold = false;
     if amount > 0 {
         let (sold, sigs) = sell_all(&sh, t.id, &t.launch, amount, sh.caps.sell_guard, Duration::from_secs(sh.a.sell_deadline_s)).await;
+        ksold = sold;
+        if let Some(mut x) = kexit.take() {
+            let landed: Vec<(u64, bool)> = { let g = sh.sightings.lock().unwrap(); sigs.iter().filter_map(|s| g.get(s).and_then(|y| y.exec).map(|e| (e.0, e.2))).collect() };
+            x["id"] = t.id.into(); x["mint"] = b58(&m).into(); x["pick"] = t.k.as_ref().map(|kt| kt.json()).into(); x["amount"] = amount.into(); x["sold"] = sold.into();
+            x["sell_slot"] = landed.iter().find(|l| l.1).map(|l| l.0).into(); x["sell_slots_after_land"] = landed.iter().find(|l| l.1).map(|l| l.0 as i64 - slot as i64).into();
+            x["sell_txs_landed"] = landed.len().into(); x["gmgn"] = gmgn(&m).into();
+            sh.rec.ev("kestrel_exit", x);
+        }
         all.extend(sigs);
         if !sold { say(format!("SELL #{} UNSOLD {} after {} s: the end check retries", t.id, b58(&m), sh.a.sell_deadline_s)); }
     } else {
@@ -1601,6 +2019,8 @@ async fn manage(sh: Arc<Shared>, t: Trade) -> Result<()> {
     }
     let (pnl, known) = finish(&sh, &t, 1, all).await;
     attempt(&sh, &t, Some((sig, slot, true, idx)), None, pnl, known);
+    kestrel_close(&sh, &t, kestrel_trade::Outcome::Filled, pnl, known, ksold, serde_json::json!({ "slot": slot, "index": idx, "slot_delta": slot as i64 - t.create_slot as i64,
+        "position": pos.as_ref().map(|p| serde_json::to_value(p).unwrap_or_default()), "amount": amount }));
     Ok(())
 }
 
