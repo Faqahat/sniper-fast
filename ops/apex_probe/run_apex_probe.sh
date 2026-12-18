@@ -18,6 +18,9 @@
 #            APEX-3 entry score: --entry-filter log|on|off (default log: score recorded on every watched create, never gates)
 #              --entry-model /root/apex/entry_model.json (ops/apex_probe/entry_export.py)  --entry-thr X (override the file's)
 #            --allow-dip   (start even though a dip engine runs on this server: same wallet, shared send-rate limits)
+#            KESTREL-Lite (SHADOW ONLY): --select kestrel --kestrel-state /root/apex/kestrel/kestrel_state.kst
+#              --kestrel-model /root/apex/kestrel/model_B_EVh_1217.txt [--kestrel-thr 0.0] [--kestrel-log-x]: every create is scored
+#              at its first shred, picks (score >= thr, SOL quote, not mayhem) go to the shadow buy; the watchlist is not read
 #   stop: Ctrl-c (no new buys; an open position finishes its sell; then the END CHECK sells leftovers + closes empty token accounts)
 #   report: python3 /root/apex/report.py /root/apex/runs/apex_rN.jsonl
 set -u
@@ -25,6 +28,7 @@ die() { echo "REFUSED: $*" >&2; exit 1; }
 RUN= LIVE= KILL= MIN= SIZE=0.05 MAXB=20 SPEND=1.5 HOLD=2000 ROUTES=v13 GUARD=0.2 SGUARD=0.5 DELTA=1 NONCE= WATCH=/root/apex/watchlist.json MATCH=creator ALLOWDIP=
 RECIPE=lanes LANES= PRIO=100000 NOFIRST= FTOL=0.005 BWAIT=auto BWUS=300 BUSY=
 ENTRY=log EMODEL=/root/apex/entry_model.json ETHR=
+SELECT=watchlist KSTATE=/root/apex/kestrel/kestrel_state.kst KMODEL=/root/apex/kestrel/model_B_EVh_1217.txt KTHR= KLOGX=
 BIN=${APEX_BIN:-/root/apex/apex_probe}
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -35,12 +39,17 @@ while [ $# -gt 0 ]; do
     --recipe) RECIPE=$2; shift 2;; --lanes) LANES=$2; shift 2;; --prio) PRIO=$2; shift 2;; --no-first) NOFIRST=1; shift;; --first-tol) FTOL=$2; shift 2;;
     --bundle-wait) BWAIT=$2; shift 2;; --bundle-wait-us) BWUS=$2; shift 2;; --busy-poll) BUSY=1; shift;;
     --entry-filter) ENTRY=$2; shift 2;; --entry-model) EMODEL=$2; shift 2;; --entry-thr) ETHR=$2; shift 2;;
+    --select) SELECT=$2; shift 2;; --kestrel-state) KSTATE=$2; shift 2;; --kestrel-model) KMODEL=$2; shift 2;; --kestrel-thr) KTHR=$2; shift 2;; --kestrel-log-x) KLOGX=1; shift;;
     *) die "unknown argument $1";;
   esac
 done
 [[ "$RUN" =~ ^[0-9]+$ ]] || die "--run N is required"
 [ -x "$BIN" ] || die "missing $BIN"
-[ -s "$WATCH" ] || die "missing or empty watchlist $WATCH"
+case "$SELECT" in
+  watchlist) [ -s "$WATCH" ] || die "missing or empty watchlist $WATCH";;
+  kestrel) [ -z "$LIVE" ] || die "--select kestrel is shadow-only"; [ -s "$KSTATE" ] || die "missing KESTREL state $KSTATE"; [ -s "$KMODEL" ] || die "missing KESTREL model $KMODEL";;
+  *) die "--select watchlist|kestrel";;
+esac
 case "$ENTRY" in log|off) ;; on) [ -s "$EMODEL" ] || die "--entry-filter on needs the model $EMODEL";; *) die "--entry-filter log|on|off";; esac
 [ "$ENTRY" = off ] || [ -s "$EMODEL" ] || echo "NOTE: no entry model at $EMODEL: the entry score is not recorded"
 W=2g7rYv7yCQuNsxUfr5B61LBfkhYzHMhYTZkcZ6e2iTLE; KS=/root/prod/wallet-prod.enc
@@ -86,7 +95,10 @@ V2=(--recipe "$RECIPE" --prio-lamports "$PRIO" --first-tol "$FTOL" --bundle-wait
 [ -n "$NOFIRST" ] && V2+=(--no-first-or-revert)
 [ -n "$BUSY" ] && V2+=(--busy-poll)
 V2+=(--entry-filter "$ENTRY" --entry-model "$EMODEL"); [ -n "$ETHR" ] && V2+=(--entry-thr "$ETHR")
-echo "APEX-PROBE run $RUN: $([ -n "$LIVE" ] && echo "LIVE (real SOL, wallet $W)" || echo "SHADOW (no sends)") | size $SIZE SOL x max $MAXB buys, at risk <= $SPEND SOL$([ -n "$LIVE" ] && echo ", kill below $KILL SOL, $MIN min") | hold $HOLD ms | recipe $RECIPE$([ -z "$NOFIRST" ] && echo " + FIRST-OR-REVERT") | sell -$SGUARD | slot deadline create+$DELTA$([ -n "$NONCE" ] && echo " | nonce $NONCE") | match $MATCH | entry score $ENTRY"
+if [ "$SELECT" = kestrel ]; then
+  V2+=(--select kestrel --kestrel-state "$KSTATE" --kestrel-model "$KMODEL"); [ -n "$KTHR" ] && V2+=(--kestrel-thr "$KTHR"); [ -n "$KLOGX" ] && V2+=(--kestrel-log-x)
+fi
+echo "APEX-PROBE run $RUN: $([ -n "$LIVE" ] && echo "LIVE (real SOL, wallet $W)" || echo "SHADOW (no sends)") | size $SIZE SOL x max $MAXB buys, at risk <= $SPEND SOL$([ -n "$LIVE" ] && echo ", kill below $KILL SOL, $MIN min") | hold $HOLD ms | recipe $RECIPE$([ -z "$NOFIRST" ] && echo " + FIRST-OR-REVERT") | sell -$SGUARD | slot deadline create+$DELTA$([ -n "$NONCE" ] && echo " | nonce $NONCE") | match $MATCH | entry score $ENTRY | select $SELECT"
 echo "log: $LOG  records: $OUT"
 : >> "$LOG"
 setsid tail -n 0 -F "$LOG" &
