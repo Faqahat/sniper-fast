@@ -42,6 +42,12 @@ pub const MAX_LEADERS: usize = arbx::wf1_live::MAX_N;
 pub const KEYS: [&str; 28] = ["lc1_hosts", "lc1_leaders", "lc1_guard_program", "lc1_min_dev_sol", "lc1_win_from", "lc1_win_to", "lc1_max_vsol", "lc1_max_open", "lc1_leader_min_sol", "lc1_k",
     "lc1_cu_limit", "lc1_cu_price", "lc1_tip_sol", "lc1_max_tries_per_s", "lc1_floor", "lc1_stagger", "lc1_slot_ms", "lc1_lead_ms", "lc1_size_sol", "lc1_exit_slots", "lc1_leader_exit", "lc1_catch_fee_budget_sol", "lc1_catch_max_hours",
     "lc1_max_fills", "lc1_loss_cap_sol", "lc1_fail_fee_budget_sol", "lc1_max_hours", "lc1_stop_catch"];
+/// dip82c: the keys of LC1's own wallet (--lc1-wallet; read without it, used only with it). Deliberately NOT in KEYS: with them absent
+/// the key objects (state, limits, ledger-mode changes) are dip82b's byte for byte; they appear there only while set
+///   "lc1_nonces": FILE  (absent: none) a nonce-account file CLAIMED for LC1: never shared with the twin test's rtwin_nonces (the later
+///                       one is refused aloud); LC1's tries need no durable nonce: nothing signs with them
+///   "lc1_wallet_min_sol": 0..10 (absent 0.05): below it LC1 stops itself (back to log) and sends nothing
+pub const EXTRA: [&str; 2] = ["lc1_nonces", "lc1_wallet_min_sol"];
 /// THE AUTO-STOPS' fixed counts (the spec's): the catch rate after this many armed leader events; the realized P&L after this many
 /// closed fills; the median trades-behind after this many fills, above this
 pub const STOP_EVENTS: u64 = 50;
@@ -78,6 +84,8 @@ pub struct Keys {
     pub catch_fee: u64, pub catch_hours: f64, pub max_fills: u64, pub loss_cap: u64, pub fail_fee: u64, pub max_hours: f64, pub stop_catch: f64,
     /// --max-sol (the per-buy cap): the size never exceeds it
     pub cap: u64,
+    /// dip82c (EXTRA): "lc1_nonces", "lc1_wallet_min_sol" (lamports); None = absent
+    pub nonces: Option<String>, pub wal_min: Option<u64>,
 }
 fn sol_of(x: &Value, k: &str, lo: f64, hi: f64) -> std::result::Result<u64, String> {
     let f = x.as_f64().filter(|f| f.is_finite()).ok_or_else(|| format!("\"{k}\": {x} (a number, SOL)"))?;
@@ -90,7 +98,7 @@ impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { hosts: HOSTS_DEF.into(), leaders: LEADERS_DEF.into(), program: arbx::tx::pk(PROGRAM_DEF), min_dev: 2_000_000_000, win_from: 3, win_to: 80, max_vsol: 70_000_000_000, max_open: 1,
             leader_min: 400_000_000, k: 3, cu_limit: 110_000, cu_price: 0, tip: 0, tps: 20, floor: true, even: true, slot_ms: 0, lead_ms: 80, size: 490_000_000u64.min(cap.max(10_000_000)), exit: 2, leader_exit: Lx::Log,
-            catch_fee: 850_000_000, catch_hours: 6.0, max_fills: 60, loss_cap: 1_000_000_000, fail_fee: 2_600_000_000, max_hours: 12.0, stop_catch: 0.60, cap }
+            catch_fee: 850_000_000, catch_hours: 6.0, max_fills: 60, loss_cap: 1_000_000_000, fail_fee: 2_600_000_000, max_hours: 12.0, stop_catch: 0.60, cap, nonces: None, wal_min: None }
     }
     /// one key's value as the records show it
     pub fn get(&self, k: &str) -> Value {
@@ -102,7 +110,8 @@ impl Keys {
             "lc1_stagger" => json!(if self.even { "even" } else { "off" }), "lc1_slot_ms" => json!(self.slot_ms), "lc1_lead_ms" => json!(self.lead_ms),
             "lc1_size_sol" => s(self.size), "lc1_exit_slots" => json!(self.exit), "lc1_leader_exit" => json!(self.leader_exit.s()), "lc1_catch_fee_budget_sol" => s(self.catch_fee),
             "lc1_catch_max_hours" => json!(self.catch_hours), "lc1_max_fills" => json!(self.max_fills), "lc1_loss_cap_sol" => s(self.loss_cap), "lc1_fail_fee_budget_sol" => s(self.fail_fee),
-            "lc1_max_hours" => json!(self.max_hours), "lc1_stop_catch" => json!(self.stop_catch), _ => Value::Null,
+            "lc1_max_hours" => json!(self.max_hours), "lc1_stop_catch" => json!(self.stop_catch),
+            "lc1_nonces" => json!(self.nonces), "lc1_wallet_min_sol" => self.wal_min.map_or(Value::Null, s), _ => Value::Null,
         }
     }
     /// one key's value against its range: set, or the reason it is refused (nothing changes then)
@@ -148,11 +157,18 @@ impl Keys {
             "lc1_fail_fee_budget_sol" => self.fail_fee = sol_of(x, k, 0.001, 20.0)?,
             "lc1_max_hours" => self.max_hours = f_of(x, k, 0.01, 72.0)?,
             "lc1_stop_catch" => self.stop_catch = f_of(x, k, 0.0, 1.0)?,
+            "lc1_nonces" => self.nonces = if x.is_null() { None } else { Some(path(x)?) },
+            "lc1_wallet_min_sol" => self.wal_min = if x.is_null() { None } else { Some(sol_of(x, k, 0.0, 10.0)?) },
             _ => return Err(format!("\"{k}\": unknown LC1 key")),
         }
         Ok(())
     }
-    pub fn json(&self) -> Value { Value::Object(KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect()) }
+    pub fn json(&self) -> Value {
+        let mut o: serde_json::Map<String, Value> = KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect();
+        // dip82c: the wallet's keys only while set (absent = dip82b's object)
+        for k in EXTRA.iter() { let v = self.get(k); if !v.is_null() { o.insert(k.to_string(), v); } }
+        Value::Object(o)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,7 +186,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         Some(x) => { c.any = true; match x.as_str().and_then(Mode::parse) { Some(m) => c.mode = Kv::Val(m), None => { c.mode = Kv::Bad; c.errs.push((K_MODE, format!("\"{K_MODE}\": {x} (off | log | catch | probe | live)"))); } } }
     }
     let mut scratch = Keys::defaults(cap);
-    for k in KEYS.iter() {
+    for k in KEYS.iter().chain(EXTRA.iter()) {
         match o.get(*k) {
             None | Some(Value::Null) => c.vals.push((k, Kv::Absent)),
             Some(x) => { c.any = true; match scratch.set(k, x) { Ok(()) => c.vals.push((k, Kv::Val(x.clone()))), Err(e) => { c.vals.push((k, Kv::Bad)); c.errs.push((k, e)); } } }
@@ -181,7 +197,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         for v in c.vals.iter_mut().filter(|v| v.0 == "lc1_win_from" || v.0 == "lc1_win_to") { if matches!(v.1, Kv::Val(_)) { v.1 = Kv::Bad; } }
         c.errs.push(("lc1_win_to", format!("\"lc1_win_to\" {} is before \"lc1_win_from\" {}", scratch.win_to, scratch.win_from)));
     }
-    for k in o.keys().filter(|k| k.starts_with("lc1_") && !KEYS.contains(&k.as_str())) { c.any = true; c.errs.push(("lc1_?", format!("\"{k}\": unknown LC1 key"))); }
+    for k in o.keys().filter(|k| k.starts_with("lc1_") && !KEYS.contains(&k.as_str()) && !EXTRA.contains(&k.as_str())) { c.any = true; c.errs.push(("lc1_?", format!("\"{k}\": unknown LC1 key"))); }
     Ok(c)
 }
 

@@ -371,6 +371,36 @@ func (D *D52Acc) secD81() *D43Section {
 			"fills "+IC(n(bl, "fills"))+" of "+key("lc1_max_fills", "60")+sep+"loss "+F(f(bl, "loss"), 4)+" of "+key("lc1_loss_cap_sol", "1")+" SOL"+sep+"failed-try fees "+F(f(bl, "fail_fee"), 4)+" of "+
 			key("lc1_fail_fee_budget_sol", "2.6")+" SOL"+sep+F(f(bl, "hours"), 2)+" of "+key("lc1_max_hours", "12")+" h")
 	}
+	// dip82c (dipmon-go-74c): LC1's OWN wallet (lc1_state.wallet: only with --lc1-wallet; absent = dipmon-go-74b's block)
+	var wj *JObj
+	if wm := mapOf(st["wallet"]); wm != nil {
+		addr, _ := wm["address"].(string)
+		short := addr
+		if len(short) > 8 {
+			short = short[:8] + "…"
+		}
+		bal := "not read"
+		if _, ok := numOf(wm["bal"]); ok {
+			bal = F(f(wm, "bal"), 4) + " SOL"
+		}
+		spent := "n/a"
+		if _, ok := numOf(wm["spent"]); ok {
+			spent = F(f(wm, "spent"), 4) + " SOL"
+		}
+		l := "LC1 wallet " + short + " balance " + bal + ", spent " + spent + " (since the run's first read; the twin test's spend on a shared wallet included)" + sep + "min " + F(f(wm, "min_sol"), 3) + " SOL" +
+			sep + "NOT in the run wallet's kill switch (RUN P&L keeps LC1's realized)"
+		if c := n(wm, "conflicts"); c > 0 {
+			l += sep + IC(c) + " wallet conflict(s)"
+		}
+		if r, _ := wm["ready"].(bool); !r {
+			nr, _ := wm["not_ready"].(string)
+			l += sep + "NOT READY: " + nr
+			s.Tones[len(s.Lines)] = "warn"
+		}
+		s.Lines = append(s.Lines, l)
+		wj = (&JObj{}).Set("address", addr).Set("bal", wm["bal"]).Set("start_bal", wm["start_bal"]).Set("spent", wm["spent"]).Set("min_sol", wm["min_sol"]).Set("ready", wm["ready"]).
+			Set("not_ready", wm["not_ready"]).Set("conflicts", n(wm, "conflicts")).Set("kill_switch", "run wallet only")
+	}
 	if ns := mapOf(st["not_sent"]); len(ns) > 0 {
 		s.Lines = append(s.Lines, "due tries not sent (the engine's counts): "+joinS(flatKV(ns, ""), ", "))
 	}
@@ -391,6 +421,9 @@ func (D *D52Acc) secD81() *D43Section {
 		Set("results", d69J(A.res)).Set("lanes", lj).Set("rate_drops", A.drops).Set("events", A.events).Set("events_armed", A.evArmed).Set("caught", A.caught).Set("miss", d69J(A.miss)).
 		Set("seat_hist", hj(A.hist)).Set("seat_known", A.seatN).Set("tries_before", A.before).Set("tries_after", A.after).Set("fills", A.fills).Set("fill_seat_hist", hj(A.fillHist)).
 		Set("closed", A.exits).Set("wins", A.wins).Set("realized_sol", A.realized).Set("fees_failed", A.lFee).Set("fees_catch", A.cFee).Set("refused", A.refused).Set("impossible_fills", A.impossible)
+	if wj != nil {
+		J.Set("wallet", wj)
+	}
 	return s
 }
 

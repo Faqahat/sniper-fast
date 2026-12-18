@@ -1777,6 +1777,18 @@ fn main() -> Result<()> {
     };
     let user: Pk = key.verifying_key().to_bytes();
     eprintln!("snipe_engine: payer = {}", b58(&user));
+    // dip82c: LC1's OWN wallet (--lc1-wallet ADDRESS + --lc1-keystore PATH (a SECOND hidden passphrase) or --lc1-keypair PATH; none of
+    // the three = dip82b: LC1 signs and pays with the run wallet). Its key must be ADDRESS and not the run wallet: refused otherwise
+    match dipmode::lc1w_flags(arg("--lc1-keystore"), arg("--lc1-keypair"), arg("--lc1-wallet")).map_err(|e| anyhow::anyhow!("{e}: refusing to start"))? {
+        None => {}
+        Some((src, want)) => {
+            if !has("--dip") { bail!("--lc1-wallet / --lc1-keystore / --lc1-keypair belong to a --dip run (LC1's own wallet): refusing to start"); }
+            if matches!(src, dipmode::Lc1Src::Keystore(_)) { eprintln!("snipe_engine: the engine now asks for the LC1 wallet keystore passphrase (hidden): {}", src.path()); }
+            let w = dipmode::lc1w_unlock(&src, want, user)?;
+            eprintln!("snipe_engine: LC1 wallet = {} ({} {}): LC1's tries, buys and sells are signed and paid by it", b58(&w.user), w.kind, w.src);
+            dipmode::lc1w_set(w);
+        }
+    }
 
     // rpc for blockhash + slot + status polling (the ${...} in rpc_url is expanded from the env file).
     let rpc_url = probe.rpc_url.as_deref().filter(|s| !s.is_empty())

@@ -419,6 +419,9 @@ pub mod ps81_lc1;
 /// byte for byte): its control reader / pure rules and the arm (the frozen launchbest-1217 model on its own thread)
 pub mod kesctl;
 pub mod ps82_kestrel;
+/// dip82c: LC1's OWN wallet (--lc1-wallet + --lc1-keystore / --lc1-keypair; without them = dip82b byte for byte): its unlock, its
+/// balance, its nonce-file claim, the wallet of each LC1 window / mint
+pub mod ps82c_lc1w;
 /// dip79: CROWDEXIT2, the wide holder set next to CROWDEXIT ("crowdexit2": off | log | live; "guard_max_floors"), and "buy_alt" /
 /// "buy_alt_ab", the buy's static lookup table and its landing A/B (every dip79 key absent = dip78 byte for byte)
 pub mod ps79_cx2;
@@ -2559,6 +2562,13 @@ fn f3_fresh(det: &pl::Detector, mint: &Pk, user: &Pk, not: &Pk, slot: u64) -> (f
 /// spend: a re-arm window's size) + 0.03 SOL + what is reserved. The sender's own order (dip25's code, moved here unchanged)
 #[inline]
 fn send_gate(sh: &Shared, one_position: bool, spend: u64) -> Option<&'static str> {
+    if let Some(w) = send_gate_pre(sh, one_position) { return Some(w); }
+    let bal = ACCT.bal.load(Ordering::SeqCst);
+    if bal > 0 && bal < spend + 30_000_000 + ACCT.reserved.load(Ordering::SeqCst) { Some("paused_balance") } else { None }
+}
+/// send_gate without its balance rule (dip82c: an LC1 try from LC1's own wallet checks THAT wallet's balance instead)
+#[inline]
+fn send_gate_pre(sh: &Shared, one_position: bool) -> Option<&'static str> {
     if sh.stop.load(Ordering::Relaxed) || DIP_NO_FIRE.load(Ordering::Relaxed) { Some("stopped") }
     else if one_position && sh.pause_reactive.load(Ordering::Relaxed) { Some("paused_reactive_position") }
     else if one_position && sh.pause_pos.load(Ordering::Relaxed) { Some("paused_presend_position") }
@@ -2569,10 +2579,7 @@ fn send_gate(sh: &Shared, one_position: bool, spend: u64) -> Option<&'static str
     // dip43 A1: the executed feed is blind (only with --presend-live-stall-mode live / the control file's "stall": "live")
     else if sh.g43.pause_stall.load(Ordering::Relaxed) { Some("paused_stall") }
     else if fires_paused() { Some("paused_blockhash_or_balance_read") }
-    else {
-        let bal = ACCT.bal.load(Ordering::SeqCst);
-        if bal > 0 && bal < spend + 30_000_000 + ACCT.reserved.load(Ordering::SeqCst) { Some("paused_balance") } else { None }
-    }
+    else { None }
 }
 
 /// the attempt rate caps (pure apart from `config`: the path's own [[send]] max_per_sec): this path's bucket, the global one,
@@ -2611,13 +2618,15 @@ fn send_one(r: &RouteP, raw: &[u8], tag: u64, handle: &tokio::runtime::Handle, b
 /// attempts' CU price, through the sell path alone (its own tip only when it has one: staked-rpc has none), landing polled 8 s; its
 /// payer delta (the rent back minus the fee) into the run's realized total. A close can never take tokens: the token program refuses
 /// to close an account with a balance (the tx then fails: its fee only). -> (signature, Some(slot) = landed OK, why not)
-async fn close_ata(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, mint: &Pk, price: u64, out: &crossbeam_channel::Sender<Out>) -> (String, Option<u64>, String) {
+#[allow(clippy::too_many_arguments)]
+async fn close_ata(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, mint: &Pk, price: u64, out: &crossbeam_channel::Sender<Out>, book: bool) -> (String, Option<u64>, String) {
     let ixs = close_ixs(user, mint, price);
     match send_and_poll(key, user, rpc, sp(path), &ixs, Duration::from_secs(8)).await {
         Ok(l) => match (l.land_slot, l.ok) {
             (Some(s), true) => {
                 let d = tx_payer(rpc, &l.sig, 8).await;
-                if let Some((v, _, _)) = d { ACCT.realized.fetch_add(v, Ordering::SeqCst); }
+                // dip82c: an LC1-wallet account's rent is not in the run's realized total (`book` false)
+                if let Some((v, _, _)) = d { if book { ACCT.realized.fetch_add(v, Ordering::SeqCst); } }
                 let _ = out.send(Out::Rec(serde_json::json!({"ev": "presend_live_ata_close", "mint": b58(mint), "sig": l.sig, "slot": s, "ok": true, "delta": d.map(|x| x.0), "fee": d.map(|x| x.1)})));
                 let _ = out.send(Out::Line(format!("  PRESEND LIVE ATA CLOSED {} (slot {s}){}", b58(mint), d.map(|x| format!(": {:+.6} SOL back", x.0 as f64 / 1e9)).unwrap_or_default())));
                 (l.sig, Some(s), String::new())
@@ -2908,8 +2917,12 @@ impl PPos {
 }
 
 /// a pre-send position in the run's accounting (the kill switch values it at cost while open; no reactive buy budget used)
-struct PsAcct { mint: Pk, cost: u64, open: bool }
+struct PsAcct { mint: Pk, cost: u64, open: bool,
+    /// dip82c: a position of LC1's OWN wallet: never in the run's accounting (the run wallet's kill switch / profit lock)
+    ext: bool }
 impl PsAcct {
+    /// dip82c: an LC1-wallet position (nothing of the run's accounting moves)
+    fn ext(mint: Pk, cost: u64) -> PsAcct { PsAcct { mint, cost, open: false, ext: true } }
     fn open(mint: Pk, cost: u64, slot: u64) -> PsAcct {
         let a = &*ACCT;
         a.inflight.fetch_add(1, Ordering::SeqCst);
@@ -2917,7 +2930,7 @@ impl PsAcct {
         a.open_pos.lock().unwrap().insert(mint, cost);
         acct_slot(slot);
         acct_bump();
-        PsAcct { mint, cost, open: true }
+        PsAcct { mint, cost, open: true, ext: false }
     }
     fn add(&mut self, more: u64) {
         if !self.open { return; }
@@ -2948,6 +2961,7 @@ impl PsAcct {
 }
 impl Drop for PsAcct {
     fn drop(&mut self) {
+        if self.ext { return; }
         if self.open { ACCT.open.fetch_sub(self.cost, Ordering::SeqCst); ACCT.open_pos.lock().unwrap().remove(&self.mint); }
         ACCT.inflight.fetch_sub(1, Ordering::SeqCst);
         acct_bump();
@@ -3301,6 +3315,8 @@ pub struct PsLive {
     lc1: ps81_lc1::Lc1,
     /// dip82 KESTREL (ps82_kestrel.rs; idle until "kestrel" leaves off)
     kes: ps82_kestrel::Kes,
+    /// dip82c LC1's own wallet (ps82c_lc1w.rs; idle without --lc1-wallet)
+    l1w: ps82c_lc1w::WState,
     /// dip79 CROWDEXIT2 (nothing until a crowdexit2 key / "guard_max_floors" is in the control file)
     pub(crate) cx2: ps79_cx2::Cx2,
     /// dip79 "buy_alt" / "buy_alt_ab" (nothing until one of them is in the control file)
@@ -3575,7 +3591,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default(), l1w: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3651,6 +3667,8 @@ impl PsLive {
         p.e5f_start();
         // dip78: MC2's first read (nothing without its key; a "probe" / "live" there is HELD)
         p.mc2_start();
+        // dip82c: LC1's own wallet (nothing without --lc1-wallet)
+        p.lc1w_start();
         // dip81: LC1's first read of the control file (nothing without an lc1 key)
         p.lc1_start();
         // dip82: KESTREL's first read of the control file (nothing without a kestrel key)
@@ -3833,7 +3851,8 @@ impl PsLive {
             self.drain_atts();
             self.setup_seen63(&a.tx.sig, a.slot, a.exec.as_ref().map_or(0, |x| x.index), a.t_rx);
         }
-        if a.executed != Some(false) || a.tx.keys.first() != Some(&self.user) { return; }
+        // dip82c: or LC1's own wallet (one Option test without it)
+        if a.executed != Some(false) || (a.tx.keys.first() != Some(&self.user) && !self.lc1w_is(a.tx.keys.first())) { return; }
         self.drain_atts();
         // dip62: a WF1 lane probe try's landing (its own book; nothing without the probe flags)
         if self.wf1l.as_ref().is_some_and(|l| l.probe.is_some()) && self.wf1l_probe_arrival(a) { return; }
@@ -4143,8 +4162,10 @@ impl PsLive {
             if self.mc2.on { self.mc2_trade(&t); }
             // dip81 LC1 (one branch while "lc1" is off): an armed mint's curve and leader balances, a listed leader's buy = an event
             if self.lc1.on { self.lc1_trade(&t); }
-            // our own trades: a pre-sent attempt filled / our pre-send sell landed
-            if e.user == self.user {
+            // our own trades: a pre-sent attempt filled / our pre-send sell landed (dip82c: or LC1's own wallet's: a sell landing counts
+            // only on a position of the same wallet; one Option test without it)
+            if e.user == self.user || self.lc1w_is(Some(&e.user)) {
+                let same_wal = self.l1w.user.is_none() || self.pos.get(&e.mint).is_none_or(|p| self.lc1w_win(p.w) == (e.user != self.user));
                 if e.buy {
                     self.drain_atts();
                     if self.atts.contains_key(&a.tx.sig) { self.fill(&t, x.fee, reactive_open(&e.mint)); }
@@ -4154,7 +4175,7 @@ impl PsLive {
                     else if !self.mc2.patts.is_empty() && self.mc2_impossible_fill(&t) {}
                     // dip81: an LC1 catch try likewise (nothing with no catch try registered)
                     else if !self.lc1.catts.is_empty() { self.lc1_impossible_fill(&t); }
-                } else if let Some(p) = self.pos.get_mut(&e.mint) {
+                } else if let Some(p) = self.pos.get_mut(&e.mint).filter(|_| same_wal) {
                     // dip19: every sell landing is kept (a round's remainder sell, a follow-up round's): the curve P&L sums them all
                     p.sell_lands.push((a.slot, x.index, a.t_rx, e.sol));
                     let mut r = serde_json::json!({"ev": "presend_live_sell_land", "w": p.w, "mint": b58(&e.mint), "sig": bs58::encode(&a.tx.sig).into_string(), "slot": a.slot, "idx": x.index,
@@ -4742,6 +4763,12 @@ impl PsLive {
         let att = att.clone();
         if first { self.resolve(&att, "ok"); }
         self.lands.push(Land { att: att.clone(), res: "ok".into(), err: String::new(), fee, slot: t.s, idx: Some(t.i as u64), t_rx: t.t_rx, at: Instant::now() });
+        // dip82c: with LC1's own wallet: a fill of the other wallet on an open position's mint is never merged (sold from its own
+        // wallet); a run-wallet fill takes a mint LC1 armed (nothing without the wallet)
+        if self.l1w.user.is_some() {
+            if self.lc1w_conflict(&att, t) { return; }
+            if !self.lc1w_win(att.w) { self.lc1w_run_fill(&t.mint); }
+        }
         // dip55: an MH1 fill counts in MH1's own totals (never toward --presend-live-max-fills / the run's fill fees and tips)
         let mh = self.mh1_w(att.w);
         // dip57: a BT fill counts in its kind's own totals too; a fill of any other kind is told to the bt thread (the paper's `other_fill`)
@@ -4929,7 +4956,7 @@ impl PsLive {
                 // mint and resolved from its create tx before the sell (dip18: "SELL BY HAND")
                 let (launch, derived) = match self.launches.get(&t.mint).cloned() { Some(l) => (l, false), None => (snipe_build::launch_from_target(t.mint, t.mint), true) };
                 self.pid += 1;
-                let acct = PsAcct::open(t.mint, cost, t.s);
+                let acct = self.acct_open(att.w, t.mint, cost, t.s);
                 self.pos.insert(t.mint, PPos { pid: self.pid, w: att.w, mint: t.mint, launch, derived, buys: vec![buy], land: (t.s, t.i as u64, t.t_rx), tokens: t.tok, spend,
                     att: Some(att.clone()), exit: None, sell_lands: Vec::new(), sells: Vec::new(), round: 0, selling: false, opened: Instant::now(), acct, merged: 0, late: 0, via: "feed",
                     rearm });
@@ -5266,6 +5293,7 @@ impl PsLive {
             crate::Tok::Closed(c) => {
                 // closed already (the reactive bot's sell closes it; a close of ours landed though its answer was missed)
                 self.atas.remove(&mint);
+                self.lc1w_forget(&mint);
                 self.closed63(&mint, false);
                 self.rec(serde_json::json!({"ev": "presend_live_ata", "mint": b58(&mint), "state": "closed", "ctx_slot": c}));
             }
@@ -5293,7 +5321,7 @@ impl PsLive {
         match slot {
             Some(s) => {
                 // a position on it since (it would need the account closed in between): it holds the new one
-                if held { a.st = AtaSt::Held; } else { self.atas.remove(&mint); }
+                if held { a.st = AtaSt::Held; } else { self.atas.remove(&mint); self.lc1w_forget(&mint); }
                 self.st.ata_closed += 1;
                 // dip63: a lean window's account: its close's fee to the window's arm
                 self.closed63(&mint, true);
@@ -5313,6 +5341,8 @@ impl PsLive {
     /// dip19 (fix 2): tokens in our account of `mint` and no position open on it (a fill the feed did not show, or one that landed
     /// after its position's last confirmed-0 read): ORPHAN. Logged, recorded, Telegram critical; a recovery position sells it now
     fn orphan(&mut self, mint: Pk, tokens: u64, ctx: u64, w: u64, from: &'static str) {
+        // dip82c: an orphan in LC1's own wallet's account (found by a read with no window): the LC1 window that armed the mint owns it
+        let w = if w == 0 && self.l1w.user.is_some() { self.l1w.mints.get(&mint).copied().unwrap_or(0) } else { w };
         self.st.orphans += 1;
         self.st.unexpected += 1;
         let (launch, derived) = match self.launches.get(&mint).cloned() { Some(l) => (l, false), None => (snipe_build::launch_from_target(mint, mint), true) };
@@ -5341,7 +5371,7 @@ impl PsLive {
         self.pid += 1;
         // its buy's tx is not known: valued at the spend (dip18's held-check), replaced by the fill if the feed shows it later.
         // dip62e: dust has no buy of ours: its buy costs 0 (the position keeps the window's spend only for its value ratios)
-        let acct = PsAcct::open(mint, spend, ctx);
+        let acct = self.acct_open(w, mint, spend, ctx);
         let paid = if dust { 0 } else { spend };
         let buy = Buy { sig: String::new(), w, slot: ctx, idx: 0, t_rx: now_ns, tokens, sol_in: paid, fee: 0, tip: 0, cost: paid, round: 0, via: if dust { "dust" } else { "rpc_read" } };
         self.pos.insert(mint, PPos { pid: self.pid, w, mint, launch, derived, buys: vec![buy], land: (ctx, 0, now_ns), tokens, spend, att: None, exit: None,
@@ -5404,11 +5434,13 @@ impl PsLive {
     /// dip19: the chain work: queued (the tests) or spawned at once on the engine's runtime (a run); every answer comes back as a PsMsg
     fn exec(&mut self, c: Cmd) {
         if let Some(q) = self.q.as_mut() { q.push(c); return; }
-        let (user, tasks) = (self.user, self.tasks.clone());
+        let tasks = self.tasks.clone();
         match c {
             Cmd::Sell { mint, pid, round, launch, derived, known, guess, land_slot, read_first, keep_ata, x43, tip55, sx73 } => {
                 let Some(path) = self.path.clone() else { self.line(format!("  PRESEND LIVE {}: NO SEND PATH: sell by hand (--sell-held {})", b58(&mint), b58(&mint))); return };
-                let (key, rpc, mtx) = (self.key.clone(), self.rpc.clone(), self.mtx.clone());
+                let (rpc, mtx) = (self.rpc.clone(), self.mtx.clone());
+                // dip82c: the mint's wallet (LC1's own for an LC1-wallet position; else the run's, as before)
+                let (key, user, _) = self.lc1w_keys(&mint);
                 tasks.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let ata = pda::ata(&user, &mint, &pda::TOKEN_2022);
@@ -5423,6 +5455,7 @@ impl PsLive {
             }
             Cmd::Read { mint, min_slot, why, n } => {
                 let (rpc, mtx) = (self.rpc.clone(), self.mtx.clone());
+                let (_, user, _) = self.lc1w_keys(&mint);
                 tasks.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let t = tok_read_retry(&rpc, &pda::ata(&user, &mint, &pda::TOKEN_2022), "confirmed", min_slot, 3).await;
@@ -5439,16 +5472,20 @@ impl PsLive {
             }
             Cmd::Close { mint } => {
                 let Some(path) = self.path.clone() else { return };
-                let (key, rpc, mtx, out, price) = (self.key.clone(), self.rpc.clone(), self.mtx.clone(), self.out.clone(), self.cfg.cu_price);
+                let (rpc, mtx, out, price) = (self.rpc.clone(), self.mtx.clone(), self.out.clone(), self.cfg.cu_price);
+                // dip82c: the mint's wallet; an LC1-wallet account's rent is not the run's realized
+                let (key, user, book) = self.lc1w_keys(&mint);
                 tasks.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
-                    let (sig, slot, err) = close_ata(&key, user, &rpc, &path, &mint, price, &out).await;
+                    let (sig, slot, err) = close_ata(&key, user, &rpc, &path, &mint, price, &out, book).await;
                     let _ = mtx.send(Msg::Ps(PsMsg::Closed(mint, sig, slot, err)));
                     tasks.fetch_sub(1, Ordering::SeqCst);
                 });
             }
             Cmd::Realized { pid, w, mint, buys, sells, rearm, cr, ab, wh, hl, l38, s1, wd, f2, sp } => {
                 let (rpc, out) = ((*self.rpc).clone(), self.out.clone());
+                // dip82c: an LC1-wallet position: its P&L is NOT in the run's realized total (the kill switch's), its record names the wallet
+                let l1w = if self.lc1w_win(w) { self.l1w.user } else { None };
                 // dip31: the circuit breaker sees every realized P&L (off: nothing)
                 // dip62j: the rule in force now (the start flag, then the hot key "breaker_spec")
                 let (sh, brk) = (self.sh.clone(), self.bk62_cur());
@@ -5474,11 +5511,12 @@ impl PsLive {
                     for (s, seen, _) in &sells { ss.push(tx_payer(&rpc, s, if *seen { 8 } else { 2 }).await); }
                     let (pnl, nb, ns) = pnl_of(&bs, &ss);
                     if let Some(tx) = &fpx { let _ = tx.send(pslog36::FpMsg::Realized { pid, pnl, mint, w, t: arbx::feeds::clock::now_ns() }); }
-                    ACCT.realized.fetch_add(pnl, Ordering::SeqCst);
+                    if l1w.is_none() { ACCT.realized.fetch_add(pnl, Ordering::SeqCst); }
                     if let Some(z) = &mhz { let _ = z.send((w, pnl)); }
                     if let Some(z) = &ssz { let _ = z.send((pid, pnl)); }
                     if let Some(z) = &rz { z.add(rearm, pnl); }
                     let (mut rec, line) = realized_out(w, pid, &mint, pnl, &buys, &bs, nb, ns, sells.len(), rearm);
+                    if let Some(u) = l1w { rec["wallet"] = b58(&u).into(); rec["kill_switch"] = false.into(); }
                     // dip75 size tiers (only a window armed under its arm's size key)
                     if let Some((z, re, tier)) = &t75 { z.add(*re, *tier, pnl); rec["tier"] = (*tier).into(); }
                     // dip38 PSM12-S1 (log only): the window's verdict
@@ -5532,12 +5570,14 @@ impl PsLive {
                 let Some(path) = self.path.as_ref() else { return };
                 let mtx = self.mtx.clone();
                 let done: UnsoldDone = Box::new(move |sold| { let _ = mtx.send(Msg::Ps(PsMsg::UnsoldDone(mint, sold))); });
-                spawn_unsold_retry((*self.key).clone(), user, (*self.rpc).clone(), sp(path).clone(), launch, pda::ata(&user, &mint, &pda::TOKEN_2022), land_slot, last_qty, true, Some(done));
+                let (key, user, _) = self.lc1w_keys(&mint);
+                spawn_unsold_retry((*key).clone(), user, (*self.rpc).clone(), sp(path).clone(), launch, pda::ata(&user, &mint, &pda::TOKEN_2022), land_slot, last_qty, true, Some(done));
             }
             Cmd::Alert { .. } => {}
             // dip43 A2: the blind try's status + our token account (processed), off the event loop; a sell after it never waits on it
             Cmd::Status(req) => {
                 let (rpc, mtx) = (self.rpc.clone(), self.mtx.clone());
+                let (_, user, _) = self.lc1w_keys(&req.mint);
                 tokio::spawn(async move {
                     let t0 = Instant::now();
                     let ss = [bs58::encode(&req.sig).into_string()];
@@ -6459,8 +6499,10 @@ impl PsLive {
         while self.sh.cur_slot() < need && t.elapsed() < Duration::from_secs(10) { tokio::time::sleep(Duration::from_millis(200)).await; }
         let mut set = tokio::task::JoinSet::new();
         for (m, min, launch) in list {
-            let (key, rpc, path, out, user, price) = (self.key.clone(), self.rpc.clone(), path.clone(), self.out.clone(), self.user, self.cfg.cu_price);
-            set.spawn(async move { end_one(key, user, rpc, path, m, min, launch, price, out).await });
+            let (rpc, path, out, price) = (self.rpc.clone(), path.clone(), self.out.clone(), self.cfg.cu_price);
+            // dip82c: an LC1-wallet mint is read / sold / closed from LC1's own wallet
+            let (key, user, book) = self.lc1w_keys(&m);
+            set.spawn(async move { end_one(key, user, rpc, path, m, min, launch, price, out, book).await });
         }
         let (mut n, mut sold, mut closed, mut held, mut unread, mut close_failed) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
         while let Some(r) = set.join_next().await {
@@ -6493,7 +6535,7 @@ impl PsLive {
 /// dip19 (fix 4): one mint at the run's end: its confirmed read, then (end_act) one last sell (the account closed with it) / the
 /// close of an empty account / nothing; -> (mint, the read, what was done, the account after it)
 #[allow(clippy::too_many_arguments)]
-async fn end_one(key: Arc<SigningKey>, user: Pk, rpc: Arc<rpc::Rpc>, path: Arc<send::Path>, m: Pk, min: u64, launch: Option<Launch>, price: u64, out: crossbeam_channel::Sender<Out>)
+async fn end_one(key: Arc<SigningKey>, user: Pk, rpc: Arc<rpc::Rpc>, path: Arc<send::Path>, m: Pk, min: u64, launch: Option<Launch>, price: u64, out: crossbeam_channel::Sender<Out>, book: bool)
     -> (Pk, crate::Tok, &'static str, crate::Tok) {
     let ata = pda::ata(&user, &m, &pda::TOKEN_2022);
     let first = tok_read_retry(&rpc, &ata, "confirmed", min, 6).await;
@@ -6501,7 +6543,7 @@ async fn end_one(key: Arc<SigningKey>, user: Pk, rpc: Arc<rpc::Rpc>, path: Arc<s
         EndAct::Nothing => (m, first, "none", first),
         EndAct::Unreadable => (m, first, "unreadable", first),
         EndAct::Close => {
-            let (_, slot, _) = close_ata(&key, user, &rpc, &path, &m, price, &out).await;
+            let (_, slot, _) = close_ata(&key, user, &rpc, &path, &m, price, &out, book).await;
             match slot { Some(s) => (m, first, "closed", crate::Tok::Closed(s)), None => (m, first, "close_failed", first) }
         }
         EndAct::Sell(n) => {
@@ -6512,7 +6554,7 @@ async fn end_one(key: Arc<SigningKey>, user: Pk, rpc: Arc<rpc::Rpc>, path: Arc<s
             // what these sells returned, into the run's realized total (a position's buys were booked when it closed)
             let mut back = 0i64;
             for (sig, seen, _) in &s.sigs { if let Some((d, _, _)) = tx_payer(&rpc, sig, if *seen { 6 } else { 2 }).await { back += d; } }
-            if back != 0 { ACCT.realized.fetch_add(back, Ordering::SeqCst); }
+            if back != 0 && book { ACCT.realized.fetch_add(back, Ordering::SeqCst); }
             let _ = out.send(Out::Rec(serde_json::json!({"ev": "presend_live_end_sell", "mint": b58(&m), "tokens": n, "sold_at": s.sold_at, "sell_sigs": s.sigs, "back": back})));
             match s.sold_at {
                 Some(c) => (m, first, "sold", crate::Tok::Closed(c)),
@@ -6578,7 +6620,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default(), l1w: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6634,6 +6676,8 @@ impl PsLive {
         p.e5f_start();
         // dip78: MC2's first read (nothing without its key; a "probe" / "live" there is HELD)
         p.mc2_start();
+        // dip82c: LC1's own wallet (nothing without --lc1-wallet)
+        p.lc1w_start();
         // dip81: LC1's first read of the control file (nothing without an lc1 key)
         p.lc1_start();
         // dip82: KESTREL's first read of the control file (nothing without a kestrel key)

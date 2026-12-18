@@ -241,6 +241,12 @@ pub fn read_pass() -> Result<Pass> {
     read_pass_fd(0)
 }
 
+/// dip82c: `read_pass` with its own terminal prompt (a second keystore: LC1's wallet); piped: the NEXT line of stdin
+pub fn read_pass_prompt(prompt: &str) -> Result<Pass> {
+    if unsafe { libc::isatty(0) } == 1 { return prompt_pass(prompt); }
+    read_pass_fd(0)
+}
+
 /// `read_pass` from a descriptor that is not a terminal (an empty line is no passphrase)
 fn read_pass_fd(fd: libc::c_int) -> Result<Pass> {
     let p = read_line_fd(fd)?;

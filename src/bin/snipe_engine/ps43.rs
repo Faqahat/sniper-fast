@@ -535,7 +535,7 @@ impl PsLive {
         let e = self.ends.entry(req.mint).or_default(); *e = (*e).max(slot);
         self.ata_held(req.mint, slot);
         self.pid += 1;
-        let acct = PsAcct::open(req.mint, cost, slot);
+        let acct = self.acct_open(att.w, req.mint, cost, slot);
         let sig = bs58::encode(&req.sig).into_string();
         let buy = Buy { sig: sig.clone(), w: att.w, slot, idx: 0, t_rx: arbx::feeds::clock::now_ns(), tokens, sol_in: spend, fee: 0, tip: att.tip, cost, round: 0, via: "status" };
         // the hold clock from the first sighting (mono ns -> an Instant that many ms ago)

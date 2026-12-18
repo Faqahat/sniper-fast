@@ -576,6 +576,8 @@ async fn load(wal: &str, nonces: &str, main_user: Pk, rpc: &rpc::Rpc) -> std::re
         match noncefan::check_account(v, &user) { Ok(val) => accts.push((*k, val)), Err(e) => bad.push(format!("{} ({e})", b58(k))) }
     }
     if !bad.is_empty() { return Err(format!("{nonces}: {} of {} are not initialized durable-nonce accounts of the test wallet {}: {}", bad.len(), keys.len(), b58(&user), bad.join(", "))); }
+    // dip82c: never an account of LC1's nonce file ("lc1_nonces"): the later file is refused aloud (nothing claimed without an LC1 file)
+    super::pslive::ps82c_lc1w::nonce_claim("rtwin", nonces, &keys)?;
     let bal = native_balance(rpc, user).await.map_err(|e| format!("getBalance: {}", redact(&format!("{e:#}"))))?;
     Ok(Loaded { key, user, accts, slot, bal, wal: wal.to_string(), nonces: nonces.to_string() })
 }

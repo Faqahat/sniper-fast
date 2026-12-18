@@ -54,6 +54,11 @@ mod rtwinctl;
 #[path = "rtwin.rs"]
 mod rtwin;
 /// dip80 (--nonce-wallet FILE, the nonce tools for the twin test's wallet): the solana-keygen JSON keypair of a file only its owner can read
+/// dip82c: LC1's own wallet (main(): the start flags, the unlock, the hand-over to PsLive::start)
+pub use pslive::ps82c_lc1w::Src as Lc1Src;
+pub fn lc1w_flags(ks: Option<String>, kp: Option<String>, w: Option<String>) -> std::result::Result<Option<(Lc1Src, Pk)>, String> { pslive::ps82c_lc1w::flags(ks, kp, w) }
+pub fn lc1w_unlock(src: &Lc1Src, want: Pk, run: Pk) -> Result<pslive::ps82c_lc1w::L1Wal> { pslive::ps82c_lc1w::unlock(src, want, run) }
+pub fn lc1w_set(w: pslive::ps82c_lc1w::L1Wal) { let _ = pslive::ps82c_lc1w::START.set(Arc::new(w)); }
 pub fn rtwin_keypair_file(path: &str) -> Result<SigningKey> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path)?.permissions().mode();

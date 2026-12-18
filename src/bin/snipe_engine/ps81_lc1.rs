@@ -102,12 +102,16 @@ pub struct Sh1 {
     /// the lanes the engine saw an LC1 catch try land on in this run (None: none yet)
     seen: Mutex<Option<FxHashSet<String>>>,
     side: Mutex<FxHashMap<[u8; 64], Side>>,
+    /// dip82c: LC1's OWN wallet (--lc1-wallet; None = dip82b: the run wallet signs and pays), its newest balance (0 = never read),
+    /// "lc1_wallet_min_sol" (lamports)
+    wal: RwLock<Option<Arc<super::ps82c_lc1w::L1Wal>>>,
+    pub wal_bal: AtomicU64, pub wal_min: AtomicU64,
 }
 impl Default for Sh1 {
     fn default() -> Sh1 {
         Sh1 { wins: RwLock::new(FxHashMap::default()), n: AtomicUsize::new(0), keys: RwLock::new(SKeys::default()), rate: Mutex::new(c1::RateWin::new(20)), open_pos: AtomicU64::new(0), sent: AtomicU64::new(0),
             dry: AtomicU64::new(0), csent: AtomicU64::new(0), cdry: AtomicU64::new(0), skips: Mutex::new(BTreeMap::new()), drops: Mutex::new(BTreeMap::new()), why: Mutex::new(FxHashMap::default()),
-            seen: Mutex::new(None), side: Mutex::new(FxHashMap::default()) }
+            seen: Mutex::new(None), side: Mutex::new(FxHashMap::default()), wal: RwLock::new(None), wal_bal: AtomicU64::new(0), wal_min: AtomicU64::new(0) }
     }
 }
 fn lk<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -145,6 +149,10 @@ impl Sh1 {
     pub fn seen_lanes(&self) -> Vec<String> { let mut v: Vec<String> = lk(&self.seen).as_ref().map(|s| s.iter().cloned().collect()).unwrap_or_default(); v.sort(); v }
     pub fn side_put(&self, sig: [u8; 64], s: Side) { let mut g = lk(&self.side); if g.len() > 65_536 { g.clear(); } g.insert(sig, s); }
     pub fn side_take(&self, sig: &[u8; 64]) -> Option<Side> { lk(&self.side).remove(sig) }
+    /// dip82c: LC1's own wallet (None: the run wallet's)
+    #[inline]
+    pub fn wal(&self) -> Option<Arc<super::ps82c_lc1w::L1Wal>> { self.wal.read().unwrap_or_else(|e| e.into_inner()).clone() }
+    pub fn set_wal(&self, w: Option<Arc<super::ps82c_lc1w::L1Wal>>) { *self.wal.write().unwrap_or_else(|e| e.into_inner()) = w; }
 }
 
 /// THE SENDER's timing of LC1 tries: BY TARGET SLOT (the lead's 18 Dec correction: more than half of our tries land one slot after
@@ -293,8 +301,12 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let skip = |why: &'static str| sh.lc1.skip(w.id, tgt, why);
     if !k.sends { skip("lc1_mode"); return false; }
     if tgt < l.lo || tgt > l.hi || tgt < slot { skip("window_over"); return false; }
-    // the run's own gate (the kill switch / stop, the profit lock, the one-position pauses), as every arm's try
-    if let Some(why) = send_gate(sh, sc.cfg.one_position, k.size) { skip(why); return false; }
+    // dip82c: LC1's own wallet (None = dip82b: the run wallet signs and pays)
+    let wal = sh.lc1.wal();
+    // the run's own gate (the kill switch / stop, the profit lock, the one-position pauses), as every arm's try; dip82c: with LC1's
+    // own wallet, ITS balance instead of the run wallet's
+    let gate = match &wal { None => send_gate(sh, sc.cfg.one_position, k.size), Some(_) => super::ps82c_lc1w::wal_gate(sh, sc.cfg.one_position, k.size, l.catch) };
+    if let Some(why) = gate { skip(why); return false; }
     if !l.catch && sh.lc1.open_pos.load(Ordering::Relaxed) >= k.max_open { skip("lc1_max_open"); return false; }
     let Some(d) = sh.lc1.dyn_of(w.id) else { skip("window_over"); return false };
     let (t, b, min_sig, min_out, lim) = match try_vals(&d, k, l.catch) { Ok(v) => v, Err(why) => { skip(why); return false; } };
@@ -326,9 +338,10 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let tip = c1::tip_of(k.tip, r.path.tip(0), sc.cfg.tip, r.path.kind.min_tip());
     let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skip("no_blockhash"); return false };
     if bh_age > Duration::from_secs(20) { skip("blockhash_old"); return false; }
-    let x = TryIn { program: k.program, user: sc.user, launch: &w.launch, own: d.own, watch: &watch, slot: tgt, t, b, spend: k.size, min_out: min_sig, cu_limit: k.cu_limit, cu_price: k.cu_price, tip, bh,
+    let (user, key) = match &wal { Some(w) => (w.user, &*w.key), None => (sc.user, &sc.key) };
+    let x = TryIn { program: k.program, user, launch: &w.launch, own: d.own, watch: &watch, slot: tgt, t, b, spend: k.size, min_out: min_sig, cu_limit: k.cu_limit, cu_price: k.cu_price, tip, bh,
         loaded: speed16::loaded_limit().unwrap_or(wl::V1_LOADED_DEFAULT) };
-    let (raw, roles, sig) = match build_try(&x, &sc.key) { Ok(v) => v, Err(e) => { skip("build_error"); warn_once(out, warned, "lc1_build", &e); return true; } };
+    let (raw, roles, sig) = match build_try(&x, key) { Ok(v) => v, Err(e) => { skip("build_error"); warn_once(out, warned, "lc1_build", &e); return true; } };
     if let Err(e) = r.path.check(&raw) { skip("path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); return true; }
     #[cfg(test)]
     test_raw::note(w.id, tgt, slot, &raw);
@@ -351,6 +364,9 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let t2 = arbx::fast::mono_ns();
     let lc1 = json!({"catch": l.catch, "win": [l.lo, l.hi], "target_slot": tgt, "send_slot": slot, "last_valid": tgt, "T": t, "B": b, "n_leaders": watch.len(), "max_vsol": k.max_vsol, "class": class, "format": "v1",
         "send_off_ms": off_ns as f64 / 1e6, "stagger": if k.even { "even" } else { "off" }, "lead_ms": k.lead_ms, "slot_ms": slot_len as f64 / 1e6});
+    // dip82c: the paying wallet (only with LC1's own wallet: without it the record is dip82b's)
+    let mut lc1 = lc1;
+    if wal.is_some() { lc1["wallet"] = b58(&user).into(); }
     // a live try: the regular attempt record (the paper / dipmon count real tries); a catch try: its lc1_try at its landing (a dry
     // run's catch try: here, it has no landing)
     if !l.catch {
@@ -359,9 +375,11 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
             "tip": a.tip, "cu": k.cu_limit, "cu_price": k.cu_price, "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t0) as f64 / 1e3,
             "write_us": (t2 - t1) as f64 / 1e3, "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len(), "kind": "lc1", "lc1": lc1})));
     } else if sc.cfg.dry {
-        let _ = out.send(Out::Rec(json!({"ev": "lc1_try", "dry": true, "catch": true, "w": a.w, "n": a.n, "sig": bs58::encode(&a.sig).into_string(), "mint": b58(&a.mint), "lane": a.path, "leader_client": a.client,
+        let mut r = json!({"ev": "lc1_try", "dry": true, "catch": true, "w": a.w, "n": a.n, "sig": bs58::encode(&a.sig).into_string(), "mint": b58(&a.mint), "lane": a.path, "leader_client": a.client,
             "target_slot": tgt, "send_slot": slot, "send_off_ms": off_ns as f64 / 1e6, "land_slot": null, "index": null, "on_target": null, "err": null, "fee": 0, "cu_price": k.cu_price, "n_leaders": watch.len(), "min_out": min_sig, "would_min_out": min_out, "tip": a.tip, "cu": k.cu_limit,
-            "bytes": raw.len(), "lc1": lc1, "t": t_send})));
+            "bytes": raw.len(), "lc1": lc1, "t": t_send});
+        if wal.is_some() { r["wallet"] = b58(&user).into(); }
+        let _ = out.send(Out::Rec(r));
     }
     true
 }
@@ -446,7 +464,7 @@ pub struct Lc1 {
     /// tests: seconds added to the running mode's time
     pub test_secs: f64,
     pub unseen_run: u64,
-    last_state: Option<Instant>, last_drop: Option<Instant>, last_warn: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64,
+    pub(super) last_state: Option<Instant>, last_drop: Option<Instant>, last_warn: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64,
     /// the token-account worker (None: derived on the calling thread: the tests)
     ata_tx: Option<crossbeam_channel::Sender<AtaJob>>,
 }
@@ -533,7 +551,7 @@ impl PsLive {
         let new = c1::keys_after(&c, &old, self.cfg.size_cap);
         if new != old {
             let (mut was, mut now) = (serde_json::Map::new(), serde_json::Map::new());
-            for k in c1::KEYS.iter() { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
+            for k in c1::KEYS.iter().chain(c1::EXTRA.iter()) { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
             self.lc1.k = new;
             self.lc1.ctl_changes += 1;
             let l = format!("  PRESEND LIVE LEDGER MODES dip81: LC1 keys {} ({path})", now.iter().map(|(k, v)| format!("{k} {} -> {v}", was.get(k).cloned().unwrap_or_default())).collect::<Vec<_>>().join(", "));
@@ -543,7 +561,9 @@ impl PsLive {
         // the mode
         let was = self.lc1.mode;
         let dry = self.cfg.dry;
-        let st = self.lc1.m.step(&c.mode, dry, self.sh.lc1.seen_any());
+        let mut st = self.lc1.m.step(&c.mode, dry, self.sh.lc1.seen_any());
+        // dip82c: with LC1's own wallet, a sending mode needs the wallet ready (refused aloud, kept at log; nothing without the wallet)
+        if self.l1w.user.is_some() && st.held.is_none() && st.refused.is_none() && st.mode.sends() && st.mode != self.lc1.mode { st.mode = self.lc1w_gate_mode(st.mode, path); }
         if let Some(h) = st.held {
             self.lc1_out(false, json!({"key": c1::K_MODE, "err": format!("held ({h})"), "kept": st.mode.s(), "path": path}), format!("  PRESEND LIVE LEDGER MODES dip81: \"lc1\" is HELD at {} ({}): write \"lc1\": \"log\", then the mode again",
                 st.mode.s(), if h == "start" { "a sending mode was in the control file when the run started".to_string() } else { format!("LC1 stopped itself: {h}") }));
@@ -725,7 +745,9 @@ impl PsLive {
             self.lc1.lw.insert(id, arm.mint);
             id
         };
-        let job = AtaJob { id, mint: arm.mint, leaders: self.lc1.leaders.clone(), user: self.user };
+        // dip82c: the window's payer = the LC1 wallet when set (its token account is the one the guard checks), else the run's
+        let user = self.lc1w_arm(id, arm.mint);
+        let job = AtaJob { id, mint: arm.mint, leaders: self.lc1.leaders.clone(), user };
         match self.lc1.ata_tx.as_ref() { Some(tx) => { let _ = tx.send(job); } None => ata_job(&self.sh.lc1, &job) }
         id
     }
@@ -853,9 +875,13 @@ impl PsLive {
         // THE WATCHDOG (WF1's): acked tries in a row the engine never saw
         let acked = pl::ack_of(att.tag).is_some_and(|a| (200..300).contains(&a.0));
         if land.is_some() { self.lc1.unseen_run = 0; } else if acked { self.lc1.unseen_run += 1; }
-        self.rec(json!({"ev": "lc1_try", "catch": catch, "w": att.w, "sig": sig58(&att.sig), "mint": b58(&att.mint), "lane": att.path, "leader_client": att.client, "target_slot": att.deadline,
+        let r = json!({"ev": "lc1_try", "catch": catch, "w": att.w, "sig": sig58(&att.sig), "mint": b58(&att.mint), "lane": att.path, "leader_client": att.client, "target_slot": att.deadline,
             "send_slot": att.slot, "send_off_ms": side.map(|s| s.off_us as f64 / 1e3), "land_slot": land.map(|l| l.0), "index": land.and_then(|l| l.1), "on_target": land.map(|l| l.0 == att.deadline), "res": res, "err": if err.is_empty() { serde_json::Value::Null } else { err.into() }, "fee": fee,
-            "cu_price": side.map(|s| s.cu_price), "n_leaders": side.map(|s| s.n_leaders), "tip": att.tip, "t": arbx::feeds::clock::now_ns()}));
+            "cu_price": side.map(|s| s.cu_price), "n_leaders": side.map(|s| s.n_leaders), "tip": att.tip, "t": arbx::feeds::clock::now_ns()});
+        // dip82c: the paying wallet (only with LC1's own wallet)
+        let mut r = r;
+        if let Some(u) = self.l1w.user.filter(|_| self.lc1w_win(att.w)) { r["wallet"] = b58(&u).into(); }
+        self.rec(r);
     }
     /// drain_atts: a catch try (its own book: none of the real tries' counts, quiet slots, last deadlines, accounting)
     pub(super) fn lc1_catch_reg(&mut self, a: &Att) {
@@ -963,8 +989,12 @@ impl PsLive {
         self.lc1.pos.insert(att.w, PosX { w: att.w, mint, sig: att.sig, slot: t.s, idx: t.i, size: t.sol, tokens: t.tok, behind, leader, leader_exit: None, sell: None, closed: None, done: false });
         let j = json!({"name": c1::NAME, "slot": t.s, "idx": t.i, "send_slot": att.slot, "size": att.x46.spend, "tokens": t.tok, "sol_in": t.sol, "trades_behind": behind, "leader": leader.map(|l| b58(&l)),
             "lim": att.lim, "min_out": att.min_out, "fee": fee, "tip": att.tip, "path": att.path});
-        self.rec(json!({"ev": "lc1_fill", "w": att.w, "mint": b58(&mint), "sig": sig58(&att.sig), "slot": t.s, "index": t.i, "size": sol(t.sol), "tokens": t.tok, "trades_behind": behind,
-            "leader": leader.map(|l| b58(&l)), "lane": att.path, "fee": fee, "tip": att.tip, "t": arbx::feeds::clock::now_ns()}));
+        let r = json!({"ev": "lc1_fill", "w": att.w, "mint": b58(&mint), "sig": sig58(&att.sig), "slot": t.s, "index": t.i, "size": sol(t.sol), "tokens": t.tok, "trades_behind": behind,
+            "leader": leader.map(|l| b58(&l)), "lane": att.path, "fee": fee, "tip": att.tip, "t": arbx::feeds::clock::now_ns()});
+        // dip82c: the paying wallet (only with LC1's own wallet)
+        let mut r = r;
+        if let Some(u) = self.l1w.user.filter(|_| self.lc1w_win(att.w)) { r["wallet"] = b58(&u).into(); }
+        self.rec(r);
         Some(j)
     }
     pub(super) fn lc1_fill_budget(&mut self) { self.lc1_stop_check(); }
@@ -987,9 +1017,13 @@ impl PsLive {
         if x.done { return; }
         x.done = true;
         let x = x.clone();
-        self.rec(json!({"ev": "lc1_exit", "w": w, "mint": b58(&x.mint), "sig": sig58(&x.sig), "slot": x.slot, "index": x.idx, "size": sol(x.size), "tokens": x.tokens, "trades_behind": x.behind,
+        let r = json!({"ev": "lc1_exit", "w": w, "mint": b58(&x.mint), "sig": sig58(&x.sig), "slot": x.slot, "index": x.idx, "size": sol(x.size), "tokens": x.tokens, "trades_behind": x.behind,
             "sell_slot": x.sell.as_ref().map(|s| s.0), "sell_sig": x.sell.as_ref().map(|s| s.1.clone()), "realized": realized.map(|r| r as f64 / 1e9), "leader_exit": x.leader_exit,
-            "leader": x.leader.map(|l| b58(&l)), "t": arbx::feeds::clock::now_ns()}));
+            "leader": x.leader.map(|l| b58(&l)), "t": arbx::feeds::clock::now_ns()});
+        // dip82c: the paying wallet (only with LC1's own wallet)
+        let mut r = r;
+        if let Some(u) = self.l1w.user.filter(|_| self.lc1w_win(w)) { r["wallet"] = b58(&u).into(); }
+        self.rec(r);
     }
 
     // ------------------------------------------------------------------------------------------------ the stops
@@ -1001,7 +1035,7 @@ impl PsLive {
             else { c1::stop_why(self.lc1.mode, &self.lc1.stop_in(), &self.lc1.k) };
         if let Some((why, what)) = hit { self.lc1_stop_now(why, what); }
     }
-    fn lc1_stop_now(&mut self, why: &'static str, what: String) {
+    pub(super) fn lc1_stop_now(&mut self, why: &'static str, what: String) {
         let from = self.lc1.mode;
         if !from.sends() { return; }
         self.lc1.unseen_run = 0;
@@ -1019,6 +1053,8 @@ impl PsLive {
     // ------------------------------------------------------------------------------------------------ tick / state / run end
     pub(super) fn lc1_tick(&mut self, slot_now: u64) {
         self.lc1_ctl_check(false);
+        // dip82c: LC1's own wallet: its balance, its minimum, its nonce file (nothing without --lc1-wallet)
+        if self.l1w.user.is_some() { self.lc1w_tick(); }
         if !self.lc1.used { return; }
         if self.lc1.on { self.lc1_lists_check(false); }
         // the run's stop / profit lock / breaker pause / pause window: no LC1 try while they hold
@@ -1101,6 +1137,8 @@ impl PsLive {
         j["hours"] = json!({"catch": cs / 3600.0, "buy": bs / 3600.0});
         j["open"] = self.sh.lc1.open_pos.load(Ordering::Relaxed).into(); j["hosts"] = l.hosts.len().into(); j["leaders"] = l.leaders.len().into(); j["trips"] = l.trips.into();
         j["keys"] = l.state();
+        // dip82c: LC1's own wallet (only with --lc1-wallet)
+        if let Some(w) = self.lc1w_json() { j["wallet"] = w; }
         j
     }
     /// the 60 s status line's part ("" until LC1 was on once)
@@ -1111,6 +1149,7 @@ impl PsLive {
             l.mode.s().to_uppercase(), l.m.held.map(|h| format!(" (held: {h})")).unwrap_or_default(), n.armed, n.creates, l.arms.values().filter(|a| a.hi >= l.exec).count(), n.c_tries + n.l_tries, n.c_landed + n.l_landed,
             n.c_unseen + n.l_unseen, self.sh.lc1.drops_total(), n.events, n.ev_armed, n.ev_caught, l.catch_rate().map_or("n/a".to_string(), |r| format!("{:.0}%", r * 100.0)), n.fills, n.realized as f64 / 1e9, n.rz_n,
             sol(n.c_fee), sol(n.l_fee), { let v = self.sh.lc1.seen_lanes(); if v.is_empty() { "NONE".to_string() } else { v.join("+") } }, l.stop.as_ref().map(|s| format!(" | STOPPED: {}", s.0)).unwrap_or_default())
+            + &self.lc1w_status()
     }
     /// run_end's "dip81_lc1" (None until LC1 was on once)
     pub(super) fn lc1_finish(&mut self) -> Option<serde_json::Value> {

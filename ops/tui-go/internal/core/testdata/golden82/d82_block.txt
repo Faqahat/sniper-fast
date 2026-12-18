@@ -1,0 +1,10 @@
+KESTREL (dip82 KESTREL-Lite: every standard SOL create scored at its first shred by the frozen launchbest-1217 model; picks bought at the create slot / +1 behind a first-or-revert guard, sold 3 slots after the fill)
+KESTREL LOG (HELD at log: loss_cap; write "log", then the mode) · STOPPED ITSELF: loss_cap (realized -0.500000 SOL <= -0.500000) · state loaded, gap 12.0 min (max 30) · model 28a2377f
+creates scored 5 (600/h) · picks 4 (40.0/h, thr 0) · LEGS KNOWN 2 of 3 = 67% (rule skip, wait 2000 us) · decision us p50 165 p99 880 · not scored: mayhem 2 non_sol 1
+decisions: buy 1 exec_source 1 legs_unknown 1 no_pick 1 would_buy 1
+tries resolved 2 · landed 2 100% · unseen 0 · REVERTS 1 (fees 0.000105 SOL) · 2 tries / pick, size 0.25 SOL, tol 0.01, create-slot fee 225 bps, CU price 0
+results: 6042 1 ok 1 · lanes: flashblock-ps 1 speedlanding-ps 1
+fills 1 (trades behind the create: median 2.0) · closed 1 · realized -0.0210 SOL over 1, wins 0 · exit +3 slots · paper SOL by decision: legs_unknown -0.0040 (1), would_buy 0.0120 (1)
+budgets left: fills 99 of 100 · loss 0.4790 of 0.5 SOL · revert fees 0.2999 of 0.3 SOL · 11.50 of 12 h · P&L stop after 59 more closed fills · open <= 2
+first-shred check at the executed create: 1 creates, dev buy inexact 0
+refused dip82 keys 1 (last kestrel_tries: "kestrel_tries": 9 (an integer 1..4))

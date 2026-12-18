@@ -1,0 +1,32 @@
+{
+ "mode": "log",
+ "held": "loss_cap",
+ "stop": "loss_cap (realized -0.500000 SOL <= -0.500000)",
+ "loaded": true,
+ "scored": 5,
+ "picks": 4,
+ "legs_known": 2,
+ "picks_shred": 3,
+ "decisions": {
+  "buy": 1,
+  "exec_source": 1,
+  "legs_unknown": 1,
+  "no_pick": 1,
+  "would_buy": 1
+ },
+ "tries": 2,
+ "landed": 2,
+ "unseen": 0,
+ "reverts": 1,
+ "revert_fees": 105000,
+ "results": {
+  "6042": 1,
+  "ok": 1
+ },
+ "fills": 1,
+ "closed": 1,
+ "realized_sol": -0.021,
+ "realized_n": 1,
+ "wins": 0,
+ "refused": 1
+}

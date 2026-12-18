@@ -1,0 +1,1 @@
+KESTREL (key "kestrel"): LOG · since 2:33:27 PM (control file) · changes: 2:33 PM REFUSED (held (start)), stays log, 2:33 PM off -> log, 2:33 PM log -> probe, 2:33 PM probe -> log, 2:33 PM REFUSED (held (loss_cap)), stays log
