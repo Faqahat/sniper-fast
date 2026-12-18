@@ -415,6 +415,10 @@ pub mod ps78_mc2;
 /// log | catch | probe | live; every lc1 key absent = dip80 byte for byte): its control reader / pure rules and the arm
 pub mod lc1ctl;
 pub mod ps81_lc1;
+/// dip82: KESTREL-Lite, the launch sniper with model selection ("kestrel": off | log | probe | live; every kestrel key absent = dip81
+/// byte for byte): its control reader / pure rules and the arm (the frozen launchbest-1217 model on its own thread)
+pub mod kesctl;
+pub mod ps82_kestrel;
 /// dip79: CROWDEXIT2, the wide holder set next to CROWDEXIT ("crowdexit2": off | log | live; "guard_max_floors"), and "buy_alt" /
 /// "buy_alt_ab", the buy's static lookup table and its landing A/B (every dip79 key absent = dip78 byte for byte)
 pub mod ps79_cx2;
@@ -1674,6 +1678,8 @@ struct Shared {
     m2: ps78_mc2::Sh2,
     /// dip81 LC1's sender registry (idle while LC1 has no sender window)
     lc1: ps81_lc1::Sh1,
+    /// dip82 KESTREL's sender registry (idle while KESTREL has no window)
+    kes: ps82_kestrel::ShK,
 }
 
 impl Shared {
@@ -1767,6 +1773,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut m2s = ps78_mc2::SendM2::default();
     // dip81 LC1: its windows' per-slot timing (idle while LC1 has no sender window)
     let mut l1s = ps81_lc1::SendL1::default();
+    // dip82 KESTREL: its own queue (worked after every other arm's due tries, LC1's included; idle while KESTREL has no window)
+    let mut kq: Vec<ps82_kestrel::Job> = Vec::new();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1819,6 +1827,13 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip81: a window in LC1's catch id space never takes any other path
                 if ps81_lc1::is_catch_id(w.id) { continue; }
+                // dip82 KESTREL: its own due rule (kestrel_tries tries, one per pass), never any other path (one relaxed load while KESTREL has no window;
+                // the main loop registers a window before it pushes it and removes it before it unregisters it)
+                if let Some(k) = sh.kes.get(w.id) {
+                    if now < w.st_ns || now >= w.stop_ns || slot > k.hi { continue; }
+                    if let Some(i) = sh.kes.due(w.id, now) { w.n += 1; kq.push(ps82_kestrel::Job { w: w.clone(), k, i }); }
+                    continue;
+                }
                 if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
                 if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot { continue; }
                 // dip55: an MH1 window is silent until its first armed slot (its first try goes the moment the slot clock reaches it)
@@ -2275,6 +2290,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         // dip81 LC1: its queue LAST of all (the shared buckets only above their reserve, its own hard cap, ONE try built per pass)
         if !l1s.q.is_empty() { ps81_lc1::send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut l1s.q, l1len, &bits62g, &mut body, &mut req, &mut warned); }
         if sh.lc1.n_wins() > 0 { l1s.gc(&sh.lc1); sh.lc1.note_n("lc1_late_offset", l1s.take_late()); }
+        // dip82 KESTREL: its queue LAST of all (after LC1's), one try per pass
+        if !kq.is_empty() { ps82_kestrel::send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut kq, &bits62g, &mut body, &mut req, &mut warned); }
         // idle: 5 ms steps; armed: 0.5 ms (the pace's resolution)
         std::thread::sleep(if any { Duration::from_micros(500) } else { Duration::from_millis(5) });
     }
@@ -2958,6 +2975,8 @@ pub enum PsMsg {
     Largest(Box<ps43::LargestRes>),
     /// dip63: a setup's RPC status poll answered: Some((slot, ok, err)) / None (not seen by its deadline)
     Setup63([u8; 64], Option<(u64, bool, String)>),
+    /// dip82: KESTREL's thread answered (a load, a score, the live checks)
+    Kes(Box<ps82_kestrel::KOut>),
 }
 
 /// dip19: what a token-account read is for
@@ -3280,6 +3299,8 @@ pub struct PsLive {
     mc2: ps78_mc2::Mc2,
     /// dip81 LC1 (ps81_lc1.rs; idle until "lc1" leaves off)
     lc1: ps81_lc1::Lc1,
+    /// dip82 KESTREL (ps82_kestrel.rs; idle until "kestrel" leaves off)
+    kes: ps82_kestrel::Kes,
     /// dip79 CROWDEXIT2 (nothing until a crowdexit2 key / "guard_max_floors" is in the control file)
     pub(crate) cx2: ps79_cx2::Cx2,
     /// dip79 "buy_alt" / "buy_alt_ab" (nothing until one of them is in the control file)
@@ -3345,7 +3366,7 @@ impl PsLive {
         let sh = Arc::new(Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false), pause_fee: AtomicBool::new(false),
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(false), skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::run(), pf1: Default::default(), m2: Default::default(), lc1: Default::default() });
+            sp63: pssend63::Sh63::run(), pf1: Default::default(), m2: Default::default(), lc1: Default::default(), kes: Default::default() });
         // dip39 BOT DEPTH: the start mode and the list (a bad / missing list: FAIL OPEN, a warning; None with it off)
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let bd = cfg.bd.map(|g| psbd::Bd::open(g, cfg.bd_list.as_deref(), cfg.bd_state.as_deref(), &user));
@@ -3554,7 +3575,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3632,6 +3653,8 @@ impl PsLive {
         p.mc2_start();
         // dip81: LC1's first read of the control file (nothing without an lc1 key)
         p.lc1_start();
+        // dip82: KESTREL's first read of the control file (nothing without a kestrel key)
+        p.kes_start();
         // dip79: CROWDEXIT2's and the buy table's first read (nothing without their keys; a "crowdexit2": "live" there is HELD)
         p.cx2_start();
         p.alt79_start();
@@ -3793,6 +3816,8 @@ impl PsLive {
         // dip53 MH1 (log only): the agent's tx first seen before execution (nothing without the flag)
         if self.mh1.is_some() { self.mh1_arrival(a); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
+        // dip82 KESTREL (one branch while "kestrel" is off): a create's first shred, its bundle window, the waiting picks
+        if self.kes.on { self.kes_arrival(a); }
         // dip78 MC2 (one branch while "mc2" is off): its slot clock, the executed slot (S freshness); a source's OK try (before E5F: the
         // tap's index of a try E5F also follows is read, not taken, by MC2)
         if self.mc2.on && a.executed.is_some() { self.mc2_arrival(a); }
@@ -3840,6 +3865,8 @@ impl PsLive {
         let (idx, fee, err) = match &of { Some(f) => (Some(f.index), f.fee, f.err.clone()), None => (None, ff, "?".to_string()) };
         // dip81: a failed LC1 live try (a v1 try with the WF1 guard first): its result is the guard's error class too
         let l1 = pf && self.pf1_l1(att.w);
+        // dip82: a failed KESTREL try (a revert): its own revert-fee budget
+        let ks = pf && self.pf1_ks(att.w);
         let res = if of.is_some() { if wf || l1 { arbx::wf1_live::classify(&err, &att.roles).to_string() } else { pl::classify(&err, &att.roles) } } else { "failed_unknown".to_string() };
         // dip63: a lean try's result by its own instruction indices (every other try: unchanged)
         let res = if of.is_some() { Self::res63(&att, &err, res) } else { res };
@@ -3856,8 +3883,9 @@ impl PsLive {
             let m2 = self.pf1_m2(att.w);
             // dip81: LC1's own fee budget and its lc1_try record
             if l1 { self.lc1_failed(&att, &res, &err, fee, a.slot, idx); }
+            if ks { self.kes_failed(&att, &res, &err, fee, a.slot, idx); }
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
-            if l1 {} else if m2 { self.mc2_fee(fee, a.t_rx); } else if m1 { self.mc68_fee(fee); } else { self.pf1_fee(fee, a.t_rx); }
+            if l1 || ks {} else if m2 { self.mc2_fee(fee, a.t_rx); } else if m1 { self.mc68_fee(fee); } else { self.pf1_fee(fee, a.t_rx); }
             return;
         }
         if mh {
@@ -3978,7 +4006,7 @@ impl PsLive {
 
     fn disarm(&mut self, id: u64, why: &'static str) {
         // dip57: a BT window's tries carry their own armed slot as the deadline: none can land after its last armed slot
-        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id));
+        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id));
         let Some(w) = self.wins.get_mut(&id) else { return };
         if w.disarmed.is_some() { return; }
         w.disarmed = Some(why);
@@ -4075,6 +4103,8 @@ impl PsLive {
         for c in &x.creates { self.det.create(c.mint, a.slot, c.creator, c.user, x.mayhem); }
         // dip81 LC1 (one branch while "lc1" is off): the executed slot clock, the arm decision of each create
         if self.lc1.on { self.lc1_exec(a, x, &launch_of, reactive_open); }
+        // dip82 KESTREL (one branch while "kestrel" is off): the history to its thread, the exec-only creates, the picks' tapes
+        if self.kes.on { self.kes_exec(a, x, &launch_of); }
         // dip62l TOOLMARK: this tx's creates and trades into the marks, before anything arms on it (nothing with the filter off)
         self.tm62_exec(a, x);
         // dip65 RULE A: this tx's creates and trades into its state, before anything arms on it (nothing with rule A off)
@@ -4379,7 +4409,7 @@ impl PsLive {
             // dip52: nor a PRE-DL7 window (it gives the token up, below)
             // dip57: nor a BT window
             // dip68: nor an MC1 window (overlap "skip": it gives the token up, below)
-            else if self.armed.get(&t.mint).is_some_and(|id| !self.rearm_w(*id) && !self.pd7_w(*id) && !self.mh1_w(*id) && !self.bt_w(*id) && !self.wf1l_w(*id) && !(self.mc68_w(*id) && !self.mc68_keeps(*id)) && !self.sch69_w(*id) && !self.lc71_w(*id) && !self.lc1_w(*id)) { Some("blocked_armed") }
+            else if self.armed.get(&t.mint).is_some_and(|id| !self.rearm_w(*id) && !self.pd7_w(*id) && !self.mh1_w(*id) && !self.bt_w(*id) && !self.wf1l_w(*id) && !(self.mc68_w(*id) && !self.mc68_keeps(*id)) && !self.sch69_w(*id) && !self.lc71_w(*id) && !self.lc1_w(*id) && !self.kes_w(*id)) { Some("blocked_armed") }
             // dip62q "devx_keep_on_t2": on = a live DEVX window on the token is NOT given up: this trigger does not arm (off: dip62p)
             else if self.devx_keep_t2(&t.mint) { Some("devx_keep_on_t2") }
             else if self.pos.contains_key(&t.mint) || self.free_at.get(&t.mint).is_some_and(|f| Instant::now() < *f) { Some("blocked_position") }
@@ -4930,7 +4960,7 @@ impl PsLive {
         if mh { self.mh1_budget_check(); return; }
         if btk.is_some() { self.bt_budget_check(); return; }
         if wfk { self.wf1l_budget_check(); return; }
-        if pfk { if self.pf1_l1(att.w) { self.lc1_fill_budget(); } else if self.pf1_m2(att.w) { self.mc2_fill_budget(); } else if self.mc68_w(att.w) { self.mc68_fill_budget(); } else { self.pf1_fill_budget(); } return; }
+        if pfk { if self.pf1_ks(att.w) { self.kes_fill_budget(); } else if self.pf1_l1(att.w) { self.lc1_fill_budget(); } else if self.pf1_m2(att.w) { self.mc2_fill_budget(); } else if self.mc68_w(att.w) { self.mc68_fill_budget(); } else { self.pf1_fill_budget(); } return; }
         // dip69: an SCH fill: its budgets / stops (nothing for any other window)
         if self.sch69_w(att.w) { self.sch69_fill_done(); }
         // dip71: an LC fill: its budgets / stops (nothing for any other window)
@@ -4948,6 +4978,8 @@ impl PsLive {
 
     /// sell a pre-send position (the dip engine's sell loop): its exit decision, then its first sell round
     fn exit(&mut self, mint: &Pk, why: &'static str, slot: u64, val: f64, t: u64) {
+        // dip82: a KESTREL position (its window id, looked up before the position is borrowed)
+        let ksk = self.pos.get(mint).is_some_and(|p| self.kes_w(p.w));
         let Some(p) = self.pos.get_mut(mint) else { return };
         if p.exit.is_some() { return; }
         p.exit = Some((why, slot, val, t));
@@ -4971,7 +5003,8 @@ impl PsLive {
         let m1k = !self.mc68.live.is_empty() && self.mc68.live.contains_key(&p.w);
         let m2k = pfk && !self.mc2.live.is_empty() && self.mc2.live.contains_key(&p.w);
         let l1k = pfk && !self.lc1.lw.is_empty() && self.lc1.lw.contains_key(&p.w);
-        if pfk { r["kind"] = (if l1k { "lc1" } else if m2k { "mc2" } else if m1k { "mc1" } else { "pf1" }).into(); }
+        let ksk = pfk && ksk;
+        if pfk { r["kind"] = (if ksk { "kestrel" } else if l1k { "lc1" } else if m2k { "mc2" } else if m1k { "mc1" } else { "pf1" }).into(); }
         // dip69: an SCH position's exit says so (its exit is T2's)
         let schk = self.sch69.is_w(p.w);
         if schk { r["kind"] = "sch".into(); }
@@ -4980,7 +5013,7 @@ impl PsLive {
         if lck { r["kind"] = "lc".into(); }
         let (pid, pw, held) = (p.pid, p.w, slot as i64 - p.land.0 as i64);
         let l = format!("  PRESEND LIVE EXIT {} {why} slot {slot} (held {} slots){}{}", b58(mint), slot as i64 - p.land.0 as i64, if val.is_nan() { String::new() } else { format!(" value x{val:.3}") },
-            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else if pfk { (if l1k { " [lc1]" } else if m2k { " [mc2]" } else if m1k { " [mc1]" } else { " [pf1]" }).to_string() } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() });
+            if p.rearm { " [rearm]".to_string() } else if mh { " [mh1]".to_string() } else if let Some(k) = btk { format!(" [{k}]") } else if wfk { " [wf1]".to_string() } else if pfk { (if ksk { " [kestrel]" } else if l1k { " [lc1]" } else if m2k { " [mc2]" } else if m1k { " [mc1]" } else { " [pf1]" }).to_string() } else if schk { " [sch]".to_string() } else if lck { " [lc]".to_string() } else { String::new() });
         if mh { self.mh1_exit_note(pw, why, slot, val, held); }
         if schk { self.sch69_exit_note(pw, why); }
         if lck { self.lc71_exit_note(pw, why); }
@@ -5057,6 +5090,7 @@ impl PsLive {
             PsMsg::Fund(o) => self.l38_fund(*o),
             PsMsg::Status(r) => self.on_status43(*r),
             PsMsg::Setup63(sig, r) => self.setup_polled63(sig, r),
+            PsMsg::Kes(o) => self.kes_msg(*o),
             PsMsg::UnsoldDone(mint, sold) => {
                 // the background retry ended: sold = an empty account (closed later, as any), else (given up at the run's end) left to the end check
                 if self.pos.contains_key(&mint) { return; }
@@ -5579,6 +5613,8 @@ impl PsLive {
         if self.mc2.ctl.is_some() || self.mc2.used { self.mc2_tick(slot_now); }
         // dip81 LC1: its control file, lists, stops, its state record (nothing without a control file / an lc1 key)
         if self.lc1.ctl.is_some() || self.lc1.used { self.lc1_tick(slot_now); }
+        // dip82 KESTREL: its control file, stops, realized results, its state record (nothing without a control file / a kestrel key)
+        if self.kes.ctl.is_some() || self.kes.used { self.kes_tick(slot_now); }
         // dip79: CROWDEXIT2's keys / live check, the buy table's keys / reads (nothing without a control file)
         if self.cx2.ctl.is_some() { self.cx2_tick(); }
         if self.alt79.ctl.is_some() { self.alt79_tick(); }
@@ -5659,7 +5695,7 @@ impl PsLive {
         if !self.lands.is_empty() {
             let mut keep = Vec::new();
             for l in std::mem::take(&mut self.lands) {
-                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.mc2_land(&mut r, &l); self.lc1_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.cx2_land(&mut r, &l.att.sig); self.alt79_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
+                if l.res == "unseen" || slot_now >= l.slot + 2 || l.at.elapsed() > Duration::from_secs(2) { let mut r = self.land_rec(&l, first); self.land_rec43(&mut r, &l.att.sig); self.mh1_land_rec(&mut r, &l); self.bt_land_rec(&mut r, &l); self.wf1l_land_rec(&mut r, &l); self.pf1_land_rec(&mut r, &l); self.mc68_land(&mut r, &l); self.mc2_land(&mut r, &l); self.lc1_land(&mut r, &l); self.kes_land(&mut r, &l); self.sch69_land(&mut r, &l); self.lc71_land(&mut r, &l); self.land_rec63(&mut r, &l); self.rg65_land(&mut r); self.cx68_land(&mut r, &l.att.sig); self.cx2_land(&mut r, &l.att.sig); self.alt79_land(&mut r, &l.att.sig); self.rec(r); } else { keep.push(l); }
             }
             self.lands = keep;
         }
@@ -6094,7 +6130,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -6340,6 +6376,7 @@ impl PsLive {
         // dip78 MC2: its open windows end here (their records before the paper's final settle)
         if let Some(j) = self.mc2_finish() { fin["dip78_mc2"] = j; }
         if let Some(j) = self.lc1_finish() { fin["dip81_lc1"] = j; }
+        if let Some(j) = self.kes_finish_run() { fin["dip82_kestrel"] = j; }
         // dip79: only once their keys were in the control file
         if let Some(j) = self.cx2_finish() { fin["dip79_crowdexit2"] = j; }
         if let Some(j) = self.alt79_finish() { fin["dip79_buy_alt"] = j; }
@@ -6519,7 +6556,7 @@ impl PsLive {
             brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true), skips: Mutex::new(FxHashMap::default()),
             build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(),
-            sp63: pssend63::Sh63::test(), pf1: Default::default(), m2: Default::default(), lc1: Default::default() });
+            sp63: pssend63::Sh63::test(), pf1: Default::default(), m2: Default::default(), lc1: Default::default(), kes: Default::default() });
         sh.bd.live.store(cfg.bd_live, Ordering::SeqCst);
         let mut det = pl::Detector::new(cfg.whale_pct);
         // dip27: the hold clocks only with the annotations on (as a run)
@@ -6541,7 +6578,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6599,6 +6636,8 @@ impl PsLive {
         p.mc2_start();
         // dip81: LC1's first read of the control file (nothing without an lc1 key)
         p.lc1_start();
+        // dip82: KESTREL's first read of the control file (nothing without a kestrel key)
+        p.kes_start();
         // dip79: CROWDEXIT2's and the buy table's first read (nothing without their keys; a "crowdexit2": "live" there is HELD)
         p.cx2_start();
         p.alt79_start();
@@ -6822,6 +6861,9 @@ mod dip78_golden_tests;
 #[path = "dip81_golden_tests.rs"]
 mod dip81_golden_tests;
 #[cfg(test)]
+#[path = "dip82_golden_tests.rs"]
+mod dip82_golden_tests;
+#[cfg(test)]
 #[path = "dip80_golden_tests.rs"]
 mod dip80_golden_tests;
 
@@ -6920,7 +6962,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default(), kes: Default::default() };
         let (ca, cb, cc) = ([1u8; 32], [2u8; 32], [3u8; 32]);
         {
             let mut g = sh.cr.lock().unwrap();
@@ -6980,7 +7022,7 @@ mod tests {
         let sh = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(0), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(0), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default(), kes: Default::default() };
         let m = 60_000_000_000u64;
         let t0 = 1_000 * m;
         assert_eq!(breaker_note(&sh, &b, -300_000_000, t0), None, "one big loss: not yet");
@@ -6995,7 +7037,7 @@ mod tests {
         let sh2 = Shared { wins: Mutex::new(Vec::new()), stop: AtomicBool::new(false), pause_reactive: AtomicBool::new(false), pause_pos: AtomicBool::new(false),
             pause_fee: AtomicBool::new(false), brk_until: AtomicU64::new(arbx::fast::mono_ns() + 60 * m), brk_losses: Mutex::new(VecDeque::new()), brk_trips: AtomicU64::new(1), brk_cur: Default::default(), bl_send_live: AtomicBool::new(true), bl_withheld: Default::default(), bl_would: Default::default(), bd: Default::default(), cr: Mutex::new(FxHashMap::default()), wh: Mutex::new(Default::default()), hl: Mutex::new(FxHashMap::default()),
             slot: AtomicU64::new(0), seq: AtomicU64::new(0), sent: AtomicU64::new(0), dry: AtomicU64::new(0), exited: AtomicBool::new(true),
-            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default() };
+            skips: Mutex::new(FxHashMap::default()), build_us: Mutex::new(Ring::default()), g43: Default::default(), p46: Default::default(), f47: Default::default(), rf: Default::default(), rg: Default::default(), rv7: Default::default(), sp63: Default::default(), pf1: Default::default(), m2: Default::default(), lc1: Default::default(), kes: Default::default() };
         assert!(breaker_paused(&sh2));
         sh2.brk_until.store(arbx::fast::mono_ns().saturating_sub(1), Ordering::SeqCst);
         assert!(!breaker_paused(&sh2));

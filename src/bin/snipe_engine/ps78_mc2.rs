@@ -788,7 +788,7 @@ impl PsLive {
             if w.pid.is_some() || w.lid.is_some() { continue; }
             let (id, lo, hi, block) = (w.id, w.lo, w.hi, w.block.clone());
             // dip81: an LC1 window on the token gives it up to MC2 when MC2 sends ("superseded"; nothing while LC1 has no window)
-            if self.mc2.sends() { self.lc1_take_over(&mint); }
+            if self.mc2.sends() { self.lc1_take_over(&mint); self.kes_take_over(&mint); }
             let other = self.armed.get(&mint).copied();
             let launch = launch_of(&mint).or_else(|| self.launches.get(&mint).cloned());
             let why: Option<&'static str> = if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { Some("stopped") }

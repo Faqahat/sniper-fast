@@ -684,7 +684,8 @@ impl PsLive {
             let gate: Option<&'static str> = if self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) { Some("stopped") }
                 else if breaker_paused(&self.sh) { Some("breaker") }
                 else if self.paused47_peek() { Some("pause_window") }
-                else if mode.buys() && self.armed.contains_key(&c.mint) { Some("blocked_armed") }
+                // dip82: a KESTREL window (the create slot + 1 at most) never blocks LC1 (its window starts later; LC1 takes `armed` over)
+                else if mode.buys() && self.armed.get(&c.mint).is_some_and(|id| !self.kes_w(*id)) { Some("blocked_armed") }
                 else if mode.buys() && (self.pos.contains_key(&c.mint) || self.free_at.get(&c.mint).is_some_and(|f| Instant::now() < *f)) { Some("blocked_position") }
                 else if mode.buys() && self.atas.contains_key(&c.mint) { Some("blocked_ata_open") }
                 else if mode.buys() && reactive_open(&c.mint) { Some("reactive_position") }

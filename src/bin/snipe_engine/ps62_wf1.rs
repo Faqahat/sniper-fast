@@ -922,6 +922,8 @@ impl PsLive {
     pub(super) fn wf1l_take_over(&mut self, mint: &Pk) {
         // dip81: an LC1 window on the token ends "superseded" too (every caller of this take-over wins the token; nothing while LC1 has no window)
         self.lc1_take_over(mint);
+        // dip82: a KESTREL window likewise (nothing while KESTREL has no window)
+        self.kes_take_over(mint);
         let Some(l) = self.wl() else { return };
         if let Some(&id) = l.by_mint.get(mint) { if self.armed.get(mint) == Some(&id) { self.disarm(id, "superseded"); } }
     }
