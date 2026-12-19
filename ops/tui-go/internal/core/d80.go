@@ -51,6 +51,7 @@ type d80Acc struct {
 	refused                 int64
 	lastRef                 string
 	end                     map[string]any
+	d83                     *d83Acc // dip83 PATH0 (d83.go): nil = no dip83 data (the block exactly as dipmon-go-74c)
 }
 
 var d80DipKey = []byte(`"dip80"`)
@@ -97,6 +98,10 @@ func (D *D52Acc) d80Feed(ev, line []byte) bool {
 	switch {
 	case strings.HasPrefix(e, "rtwin_"):
 	case e == "presend_live_ledger_mode":
+		if bytes.Contains(line, d83DipKey) {
+			D.d83Ledger(line)
+			return false
+		}
 		if !bytes.Contains(line, d80DipKey) {
 			return false
 		}
@@ -226,6 +231,7 @@ func (D *D52Acc) d80Feed(ev, line []byte) bool {
 		if p, ok := numOf(mapOf(o["round_trip"])["pnl"]); ok {
 			C.pnl += int64(p)
 		}
+		A.d83Pair(c, o)
 		if b := mapOf(o["budget"]); b != nil {
 			A.budget = b
 		}
@@ -328,12 +334,12 @@ func (D *D52Acc) secD80() *D43Section {
 		s.Pre = append(s.Pre, len(s.Lines))
 		s.Lines = append(s.Lines, PadRight("  cell", 18)+PadLeft("pairs", 7)+PadLeft("A in/unseen", 13)+PadLeft("B in/unseen", 13)+PadLeft("B first", 13)+PadLeft("same slot", 11)+PadLeft("dropped", 9)+
 			PadLeft("spill A/B", 11)+PadLeft("round trip", 12))
-		for _, c := range []string{"L", "F", "P"} {
+		for _, c := range []string{"L", "F", "P", "X"} {
 			C := A.cells[c]
 			if C == nil {
 				continue
 			}
-			name := map[string]string{"L": "  L (B-lanes)", "F": "  F (B-fee)", "P": "  P (placebo)"}[c]
+			name := map[string]string{"L": "  L (B-lanes)", "F": "  F (B-fee)", "P": "  P (placebo)", "X": "  X (B-x dip83)"}[c]
 			in := func(i int) string {
 				return IC(C.res[i]["landed"]+C.res[i]["landed_failed"]) + "/" + IC(C.res[i]["unseen"])
 			}
@@ -370,6 +376,7 @@ func (D *D52Acc) secD80() *D43Section {
 		}
 		s.Lines = append(s.Lines, "lanes (twin copies sent / in the landed variant / in an unseen twin): "+strings.Join(parts, ", "))
 	}
+	A.d83Lines(s, J)
 	if A.refused > 0 {
 		s.Tones[len(s.Lines)] = "warn"
 		s.Lines = append(s.Lines, "refused dip80 keys "+IC(A.refused)+" (last "+A.lastRef+")")

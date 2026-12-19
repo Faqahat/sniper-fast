@@ -102,13 +102,19 @@ pub struct Rtwin {
     /// the run's send path (the sells: sell_until_zero sends through the run's sell path)
     path: Option<Arc<send::Path>>,
     pub n: Counts,
+    /// dip83: every open pair's token tape (slot, block index, buy, own wallet): the trades between the trigger and a twin's landing
+    tapes: HashMap<u64, Vec<(u64, u64, bool, bool, Pk)>>,
+    /// dip83: the test's OWN direct TPU client (send/tpu.rs Tpu::new: its own QUIC endpoint and connections; the run's leader book read
+    /// only); made once when a "direct" lane is named; never any [[send]] lane, rate counter or nonce pool of the run
+    direct: Arc<std::sync::OnceLock<Arc<send::tpu::Tpu>>>, direct_asked: bool, pub direct_err: Arc<std::sync::Mutex<Option<String>>>,
 }
 
 impl Rtwin {
     pub fn new(can_send: bool, cap: u64, main_user: Pk, ctl: Option<String>) -> Rtwin {
         Rtwin { c: rc::RtCtl::new(can_send, cap, ctl), main_user, wal: None, load_for: None, loading: false, load_err: None, load_after: None, budget: None, budget_path: None, budget_err: None,
             pairs: BTreeMap::new(), by_sig: HashMap::new(), by_twin: HashMap::new(), next_id: 0, hour: VecDeque::new(), lane_last: HashMap::new(), bal_at: None,
-            bal_asked: false, bal: None, path: None, n: Counts::default() }
+            bal_asked: false, bal: None, path: None, n: Counts::default(), tapes: HashMap::new(), direct: Arc::new(std::sync::OnceLock::new()), direct_asked: false,
+            direct_err: Arc::new(std::sync::Mutex::new(None)) }
     }
     #[inline]
     pub fn on(&self) -> bool { self.c.on() }
@@ -159,6 +165,8 @@ impl Rtwin {
         if self.c.on() && !self.bal_asked && self.bal_at.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             if let Some(w) = &self.wal { self.bal_asked = true; spawn_bal(w.user, rpc.clone(), mtx.clone()); }
         }
+        // dip83: the test's own direct TPU client, once a "direct" lane is named (nothing while none is)
+        if self.c.on() && !self.direct_asked && self.wants_direct() { self.direct_asked = true; spawn_direct(self.direct.clone(), self.direct_err.clone()); }
         // the exits and the closes
         self.exits(slot_now, rpc, path, mtx, log);
         out.extend(self.closes(rpc, mtx, log));
@@ -289,7 +297,7 @@ impl Rtwin {
             let side = &mut p.sides[s];
             if side.land.is_some() { return; }
             side.land = Some((slot, Some(idx), Some(t_rx))); side.ok = Some(true); side.via = "exec"; side.tokens = tok; side.fee = Some(fee); side.landed = Some(vi);
-            log.w(land_rec(p, s, Some(sol)));
+            log.w(land_rec_t(p, s, Some(sol), self.tapes.get(&pid)));
             land_line(p, s);
         } else {
             let Some(p) = self.pairs.values_mut().find(|p| p.mint == *mint) else { return };
@@ -305,6 +313,9 @@ impl Rtwin {
         let Some(p) = self.pairs.values().find(|p| p.mint == *mint) else { return };
         if slot < p.trig.1 { return; }
         let own = self.wal.as_ref().is_some_and(|w| w.user == *user);
+        let pid = p.id;
+        self.tapes.entry(pid).or_default().push((slot, idx, buy, own, *user));
+        let Some(p) = self.pairs.get(&pid) else { return };
         log.w(serde_json::json!({"ev": "rtwin_tape", "pair": p.id, "mint": b58(mint), "sig": bs58::encode(sig).into_string(), "slot": slot, "idx": idx, "j": j,
             "user": b58(user), "buy": buy, "sol": sol, "tok": tok, "own": own, "t_rx": t_rx}));
     }
@@ -317,7 +328,7 @@ impl Rtwin {
         if side.land.is_some() { return; }
         side.land = Some((of.as_ref().map_or(slot, |o| o.slot), of.as_ref().map(|o| o.index), None)); side.ok = Some(false); side.via = "exec_fail";
         side.fee = of.as_ref().map(|o| o.fee); side.err = of.map(|o| o.err); side.landed = Some(vi);
-        log.w(land_rec(p, s, None));
+        log.w(land_rec_t(p, s, None, self.tapes.get(&pid)));
         land_line(p, s);
     }
     fn on_land(&mut self, tid: u64, l: Landed, log: &DipLog) {
@@ -332,7 +343,7 @@ impl Rtwin {
                 side.land = Some((ls, None, None)); side.ok = Some(l.ok); side.via = "rpc_poll"; side.landed = vi.or(Some(0));
                 side.err = l.err.as_ref().map(|e| e.to_string());
                 side.tokens = l.tokens.unwrap_or(0);
-                log.w(land_rec(p, s, None));
+                log.w(land_rec_t(p, s, None, self.tapes.get(&pid)));
                 land_line(p, s);
             }
             None => {
@@ -413,6 +424,9 @@ impl Rtwin {
                 b.landed += p.sides.iter().filter(|s| s.landed_ok()).count() as u64;
             }
             let mut rec = rec;
+            // dip83: each twin's trades ahead on the whole tape of the pair
+            let tape = self.tapes.remove(&pid);
+            for s in 0..2 { if let Some(o) = rec["sides"].get_mut(s) { o["pos_after_trigger_trades"] = ahead_json(tape.as_ref(), &p, &p.sides[s]); } }
             rec["budget"] = self.budget.as_ref().map(|b| b.json()).unwrap_or(serde_json::Value::Null);
             rec["cap"] = serde_json::json!({"loss_cap": self.c.k.loss_cap, "stop_pairs": self.c.k.stop_pairs});
             log.w(rec);
@@ -426,6 +440,7 @@ impl Rtwin {
             if self.c.live() { out.extend(self.stop_check()); }
         }
         // a closed pair's signatures are kept a while (a late landing is still counted), bounded
+        if self.tapes.len() > self.pairs.len() { let open: Vec<u64> = self.pairs.keys().copied().collect(); self.tapes.retain(|k, _| open.contains(k)); }
         if self.by_sig.len() > 4_096 { let open: Vec<u64> = self.pairs.keys().copied().collect(); self.by_sig.retain(|_, v| open.contains(&v.0)); }
         out
     }
@@ -441,9 +456,23 @@ impl Rtwin {
     }
     /// the test lanes B-lanes adds for these clients: (kept, left out with why), by the lanes built in this run (`lookup`)
     pub fn extras(&self, clients: &[&str], lookup: &dyn Fn(&str) -> Option<Arc<send::Path>>, fan_a: &[Arc<send::Path>]) -> (Vec<Arc<send::Path>>, Vec<(String, &'static str)>) {
+        let (kept, skip, _) = self.extras_of(rc::b_lanes(&self.c.k.lanes, clients, &self.c.k.drop), lookup, fan_a);
+        (kept, skip)
+    }
+    /// dip83: a "direct" lane is named in rtwin_lanes or rtwin_x
+    pub fn wants_direct(&self) -> bool { let k = &self.c.k; k.lanes.values().any(|v| v.iter().any(|l| l == rc::DIRECT)) || k.p0.x.lanes.iter().any(|l| l == rc::DIRECT) }
+    /// dip83: the test's own direct TPU client once made
+    pub fn direct_ready(&self) -> bool { self.direct.get().is_some() }
+    /// `extras` on a lane list (B-lanes' table or cell X's lanes); the third: the "direct" lane is kept (the test's own TPU client, rested)
+    pub fn extras_of(&self, lanes: Vec<String>, lookup: &dyn Fn(&str) -> Option<Arc<send::Path>>, fan_a: &[Arc<send::Path>]) -> (Vec<Arc<send::Path>>, Vec<(String, &'static str)>, bool) {
         let k = &self.c.k;
-        let (mut kept, mut skip) = (Vec::new(), Vec::new());
-        for l in rc::b_lanes(&k.lanes, clients, &k.drop) {
+        let (mut kept, mut skip, mut direct) = (Vec::new(), Vec::new(), false);
+        for l in lanes {
+            if l == rc::DIRECT {
+                let ago = self.lane_last.get(&l).map(|t| t.elapsed().as_millis() as u64);
+                match rc::lane_skip(self.direct_ready(), ago, k.lane_gap_ms, None, 0) { None => direct = true, Some(w) => skip.push((l, if w == "not_built" { "direct_not_ready" } else { w })) }
+                continue;
+            }
             if fan_a.iter().any(|p| p.name == l) { skip.push((l, "in_route")); continue; }
             let p = lookup(&l);
             let ago = self.lane_last.get(&l).map(|t| t.elapsed().as_millis() as u64);
@@ -455,7 +484,7 @@ impl Rtwin {
                 Some(w) => skip.push((l, w)),
             }
         }
-        (kept, skip)
+        (kept, skip, direct)
     }
 }
 
@@ -479,10 +508,50 @@ fn side_short(s: &Side, trig_slot: u64) -> String {
     }
 }
 
-fn land_rec(p: &Pair, s: usize, sol: Option<u64>) -> serde_json::Value {
+/// dip83: the token's trades (other wallets) strictly between the trigger (slot, index) and a twin's landing (slot, index): (trades, buys,
+/// partial). A landing without its block index (the land poll) counts every trade before its slot and marks the count partial (a lower bound)
+pub fn trades_ahead(tape: &[(u64, u64, bool, bool, Pk)], trig: (u64, u64), land: (u64, Option<u64>)) -> (u64, u64, bool) {
+    let (mut n, mut b) = (0u64, 0u64);
+    for &(sl, ix, buy, own, _) in tape {
+        if own || (sl, ix) <= trig { continue; }
+        let before = match land.1 { Some(li) => (sl, ix) < (land.0, li), None => sl < land.0 };
+        if before { n += 1; if buy { b += 1; } }
+    }
+    (n, b, land.1.is_none())
+}
+/// dip83 CONTEST of the trigger window: other wallets' txs on the mint strictly between the trigger and a landing, from the engine's executed
+/// feed (OK trades only: failed rival txs are NOT on this feed -> "failed": null). Contested = >= 3 rival txs
+pub fn contest(tape: &[(u64, u64, bool, bool, Pk)], trig: (u64, u64), land: (u64, Option<u64>)) -> serde_json::Value {
+    let (mut b, mut s) = (0u64, 0u64);
+    let mut w: std::collections::HashSet<Pk> = Default::default();
+    for &(sl, ix, buy, own, u) in tape {
+        if own || (sl, ix) <= trig { continue; }
+        let before = match land.1 { Some(li) => (sl, ix) < (land.0, li), None => sl < land.0 };
+        if before { if buy { b += 1 } else { s += 1 } w.insert(u); }
+    }
+    serde_json::json!({"ok_buys": b, "ok_sells": s, "failed": null, "wallets": w.len(), "contested": b + s >= 3, "partial": land.1.is_none()})
+}
+fn ahead_json(tape: Option<&Vec<(u64, u64, bool, bool, Pk)>>, p: &Pair, x: &Side) -> serde_json::Value {
+    match x.land {
+        Some((sl, ix, _)) if p.trig.2 != u64::MAX => {
+            let (n, b, partial) = trades_ahead(tape.map_or(&[][..], |v| &v[..]), (p.trig.1, p.trig.2), (sl, ix));
+            serde_json::json!({"trades": n, "buys": b, "partial": partial, "contest": contest(tape.map_or(&[][..], |v| &v[..]), (p.trig.1, p.trig.2), (sl, ix))})
+        }
+        _ => serde_json::Value::Null,
+    }
+}
+fn land_rec_t(p: &Pair, s: usize, sol: Option<u64>, tape: Option<&Vec<(u64, u64, bool, bool, Pk)>>) -> serde_json::Value {
     let x = &p.sides[s];
     let (slot, idx, t_rx) = x.land.unwrap_or((0, None, None));
     let v = x.landed.and_then(|i| x.vars.get(i));
+    let mut j = land_rec0(p, s, sol, x, slot, idx, t_rx, v);
+    // dip83: the token's trades between the trigger and this landing (the tape so far: a trade of the landing's block still on its way is
+    // counted in rtwin_pair's)
+    j["pos_after_trigger_trades"] = ahead_json(tape, p, x);
+    j
+}
+#[allow(clippy::too_many_arguments)]
+fn land_rec0(p: &Pair, s: usize, sol: Option<u64>, x: &Side, slot: u64, idx: Option<u64>, t_rx: Option<u64>, v: Option<&Var>) -> serde_json::Value {
     serde_json::json!({"ev": "rtwin_land", "pair": p.id, "side": side_name(s), "twin_id": x.twin_id, "recipe": x.recipe.name, "cell": p.cell.s(), "mint": b58(&p.mint),
         "ok": x.ok, "via": x.via, "sig": v.map(|v| v.sig.clone()), "slot": slot, "idx": idx, "t_rx": t_rx, "slots_after": slot as i64 - p.trig.1 as i64,
         "pos_after_trigger": idx.filter(|_| slot == p.trig.1 && p.trig.2 != u64::MAX).map(|i| i as i64 - p.trig.2 as i64), "spill": slot > p.trig.1,
@@ -614,6 +683,50 @@ pub fn build_pair(f: &fastfire::Fast, launch: &Launch, slot: u64, min_out: u64, 
     Ok([a, b])
 }
 
+/// dip83: `build_pair` with each twin's own trigger-slot argument (its deadline: slot + the run's N; deadline_slack moves it) and min_out
+#[allow(clippy::too_many_arguments)]
+pub fn build_pair_opt(f: &fastfire::Fast, launch: &Launch, slots: [u64; 2], min_out: [u64; 2], size: u64, cr: [u64; 6], leases: [(Pk, [u8; 32]); 2], recipes: &[Recipe; 2],
+                  fans: [Vec<Arc<send::Path>>; 2], meta: &lat::Meta) -> std::result::Result<[fastfire::Prep; 2], String> {
+    let mut v = Vec::with_capacity(2);
+    for (i, fan) in fans.into_iter().enumerate() {
+        let r = &recipes[i];
+        let p = {
+            let _cu = cu_scope(Some(r.cu_price));
+            let _sp = sp_scope(Some(r.cu_limit), None);
+            f.prepare_nonce_route(launch, slots[i], min_out[i], cr, Some(size), leases[i], fan, meta.clone(), None)
+        };
+        v.push(p.map_err(|e| format!("twin {} ({}): {e:#}", side_name(i), r.name))?);
+    }
+    let b = v.pop().unwrap();
+    let a = v.pop().unwrap();
+    Ok([a, b])
+}
+/// dip83: the slot argument a twin's prepare gets so its deadline = trigger slot + `slack` (prepare: deadline = slot + the run's N). None /
+/// no guard: the trigger slot (today)
+pub fn prep_slot(trig: u64, slack: Option<u64>, run_n: Option<u64>) -> u64 {
+    match (slack, run_n) { (Some(d), Some(n)) => (trig + d).saturating_sub(n), _ => trig }
+}
+
+/// dip83: the test's own direct TPU client (made once; its error kept for the status)
+fn spawn_direct(cell: Arc<std::sync::OnceLock<Arc<send::tpu::Tpu>>>, err: Arc<std::sync::Mutex<Option<String>>>) {
+    tokio::spawn(async move {
+        let Some(url) = PRIMARY_URL.get().cloned() else { *err.lock().unwrap() = Some("no rpc url".into()); return };
+        match send::tpu::Tpu::new(url, None).await {
+            Ok(t) => {
+                eprintln!("  RTWIN DIRECT: the test's own TPU QUIC client is ready (current + next leaders, untipped, unstaked)");
+                let _ = cell.set(t.clone());
+                tokio::spawn(t.keep_warm(Arc::new(AtomicBool::new(false))));
+            }
+            Err(e) => { eprintln!("  RTWIN DIRECT: the test's own TPU client FAILED ({e:#}): the direct lane is skipped"); *err.lock().unwrap() = Some(format!("{e:#}")); }
+        }
+    });
+}
+
+/// dip83: the tipless signed variant of a prep (its wire bytes: what the direct lane writes; None: the fan has no tipless lane)
+pub fn tipless_raw(p: &fastfire::Prep) -> Option<Vec<u8>> {
+    p.nonce.as_ref().and_then(|n| n.vars.iter().find(|v| v.tip.is_none() && v.signed).map(|v| v.raw.clone()))
+}
+
 /// one ACCEPTED or gapped LWR3 pick (after LWR3's own decision): the plan, the gate, and in live the two twins
 pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &DipLog) {
     if !rt.c.on() { return; }
@@ -629,18 +742,27 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let next_client = lat::leader_of(a.slot + 1).map(|x| x.1).unwrap_or_default();
     let fan_a: Vec<Arc<send::Path>> = fan.into_iter().filter(|p| !k.drop.contains(&p.name)).collect();
     let r = rc::mix(t0 ^ (rt.next_id + 1).rotate_left(17) ^ u64::from_le_bytes(a.tx.sig[..8].try_into().unwrap()));
-    let cell = rc::cell_draw(r, k.cells);
+    let cell = rc::cell_draw_x(r, k.cells, k.p0.x_w);
     let first = (rc::mix(r) & 1) as usize;
     let clients: Vec<&str> = [meta.client.as_str(), next_client.as_str()].into_iter().filter(|c| !c.is_empty()).collect();
     let recipes = rc::recipes(cell, &k, &clients);
     let lookup = |n: &str| ALL_PATHS.get().and_then(|p| p.index(n).map(|i| p.list[i].clone()));
-    let (extra, skipped) = if cell == Cell::L { rt.extras(&clients, &lookup, &fan_a) } else { (Vec::new(), Vec::new()) };
+    let (extra, skipped, direct) = match cell {
+        Cell::L => rt.extras_of(rc::b_lanes(&k.lanes, &clients, &k.drop), &lookup, &fan_a),
+        Cell::X => rt.extras_of(recipes[1].extra.clone(), &lookup, &fan_a),
+        _ => (Vec::new(), Vec::new(), false),
+    };
     let fan_b: Vec<Arc<send::Path>> = fan_a.iter().cloned().chain(extra.iter().cloned()).collect();
-    let (quote, min_out) = rc::quote_min_out(k.size, pc.vsol, pc.vtok, pc.fbps, pc.cbps, k.slip);
+    let two = matches!(cell, Cell::L | Cell::X);
+    // dip83: each twin's min_out (pct: today's; gate: the position gate) and its prepare slot (the deadline slack)
+    let (quote, min_out) = rc::twin_min_out(&recipes[0].opt, &k, pc.vsol, pc.vtok, pc.fbps, pc.cbps);
+    let (_, min_out_b) = rc::twin_min_out(&recipes[1].opt, &k, pc.vsol, pc.vtok, pc.fbps, pc.cbps);
+    let run_n = SLOT_GUARD.get().map(|g| g.1);
+    let p0_on = !recipes[0].opt.is_default() || !recipes[1].opt.is_default() || direct || cell == Cell::X;
     let g = rt.gate(pc.base.clone());
     let mut why = rc::gate_why(&g, &k);
     if why.is_none() && fan_a.is_empty() { why = Some("no_route"); }
-    if why.is_none() && cell == Cell::L && extra.is_empty() { why = Some("no_extra_lane"); }
+    if why.is_none() && cell == Cell::L && extra.is_empty() && !direct { why = Some("no_extra_lane"); }
     rt.n.planned += 1;
     let would = why.is_none();
     if let Some(w) = why { *rt.n.gated.entry(w).or_default() += 1; }
@@ -659,9 +781,14 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let mut plan = serde_json::json!({"ev": "rtwin_plan", "pair": if would && rt.c.live() { Some(pid) } else { None }, "lwr3_id": pc.lwr3_id, "mint": b58(&pc.mint), "mode": rt.c.mode.s(),
         "trigger": {"sig": cx.sig, "slot": a.slot, "idx": cx.idx, "t_rx": a.t_rx, "user": b58(&pc.trig_user), "sol": pc.trig_sol},
         "cell": cell.s(), "written_first": side_name(first), "recipes": [recipes[0].json(), recipes[1].json()],
-        "lanes": {"A": names(&fan_a), "B": names(if cell == Cell::L { &fan_b } else { &fan_a })}, "skipped_lanes": skipped.iter().map(|(l, w)| serde_json::json!([l, w])).collect::<Vec<_>>(),
+        "lanes": {"A": names(&fan_a), "B": names(if two { &fan_b } else { &fan_a })}, "skipped_lanes": skipped.iter().map(|(l, w)| serde_json::json!([l, w])).collect::<Vec<_>>(),
         "leader": meta.leader, "client": meta.client, "next_client": next_client, "route": meta.route, "size": k.size, "quote": quote, "min_out": min_out,
         "would_fire": would, "why_not": why, "shred_shadow": shadow, "t": arbx::feeds::clock::now_ns()});
+    if p0_on {
+        plan["dip83"] = serde_json::json!({"min_out_b": min_out_b, "direct_b": direct, "opt_a": recipes[0].json(), "opt_b": recipes[1].json(),
+            "deadline": [rc::deadline_of(a.slot, recipes[0].opt.dl, run_n), rc::deadline_of(a.slot, recipes[1].opt.dl, run_n)],
+            "gate": {"buy_sol": k.p0.gate_sol as f64 / 1e9, "tol": k.p0.gate_tol, "vsol": pc.vsol, "vtok": pc.vtok}});
+    }
     if !(would && rt.c.live()) { log.w(plan); return; }
     // ---- LIVE: the two twins
     let (Some(env), Some(launch), Some(w)) = (cx.env, pc.launch.clone(), rt.wal.as_ref()) else { plan["why_not"] = "run_not_live".into(); plan["pair"] = serde_json::Value::Null; log.w(plan); return };
@@ -673,8 +800,9 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
         plan["why_not"] = "no_nonce".into(); plan["pair"] = serde_json::Value::Null; log.w(plan); return;
     };
     let cr = [a.t_rx, a.t_decoded, t0, t0, t0, t0];
-    let fans = [fan_a.clone(), if cell == Cell::L { fan_b.clone() } else { fan_a.clone() }];
-    let mut preps = match build_pair(f, &launch, a.slot, min_out, k.size, cr, [(l1.key, l1.value), (l2.key, l2.value)], &recipes, fans, &meta) {
+    let fans = [fan_a.clone(), if two { fan_b.clone() } else { fan_a.clone() }];
+    let slots = [prep_slot(a.slot, recipes[0].opt.dl, run_n), prep_slot(a.slot, recipes[1].opt.dl, run_n)];
+    let mut preps = match build_pair_opt(f, &launch, slots, [min_out, min_out_b], k.size, cr, [(l1.key, l1.value), (l2.key, l2.value)], &recipes, fans, &meta) {
         Ok(p) => p,
         Err(e) => {
             w.pool.give_back(&l1); w.pool.give_back(&l2);
@@ -686,12 +814,36 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     // the writes: back to back from this thread, the coin flip's order
     let order = if first == 0 { [0usize, 1] } else { [1, 0] };
     let mut recs: [Option<(fastfire::FireRec, u64)>; 2] = [None, None];
-    for &i in &order { let r = f.fire(&mut preps[i]); recs[i] = Some((r, arbx::feeds::clock::now_ns())); }
+    for &i in &order {
+        // dip83: parallel writes only for a twin whose recipe says so (else fire(): today's order, byte for byte)
+        let mut r = if recipes[i].opt.par { f.fire_par(&mut preps[i]) } else { f.fire(&mut preps[i]) };
+        // dip83: the direct lane (twin B of L / X): the tipless variant through the test's OWN TPU client, spawned
+        if direct && i == 1 {
+            let t = arbx::fast::mono_ns();
+            match (rt.direct.get().cloned(), tipless_raw(&preps[i])) {
+                (Some(tpu), Some(raw)) => {
+                    let tag = preps[i].id;
+                    tokio::spawn(async move {
+                        let t = Instant::now();
+                        let r = tpu.send(&raw).await;
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        let (ok, reply) = match &r { Ok(to) => (true, to.join(",")), Err(e) => (false, format!("{e:#}").chars().take(120).collect()) };
+                        lat::log_json(serde_json::json!({ "ev": "fast_ack", "t_ns": arbx::feeds::clock::now_ns(), "tag": tag, "path": rc::DIRECT, "ack_ms": ms, "ok": ok, "reply": reply }));
+                    });
+                    r.w.push((rc::DIRECT.to_string(), "tpu-own", t, arbx::fast::mono_ns(), "spawned"));
+                }
+                (None, _) => r.w.push((rc::DIRECT.to_string(), "tpu-own", t, t, "not_ready")),
+                (_, None) => r.w.push((rc::DIRECT.to_string(), "tpu-own", t, t, "no_tipless_variant")),
+            }
+        }
+        recs[i] = Some((r, arbx::feeds::clock::now_ns()));
+    }
     // ---- after the writes
     w.pool.fired(&l1, preps[0].deadline);
     w.pool.fired(&l2, preps[1].deadline);
     let now_i = Instant::now();
     for p in &extra { rt.lane_last.insert(p.name.clone(), now_i); }
+    if direct { rt.lane_last.insert(rc::DIRECT.to_string(), now_i); }
     rt.next_id = pid;
     rt.n.fired += 1;
     *rt.n.cells.entry(cell.s()).or_default() += 1;
@@ -709,7 +861,7 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
         log.w(serde_json::json!({"ev": "rtwin_fire", "pair": pid, "side": side_name(i), "twin_id": tid, "cell": cell.s(), "recipe": recipes[i].json(), "written_first": first == i,
             "mint": b58(&pc.mint), "wallet": b58(&user), "nonce": b58(&nonce), "deadline": p.deadline, "bytes": p.raw.len(), "sig": p.meta.sig, "tag": p.id,
             "lanes": p.fan.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), "variants": vars.iter().map(var_json).collect::<Vec<_>>(), "writes": writes, "t_fire": t_fire,
-            "decision_us": (t_fire as i64 - a.t_rx as i64) as f64 / 1e3, "min_out": min_out, "size": k.size, "t": arbx::feeds::clock::now_ns()}));
+            "decision_us": (t_fire as i64 - a.t_rx as i64) as f64 / 1e3, "min_out": if i == 1 { min_out_b } else { min_out }, "size": k.size, "t": arbx::feeds::clock::now_ns()}));
         // the timing record: the feeds' first sightings, PoH / block clocks, every lane's answer (--log-route-headers)
         pend.push(Pend { kind: "rtwin", mint: b58(&pc.mint), buy_sig: p.meta.sig.clone(), dump_sig_b: a.tx.sig, buy_sig_b: p.sig, t_dump_rx: a.t_rx, t_fire,
             due: Instant::now() + Duration::from_secs(3), more: vars.iter().skip(1).map(|v| v.sig_b).collect(), via: "", win: win.clone(), tag: if speed16::route_on() { p.id } else { 0 } });
@@ -723,7 +875,9 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
                 let _ = mtx2.send(Msg::Rt(RtMsg::Land(tid, l)));
             });
         }
-        sides.push(Side { recipe: recipes[i].clone(), twin_id: tid, nonce, prep_id: p.id, sig: p.meta.sig.clone(), vars, fan: p.fan.iter().map(|x| x.name.clone()).collect(),
+        let mut fan_names: Vec<String> = p.fan.iter().map(|x| x.name.clone()).collect();
+        if direct && i == 1 { fan_names.push(rc::DIRECT.to_string()); }
+        sides.push(Side { recipe: recipes[i].clone(), twin_id: tid, nonce, prep_id: p.id, sig: p.meta.sig.clone(), vars, fan: fan_names,
             bytes: p.raw.len(), deadline: p.deadline, t_fire, writes, land: None, ok: None, via: "", err: None, tokens: 0, fee: None, landed: None, polled: false, covered: false });
     }
     let b = sides.pop().unwrap();

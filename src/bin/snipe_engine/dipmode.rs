@@ -3053,3 +3053,7 @@ mod dip77_lwr3_tests;
 #[cfg(test)]
 #[path = "dip80_rtwin_tests.rs"]
 mod dip80_rtwin_tests;
+// dip83 (12-19): PATH0 keys of the twin test and the LWR3 arm (dip83_path0_tests.rs)
+#[cfg(test)]
+#[path = "dip83_path0_tests.rs"]
+mod dip83_path0_tests;

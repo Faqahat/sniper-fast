@@ -46,6 +46,30 @@
 //   "rtwin_wallet": FILE  absent /root/dip/rtwin_wallet.json: the test's OWN wallet (solana-keygen JSON, mode 0600, NEVER the trading wallet)
 //   "rtwin_nonces": FILE  absent /root/dip/rtwin_nonces.txt: its durable-nonce accounts (one base58 pubkey a line; authority = that wallet)
 //   "rtwin_budget": FILE  absent /root/dip/rtwin_budget.json: its own budget file (created at the first load; written after every change)
+// dip83 PATH0 (owner 19 Dec 2026 "start the build"; design ~/sniper-studies/sniper-path0-1219/FINDINGS.md). EVERY dip83 KEY ABSENT = dip82c BYTE
+// FOR BYTE (the same txs, the same writes, the same dip80 records; the only new record field: the trade count ahead on every landed twin).
+// Their changes / refusals are their own presend_live_ledger_mode records {.., "dip83": {..}} / {ok: false, key, err, dip83: true}.
+//   "rtwin_deadline_slack": 0..4   the Lighthouse slot deadline of the curve twins = the TRIGGER slot + this; absent = the run's
+//              --buy-max-slot-delta N (today: trigger + 1). 0 = the buy can only land IN the trigger slot (a spill fails at the guard: fee only)
+//   "rtwin_ps_deadline_slack": 0..4  the same for PumpSwap twins. NOTE: the twin test has no PumpSwap twin (LWR3 triggers are curve buys):
+//              accepted, shown, changes nothing today
+//   "rtwin_slip_mode": "pct" | "gate"   absent "pct" (= today: min_out = quote x (1 - rtwin_slippage))
+//        gate: the POSITION GATE (gate_min_out): min_out = what our buy gets if rtwin_gate_buys buys of rtwin_gate_buy_sol SOL each land between
+//              the trigger and us, x (1 - rtwin_gate_tol). On the curve (vsol, vtok) the trigger left (constant product, pump's fee on every buy):
+//                  fr = (fee bps + creator bps) / 1e4; ahead = N x B / (1 + fr); vsol' = vsol + ahead; vtok' = floor(vtok x vsol / vsol')
+//                  xin = floor(size / (1 + fr)); q' = floor(vtok' x xin / (vsol' + xin)); min_out = max(1, floor(q' x (1 - tol)))
+//              => the twin FILLS only if the net SOL bought into the curve between the trigger and us is <= ~N x B (sells ahead give room);
+//              more = it fails on chain (slippage, fee only). N = 0: only if nothing (net) bought ahead of us
+//   "rtwin_gate_buys": 0..5; absent 1.   "rtwin_gate_buy_sol": SOL 0.01..20; absent 0.5 (a typical buy ahead).   "rtwin_gate_tol": 0..0.2; absent 0.005
+//   "rtwin_parallel_writes": true | false  absent false (= today's order: Jito spawns, UDP, jito-h2, HTTP, then the async lanes). true: the async
+//              lanes (QUIC / TPU direct / every spawned send) are dispatched FIRST (right after the Jito spawns: they run on the runtime's
+//              threads in parallel with this thread's writes), then UDP, jito-h2, HTTP (fastfire::Fast::fire_opt)
+//   "rtwin_cell_x": 0..1000  absent 0: the weight of cell X (drawn with rtwin_cells' L / F / P weights; 0 = never = today's draw exactly)
+//   "rtwin_x": {"deadline_slack": 0..4, "slip_mode": "pct"|"gate", "gate_buys": 0..5, "parallel_writes": bool, "lanes": ["<lane>"|"direct", ..]}
+//              cell X: twin A = the run-level recipe above, twin B ("B-x") = A with these overrides (+ these extra lanes, rested / yielding as
+//              B-lanes'); absent {} (B-x = A)
+//   lane "direct" (in rtwin_lanes / rtwin_x lanes): the run's first built [[send]] of kind "tpu" (send/tpu.rs: untipped, one QUIC uni-stream
+//              to the TPU of the current leader + the next distinct ones, unstaked); not built = the lane is skipped ("not_built")
 // ===================================================================================================================
 use super::pslive::ps55_mh1::Kv;
 use std::collections::{BTreeMap, VecDeque};
@@ -70,6 +94,22 @@ pub const K_EXIT: &str = "rtwin_exit";
 pub const K_WAL: &str = "rtwin_wallet";
 pub const K_NONCES: &str = "rtwin_nonces";
 pub const K_BUDGET: &str = "rtwin_budget";
+pub const K_DL: &str = "rtwin_deadline_slack";
+pub const K_PSDL: &str = "rtwin_ps_deadline_slack";
+pub const K_SLIPM: &str = "rtwin_slip_mode";
+pub const K_GBUYS: &str = "rtwin_gate_buys";
+pub const K_GSOL: &str = "rtwin_gate_buy_sol";
+pub const K_GTOL: &str = "rtwin_gate_tol";
+pub const K_PAR: &str = "rtwin_parallel_writes";
+pub const K_XW: &str = "rtwin_cell_x";
+pub const K_X: &str = "rtwin_x";
+/// dip83's keys (their own records: "dip83")
+pub const KEYS83: [&str; 9] = [K_DL, K_PSDL, K_SLIPM, K_GBUYS, K_GSOL, K_GTOL, K_PAR, K_XW, K_X];
+pub const GBUYS_DEF: u32 = 1;
+pub const GSOL_DEF: u64 = 500_000_000;
+pub const GTOL_DEF: f64 = 0.005;
+/// the lane name that means "the run's TPU direct lane" (kind "tpu")
+pub const DIRECT: &str = "direct";
 pub const KEYS: [&str; 20] = [K_MODE, K_SIZE, K_SLIP, K_CELLS, K_LANES, K_DROP, K_CUL, K_CUP, K_FEE, K_HOUR, K_STOP, K_LOSS, K_OPEN, K_GAP, K_YIELD, K_YROOM, K_EXIT,
     K_WAL, K_NONCES, K_BUDGET];
 
@@ -121,11 +161,11 @@ impl Mode {
 
 /// the cell of a pair: L = A vs B-lanes, F = A vs B-fee, P = A vs A (placebo)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Cell { L, F, P }
+pub enum Cell { L, F, P, X }
 impl Cell {
-    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P" } }
+    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P", Cell::X => "X" } }
     /// twin B's recipe in this cell
-    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A" } }
+    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A", Cell::X => "B-x" } }
 }
 
 /// splitmix64 (the cell draw's and the coin flip's mixer)
@@ -142,6 +182,87 @@ pub fn cell_draw(r: u64, w: [u32; 3]) -> Cell {
     let x = r % sum;
     if x < w[0] as u64 { Cell::L } else if x < (w[0] + w[1]) as u64 { Cell::F } else { Cell::P }
 }
+/// dip83: the cell for a draw `r` under [L, F, P] and cell X's weight `x` (0 = cell_draw exactly: today's draw)
+pub fn cell_draw_x(r: u64, w: [u32; 3], x: u32) -> Cell {
+    if x == 0 { return cell_draw(r, w); }
+    let sum: u64 = w.iter().map(|&v| v as u64).sum::<u64>() + x as u64;
+    let v = r % sum;
+    if v < w[0] as u64 { Cell::L } else if v < (w[0] + w[1]) as u64 { Cell::F } else if v < (w[0] + w[1] + w[2]) as u64 { Cell::P } else { Cell::X }
+}
+
+/// dip83: how a twin's min_out is set
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SlipMode { #[default] Pct, Gate }
+impl SlipMode {
+    pub fn s(self) -> &'static str { match self { SlipMode::Pct => "pct", SlipMode::Gate => "gate" } }
+    pub fn parse(s: &str) -> Option<SlipMode> { match s { "pct" => Some(SlipMode::Pct), "gate" => Some(SlipMode::Gate), _ => None } }
+}
+/// dip83: one twin's send options (default = today: the run's deadline, pct slippage, serial writes)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Opt { pub dl: Option<u64>, pub gate: Option<u32>, pub par: bool }
+impl Opt {
+    pub fn is_default(&self) -> bool { *self == Opt::default() }
+}
+/// dip83: cell X's overrides of twin B (None = as twin A)
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct XOv { pub dl: Option<u64>, pub slip_mode: Option<SlipMode>, pub gate_buys: Option<u32>, pub par: Option<bool>, pub lanes: Vec<String> }
+impl XOv {
+    pub fn json(&self) -> serde_json::Value {
+        let mut o = serde_json::Map::new();
+        if let Some(v) = self.dl { o.insert("deadline_slack".into(), v.into()); }
+        if let Some(v) = self.slip_mode { o.insert("slip_mode".into(), v.s().into()); }
+        if let Some(v) = self.gate_buys { o.insert("gate_buys".into(), v.into()); }
+        if let Some(v) = self.par { o.insert("parallel_writes".into(), v.into()); }
+        if !self.lanes.is_empty() { o.insert("lanes".into(), serde_json::json!(self.lanes)); }
+        serde_json::Value::Object(o)
+    }
+}
+/// dip83 PATH0 keys (all absent = today)
+#[derive(Clone, Debug, PartialEq)]
+pub struct P0 { pub dl: Option<u64>, pub ps_dl: Option<u64>, pub slip_mode: SlipMode, pub gate_buys: u32, pub gate_sol: u64, pub gate_tol: f64, pub par: bool, pub x_w: u32, pub x: XOv }
+impl Default for P0 {
+    fn default() -> P0 { P0 { dl: None, ps_dl: None, slip_mode: SlipMode::Pct, gate_buys: GBUYS_DEF, gate_sol: GSOL_DEF, gate_tol: GTOL_DEF, par: false, x_w: 0, x: XOv::default() } }
+}
+impl P0 {
+    /// twin A's options (every cell's A, and both twins of L / F / P)
+    pub fn base(&self) -> Opt { Opt { dl: self.dl, gate: (self.slip_mode == SlipMode::Gate).then_some(self.gate_buys), par: self.par } }
+    /// cell X's twin B: A with rtwin_x's overrides
+    pub fn x_opt(&self) -> Opt {
+        let mode = self.x.slip_mode.unwrap_or(self.slip_mode);
+        let n = self.x.gate_buys.unwrap_or(self.gate_buys);
+        Opt { dl: self.x.dl.or(self.dl), gate: (mode == SlipMode::Gate).then_some(n), par: self.x.par.unwrap_or(self.par) }
+    }
+    pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
+        vec![(K_DL, self.dl.map_or(serde_json::Value::Null, |v| v.into())), (K_PSDL, self.ps_dl.map_or(serde_json::Value::Null, |v| v.into())), (K_SLIPM, self.slip_mode.s().into()),
+            (K_GBUYS, self.gate_buys.into()), (K_GSOL, sol(self.gate_sol).into()), (K_GTOL, self.gate_tol.into()), (K_PAR, self.par.into()), (K_XW, self.x_w.into()), (K_X, self.x.json())]
+    }
+}
+/// dip83 THE POSITION GATE's min_out (pure; the formula in the header): (q', min_out) for our `size` lamports on the curve (vsol, vtok) the trigger
+/// left, if `n` buys of `buy` lamports each land ahead of us; `tol` the rounding cushion
+#[allow(clippy::too_many_arguments)]
+pub fn gate_min_out(size: u64, vsol: u64, vtok: u64, fbps: u64, cbps: u64, n: u32, buy: u64, tol: f64) -> (u64, u64) {
+    let fr = (fbps + cbps).max(1) as f64 / 1e4;
+    let ahead = ((n as u64 as f64) * buy as f64 / (1.0 + fr)) as u128;
+    let vs2 = vsol as u128 + ahead;
+    let vt2 = if vs2 == 0 { 0 } else { vtok as u128 * vsol as u128 / vs2 };
+    let xin = (size as f64 / (1.0 + fr)) as u128;
+    let q = if vs2 + xin == 0 { 0 } else { (vt2 * xin / (vs2 + xin)) as u64 };
+    (q, ((q as f64 * (1.0 - tol)).floor() as u64).max(1))
+}
+/// dip83: one twin's (quote, min_out): pct = quote_min_out (today); gate = gate_min_out with the keys' buy size / cushion
+#[allow(clippy::too_many_arguments)]
+pub fn twin_min_out(o: &Opt, k: &Keys, vsol: u64, vtok: u64, fbps: u64, cbps: u64) -> (u64, u64) {
+    match o.gate {
+        None => quote_min_out(k.size, vsol, vtok, fbps, cbps, k.slip),
+        Some(n) => {
+            let (q, _) = quote_min_out(k.size, vsol, vtok, fbps, cbps, k.slip);
+            (q, gate_min_out(k.size, vsol, vtok, fbps, cbps, n, k.p0.gate_sol, k.p0.gate_tol).1)
+        }
+    }
+}
+/// dip83: the deadline slot of a buy on a trigger in `slot`: slot + the slack (None: the run's N; guard off: None)
+pub fn deadline_of(slot: u64, slack: Option<u64>, run_n: Option<u64>) -> Option<u64> { run_n.map(|n| slot + slack.unwrap_or(n)) }
+
 /// a CU price (micro-lamports / CU) whose total fee (5,000 + limit x price / 10^6) is `total` at CU limit `limit` (rounded down: never above)
 pub fn fee_price(total: u64, limit: u32) -> u64 { if limit == 0 { 0 } else { (total.saturating_sub(BASE_FEE) as u128 * 1_000_000 / limit as u128) as u64 } }
 /// the total fee of one landed tx at (limit, price): 5,000 + limit x price / 10^6
@@ -168,20 +289,31 @@ pub fn b_lanes(table: &BTreeMap<String, Vec<String>>, clients: &[&str], drop: &[
 
 /// one twin's recipe: its name, its CU limit / price, the extra lanes it adds to A's route
 #[derive(Clone, Debug, PartialEq)]
-pub struct Recipe { pub name: &'static str, pub cu_limit: u32, pub cu_price: u64, pub extra: Vec<String> }
+pub struct Recipe { pub name: &'static str, pub cu_limit: u32, pub cu_price: u64, pub extra: Vec<String>, pub opt: Opt }
 impl Recipe {
     pub fn total_fee(&self) -> u64 { total_fee(self.cu_limit, self.cu_price) }
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"recipe": self.name, "cu_limit": self.cu_limit, "cu_price": self.cu_price, "total_fee": self.total_fee(), "extra_lanes": self.extra})
+        let mut j = serde_json::json!({"recipe": self.name, "cu_limit": self.cu_limit, "cu_price": self.cu_price, "total_fee": self.total_fee(), "extra_lanes": self.extra});
+        // dip83: only a non-default twin says its options (default: the dip80 record byte for byte)
+        if !self.opt.is_default() {
+            j["deadline_slack"] = self.opt.dl.map_or(serde_json::Value::Null, |v| v.into());
+            j["slip_mode"] = if self.opt.gate.is_some() { "gate" } else { "pct" }.into();
+            j["gate_buys"] = self.opt.gate.map_or(serde_json::Value::Null, |v| v.into());
+            j["parallel_writes"] = self.opt.par.into();
+        }
+        j
     }
 }
 /// the two recipes of a cell: [A, B] (P: [A, A]); `clients`: the trigger slot's leader client and the next slot's
 pub fn recipes(cell: Cell, k: &Keys, clients: &[&str]) -> [Recipe; 2] {
-    let a = Recipe { name: "A", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new() };
+    let o = k.p0.base();
+    let a = Recipe { name: "A", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new(), opt: o };
     let b = match cell {
-        Cell::L => Recipe { name: "B-lanes", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: b_lanes(&k.lanes, clients, &k.drop) },
-        Cell::F => Recipe { name: "B-fee", cu_limit: k.cu_limit, cu_price: fee_price(k.fee_total, k.cu_limit), extra: Vec::new() },
+        Cell::L => Recipe { name: "B-lanes", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: b_lanes(&k.lanes, clients, &k.drop), opt: o },
+        Cell::F => Recipe { name: "B-fee", cu_limit: k.cu_limit, cu_price: fee_price(k.fee_total, k.cu_limit), extra: Vec::new(), opt: o },
         Cell::P => a.clone(),
+        Cell::X => Recipe { name: "B-x", cu_limit: k.cu_limit, cu_price: k.cu_price,
+            extra: k.p0.x.lanes.iter().filter(|l| !k.drop.contains(l)).cloned().collect(), opt: k.p0.x_opt() },
     };
     [a, b]
 }
@@ -191,12 +323,14 @@ pub struct Keys {
     pub size: u64, pub slip: f64, pub cells: [u32; 3], pub lanes: BTreeMap<String, Vec<String>>, pub drop: Vec<String>, pub cu_limit: u32, pub cu_price: u64,
     pub fee_total: u64, pub max_hour: u32, pub stop_pairs: u64, pub loss_cap: u64, pub max_open: u32, pub lane_gap_ms: u64, pub yld: BTreeMap<String, String>,
     pub yield_room: u32, pub exit: u64, pub wallet: String, pub nonces: String, pub budget: String,
+    /// dip83 PATH0
+    pub p0: P0,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { size: SIZE_DEF.min(cap), slip: SLIP_DEF, cells: CELLS_DEF, lanes: default_lanes(), drop: vec!["helius-swqos".into()], cu_limit: CUL_DEF, cu_price: CUP_DEF,
             fee_total: FEE_DEF, max_hour: HOUR_DEF, stop_pairs: STOP_DEF, loss_cap: LOSS_DEF, max_open: OPEN_DEF, lane_gap_ms: GAP_DEF, yld: default_yield(),
-            yield_room: YROOM_DEF, exit: EXIT_DEF, wallet: WAL_DEF.into(), nonces: NONCES_DEF.into(), budget: BUDGET_DEF.into() }
+            yield_room: YROOM_DEF, exit: EXIT_DEF, wallet: WAL_DEF.into(), nonces: NONCES_DEF.into(), budget: BUDGET_DEF.into(), p0: P0::default() }
     }
     /// the most one pair can cost (lamports): two twins, each its whole size lost + the larger recipe's total fee + the largest tip a variant
     /// can carry (0.01 SOL: sendprof::TIP_MAX) — the hard stop's reservation per open pair
@@ -209,6 +343,7 @@ pub struct Ctl {
     pub mode: Kv<Mode>, pub size: Kv<u64>, pub slip: Kv<f64>, pub cells: Kv<[u32; 3]>, pub lanes: Kv<BTreeMap<String, Vec<String>>>, pub drop: Kv<Vec<String>>,
     pub cul: Kv<u32>, pub cup: Kv<u64>, pub fee: Kv<u64>, pub hour: Kv<u32>, pub stop: Kv<u64>, pub loss: Kv<u64>, pub open: Kv<u32>, pub gap: Kv<u64>,
     pub yld: Kv<BTreeMap<String, String>>, pub yroom: Kv<u32>, pub exit: Kv<u64>, pub wal: Kv<String>, pub nonces: Kv<String>, pub budget: Kv<String>,
+    pub dl: Kv<u64>, pub psdl: Kv<u64>, pub slipm: Kv<SlipMode>, pub gbuys: Kv<u32>, pub gsol: Kv<u64>, pub gtol: Kv<f64>, pub par: Kv<bool>, pub xw: Kv<u32>, pub x: Kv<XOv>,
     pub errs: Vec<(&'static str, String)>, pub any: bool,
 }
 type O<'a> = &'a serde_json::Map<String, serde_json::Value>;
@@ -251,6 +386,25 @@ fn drop_of(x: &serde_json::Value) -> Option<Vec<String>> {
     for l in a { let n = lane_name(l)?; if !v.contains(&n) { v.push(n); } }
     Some(v)
 }
+fn x_of(x: &serde_json::Value) -> Option<XOv> {
+    let o = x.as_object()?;
+    let mut v = XOv::default();
+    for (k, x) in o {
+        match k.as_str() {
+            "deadline_slack" => v.dl = Some(int_in(x, 0, 4)?),
+            "slip_mode" => v.slip_mode = Some(x.as_str().and_then(SlipMode::parse)?),
+            "gate_buys" => v.gate_buys = Some(int_in(x, 0, 5)? as u32),
+            "parallel_writes" => v.par = Some(x.as_bool()?),
+            "lanes" => {
+                let a = x.as_array()?;
+                if a.len() > 8 { return None; }
+                for l in a { let n = lane_name(l)?; if live_ps_lane(&n) { return None; } if !v.lanes.contains(&n) { v.lanes.push(n); } }
+            }
+            _ => return None,
+        }
+    }
+    Some(v)
+}
 fn yield_of(x: &serde_json::Value) -> Option<BTreeMap<String, String>> {
     let o = x.as_object()?;
     if o.len() > 8 { return None; }
@@ -291,7 +445,16 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         wal: kv(o, K_WAL, &mut e, "a file path", path_of),
         nonces: kv(o, K_NONCES, &mut e, "a file path", path_of),
         budget: kv(o, K_BUDGET, &mut e, "a file path", path_of),
-        errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
+        dl: kv(o, K_DL, &mut e, "slots after the trigger slot, an integer 0..4", |x| int_in(x, 0, 4)),
+        psdl: kv(o, K_PSDL, &mut e, "slots after the trigger slot, an integer 0..4", |x| int_in(x, 0, 4)),
+        slipm: kv(o, K_SLIPM, &mut e, "pct | gate", |x| x.as_str().and_then(SlipMode::parse)),
+        gbuys: kv(o, K_GBUYS, &mut e, "buys ahead, an integer 0..5", |x| int_in(x, 0, 5).map(|n| n as u32)),
+        gsol: kv(o, K_GSOL, &mut e, "SOL, 0.01..20", |x| num_in(x, 0.01, 20.0).map(|f| (f * 1e9).round() as u64)),
+        gtol: kv(o, K_GTOL, &mut e, "a share, 0..0.2", |x| num_in(x, 0.0, 0.2)),
+        par: kv(o, K_PAR, &mut e, "true | false", |x| x.as_bool()),
+        xw: kv(o, K_XW, &mut e, "a weight, an integer 0..1000", |x| int_in(x, 0, 1000).map(|n| n as u32)),
+        x: kv(o, K_X, &mut e, "{\"deadline_slack\": 0..4, \"slip_mode\": \"pct\"|\"gate\", \"gate_buys\": 0..5, \"parallel_writes\": bool, \"lanes\": [0..8 lane names, never \"-ps\"]}", x_of),
+        errs: Vec::new(), any: KEYS.iter().chain(KEYS83.iter()).any(|k| get(o, k).is_some()),
     };
     Ok(Ctl { errs: e, ..c })
 }
@@ -338,10 +501,12 @@ impl RtCtl {
         if c.any { self.used = true; }
         for (k, e) in &c.errs {
             self.ctl_errors += 1;
-            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip80": true, "t": now}),
-                line: format!("  PRESEND LIVE LEDGER MODES dip80: \"{k}\" REFUSED ({e}): the old value stays"), alert: None });
+            let tag = if KEYS83.contains(k) { "dip83" } else { "dip80" };
+            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, tag: true, "t": now}),
+                line: format!("  PRESEND LIVE LEDGER MODES {tag}: \"{k}\" REFUSED ({e}): the old value stays"), alert: None });
         }
         let was = self.state();
+        let was83 = self.k.p0.state();
         let was_mode = self.mode;
         let mut want = match c.mode { Kv::Absent => Mode::Off, Kv::Val(m) => m, Kv::Bad => self.mode };
         match c.mode {
@@ -372,6 +537,12 @@ impl RtCtl {
             loss_cap: pick(&c.loss, d.loss_cap, k.loss_cap), max_open: pick(&c.open, d.max_open, k.max_open), lane_gap_ms: pick(&c.gap, d.lane_gap_ms, k.lane_gap_ms),
             yld: pick(&c.yld, d.yld.clone(), k.yld.clone()), yield_room: pick(&c.yroom, d.yield_room, k.yield_room), exit: pick(&c.exit, d.exit, k.exit),
             wallet: pick(&c.wal, d.wallet.clone(), k.wallet.clone()), nonces: pick(&c.nonces, d.nonces.clone(), k.nonces.clone()), budget: pick(&c.budget, d.budget.clone(), k.budget.clone()),
+            p0: P0 {
+                dl: match &c.dl { Kv::Absent => None, Kv::Val(v) => Some(*v), Kv::Bad => k.p0.dl },
+                ps_dl: match &c.psdl { Kv::Absent => None, Kv::Val(v) => Some(*v), Kv::Bad => k.p0.ps_dl },
+                slip_mode: pick(&c.slipm, d.p0.slip_mode, k.p0.slip_mode), gate_buys: pick(&c.gbuys, d.p0.gate_buys, k.p0.gate_buys), gate_sol: pick(&c.gsol, d.p0.gate_sol, k.p0.gate_sol),
+                gate_tol: pick(&c.gtol, d.p0.gate_tol, k.p0.gate_tol), par: pick(&c.par, d.p0.par, k.p0.par), x_w: pick(&c.xw, d.p0.x_w, k.p0.x_w), x: pick(&c.x, d.p0.x.clone(), k.p0.x.clone()),
+            },
         };
         // together: B-fee's CU price within the reactive ceiling; a fee total below A's would make B-fee CHEAPER than A (the test asks "more")
         let fp = fee_price(nk.fee_total, nk.cu_limit);
@@ -385,6 +556,17 @@ impl RtCtl {
             nk.fee_total = k.fee_total; nk.cu_limit = k.cu_limit; nk.cu_price = k.cu_price;
         }
         self.k = nk;
+        // dip83: its keys' change: its own record (the dip80 record below stays dip82c's)
+        let now83 = self.k.p0.state();
+        let ch83: Vec<usize> = (0..now83.len()).filter(|i| was83[*i].1 != now83[*i].1).collect();
+        if !ch83.is_empty() {
+            self.ctl_changes += 1;
+            let obj = |s: &[(&'static str, serde_json::Value)]| serde_json::Value::Object(ch83.iter().map(|i| (s[*i].0.to_string(), s[*i].1.clone())).collect());
+            let what = ch83.iter().map(|i| format!("{} {} -> {}", was83[*i].0, was83[*i].1, now83[*i].1)).collect::<Vec<_>>().join(", ");
+            self.note_hist(&what);
+            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip83": obj(&now83), "was": {"dip83": obj(&was83)}, "path": path, "t": now}),
+                line: format!("  PRESEND LIVE LEDGER MODES dip83: {what} ({path})"), alert: None });
+        }
         let now_s = self.state();
         let ch: Vec<usize> = (0..now_s.len()).filter(|i| was[*i].1 != now_s[*i].1).collect();
         if !ch.is_empty() {

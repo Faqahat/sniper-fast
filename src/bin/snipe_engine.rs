@@ -7508,6 +7508,95 @@ mod fastfire {
             FireRec { t_fire0, t_end, w }
         }
 
+        /// dip83 PATH0 (the twin test's rtwin_parallel_writes only; NEW: fire() is unchanged): fire() with the async lanes dispatched right
+        /// after the Jito spawns (before UDP / jito-h2 / HTTP), so they run on the runtime in parallel with this thread's writes. The same
+        /// writes, the same bytes, the same rate checks; only the order
+        pub fn fire_par(&self, p: &mut Prep) -> FireRec {
+            let t_fire0 = fast::mono_ns();
+            let mut w: Vec<(String, &'static str, u64, u64, &'static str)> = Vec::with_capacity(p.fan.len());
+            // 1. Jito first: its write happens on the runtime, so it overlaps with the writes below
+            for i in 0..p.fan.len() {
+                let Some(Kind::Jito) = self.fps.get(p.fpi[i]).map(|f| &f.kind) else { continue };
+                let t = fast::mono_ns();
+                if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "jito", t, t, "over_rate")); continue; }
+                if p.nonce.is_some() { self.nv_ready(p, i); }
+                let path = &p.fan[i];
+                let (path2, pl, sig, tag) = (path.clone(), p.payload_of(i).clone(), p.sig58_of(i), p.id);
+                self.handle.spawn(async move {
+                    let t = fast::mono_ns();
+                    let r = match &path2.jito { Some(j) => j.send_bundle(&[&pl[..]], &sig, None).await.map_err(|e| e.to_string()), None => Err("no block engine".into()) };
+                    let ms = fast::mono_ns().saturating_sub(t) as f64 / 1e6;
+                    let (ok, reply) = match &r { Ok(id) => (true, id.clone()), Err(e) => (false, e.chars().take(120).collect()) };
+                    eprintln!("  FAST-ACK tag={tag} path={} ack_ms={ms:.3} ok={ok} reply={reply}", path2.name);
+                    lat::log_json(serde_json::json!({ "ev": "fast_ack", "t_ns": arbx::feeds::clock::now_ns(), "tag": tag, "path": path2.name, "ack_ms": ms, "ok": ok, "reply": reply }));
+                });
+                w.push((path.name.clone(), "jito", t, fast::mono_ns(), "spawned"));
+            }
+            // dip83 (parallel): the async lanes (QUIC / TPU / every spawned send) FIRST: they run on the runtime's threads while this thread writes
+            for i in 0..p.fan.len() {
+                if matches!(self.fps.get(p.fpi[i]).map(|f| &f.kind), Some(Kind::Slow) | None) {
+                    let t = fast::mono_ns();
+                    if p.nonce.is_some() { self.nv_ready(p, i); }
+                    self.slow(&p.fan[i], p, i);
+                    w.push((p.fan[i].name.clone(), "async", t, fast::mono_ns(), "spawned"));
+                }
+            }
+            // 2. UDP + 3. our HTTP connections, written from this thread
+            let mut ubuf: Vec<u8> = Vec::with_capacity(1300);
+            for pass in 0..3 {
+                for i in 0..p.fan.len() {
+                    match (pass, self.fps.get(p.fpi[i]).map(|f| &f.kind)) {
+                        (1, Some(Kind::JitoH2 { conn, .. })) => {
+                            let t = fast::mono_ns();
+                            if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "jito-h2", t, t, "over_rate")); continue; }
+                            if p.nonce.is_some() { self.nv_ready(p, i); }
+                            let r = match (&p.reqs[i], &p.jtok) { (Some((msg, _)), Some(tok)) => conn.write_call_idx("/searcher.SearcherService/SendBundle", tok, msg, p.id), _ => Err("no token".into()) };
+                            match r {
+                                Ok((a, b)) => w.push((p.fan[i].name.clone(), "jito-h2", a, b, "written")),
+                                Err(_) => { self.slow(&p.fan[i], p, i); w.push((p.fan[i].name.clone(), "jito-h2", t, fast::mono_ns(), "conn_down_async")); }
+                            }
+                        }
+                        (0, Some(Kind::Udp)) => {
+                            let t = fast::mono_ns();
+                            if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "udp", t, t, "over_rate")); continue; }
+                            if p.nonce.is_some() { self.nv_ready(p, i); }
+                            let r = p.fan[i].fast_udp(p.payload_of(i), &mut ubuf, 1);
+                            w.push((p.fan[i].name.clone(), "udp", t, fast::mono_ns(), match r { Some(Ok(())) => "written", _ => "udp_error" }));
+                        }
+                        (2, Some(Kind::Http { conn, .. })) => {
+                            let t = fast::mono_ns();
+                            if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "http", t, t, "over_rate")); continue; }
+                            if p.nonce.is_some() { self.nv_ready(p, i); }
+                            match conn.write_req(p.reqs[i].as_ref().map(|r| &r.0[..]).unwrap_or(&[]), p.id) {
+                                Ok((a, b)) => w.push((p.fan[i].name.clone(), "http", a, b, "written")),
+                                Err(_) => { self.slow(&p.fan[i], p, i); w.push((p.fan[i].name.clone(), "http", t, fast::mono_ns(), "conn_down_async")); }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // the extra LandX copies (redundancy against a dropped datagram) after every first write. dip18: per path (LandX:
+            // LANDX_UDP_COPIES, default 2, as before; falcon-udp: FALCON_UDP_COPIES, default 1 = no extra datagram)
+            for i in 0..p.fan.len() {
+                if let Some(Kind::Udp) = self.fps.get(p.fpi[i]).map(|f| &f.kind) {
+                    let copies = p.fan[i].udp_copies();
+                    if copies > 1 {
+                        if p.nonce.is_some() { self.nv_ready(p, i); }
+                        let _ = p.fan[i].fast_udp(p.payload_of(i), &mut ubuf, copies - 1);
+                    }
+                }
+            }
+            let t_end = fast::mono_ns();
+            if let Some(j) = (0..p.fan.len()).find(|&i| matches!(self.fps.get(p.fpi[i]).map(|f| &f.kind), Some(Kind::JitoH2 { .. }))) {
+                let mut g = TAGSIG.lock().unwrap();
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 1000 { m.clear(); }
+                m.insert(p.id, p.sig58_of(j));
+            }
+            FireRec { t_fire0, t_end, w }
+        }
+
         /// NONCE HOT PATH (fire): make path i's variant sendable if it is not yet (sign, payload, its paths' requests)
         #[inline]
         fn nv_ready(&self, p: &mut Prep, i: usize) {

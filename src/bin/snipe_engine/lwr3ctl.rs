@@ -39,6 +39,15 @@
 //   "lwr3_wallets": FILE       absent /root/dip/lwr3_wallets.bin (lwr3_wallets.py --live, built the same day); loaded on its own thread,
 //                              re-read on path / mtime; a bad file keeps the old one. NO model or NO wallets = no pick (fail closed)
 //   A budget reached -> LWR3 goes back to LOG by itself (lwr3_budget + a ledger-mode record + a line + Telegram); an open position finishes.
+// dip83 PATH0 (owner 19 Dec 2026; every key ABSENT = dip82c byte for byte; their changes / refusals: presend_live_ledger_mode "dip83"):
+//   "lwr3_slip_mode": "guard" | "gate"   absent "guard" (= today: live min_out = the post-trigger quote / lwr3_guard)
+//        gate: live min_out = rtwinctl::gate_min_out (the POSITION GATE: what the buy gets if lwr3_gate_buys buys of lwr3_gate_buy_sol land
+//              between the trigger and us, x (1 - lwr3_gate_tol)); probe: min_out stays u64::MAX (never fills), the decision record says
+//              the gate's min_out ("gate_min_out") so the landed probe's position can be scored against it
+//   "lwr3_gate_buys": 0..5 (absent 1)   "lwr3_gate_buy_sol": SOL 0.01..20 (absent 0.5)   "lwr3_gate_tol": 0..0.2 (absent 0.005)
+//   NOT BUILT: an LWR3 deadline slack. The LWR3 buy's Lighthouse deadline is set inside the SHARED live buy path (dipmode fire_exec ->
+//   prepare -> buy_deadline: trigger slot + --buy-max-slot-delta); changing it there would touch the code T2 / RA / LR1 use (owner rule 19 Dec:
+//   no shared send-path change). LWR3 keeps today's deadline (trigger + N).
 // SAFETY: one position per token across every arm: an LWR3 position is in the regular book `open` (T2 / RA's reactive_open and LR1's
 //   open_on_token see it); LWR3 checks open_on_token, the pre-send arms' blocks_reactive / reg_blocks_more and the blocklist's arm rule
 //   (trigger buyer / listed holder / listed launcher), --max-inflight, the kill switch / profit lock, the balance. LR1 never fires on a
@@ -67,6 +76,11 @@ pub const K_MINAGE: &str = "lwr3_min_age";
 pub const K_GAP: &str = "lwr3_gap_slots";
 pub const K_MODEL: &str = "lwr3_model";
 pub const K_WAL: &str = "lwr3_wallets";
+pub const K_SLIPM: &str = "lwr3_slip_mode";
+pub const K_GBUYS: &str = "lwr3_gate_buys";
+pub const K_GSOL: &str = "lwr3_gate_buy_sol";
+pub const K_GTOL: &str = "lwr3_gate_tol";
+pub const KEYS83: [&str; 4] = [K_SLIPM, K_GBUYS, K_GSOL, K_GTOL];
 pub const KEYS: [&str; 16] = [K_MODE, K_THETA, K_SIZE, K_GUARD, K_EXIT, K_FILLS, K_LOSS, K_FEE, K_PFEE, K_CU, K_MINBUY, K_MAXVSOL, K_MINAGE, K_GAP, K_MODEL, K_WAL];
 pub const THETA_DEF: f64 = 0.010;
 pub const SIZE_DEF: u64 = 200_000_000;
@@ -90,13 +104,28 @@ pub use super::lr1ctl::Mode;
 pub struct Keys {
     pub rule: lwr3::Rule, pub size: u64, pub guard: f64, pub exit: u64, pub max_fills: u64, pub loss_cap: u64, pub fee_cap: u64, pub probe_fee_cap: Option<u64>,
     pub cu: Option<u64>, pub model: String, pub wal: String,
+    /// dip83: the position gate (None: guard = today), its buy size (lamports) and cushion
+    pub gate: Option<u32>, pub gate_buys: u32, pub gate_sol: u64, pub gate_tol: f64,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { rule: lwr3::Rule::default(), size: SIZE_DEF.min(cap), guard: GUARD_DEF, exit: EXIT_DEF, max_fills: FILLS_DEF, loss_cap: LOSS_DEF, fee_cap: FEE_DEF, probe_fee_cap: None,
-            cu: None, model: MODEL_DEF.into(), wal: WAL_DEF.into() }
+            cu: None, model: MODEL_DEF.into(), wal: WAL_DEF.into(), gate: None, gate_buys: super::rtwinctl::GBUYS_DEF, gate_sol: super::rtwinctl::GSOL_DEF,
+            gate_tol: super::rtwinctl::GTOL_DEF }
     }
     pub fn probe_cap(&self) -> u64 { self.probe_fee_cap.unwrap_or(self.fee_cap) }
+    /// dip83: the dip83 keys' state (their own records)
+    pub fn state83(&self) -> Vec<(&'static str, serde_json::Value)> {
+        vec![(K_SLIPM, if self.gate.is_some() { "gate" } else { "guard" }.into()), (K_GBUYS, self.gate_buys.into()), (K_GSOL, sol(self.gate_sol).into()), (K_GTOL, self.gate_tol.into())]
+    }
+}
+/// dip83: an LWR3 buy's min_out: probe = u64::MAX (as today); live with the gate = gate_min_out; else lr1ctl::min_out (today)
+#[allow(clippy::too_many_arguments)]
+pub fn lw_min_out(probe: bool, k: &Keys, size: u64, vsol: u64, vtok: u64, fbps: u64, cbps: u64) -> u64 {
+    match (probe, k.gate) {
+        (false, Some(n)) => super::rtwinctl::gate_min_out(size, vsol, vtok, fbps, cbps, n, k.gate_sol, k.gate_tol).1,
+        _ => super::lr1ctl::min_out(probe, size, vsol, vtok, fbps, cbps, k.guard),
+    }
 }
 fn sol(l: u64) -> f64 { l as f64 / 1e9 }
 
@@ -104,6 +133,7 @@ fn sol(l: u64) -> f64 { l as f64 / 1e9 }
 pub struct Ctl {
     pub mode: Kv<Mode>, pub theta: Kv<f64>, pub size: Kv<u64>, pub guard: Kv<f64>, pub exit: Kv<u64>, pub fills: Kv<u64>, pub loss: Kv<u64>, pub fee: Kv<u64>, pub pfee: Kv<u64>,
     pub cu: Kv<u64>, pub minbuy: Kv<f64>, pub maxvsol: Kv<f64>, pub minage: Kv<u64>, pub gap: Kv<u64>, pub model: Kv<String>, pub wal: Kv<String>,
+    pub slipm: Kv<bool>, pub gbuys: Kv<u32>, pub gsol: Kv<u64>, pub gtol: Kv<f64>,
     pub errs: Vec<(&'static str, String)>, pub any: bool,
 }
 type O<'a> = &'a serde_json::Map<String, serde_json::Value>;
@@ -143,7 +173,11 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         gap: kv(o, K_GAP, &mut e, "slots, an integer 1..100000", |x| x.as_u64().filter(|n| (1..=100_000).contains(n))),
         model: kv(o, K_MODEL, &mut e, "a file path", path_of),
         wal: kv(o, K_WAL, &mut e, "a file path", path_of),
-        errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
+        slipm: kv(o, K_SLIPM, &mut e, "guard | gate", |x| match x.as_str() { Some("guard") => Some(false), Some("gate") => Some(true), _ => None }),
+        gbuys: kv(o, K_GBUYS, &mut e, "buys ahead, an integer 0..5", |x| x.as_u64().filter(|n| *n <= 5).map(|n| n as u32)),
+        gsol: kv(o, K_GSOL, &mut e, "SOL, 0.01..20", |x| sol_in(x, 0.01, 20.0)),
+        gtol: kv(o, K_GTOL, &mut e, "a share, 0..0.2", |x| num_in(x, 0.0, 0.2)),
+        errs: Vec::new(), any: KEYS.iter().chain(KEYS83.iter()).any(|k| get(o, k).is_some()),
     };
     Ok(Ctl { errs: e, ..c })
 }
@@ -224,10 +258,12 @@ impl Lwr3 {
         if c.any { self.used = true; }
         for (k, e) in &c.errs {
             self.ctl_errors += 1;
-            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "dip77": true, "t": now}),
-                line: format!("  PRESEND LIVE LEDGER MODES dip77: \"{k}\" REFUSED ({e}): the old value stays"), alert: None });
+            let tag = if KEYS83.contains(k) { "dip83" } else { "dip77" };
+            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, tag: true, "t": now}),
+                line: format!("  PRESEND LIVE LEDGER MODES {tag}: \"{k}\" REFUSED ({e}): the old value stays"), alert: None });
         }
         let was = self.state();
+        let was83 = self.k.state83();
         let was_mode = self.mode;
         let mut want = match c.mode { Kv::Absent => Mode::Off, Kv::Val(m) => m, Kv::Bad => self.mode };
         match c.mode {
@@ -259,7 +295,22 @@ impl Lwr3 {
             probe_fee_cap: match &c.pfee { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.probe_fee_cap },
             cu: match &c.cu { Kv::Absent => None, Kv::Val(x) => Some(*x), Kv::Bad => k.cu },
             model: pick(&c.model, d.model.clone(), k.model.clone()), wal: pick(&c.wal, d.wal.clone(), k.wal.clone()),
+            gate_buys: pick(&c.gbuys, d.gate_buys, k.gate_buys), gate_sol: pick(&c.gsol, d.gate_sol, k.gate_sol), gate_tol: pick(&c.gtol, d.gate_tol, k.gate_tol),
+            gate: None,
         };
+        let on = match &c.slipm { Kv::Absent => false, Kv::Val(g) => *g, Kv::Bad => k.gate.is_some() };
+        self.k.gate = on.then_some(self.k.gate_buys);
+        // dip83: its keys' change: its own record (the dip77 record stays dip82c's)
+        let now83 = self.k.state83();
+        let ch83: Vec<usize> = (0..now83.len()).filter(|i| was83[*i].1 != now83[*i].1).collect();
+        if !ch83.is_empty() {
+            self.ctl_changes += 1;
+            let obj = |s: &[(&'static str, serde_json::Value)]| serde_json::Value::Object(ch83.iter().map(|i| (s[*i].0.to_string(), s[*i].1.clone())).collect());
+            let what = ch83.iter().map(|i| format!("{} {} -> {}", was83[*i].0, was83[*i].1, now83[*i].1)).collect::<Vec<_>>().join(", ");
+            self.note_hist(&what);
+            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip83": obj(&now83), "was": {"dip83": obj(&was83)}, "path": path, "t": now}),
+                line: format!("  PRESEND LIVE LEDGER MODES dip83: {what} ({path})"), alert: None });
+        }
         // off: the book and the launches go (a later log starts from the next create); the ledger is kept with the book's state
         if self.mode == Mode::Off && was_mode != Mode::Off { let led = self.book.led.take(); self.book = lwr3::Book::new(); if let Some(l) = led { self.book.set_ledger(l); } self.launches.clear(); }
         let now_s = self.state();
@@ -521,7 +572,8 @@ fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut
     let mint = tr.mint;
     let (fan, meta) = lat::buy_paths(cx.path, ALSO_PATH.get(), Some(cx.a.slot));
     let size = l.k.size;
-    let mo = min_out(l.probe(), size, tr.vsol, tr.vtok, tr.fbps, tr.cbps, l.k.guard);
+    // dip83: the position gate when lwr3_slip_mode is "gate" (absent: min_out exactly as before)
+    let mo = if l.k.gate.is_some() { lw_min_out(l.probe(), &l.k, size, tr.vsol, tr.vtok, tr.fbps, tr.cbps) } else { min_out(l.probe(), size, tr.vsol, tr.vtok, tr.fbps, tr.cbps, l.k.guard) };
     let launch = cx.toks.get(&mint).and_then(|tk| tk.launch.clone()).or_else(|| l.launches.get(&mint).cloned());
     let lw_inflight = open.values().filter(|p| p.lr1.is_some_and(|x| is_lw(x.id) && !x.probe) && p.land.is_none()).count() as u64;
     let chk = Chk { verdict: (!tr.accepted).then_some("gap"), taken: false,
@@ -554,6 +606,12 @@ fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut
         "min_out": if l.mode.sends() || l.mode == Mode::Log { Some(mo) } else { None }, "leader": meta.leader, "client": meta.client, "route": meta.route,
         "feat_score_us": tr.ns as f64 / 1e3, "dec_us": (now as i64 - cx.a.t_rx as i64) as f64 / 1e3, "model": l.model.as_ref().map(|m| m.id.clone()),
         "wallets": l.book.led.as_ref().map(|w| w.id.clone()), "ledger_day": l.book.led.as_ref().map(|w| w.day), "x": tr.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()}));
+    // dip83: with the gate on, its min_out (also in probe / log: the landed probe's position is scored against it); nothing without the key
+    if let Some(n) = l.k.gate {
+        let g = super::rtwinctl::gate_min_out(size, tr.vsol, tr.vtok, tr.fbps, tr.cbps, n, l.k.gate_sol, l.k.gate_tol);
+        log.w(serde_json::json!({"ev": "lwr3_gate", "id": tid, "mint": b58(&mint), "slot": cx.a.slot, "idx": cx.idx, "mode": l.mode.s(), "gate_buys": n,
+            "gate_buy_sol": l.k.gate_sol as f64 / 1e9, "gate_tol": l.k.gate_tol, "quote_gate": g.0, "gate_min_out": g.1, "min_out_sent": if sent.is_some() { Some(mo) } else { None }, "t": now}));
+    }
     // dip80: the reactive twin test on this pick (its own wallet, gate and records; nothing while it is off). The trading wallet's state on
     // the token (a position LWR3 just opened, a pre-send arm's) keeps the twins off it
     if rt.on() {
