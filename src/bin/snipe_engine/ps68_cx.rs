@@ -53,6 +53,8 @@ pub const K_AL: &str = "crowdexit_allowlist";
 pub const KEYS: [&str; 7] = [K_CX, K_K, K_N, K_FLOOR, K_BAND, K_PROG, K_AL];
 /// dip74: live floors without a snapshot of the mint (a mint tracked from its create); absent = off = dip73
 pub const K_NS: &str = "crowdexit_nosnap";
+/// dip84: the default is ps84_guardcfg::program() (--guard-program, else this id); kept for the record / tests
+#[allow(dead_code)]
 pub const PROGRAM_DEF: &str = "CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 /// a window's sets kept (the newest at the end), the per-try sets / landing verdicts (bounded)
@@ -155,7 +157,7 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
         let (lo, hi) = (a[0].as_f64().unwrap_or(-1.0), a[1].as_f64().unwrap_or(-1.0));
         if lo.is_finite() && hi.is_finite() && lo >= 0.0 && lo < hi && hi <= 100.0 { Ok((lo, hi)) } else { Err("[lo, hi] in % of the supply, 0 <= lo < hi <= 100".to_string()) }
     });
-    let prog = kv(o, K_PROG, &mut e, false, pk_of);
+    let prog = kv(o, K_PROG, &mut e, false, |x| pk_of(x).and_then(|p| if ps84_guardcfg::hot_ok(&p) { Ok(p) } else { Err(ps84_guardcfg::hot_err()) }));
     let al = kv(o, K_AL, &mut e, true, |x| if x.is_null() { Ok(None) } else { pk_of(x).map(Some) });
     let nosnap = kv(o, K_NS, &mut e, false, |x| match x.as_str() { Some("on") => Ok(true), Some("off") => Ok(false), _ => Err("on | off".to_string()) });
     let any = KEYS.iter().any(|k| o.get(*k).is_some_and(|x| !x.is_null())) || nosnap != Kv::Absent;
@@ -192,7 +194,7 @@ pub struct Cx68 {
 impl Default for Cx68 {
     fn default() -> Cx68 {
         Cx68 { ctl: None, used: false, first_done: false, held: false, mode: M3::Off, want_live: false, live: LiveSt::No, p: cxr::Params::default(),
-            program: arbx::tx::pk(PROGRAM_DEF), allowlist: None, sets: FxHashMap::default(), sig: FxHashMap::default(), land_v: FxHashMap::default(),
+            program: ps84_guardcfg::program(), allowlist: None, sets: FxHashMap::default(), sig: FxHashMap::default(), land_v: FxHashMap::default(),
             vres: Arc::new(Mutex::new(None)), n: Cnt68::default(), ctl_changes: 0, ctl_errors: 0, nosnap: false, ns_seen: false }
     }
 }
@@ -280,7 +282,7 @@ impl PsLive {
         let mut refuse: Vec<(&'static str, String)> = Vec::new();
         let (k, n) = if k > n { refuse.push((K_K, format!("\"{K_K}\" {k} > \"{K_N}\" {n} (k <= n)"))); (x.p.k, x.p.n) } else { (k, n) };
         let np = cxr::Params { k, n, floor: pick(&c.floor, d.floor, x.p.floor), band: pick(&c.band, d.band, x.p.band) };
-        let prog = pick(&c.prog, arbx::tx::pk(PROGRAM_DEF), x.program);
+        let prog = pick(&c.prog, ps84_guardcfg::program(), x.program);
         let al = pick(&c.al, None, x.allowlist);
         let key_changed = np != x.p || prog != x.program || al != x.allowlist;
         x.p = np; x.program = prog; x.allowlist = al;

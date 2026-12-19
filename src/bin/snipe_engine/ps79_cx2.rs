@@ -239,7 +239,7 @@ pub struct Cx2 {
 impl Default for Cx2 {
     fn default() -> Cx2 {
         Cx2 { ctl: None, used: false, first_done: false, held: false, mode: M3::Off, want_live: false, live: LiveSt::No, w: cxr::Wide::default(),
-            program: arbx::tx::pk(ps68_cx::PROGRAM_DEF), allowlist: None, wide_seen: false, maxf: cxr::PROGRAM_FLOORS, maxf_seen: false, sets: FxHashMap::default(), sig: FxHashMap::default(),
+            program: ps84_guardcfg::program(), allowlist: None, wide_seen: false, maxf: cxr::PROGRAM_FLOORS, maxf_seen: false, sets: FxHashMap::default(), sig: FxHashMap::default(),
             land_v: FxHashMap::default(), vres: Arc::new(Mutex::new(None)), n: Cnt79::default(), ctl_changes: 0, ctl_errors: 0 }
     }
 }
@@ -374,7 +374,7 @@ impl PsLive {
             k_a: pick(&c.k_a, d.k_a, x.w.k_a), n_a: pick(&c.n_a, d.n_a, x.w.n_a) };
         // a combination that breaks a rule is refused WHOLE: the old set stays
         let nw = match nw.check() { Some(why) => { refuse.push((K_N, format!("{why}: the old set stays"))); x.w } None => nw };
-        let prog = pick(&c.prog, arbx::tx::pk(ps68_cx::PROGRAM_DEF), x.program);
+        let prog = pick(&c.prog, ps84_guardcfg::program(), x.program);
         let al = pick(&c.al, None, x.allowlist);
         let maxf = pick(&c.maxf, cxr::PROGRAM_FLOORS, x.maxf);
         let key_changed = nw != x.w || prog != x.program || al != x.allowlist || maxf != x.maxf;

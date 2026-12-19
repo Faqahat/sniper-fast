@@ -63,6 +63,8 @@ pub const K_SHOURS: &str = "lc_stop_hours";
 pub const KEYS: [&str; 20] = [K_MODE, K_TABLES, K_WINDOW, K_K, K_EXIT, K_SIZE, K_MAXW, K_UP, K_AFTER, K_AGE, K_PROG, K_FILLS, K_FEE, K_LOSS, K_SMEAN, K_SAFTER, K_STX, K_SHOURS,
     "lc_note", "lc_paper_k"];
 pub const TABLES_DEF: &str = "/root/dip/lc_tables.json";
+/// dip84: the default is ps84_guardcfg::program() (--guard-program, else this id); kept for the record / tests
+#[allow(dead_code)]
 pub const PROGRAM_DEF: &str = "CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: Duration = Duration::from_secs(60);
@@ -113,7 +115,7 @@ pub struct Keys {
 }
 impl Keys {
     pub fn defaults() -> Keys {
-        Keys { tables: TABLES_DEF.into(), window: 20, k: 12, exit: 25, size: 100_000_000, max_windows: 3, up: 0.9, after: 2, max_age: 0, program: arbx::tx::pk(PROGRAM_DEF),
+        Keys { tables: TABLES_DEF.into(), window: 20, k: 12, exit: 25, size: 100_000_000, max_windows: 3, up: 0.9, after: 2, max_age: 0, program: ps84_guardcfg::program(),
             max_fills: 150, fee_cap: 300_000_000, loss_cap: 150_000_000, stop_mean: -2.0, stop_after: 60, stop_tx: 60, stop_hours: 2.0 }
     }
     pub fn json(&self) -> serde_json::Value {
@@ -137,7 +139,7 @@ fn check(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<(), St
         K_WINDOW => i(1, 200), K_K => i(1, 64), K_EXIT => i(1, 400),
         K_SIZE => { f(0.001, 2.0)?; if (x.as_f64().unwrap_or(0.0) * 1e9).round() as u64 > cap { return Err(format!("above the per-buy cap {:.3} SOL", cap as f64 / 1e9)); } Ok(()) }
         K_MAXW => i(1, 20), K_UP => f(0.05, 0.99), K_AFTER => i(0, 50), K_AGE => i(0, 10_000_000),
-        K_PROG => if pk_ok(x) { Ok(()) } else { Err("a base58 public key".into()) },
+        K_PROG => if !pk_ok(x) { Err("a base58 public key".into()) } else if !x.as_str().map(arbx::tx::pk).is_some_and(|p| ps84_guardcfg::hot_ok(&p)) { Err(ps84_guardcfg::hot_err()) } else { Ok(()) },
         K_FILLS => i(1, 100_000), K_FEE => f(0.001, 10.0), K_LOSS => f(0.001, 50.0), K_SMEAN => f(-1000.0, 0.0), K_SAFTER => i(1, 100_000), K_STX => i(1, 100_000),
         K_SHOURS => f(0.1, 48.0), "lc_note" => Ok(()), "lc_paper_k" => Err("not a key (the paper's landing grid is fixed: 1 / 5 / 9 / 27 / 60 and ours)".into()),
         _ => Err("unknown".into()),

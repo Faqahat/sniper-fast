@@ -181,7 +181,7 @@ impl LiveCfg {
             return Ok(LiveCfg::off());
         }
         if !wf1_on { bail!("{f_allow} on needs --presend-live-wf1 on"); }
-        let guard = match arg(f_guard) { None => None, Some(s) => Some(w1::pk(&s).filter(|k| w1::b58(k) == s).with_context(|| format!("{f_guard} {s}: not a public key"))?) };
+        let guard = match arg(f_guard).or_else(|| ps84_guardcfg::override_pk().map(|g| w1::b58(&g))) { None => None, Some(s) => Some(w1::pk(&s).filter(|k| w1::b58(k) == s).with_context(|| format!("{f_guard} {s}: not a public key"))?) };
         if let Some(g) = guard { if g == [0u8; 32] || g == *arbx::snipe::PUMP || g == *arbx::pda::TOKEN_2022 || g == *arbx::pda::TOKEN_PROGRAM { bail!("{f_guard}: that is not a guard program"); } }
         let cap_l = if live { cap } else { SIZE_MAX };
         let mut v = Vals::FIRST;

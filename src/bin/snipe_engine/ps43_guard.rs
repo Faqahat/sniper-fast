@@ -111,7 +111,7 @@ impl G43 {
             Some("holders") => Mode::Holders,
             Some(x) => bail!("{FLAG_MODE} {x}: off | deadline | holders"),
         };
-        let program = pk_parse(FLAG_PROGRAM, &arg(FLAG_PROGRAM).with_context(|| format!("{FLAG_MODE} {} needs {FLAG_PROGRAM} <PUBKEY> (the id the deploy printed)",
+        let program = pk_parse(FLAG_PROGRAM, &arg(FLAG_PROGRAM).or_else(|| ps84_guardcfg::override_pk().map(|g| b58(&g))).with_context(|| format!("{FLAG_MODE} {} needs {FLAG_PROGRAM} <PUBKEY> (the id the deploy printed)",
             if mode == Mode::Deadline { "deadline" } else { "holders" }))?)?;
         if program == [0u8; 32] { bail!("{FLAG_PROGRAM}: the system program is not the guard"); }
         let (n, theta, max_leavers, min_pct) = holders_parse(&arg(FLAG_HOLDERS).unwrap_or_else(|| "6:0.9:1:1.0".into()))?;
@@ -132,7 +132,7 @@ impl G43 {
 
     /// refused at start: a wallet the program will not accept
     pub fn check_wallet(&self, user: &Pk) -> Result<()> {
-        if sgl::is_compiled(user) {
+        if ps84_guardcfg::is_compiled(user) {
             if self.allowlist.is_some() { eprintln!("  GUARD: {FLAG_ALLOWLIST} ignored: wallet {} is compiled into the program (no list account on the tries)", b58(user)); }
             return Ok(());
         }
@@ -324,7 +324,7 @@ pub fn try_ixs_k79(g: Option<&G43>, w_id: u64, rearm: bool, nofloors: bool, h: &
 /// the guard instruction for any Guard (engine tries, the start-up check, the tests): the wallet first (a signer; it pays the try,
 /// so no new key), the curve, the floors, the allowlist only for a wallet not compiled in
 pub fn guard_ix(program: Pk, g: &sgc::Guard, user: Pk, allowlist: Option<Pk>) -> build::Ix {
-    build::Ix { program, data: g.data(), accounts: g.accounts(user, allowlist).into_iter().map(|(key, signer, writable)| build::Meta { key, signer, writable }).collect() }
+    build::Ix { program, data: g.data(), accounts: g.accounts(user, ps84_guardcfg::allowlist_for(&user, allowlist)).into_iter().map(|(key, signer, writable)| build::Meta { key, signer, writable }).collect() }
 }
 
 pub const WHY_OK: u8 = 0;
