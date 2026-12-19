@@ -7508,6 +7508,114 @@ mod fastfire {
             FireRec { t_fire0, t_end, w }
         }
 
+        /// dip83 PATH0 (NEW; used ONLY when a dip83 key "rtwin_parallel_writes" / "lwr3_parallel_writes" is true: fire() above is unchanged
+        /// and stays every other caller's): the same writes as fire() (the same bytes, the same per-path rate checks, the same nonce
+        /// variants, the same extra UDP copies) in another ORDER: UDP first, then every write that runs on the runtime (Jito gRPC spawns and the
+        /// async sends: they proceed in parallel with this thread's writes), then jito-h2, then our HTTP connections, then the extra UDP copies
+        pub fn fire_par(&self, p: &mut Prep) -> FireRec {
+            let t_fire0 = fast::mono_ns();
+            let mut w: Vec<(String, &'static str, u64, u64, &'static str)> = Vec::with_capacity(p.fan.len());
+            let mut ubuf: Vec<u8> = Vec::with_capacity(1300);
+            // 1. UDP (a datagram write: microseconds)
+            for i in 0..p.fan.len() {
+                if let Some(Kind::Udp) = self.fps.get(p.fpi[i]).map(|f| &f.kind) {
+                    let t = fast::mono_ns();
+                    if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "udp", t, t, "over_rate")); continue; }
+                    if p.nonce.is_some() { self.nv_ready(p, i); }
+                    let r = p.fan[i].fast_udp(p.payload_of(i), &mut ubuf, 1);
+                    w.push((p.fan[i].name.clone(), "udp", t, fast::mono_ns(), match r { Some(Ok(())) => "written", _ => "udp_error" }));
+                }
+            }
+            // 2. everything that runs on the runtime: Jito gRPC (as fire()'s step 1) and the async sends (fire()'s step 4)
+            for i in 0..p.fan.len() {
+                match self.fps.get(p.fpi[i]).map(|f| &f.kind) {
+                    Some(Kind::Jito) => {
+                        let t = fast::mono_ns();
+                        if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "jito", t, t, "over_rate")); continue; }
+                        if p.nonce.is_some() { self.nv_ready(p, i); }
+                        let path = &p.fan[i];
+                        let (path2, pl, sig, tag) = (path.clone(), p.payload_of(i).clone(), p.sig58_of(i), p.id);
+                        self.handle.spawn(async move {
+                            let t = fast::mono_ns();
+                            let r = match &path2.jito { Some(j) => j.send_bundle(&[&pl[..]], &sig, None).await.map_err(|e| e.to_string()), None => Err("no block engine".into()) };
+                            let ms = fast::mono_ns().saturating_sub(t) as f64 / 1e6;
+                            let (ok, reply) = match &r { Ok(id) => (true, id.clone()), Err(e) => (false, e.chars().take(120).collect()) };
+                            eprintln!("  FAST-ACK tag={tag} path={} ack_ms={ms:.3} ok={ok} reply={reply}", path2.name);
+                            lat::log_json(serde_json::json!({ "ev": "fast_ack", "t_ns": arbx::feeds::clock::now_ns(), "tag": tag, "path": path2.name, "ack_ms": ms, "ok": ok, "reply": reply }));
+                        });
+                        w.push((path.name.clone(), "jito", t, fast::mono_ns(), "spawned"));
+                    }
+                    Some(Kind::Slow) | None => {
+                        let t = fast::mono_ns();
+                        if p.nonce.is_some() { self.nv_ready(p, i); }
+                        self.slow(&p.fan[i], p, i);
+                        w.push((p.fan[i].name.clone(), "async", t, fast::mono_ns(), "spawned"));
+                    }
+                    _ => {}
+                }
+            }
+            // 3. jito-h2, 4. our HTTP connections, from this thread (as fire()'s passes 1 and 2)
+            for pass in 1..3 {
+                for i in 0..p.fan.len() {
+                    match (pass, self.fps.get(p.fpi[i]).map(|f| &f.kind)) {
+                        (1, Some(Kind::JitoH2 { conn, .. })) => {
+                            let t = fast::mono_ns();
+                            if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "jito-h2", t, t, "over_rate")); continue; }
+                            if p.nonce.is_some() { self.nv_ready(p, i); }
+                            let r = match (&p.reqs[i], &p.jtok) { (Some((msg, _)), Some(tok)) => conn.write_call_idx("/searcher.SearcherService/SendBundle", tok, msg, p.id), _ => Err("no token".into()) };
+                            match r {
+                                Ok((a, b)) => w.push((p.fan[i].name.clone(), "jito-h2", a, b, "written")),
+                                Err(_) => { self.slow(&p.fan[i], p, i); w.push((p.fan[i].name.clone(), "jito-h2", t, fast::mono_ns(), "conn_down_async")); }
+                            }
+                        }
+                        (2, Some(Kind::Http { conn, .. })) => {
+                            let t = fast::mono_ns();
+                            if !p.fan[i].fast_budget() { w.push((p.fan[i].name.clone(), "http", t, t, "over_rate")); continue; }
+                            if p.nonce.is_some() { self.nv_ready(p, i); }
+                            match conn.write_req(p.reqs[i].as_ref().map(|r| &r.0[..]).unwrap_or(&[]), p.id) {
+                                Ok((a, b)) => w.push((p.fan[i].name.clone(), "http", a, b, "written")),
+                                Err(_) => { self.slow(&p.fan[i], p, i); w.push((p.fan[i].name.clone(), "http", t, fast::mono_ns(), "conn_down_async")); }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            // 5. the extra UDP copies (as fire())
+            for i in 0..p.fan.len() {
+                if let Some(Kind::Udp) = self.fps.get(p.fpi[i]).map(|f| &f.kind) {
+                    let copies = p.fan[i].udp_copies();
+                    if copies > 1 {
+                        if p.nonce.is_some() { self.nv_ready(p, i); }
+                        let _ = p.fan[i].fast_udp(p.payload_of(i), &mut ubuf, copies - 1);
+                    }
+                }
+            }
+            let t_end = fast::mono_ns();
+            if let Some(j) = (0..p.fan.len()).find(|&i| matches!(self.fps.get(p.fpi[i]).map(|f| &f.kind), Some(Kind::JitoH2 { .. }))) {
+                let mut g = TAGSIG.lock().unwrap();
+                let m = g.get_or_insert_with(HashMap::new);
+                if m.len() > 1000 { m.clear(); }
+                m.insert(p.id, p.sig58_of(j));
+            }
+            FireRec { t_fire0, t_end, w }
+        }
+
+        /// dip83 PATH0 (NEW; used ONLY for a dip83 "direct" lane): the TIPLESS copy of a durable-nonce buy, on the SAME nonce (account, value)
+        /// as the prep's variants (so at most one of them lands), with the same buy, min_out and slot deadline: nonce_variant_ixs (tip None) +
+        /// compile_v0 (= the full compile every template patch is checked against), signed by this Fast's wallet. The caller runs it under the
+        /// same CU price / limit scopes as the prep. (wire bytes, signature)
+        pub fn p0_tipless(&self, launch: &Launch, nonce: (Pk, [u8; 32]), spend: u64, min_out: u64, deadline: Option<u64>) -> std::result::Result<(Vec<u8>, [u8; 64]), String> {
+            if self.junk { return Err("junk mode".into()); }
+            let guard = SLOT_GUARD.get().map(|g| g.0);
+            let ixs = nonce_variant_ixs(self.user, launch, nonce.0, None, spend, min_out, guard.zip(deadline));
+            let msg = build::compile_v0(self.user, &ixs, nonce.1, &[], &[])?.bytes;
+            let sig = self.key.sign(&msg).to_bytes();
+            let raw = wire_of(&msg, &sig);
+            if raw.len() > 1232 { return Err(format!("the tipless copy is {} bytes > 1232", raw.len())); }
+            Ok((raw, sig))
+        }
+
         /// NONCE HOT PATH (fire): make path i's variant sendable if it is not yet (sign, payload, its paths' requests)
         #[inline]
         fn nv_ready(&self, p: &mut Prep, i: usize) {

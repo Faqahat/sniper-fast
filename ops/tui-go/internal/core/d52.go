@@ -568,6 +568,7 @@ type D52Acc struct {
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
+	d83      *d83Acc           // dip83: PATH0's rtwin_contest records and dip83 fields (nil: none)
 	d81      *d81Acc           // dip81: LC1's lc1_* records (nil: none)
 	d82      *d82Acc           // dip82: KESTREL's kestrel_* records (nil: none)
 	d69      *d69Acc           // dip69: SCH's sch_* / presend_sch_* records, its lines and kind "sch" records (nil: none)
@@ -715,6 +716,9 @@ func decodeLoose(line []byte, v any) bool {
 
 // feed: every record line (cheap for the ones that are not ours).
 func (D *D52Acc) feed(ev, line []byte) {
+	if D != nil && D.d83Feed(ev, line) { // dip83 (d83.go): rtwin_contest (consumed); dip83 fields of plans / decisions / ledger modes (looked at)
+		return
+	}
 	if D != nil && D.d63Feed(ev, line) { // dip63 (d63.go): send_profiles, pf1_*; the profile fields of tries / fills / realized (looked at)
 		return
 	}
@@ -1591,6 +1595,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD78MC2())   // dip78
 	add(D.secD79())      // dip79
 	add(D.secD80())      // dip80
+	add(D.secD83())      // dip83
 	add(D.secD81())      // dip81
 	add(D.secD82())      // dip82
 	add(D.secBT())       // dip57

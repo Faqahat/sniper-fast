@@ -53,6 +53,9 @@ pub use lwr3ctl::rz_hook as lwr3_rz_hook;
 mod rtwinctl;
 #[path = "rtwin.rs"]
 mod rtwin;
+// dip83 (12-19): PATH0, the FpNM-style send path of the twin test and the LWR3 arm (hot keys only; every key absent = dip82c)
+#[path = "p0.rs"]
+mod p0;
 /// dip80 (--nonce-wallet FILE, the nonce tools for the twin test's wallet): the solana-keygen JSON keypair of a file only its owner can read
 /// dip82c: LC1's own wallet (main(): the start flags, the unlock, the hand-over to PsLive::start)
 pub use pslive::ps82c_lc1w::Src as Lc1Src;
@@ -3053,3 +3056,7 @@ mod dip77_lwr3_tests;
 #[cfg(test)]
 #[path = "dip80_rtwin_tests.rs"]
 mod dip80_rtwin_tests;
+// dip83 (12-19): PATH0 tests + the golden (dip83_tests.rs)
+#[cfg(test)]
+#[path = "dip83_tests.rs"]
+mod dip83_tests;

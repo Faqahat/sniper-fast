@@ -6910,6 +6910,10 @@ mod dip82_golden_tests;
 #[cfg(test)]
 #[path = "dip80_golden_tests.rs"]
 mod dip80_golden_tests;
+// dip83 (12-19): the PATH0 keys change no pre-send record (test only)
+#[cfg(test)]
+#[path = "dip83_golden_ps.rs"]
+mod dip83_golden_ps;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

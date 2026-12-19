@@ -102,13 +102,15 @@ pub struct Rtwin {
     /// the run's send path (the sells: sell_until_zero sends through the run's sell path)
     path: Option<Arc<send::Path>>,
     pub n: Counts,
+    /// dip83: each open pair's token tape (p0::Row), kept only once a PATH0 key was in the file (the rtwin_contest record); else empty
+    tapes: HashMap<u64, Vec<super::p0::Row>>,
 }
 
 impl Rtwin {
     pub fn new(can_send: bool, cap: u64, main_user: Pk, ctl: Option<String>) -> Rtwin {
         Rtwin { c: rc::RtCtl::new(can_send, cap, ctl), main_user, wal: None, load_for: None, loading: false, load_err: None, load_after: None, budget: None, budget_path: None, budget_err: None,
             pairs: BTreeMap::new(), by_sig: HashMap::new(), by_twin: HashMap::new(), next_id: 0, hour: VecDeque::new(), lane_last: HashMap::new(), bal_at: None,
-            bal_asked: false, bal: None, path: None, n: Counts::default() }
+            bal_asked: false, bal: None, path: None, n: Counts::default(), tapes: HashMap::new() }
     }
     #[inline]
     pub fn on(&self) -> bool { self.c.on() }
@@ -305,6 +307,8 @@ impl Rtwin {
         let Some(p) = self.pairs.values().find(|p| p.mint == *mint) else { return };
         if slot < p.trig.1 { return; }
         let own = self.wal.as_ref().is_some_and(|w| w.user == *user);
+        // dip83: the rows for the rtwin_contest record (only once a PATH0 key was in the file)
+        if self.c.p0.used { self.tapes.entry(p.id).or_default().push((slot, idx, buy, own, *user)); }
         log.w(serde_json::json!({"ev": "rtwin_tape", "pair": p.id, "mint": b58(mint), "sig": bs58::encode(sig).into_string(), "slot": slot, "idx": idx, "j": j,
             "user": b58(user), "buy": buy, "sol": sol, "tok": tok, "own": own, "t_rx": t_rx}));
     }
@@ -412,6 +416,8 @@ impl Rtwin {
                 b.sells += rec["round_trip"]["sells"].as_u64().unwrap_or(0);
                 b.landed += p.sides.iter().filter(|s| s.landed_ok()).count() as u64;
             }
+            // dip83: the CONTEST record (log only; only once a PATH0 key was in the file)
+            if let Some(tape) = self.tapes.remove(&pid) { log.w(contest_rec(&p, &tape, pnl)); } else if self.c.p0.used { log.w(contest_rec(&p, &[], pnl)); }
             let mut rec = rec;
             rec["budget"] = self.budget.as_ref().map(|b| b.json()).unwrap_or(serde_json::Value::Null);
             rec["cap"] = serde_json::json!({"loss_cap": self.c.k.loss_cap, "stop_pairs": self.c.k.stop_pairs});
@@ -426,6 +432,7 @@ impl Rtwin {
             if self.c.live() { out.extend(self.stop_check()); }
         }
         // a closed pair's signatures are kept a while (a late landing is still counted), bounded
+        if !self.tapes.is_empty() { let open: Vec<u64> = self.pairs.keys().copied().collect(); self.tapes.retain(|k, _| open.contains(k)); }
         if self.by_sig.len() > 4_096 { let open: Vec<u64> = self.pairs.keys().copied().collect(); self.by_sig.retain(|_, v| open.contains(&v.0)); }
         out
     }
@@ -614,6 +621,50 @@ pub fn build_pair(f: &fastfire::Fast, launch: &Launch, slot: u64, min_out: u64, 
     Ok([a, b])
 }
 
+/// dip83: the rtwin_contest record of a closed pair: per twin its landing, pos_after_trigger (same slot: block index - the trigger's) and the
+/// CONTEST between the trigger and its landing (p0::contest); the pair's round trip (P&L split contested / uncontested in dipmon)
+pub fn contest_rec(p: &Pair, tape: &[super::p0::Row], pnl: i64) -> serde_json::Value {
+    let ts = p.trig.1;
+    let side = |s: usize| {
+        let x = &p.sides[s];
+        let c = match x.land { Some((sl, i, _)) if p.trig.2 != u64::MAX => super::p0::contest(tape, (ts, p.trig.2), (sl, i)), _ => serde_json::Value::Null };
+        serde_json::json!({"side": side_name(s), "recipe": x.recipe.name, "result": match (x.land.is_some(), x.ok) { (true, Some(true)) => "landed", (true, _) => "landed_failed", _ => "unseen" },
+            "slots_after": x.land.map(|l| l.0 as i64 - ts as i64), "pos_after_trigger": x.land.and_then(|(sl, i, _)| i.filter(|_| sl == ts && p.trig.2 != u64::MAX).map(|i| i as i64 - p.trig.2 as i64)),
+            "deadline": x.deadline, "contest": c})
+    };
+    let a = side(0);
+    let b = side(1);
+    let contested = [&a, &b].iter().any(|x| x["contest"]["contested"].as_bool() == Some(true));
+    serde_json::json!({"ev": "rtwin_contest", "pair": p.id, "mint": b58(&p.mint), "cell": p.cell.s(), "trigger": {"slot": ts, "idx": if p.trig.2 == u64::MAX { None } else { Some(p.trig.2) }},
+        "client": p.client, "sides": [a, b], "contested": contested, "pnl": pnl, "tape_rows": tape.len(), "t": arbx::feeds::clock::now_ns()})
+}
+
+/// dip83: `build_pair` with each twin's OWN prepare slot (p0::prep_slot: its deadline) and min_out (cell X's B: the PATH0 keys); the same
+/// prepare as build_pair (build_pair itself is unchanged and stays every other cell's)
+#[allow(clippy::too_many_arguments)]
+pub fn build_pair_x(f: &fastfire::Fast, launch: &Launch, slots: [u64; 2], min_out: [u64; 2], size: u64, cr: [u64; 6], leases: [(Pk, [u8; 32]); 2], recipes: &[Recipe; 2],
+                    fans: [Vec<Arc<send::Path>>; 2], meta: &lat::Meta) -> std::result::Result<[fastfire::Prep; 2], String> {
+    let mut v = Vec::with_capacity(2);
+    for (i, fan) in fans.into_iter().enumerate() {
+        let r = &recipes[i];
+        let p = {
+            let _cu = cu_scope(Some(r.cu_price));
+            let _sp = sp_scope(Some(r.cu_limit), None);
+            f.prepare_nonce_route(launch, slots[i], min_out[i], cr, Some(size), leases[i], fan, meta.clone(), None)
+        };
+        v.push(p.map_err(|e| format!("twin {} ({}): {e:#}", side_name(i), r.name))?);
+    }
+    let b = v.pop().unwrap();
+    let a = v.pop().unwrap();
+    Ok([a, b])
+}
+/// dip83: B-path0's direct copy (the tipless tx on B's nonce, its deadline, its min_out) under B's recipe
+pub fn direct_tx(f: &fastfire::Fast, launch: &Launch, r: &Recipe, nonce: (Pk, [u8; 32]), size: u64, min_out: u64, deadline: Option<u64>) -> std::result::Result<(Vec<u8>, [u8; 64]), String> {
+    let _cu = cu_scope(Some(r.cu_price));
+    let _sp = sp_scope(Some(r.cu_limit), None);
+    f.p0_tipless(launch, nonce, size, min_out, deadline)
+}
+
 /// one ACCEPTED or gapped LWR3 pick (after LWR3's own decision): the plan, the gate, and in live the two twins
 pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &DipLog) {
     if !rt.c.on() { return; }
@@ -629,18 +680,31 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let next_client = lat::leader_of(a.slot + 1).map(|x| x.1).unwrap_or_default();
     let fan_a: Vec<Arc<send::Path>> = fan.into_iter().filter(|p| !k.drop.contains(&p.name)).collect();
     let r = rc::mix(t0 ^ (rt.next_id + 1).rotate_left(17) ^ u64::from_le_bytes(a.tx.sig[..8].try_into().unwrap()));
-    let cell = rc::cell_draw(r, k.cells);
+    // dip83: cell X only with "rtwin_cell_x" > 0 (0 / absent: cell_draw exactly)
+    let p0k = rt.c.p0.k.clone();
+    let cell = rc::cell_draw_x(r, k.cells, p0k.cell_x);
     let first = (rc::mix(r) & 1) as usize;
     let clients: Vec<&str> = [meta.client.as_str(), next_client.as_str()].into_iter().filter(|c| !c.is_empty()).collect();
     let recipes = rc::recipes(cell, &k, &clients);
     let lookup = |n: &str| ALL_PATHS.get().and_then(|p| p.index(n).map(|i| p.list[i].clone()));
-    let (extra, skipped) = if cell == Cell::L { rt.extras(&clients, &lookup, &fan_a) } else { (Vec::new(), Vec::new()) };
-    let fan_b: Vec<Arc<send::Path>> = fan_a.iter().cloned().chain(extra.iter().cloned()).collect();
+    let (extra, mut skipped) = if cell == Cell::L { rt.extras(&clients, &lookup, &fan_a) } else { (Vec::new(), Vec::new()) };
+    let mut fan_b: Vec<Arc<send::Path>> = fan_a.iter().cloned().chain(extra.iter().cloned()).collect();
     let (quote, min_out) = rc::quote_min_out(k.size, pc.vsol, pc.vtok, pc.fbps, pc.cbps, k.slip);
+    // dip83 cell X: B-path0's lanes (the map for the trigger slot's leader client, else A's route), direct copy, min_out, prepare slot
+    let xc = cell == Cell::X;
+    let mut direct = false;
+    if xc {
+        fan_b = fan_a.clone();
+        if let Some((v, d, sk)) = super::p0::resolve(&p0k, &meta.client, &lookup) { fan_b = v; direct = d; skipped.extend(sk); }
+    }
+    let min_out_b = if xc { super::p0::min_out_of(p0k.slip_none, min_out) } else { min_out };
+    let run_n = SLOT_GUARD.get().map(|g| g.1);
+    let slot_b = if xc { super::p0::prep_slot(a.slot, p0k.dl, run_n) } else { a.slot };
     let g = rt.gate(pc.base.clone());
     let mut why = rc::gate_why(&g, &k);
     if why.is_none() && fan_a.is_empty() { why = Some("no_route"); }
     if why.is_none() && cell == Cell::L && extra.is_empty() { why = Some("no_extra_lane"); }
+    if why.is_none() && xc && fan_b.is_empty() { why = Some("no_map_lane"); }
     rt.n.planned += 1;
     let would = why.is_none();
     if let Some(w) = why { *rt.n.gated.entry(w).or_default() += 1; }
@@ -659,9 +723,14 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let mut plan = serde_json::json!({"ev": "rtwin_plan", "pair": if would && rt.c.live() { Some(pid) } else { None }, "lwr3_id": pc.lwr3_id, "mint": b58(&pc.mint), "mode": rt.c.mode.s(),
         "trigger": {"sig": cx.sig, "slot": a.slot, "idx": cx.idx, "t_rx": a.t_rx, "user": b58(&pc.trig_user), "sol": pc.trig_sol},
         "cell": cell.s(), "written_first": side_name(first), "recipes": [recipes[0].json(), recipes[1].json()],
-        "lanes": {"A": names(&fan_a), "B": names(if cell == Cell::L { &fan_b } else { &fan_a })}, "skipped_lanes": skipped.iter().map(|(l, w)| serde_json::json!([l, w])).collect::<Vec<_>>(),
+        "lanes": {"A": names(&fan_a), "B": names(if cell == Cell::L || xc { &fan_b } else { &fan_a })}, "skipped_lanes": skipped.iter().map(|(l, w)| serde_json::json!([l, w])).collect::<Vec<_>>(),
         "leader": meta.leader, "client": meta.client, "next_client": next_client, "route": meta.route, "size": k.size, "quote": quote, "min_out": min_out,
         "would_fire": would, "why_not": why, "shred_shadow": shadow, "t": arbx::feeds::clock::now_ns()});
+    // dip83: cell X's PATH0 plan (only in cell X)
+    if xc {
+        plan["dip83"] = serde_json::json!({"keys": p0k.json(&super::p0::RT), "min_out_b": min_out_b, "prep_slot_b": slot_b, "deadline_b": run_n.map(|n| slot_b + n),
+            "direct_b": direct, "parallel_b": p0k.par, "map_client": meta.client});
+    }
     if !(would && rt.c.live()) { log.w(plan); return; }
     // ---- LIVE: the two twins
     let (Some(env), Some(launch), Some(w)) = (cx.env, pc.launch.clone(), rt.wal.as_ref()) else { plan["why_not"] = "run_not_live".into(); plan["pair"] = serde_json::Value::Null; log.w(plan); return };
@@ -673,8 +742,10 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
         plan["why_not"] = "no_nonce".into(); plan["pair"] = serde_json::Value::Null; log.w(plan); return;
     };
     let cr = [a.t_rx, a.t_decoded, t0, t0, t0, t0];
-    let fans = [fan_a.clone(), if cell == Cell::L { fan_b.clone() } else { fan_a.clone() }];
-    let mut preps = match build_pair(f, &launch, a.slot, min_out, k.size, cr, [(l1.key, l1.value), (l2.key, l2.value)], &recipes, fans, &meta) {
+    let fans = [fan_a.clone(), if cell == Cell::L || xc { fan_b.clone() } else { fan_a.clone() }];
+    let built = if xc { build_pair_x(f, &launch, [a.slot, slot_b], [min_out, min_out_b], k.size, cr, [(l1.key, l1.value), (l2.key, l2.value)], &recipes, fans, &meta) }
+                else { build_pair(f, &launch, a.slot, min_out, k.size, cr, [(l1.key, l1.value), (l2.key, l2.value)], &recipes, fans, &meta) };
+    let mut preps = match built {
         Ok(p) => p,
         Err(e) => {
             w.pool.give_back(&l1); w.pool.give_back(&l2);
@@ -686,7 +757,32 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     // the writes: back to back from this thread, the coin flip's order
     let order = if first == 0 { [0usize, 1] } else { [1, 0] };
     let mut recs: [Option<(fastfire::FireRec, u64)>; 2] = [None, None];
-    for &i in &order { let r = f.fire(&mut preps[i]); recs[i] = Some((r, arbx::feeds::clock::now_ns())); }
+    // dip83 cell X: B's direct copy (built before either write), then B written by fire_par (rtwin_parallel_writes) or fire
+    let dtx = if xc && direct { Some(direct_tx(f, &launch, &recipes[1], (l2.key, l2.value), k.size, min_out_b, preps[1].deadline)) } else { None };
+    let mut dvar: Option<Var> = None;
+    let mut derr: Option<String> = None;
+    let mut dtx = dtx;
+    for &i in &order {
+        if xc && i == 1 {
+            let mut dw = None;
+            match dtx.take() {
+                Some(Ok((raw, s))) => {
+                    let t = arbx::fast::mono_ns();
+                    let sig58 = bs58::encode(&s).into_string();
+                    let st = super::p0::send_direct(raw, sig58.clone(), "rtwin", pid);
+                    dw = Some((t, arbx::fast::mono_ns(), st));
+                    if st == "spawned" { dvar = Some(Var { sig: sig58, sig_b: s, tip: 0, tip_acct: None, paths: vec![super::p0::DIRECT.to_string()] }); }
+                }
+                Some(Err(e)) => derr = Some(e),
+                None => {}
+            }
+            let mut r = if p0k.par { f.fire_par(&mut preps[i]) } else { f.fire(&mut preps[i]) };
+            if let Some((t, t1, st)) = dw { r.w.insert(0, (super::p0::DIRECT.to_string(), "quic", t, t1, st)); }
+            recs[i] = Some((r, arbx::feeds::clock::now_ns()));
+        } else {
+            let r = f.fire(&mut preps[i]); recs[i] = Some((r, arbx::feeds::clock::now_ns()));
+        }
+    }
     // ---- after the writes
     w.pool.fired(&l1, preps[0].deadline);
     w.pool.fired(&l2, preps[1].deadline);
@@ -702,14 +798,22 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let mut sides: Vec<Side> = Vec::with_capacity(2);
     for (i, p) in preps.iter().enumerate() {
         let (rec, t_fire) = recs[i].take().unwrap();
-        let vars: Vec<Var> = p.variants().into_iter().map(|(sig, sig_b, tip, tip_acct, paths)| Var { sig, sig_b, tip, tip_acct, paths }).collect();
+        let mut vars: Vec<Var> = p.variants().into_iter().map(|(sig, sig_b, tip, tip_acct, paths)| Var { sig, sig_b, tip, tip_acct, paths }).collect();
+        // dip83: B-path0's direct copy is one more variant of B (same nonce: at most one of them lands)
+        if xc && i == 1 { if let Some(v) = dvar.take() { vars.push(v); } }
         let tid = pid * 2 + i as u64;
         let writes = serde_json::json!(rec.w.iter().map(|(n, k, a0, a1, st)| serde_json::json!({"path": n, "kind": k, "t0": a0, "t1": a1, "st": st})).collect::<Vec<_>>());
         let nonce = p.nonce.as_ref().map(|n| n.acct).unwrap_or_default();
-        log.w(serde_json::json!({"ev": "rtwin_fire", "pair": pid, "side": side_name(i), "twin_id": tid, "cell": cell.s(), "recipe": recipes[i].json(), "written_first": first == i,
+        let mut fj = serde_json::json!({"ev": "rtwin_fire", "pair": pid, "side": side_name(i), "twin_id": tid, "cell": cell.s(), "recipe": recipes[i].json(), "written_first": first == i,
             "mint": b58(&pc.mint), "wallet": b58(&user), "nonce": b58(&nonce), "deadline": p.deadline, "bytes": p.raw.len(), "sig": p.meta.sig, "tag": p.id,
             "lanes": p.fan.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), "variants": vars.iter().map(var_json).collect::<Vec<_>>(), "writes": writes, "t_fire": t_fire,
-            "decision_us": (t_fire as i64 - a.t_rx as i64) as f64 / 1e3, "min_out": min_out, "size": k.size, "t": arbx::feeds::clock::now_ns()}));
+            "decision_us": (t_fire as i64 - a.t_rx as i64) as f64 / 1e3, "min_out": min_out, "size": k.size, "t": arbx::feeds::clock::now_ns()});
+        // dip83: B-path0's fire (cell X's twin B only)
+        if xc && i == 1 {
+            fj["dip83"] = serde_json::json!({"min_out": min_out_b, "prep_slot": slot_b, "trigger_slot": a.slot, "parallel": p0k.par, "direct": direct, "direct_err": derr.clone(),
+                "keys": p0k.json(&super::p0::RT)});
+        }
+        log.w(fj);
         // the timing record: the feeds' first sightings, PoH / block clocks, every lane's answer (--log-route-headers)
         pend.push(Pend { kind: "rtwin", mint: b58(&pc.mint), buy_sig: p.meta.sig.clone(), dump_sig_b: a.tx.sig, buy_sig_b: p.sig, t_dump_rx: a.t_rx, t_fire,
             due: Instant::now() + Duration::from_secs(3), more: vars.iter().skip(1).map(|v| v.sig_b).collect(), via: "", win: win.clone(), tag: if speed16::route_on() { p.id } else { 0 } });

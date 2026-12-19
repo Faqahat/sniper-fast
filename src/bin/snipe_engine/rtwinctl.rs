@@ -121,11 +121,12 @@ impl Mode {
 
 /// the cell of a pair: L = A vs B-lanes, F = A vs B-fee, P = A vs A (placebo)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Cell { L, F, P }
+/// dip83: X = A vs B-path0 (A's recipe under every PATH0 key set: p0.rs); drawn only with "rtwin_cell_x" > 0
+pub enum Cell { L, F, P, X }
 impl Cell {
-    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P" } }
+    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P", Cell::X => "X" } }
     /// twin B's recipe in this cell
-    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A" } }
+    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A", Cell::X => "B-path0" } }
 }
 
 /// splitmix64 (the cell draw's and the coin flip's mixer)
@@ -141,6 +142,13 @@ pub fn cell_draw(r: u64, w: [u32; 3]) -> Cell {
     if sum == 0 { return Cell::P; }
     let x = r % sum;
     if x < w[0] as u64 { Cell::L } else if x < (w[0] + w[1]) as u64 { Cell::F } else { Cell::P }
+}
+/// dip83: the draw with cell X's weight `x` beside [L, F, P]: x = 0 -> cell_draw exactly (dip82c); else r mod (sum + x) past L / F / P's
+/// shares falls in X's
+pub fn cell_draw_x(r: u64, w: [u32; 3], x: u32) -> Cell {
+    if x == 0 { return cell_draw(r, w); }
+    let sum: u64 = w.iter().map(|&v| v as u64).sum();
+    if r % (sum + x as u64) >= sum { Cell::X } else { cell_draw(r % (sum + x as u64), w) }
 }
 /// a CU price (micro-lamports / CU) whose total fee (5,000 + limit x price / 10^6) is `total` at CU limit `limit` (rounded down: never above)
 pub fn fee_price(total: u64, limit: u32) -> u64 { if limit == 0 { 0 } else { (total.saturating_sub(BASE_FEE) as u128 * 1_000_000 / limit as u128) as u64 } }
@@ -182,6 +190,8 @@ pub fn recipes(cell: Cell, k: &Keys, clients: &[&str]) -> [Recipe; 2] {
         Cell::L => Recipe { name: "B-lanes", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: b_lanes(&k.lanes, clients, &k.drop) },
         Cell::F => Recipe { name: "B-fee", cu_limit: k.cu_limit, cu_price: fee_price(k.fee_total, k.cu_limit), extra: Vec::new() },
         Cell::P => a.clone(),
+        // dip83: B-path0 = A's CU limit / price; its lanes, deadline, min_out and writes are the PATH0 keys' (rtwin.rs)
+        Cell::X => Recipe { name: "B-path0", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new() },
     };
     [a, b]
 }
@@ -317,11 +327,13 @@ pub struct RtCtl {
     pub ctl_changes: u64, pub ctl_errors: u64,
     pub ctl: Option<(String, Option<std::time::SystemTime>, std::time::Instant)>,
     pub hist: VecDeque<String>,
+    /// dip83: the PATH0 keys of the twin test (p0.rs: "rtwin_deadline_slack" .. "rtwin_contest"; every one absent = dip82c)
+    pub p0: super::p0::P0Ctl,
 }
 impl RtCtl {
     pub fn new(can_send: bool, cap: u64, ctl: Option<String>) -> RtCtl {
         RtCtl { can_send, cap, mode: Mode::Off, held: false, first_done: false, k: Keys::defaults(cap), used: false, latch: None, trips: 0, ctl_changes: 0, ctl_errors: 0,
-            ctl: ctl.map(|p| (p, None, std::time::Instant::now())), hist: VecDeque::new() }
+            ctl: ctl.map(|p| (p, None, std::time::Instant::now())), hist: VecDeque::new(), p0: super::p0::P0Ctl::new(&super::p0::RT) }
     }
     #[inline]
     pub fn on(&self) -> bool { self.mode != Mode::Off }
@@ -434,8 +446,12 @@ impl RtCtl {
         if let Some(c) = self.ctl.as_mut() { c.2 = std::time::Instant::now(); }
         if !(force || mt != mt0) { return Vec::new(); }
         if let Some(c) = self.ctl.as_mut() { c.1 = mt; }
-        let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, self.cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", self.cap), Err(e) => Err(e.to_string()) };
-        self.apply(got, &path)
+        // dip83: the file's bytes once (the same parse as before), then the PATH0 keys from the same bytes (silent while none is there)
+        let bytes = match std::fs::read(&path) { Ok(b) => Ok(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(b"{}".to_vec()), Err(e) => Err(e.to_string()) };
+        let got = match &bytes { Ok(b) => ctl_parse(b, self.cap), Err(e) => Err(e.clone()) };
+        let mut out = self.apply(got, &path);
+        if let Ok(b) = &bytes { out.extend(self.p0.apply_bytes(b, &path).into_iter().map(|(rec, line)| Out { rec, line, alert: None })); }
+        out
     }
 }
 

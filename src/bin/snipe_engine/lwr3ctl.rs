@@ -175,6 +175,9 @@ pub struct Lwr3 {
     /// the tap was turned on (the feed's per-tx extras); txs taken / missing their extras
     pub tap: bool, pub tx_taken: u64, pub tx_missing: u64,
     pub trigs: Vec<lwr3::Trig>,
+    /// dip83: the PATH0 keys "lwr3_deadline_slack" / "lwr3_ps_deadline_slack" / "lwr3_slip_mode" / "lwr3_lane_map" / "lwr3_parallel_writes"
+    /// (p0.rs; every one absent = dip82c: nothing read, recorded or changed)
+    pub p0: super::p0::P0Ctl,
 }
 
 impl Lwr3 {
@@ -184,7 +187,7 @@ impl Lwr3 {
             p_not_landed: 0, p_impossible: 0, p_pos: Vec::new(), p_next: 0, skips: BTreeMap::new(), ctl_changes: 0, ctl_errors: 0, ctl: ctl.map(|p| (p, None, Instant::now())),
             model: None, model_at: None, model_err: None, wal_at: None, wal_loading: false, wal_rx: Arc::new(std::sync::Mutex::new(None)), wal_err: None, wal_meta: None,
             book: lwr3::Book::new(), launches: HashMap::new(), next_id: LW_ID_BASE, hist: VecDeque::new(), lat: VecDeque::new(), lat_max: 0, tap: false, tx_taken: 0, tx_missing: 0,
-            trigs: Vec::new() }
+            trigs: Vec::new(), p0: super::p0::P0Ctl::new(&super::p0::LW) }
     }
     #[inline]
     pub fn on(&self) -> bool { self.mode != Mode::Off }
@@ -325,8 +328,11 @@ impl Lwr3 {
         let mut out = pre;
         if force || mt != mt0 {
             if let Some(c) = self.ctl.as_mut() { c.1 = mt; }
-            let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, self.cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", self.cap), Err(e) => Err(e.to_string()) };
+            // dip83: the file's bytes once (the same parse as before), then the PATH0 keys from the same bytes (silent while none is there)
+            let bytes = match std::fs::read(&path) { Ok(b) => Ok(b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(b"{}".to_vec()), Err(e) => Err(e.to_string()) };
+            let got = match &bytes { Ok(b) => ctl_parse(b, self.cap), Err(e) => Err(e.clone()) };
             out.extend(self.apply(got, &path));
+            if let Ok(b) = &bytes { out.extend(self.p0.apply_bytes(b, &path).into_iter().map(|(rec, line)| Out { rec, line, alert: None })); }
         }
         if self.on() { out.extend(self.files()); }
         out
@@ -455,6 +461,8 @@ impl Lwr3 {
             "feat_score_ns": {"p50_p99": self.lat_q(), "max": self.lat_max}, "tap": {"on": self.tap, "taken": self.tx_taken, "missing": self.tx_missing},
             "model": self.model.as_ref().map(|m| m.meta.clone()), "model_err": self.model_err, "wallets": self.wal_meta, "wallets_err": self.wal_err,
             "ledger": l.map(|l| serde_json::json!({"day": l.day, "rolls": l.rolls, "rolled_events": l.rolled_events, "late": l.late, "own": l.own.len(), "wallets": l.map.len()}))}))
+            // dip83: the PATH0 part only once a PATH0 key was in the file
+            .map(|mut j| { if let Some(p) = self.p0.run_json() { j["dip83"] = p; } j })
     }
 }
 
@@ -522,6 +530,9 @@ fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut
     let (fan, meta) = lat::buy_paths(cx.path, ALSO_PATH.get(), Some(cx.a.slot));
     let size = l.k.size;
     let mo = min_out(l.probe(), size, tr.vsol, tr.vtok, tr.fbps, tr.cbps, l.k.guard);
+    // dip83: "lwr3_slip_mode": "none" = min_out 1 on a LIVE buy (a probe keeps u64::MAX); absent = today's
+    let mo = if l.live() && l.p0.k.slip_none { super::p0::min_out_of(true, mo) } else { mo };
+    let p0_send = l.p0.k.send_on();
     let launch = cx.toks.get(&mint).and_then(|tk| tk.launch.clone()).or_else(|| l.launches.get(&mint).cloned());
     let lw_inflight = open.values().filter(|p| p.lr1.is_some_and(|x| is_lw(x.id) && !x.probe) && p.land.is_none()).count() as u64;
     let chk = Chk { verdict: (!tr.accepted).then_some("gap"), taken: false,
@@ -542,18 +553,23 @@ fn on_pick(l: &mut Lwr3, tr: &lwr3::Trig, cx: &super::lr1ctl::TrigCx, open: &mut
         let rq = FireReq { a: cx.a, idx: cx.idx, mint, launch, sig: cx.sig, min_out: mo, spend: size, fan: fan.clone(), meta: meta.clone(), keys: cx.toks.get(&mint).and_then(|tk| tk.keys),
             lat: [cx.t_loop, t_d0.saturating_sub(tr.ns), t_d0], score: tr.score.unwrap_or(f64::NAN), vsol: tr.vsol, vtok: tr.vtok, dev: false, reg: false, lr1: Some(lp),
             line: FireLine::Lwr3 { score: tr.score.unwrap_or(f64::NAN), sol: tr.sol, age: tr.age, probe }, twin: None };
-        match fire_exec(env, rq, open, pend) {
+        // dip83: a PATH0 send key set -> p0::fire_exec_p0 (NEW; it hands back to fire_exec when it cannot apply); absent = fire_exec as today
+        match if p0_send { super::p0::fire_exec_p0(env, rq, open, pend, &l.p0.k) } else { fire_exec(env, rq, open, pend) } {
             Ok(_) => { if probe { l.p_sent += 1; sent = Some("probe"); } else { l.sent += 1; sent = Some("live"); } }
             Err(()) => { fire_err = true; l.skip("prepare_failed"); super::lr1ctl::note_drop(tid); }
         }
     }
     let now = arbx::feeds::clock::now_ns();
-    log.w(serde_json::json!({"ev": "lwr3_decision", "id": tid, "mint": b58(&mint), "sig": cx.sig, "slot": cx.a.slot, "idx": cx.idx, "j": tr.j, "t": cx.a.t_rx, "user": b58(&tr.user),
+    let p0_na = if p0_send && sent.is_some() { super::p0::take_not_applied(tid) } else { None };
+    let mut dec = serde_json::json!({"ev": "lwr3_decision", "id": tid, "mint": b58(&mint), "sig": cx.sig, "slot": cx.a.slot, "idx": cx.idx, "j": tr.j, "t": cx.a.t_rx, "user": b58(&tr.user),
         "sol": tr.sol, "qa": tr.qa, "vsol": tr.vsol, "vtok": tr.vtok, "age": tr.age, "ntr": tr.ntr, "score": tr.score, "theta": l.k.rule.theta, "accepted": tr.accepted,
         "mode": l.mode.s(), "would_fire": would, "why_not": if fire_err { Some("prepare_failed") } else { why }, "sent": sent, "size": size,
         "min_out": if l.mode.sends() || l.mode == Mode::Log { Some(mo) } else { None }, "leader": meta.leader, "client": meta.client, "route": meta.route,
         "feat_score_us": tr.ns as f64 / 1e3, "dec_us": (now as i64 - cx.a.t_rx as i64) as f64 / 1e3, "model": l.model.as_ref().map(|m| m.id.clone()),
-        "wallets": l.book.led.as_ref().map(|w| w.id.clone()), "ledger_day": l.book.led.as_ref().map(|w| w.day), "x": tr.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()}));
+        "wallets": l.book.led.as_ref().map(|w| w.id.clone()), "ledger_day": l.book.led.as_ref().map(|w| w.day), "x": tr.x.iter().map(|v| f32v(*v)).collect::<Vec<_>>()});
+    // dip83: the PATH0 keys this decision ran under (only while one is set)
+    if p0_send { dec["dip83"] = serde_json::json!({"keys": l.p0.k.json(&super::p0::LW), "applied": sent.is_some() && p0_na.is_none(), "not_applied": p0_na}); }
+    log.w(dec);
     // dip80: the reactive twin test on this pick (its own wallet, gate and records; nothing while it is off). The trading wallet's state on
     // the token (a position LWR3 just opened, a pre-send arm's) keeps the twins off it
     if rt.on() {
