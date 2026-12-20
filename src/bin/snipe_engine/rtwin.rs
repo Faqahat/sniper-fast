@@ -106,7 +106,9 @@ pub struct Rtwin {
 
 impl Rtwin {
     pub fn new(can_send: bool, cap: u64, main_user: Pk, ctl: Option<String>) -> Rtwin {
-        Rtwin { c: rc::RtCtl::new(can_send, cap, ctl), main_user, wal: None, load_for: None, loading: false, load_err: None, load_after: None, budget: None, budget_path: None, budget_err: None,
+        let mut c = rc::RtCtl::new(can_send, cap, ctl);
+        if let Some(f) = tip_floor_of_routes() { c.tip_floor = f; }
+        Rtwin { c, main_user, wal: None, load_for: None, loading: false, load_err: None, load_after: None, budget: None, budget_path: None, budget_err: None,
             pairs: BTreeMap::new(), by_sig: HashMap::new(), by_twin: HashMap::new(), next_id: 0, hour: VecDeque::new(), lane_last: HashMap::new(), bal_at: None,
             bal_asked: false, bal: None, path: None, n: Counts::default() }
     }
@@ -432,11 +434,12 @@ impl Rtwin {
 
     // ---- one LWR3 pick ---------------------------------------------------------------------------------------------------------------
     /// the gate's input from the engine (the caller computes the token / run parts as LWR3's live checks do)
-    pub fn gate(&mut self, base: Gate) -> Gate {
+    /// dip85: this pair's worst case by its cell (cell T: the tip keys' tips; every other cell: Keys::pair_worst as before)
+    pub fn gate(&mut self, base: Gate, cell: Cell) -> Gate {
         let now = arbx::feeds::clock::now_ns();
         let w = self.wal.as_ref();
         Gate { ready: self.ready(), nonces_ready: w.map_or(0, |w| w.pool.counts().0), open_pairs: self.open_pairs(), hour_n: rc::hour_count(&mut self.hour, now),
-            pairs: self.budget.as_ref().map_or(0, |b| b.pairs), spent: self.spent(), reserved: self.reserved(), pair_worst: self.c.k.pair_worst(),
+            pairs: self.budget.as_ref().map_or(0, |b| b.pairs), spent: self.spent(), reserved: self.reserved(), pair_worst: self.c.k.pair_worst_for(cell),
             bal_drop: self.budget.as_ref().map_or(0, |b| b.bal_drop()), bal: self.bal, live: self.c.live(), ..base }
     }
     /// the test lanes B-lanes adds for these clients: (kept, left out with why), by the lanes built in this run (`lookup`)
@@ -603,6 +606,8 @@ pub fn build_pair(f: &fastfire::Fast, launch: &Launch, slot: u64, min_out: u64, 
         let p = {
             let _cu = cu_scope(Some(r.cu_price));
             let _sp = sp_scope(Some(r.cu_limit), None);
+            // dip85: cell T's tip on every tipped copy (None: each lane's own, as before)
+            let _tt = twin_tip_scope(r.tip);
             f.prepare_nonce_route(launch, slot, min_out, cr, Some(size), leases[i], fan, meta.clone(), None)
         };
         v.push(p.map_err(|e| format!("twin {} ({}): {e:#}", side_name(i), r.name))?);
@@ -627,7 +632,7 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let next_client = lat::leader_of(a.slot + 1).map(|x| x.1).unwrap_or_default();
     let fan_a: Vec<Arc<send::Path>> = fan.into_iter().filter(|p| !k.drop.contains(&p.name)).collect();
     let r = rc::mix(t0 ^ (rt.next_id + 1).rotate_left(17) ^ u64::from_le_bytes(a.tx.sig[..8].try_into().unwrap()));
-    let cell = rc::cell_draw(r, k.cells);
+    let cell = rc::cell_draw4(r, k.cells, k.cell_t);
     let first = (rc::mix(r) & 1) as usize;
     let clients: Vec<&str> = [meta.client.as_str(), next_client.as_str()].into_iter().filter(|c| !c.is_empty()).collect();
     let recipes = rc::recipes(cell, &k, &clients);
@@ -635,7 +640,7 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     let (extra, skipped) = if cell == Cell::L { rt.extras(&clients, &lookup, &fan_a) } else { (Vec::new(), Vec::new()) };
     let fan_b: Vec<Arc<send::Path>> = fan_a.iter().cloned().chain(extra.iter().cloned()).collect();
     let (quote, min_out) = rc::quote_min_out(k.size, pc.vsol, pc.vtok, pc.fbps, pc.cbps, k.slip);
-    let g = rt.gate(pc.base.clone());
+    let g = rt.gate(pc.base.clone(), cell);
     let mut why = rc::gate_why(&g, &k);
     if why.is_none() && fan_a.is_empty() { why = Some("no_route"); }
     if why.is_none() && cell == Cell::L && extra.is_empty() { why = Some("no_extra_lane"); }
@@ -733,7 +738,7 @@ pub(super) fn on_pick(rt: &mut Rtwin, pc: PickCx, pend: &mut Vec<Pend>, log: &Di
     eprintln!("  RTWIN FIRE {} pair {pid} cell {} ({} first) | A {} | B {} {} | leader {} ({}) | min_out {} ({:.0}% under the quote)", b58(&pc.mint), cell.s(), side_name(first),
         s0.fan.join("+"), recipes[1].name, b.fan.join("+"), &meta.leader[..8.min(meta.leader.len())], meta.client, min_out, k.slip * 100.0);
     rt.add_pair(Pair { id: pid, lwr3_id: pc.lwr3_id, mint: pc.mint, launch, cell, first, trig: (cx.sig.to_string(), a.slot, cx.idx, a.t_rx), leader: meta.leader.clone(),
-        client: meta.client.clone(), next_client, size: k.size, quote, min_out, worst: k.pair_worst(), t_fire: t0, fired_at: Instant::now(), sides: [s0, b],
+        client: meta.client.clone(), next_client, size: k.size, quote, min_out, worst: k.pair_worst_for(cell), t_fire: t0, fired_at: Instant::now(), sides: [s0, b],
         sell_inflight: false, sells: Vec::new(), sell_sol: 0, sell_fee: 0, sold_at: None, unsold: false, shadow, bal_before: rt.bal, skipped });
     if preps.iter().any(|p| p.nonce.is_some()) && f.verify_on() { for p in preps { tokio::spawn(async move { f.trace_prep(&p) }); } }
 }
@@ -744,10 +749,11 @@ impl Rtwin {
         if !self.c.used { return String::new(); }
         let n = &self.n;
         let b = self.budget.as_ref();
-        format!(" | RTWIN {}{}{}: picks {} fired {} (L/F/P {}/{}/{}) open {} closed {} | A landed {} failed {} unseen {} | B landed {} failed {} unseen {} | spill A {} B {} | first A {} B {} | spend {:+.4}/{:.2} SOL pairs {}/{} bal {}{}{}{}",
+        format!(" | RTWIN {}{}{}: picks {} fired {} (L/F/P {}/{}/{}{}) open {} closed {} | A landed {} failed {} unseen {} | B landed {} failed {} unseen {} | spill A {} B {} | first A {} B {} | spend {:+.4}/{:.2} SOL pairs {}/{} bal {}{}{}{}",
             self.c.mode.s().to_uppercase(), if self.c.held && !self.c.live() { " (live HELD)" } else { "" },
             if self.c.live() && !self.ready() { " (waiting: wallet / nonces / budget / FAST / slot guard)" } else { "" },
-            n.picks, n.fired, n.cells.get("L").unwrap_or(&0), n.cells.get("F").unwrap_or(&0), n.cells.get("P").unwrap_or(&0), self.pairs.len(), n.closed,
+            n.picks, n.fired, n.cells.get("L").unwrap_or(&0), n.cells.get("F").unwrap_or(&0), n.cells.get("P").unwrap_or(&0),
+            if self.c.k.cell_t > 0 || n.cells.contains_key("T") { format!(" T {}", n.cells.get("T").unwrap_or(&0)) } else { String::new() }, self.pairs.len(), n.closed,
             n.side[0][0], n.side[0][1], n.side[0][2], n.side[1][0], n.side[1][1], n.side[1][2], n.spill[0], n.spill[1], n.a_first, n.b_first,
             self.spent() as f64 / 1e9, self.c.k.loss_cap as f64 / 1e9, b.map_or(0, |b| b.pairs), self.c.k.stop_pairs, self.bal.map_or("-".into(), |x| format!("{:.4}", x as f64 / 1e9)),
             self.c.latch.map(|l| format!(" | STOPPED: {l}")).unwrap_or_default(),
@@ -758,7 +764,7 @@ impl Rtwin {
     pub fn json(&self) -> Option<serde_json::Value> {
         let n = &self.n;
         self.c.used.then(|| serde_json::json!({"mode": self.c.mode.s(), "held": self.c.held, "latch": self.c.latch, "trips": self.c.trips,
-            "keys": serde_json::Value::Object(self.c.state().into_iter().map(|(k, v)| (k.to_string(), v)).collect()), "ready": self.ready(),
+            "keys": serde_json::Value::Object(rc::state_public(self.c.mode, &self.c.k).into_iter().map(|(k, v)| (k.to_string(), v)).collect()), "ready": self.ready(),
             "wallet": self.wal.as_ref().map(|w| b58(&w.user)), "wallet_file": self.wal.as_ref().map(|w| w.wal.clone()), "nonce_file": self.wal.as_ref().map(|w| w.nonces.clone()),
             "nonces": self.wal.as_ref().map(|w| w.pool.line()), "bal": self.bal,
             "budget": self.budget.as_ref().map(|b| b.json()), "errors": {"wallet": self.load_err, "budget": self.budget_err},
@@ -768,6 +774,13 @@ impl Rtwin {
             "first": {"A": n.a_first, "B": n.b_first, "same_slot": n.same_slot}, "lanes": {"sent": n.lane_sent, "landed": n.lane_landed, "skipped": n.lane_skips},
             "unsold": n.unsold, "prepare_failed": n.prep_failed, "ctl_changes": self.c.ctl_changes, "ctl_errors": self.c.ctl_errors, "hist": self.c.hist}))
     }
+}
+
+/// dip85: the largest kind minimum tip of the run's route lanes that carry a tip (the lowest rtwin_tip_a / _b a lane accepts); None: no
+/// FAST path / no tipped lane (RtCtl keeps TIP_FLOOR_DEF)
+pub fn tip_floor_of_routes() -> Option<u64> {
+    let f = fastfire::get()?;
+    f.route_fans().iter().flatten().filter(|p| p.tip_lamports_cfg() > 0).map(|p| p.kind.min_tip()).max()
 }
 
 /// dip80: the main loop's outputs of the test (records, lines, a stop's Telegram alert)
