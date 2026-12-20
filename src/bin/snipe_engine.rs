@@ -2778,6 +2778,18 @@ fn sp_scope(cu_limit: Option<u32>, tips: Option<Vec<(String, u64)>>) -> SpScope 
     was
 }
 
+// dip85: the twin test's TIP cell: ONE tip for every TIPPED copy of a nonce prepare made inside a `twin_tip_scope` (each copy at least
+// its lane kind's minimum; untipped copies stay untipped). Set and cleared around one synchronous prepare on the event loop's thread
+// (rtwin::build_pair only); None = every lane's own tip, exactly as before dip85. Its templates are keyed by the tip already (ntemplate).
+thread_local! { static TWIN_TIP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
+/// the twin tip in force on this thread (None: every lane's own)
+fn twin_tip() -> Option<u64> { TWIN_TIP.with(|c| c.get()) }
+#[must_use]
+struct TwinTipScope(Option<u64>);
+impl Drop for TwinTipScope { fn drop(&mut self) { TWIN_TIP.with(|c| c.set(self.0)); } }
+/// dip85: `t` is every tipped copy's tip on this thread until the guard drops (None: nothing changes)
+fn twin_tip_scope(t: Option<u64>) -> TwinTipScope { let was = twin_tip(); if t.is_some() { TWIN_TIP.with(|x| x.set(t)); } TwinTipScope(was) }
+
 /// `build_buy_spend` with the C1 limit given (None: dip15's list; the tests build both)
 fn build_buy_spend_ll(user: Pk, launch: &Launch, nonce: Option<(Pk, Pk)>, spend: u64, min_out: u64, ll: Option<u32>) -> (Vec<build::Ix>, u64) {
     let plan = BuyPlan {
@@ -6969,7 +6981,7 @@ mod fastfire {
 
         /// every fan the routes can give: each route class alone and followed by any other class (buy_paths unions the
         /// next leader's class); without routes, the one buy_paths fan
-        fn route_fans(&self) -> Vec<Vec<Arc<send::Path>>> {
+        pub(crate) fn route_fans(&self) -> Vec<Vec<Arc<send::Path>>> {
             let mut fans: Vec<Vec<Arc<send::Path>>> = Vec::new();
             if let Some(r) = lat::ROUTES.get() {
                 let keys: Vec<&String> = r.keys().collect();
@@ -7218,7 +7230,12 @@ mod fastfire {
             let spend = spend.unwrap_or_else(Self::default_spend);
             if fan.is_empty() { bail!("no send path to fan out to"); }
             let fpi: Vec<usize> = fan.iter().map(|p| self.fps.iter().position(|f| f.path.name == p.name).unwrap_or(usize::MAX)).collect();
-            let info: Vec<(Option<(Pk, u64)>, &[Pk])> = fan.iter().map(|p| (p.tip(0), p.tip_accounts())).collect();
+            // dip85: inside a twin_tip_scope every tipped copy's tip = the twin tip (at least its kind's minimum); none: each lane's own
+            let tt = super::twin_tip();
+            let info: Vec<(Option<(Pk, u64)>, &[Pk])> = fan.iter().map(|p| {
+                let t = p.tip(0);
+                (match (tt, t) { (Some(x), Some((a, l))) if l > 0 => Some((a, x.max(p.kind.min_tip()))), _ => t }, p.tip_accounts())
+            }).collect();
             let mut groups = tip_groups(&info);
             // the variants in the order of their first write (stable: fan order within a pass)
             let order = self.write_order(&fpi);

@@ -3048,3 +3048,10 @@ mod dip77_lwr3_tests;
 #[cfg(test)]
 #[path = "dip80_rtwin_tests.rs"]
 mod dip80_rtwin_tests;
+// dip85 (12-20): the twin test's TIP cell (T: A vs B-tip); its golden (no tip key / no T = dip82b's twin-test outputs byte for byte)
+#[cfg(test)]
+#[path = "dip85_twintip_tests.rs"]
+mod dip85_twintip_tests;
+#[cfg(test)]
+#[path = "dip85_golden_tests.rs"]
+mod dip85_golden_tests;

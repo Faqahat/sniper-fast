@@ -7,6 +7,8 @@
 //   L (lanes)   twin A = today's reactive recipe; twin B = A + the extra lanes of the leader's client (rtwin_lanes)
 //   F (fee)     twin A; twin B = A's lanes with the priority fee set as a TOTAL (rtwin_fee_total: the CU price = (total - 5,000) / CU limit)
 //   P (placebo) both twins A
+//   T (tip)     dip85: twin A (its tipped copies at rtwin_tip_a when set, else each lane's own tip); twin B = A's EXACT lanes, CU limit and CU
+//               price, every TIPPED copy's tip = rtwin_tip_b (untipped copies stay untipped). Only the tips differ between A and B in cell T
 // A = the run's per-client route (--route-by-client) minus rtwin_drop (helius-swqos: its regional Sender refuses every send since 15 Dec), v0,
 // CU limit rtwin_cu_limit at CU price rtwin_cu_price, the run's loaded-data limit, every lane's own tip (never raised; one variant per tip
 // family: only the landed copy pays). min_out = the quote x (1 - rtwin_slippage) (a real slippage limit: the twins must SUCCEED).
@@ -23,7 +25,12 @@
 //              its nonce accounts (2 READY) and the budget file are loaded (the status line says "waiting" until then)
 //   "rtwin_size": SOL (0, 0.05] and <= --max-sol; absent 0.01 (each twin)
 //   "rtwin_slippage": 0.01..0.5; absent 0.15 (min_out = quote x (1 - x))
-//   "rtwin_cells": {"L": w, "F": w, "P": w}  integers 0..1000, sum > 0; absent 70 / 15 / 15
+//   "rtwin_cells": {"L": w, "F": w, "P": w, "T": w}  integers 0..1000, sum > 0; absent 70 / 15 / 15 (T absent = 0). dip85: a T weight > 0
+//              needs rtwin_tip_b (else the cells change is REFUSED: the old cells stay)
+//   "rtwin_tip_a": lamports (dip85) cell T's twin A tip on every tipped copy; absent = each lane's own tip. "rtwin_tip_b": lamports (dip85)
+//              cell T's twin B tip on every tipped copy (needed by a T weight > 0). Each: an integer <= 20000000 (0.02 SOL) and >= the
+//              largest kind minimum tip of the run's route lanes (RtCtl::tip_floor; a lower value is REFUSED: the old value stays). Neither
+//              key and no T weight = dip82b byte for byte (records, lines, run_end)
 //   "rtwin_lanes": {"<clientId>": ["<[[send]] lane>", ..], .., "other": [..]}   B-lanes' extra lanes per leader client (the leader book's
 //              clientId; "other" = any client not named); 1..16 clients, 0..8 lanes each; a "-ps" lane (the live pre-send lanes: their rate
 //              counters) is refused. Absent = the spec's table (rtwinctl::default_lanes) on the test's own "-tt" lanes
@@ -70,8 +77,19 @@ pub const K_EXIT: &str = "rtwin_exit";
 pub const K_WAL: &str = "rtwin_wallet";
 pub const K_NONCES: &str = "rtwin_nonces";
 pub const K_BUDGET: &str = "rtwin_budget";
+/// dip85: the tip cell's tips (lamports)
+pub const K_TIPA: &str = "rtwin_tip_a";
+pub const K_TIPB: &str = "rtwin_tip_b";
 pub const KEYS: [&str; 20] = [K_MODE, K_SIZE, K_SLIP, K_CELLS, K_LANES, K_DROP, K_CUL, K_CUP, K_FEE, K_HOUR, K_STOP, K_LOSS, K_OPEN, K_GAP, K_YIELD, K_YROOM, K_EXIT,
     K_WAL, K_NONCES, K_BUDGET];
+/// dip85: the tip cell's keys (a control file with one of them counts as using the test, as KEYS)
+pub const KEYS85: [&str; 2] = [K_TIPA, K_TIPB];
+/// dip85: the highest rtwin_tip_a / rtwin_tip_b (0.02 SOL)
+pub const TIP_HI: u64 = 20_000_000;
+/// dip85: the tip floor until the engine reads its route lanes (the largest kind minimum of any lane kind: 0.001 SOL)
+pub const TIP_FLOOR_DEF: u64 = 1_000_000;
+/// the largest tip a variant can carry without a tip key (sendprof::TIP_MAX): the worst case's tip per twin
+pub const TIP_WORST: u64 = 10_000_000;
 
 pub const SIZE_DEF: u64 = 10_000_000;
 pub const SIZE_MAX: u64 = 50_000_000;
@@ -119,13 +137,13 @@ impl Mode {
     pub fn parse(s: &str) -> Option<Mode> { match s { "off" => Some(Mode::Off), "log" => Some(Mode::Log), "live" => Some(Mode::Live), _ => None } }
 }
 
-/// the cell of a pair: L = A vs B-lanes, F = A vs B-fee, P = A vs A (placebo)
+/// the cell of a pair: L = A vs B-lanes, F = A vs B-fee, P = A vs A (placebo), T = A vs B-tip (dip85)
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Cell { L, F, P }
+pub enum Cell { L, F, P, T }
 impl Cell {
-    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P" } }
+    pub fn s(self) -> &'static str { match self { Cell::L => "L", Cell::F => "F", Cell::P => "P", Cell::T => "T" } }
     /// twin B's recipe in this cell
-    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A" } }
+    pub fn b(self) -> &'static str { match self { Cell::L => "B-lanes", Cell::F => "B-fee", Cell::P => "A", Cell::T => "B-tip" } }
 }
 
 /// splitmix64 (the cell draw's and the coin flip's mixer)
@@ -141,6 +159,12 @@ pub fn cell_draw(r: u64, w: [u32; 3]) -> Cell {
     if sum == 0 { return Cell::P; }
     let x = r % sum;
     if x < w[0] as u64 { Cell::L } else if x < (w[0] + w[1]) as u64 { Cell::F } else { Cell::P }
+}
+/// dip85: `cell_draw` with the T weight `t` (the last share): t = 0 is cell_draw exactly
+pub fn cell_draw4(r: u64, w: [u32; 3], t: u32) -> Cell {
+    if t == 0 { return cell_draw(r, w); }
+    let sum: u64 = w.iter().map(|&x| x as u64).sum::<u64>() + t as u64;
+    if r % sum >= sum - t as u64 { Cell::T } else { cell_draw(r % sum, w) }
 }
 /// a CU price (micro-lamports / CU) whose total fee (5,000 + limit x price / 10^6) is `total` at CU limit `limit` (rounded down: never above)
 pub fn fee_price(total: u64, limit: u32) -> u64 { if limit == 0 { 0 } else { (total.saturating_sub(BASE_FEE) as u128 * 1_000_000 / limit as u128) as u64 } }
@@ -166,22 +190,28 @@ pub fn b_lanes(table: &BTreeMap<String, Vec<String>>, clients: &[&str], drop: &[
     v
 }
 
-/// one twin's recipe: its name, its CU limit / price, the extra lanes it adds to A's route
+/// one twin's recipe: its name, its CU limit / price, the extra lanes it adds to A's route; dip85: `tip` = every tipped copy's tip (None:
+/// each lane's own, as before)
 #[derive(Clone, Debug, PartialEq)]
-pub struct Recipe { pub name: &'static str, pub cu_limit: u32, pub cu_price: u64, pub extra: Vec<String> }
+pub struct Recipe { pub name: &'static str, pub cu_limit: u32, pub cu_price: u64, pub extra: Vec<String>, pub tip: Option<u64> }
 impl Recipe {
     pub fn total_fee(&self) -> u64 { total_fee(self.cu_limit, self.cu_price) }
+    /// the record's recipe ("tip" only when set: no tip = dip82b's object)
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"recipe": self.name, "cu_limit": self.cu_limit, "cu_price": self.cu_price, "total_fee": self.total_fee(), "extra_lanes": self.extra})
+        let mut j = serde_json::json!({"recipe": self.name, "cu_limit": self.cu_limit, "cu_price": self.cu_price, "total_fee": self.total_fee(), "extra_lanes": self.extra});
+        if let Some(t) = self.tip { j["tip"] = t.into(); }
+        j
     }
 }
 /// the two recipes of a cell: [A, B] (P: [A, A]); `clients`: the trigger slot's leader client and the next slot's
 pub fn recipes(cell: Cell, k: &Keys, clients: &[&str]) -> [Recipe; 2] {
-    let a = Recipe { name: "A", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new() };
+    let mut a = Recipe { name: "A", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new(), tip: None };
     let b = match cell {
-        Cell::L => Recipe { name: "B-lanes", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: b_lanes(&k.lanes, clients, &k.drop) },
-        Cell::F => Recipe { name: "B-fee", cu_limit: k.cu_limit, cu_price: fee_price(k.fee_total, k.cu_limit), extra: Vec::new() },
+        Cell::L => Recipe { name: "B-lanes", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: b_lanes(&k.lanes, clients, &k.drop), tip: None },
+        Cell::F => Recipe { name: "B-fee", cu_limit: k.cu_limit, cu_price: fee_price(k.fee_total, k.cu_limit), extra: Vec::new(), tip: None },
         Cell::P => a.clone(),
+        // dip85: A's lanes, CU limit and price; only the tipped copies' tip differs (A's: rtwin_tip_a when set)
+        Cell::T => { a.tip = k.tip_a; Recipe { name: "B-tip", cu_limit: k.cu_limit, cu_price: k.cu_price, extra: Vec::new(), tip: k.tip_b } }
     };
     [a, b]
 }
@@ -191,22 +221,30 @@ pub struct Keys {
     pub size: u64, pub slip: f64, pub cells: [u32; 3], pub lanes: BTreeMap<String, Vec<String>>, pub drop: Vec<String>, pub cu_limit: u32, pub cu_price: u64,
     pub fee_total: u64, pub max_hour: u32, pub stop_pairs: u64, pub loss_cap: u64, pub max_open: u32, pub lane_gap_ms: u64, pub yld: BTreeMap<String, String>,
     pub yield_room: u32, pub exit: u64, pub wallet: String, pub nonces: String, pub budget: String,
+    /// dip85: cell T's weight and its tips (lamports; None: absent)
+    pub cell_t: u32, pub tip_a: Option<u64>, pub tip_b: Option<u64>,
 }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { size: SIZE_DEF.min(cap), slip: SLIP_DEF, cells: CELLS_DEF, lanes: default_lanes(), drop: vec!["helius-swqos".into()], cu_limit: CUL_DEF, cu_price: CUP_DEF,
             fee_total: FEE_DEF, max_hour: HOUR_DEF, stop_pairs: STOP_DEF, loss_cap: LOSS_DEF, max_open: OPEN_DEF, lane_gap_ms: GAP_DEF, yld: default_yield(),
-            yield_room: YROOM_DEF, exit: EXIT_DEF, wallet: WAL_DEF.into(), nonces: NONCES_DEF.into(), budget: BUDGET_DEF.into() }
+            yield_room: YROOM_DEF, exit: EXIT_DEF, wallet: WAL_DEF.into(), nonces: NONCES_DEF.into(), budget: BUDGET_DEF.into(), cell_t: 0, tip_a: None, tip_b: None }
     }
     /// the most one pair can cost (lamports): two twins, each its whole size lost + the larger recipe's total fee + the largest tip a variant
     /// can carry (0.01 SOL: sendprof::TIP_MAX) — the hard stop's reservation per open pair
-    pub fn pair_worst(&self) -> u64 { 2 * (self.size + total_fee(self.cu_limit, self.cu_price.max(fee_price(self.fee_total, self.cu_limit))) + 10_000_000) }
+    pub fn pair_worst(&self) -> u64 { 2 * (self.size + total_fee(self.cu_limit, self.cu_price.max(fee_price(self.fee_total, self.cu_limit))) + TIP_WORST) }
+    /// dip85: the worst case of a pair in `cell`: cell T = both sizes + both fees + A's tip (rtwin_tip_a, else TIP_WORST) + B's (rtwin_tip_b);
+    /// every other cell = pair_worst exactly
+    pub fn pair_worst_for(&self, cell: Cell) -> u64 {
+        if cell != Cell::T { return self.pair_worst(); }
+        2 * (self.size + total_fee(self.cu_limit, self.cu_price.max(fee_price(self.fee_total, self.cu_limit)))) + self.tip_a.unwrap_or(TIP_WORST) + self.tip_b.unwrap_or(TIP_WORST)
+    }
 }
 fn sol(l: u64) -> f64 { l as f64 / 1e9 }
 
 #[derive(Debug, PartialEq)]
 pub struct Ctl {
-    pub mode: Kv<Mode>, pub size: Kv<u64>, pub slip: Kv<f64>, pub cells: Kv<[u32; 3]>, pub lanes: Kv<BTreeMap<String, Vec<String>>>, pub drop: Kv<Vec<String>>,
+    pub mode: Kv<Mode>, pub size: Kv<u64>, pub slip: Kv<f64>, pub cells: Kv<[u32; 3]>, pub cell_t: Kv<u32>, pub tipa: Kv<u64>, pub tipb: Kv<u64>, pub lanes: Kv<BTreeMap<String, Vec<String>>>, pub drop: Kv<Vec<String>>,
     pub cul: Kv<u32>, pub cup: Kv<u64>, pub fee: Kv<u64>, pub hour: Kv<u32>, pub stop: Kv<u64>, pub loss: Kv<u64>, pub open: Kv<u32>, pub gap: Kv<u64>,
     pub yld: Kv<BTreeMap<String, String>>, pub yroom: Kv<u32>, pub exit: Kv<u64>, pub wal: Kv<String>, pub nonces: Kv<String>, pub budget: Kv<String>,
     pub errs: Vec<(&'static str, String)>, pub any: bool,
@@ -222,11 +260,12 @@ fn path_of(x: &serde_json::Value) -> Option<String> { x.as_str().map(str::trim).
 fn lane_name(x: &serde_json::Value) -> Option<String> {
     x.as_str().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 32 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')).map(String::from)
 }
-fn cells_of(x: &serde_json::Value) -> Option<[u32; 3]> {
+/// dip85: [L, F, P, T] ("T" absent = 0)
+fn cells_of(x: &serde_json::Value) -> Option<[u32; 4]> {
     let o = x.as_object()?;
-    if o.keys().any(|k| !matches!(k.as_str(), "L" | "F" | "P")) { return None; }
+    if o.keys().any(|k| !matches!(k.as_str(), "L" | "F" | "P" | "T")) { return None; }
     let w = |k: &str| match o.get(k) { None => Some(0u32), Some(v) => v.as_u64().filter(|n| *n <= 1000).map(|n| n as u32) };
-    let c = [w("L")?, w("F")?, w("P")?];
+    let c = [w("L")?, w("F")?, w("P")?, w("T")?];
     (c.iter().sum::<u32>() > 0).then_some(c)
 }
 fn lanes_of(x: &serde_json::Value) -> Option<BTreeMap<String, Vec<String>>> {
@@ -270,11 +309,14 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let mut e = Vec::new();
     let hi = SIZE_MAX.min(cap);
     let size_want = format!("SOL, above 0 and <= {}{}", hi as f64 / 1e9, if hi < SIZE_MAX { " = --max-sol" } else { "" });
-    let c = Ctl {
-        mode: kv(o, K_MODE, &mut e, "off | log | live", |x| x.as_str().and_then(Mode::parse)),
-        size: kv(o, K_SIZE, &mut e, &size_want, |x| x.as_f64().filter(|f| f.is_finite() && *f > 0.0).map(|f| (f * 1e9).round()).filter(|l| *l >= 1.0 && *l <= hi as f64).map(|l| l as u64)),
-        slip: kv(o, K_SLIP, &mut e, "a share, 0.01..0.5", |x| num_in(x, 0.01, 0.5)),
-        cells: kv(o, K_CELLS, &mut e, "{\"L\": w, \"F\": w, \"P\": w}, integers 0..1000, sum above 0", cells_of),
+    // the parse order (and so the order of the REFUSED records) is dip82b's; dip85's tip keys come last
+    let mode = kv(o, K_MODE, &mut e, "off | log | live", |x| x.as_str().and_then(Mode::parse));
+    let size = kv(o, K_SIZE, &mut e, &size_want, |x| x.as_f64().filter(|f| f.is_finite() && *f > 0.0).map(|f| (f * 1e9).round()).filter(|l| *l >= 1.0 && *l <= hi as f64).map(|l| l as u64));
+    let slip = kv(o, K_SLIP, &mut e, "a share, 0.01..0.5", |x| num_in(x, 0.01, 0.5));
+    let cells4 = kv(o, K_CELLS, &mut e, "{\"L\": w, \"F\": w, \"P\": w}, integers 0..1000, sum above 0", cells_of);
+    let (cells, cell_t) = match cells4 { Kv::Absent => (Kv::Absent, Kv::Absent), Kv::Bad => (Kv::Bad, Kv::Bad), Kv::Val(c) => (Kv::Val([c[0], c[1], c[2]]), Kv::Val(c[3])) };
+    let mut c = Ctl {
+        mode, size, slip, cells, cell_t, tipa: Kv::Absent, tipb: Kv::Absent,
         lanes: kv(o, K_LANES, &mut e, "{\"<clientId>\": [\"<lane>\", ..]}: 1..16 clients, 0..8 lane names each, never a \"-ps\" lane (the live pre-send lanes)", lanes_of),
         drop: kv(o, K_DROP, &mut e, "[\"<lane>\", ..]: 0..8 lane names", drop_of),
         cul: kv(o, K_CUL, &mut e, "an integer 20000..400000", |x| int_in(x, 20_000, 400_000).map(|n| n as u32)),
@@ -291,21 +333,31 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         wal: kv(o, K_WAL, &mut e, "a file path", path_of),
         nonces: kv(o, K_NONCES, &mut e, "a file path", path_of),
         budget: kv(o, K_BUDGET, &mut e, "a file path", path_of),
-        errs: Vec::new(), any: KEYS.iter().any(|k| get(o, k).is_some()),
+        errs: Vec::new(), any: KEYS.iter().chain(KEYS85.iter()).any(|k| get(o, k).is_some()),
     };
+    let tip_want = format!("lamports, an integer 0..{TIP_HI} (and at least the route lanes' largest kind minimum tip)");
+    c.tipa = kv(o, K_TIPA, &mut e, &tip_want, |x| int_in(x, 0, TIP_HI));
+    c.tipb = kv(o, K_TIPB, &mut e, &tip_want, |x| int_in(x, 0, TIP_HI));
     Ok(Ctl { errs: e, ..c })
 }
 
 #[derive(Debug, Clone)]
 pub struct Out { pub rec: serde_json::Value, pub line: String, pub alert: Option<(&'static str, String)> }
 
-/// the keys' state (the mode is the caller's)
+/// the keys' state (the mode is the caller's). dip85: "T" in the cells only when its weight is > 0; the two tip keys LAST (null when absent:
+/// `state_public` leaves a null tip key out, so the run_end object is dip82b's without them)
 pub fn state_of(mode: Mode, k: &Keys) -> Vec<(&'static str, serde_json::Value)> {
-    vec![(K_MODE, mode.s().into()), (K_SIZE, sol(k.size).into()), (K_SLIP, k.slip.into()), (K_CELLS, serde_json::json!({"L": k.cells[0], "F": k.cells[1], "P": k.cells[2]})),
+    let mut cells = serde_json::json!({"L": k.cells[0], "F": k.cells[1], "P": k.cells[2]});
+    if k.cell_t > 0 { cells["T"] = k.cell_t.into(); }
+    vec![(K_MODE, mode.s().into()), (K_SIZE, sol(k.size).into()), (K_SLIP, k.slip.into()), (K_CELLS, cells),
         (K_LANES, serde_json::json!(k.lanes)), (K_DROP, serde_json::json!(k.drop)), (K_CUL, k.cu_limit.into()), (K_CUP, k.cu_price.into()), (K_FEE, k.fee_total.into()),
         (K_HOUR, k.max_hour.into()), (K_STOP, k.stop_pairs.into()), (K_LOSS, sol(k.loss_cap).into()), (K_OPEN, k.max_open.into()), (K_GAP, k.lane_gap_ms.into()),
         (K_YIELD, serde_json::json!(k.yld)), (K_YROOM, k.yield_room.into()), (K_EXIT, k.exit.into()), (K_WAL, k.wallet.clone().into()), (K_NONCES, k.nonces.clone().into()),
-        (K_BUDGET, k.budget.clone().into())]
+        (K_BUDGET, k.budget.clone().into()), (K_TIPA, serde_json::json!(k.tip_a)), (K_TIPB, serde_json::json!(k.tip_b))]
+}
+/// dip85: `state_of` without an absent (null) tip key (the run_end's "keys": dip82b's object while neither tip key is set)
+pub fn state_public(mode: Mode, k: &Keys) -> Vec<(&'static str, serde_json::Value)> {
+    state_of(mode, k).into_iter().filter(|(n, v)| !((*n == K_TIPA || *n == K_TIPB) && v.is_null())).collect()
 }
 
 /// the control half of the test: the mode (held / refused as the other arms), the keys, the stop latch. Nothing of it acts while no
@@ -316,12 +368,14 @@ pub struct RtCtl {
     pub latch: Option<&'static str>, pub trips: u64,
     pub ctl_changes: u64, pub ctl_errors: u64,
     pub ctl: Option<(String, Option<std::time::SystemTime>, std::time::Instant)>,
+    /// dip85: the lowest rtwin_tip_a / rtwin_tip_b accepted (the largest kind minimum tip of the run's route lanes; the engine sets it)
+    pub tip_floor: u64,
     pub hist: VecDeque<String>,
 }
 impl RtCtl {
     pub fn new(can_send: bool, cap: u64, ctl: Option<String>) -> RtCtl {
         RtCtl { can_send, cap, mode: Mode::Off, held: false, first_done: false, k: Keys::defaults(cap), used: false, latch: None, trips: 0, ctl_changes: 0, ctl_errors: 0,
-            ctl: ctl.map(|p| (p, None, std::time::Instant::now())), hist: VecDeque::new() }
+            ctl: ctl.map(|p| (p, None, std::time::Instant::now())), hist: VecDeque::new(), tip_floor: TIP_FLOOR_DEF }
     }
     #[inline]
     pub fn on(&self) -> bool { self.mode != Mode::Off }
@@ -372,7 +426,29 @@ impl RtCtl {
             loss_cap: pick(&c.loss, d.loss_cap, k.loss_cap), max_open: pick(&c.open, d.max_open, k.max_open), lane_gap_ms: pick(&c.gap, d.lane_gap_ms, k.lane_gap_ms),
             yld: pick(&c.yld, d.yld.clone(), k.yld.clone()), yield_room: pick(&c.yroom, d.yield_room, k.yield_room), exit: pick(&c.exit, d.exit, k.exit),
             wallet: pick(&c.wal, d.wallet.clone(), k.wallet.clone()), nonces: pick(&c.nonces, d.nonces.clone(), k.nonces.clone()), budget: pick(&c.budget, d.budget.clone(), k.budget.clone()),
+            cell_t: pick(&c.cell_t, d.cell_t, k.cell_t),
+            tip_a: match c.tipa { Kv::Absent => None, Kv::Val(x) => Some(x), Kv::Bad => k.tip_a },
+            tip_b: match c.tipb { Kv::Absent => None, Kv::Val(x) => Some(x), Kv::Bad => k.tip_b },
         };
+        // dip85: a tip under the route lanes' largest kind minimum would be refused by a lane's own check: REFUSED, the old value stays
+        for (key, new, old) in [(K_TIPA, &mut nk.tip_a, k.tip_a), (K_TIPB, &mut nk.tip_b, k.tip_b)] {
+            if let Some(t) = *new { if t < self.tip_floor {
+                let e = format!("\"{key}\": {t} is below {} lamports, the largest minimum tip of the route lanes' kinds", self.tip_floor);
+                self.ctl_errors += 1;
+                out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": key, "err": e, "path": path, "dip80": true, "t": now}),
+                    line: format!("  PRESEND LIVE LEDGER MODES dip80: \"{key}\" REFUSED ({e}): the old value stays"), alert: None });
+                *new = old;
+            } }
+        }
+        // dip85: a T weight needs rtwin_tip_b: REFUSED, the old cells stay (and, if those have a T weight, the old tip_b)
+        if nk.cell_t > 0 && nk.tip_b.is_none() {
+            let e = format!("cell T has weight {} but \"{K_TIPB}\" is not set", nk.cell_t);
+            self.ctl_errors += 1;
+            out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": K_CELLS, "err": e, "path": path, "dip80": true, "t": now}),
+                line: format!("  PRESEND LIVE LEDGER MODES dip80: \"{K_CELLS}\" REFUSED ({e}): the old cells stay"), alert: None });
+            nk.cells = k.cells; nk.cell_t = k.cell_t;
+            if nk.cell_t > 0 { nk.tip_b = k.tip_b; }
+        }
         // together: B-fee's CU price within the reactive ceiling; a fee total below A's would make B-fee CHEAPER than A (the test asks "more")
         let fp = fee_price(nk.fee_total, nk.cu_limit);
         let combo = if fp > PRICE_MAX { Some(format!("{K_FEE} {} at {K_CUL} {} = CU price {fp} > {PRICE_MAX}", nk.fee_total, nk.cu_limit)) }
@@ -395,8 +471,10 @@ impl RtCtl {
             out.push(Out { rec: serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip80": obj(&now_s), "was": {"dip80": obj(&was)}, "path": path, "t": now}),
                 line: format!("  PRESEND LIVE LEDGER MODES dip80: {what} ({path}){}", match (was_mode, self.mode) {
                     (a, b) if a == b => String::new(),
-                    (_, Mode::Live) => format!(" | RTWIN LIVE: every accepted LWR3 pick that passes the gate SENDS two {:.3} SOL twins from the test wallet (cells L/F/P {}/{}/{}, <= {} pairs/hour, stop-and-read at {} pairs, hard stop at -{:.2} SOL)",
-                        sol(self.k.size), self.k.cells[0], self.k.cells[1], self.k.cells[2], self.k.max_hour, self.k.stop_pairs, sol(self.k.loss_cap)),
+                    (_, Mode::Live) => format!(" | RTWIN LIVE: every accepted LWR3 pick that passes the gate SENDS two {:.3} SOL twins from the test wallet (cells L/F/P {}/{}/{}{}, <= {} pairs/hour, stop-and-read at {} pairs, hard stop at -{:.2} SOL)",
+                        sol(self.k.size), self.k.cells[0], self.k.cells[1], self.k.cells[2],
+                        if self.k.cell_t > 0 { format!(" T {} (tips A {} B {} lamports)", self.k.cell_t, self.k.tip_a.map_or("own".to_string(), |t| t.to_string()), self.k.tip_b.unwrap_or(0)) } else { String::new() },
+                        self.k.max_hour, self.k.stop_pairs, sol(self.k.loss_cap)),
                     (_, Mode::Log) => " | RTWIN LOG: the test wallet / nonces / budget file are loaded and checked; every accepted LWR3 pick is planned (rtwin_plan); nothing sent".to_string(),
                     (_, Mode::Off) => " | RTWIN OFF: nothing of the twin test runs (an open twin position finishes its sell)".to_string(),
                 }), alert: None });
