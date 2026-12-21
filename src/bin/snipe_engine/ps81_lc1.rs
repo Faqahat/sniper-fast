@@ -74,10 +74,12 @@ pub struct L1W { pub catch: bool, pub lo: u64, pub hi: u64, pub seq: u64 }
 pub struct Dyn { pub vsol: u64, pub vtok: u64, pub fr: f64, pub hold: u64, pub atas: Option<Arc<Vec<Pk>>>, pub own: Pk }
 /// the keys the sender reads
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct SKeys { pub sends: bool, pub even: bool, pub slot_ms: u64, pub lead_ms: u64, pub k: u32, pub cu_limit: u32, pub cu_price: u64, pub tip: u64, pub tps: u32, pub size: u64, pub max_vsol: u64, pub leader_min: u64, pub floor: bool, pub max_open: u64, pub program: Pk }
+pub struct SKeys { pub sends: bool, pub even: bool, pub slot_ms: u64, pub lead_ms: u64, pub k: u32, pub cu_limit: u32, pub cu_price: u64, pub tip: u64, pub tps: u32, pub size: u64, pub max_vsol: u64, pub leader_min: u64, pub floor: bool, pub max_open: u64, pub program: Pk,
+    /// dip87 "lc1_last_valid_next": a try aimed at T is valid through T + 1
+    pub lv_next: bool }
 impl SKeys {
     pub fn of(k: &Keys, mode: Mode) -> SKeys {
-        SKeys { sends: mode.sends(), even: k.even, slot_ms: k.slot_ms, lead_ms: k.lead_ms, k: k.k, cu_limit: k.cu_limit, cu_price: k.cu_price, tip: k.tip, tps: k.tps, size: k.size, max_vsol: k.max_vsol, leader_min: k.leader_min, floor: k.floor, max_open: k.max_open, program: k.program }
+        SKeys { sends: mode.sends(), even: k.even, slot_ms: k.slot_ms, lead_ms: k.lead_ms, k: k.k, cu_limit: k.cu_limit, cu_price: k.cu_price, tip: k.tip, tps: k.tps, size: k.size, max_vsol: k.max_vsol, leader_min: k.leader_min, floor: k.floor, max_open: k.max_open, program: k.program, lv_next: k.lv_next }
     }
 }
 impl Default for SKeys { fn default() -> SKeys { SKeys::of(&Keys::defaults(u64::MAX), Mode::Off) } }
@@ -326,7 +328,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let tip = c1::tip_of(k.tip, r.path.tip(0), sc.cfg.tip, r.path.kind.min_tip());
     let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skip("no_blockhash"); return false };
     if bh_age > Duration::from_secs(20) { skip("blockhash_old"); return false; }
-    let x = TryIn { program: k.program, user: sc.user, launch: &w.launch, own: d.own, watch: &watch, slot: tgt, t, b, spend: k.size, min_out: min_sig, cu_limit: k.cu_limit, cu_price: k.cu_price, tip, bh,
+    let x = TryIn { program: k.program, user: sc.user, launch: &w.launch, own: d.own, watch: &watch, slot: c1::last_valid(tgt, k.lv_next), t, b, spend: k.size, min_out: min_sig, cu_limit: k.cu_limit, cu_price: k.cu_price, tip, bh,
         loaded: speed16::loaded_limit().unwrap_or(wl::V1_LOADED_DEFAULT) };
     let (raw, roles, sig) = match build_try(&x, &sc.key) { Ok(v) => v, Err(e) => { skip("build_error"); warn_once(out, warned, "lc1_build", &e); return true; } };
     if let Err(e) = r.path.check(&raw) { skip("path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); return true; }
@@ -349,7 +351,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
         if l.catch { sh.lc1.csent.fetch_add(1, Ordering::Relaxed); } else { sh.lc1.sent.fetch_add(1, Ordering::Relaxed); }
     } else if l.catch { sh.lc1.cdry.fetch_add(1, Ordering::Relaxed); } else { sh.lc1.dry.fetch_add(1, Ordering::Relaxed); }
     let t2 = arbx::fast::mono_ns();
-    let lc1 = json!({"catch": l.catch, "win": [l.lo, l.hi], "target_slot": tgt, "send_slot": slot, "last_valid": tgt, "T": t, "B": b, "n_leaders": watch.len(), "max_vsol": k.max_vsol, "class": class, "format": "v1",
+    let lc1 = json!({"catch": l.catch, "win": [l.lo, l.hi], "target_slot": tgt, "send_slot": slot, "last_valid": c1::last_valid(tgt, k.lv_next), "T": t, "B": b, "n_leaders": watch.len(), "max_vsol": k.max_vsol, "class": class, "format": "v1",
         "send_off_ms": off_ns as f64 / 1e6, "stagger": if k.even { "even" } else { "off" }, "lead_ms": k.lead_ms, "slot_ms": slot_len as f64 / 1e6});
     // a live try: the regular attempt record (the paper / dipmon count real tries); a catch try: its lc1_try at its landing (a dry
     // run's catch try: here, it has no landing)
@@ -417,6 +419,8 @@ pub struct Cnt {
     pub last_on: VecDeque<bool>, pub warns: u64,
     pub fills: u64, pub wins: u64, pub realized: i64, pub rz_n: u64, pub behind: Vec<u64>, pub exits: BTreeMap<&'static str, u64>, pub closed: u64, pub unsold: u64, pub impossible: u64,
     pub lx_log: u64, pub lx_live: u64, pub superseded: u64, pub drops_said: u64,
+    /// dip87 "lc1_catch_keep": catch windows a take-over did not end (and the tries they had sent by then, by id)
+    pub kept: u64, pub kept_at: FxHashMap<u64, u32>,
 }
 pub struct Lc1 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
@@ -533,7 +537,7 @@ impl PsLive {
         let new = c1::keys_after(&c, &old, self.cfg.size_cap);
         if new != old {
             let (mut was, mut now) = (serde_json::Map::new(), serde_json::Map::new());
-            for k in c1::KEYS.iter() { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
+            for k in c1::KEYS.iter().chain(c1::KEYS87.iter()) { let (a, b) = (old.get(k), new.get(k)); if a != b { was.insert(k.to_string(), a); now.insert(k.to_string(), b); } }
             self.lc1.k = new;
             self.lc1.ctl_changes += 1;
             let l = format!("  PRESEND LIVE LEDGER MODES dip81: LC1 keys {} ({path})", now.iter().map(|(k, v)| format!("{k} {} -> {v}", was.get(k).cloned().unwrap_or_default())).collect::<Vec<_>>().join(", "));
@@ -902,7 +906,13 @@ impl PsLive {
         *self.lc1.n.win_ends.entry(why).or_default() += 1;
         if why == "superseded" { self.lc1.n.superseded += 1; }
         let sent = self.lc1.arms.get_mut(&mint).map(|a| { if a.wid == Some(id) { a.wid = None; a.no_send = Some(why); } a.sent.values().sum::<u32>() });
-        if why != "expired" { self.rec(json!({"ev": "lc1_window_end", "catch": true, "w": id, "mint": b58(&mint), "why": why, "sent": sent, "slot": self.sh.cur_slot(), "t": arbx::feeds::clock::now_ns()})); }
+        // dip87: a window kept past a take-over says so at its end (whatever the end), with the tries it sent after the take-over
+        let kept = self.lc1.n.kept_at.remove(&id);
+        if why != "expired" || kept.is_some() {
+            let mut r = json!({"ev": "lc1_window_end", "catch": true, "w": id, "mint": b58(&mint), "why": why, "sent": sent, "slot": self.sh.cur_slot(), "t": arbx::feeds::clock::now_ns()});
+            if let Some(k0) = kept { r["kept_after_supersede"] = true.into(); r["sent_after_keep"] = sent.map(|s| s.saturating_sub(k0)).into(); }
+            self.rec(r);
+        }
     }
     /// every LC1 sender window ends (the mode moved, a stop, the run's pause / kill switch)
     pub(super) fn lc1_end_windows(&mut self, why: &'static str) {
@@ -915,6 +925,16 @@ impl PsLive {
     pub(super) fn lc1_take_over(&mut self, mint: &Pk) {
         if self.lc1.cw.is_empty() && self.lc1.lw.is_empty() { return; }
         let Some(w) = self.lc1.arms.get(mint).and_then(|a| a.wid) else { return };
+        // dip87 "lc1_catch_keep": a CATCH window keeps sending (its tries cannot buy); counted once per window, journaled
+        if self.lc1.cw.contains_key(&w) && self.lc1.k.catch_keep && self.lc1.mode == Mode::Catch {
+            if !self.lc1.n.kept_at.contains_key(&w) {
+                let sent = self.lc1.arms.get(mint).map_or(0, |a| a.sent.values().sum::<u32>());
+                self.lc1.n.kept += 1;
+                self.lc1.n.kept_at.insert(w, sent);
+                self.rec(json!({"ev": "lc1_catch_kept", "w": w, "mint": b58(mint), "sent": sent, "armed_by": self.armed.get(mint).copied(), "slot": self.sh.cur_slot(), "t": arbx::feeds::clock::now_ns()}));
+            }
+            return;
+        }
         if self.lc1.cw.contains_key(&w) { self.lc1_catch_end(w, "superseded"); }
         else if self.armed.get(mint) == Some(&w) { self.lc1.n.superseded += 1; self.disarm(w, "superseded"); }
     }
@@ -1096,6 +1116,7 @@ impl PsLive {
         j["exits"] = json!(n.exits); j["closed"] = n.closed.into(); j["unsold"] = n.unsold.into(); j["fees"] = json!(sol(n.c_fee + n.l_fee));
         j["leader_exit"] = json!({"mode": k.leader_exit.s(), "log": n.lx_log, "live": n.lx_live});
         j["superseded"] = n.superseded.into(); j["impossible_fills"] = n.impossible.into();
+        if k.catch_keep || n.kept > 0 { j["kept_after_supersede"] = n.kept.into(); }
         j["budgets_left"] = json!({"catch_fee": left(k.catch_fee, n.c_fee), "catch_hours": (k.catch_hours - cs / 3600.0).max(0.0), "fills": k.max_fills.saturating_sub(n.fills),
             "loss": sol(k.loss_cap) + (n.realized.min(0) as f64 / 1e9), "fail_fee": left(k.fail_fee, n.l_fee), "hours": (k.max_hours - bs / 3600.0).max(0.0)});
         j["hours"] = json!({"catch": cs / 3600.0, "buy": bs / 3600.0});

@@ -1260,3 +1260,7 @@ fn dip81_lc1_registry_and_ata_job() {
     assert_eq!(pick(3, 1, |j| if j == 1 { Err("lc1_reserve_lane") } else { Ok(()) }), Ok(2));
     assert_eq!(pick(3, 0, |_| Err("lc1_reserve_global")), Err("lc1_reserve_global"));
 }
+
+// dip87: the two new LC1 keys (lc1_catch_keep, lc1_last_valid_next): a child of this module (its Ctx / helpers)
+#[path = "dip87_lc1_tests.rs"]
+mod dip87_lc1_tests;

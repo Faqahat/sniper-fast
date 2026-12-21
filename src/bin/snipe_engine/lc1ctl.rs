@@ -26,6 +26,12 @@
 //   size / exit: "lc1_size_sol" 0.49 | "lc1_exit_slots" 2 | "lc1_leader_exit" "off" | "log" | "live" (default log)
 //   budgets: catch "lc1_catch_fee_budget_sol" 0.85, "lc1_catch_max_hours" 6 | probe / live "lc1_max_fills" 60, "lc1_loss_cap_sol"
 //        1.0, "lc1_fail_fee_budget_sol" 2.6, "lc1_max_hours" 12, "lc1_stop_catch" 0.60
+//   dip87 (each absent / false = dip82b byte for byte: not in the records' key set while false):
+//        "lc1_catch_keep" false | true: in CATCH mode a T2 / RA / PD7 / wide / .. take-over does NOT end the catch window ("superseded");
+//             it keeps its tries to its own end (win_to / mode / budget), journaled lc1_catch_kept + lc1_window_end {kept_after_supersede}
+//             (catch tries cannot buy: no position / token-account clash). Probe / live windows are superseded as before
+//        "lc1_last_valid_next" false | true: every LC1 try aimed at target slot T is valid through T + 1 (the guard's last valid slot);
+//             the aim (T, the send times, the on-target statistics) and every price / size guard unchanged
 // =====================================================================================================================
 use super::ps55_mh1::Kv;
 use super::*;
@@ -42,6 +48,8 @@ pub const MAX_LEADERS: usize = arbx::wf1_live::MAX_N;
 pub const KEYS: [&str; 28] = ["lc1_hosts", "lc1_leaders", "lc1_guard_program", "lc1_min_dev_sol", "lc1_win_from", "lc1_win_to", "lc1_max_vsol", "lc1_max_open", "lc1_leader_min_sol", "lc1_k",
     "lc1_cu_limit", "lc1_cu_price", "lc1_tip_sol", "lc1_max_tries_per_s", "lc1_floor", "lc1_stagger", "lc1_slot_ms", "lc1_lead_ms", "lc1_size_sol", "lc1_exit_slots", "lc1_leader_exit", "lc1_catch_fee_budget_sol", "lc1_catch_max_hours",
     "lc1_max_fills", "lc1_loss_cap_sol", "lc1_fail_fee_budget_sol", "lc1_max_hours", "lc1_stop_catch"];
+/// dip87: the two new keys (bools, default false; in the records only while true)
+pub const KEYS87: [&str; 2] = ["lc1_catch_keep", "lc1_last_valid_next"];
 /// THE AUTO-STOPS' fixed counts (the spec's): the catch rate after this many armed leader events; the realized P&L after this many
 /// closed fills; the median trades-behind after this many fills, above this
 pub const STOP_EVENTS: u64 = 50;
@@ -78,6 +86,8 @@ pub struct Keys {
     pub catch_fee: u64, pub catch_hours: f64, pub max_fills: u64, pub loss_cap: u64, pub fail_fee: u64, pub max_hours: f64, pub stop_catch: f64,
     /// --max-sol (the per-buy cap): the size never exceeds it
     pub cap: u64,
+    /// dip87: "lc1_catch_keep", "lc1_last_valid_next"
+    pub catch_keep: bool, pub lv_next: bool,
 }
 fn sol_of(x: &Value, k: &str, lo: f64, hi: f64) -> std::result::Result<u64, String> {
     let f = x.as_f64().filter(|f| f.is_finite()).ok_or_else(|| format!("\"{k}\": {x} (a number, SOL)"))?;
@@ -90,7 +100,7 @@ impl Keys {
     pub fn defaults(cap: u64) -> Keys {
         Keys { hosts: HOSTS_DEF.into(), leaders: LEADERS_DEF.into(), program: arbx::tx::pk(PROGRAM_DEF), min_dev: 2_000_000_000, win_from: 3, win_to: 80, max_vsol: 70_000_000_000, max_open: 1,
             leader_min: 400_000_000, k: 3, cu_limit: 110_000, cu_price: 0, tip: 0, tps: 20, floor: true, even: true, slot_ms: 0, lead_ms: 80, size: 490_000_000u64.min(cap.max(10_000_000)), exit: 2, leader_exit: Lx::Log,
-            catch_fee: 850_000_000, catch_hours: 6.0, max_fills: 60, loss_cap: 1_000_000_000, fail_fee: 2_600_000_000, max_hours: 12.0, stop_catch: 0.60, cap }
+            catch_fee: 850_000_000, catch_hours: 6.0, max_fills: 60, loss_cap: 1_000_000_000, fail_fee: 2_600_000_000, max_hours: 12.0, stop_catch: 0.60, cap, catch_keep: false, lv_next: false }
     }
     /// one key's value as the records show it
     pub fn get(&self, k: &str) -> Value {
@@ -102,7 +112,8 @@ impl Keys {
             "lc1_stagger" => json!(if self.even { "even" } else { "off" }), "lc1_slot_ms" => json!(self.slot_ms), "lc1_lead_ms" => json!(self.lead_ms),
             "lc1_size_sol" => s(self.size), "lc1_exit_slots" => json!(self.exit), "lc1_leader_exit" => json!(self.leader_exit.s()), "lc1_catch_fee_budget_sol" => s(self.catch_fee),
             "lc1_catch_max_hours" => json!(self.catch_hours), "lc1_max_fills" => json!(self.max_fills), "lc1_loss_cap_sol" => s(self.loss_cap), "lc1_fail_fee_budget_sol" => s(self.fail_fee),
-            "lc1_max_hours" => json!(self.max_hours), "lc1_stop_catch" => json!(self.stop_catch), _ => Value::Null,
+            "lc1_max_hours" => json!(self.max_hours), "lc1_stop_catch" => json!(self.stop_catch),
+            "lc1_catch_keep" => json!(self.catch_keep), "lc1_last_valid_next" => json!(self.lv_next), _ => Value::Null,
         }
     }
     /// one key's value against its range: set, or the reason it is refused (nothing changes then)
@@ -148,11 +159,18 @@ impl Keys {
             "lc1_fail_fee_budget_sol" => self.fail_fee = sol_of(x, k, 0.001, 20.0)?,
             "lc1_max_hours" => self.max_hours = f_of(x, k, 0.01, 72.0)?,
             "lc1_stop_catch" => self.stop_catch = f_of(x, k, 0.0, 1.0)?,
+            "lc1_catch_keep" => self.catch_keep = x.as_bool().ok_or_else(|| format!("\"{k}\": {x} (true | false)"))?,
+            "lc1_last_valid_next" => self.lv_next = x.as_bool().ok_or_else(|| format!("\"{k}\": {x} (true | false)"))?,
             _ => return Err(format!("\"{k}\": unknown LC1 key")),
         }
         Ok(())
     }
-    pub fn json(&self) -> Value { Value::Object(KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect()) }
+    /// the records' key set: KEYS, then dip87's keys only while true (false = dip82b's records)
+    pub fn json(&self) -> Value {
+        let mut m: serde_json::Map<String, Value> = KEYS.iter().map(|k| (k.to_string(), self.get(k))).collect();
+        for k in KEYS87 { if self.get(k) == json!(true) { m.insert(k.to_string(), json!(true)); } }
+        Value::Object(m)
+    }
 }
 
 #[derive(Debug, PartialEq)]
@@ -170,7 +188,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         Some(x) => { c.any = true; match x.as_str().and_then(Mode::parse) { Some(m) => c.mode = Kv::Val(m), None => { c.mode = Kv::Bad; c.errs.push((K_MODE, format!("\"{K_MODE}\": {x} (off | log | catch | probe | live)"))); } } }
     }
     let mut scratch = Keys::defaults(cap);
-    for k in KEYS.iter() {
+    for k in KEYS.iter().chain(KEYS87.iter()) {
         match o.get(*k) {
             None | Some(Value::Null) => c.vals.push((k, Kv::Absent)),
             Some(x) => { c.any = true; match scratch.set(k, x) { Ok(()) => c.vals.push((k, Kv::Val(x.clone()))), Err(e) => { c.vals.push((k, Kv::Bad)); c.errs.push((k, e)); } } }
@@ -181,9 +199,13 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
         for v in c.vals.iter_mut().filter(|v| v.0 == "lc1_win_from" || v.0 == "lc1_win_to") { if matches!(v.1, Kv::Val(_)) { v.1 = Kv::Bad; } }
         c.errs.push(("lc1_win_to", format!("\"lc1_win_to\" {} is before \"lc1_win_from\" {}", scratch.win_to, scratch.win_from)));
     }
-    for k in o.keys().filter(|k| k.starts_with("lc1_") && !KEYS.contains(&k.as_str())) { c.any = true; c.errs.push(("lc1_?", format!("\"{k}\": unknown LC1 key"))); }
+    for k in o.keys().filter(|k| k.starts_with("lc1_") && !KEYS.contains(&k.as_str()) && !KEYS87.contains(&k.as_str())) { c.any = true; c.errs.push(("lc1_?", format!("\"{k}\": unknown LC1 key"))); }
     Ok(c)
 }
+
+/// dip87: the guard's last valid slot of a try aimed at target slot `tgt` ("lc1_last_valid_next": T + 1, else T)
+#[inline]
+pub fn last_valid(tgt: u64, next: bool) -> u64 { if next { tgt + 1 } else { tgt } }
 
 /// the keys in force after a parsed file: absent = the default, a bad value = the old one
 pub fn keys_after(c: &Ctl, old: &Keys, cap: u64) -> Keys {
