@@ -307,6 +307,10 @@ func (D *D52Acc) secD80() *D43Section {
 	}
 	l = "spend (fees + tips + buys - sells, the budget file's: across runs) " + SolS(spent) + " of the hard stop -" + capS + " SOL" + sep + "wallet balance drop " + SolS(drop) +
 		sep + "pairs " + IC(pairs) + " of the stop-and-read " + stopP + sep + "cells L/F/P " + D.d68Key("rtwin_cells", end, `{"L":70,"F":15,"P":15}`) + sep + "twin size " + D.d68Key("rtwin_size", end, "0.01") + " SOL"
+	// dipmon-go-87 (dip85's TIP cell T): its tips, only when a tip key is set (else the line is 74b's)
+	if ta, tb := D.d68Key("rtwin_tip_a", end, ""), D.d68Key("rtwin_tip_b", end, ""); (ta != "" && ta != "null") || (tb != "" && tb != "null") {
+		l += sep + "cell T tips A " + d87Dash(ta) + " / B " + d87Dash(tb) + " lamports"
+	}
 	if A.budgetErr != "" {
 		l += sep + "budget file REFUSED (" + A.budgetErr + ")"
 		s.Tones[len(s.Lines)] = "warn"
@@ -328,12 +332,12 @@ func (D *D52Acc) secD80() *D43Section {
 		s.Pre = append(s.Pre, len(s.Lines))
 		s.Lines = append(s.Lines, PadRight("  cell", 18)+PadLeft("pairs", 7)+PadLeft("A in/unseen", 13)+PadLeft("B in/unseen", 13)+PadLeft("B first", 13)+PadLeft("same slot", 11)+PadLeft("dropped", 9)+
 			PadLeft("spill A/B", 11)+PadLeft("round trip", 12))
-		for _, c := range []string{"L", "F", "P"} {
+		for _, c := range []string{"L", "F", "P", "T"} { // dipmon-go-87: dip85's cell T (none: the table is 74b's)
 			C := A.cells[c]
 			if C == nil {
 				continue
 			}
-			name := map[string]string{"L": "  L (B-lanes)", "F": "  F (B-fee)", "P": "  P (placebo)"}[c]
+			name := map[string]string{"L": "  L (B-lanes)", "F": "  F (B-fee)", "P": "  P (placebo)", "T": "  T (B-tip)"}[c]
 			in := func(i int) string {
 				return IC(C.res[i]["landed"]+C.res[i]["landed_failed"]) + "/" + IC(C.res[i]["unseen"])
 			}
@@ -384,5 +388,14 @@ func (D *D52Acc) secD80() *D43Section {
 	J.Set("mode", mode).Set("held", held).Set("stop", stop).Set("spent", spent).Set("pairs", pairs).Set("balance_drop", drop).Set("plans", A.plans).Set("would_fire", A.would).
 		Set("fired", A.fired).Set("not_fired", d69J(A.whyNot)).Set("landed", A.lands).Set("landed_failed", A.landFail).Set("unseen", A.unseen).Set("sells", A.sells).
 		Set("unsold", A.unsold).Set("cells", cj).Set("lanes", lj).Set("refused", A.refused)
+	return s
+}
+
+
+// d87Dash: "" / "null" -> "-" (dipmon-go-87)
+func d87Dash(s string) string {
+	if s == "" || s == "null" {
+		return "-"
+	}
 	return s
 }

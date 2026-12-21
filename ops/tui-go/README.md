@@ -1,5 +1,22 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip87 (12-21): dipmon-go-87
+
+Additive on `dipmon-go-74b`; a journal without `mc3_*` records / an `mc3` key, without a twin cell `T` and without the dip87 LC1 keys
+gives the same output as before (r138's journal: `--snapshot` text and JSON byte-identical to 74b's; `TestD87MC3Absent`, every older
+golden unchanged). Code: `internal/core/d87mc3.go` (+ hooks in `d52.go`), `d80.go` (cell T), `d81.go` (catch keep); tests
+`d87mc3_test.go`, `d87_test.go`.
+
+- **MC3 block** (after MC1's; JSON section `d87mc3`): MC1's block for the dip87 arm (MC1 with the retrained scorer, 81 trees): mode /
+  hold / budget, preload, thr / tiers, windows per day, PAPER by PKT day, STAGE 0, LIVE arms / tries by tier / landings, fills, REALIZED
+  vs paper, budgets (`mc3_*` keys), run_end `dip87_mc3`. Its tries / realized are `"kind": "mc3"`: the kind row MC3 and the RUN P&L
+  count them as every arm's (`TestD87MC3InRunNet`). CONTROL STATE: `MC3 (key "mc3")` and the changed `mc3_*` keys (`dip87` records).
+- **Twin test** (dip85): the cells table has a `T (B-tip)` row when a T pair closed; the spend line shows `cell T tips A / B` when
+  `rtwin_tip_a` / `rtwin_tip_b` is set.
+- **LC1** (dip87 keys): a `last valid = target slot + 1` line while `lc1_last_valid_next` is true; a `CATCH KEEP` line while
+  `lc1_catch_keep` is true or a window was kept (windows kept past a take-over, ended, tries sent after the keep, leader buys on them
+  after the keep and how many were caught; JSON `catch_keep`).
+
 ## dip82 (12-18): dipmon-go-74
 
 Additive on `dipmon-go-73`; a journal without `kestrel_*` records / a `kestrel` key gives the same output as before (`TestD82Absent`,

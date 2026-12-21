@@ -55,6 +55,11 @@ type d81Acc struct {
 	impossible                int64
 	lists                     map[string]string
 	state                     map[string]any // the newest lc1_state
+	// dipmon-go-87 (dip87 "lc1_catch_keep"): catch windows kept past a take-over (window -> the slot of the keep), their ends, the tries
+	// they sent after the keep, the leader events on them after the keep and how many were caught
+	kept                      map[int64]int64
+	keptEnds, keptSent        int64
+	keptEv, keptCaught        int64
 	end                       map[string]any
 }
 
@@ -169,6 +174,16 @@ func (D *D52Acc) d81Feed(ev, line []byte) bool {
 		}
 	case "lc1_event":
 		A.events++
+		if w, ok := num("w"); ok && A.kept != nil {
+			if ks, isK := A.kept[int64(w)]; isK {
+				if sl, _ := num("slot"); int64(sl) >= ks {
+					A.keptEv++
+					if flag("caught") {
+						A.keptCaught++
+					}
+				}
+			}
+		}
 		mode := str("mode")
 		sending := mode == "catch" || mode == "probe" || mode == "live"
 		if m := str("miss_reason"); m != "" {
@@ -223,6 +238,19 @@ func (D *D52Acc) d81Feed(ev, line []byte) bool {
 		if s, ok := num("share"); ok {
 			n, _ := num("n")
 			A.warn = "only " + F(s*100, 0) + "% of the last " + IC(int64(n)) + " landed tries landed in their TARGET slot"
+		}
+	case "lc1_catch_kept": // dip87
+		if A.kept == nil {
+			A.kept = map[int64]int64{}
+		}
+		w, _ := num("w")
+		sl, _ := num("slot")
+		A.kept[int64(w)] = int64(sl)
+	case "lc1_window_end":
+		if flag("kept_after_supersede") {
+			A.keptEnds++
+			x, _ := num("sent_after_keep")
+			A.keptSent += int64(x)
 		}
 	case "lc1_catch_filled":
 		A.impossible++
@@ -319,6 +347,14 @@ func (D *D52Acc) secD81() *D43Section {
 		s.Tones[len(s.Lines)] = "warn"
 	}
 	s.Lines = append(s.Lines, l)
+	if lv := key("lc1_last_valid_next", ""); lv == "true" { // dipmon-go-87 (dip87): only when set (else 74b's lines)
+		s.Lines = append(s.Lines, "  last valid = target slot + 1 (lc1_last_valid_next)")
+	}
+	if ck := key("lc1_catch_keep", ""); ck == "true" || A.kept != nil {
+		s.Lines = append(s.Lines, "  CATCH KEEP (lc1_catch_keep "+d87Dash(ck)+"): windows kept past a take-over "+IC(int64(len(A.kept)))+", ended "+IC(A.keptEnds)+", tries sent after the keep "+IC(A.keptSent)+
+			sep+"leader buys on them after the keep "+IC(A.keptEv)+", caught "+IC(A.keptCaught))
+		J.Set("catch_keep", (&JObj{}).Set("kept", int64(len(A.kept))).Set("ended", A.keptEnds).Set("tries_after", A.keptSent).Set("events_after", A.keptEv).Set("caught_after", A.keptCaught))
+	}
 	if len(A.res) > 0 {
 		s.Lines = append(s.Lines, "results: "+flatCounts(A.res))
 	}

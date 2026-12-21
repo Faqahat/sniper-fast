@@ -565,6 +565,7 @@ type D52Acc struct {
 	d68      *d68Acc           // dip68: PF2's honest landing (pf1_window_end "land"; nil: none)
 	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
+	d87mc3   *d87mc3Acc        // dip87: MC3's mc3_* records and kind "mc3" fields (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
@@ -728,6 +729,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d68mc1Feed(ev, line) { // dip68 (d68mc1.go): MC1's mc1_* records (consumed); its kind's tries / realized (looked at)
+		return
+	}
+	if D != nil && D.d87mc3Feed(ev, line) { // dip87 (d87mc3.go): MC3's mc3_* records (consumed); its kind's tries / realized (looked at)
 		return
 	}
 	if D != nil && D.d69Feed(ev, line) { // dip69 (d69sch.go): SCH's sch_* / presend_sch_* records (consumed); its kind's live / control records (looked at)
@@ -934,6 +938,9 @@ func (D *D52Acc) ledgerMode(line []byte) {
 		if dk == "dip68" { // dip68 MC1: its keys as one object {"mc1": {"mc1": mode, "mc1_thr": ..}} (d68mc1.go; taken out of m)
 			D.ctlNested(t, dk, "mc1", m, was[dk])
 		}
+		if dk == "dip87" { // dip87 MC3: {"mc3": {"mc3": mode, "mc3_thr": ..}} (d87mc3.go; taken out of m)
+			D.ctlNested(t, dk, "mc3", m, was[dk])
+		}
 		if dk == "dip69" { // dip69 SCH: {"sch": {"sch": mode, "sch_size": ..}} (d69sch.go; taken out of m)
 			D.ctlNested(t, dk, "sch", m, was[dk])
 		}
@@ -1014,6 +1021,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d67End(o)    // dip67
 	D.d68cxEnd(o)  // dip68 CROWDEXIT
 	D.d68mc1End(o) // dip68 MC1
+	D.d87mc3End(o) // dip87 MC3
 	D.d69End(o)    // dip69 SCH
 	D.d78mc2End(o) // dip78 MC2
 	D.d79End(o)    // dip79 CROWDEXIT2 / the buy table
@@ -1587,6 +1595,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD68())      // dip68
 	add(D.secD68CX())    // dip68
 	add(D.secD68MC1())   // dip68
+	add(D.secD87MC3())   // dip87
 	add(D.secD69(v))     // dip69
 	add(D.secD78MC2())   // dip78
 	add(D.secD79())      // dip79
