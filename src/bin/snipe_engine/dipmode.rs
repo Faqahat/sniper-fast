@@ -20,6 +20,9 @@ use arbx::dip_imit::{self as di, Imit, LaunchInfo, TokenBook, T};
 mod pslive;
 /// dip49c: `--devage-selftest FILE`: the production dev-age lookup path standalone (no wallet, feed or send)
 /// dip70: paper_replay's engine mode (see ps70_paper::replay_main)
+/// dip84: the guard flags (named here so check_flags knows them; ps84_guardcfg parses them)
+#[allow(dead_code)]
+pub const GUARD_FLAGS84: [&str; 2] = ["--guard-program", "--guard-expect"];
 pub fn paper_replay(argv: &[String]) -> Result<()> { pslive::ps70_paper::replay_main(argv) }
 pub fn devage_selftest(file: &str, url: Option<String>, rps: u32, fallback: bool) -> Result<()> { pslive::psrival49::selftest(file, url, rps, fallback) }
 // SHRED FIRE (--dip-shred-fire; dip14; ops/dip/speed/fixes/FIXES.md): fire on the first shred sighting of a dump (off without the flag)
@@ -188,6 +191,13 @@ fn lock_line() -> String {
 }
 
 pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::Rpc>, path: &Arc<send::Path>, live: bool, stop: &Arc<AtomicBool>) -> Result<()> {
+    // dip84 GUARD CONFIG: --guard-program / --guard-expect (both absent = dip83: nothing read, nothing printed). Parsed FIRST (every
+    // guard user's default comes from it), checked ON CHAIN before anything else of the run (fail closed; read-only RPC)
+    if pslive::ps84_guardcfg::init_from_args()?.is_some() {
+        pslive::ps84_guardcfg::start_check(rpc, user).await?;
+        eprintln!("GUARD PROGRAM (dip84): {} is the default of every guard user{}", b58(&pslive::ps84_guardcfg::program()),
+            if pslive::ps84_guardcfg::is_compiled(&user) { format!("; our wallet {} is compiled in", b58(&user)) } else { String::new() });
+    }
     let model_p = arg("--dip-model").unwrap_or_else(|| "/root/dip/IMIT1.json".into());
     let model = Imit::load(&model_p).map_err(|e| anyhow::anyhow!("--dip-model: {e}"))?;
     let cohort_p = arg("--dip-cohort").unwrap_or_else(|| "/root/dip/cohort_train.json".into());

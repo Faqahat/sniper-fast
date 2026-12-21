@@ -459,6 +459,8 @@ pub mod ps69_sch;
 // dip71 LEADCOPY: the leader back-run arm (ps71_lc.rs; nothing until "leadcopy" leaves off)
 #[path = "ps71_lc.rs"]
 pub mod ps71_lc;
+// dip84: the guard program from --guard-program (absent = CYBER.., dip83) + the on-chain --guard-expect start check
+pub mod ps84_guardcfg;
 // dip70 PAPER: the one paper for every arm (ps70_paper.rs; nothing until "paper" reads on: no thread, no record)
 #[path = "ps70_paper.rs"]
 pub mod ps70_paper;
@@ -6881,6 +6883,14 @@ mod dip82_golden_tests;
 #[cfg(test)]
 #[path = "dip80_golden_tests.rs"]
 mod dip80_golden_tests;
+// dip84 (12-20): the guard program from --guard-program / --guard-expect (test only; the golden body is shared with dip83)
+#[cfg(test)]
+#[path = "dip84_guardcfg_tests.rs"]
+mod dip84_guardcfg_tests;
+// dip88 (12-22): the guard config on dip87 (CYBER + its check = no flags, another program in every instruction, the start check on a mock chain)
+#[cfg(test)]
+#[path = "dip88_guard_tests.rs"]
+mod dip88_guard_tests;
 
 // dip45 (11-11 PKT): the FLEET SIGNAL shadow (ps45_fleet.rs; LOG ONLY, off by default = dip43g)
 #[cfg(test)]

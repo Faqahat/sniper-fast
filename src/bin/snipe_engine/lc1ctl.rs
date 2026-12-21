@@ -41,6 +41,8 @@ pub const NAME: &str = "LC1";
 pub const K_MODE: &str = "lc1";
 pub const HOSTS_DEF: &str = "/root/dip/lc1_hosts.json";
 pub const LEADERS_DEF: &str = "/root/dip/lc1_leaders.json";
+/// dip84: the default is ps84_guardcfg::program() (--guard-program, else this id); kept for the record / tests
+#[allow(dead_code)]
 pub const PROGRAM_DEF: &str = "CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ";
 /// the 0x57 instruction reads at most this many watched accounts
 pub const MAX_LEADERS: usize = arbx::wf1_live::MAX_N;
@@ -98,7 +100,7 @@ fn int_of(x: &Value, k: &str, lo: u64, hi: u64) -> std::result::Result<u64, Stri
 fn f_of(x: &Value, k: &str, lo: f64, hi: f64) -> std::result::Result<f64, String> { x.as_f64().filter(|f| f.is_finite() && *f >= lo && *f <= hi).ok_or_else(|| format!("\"{k}\": {x} (a number {lo} .. {hi})")) }
 impl Keys {
     pub fn defaults(cap: u64) -> Keys {
-        Keys { hosts: HOSTS_DEF.into(), leaders: LEADERS_DEF.into(), program: arbx::tx::pk(PROGRAM_DEF), min_dev: 2_000_000_000, win_from: 3, win_to: 80, max_vsol: 70_000_000_000, max_open: 1,
+        Keys { hosts: HOSTS_DEF.into(), leaders: LEADERS_DEF.into(), program: ps84_guardcfg::program(), min_dev: 2_000_000_000, win_from: 3, win_to: 80, max_vsol: 70_000_000_000, max_open: 1,
             leader_min: 400_000_000, k: 3, cu_limit: 110_000, cu_price: 0, tip: 0, tps: 20, floor: true, even: true, slot_ms: 0, lead_ms: 80, size: 490_000_000u64.min(cap.max(10_000_000)), exit: 2, leader_exit: Lx::Log,
             catch_fee: 850_000_000, catch_hours: 6.0, max_fills: 60, loss_cap: 1_000_000_000, fail_fee: 2_600_000_000, max_hours: 12.0, stop_catch: 0.60, cap, catch_keep: false, lv_next: false }
     }
@@ -126,6 +128,7 @@ impl Keys {
                 let s = x.as_str().ok_or_else(|| format!("\"{k}\": {x} (a program id)"))?;
                 let g = arbx::wf1::pk(s).filter(|g| arbx::wf1::b58(g) == s).ok_or_else(|| format!("\"{k}\": {x} (not a public key)"))?;
                 if g == [0u8; 32] || g == *arbx::snipe::PUMP || g == *arbx::pda::TOKEN_2022 || g == *arbx::pda::TOKEN_PROGRAM { return Err(format!("\"{k}\": {x} (that is not a guard program)")); }
+                if !ps84_guardcfg::hot_ok(&g) { return Err(format!("\"{k}\": {x} ({})", ps84_guardcfg::hot_err())); }
                 self.program = g;
             }
             "lc1_min_dev_sol" => self.min_dev = sol_of(x, k, 0.0, 100.0)?,
