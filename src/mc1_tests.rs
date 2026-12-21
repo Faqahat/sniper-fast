@@ -50,3 +50,30 @@ fn mc1_windows_merge_rule() {
     assert_eq!(arms, vec![(102, 107, true), (102, 108, false), (110, 115, true)]);
     assert!(out.iter().any(|o| matches!(o, Out::End { w, .. } if w.hi == 108)));
 }
+
+/// dip87 MC3: the retrained model (81 trees) equals sklearn on its own 2,000 vectors (the same tolerance as MC1's); MC1's model unchanged
+#[test]
+fn mc3_model_equals_sklearn_on_its_vectors() {
+    use sha2::Digest;
+    let h: String = sha2::Sha256::digest(MC3_MODEL_JSON.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    assert!(h.starts_with("bf60f317"), "the MC3 model file: {h}");
+    let m = Model::embedded_mc3();
+    assert_eq!(m.n_trees(), 81);
+    assert_eq!(Model::embedded().n_trees(), 80, "MC1 keeps its own model");
+    let v: serde_json::Value = serde_json::from_str(include_str!("../testdata/dip87/mc3_gbm_vectors.json")).unwrap();
+    let (mut n, mut worst, mut differ) = (0usize, 0f64, 0usize);
+    let m1 = Model::embedded();
+    for r in v["rows"].as_array().unwrap() {
+        let mut x = [0f64; NF];
+        for (k, xv) in r["x_raw"].as_array().unwrap().iter().enumerate() { x[k] = xv.as_f64().unwrap_or(f64::NAN); }
+        let p = m.predict(&x);
+        let raw = m.raw(&x);
+        assert!((raw - r["raw"].as_f64().unwrap()).abs() < 1e-9, "row {n}: raw {raw} vs {}", r["raw"]);
+        worst = worst.max((p - r["p"].as_f64().unwrap()).abs());
+        if (m1.predict(&x) - p).abs() > 1e-6 { differ += 1; }
+        n += 1;
+    }
+    assert_eq!(n, 2000);
+    assert!(worst < 1e-12, "max |p - sklearn| {worst}");
+    assert!(differ > 1000, "MC3 is a different model from MC1 ({differ} rows differ)");
+}

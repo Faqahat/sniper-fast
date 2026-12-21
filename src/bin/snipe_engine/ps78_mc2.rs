@@ -620,7 +620,7 @@ impl PsLive {
     /// the kind of the window armed on a mint (as ps71_lc's names, + mc2)
     pub(super) fn mc2_kind_of(&self, id: u64) -> &'static str {
         if self.mc2_w(id) { "mc2" } else if self.rearm_w(id) { "rearm" } else if self.pd7_w(id) { "pd7" } else if self.mh1_w(id) { "mh1" } else if self.bt_w(id) { "bt" }
-        else if self.wf1l_w(id) { "wf1" } else if self.mc68_w(id) { "mc1" } else if self.pf1_w(id) { "pf1" } else if self.sch69_w(id) { "sch" } else if self.lc71_w(id) { "lc" }
+        else if self.wf1l_w(id) { "wf1" } else if self.mc68_w(id) { "mc1" } else if self.mc3_w(id) { "mc3" } else if self.pf1_w(id) { "pf1" } else if self.sch69_w(id) { "sch" } else if self.lc71_w(id) { "lc" }
         else if self.wd_win(id).is_some() { "wide" } else { "t2" }
     }
     /// window `w` is a live MC2 window (armed, ended, or its position open)

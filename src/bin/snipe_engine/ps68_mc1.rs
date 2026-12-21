@@ -360,9 +360,10 @@ impl PsLive {
             if let Some(c) = self.mc68.core.as_mut() { c.p.thr = self.mc68.k.thr; c.clock(a.slot, &mut out); }
             self.mc68_outs(out);
         }
+        // dip87: the creates' metas (the feed hands each out once: with MC1 and MC3 both on, the first keeps a copy for the other)
+        let metas: Vec<(String, String, String)> = x.creates.iter().map(|cr| self.cmeta87(&cr.mint)).collect();
         let Some(c) = self.mc68.core.as_mut() else { return };
-        for cr in &x.creates {
-            let (name, uri, ixn0) = arbx::feeds::cmeta_take(&cr.mint).unwrap_or_default();
+        for (cr, (name, uri, ixn0)) in x.creates.iter().zip(metas) {
             let payer = a.tx.keys.first().copied().unwrap_or(cr.user);
             c.create(cr.mint, mc1::LaunchIn { slot: a.slot, creator: cr.creator, user: cr.user, payer, uri, name, route_v2: ixn0 == "CreateV2", mayhem: x.mayhem });
             self.mc68.n.creates += 1;
@@ -389,7 +390,7 @@ impl PsLive {
                     }
                     self.mc68.n.windows += 1;
                     let other = self.armed.get(&mint).copied();
-                    let overlap = other.map(|id| if self.rearm_w(id) { "rearm" } else if self.pd7_w(id) { "pd7" } else if self.pf1_w(id) && !self.mc68_w(id) { "pf1" } else if self.bt_w(id) { "bt" } else if self.mh1_w(id) { "mh1" } else { "t2" });
+                    let overlap = other.map(|id| if self.rearm_w(id) { "rearm" } else if self.pd7_w(id) { "pd7" } else if self.mc3_w(id) { "mc3" } else if self.pf1_w(id) && !self.mc68_w(id) { "pf1" } else if self.bt_w(id) { "bt" } else if self.mh1_w(id) { "mh1" } else { "t2" });
                     let (live_id, why) = if self.mc68.mode == M3::Live { self.mc68_arm_live(&mint, &w) } else { (None, None) };
                     let feats: serde_json::Map<String, serde_json::Value> = [0usize, 1, 2, 3, 4, 7, 9, 11, 13, 14, 15, 17, 24, 26, 28].iter().map(|&i| (mc1::NAMES[i].to_string(), serde_json::json!(r6(x[i])))).collect();
                     self.rec(serde_json::json!({"ev": "mc1_arm", "name": NAME, "mode": self.mc68.mode.s(), "mint": b58(&mint), "cw": w.id, "lo": w.lo, "hi": w.hi, "fire_slot": w.first_fire,

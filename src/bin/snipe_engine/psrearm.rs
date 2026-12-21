@@ -304,6 +304,7 @@ impl PsLive {
         self.bt_take_over(&mint);
         self.wf1l_take_over(&mint);
         self.mc68_take_over(&mint);
+        self.mc3_take_over(&mint);
         // dip69: an armed SCH window gives the token up too ("superseded": RA wins)
         self.sch69_take_over(&mint);
         // dip71: an armed LC window gives the token up too ("superseded": RA wins)

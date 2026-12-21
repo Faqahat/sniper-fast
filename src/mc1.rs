@@ -22,6 +22,9 @@ pub const NAMES: [&str; NF] = ["age", "v_end", "move", "mb", "ms", "bs", "ss", "
 pub const MODEL_JSON: &str = include_str!("../testdata/dip68/mc1_arm_gbm.json");
 pub const HOSTS_JSON: &str = include_str!("../testdata/dip68/mc1_hosts.json");
 pub const LANDING_JSON: &str = include_str!("../testdata/dip68/mc1_landing_ours.json");
+/// dip87 MC3: the retrained scorer (study ~/sniper-studies/sniper-mc1retrain-1221, candidate A_trail: 81 trees, the same 29 features in the
+/// same order, sha256 bf60f317..); MC1 keeps MODEL_JSON above
+pub const MC3_MODEL_JSON: &str = include_str!("../testdata/dip87/mc3_arm_gbm.json");
 /// MCMC5fP2 (left out of mb / ms / bs / ss / crs / bigh, as our wallet)
 pub const MCMC: &str = "MCMC5fP21WjKE7PUGZ78gBvUc63yRGjwviUk1s8FZEh";
 pub const FEE: f64 = 0.0125;
@@ -49,6 +52,8 @@ impl Model {
         Ok(Model { base: j["baseline"].as_f64().ok_or("baseline")?, trees, known })
     }
     pub fn embedded() -> Model { Model::from_json(MODEL_JSON).expect("the embedded MC1 model") }
+    /// dip87: MC3's embedded model (the retrained candidate)
+    pub fn embedded_mc3() -> Model { Model::from_json(MC3_MODEL_JSON).expect("the embedded MC3 model") }
     pub fn n_trees(&self) -> usize { self.trees.len() }
     /// the log-odds (x before or after nan_to_num: NaN -> -1 here)
     pub fn raw(&self, x: &[f64; NF]) -> f64 {

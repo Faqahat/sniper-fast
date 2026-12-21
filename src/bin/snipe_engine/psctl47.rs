@@ -825,6 +825,7 @@ impl PsLive {
         if let Some(j) = self.cx2_fs() { put("dip79_crowdexit2", j); }
         if let Some(j) = self.alt79_fs() { put("dip79_buy_alt", j); }
         if let Some(j) = self.mc68_fs() { put("dip68_mc1", j); }
+        if let Some(j) = self.mc3_fs() { put("dip87_mc3", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }
         // dip71: the LEADCOPY keys, only once one was in the control file (else dip70's state, its hash unchanged)

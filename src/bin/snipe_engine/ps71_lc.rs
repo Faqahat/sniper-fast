@@ -265,7 +265,7 @@ fn r6(x: f64) -> f64 { (x * 1e6).round() / 1e6 }
 fn pkt_day(ns: u64) -> String { let (mon, day, _, _) = ps56_wf1::pkt_parts(ns / 1_000_000_000); format!("{mon:02}-{day:02}") }
 fn kind_of(p: &PsLive, id: u64) -> &'static str {
     if p.lc71_w(id) { "lc" } else if p.sch69_w(id) { "sch" } else if p.rearm_w(id) { "rearm" } else if p.pd7_w(id) { p.pd7_kind(id) } else if p.mh1_w(id) { "mh1" } else if p.bt_w(id) { "bt" }
-    else if p.wf1l_w(id) { "wf1" } else if p.mc68_w(id) { "mc1" } else if p.pf1_w(id) { "pf1" } else if p.wd_win(id).is_some() { "wide" } else { "t2" }
+    else if p.wf1l_w(id) { "wf1" } else if p.mc68_w(id) { "mc1" } else if p.mc3_w(id) { "mc3" } else if p.pf1_w(id) { "pf1" } else if p.wd_win(id).is_some() { "wide" } else { "t2" }
 }
 
 impl PsLive {
