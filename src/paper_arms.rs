@@ -174,6 +174,10 @@ pub fn table() -> Vec<PaperArm> {
         // max_windows 1 and the overlap rule are applied in record order (paper_online: the window's "pre" weight)
         a("mc1", "MC1", "mc1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 500_000_000,
             Caps { max_fills: 150, max_positions: 1, fee_budget: 300_000_000, loss_cap: 100_000_000, ..none }, Some("mc1_arm")),
+        // dip88 MC3 (ps87_mc3 = MC1's arm with the retrained scorer, its own mc3* keys / records / budgets): MC1's rules and MC1's landing
+        // group (the same PF1 machinery and limit tries); the run's mc3 keys come from presend_live_ledger_mode dip87.mc3
+        a("mc3", "MC3", "mc1", Exit::TimerSlots { slots: 1 }, None, PLAIN, 12, 1, 500_000_000,
+            Caps { max_fills: 150, max_positions: 1, fee_budget: 300_000_000, loss_cap: 100_000_000, ..none }, Some("mc3_arm")),
         // dip70a PF1 (ps63_pf1 / pf1ctl): pf1_k 12 per armed slot (create + 1 .. the creator's first sell + pf1_after_sell, <= create +
         // pf1_window_slots), deadline + 1, pf1_size 0.05 SOL, limit (1 - pf1_drop) x the latest price, sell pf1_exit 1 slot after the landing;
         // one position, pf1_max_windows 2, budgets 400 fills / 2.5 SOL fees / 0.25 SOL loss. The log window: pf1_decision (log: would_arm,
@@ -282,7 +286,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc"] {
+        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));

@@ -93,20 +93,24 @@ impl Mc1Keys {
     /// the live tiers = ps68_mc1::Keys::live_tiers: (base x mult lamports, the price drop 1 - (1 - vSOL drop)^2)
     pub fn live_tiers(&self) -> Vec<(u64, f64)> { self.tiers.iter().map(|t| ((self.base as f64 * t.1).round() as u64, 1.0 - (1.0 - t.0) * (1.0 - t.0))).collect() }
     /// merge a ledger-mode record's dip68.mc1 object (the keys present)
-    pub fn merge(&mut self, o: &serde_json::Value) {
-        let sol = |k: &str| o.get(k).and_then(|x| x.as_f64()).map(|x| (x * 1e9).round() as u64);
-        if let Some(x) = sol("mc1_size_base") { self.base = x; }
-        if let Some(a) = o.get("mc1_tiers").and_then(|x| x.as_array()) {
+    pub fn merge(&mut self, o: &serde_json::Value) { self.merge_p(o, "mc1") }
+    /// dip88: the same for an arm with MC1's keys under another prefix (MC3: dip87.mc3, "mc3_*")
+    pub fn merge_p(&mut self, o: &serde_json::Value, p: &str) {
+        let key = |k: &str| format!("{p}_{k}");
+        let sol = |k: &str| o.get(key(k)).and_then(|x| x.as_f64()).map(|x| (x * 1e9).round() as u64);
+        let n = |k: &str| o.get(key(k)).and_then(|x| x.as_u64());
+        if let Some(x) = sol("size_base") { self.base = x; }
+        if let Some(a) = o.get(key("tiers")).and_then(|x| x.as_array()) {
             let t: Vec<(f64, f64)> = a.iter().filter_map(|t| Some((t.get(0)?.as_f64()?, t.get(1)?.as_f64()?))).collect();
             if !t.is_empty() { self.tiers = t; }
         }
-        if let Some(x) = o.get("mc1_k").and_then(|x| x.as_u64()) { self.k = x; }
-        if let Some(x) = o.get("mc1_exit").and_then(|x| x.as_u64()) { self.exit = x; }
-        if let Some(x) = o.get("mc1_cooldown").and_then(|x| x.as_u64()) { self.cool = x; }
-        if let Some(x) = o.get("mc1_max_windows").and_then(|x| x.as_u64()) { self.max_windows = x; }
-        if let Some(x) = o.get("mc1_max_fills").and_then(|x| x.as_u64()) { self.max_fills = x; }
-        if let Some(x) = sol("mc1_fee_cap") { self.fee_cap = x; }
-        if let Some(x) = sol("mc1_loss_cap") { self.loss_cap = x; }
+        if let Some(x) = n("k") { self.k = x; }
+        if let Some(x) = n("exit") { self.exit = x; }
+        if let Some(x) = n("cooldown") { self.cool = x; }
+        if let Some(x) = n("max_windows") { self.max_windows = x; }
+        if let Some(x) = n("max_fills") { self.max_fills = x; }
+        if let Some(x) = sol("fee_cap") { self.fee_cap = x; }
+        if let Some(x) = sol("loss_cap") { self.loss_cap = x; }
     }
 }
 /// dip70a: GD's keys as the run set them (presend_live_ledger_mode dip67: the keys that changed; absent = gd67's defaults)
@@ -207,6 +211,8 @@ pub struct Online {
     pub mc1k: Mc1Keys, pub pf1k: Pf1Keys, mc1_cur: Vec<(u64, String)>, held: HashSet<String>, mc1_own: HashMap<u64, (u64, f64, f64)>, lean: HashSet<String>,
     /// dip70a GD: its keys, the graduations seen (one GD-P window per pool), GD's own paper "pre" row per mint (n, fills, SOL at +100)
     pub gdk: GdKeys, gd_seen: HashSet<String>, gd_own: HashMap<String, (u64, f64, f64)>,
+    /// dip88 MC3 (ps87_mc3: MC1's arm with its own mc3* keys / records): its keys (dip87.mc3), armed would-windows, own paper per window
+    pub mc3k: Mc1Keys, mc3_cur: Vec<(u64, String)>, mc3_own: HashMap<u64, (u64, f64, f64)>,
 }
 
 fn u(v: &serde_json::Value, k: &str) -> Option<u64> { v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))) }
@@ -219,7 +225,7 @@ impl Online {
             sig: HashMap::new(), lanes: HashMap::new(), dry: Vec::new(), dry_id: 0, pd7_open: HashMap::new(), pend: Vec::new(), rent_wait: HashMap::new(),
             stats: BTreeMap::new(), n_recs: 0, n_trades: 0, settled: 0, pruned_at: 0, arms: pa::table().into_iter().map(|a| (a.kind.to_string(), a)).collect(),
             mc1k: Mc1Keys::default(), pf1k: Pf1Keys::default(), mc1_cur: Vec::new(), held: HashSet::new(), mc1_own: HashMap::new(), lean: HashSet::new(),
-            gdk: GdKeys::default(), gd_seen: HashSet::new(), gd_own: HashMap::new() };
+            gdk: GdKeys::default(), gd_seen: HashSet::new(), gd_own: HashMap::new(), mc3k: Mc1Keys::default(), mc3_cur: Vec::new(), mc3_own: HashMap::new() };
         let ours = o.cfg.ours.clone();
         for w in ours { let k = o.key(&w); o.ours.insert(k); }
         o
@@ -230,6 +236,10 @@ impl Online {
         self.keys.push(k.to_string()); self.kix.insert(k.to_string(), i);
         i
     }
+    /// dip88: MC1 / MC3 (the same arm, its own keys and windows): the kind's keys, armed would-windows, own paper
+    fn mc_keys(&self, kind: &str) -> &Mc1Keys { if kind == "mc3" { &self.mc3k } else { &self.mc1k } }
+    fn mc_cur(&mut self, kind: &str) -> &mut Vec<(u64, String)> { if kind == "mc3" { &mut self.mc3_cur } else { &mut self.mc1_cur } }
+    fn mc_own(&mut self, kind: &str) -> &mut HashMap<u64, (u64, f64, f64)> { if kind == "mc3" { &mut self.mc3_own } else { &mut self.mc1_own } }
     pub fn arm(&self, kind: &str) -> PaperArm { self.arms.get(kind).cloned().unwrap_or_else(|| pa::arm_of(kind)) }
     fn stat(&mut self, kind: &str) -> &mut ArmStat {
         self.stats.entry(kind.to_string()).or_insert_with(|| ArmStat { kind: kind.to_string(), mode: "off", ..Default::default() })
@@ -366,6 +376,11 @@ impl Online {
                     // MC1 off: its windows end without mc1_window_end (the core is dropped): none stays armed
                     if o.get("mc1").and_then(|x| x.as_str()) == Some("off") { self.mc1_cur.clear(); }
                 }
+                // dip88 MC3: dip87.mc3 = its whole state (as MC1's dip68.mc1)
+                if let Some(o) = v.get("dip87").and_then(|x| x.get("mc3")).filter(|x| x.is_object()) {
+                    self.mc3k.merge_p(o, "mc3"); ch = true;
+                    if o.get("mc3").and_then(|x| x.as_str()) == Some("off") { self.mc3_cur.clear(); }
+                }
                 if let Some(o) = v.get("dip63").filter(|x| x.is_object()) { self.pf1k.merge(o); ch = true; }
                 if let Some(o) = v.get("dip67").filter(|x| x.is_object()) { self.gdk.merge(o); ch = true; }
                 if ch { self.apply_keys(); }
@@ -390,21 +405,25 @@ impl Online {
             "presend_live_fill" => { if let Some(m) = s(v, "mint") { self.held.insert(m); } }
             "presend_live_ata_close" => { if v.get("ok").and_then(|x| x.as_bool()) != Some(false) { if let Some(m) = s(v, "mint") { self.held.remove(&m); } } }
             // MC1 overlap "skip": a T2 / re-arm arm takes an MC1 window's token over ("superseded")
+            // (dip88: MC1 and MC3 never take each other's token over: one window per token, neither arms a held one)
             "presend_live_arm" => {
-                if kind == "mc1" || self.mc1_cur.is_empty() { return; }
+                if kind == "mc1" || kind == "mc3" || (self.mc1_cur.is_empty() && self.mc3_cur.is_empty()) { return; }
                 let Some(m) = s(v, "mint").or_else(|| v.get("trig").and_then(|t| s(t, "mint"))) else { return };
                 let sl = u(v, "arm_slot").or_else(|| v.get("trig").and_then(|t| u(t, "slot")));
-                self.mc1_take_over(&m, sl);
+                self.mc_take_over("mc1", &m, sl);
+                self.mc_take_over("mc3", &m, sl);
             }
             _ => {}
         }
     }
     /// the run's keys into the arm table (MC1: k, base, exit, budgets; PF1 / PF2: k, size, exit, max_windows, budgets)
     fn apply_keys(&mut self) {
-        let m = self.mc1k.clone();
-        if let Some(a) = self.arms.get_mut("mc1") {
-            a.k = m.k; a.size = m.base; a.exit = pa::Exit::TimerSlots { slots: m.exit.max(1) };
-            a.caps.max_fills = m.max_fills; a.caps.fee_budget = m.fee_cap; a.caps.loss_cap = m.loss_cap;
+        for kk in ["mc1", "mc3"] {
+            let m = self.mc_keys(kk).clone();
+            if let Some(a) = self.arms.get_mut(kk) {
+                a.k = m.k; a.size = m.base; a.exit = pa::Exit::TimerSlots { slots: m.exit.max(1) };
+                a.caps.max_fills = m.max_fills; a.caps.fee_budget = m.fee_cap; a.caps.loss_cap = m.loss_cap;
+            }
         }
         let g = self.gdk.clone();
         if let Some(a) = self.arms.get_mut("gdp") {
@@ -419,11 +438,11 @@ impl Online {
             }
         }
     }
-    /// MC1: an armed would-window's token taken over at slot `sl` (its tries stop before that slot)
-    fn mc1_take_over(&mut self, mint: &str, sl: Option<u64>) {
-        let Some(pos) = self.mc1_cur.iter().position(|x| x.1 == mint) else { return };
-        let (cw, _) = self.mc1_cur.remove(pos);
-        let Some(ix) = self.pd7_open.remove(&("mc1".to_string(), mint.to_string(), cw)) else { return };
+    /// MC1 (dip88: or MC3): an armed would-window's token taken over at slot `sl` (its tries stop before that slot)
+    fn mc_take_over(&mut self, kind: &str, mint: &str, sl: Option<u64>) {
+        let Some(pos) = self.mc_cur(kind).iter().position(|x| x.1 == mint) else { return };
+        let (cw, _) = self.mc_cur(kind).remove(pos);
+        let Some(ix) = self.pd7_open.remove(&(kind.to_string(), mint.to_string(), cw)) else { return };
         let at = sl.unwrap_or(self.slot);
         if let Some(d) = self.dry.get_mut(ix) {
             d.cut = Some("superseded"); d.open = false;
@@ -581,36 +600,42 @@ impl Online {
             // schedule = mc1_k tries per armed slot, try n at tier n mod 3 (spend base x mult, limit (1 - vSOL drop)^2 x the latest price),
             // deadline + 1. The live arm would NOT have armed it (record order, as ps68_mc1::mc68_arm_live): another window on the token
             // ("overlap"), mc1_max_windows MC1 windows armed ("max_windows"), our position / token account on it ("blocked_position")
-            "mc1_arm" => {
+            "mc1_arm" | "mc3_arm" => {
+                // dip88: MC3's records are MC1's under its own name (kind "mc3", its keys, its armed list)
+                let kk = if ev == "mc3_arm" { "mc3" } else { "mc1" };
                 if s(v, "mode").as_deref() != Some("log") { return; }      // live: its own tries are the window (not armed live: none)
                 let (Some(cw), Some(lo), Some(hi)) = (u(v, "cw"), u(v, "lo"), u(v, "hi")) else { return };
                 // an armed window whose end record never came (gone from the dry list, or long past its last slot) holds no slot
-                let dry = &self.dry;
-                self.mc1_cur.retain(|x| dry.iter().any(|d| d.kind == "mc1" && d.key.as_ref().is_some_and(|k| k.0 == x.0) && d.mint == x.1 && d.hi + 64 >= lo));
+                let mut cur = std::mem::take(self.mc_cur(kk));
+                cur.retain(|x| self.dry.iter().any(|d| d.kind == kk && d.key.as_ref().is_some_and(|k| k.0 == x.0) && d.mint == x.1 && d.hi + 64 >= lo));
+                *self.mc_cur(kk) = cur;
+                let k = self.mc_keys(kk).clone();
                 let pre = if !v.get("overlap").is_none_or(|x| x.is_null()) { Some("overlap") }
-                    else if self.mc1_cur.len() as u64 >= self.mc1k.max_windows.max(1) { Some("max_windows") }
+                    else if self.mc_cur(kk).len() as u64 >= k.max_windows.max(1) { Some("max_windows") }
                     else if self.held.contains(&mint) { Some("blocked_position") } else { None };
-                let k = self.mc1k.clone();
                 let tiers = k.live_tiers();
                 let lim = Lim::Drop(tiers.first().map_or(0.088, |t| t.1));
-                if let Some(ix) = push(self, "mc1", lo, hi, lim, DryGuard::None, "mc1_arm", Some(k.k), Some(k.base), true, Some((cw, "mc1".into()))) {
+                let src: &'static str = if kk == "mc3" { "mc3_arm" } else { "mc1_arm" };
+                if let Some(ix) = push(self, kk, lo, hi, lim, DryGuard::None, src, Some(k.k), Some(k.base), true, Some((cw, kk.into()))) {
                     self.dry[ix].tiers = tiers; self.dry[ix].pre = pre;
-                    self.pd7_open.insert(("mc1".into(), mint.clone(), cw), ix);
-                    if pre.is_none() { self.mc1_cur.push((cw, mint.clone())); }
+                    self.pd7_open.insert((kk.into(), mint.clone(), cw), ix);
+                    if pre.is_none() { self.mc_cur(kk).push((cw, mint.clone())); }
                 }
             }
-            "mc1_window_end" => {
+            "mc1_window_end" | "mc3_window_end" => {
+                let kk = if ev == "mc3_window_end" { "mc3" } else { "mc1" };
                 let Some(cw) = u(v, "cw") else { return };
-                self.mc1_cur.retain(|x| x.0 != cw);
-                if let Some(ix) = self.pd7_open.remove(&("mc1".to_string(), mint.clone(), cw)) {
+                self.mc_cur(kk).retain(|x| x.0 != cw);
+                if let Some(ix) = self.pd7_open.remove(&(kk.to_string(), mint.clone(), cw)) {
                     if let Some(d) = self.dry.get_mut(ix) { if let Some(h) = u(v, "hi") { d.hi = h.max(d.lo); } d.open = false; }
                 }
             }
-            // MC1's own log paper (its 20 measured offsets behind each dump, before costs): a cross-check beside the dry sender's
-            "mc1_paper" => {
+            // MC1's (MC3's) own log paper (its 20 measured offsets behind each dump, before costs): a cross-check beside the dry sender's
+            "mc1_paper" | "mc3_paper" => {
+                let kk = if ev == "mc3_paper" { "mc3" } else { "mc1" };
                 let (n, fl, g) = (1u64, f(v, "fills").unwrap_or(0.0), f(v, "gross").unwrap_or(0.0));
-                if let Some(cw) = u(v, "cw") { let e = self.mc1_own.entry(cw).or_default(); e.0 += n; e.1 += fl; e.2 += g; }
-                let st = self.stat("mc1");
+                if let Some(cw) = u(v, "cw") { let e = self.mc_own(kk).entry(cw).or_default(); e.0 += n; e.1 += fl; e.2 += g; }
+                let st = self.stat(kk);
                 st.own_n += n; st.own_fills += fl; st.own_gross += g;
                 if st.mode == "off" { st.mode = "log"; }
             }
@@ -733,7 +758,7 @@ impl Online {
                         let dead = |x: &Att| self.dead(x.path.as_deref().unwrap_or(""), x.t.unwrap_or(0));
                         let mut wi = pw::win_input(wv, &cxs, model.dead_lanes, &dead, &self.side(&a));
                         // dip70a: a live MC1 window's tries carry their tier's spend (try n: tier n mod 3)
-                        if kk == "mc1" { wi.spends = Some(ow.win.tries.iter().map(|t| t.spend.unwrap_or(wi.spend)).collect()); }
+                        if kk == "mc1" || kk == "mc3" { wi.spends = Some(ow.win.tries.iter().map(|t| t.spend.unwrap_or(wi.spend)).collect()); }
                         let tries_dead = ow.win.tries.iter().filter(|x| x.pos.is_some()).count() - wi.tries.len();
                         let gv = self.live_guard(&ow.win, d);
                         let valid = |ix: usize, s: u64, i: i64| -> bool {
@@ -911,8 +936,8 @@ impl Online {
         let caps = a.caps;
         let exit_slots = a.exit.sell_shift().max(0) as u64 + 1;
         // dip70a MC1: no try while its position is open nor mc1_cooldown slots after its fill
-        let exit_slots = if d.kind == "mc1" { exit_slots.max(self.mc1k.cool) } else { exit_slots };
-        let own = if d.kind == "mc1" { d.key.as_ref().and_then(|k| self.mc1_own.remove(&k.0)) } else if d.kind == "gdp" { self.gd_own.remove(&d.mint) } else { None };
+        let exit_slots = if d.kind == "mc1" || d.kind == "mc3" { exit_slots.max(self.mc_keys(&d.kind).cool) } else { exit_slots };
+        let own = if d.kind == "mc1" || d.kind == "mc3" { let kk = d.kind.clone(); d.key.as_ref().and_then(|k| self.mc_own(&kk).remove(&k.0)) } else if d.kind == "gdp" { self.gd_own.remove(&d.mint) } else { None };
         let nb = self.cfg.no_budgets;
         let st = self.stats.entry(d.kind.clone()).or_insert_with(|| ArmStat { kind: d.kind.clone(), mode: "log", ..Default::default() });
         st.cap_pos.retain(|x| x.0 >= d.lo);
@@ -931,7 +956,7 @@ impl Online {
             else if caps.max_positions == 1 { let free: f64 = st.cap_pos.iter().map(|x| 1.0 - x.1).product(); if free < 1.0 { weight = free; why = Some("max_positions"); } }
         }
         // (dip70a: a window of the new readers that was not armed holds no window slot; the older arms as dip70)
-        if weight > 0.0 || !matches!(d.kind.as_str(), "mc1" | "pf1" | "pf2" | "gdp") { st.cap_wins.push(d.hi); }
+        if weight > 0.0 || !matches!(d.kind.as_str(), "mc1" | "mc3" | "pf1" | "pf2" | "gdp") { st.cap_wins.push(d.hi); }
         if weight < 1.0 {
             p.f *= weight; p.e_net *= weight; p.var *= weight * weight; p.bill *= weight; p.e_gross *= weight;
             st.capped += 1;
@@ -951,7 +976,7 @@ impl Online {
         if let Some(p) = &d.pf1 { r["pf1"] = serde_json::json!({"create_slot": p.c, "first_sell": p.sell.map(|x| [x.0 as i64, x.1]), "after_sell": p.after_sell}); }
         if let Some(o) = own { r["arm_paper"] = if d.kind == "gdp" { serde_json::json!({"triggers": o.0, "pre_fills": o.1, "pre_x100_sol": o.2}) } else { serde_json::json!({"dumps": o.0, "fills": o.1, "gross_sol": o.2}) }; }
         if let Lim::Price(p) = d.lim { if d.kind == "gdp" { r["limit"] = p.into(); } }
-        if let Some(k) = d.key.as_ref().filter(|_| d.kind == "mc1") { r["cw"] = k.0.into(); }
+        if let Some(k) = d.key.as_ref().filter(|_| d.kind == "mc1" || d.kind == "mc3") { r["cw"] = k.0.into(); }
         // dip73: a skipped re-arm window's shadow says why it was skipped and how it was sampled
         if let Some((why, sample)) = &d.shadow { r["src"] = d.src.into(); r["skip"] = why.clone().into(); r["sample"] = (*sample).into(); }
         Settled { kind: d.kind.clone(), mode: "log", w: None, mint: d.mint.clone(), out: Some(p), rec: r, weight }
@@ -1305,6 +1330,58 @@ mod tests {
         let (arms, _, _) = o.status(&tmodel());
         let m = arms.iter().find(|x| x["kind"] == "mc1").unwrap();
         assert_eq!((m["windows"].as_u64(), m["trust"].as_str(), m["arm_paper"]["dumps"].as_u64()), (Some(3), Some("borrowed"), Some(1)));
+    }
+    /// dip88: MC3 in the common paper = MC1's reader under its own names: its keys (dip87.mc3), its log windows (mc3_arm / mc3_window_end),
+    /// its own paper (mc3_paper), its tiers and cooldown; beside MC1 each keeps its own max_windows count; a T2 arm takes either over,
+    /// MC1 / MC3 never each other
+    #[test]
+    fn dip88_mc3_reader_beside_mc1() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        mint_every_slot(&mut o, "M", 100, 140);
+        mint_every_slot(&mut o, "N", 100, 140);
+        assert_eq!(o.arm("mc3").name, "MC3");
+        assert_eq!(o.arm("mc3").group, "mc1", "MC1's landing group");
+        o.on_rec(&serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip87": {"mc3": {"mc3": "log", "mc3_k": 12, "mc3_size_base": 0.25, "mc3_exit": 1, "mc3_cooldown": 2,
+            "mc3_tiers": [[0.0408, 1.0]], "mc3_max_windows": 1, "mc3_max_fills": 100, "mc3_fee_cap": 0.4, "mc3_loss_cap": 0.5}}}));
+        assert_eq!((o.mc3k.k, o.mc3k.base, o.mc3k.tiers.clone(), o.mc3k.max_fills, o.mc3k.fee_cap), (12, 250_000_000, vec![(0.0408, 1.0)], 100, 400_000_000));
+        assert_eq!(o.mc1k, Mc1Keys::default(), "MC1's keys untouched");
+        assert_eq!((o.arm("mc3").size, o.arm("mc3").caps.loss_cap), (250_000_000, 500_000_000));
+        // MC1 cw 1 on M; MC3 cw 1 on N (its own counter: no max_windows from MC1's)
+        o.on_rec(&serde_json::json!({"ev": "mc1_arm", "mode": "log", "cw": 1, "lo": 103, "hi": 108, "mint": "M", "overlap": null, "w": null}));
+        o.on_rec(&serde_json::json!({"ev": "mc3_arm", "mode": "log", "cw": 1, "lo": 104, "hi": 109, "mint": "N", "overlap": null, "w": null}));
+        o.on_rec(&serde_json::json!({"ev": "mc3_arm", "mode": "live", "cw": 7, "lo": 104, "hi": 109, "mint": "N", "overlap": null, "w": 5}));
+        // a second MC3 window while its cw 1 is armed: max_windows (MC3's own)
+        o.on_rec(&serde_json::json!({"ev": "mc3_arm", "mode": "log", "cw": 2, "lo": 105, "hi": 110, "mint": "M", "overlap": "mc1", "w": null}));
+        o.on_rec(&serde_json::json!({"ev": "mc3_paper", "cw": 1, "mint": "N", "slot": 106, "fills": 0.5, "gross": 0.02}));
+        // an MC3 live arm record does not take MC1's token over (nor MC1 MC3's)
+        o.on_rec(&serde_json::json!({"ev": "presend_live_arm", "w": 5, "kind": "mc3", "mint": "M", "arm_slot": 105}));
+        assert_eq!((o.dry[0].kind.as_str(), o.dry[0].cut), ("mc1", None));
+        o.on_rec(&serde_json::json!({"ev": "mc3_window_end", "cw": 1, "lo": 104, "hi": 111, "mint": "N"}));
+        o.on_rec(&serde_json::json!({"ev": "mc3_window_end", "cw": 2, "lo": 105, "hi": 110, "mint": "M"}));
+        o.on_rec(&serde_json::json!({"ev": "mc1_window_end", "cw": 1, "lo": 103, "hi": 108, "mint": "M"}));
+        assert_eq!(o.dry.iter().map(|d| (d.kind.as_str(), d.key.as_ref().unwrap().0, d.lo, d.hi, d.open, d.pre)).collect::<Vec<_>>(),
+            vec![("mc1", 1, 103, 108, false, None), ("mc3", 1, 104, 111, false, None), ("mc3", 2, 105, 110, false, Some("overlap"))]);
+        let d = o.dry[1].clone();
+        assert_eq!((d.k, d.size, d.tiers.iter().map(|t| t.0).collect::<Vec<_>>()), (12, 250_000_000, vec![250_000_000]));
+        assert!((d.tiers[0].1 - (1.0 - 0.9592f64 * 0.9592)).abs() < 1e-12, "the limit = MC3's tier");
+        let set = o.poll(&tmodel(), true);
+        let w3: Vec<&Settled> = set.iter().filter(|x| x.kind == "mc3").collect();
+        assert_eq!(w3.len(), 2);
+        assert_eq!((w3[0].rec["arm_paper"]["dumps"].as_u64(), w3[0].rec["cw"].as_u64(), w3[0].rec["src"].as_str()), (Some(1), Some(1), Some("dry_sender")));
+        assert_eq!(w3[1].rec["caps"]["why"], "overlap");
+        assert_eq!(set.iter().filter(|x| x.kind == "mc1").count(), 1);
+        let (arms, parts, _) = o.status(&tmodel());
+        let m = arms.iter().find(|x| x["kind"] == "mc3").unwrap();
+        assert_eq!((m["name"].as_str(), m["windows"].as_u64(), m["arm_paper"]["dumps"].as_u64()), (Some("MC3"), Some(2), Some(1)));
+        assert!(parts.iter().any(|x| x.starts_with("MC3 LOG")) && parts.iter().any(|x| x.starts_with("MC1 LOG")), "{parts:?}");
+        // a T2 arm takes an MC3 window's token over (as MC1's)
+        o.on_rec(&serde_json::json!({"ev": "mc3_arm", "mode": "log", "cw": 3, "lo": 120, "hi": 125, "mint": "N", "overlap": null}));
+        o.on_rec(&serde_json::json!({"ev": "presend_live_arm", "w": 9, "trig": {"mint": "N", "slot": 122}, "spend": 850_000_000}));
+        let d = o.dry.last().unwrap();
+        assert_eq!((d.kind.as_str(), d.hi, d.cut), ("mc3", 121, Some("superseded")));
+        // "mc3": "off" ends its armed windows
+        o.on_rec(&serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip87": {"mc3": {"mc3": "off"}}}));
+        assert!(o.mc3_cur.is_empty());
     }
     #[test]
     fn dip70a_mc1_superseded_by_a_t2_arm() {

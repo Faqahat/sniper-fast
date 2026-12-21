@@ -328,7 +328,8 @@ impl PsLive {
                 match self.mc3.core.as_mut() {
                     Some(c) => { c.hist = h; }
                     None => {
-                        let p = mc1::Params { thr: self.mc3.k.thr, drop: self.mc3.k.tiers[0].0, tiers: self.mc3.k.paper_tiers(), ..mc1::Params::default() };
+                        // dip88: MC3's paper counts the dumps of ITS gate (the lowest mc3_tiers drop; default 0.045 = MC1's definition = dip87)
+                        let p = mc1::Params { thr: self.mc3.k.thr, drop: self.mc3.k.tiers[0].0, tiers: self.mc3.k.paper_tiers(), paper_dump: self.mc3.k.tiers[0].0, ..mc1::Params::default() };
                         self.mc3.core = Some(mc1::Core::new(mc1::Model::embedded_mc3(), h, p, self.user));
                     }
                 }
@@ -354,7 +355,9 @@ impl PsLive {
         if a.slot > self.mc3.last_slot {
             self.mc3.last_slot = a.slot;
             let mut out = Vec::new();
-            if let Some(c) = self.mc3.core.as_mut() { c.p.thr = self.mc3.k.thr; c.clock(a.slot, &mut out); }
+            // dip88: the paper follows a hot mc3_tiers change too (its dump definition = the lowest tier drop, the gate, the sizes)
+            let (t0, pt) = (self.mc3.k.tiers[0].0, self.mc3.k.paper_tiers());
+            if let Some(c) = self.mc3.core.as_mut() { c.p.thr = self.mc3.k.thr; c.p.drop = t0; c.p.paper_dump = t0; c.p.tiers = pt; c.clock(a.slot, &mut out); }
             self.mc3_outs(out);
         }
         // dip87: the creates' metas (the feed hands each out once: with MC1 and MC3 both on, the first keeps a copy for the other)
@@ -588,3 +591,6 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 #[path = "dip87_mc3_tests.rs"]
 mod dip87_mc3_tests;
+#[cfg(test)]
+#[path = "dip88_mc3paper_tests.rs"]
+mod dip88_mc3paper_tests;

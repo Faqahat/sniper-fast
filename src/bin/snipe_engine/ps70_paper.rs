@@ -37,7 +37,9 @@ pub fn wanted(ev: &str) -> bool {
         | "presend_live_realized" | "presend_live_exit" | "presend_live_ata_close" | "presend_live_mh1" | "presend_live_wf1_trig" | "presend_live_bt_win"
         | "presend_sch_would_arm" | "lr1_decision" | "gd_arm" | "gd_trigger"
         // dip70a: MC1 / PF1 / PF2's readers (their windows, their keys, the lean_only profiles)
-        | "mc1_arm" | "mc1_window_end" | "mc1_paper" | "pf1_decision" | "pf1_window_end" | "presend_live_ledger_mode" | "send_profiles"
+        | "mc1_arm" | "mc1_window_end" | "mc1_paper" | "pf1_decision"
+        // dip88 MC3 (ps87_mc3): MC1's readers under its own names (kind "mc3")
+        | "mc3_arm" | "mc3_window_end" | "mc3_paper" | "pf1_window_end" | "presend_live_ledger_mode" | "send_profiles"
         // dip70a GD-P (its graduations) and GD's own paper rows (a cross-check)
         | "gd_grad" | "gd_paper"
         // dip71 LEADCOPY: its would-window (the dry sender's) and its end (the window's real last slot)
@@ -97,7 +99,8 @@ pub struct Pp70 {
     /// no writer thread (the tests' PsLive): the records are tee'd from rec()
     pub tee_in_rec: bool,
     /// the paper thread's warnings for Telegram (drift), raised from the main loop
-    pub alerts: Arc<Mutex<Vec<(String, String)>>>,
+    /// (arm, alert title, text): dip88 the title says the drift's direction (drift_words)
+    pub alerts: Arc<Mutex<Vec<(String, String, String)>>>,
     pub ctl_changes: u64, pub ctl_errors: u64,
 }
 impl Pp70 {
@@ -199,9 +202,9 @@ impl PsLive {
         self.pp70_ctl_check(false);
         if !self.pp70.mode_on { return; }
         send(PIn::Slot(slot_now));
-        let al: Vec<(String, String)> = std::mem::take(&mut *self.pp70.alerts.lock().unwrap_or_else(|e| e.into_inner()));
-        for (key, text) in al {
-            self.alert(arbx::alerts::Level::Warning, "dip_paper_drift", &key, "📉", "PAPER DRIFT: the landing model is stale", arbx::alerts::format::Body::new().kv("arm", key.clone()).kv("what", text));
+        let al: Vec<(String, String, String)> = std::mem::take(&mut *self.pp70.alerts.lock().unwrap_or_else(|e| e.into_inner()));
+        for (key, title, text) in al {
+            self.alert(arbx::alerts::Level::Warning, "dip_paper_drift", &key, "📉", &title, arbx::alerts::format::Body::new().kv("arm", key.clone()).kv("what", text));
         }
     }
     /// run_end: the paper thread's final settle and its numbers (waits up to 5 s); None: paper never on
@@ -221,7 +224,42 @@ impl PsLive {
 // ---------------------------------------------------------------------------------------------------------------- the paper thread
 fn load_model(path: &str) -> std::result::Result<Model, String> { Model::load(path) }
 
-fn paper_thread(rx: crossbeam_channel::Receiver<PIn>, out: crossbeam_channel::Sender<Out>, user: String, mut path: String, alerts: Arc<Mutex<Vec<(String, String)>>>, synth: bool) {
+/// dip88: THE PAPER DRIFT WORDS by direction (the trigger is unchanged: paper_online::status). Returns (the line's text, its tail, the
+/// alert title). The owner's bar is two-sided (live vs paper P&L within max(0.15, 20% of |live|) or 2 sigma, AND the sign / fill-agreement /
+/// fill-rate checks), so a drift can be: live BELOW paper (the paper is too optimistic: the model is stale), live ABOVE paper (the paper is
+/// too pessimistic: not a loss), or the P&L inside the bar with a fill check off. dip70-87 said "left the bar ... the landing model is stale"
+/// for every one of them.
+pub fn drift_words(k: &str, d: &serde_json::Value) -> (String, String, String) {
+    let on = d["alarm"].as_bool().unwrap_or(false);
+    let name = d["name"].as_str().unwrap_or(k).to_string();
+    let scope = d["scope"].as_str().unwrap_or("?");
+    let (live, paper, z) = (d["live_sol"].as_f64().unwrap_or(0.0), d["paper_sol"].as_f64().unwrap_or(0.0), d["z"].as_f64().unwrap_or(0.0));
+    let nums = format!("live {live:+.3} paper {paper:+.3} (z {z:+.1})");
+    if !on { return (format!("{name} is back inside the bar over {scope}: {nums}"), String::new(), String::new()); }
+    let b = &d["bar"];
+    let total_ok = b["total_ok"].as_bool().unwrap_or(false);
+    let off: Vec<&str> = [("sign_ok", "win/loss sign"), ("agree_ok", "fill / no-fill agreement"), ("rate_ok", "fill rate")].iter()
+        .filter(|(kk, _)| b[*kk].as_bool() == Some(false)).map(|(_, w)| *w).collect();
+    // below: the paper expected more than live made (diff = paper - live > 0, the sign of z too)
+    let below = paper - live > 0.0;
+    if !total_ok || off.is_empty() {
+        if below {
+            (format!("{name} live BELOW paper over {scope}, out of the bar: {nums}"),
+             ": the paper is too optimistic, the landing model looks stale: propose a refresh (paper_fit + paper_check + owner OK)".into(),
+             format!("PAPER DRIFT {name}: live below paper, the landing model looks stale"))
+        } else {
+            (format!("{name} live ABOVE paper over {scope}, out of the bar: {nums}"),
+             ": live beats the paper (the paper is too pessimistic; not a loss): no action needed now, refresh the model at the next fit".into(),
+             format!("PAPER DRIFT {name}: live beats paper (paper too pessimistic, not a loss)"))
+        }
+    } else {
+        (format!("{name} P&L inside the bar over {scope} ({nums}) but {} off", off.join(" + ")),
+         format!(": the paper's fills disagree with live ({}); P&L agrees: check the landing model at the next fit", off.join(", ")),
+         format!("PAPER DRIFT {name}: P&L inside the bar, {} off", off.join(" + ")))
+    }
+}
+
+fn paper_thread(rx: crossbeam_channel::Receiver<PIn>, out: crossbeam_channel::Sender<Out>, user: String, mut path: String, alerts: Arc<Mutex<Vec<(String, String, String)>>>, synth: bool) {
     let rec = |v: serde_json::Value| { let _ = out.send(Out::Rec(v)); };
     let line = |l: String| { let _ = out.send(Out::Line(l)); };
     let replay = REPLAY.load(Ordering::SeqCst);
@@ -263,12 +301,11 @@ fn paper_thread(rx: crossbeam_channel::Receiver<PIn>, out: crossbeam_channel::Se
         let (arms, parts, drift) = o.status(model);
         for (k, d) in drift {
             let on = d["alarm"].as_bool().unwrap_or(false);
-            let txt = format!("{} {} the bar over {}: live {:+.3} paper {:+.3} (z {:+.1})", d["name"].as_str().unwrap_or(&k), if on { "left" } else { "is back inside" },
-                d["scope"].as_str().unwrap_or("?"), d["live_sol"].as_f64().unwrap_or(0.0), d["paper_sol"].as_f64().unwrap_or(0.0), d["z"].as_f64().unwrap_or(0.0));
+            let (txt, tail, title) = drift_words(&k, &d);
             let mut d = d; d["t"] = arbx::feeds::clock::now_ns().into();
             rec(d);
-            line(format!("PAPER DRIFT: {txt}{}", if on { ": the landing model is stale, propose a refresh (paper_fit + paper_check + owner OK)" } else { "" }));
-            if on { alerts.lock().unwrap_or_else(|e| e.into_inner()).push((k.clone(), txt)); }
+            line(format!("PAPER DRIFT: {txt}{tail}"));
+            if on { alerts.lock().unwrap_or_else(|e| e.into_inner()).push((k.clone(), title, txt)); }
         }
         let j = serde_json::json!({"ev": if final_ { "paper_final" } else { "paper_status" }, "model": model.version, "sha": model.sha12, "queue": 0, "dropped": DROPPED.load(Ordering::Relaxed),
             "windows": n_win, "pairs": n_pair, "cpu_ms": busy.as_millis() as u64, "trades": o.n_trades, "records": o.n_recs, "arms": arms, "t": arbx::feeds::clock::now_ns()});

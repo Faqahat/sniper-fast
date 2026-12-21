@@ -11,6 +11,7 @@
 //                and the dump's slot; one per mint per 2 slots): our try at 20 landing offsets behind it (MEASURED, landing_ours.json),
 //                gate X <= (1 - drop) x the pre-dump vSOL, the tier by the drop there, the later trades of the slot and the next replayed
 //                on our curve, the sell last in the next slot; pump fee 1.25% per side; x psome (a try lands in the dump slot at all)
+//                dip88: the dump's 4.5% is Params::paper_dump (MC1: 4.5% always; MC3: its lowest mc3_tiers drop)
 // The per-trade values are rounded to f32 exactly as the study's compact tape (FEATURES.md 1 / 6); every feature in f64 in its order.
 // =====================================================================================================================
 use crate::tx::Pk;
@@ -126,12 +127,14 @@ pub struct Params {
     pub drop: f64, pub tiers: Vec<(f64, f64)>,
     /// the paper's landing offsets (tx behind the dump) and the share of dumps a try lands in at all
     pub off: Vec<u64>, pub psome: f64,
+    /// dip88: the paper's dump definition, the smallest vSOL cut of one sell (MC1: 4.5% always; MC3: its lowest tier's drop)
+    pub paper_dump: f64,
 }
 impl Default for Params {
     fn default() -> Params {
         let l: serde_json::Value = serde_json::from_str(LANDING_JSON).unwrap();
         Params { thr: 0.7, win_slots: 6, age_max: 3000.0, v_lo: 30.5, v_hi: 110.0, drop: 0.045, tiers: vec![(0.045, 0.5), (0.08, 0.75), (0.11, 1.0)],
-            off: l["OFF_ours"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect(), psome: l["psome_ours"].as_f64().unwrap() }
+            off: l["OFF_ours"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect(), psome: l["psome_ours"].as_f64().unwrap(), paper_dump: 0.045 }
     }
 }
 impl Params {
@@ -299,7 +302,7 @@ impl Core {
                     let ypre = br - tok;
                     if ypre <= 1.0 || qr >= 110.0 { continue; }
                     let vdrop = 1.0 - ypre / br;
-                    if vdrop < 0.045 { continue; }
+                    if vdrop < self.p.paper_dump { continue; }
                     let Some(w) = &st.win else { continue };
                     if !(w.lo < s0 && s0 <= w.hi) { continue; }
                     if st.last_kept.is_some_and(|ls| s0 <= ls + 1) { continue; }
