@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -621,5 +622,48 @@ func TestD90OldJournalsAs89(t *testing.T) {
 		if M.D52.d90 != nil {
 			t.Errorf("%s: a state-arm accumulator without a record of one", p.name)
 		}
+	}
+}
+
+// dip90 part 3: THE GATE TAP block: the newest gate_tap_status (run_end's "dip90_gate" over it); no record = no section
+func TestD90GateBlock(t *testing.T) {
+	st := func(noop, wh int, stale string) string {
+		return `{"ev":"gate_tap_status","gate_tap":"on","ra_gate":"log","ra_gate_min":1,"ra_gate_slots":20,"ra_gate_big":10,"on_s":600,"slot":484700000,"newest":484699998,"idle_s":1,"stale":` + stale +
+			`,"book":{"noop":` + strconv.Itoa(noop) + `,"fail":2100,"tokens":310,"tokens_held":300,"wallets":41,"wallets_cap":4096,"own":3,"no_tok":12000,"multi":7,"late":2,"sat":0,"tok_ovf":0,"wal_ovf":0,"sig_ovf":0,"pend_ovf":0,"slots":1500,"slots_again":0},` +
+			`"feed":{"seen":250000,"sent":16000,"dropped":0,"queue":0,"taken":16000,"dup":120,"drain_cut":0},"tok_slots":5200,"tok_slots_ge3":1900,"att":{"t2":480,"ra":96,"busy":0},` +
+			`"ra":{"judged":96,"would_withhold":` + strconv.Itoa(wh) + `,"big":40,"stale":0},"arms":{"t2":30,"ra":8},"fills":{"t2":3,"ra":2,"ra_would_withhold":1,"ra_big":1},` +
+			`"ra_realized":{"none":[1,-0.0123],"some":[0,0.0],"big":[1,0.0456]},"speed_us":{"drain_p50":0.2,"drain_p99":1.5},"ctl":{"changes":1,"errors":0},"t":1797957803331262022}`
+	}
+	recs := []string{`{"ev":"run_start","t":1797957800000000000}`, st(9000, 20, "false"), st(13900, 31, "false")}
+	txt, sec, _, _ := d90Text(t, recs, "d90gate")
+	for _, w := range []string{
+		"GATE TAP ON · ra_gate log (min 1 tries in 20 slots; big >= 10)",
+		"  tries counted: do-nothing 13,900, failed 2,100 · tokens with tries 310, signers 41 · token-slots with tries 5,200 (>= 3 tries 1,900)",
+		"  feed: txs looked at 250,000, gate tries 16,000, DROPPED on a full queue 0, taken 16,000 (same tx again 120)",
+		"  RE-ARM tries judged 96: WOULD WITHHOLD 31, big 40, stale (open) 0 · records annotated: tries T2 480 RA 96 (copy busy 0), arms T2 30 RA 8",
+		"  fills: T2 3, RA 2 (the filling try would have been withheld 1, big 1) · RA realized by gate tries in the 20 slots before the landing: none 1 (",
+		"source: the last gate_tap_status of 2 status records",
+	} {
+		if !strings.Contains(txt, w) {
+			t.Errorf("lacks %q:\n%s", w, txt)
+		}
+	}
+	if len(sec.Tones) != 0 {
+		t.Errorf("tones %v", sec.Tones)
+	}
+	if v, ok := sec.JSON.Get("ra"); !ok || v == nil {
+		t.Errorf("no ra in the JSON")
+	}
+	// a stale tap warns; run_end's part is the last word
+	recs = append(recs, st(14000, 33, "true"), `{"ev":"run_end","presend_live":{"dip90_gate":{"gate_tap":"on","ra_gate":"log","ra_gate_min":1,"ra_gate_slots":20,"ra_gate_big":10,"idle_s":75,"stale":true,"book":{"noop":14100,"fail":2100},"ra":{"judged":99,"would_withhold":35,"big":41,"stale":3}}},"t":1797957900000000000}`)
+	txt, sec, _, _ = d90Text(t, recs, "d90gate")
+	if !strings.Contains(txt, "STALE: no gate try counted for 75 s") || sec.Tones[0] != "warn" || !strings.Contains(txt, "RE-ARM tries judged 99: WOULD WITHHOLD 35") {
+		t.Errorf("run_end / stale:\n%s (tones %v)", txt, sec.Tones)
+	}
+	// no gate record: no section
+	M := d52Model(t, []string{`{"ev":"run_start","t":1797957800000000000}`})
+	v, _ := d52View(M)
+	if d52Sec(M.D52.Report(v, M), "d90gate") != nil {
+		t.Errorf("a section without a record")
 	}
 }
