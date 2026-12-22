@@ -136,7 +136,7 @@ var LogRules = []LogRule{
 		Feed:    func(st *RuleState, _ string, o map[string]any) { st.Set("fpstrict", mW(o)) },
 		Present: func(st *RuleState, _ map[string]any) bool { return st.Any("fpstrict") },
 		Flag: func(st *RuleState, f map[string]any) (bool, string) {
-			if mStr(f, "kind") == "rearm" || !st.Has("fpstrict", mW(f)) {
+			if notT2Path(mStr(f, "kind")) || !st.Has("fpstrict", mW(f)) {
 				return false, ""
 			}
 			return true, "FP strict blocked a slot of the window"
@@ -151,7 +151,7 @@ var _ = func() bool {
 			Present: func(_ *RuleState, f map[string]any) bool { return mObj(f, "grpsign") != nil },
 			Flag: func(_ *RuleState, f map[string]any) (bool, string) {
 				g := mObj(f, "grpsign")
-				if g == nil || mStr(f, "kind") == "rearm" || mBool(g, "miss") {
+				if g == nil || notT2Path(mStr(f, "kind")) || mBool(g, "miss") {
 					return false, ""
 				}
 				thr, whale := 3.0, "out"

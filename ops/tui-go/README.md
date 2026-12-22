@@ -1,5 +1,34 @@
 # REWIND: dipmon v5 + dipview, the live monitor and run explorer for the dip-bot runs (Go)
 
+## dip90 (12-22): dipmon-go-90
+
+Additive on `dipmon-go-89`; a journal without a `bn1_*` / `sr1_*` record, a `"kind": "bn1"` / `"sr1"` record and a `bn1` / `sr1` key
+gives the same output as before (`--snapshot --json` byte-identical to 89's on r138, r140 and a copy of r142; `TestD90Absent`,
+`TestD90NotesIgnored`, every older test unchanged). Code: `internal/core/d90arm.go` (+ hooks in `d52.go`, `d63.go`, `logrules.go`,
+`ui/trades.go`); tests `d90arm_test.go`.
+
+- **The state arms' table** (`d90Specs`): BOUNCER (ticker BN1, kind / key / record prefix `bn1`, JSON section `d90bn1`) and SEER (SR1,
+  `sr1`, `d90sr1`). A new arm of the same shape is one more entry: its block, its name in the kind tables and CONTROL STATE, its
+  short type in the trades.
+- **The block** (after the BT blocks; only when the journal has a record of the arm). Its source is the LAST `<k>_status` record
+  (run_end's `dip90_bouncer` part over it after the run's end; the arm's records while there is no status yet): mode (+ live HELD /
+  BUDGET), the ledger (wallets, events, good wallets) and its preload, windows opened / open / waiting, NOT ARMED by reason (largest
+  first; the skip records' details), window ends by reason, PAPER dumps (all / lag-2 / by the holder, per PKT day), the common
+  paper's arm row (`paper_status` arms of kind `<k>`: EXPECTED FILLS = would_fills + paper_fills, PAPER P&L), LIVE (arms, tries,
+  landed / failed, fills, failed-try fees, REALIZED, exits) and the budgets (fills used / `<k>_max_fills`, failed-try fees /
+  `<k>_fee_cap`, realized vs `<k>_loss_cap`), a cross-check line counted from the file's `"kind": "<k>"` records, the keys, the
+  added work p50 / p99 (us per tx / per slot end), ledger saves; a REFUSED line when a key value was refused. A status field outside
+  the shared shape (SEER's model / threshold) goes on a "status, more" line as it comes. PAPER is never part of the run total.
+- **P&L BY ARM KIND**: a `"kind": "bn1"` window's tries / failed-try fees / fills / realized / rent are the BOUNCER row (the generic
+  kind path), never T2's and never the re-arm's; they count in the RUN P&L as every arm's (`TestD90BouncerLive`, `TestD90InRunNet`).
+  Trades tables: type `BN1` (phones `BN`); the fill's detail title `BOUNCER FILL`. The older T2 / RA tables (Filters, skips, v5
+  fills, dip43 fills): its own lane `BN1` (`laneKind`); the T2-only LOG rules (group at signing, FP strict) never judge its fill.
+  SEND PROFILES: its fills / bill / realized are its own rows (`bn1/<profile>`), never `t2/..` or `rearm/..` (the engine sends a state
+  arm's window with the re-arm arm's profile: with a profile file its own SEND counters count those tries under `rearm/..`).
+- CONTROL STATE: `BOUNCER (key "bn1")`, the changed `bn1_*` keys under their words (`BOUNCER limit (price drop) (key "bn1_limit")`); a
+  path key is printed as written. The ledger's notes on other arms' records (`"bn1": {..}` on a T2 / re-arm arm, `"bn1_mult"`) are
+  not read.
+
 ## dip87 (12-21): dipmon-go-87
 
 Additive on `dipmon-go-74b`; a journal without `mc3_*` records / an `mc3` key, without a twin cell `T` and without the dip87 LC1 keys

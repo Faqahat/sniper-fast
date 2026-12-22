@@ -48,6 +48,9 @@ func d63Arm(kind string) string {
 	case "bt1", "bt2":
 		return "bt"
 	}
+	if d90ByKind[kind] != nil { // dip90: a state arm's window (BOUNCER / SEER): its own rows ("bn1/<profile>"), never T2's and never the re-arm's (the engine sends it with the re-arm arm's profile)
+		return kind
+	}
 	return "t2"
 }
 

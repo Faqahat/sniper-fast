@@ -31,6 +31,7 @@ import (
 // ------------------------------------------------------------------------------------------------- kinds
 
 // kindNames: the arm kinds' display names; any other kind shows as its raw string upper-cased.
+// (dip90: the state arms' names and their short types come from their table, d90arm.go: "bn1" = BOUNCER / BN1, "sr1" = SEER / SR1.)
 var kindNames = map[string]string{"t2": "T2", "rearm": "RA", "predl7": "PD7", "mh1": "MH1", "devx": "DX1", "sch": "SCH"}
 
 // laneKind: a record's "kind" in the older T2 / RA tables (Filters, skips, v5 fills, dip43 fills): "RA" = the re-arm, "SCH" = the dip69
@@ -47,6 +48,9 @@ func laneKind(k string) string {
 		return "LC1"
 	case "kestrel": // dip82: nor KESTREL's
 		return "KESTREL"
+	}
+	if t, ok := kindTags[k]; ok { // dip90: nor a state arm's (BOUNCER "BN1" / SEER "SR1": a re-arm-path window of its own kind, never T2's, never the re-arm's)
+		return t
 	}
 	return "T2"
 }
@@ -100,7 +104,11 @@ func KindTag(tr *Trade) string {
 	if tr == nil || tr.Kind != "PS" {
 		return "REG"
 	}
-	return KindName(TradeKind(tr))
+	k := TradeKind(tr)
+	if t, ok := kindTags[k]; ok { // dip90: BN1 / SR1 (the arm's name is KindName: BOUNCER / SEER)
+		return t
+	}
+	return KindName(k)
 }
 
 // psKindEvs: the window / position records whose top-level "kind" is the arm kind (other presend_live_* records use
@@ -568,6 +576,7 @@ type D52Acc struct {
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
 	d87mc3   *d87mc3Acc        // dip87: MC3's mc3_* records and kind "mc3" fields (nil: none)
 	d89      *d89Acc           // dip89: BUNDLEBAIT's fields of re-arm arms / skips / fills (nil: none)
+	d90      d90Arms           // dip90: the state arms (BOUNCER "bn1", SEER "sr1"): their own records and their kind's live records (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
@@ -718,6 +727,9 @@ func decodeLoose(line []byte, v any) bool {
 
 // feed: every record line (cheap for the ones that are not ours).
 func (D *D52Acc) feed(ev, line []byte) {
+	if D != nil && D.d90Feed(ev, line) { // dip90 (d90arm.go): the state arms' bn1_* / sr1_* records (consumed); their kind's live records and the common paper's status (looked at)
+		return
+	}
 	if D != nil && D.d63Feed(ev, line) { // dip63 (d63.go): send_profiles, pf1_*; the profile fields of tries / fills / realized (looked at)
 		return
 	}
@@ -1034,6 +1046,8 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d80End(o)    // dip80 the twin test
 	D.d81End(o)    // dip81 LC1
 	D.d82End(o)    // dip82 KESTREL
+	// dip90 BOUNCER / SEER (the line too: their part is decoded with its numbers as written)
+	D.d90End(o, line)
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1491,7 +1505,7 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 			}
 		}
 		l := ctlName(k) + " (key \"" + k + "\"): " + strings.ToUpper(orQ(mode))
-		if k == "buy_alt" { // dip79: an address: as written (base58 is case-sensitive)
+		if k == "buy_alt" || d90PathKey(k) { // dip79: an address: as written (base58 is case-sensitive); dip90: a state arm's file paths
 			l = ctlName(k) + " (key \"" + k + "\"): " + orQ(mode)
 		}
 		if t != 0 {
@@ -1571,7 +1585,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63() || D.d69 != nil}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63() || D.d69 != nil || D.d90 != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1611,6 +1625,10 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD82())      // dip82
 	add(D.secBT())       // dip57
 	add(D.secBTLive(v))  // dip57
+	// dip90: BOUNCER, SEER (each only when the journal has a record of it)
+	for i := range d90Specs {
+		add(D.secD90(&d90Specs[i]))
+	}
 	add(D.secLanes())
 	add(D.secControl(v, M))
 	return R
