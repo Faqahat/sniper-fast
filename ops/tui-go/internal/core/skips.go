@@ -226,6 +226,7 @@ var skipNames = map[string]string{
 	"holder_loss": "holder loss", "rearm_holder_loss": "holder loss", "m2_unseen": "M2 unseen", "rearm_m2_unseen": "M2 unseen",
 	"mint_ledger": "mint ledger", "fanout_live": "fan-out", "grp_t2": "group at signing", "rearm_cap": "re-arm cap",
 	"fresh_holders": "fresh holders", "rearm_fresh_holders": "fresh holders", "rearm_r5": "re-arm R5", "pause_window": "pause window",
+	"rearm_bundlebait": "BUNDLEBAIT A (launch run)", "rearm_bundlebait_b": "BUNDLEBAIT B (create-slot seller)", // dip89
 	"rearm_age": "re-arm: token too old", "rearm_no_holder": "re-arm: no 6% holder left", "no_launch_accounts": "no launch accounts",
 	"blocked_armed": "busy: window armed", "blocked_position": "busy: position open", "blocked_ata_open": "busy: ATA open",
 	"rearm_blocked_live_armed": "busy: window armed", "rearm_blocked_rearm_armed": "busy: re-arm armed",

@@ -228,6 +228,33 @@ var _ = func() bool {
 				}
 				return true, fmt.Sprintf("rivals %.0f, dev age %s", r, age)
 			}})
+	// dip89 BUNDLEBAIT (the bait-dump filters of the re-arm arm): the re-arm fills whose window the rule flagged at its arm (the fill
+	// record carries the arm's verdicts: bundlebait.a / .b). Live, a flagged window is skipped: its LIVE row says what that did.
+	LogRules = append(LogRules,
+		LogRule{Key: "bundlebait_a", Code: "BA", Name: "BUNDLEBAIT A (log)", Short: "BUNDLEBAIT A", Verdict: "LOG new", Why: "bait-dump launch run (dip89)",
+			Note:    "measured (real fills); re-arm windows whose arm verdict bundlebait.a.would_skip was true: >= 3 wallets bought back-to-back right after the create, >= 3 on one fee setting, the dump's seller and the largest holder among them",
+			Present: func(_ *RuleState, f map[string]any) bool { return mObj(mObj(f, "bundlebait"), "a") != nil },
+			Flag: func(_ *RuleState, f map[string]any) (bool, string) {
+				a := mObj(mObj(f, "bundlebait"), "a")
+				if a == nil || !mBool(a, "would_skip") {
+					return false, ""
+				}
+				n, _ := mNum(a, "run_n")
+				sm, _ := mNum(a, "same")
+				return true, fmt.Sprintf("launch run of %.0f wallets, %.0f on one fee setting, seller + holder in it", n, sm)
+			}},
+		LogRule{Key: "bundlebait_b", Code: "BB", Name: "BUNDLEBAIT B (log)", Short: "BUNDLEBAIT B", Verdict: "LOG new", Why: "create-slot seller, small holder (dip89)",
+			Note:    "measured (real fills); re-arm windows whose arm verdict bundlebait.b.would_skip was true: the dump's seller first bought in the create slot (not the creator / payer) and the largest holder holds <= bundlebait_b_pct",
+			Present: func(_ *RuleState, f map[string]any) bool { return mObj(mObj(f, "bundlebait"), "b") != nil },
+			Flag: func(_ *RuleState, f map[string]any) (bool, string) {
+				b := mObj(mObj(f, "bundlebait"), "b")
+				if b == nil || !mBool(b, "would_skip") {
+					return false, ""
+				}
+				p, _ := mNum(b, "holder_pct")
+				th, _ := mNum(b, "thr")
+				return true, fmt.Sprintf("create-slot seller, holder %.2f%% <= %.1f%%", p, th)
+			}})
 	return true
 }()
 

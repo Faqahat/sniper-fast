@@ -314,6 +314,8 @@ type FiltAcc struct {
 	raSh map[FKey]fRaSh
 	// dip73: FLEETSHIELD's (dip65 rule A) re-arm skips, scored by their RA skip shadows when the run wrote them
 	raFleet []fSkip
+	// dip89: BUNDLEBAIT's re-arm skips (rearm_bundlebait / rearm_bundlebait_b), scored by their RA skip shadows when the run wrote them
+	raBB []fSkip
 	liveSig  map[int64]string // live T2 w -> its trigger sig
 	liveArm  map[int64]fArm   // live T2 w -> mint, time (the latest arm)
 	kind     map[FKey]string
@@ -818,6 +820,17 @@ func (F *FiltAcc) feed(ev, line []byte) {
 					if r.Dump != nil && r.Dump.Slot != nil {
 						F.raFleet[len(F.raFleet)-1].dslot = *r.Dump.Slot
 					}
+				}
+				// dip89: BUNDLEBAIT's re-arm skips (their own LIVE rows)
+				if r.Why != nil && (*r.Why == "rearm_bundlebait" || *r.Why == "rearm_bundlebait_b") {
+					x := fSkip{why: *r.Why, mint: r.Mint, ra: true, dslot: -1}
+					if r.Dump != nil {
+						x.t = rawInt(r.Dump.T)
+						if r.Dump.Slot != nil {
+							x.dslot = *r.Dump.Slot
+						}
+					}
+					F.raBB = append(F.raBB, x)
 				}
 				// dip36: the re-arm's blocklist skips go in the LIVE "blocklist" row (counted; no paper outcome)
 				if r.Why != nil && *r.Why == "rearm_blocklist" && r.Dump != nil {
@@ -1832,6 +1845,29 @@ func (F *FiltAcc) compute(seedPath string) *FiltReport {
 				Mint: s.mint, W: noW, Scored: vok, Sol: v})
 		}
 		R.Rows = append(R.Rows, row)
+	}
+	// dip89: BUNDLEBAIT's re-arm skips, each rule its own LIVE row once it skipped a window: scored by the RA skip shadows when the run
+	// wrote them (rearm_skip_shadow log), counted otherwise (a re-arm skip has no other shadow window)
+	for _, f := range []struct{ why, name string }{{"rearm_bundlebait", "BUNDLEBAIT A (re-arm)"}, {"rearm_bundlebait_b", "BUNDLEBAIT B (re-arm)"}} {
+		row := FiltRow{Key: f.why, Name: f.name, Type: "LIVE", Note: "counted; re-arm windows not armed (no RA skip shadow in this run: no value)"}
+		if len(F.raSh) > 0 {
+			row.Note = "RA skip shadow paper (rearm_skip_shadow log; RA's window rules, no live stops: an upper bound); blocked = re-arm windows not armed, W/L = the windows with a fill chance"
+		}
+		for _, s := range F.raBB {
+			if s.why != f.why {
+				continue
+			}
+			row.Blocked++
+			v, vok := F.raPaper(s)
+			if vok {
+				tally(&row, v)
+			}
+			R.Items = append(R.Items, FiltItem{T: s.t, Live: true, Filter: s.why, Name: row.Name, Rules: []string{s.why}, Names: []string{row.Name}, Kind: "RA",
+				Mint: s.mint, W: noW, Scored: vok, Sol: v})
+		}
+		if row.Blocked > 0 {
+			R.Rows = append(R.Rows, row)
+		}
 	}
 	// v5 (dip47): GRPSIGN's T2 skip, the re-arm cap, the pause window, the re-arm fleet rule live (each once it acted, or on a dip47 run)
 	for _, f := range d47LiveFilters {

@@ -53,7 +53,8 @@ func laneKind(k string) string {
 
 // ctlNames: the display names of control keys that are filters, not arm kinds (dipmon-go-68, the owner's new names: the dip65
 // rug guard's rules A / B / C); any other key shows as its KindName.
-var ctlNames = map[string]string{"rearm_fleetra": "FLEETSHIELD", "small_floor": "HOLDFLOOR", "rearm_nohist": "FRESHWHALE"}
+var ctlNames = map[string]string{"rearm_fleetra": "FLEETSHIELD", "small_floor": "HOLDFLOOR", "rearm_nohist": "FRESHWHALE",
+	"bundlebait": "BUNDLEBAIT A", "bundlebait_b": "BUNDLEBAIT B", "bundlebait_b_pct": "BUNDLEBAIT B holder %"} // dip89
 
 // ctlName: a control key's display name in CONTROL STATE.
 func ctlName(k string) string {
@@ -566,6 +567,7 @@ type D52Acc struct {
 	d68cx    *d68cxAcc         // dip68: CROWDEXIT's fields / records (nil: none)
 	d68mc1   *d68mc1Acc        // dip68: MC1's mc1_* records and kind "mc1" fields (nil: none)
 	d87mc3   *d87mc3Acc        // dip87: MC3's mc3_* records and kind "mc3" fields (nil: none)
+	d89      *d89Acc           // dip89: BUNDLEBAIT's fields of re-arm arms / skips / fills (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
@@ -720,6 +722,9 @@ func (D *D52Acc) feed(ev, line []byte) {
 		return
 	}
 	if D != nil && D.d65Feed(ev, line) { // dip65 (d65.go): rearm_fleetra_tipmap; the rug guard's fields of arms / skips / fills / realized (looked at)
+		return
+	}
+	if D != nil && D.d89Feed(ev, line) { // dip89 (d89bb.go): BUNDLEBAIT's fields of re-arm arms / skips / fills / realized (looked at, never consumed)
 		return
 	}
 	if D != nil && D.d67Feed(ev, line) { // dip67 (d67.go): GRAD-DUMP's gd_* records (consumed)
@@ -1018,6 +1023,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d57End(o)    // dip57
 	D.d63End(o)    // dip63
 	D.d65End(o)    // dip65
+	D.d89End(o)    // dip89 BUNDLEBAIT
 	D.d67End(o)    // dip67
 	D.d68cxEnd(o)  // dip68 CROWDEXIT
 	D.d68mc1End(o) // dip68 MC1
@@ -1591,6 +1597,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secSend63(M))  // dip63
 	add(D.secPF163())    // dip63
 	add(D.secD65())      // dip65
+	add(D.secD89BB())    // dip89
 	add(D.secD67())      // dip67
 	add(D.secD68())      // dip68
 	add(D.secD68CX())    // dip68

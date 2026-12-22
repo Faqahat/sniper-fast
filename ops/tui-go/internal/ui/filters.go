@@ -303,6 +303,9 @@ var fltWhats = map[string]string{
 	"mintled": "we already lost on this token", "fanout": "whale spread over many wallets", "fpstrict": "stricter no-follower-bot model",
 	"grpsign": "fast-selling holders in when the try was signed", "rfleet": "re-arm: wait for the bot fleet", "fresh48": "too many brand-new holders",
 	"rgate": "no rivals bidding / young dev wallet", "farm": "farm floor", "grx": "fast rivals got in ahead of us (early-exit flag)", "wh_other": "whale ledger, other rule", "wh_logmode": "whale ledger in log mode", "hl_logmode": "holder ledger in log mode",
+	// dip89 BUNDLEBAIT
+	"rearm_bundlebait": "launch bundle: seller + top holder bought back-to-back after the create", "bundlebait_a": "launch bundle: seller + top holder bought back-to-back after the create",
+	"rearm_bundlebait_b": "create-slot buyer dumps, small top holder", "bundlebait_b": "create-slot buyer dumps, small top holder",
 }
 
 func fltWhat(key, fallback string) string {
@@ -378,6 +381,9 @@ var fltVerdicts = map[string]fltVerdict{
 	"rearm_cap":     {vgLive, "LIVE new", "re-arm fills per mint (dip47)"},
 	"pause_window":  {vgLive, "LIVE new", "PKT pause window (dip47)"},
 	"rfleet_live":   {vgLive, "LIVE new", "FLEETFLOW-OLD (dip47)"},
+	// dip89 BUNDLEBAIT (the bait-dump filters of the re-arm arm)
+	"rearm_bundlebait":   {vgLive, "LIVE new", "bait-dump launch run (dip89)"},
+	"rearm_bundlebait_b": {vgLive, "LIVE new", "create-slot seller (dip89)"},
 }
 
 // fltVerdictOf: the row's verdict; a filter the study did not judge (the deeper limit) keeps its type's group, "—".
