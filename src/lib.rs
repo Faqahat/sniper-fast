@@ -84,6 +84,10 @@ pub mod tape90;
 pub mod seer;
 pub mod seer_pre;
 pub mod seer_run;
+// dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on
+// slotarm) and the tape side of its offline tool (src/bin/gate_replay.rs); the engine glue is ps90_gate.rs + the feed-side tap
+pub mod gatetap;
+pub mod tape90g;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)

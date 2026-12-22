@@ -512,6 +512,15 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
     if crate::feeds::HM1_TAP.get().is_some() {
         if let (Some(m), Some(t0)) = (meta.as_ref(), tx.as_ref()) { if let Some(h) = hm1_tx(u.slot, info.index, t, ok, m, &pb, t0, exec.as_deref(), &lw, &lr) { crate::feeds::hm1_tap_send(h); } }
     }
+    // dip90 part 3 GATE TAP (off until the engine's "gate_tap" / "ra_gate" hot key turned it on): a tx WITHOUT pump events that has the
+    // shape of a gate try -> the engine's gate book (src/feeds/mod.rs gate_tap_note; a bounded try_send, never a wait). A tx WITH pump
+    // events is never looked at (this one branch); without them: one relaxed load while the tap is off
+    if exec.is_none() && crate::feeds::gate_tap_on() {
+        if let (Some(m), Some(t0)) = (meta.as_ref().filter(|m| !m.log_messages_none), tx.as_ref()) {
+            crate::feeds::gate_tap_note(u.slot, info.index, t0, m.err.as_ref().map(|e| &e.err[..]), m.compute_units_consumed, &m.log_messages,
+                m.inner_instructions.iter().flat_map(|g| g.instructions.iter().map(|i| i.program_id_index)));
+        }
+    }
     if let Some(meta) = meta.filter(|_| recent.first(&info.signature, u.slot)) {
         let sig: Option<[u8; 64]> = info.signature.as_slice().try_into().ok();
         // FT-000 (S1-5): in full only when it touches a watched account; of the rest (72% of FT-000's exec.jsonl bytes:

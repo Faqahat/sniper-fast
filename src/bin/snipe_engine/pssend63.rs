@@ -607,6 +607,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         // dip71: an LC copy says so, with the guard it carried
         if let Some(l) = &lc71 { rec["kind"] = "lc".into(); rec["lc"] = ps71_lc::try_json(l, gt.nf, raw.len()); }
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }
+        // dip90 part 3 GATE TAP (as the base path's: one relaxed load with the tap off; the copy is already with its lane)
+        if sh.f47.gate.on.load(Ordering::Relaxed) { super::ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
         st.put(&mut rec);
         let _ = out.send(Out::Rec(rec));
     }

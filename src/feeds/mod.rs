@@ -582,6 +582,63 @@ pub fn rival_tap_note(slot: u64, err: &[u8], keys: &[Vec<u8>], loaded: (&[Vec<u8
     }
 }
 
+/// dip90 part 3 THE GATE TAP (off until the engine's hot key "gate_tap": "on" / "ra_gate": "log" turned it on; src/gatetap.rs is the
+/// pure core): an executed tx WITHOUT pump events (a failed tx with any Custom code, or a successful tx that ran no pump instruction:
+/// neither reaches the engine's on_exec, and the Arrival carries neither the error code, the CU used, the logs nor the inner programs)
+/// that has the SHAPE of a gate try (`gatetap::Rule::default()`: one signer, ComputeBudget limit + price, exactly one program that is
+/// none of the known ones, optionally System, no named instruction, <= 4,000 CU; never a wallet or a program list) -> its slot, block
+/// index, kind (noop | fail), fee payer and all its account keys (the token is one of them: the engine matches its followed tokens,
+/// as the RIVAL TAP). Bounded: a full channel drops (counted), the feed never waits.
+/// THE COST ON THE FEED THREAD: a tx WITH pump events (the only kind that triggers or fills) is never looked at (one branch in
+/// grpc.rs: `exec.is_none()`); a tx without them pays one relaxed load while the tap is off.
+pub struct GateTx { pub slot: u64, pub idx: u64, pub sig8: u64, pub kind: crate::gatetap::Kind, pub payer: Pk, pub keys: Vec<Pk> }
+pub static GATE_TAP_ON: AtomicBool = AtomicBool::new(false);
+static GATE_TAP: std::sync::OnceLock<(crossbeam_channel::Sender<GateTx>, crossbeam_channel::Receiver<GateTx>)> = std::sync::OnceLock::new();
+/// txs without pump events looked at while the tap was on / gate tries handed to the engine / dropped on a full channel
+pub static GATE_TAP_SEEN: AtomicU64 = AtomicU64::new(0);
+pub static GATE_TAP_SENT: AtomicU64 = AtomicU64::new(0);
+pub static GATE_TAP_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub const GATE_TAP_CAP: usize = 65_536;
+fn gate_chan() -> &'static (crossbeam_channel::Sender<GateTx>, crossbeam_channel::Receiver<GateTx>) { GATE_TAP.get_or_init(|| crossbeam_channel::bounded(GATE_TAP_CAP)) }
+/// the engine's end of the tap (the same channel for every caller)
+pub fn gate_tap_rx() -> crossbeam_channel::Receiver<GateTx> { gate_chan().1.clone() }
+/// the tap on / off (the engine's hot key)
+pub fn gate_tap_set(on: bool) { if on { gate_chan(); } GATE_TAP_ON.store(on, Ordering::Release); }
+#[inline]
+pub fn gate_tap_on() -> bool { GATE_TAP_ON.load(Ordering::Relaxed) }
+/// THE CHECK (pure): the tx's shape from what the feed thread holds (the decoded `Tx`: signers, the ComputeBudget values, the
+/// top-level instructions, the account keys incl. the loaded ones; the meta's error bytes, CU used, log lines and the inner
+/// instructions' program indices) -> the gate try, or None. A program index that cannot be resolved (an address table the feed did
+/// not load) = not a gate try (never guessed).
+pub fn gate_tap_check(slot: u64, idx: u64, tx: &Tx, err: Option<&[u8]>, cu: Option<u64>, logs: &[String], inner: impl Iterator<Item = u32>, rule: &crate::gatetap::Rule) -> Option<GateTx> {
+    let nk = tx.keys.len();
+    let (lw, lr): (&[Pk], &[Pk]) = tx.loaded.as_ref().map_or((&[], &[]), |l| (&l.0[..], &l.1[..]));
+    let unresolved = std::cell::Cell::new(false);
+    let acct = |i: usize| -> Option<&Pk> {
+        let k = tx.keys.get(i).or_else(|| lw.get(i.wrapping_sub(nk))).or_else(|| lr.get(i.wrapping_sub(nk + lw.len())));
+        if k.is_none() { unresolved.set(true); }
+        k
+    };
+    let progs = tx.ixs.iter().map(|i| i.program as usize).chain(inner.map(|i| i as usize)).filter_map(acct);
+    let s = crate::gatetap::shape_of(tx.num_signers as u32, err, cu, tx.cu_limit, tx.cu_price_micro, logs, progs)?;
+    if unresolved.get() { return None; }
+    let kind = crate::gatetap::classify(&s, rule)?;
+    let payer = *tx.keys.first()?;
+    let mut keys: Vec<Pk> = Vec::with_capacity(nk + lw.len() + lr.len());
+    keys.extend_from_slice(&tx.keys); keys.extend_from_slice(lw); keys.extend_from_slice(lr);
+    Some(GateTx { slot, idx, sig8: u64::from_le_bytes(tx.sig[..8].try_into().unwrap()), kind, payer, keys })
+}
+/// the feed's side (called for a tx without pump events while the tap is on): a gate try -> the tap
+#[inline]
+pub fn gate_tap_note(slot: u64, idx: u64, tx: &Tx, err: Option<&[u8]>, cu: Option<u64>, logs: &[String], inner: impl Iterator<Item = u32>) {
+    GATE_TAP_SEEN.fetch_add(1, Ordering::Relaxed);
+    let Some(g) = gate_tap_check(slot, idx, tx, err, cu, logs, inner, &crate::gatetap::Rule::default()) else { return };
+    match gate_chan().0.try_send(g) {
+        Ok(()) => { GATE_TAP_SENT.fetch_add(1, Ordering::Relaxed); }
+        Err(_) => { GATE_TAP_DROPPED.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
 /// dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on; then one `try_send` per matching executed tx, never a
 /// wait): what the HOLDER MODEL arm's own thread (src/hm1.rs) needs of an executed tx and the main loop's records do not carry.
 ///   a SUCCESSFUL tx with pump trade / create events: its events, fee payer, CU price, every token account whose balance changed
@@ -1470,5 +1527,76 @@ mod tests {
         let mut q = ReconnectLog::default();
         q.failed(0, "z".into());
         assert_eq!(q.delivered("f"), None, "nothing was left out: nothing to say");
+    }
+
+    /// dip90 part 3 THE GATE TAP, the feed's side: the shape is read from the decoded tx + the meta's pieces (signers, the ComputeBudget
+    /// values, the top-level AND inner programs, the error bytes, CU used, the log lines); a gate try carries its payer and ALL its
+    /// account keys (static, then the loaded ones); every other tx is None; the channel is bounded and counts its drops
+    #[test]
+    fn dip90_gate_tap_feed_side() {
+        use crate::gatetap::{Kind, Rule};
+        use crate::tx::Ix;
+        let (payer, gate, mint, curve, other): (Pk, Pk, Pk, Pk, Pk) = ([1u8; 32], [0x61u8; 32], [0x71u8; 32], [0x72u8; 32], [0x62u8; 32]);
+        let sys: Pk = [0u8; 32];
+        let pump = crate::tx::pk("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+        // keys: payer, mint, curve, ComputeBudget, the gate program, System, pump (named, not invoked)
+        let keys = vec![payer, mint, curve, crate::tx::COMPUTE_BUDGET, gate, sys, pump];
+        let mk = |ixs: &[u8], signers: u8, cul: Option<u32>, cup: Option<u64>| {
+            let mut t = Tx { keys: keys.clone(), num_signers: signers, cu_limit: cul, cu_price_micro: cup, ..Default::default() };
+            t.sig[..8].copy_from_slice(&0x1122334455667788u64.to_le_bytes());
+            t.ixs = ixs.iter().map(|p| Ix { program: *p, accounts: vec![0, 1, 2], data: vec![1] }).collect();
+            t
+        };
+        let rule = Rule::default();
+        let none: [u32; 0] = [];
+        let ok_logs = vec!["Program ComputeBudget111111111111111111111111111111 invoke [1]".to_string(), "Program log: nothing to do".to_string()];
+        // a NO-OP: one signer, limit + price, ComputeBudget x2 + the gate program, success, 1,900 CU
+        let t = mk(&[3, 3, 4], 1, Some(70_000), Some(500_000));
+        let g = gate_tap_check(900, 17, &t, None, Some(1_900), &ok_logs, none.iter().copied(), &rule).expect("a no-op gate try");
+        assert_eq!((g.slot, g.idx, g.kind, g.payer, g.sig8, g.keys.len()), (900, 17, Kind::Noop, payer, 0x1122334455667788, 7));
+        assert!(g.keys.contains(&mint) && g.keys.contains(&curve));
+        // a FAILED try: InstructionError(2, Custom(6077)) (bincode: 8u32, ix u8, 25u32, code u32), with the tip transfer behind the gate
+        let mut err = vec![8u8, 0, 0, 0, 2, 25, 0, 0, 0]; err.extend(6077u32.to_le_bytes());
+        let t2 = mk(&[3, 3, 4, 5], 1, Some(88_000), Some(1));
+        assert_eq!(gate_tap_check(901, 3, &t2, Some(&err), Some(2_400), &ok_logs, none.iter().copied(), &rule).map(|g| g.kind), Some(Kind::Fail));
+        // NOT a gate try: two signers | no price instruction | the limit outside the band | too much CU | a named instruction ran |
+        // a second unknown program (top level, or only INNER) | a known program invoked (pump) | a non-Custom error | a no-op with a tip
+        assert!(gate_tap_check(1, 1, &mk(&[3, 3, 4], 2, Some(70_000), Some(1)), None, Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none());
+        assert!(gate_tap_check(1, 1, &mk(&[3, 4], 1, Some(70_000), None), None, Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none());
+        assert!(gate_tap_check(1, 1, &mk(&[3, 3, 4], 1, Some(200_000), Some(1)), None, Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none());
+        assert!(gate_tap_check(1, 1, &t, None, Some(4_001), &ok_logs, none.iter().copied(), &rule).is_none());
+        let named = vec!["Program log: Instruction: Buy".to_string()];
+        assert!(gate_tap_check(1, 1, &t, None, Some(1_900), &named, none.iter().copied(), &rule).is_none());
+        let mut k2 = keys.clone(); k2.push(other);
+        let mut t3 = mk(&[3, 3, 4, 7], 1, Some(70_000), Some(1)); t3.keys = k2.clone();
+        assert!(gate_tap_check(1, 1, &t3, None, Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none(), "two unknown programs at the top level");
+        let mut t4 = mk(&[3, 3, 4], 1, Some(70_000), Some(1)); t4.keys = k2;
+        assert!(gate_tap_check(1, 1, &t4, None, Some(1_900), &ok_logs, [7u32].iter().copied(), &rule).is_none(), "the second unknown program is an INNER instruction's");
+        assert!(gate_tap_check(1, 1, &t, None, Some(1_900), &ok_logs, [6u32].iter().copied(), &rule).is_none(), "pump invoked (inner)");
+        assert!(gate_tap_check(1, 1, &t, Some(&[1u8, 0, 0, 0]), Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none(), "not an InstructionError(Custom)");
+        assert!(gate_tap_check(1, 1, &t2, None, Some(1_900), &ok_logs, none.iter().copied(), &rule).is_none(), "a successful try with a System instruction is no no-op");
+        // the gate program invoked again as an inner instruction is still ONE program; a loaded (address table) account is resolved
+        assert!(gate_tap_check(1, 1, &t, None, Some(1_900), &ok_logs, [4u32].iter().copied(), &rule).is_some());
+        let mut t5 = mk(&[3, 3, 4], 1, Some(70_000), Some(1)); t5.loaded = Some((vec![[0x81u8; 32]], vec![sys]));
+        let g5 = gate_tap_check(1, 1, &t5, None, Some(1_900), &ok_logs, [8u32].iter().copied(), &rule);
+        assert!(g5.is_none(), "index 8 = the loaded readonly account = System: a no-op carries no System instruction");
+        let g5 = gate_tap_check(1, 1, &t5, Some(&err), Some(1_900), &ok_logs, [8u32].iter().copied(), &rule).expect("a failed try with an inner System instruction");
+        assert_eq!((g5.kind, g5.keys.len(), g5.keys[7], g5.keys[8]), (Kind::Fail, 9, [0x81u8; 32], sys), "static keys, then the loaded writable and readonly ones");
+        // a program index nobody can resolve: never guessed
+        assert!(gate_tap_check(1, 1, &t, None, Some(1_900), &ok_logs, [40u32].iter().copied(), &rule).is_none());
+        // the tap: off by default; on: a gate try goes to the channel (the same channel for every receiver), every other tx is only counted
+        assert!(!gate_tap_on(), "off until the engine's key turns it on");
+        gate_tap_set(true);
+        assert!(gate_tap_on());
+        let rx = gate_tap_rx();
+        let (seen0, sent0) = (GATE_TAP_SEEN.load(Ordering::Relaxed), GATE_TAP_SENT.load(Ordering::Relaxed));
+        gate_tap_note(900, 17, &t, None, Some(1_900), &ok_logs, none.iter().copied());
+        gate_tap_note(900, 18, &t, None, Some(1_900), &named, none.iter().copied());
+        assert_eq!((GATE_TAP_SEEN.load(Ordering::Relaxed) - seen0, GATE_TAP_SENT.load(Ordering::Relaxed) - sent0), (2, 1));
+        let g = gate_tap_rx().try_recv().expect("the try is in the channel");
+        assert_eq!((g.slot, g.idx, g.kind), (900, 17, Kind::Noop));
+        assert!(rx.try_recv().is_err());
+        gate_tap_set(false);
+        assert!(!gate_tap_on());
     }
 }

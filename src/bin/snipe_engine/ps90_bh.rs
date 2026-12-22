@@ -26,6 +26,9 @@ pub struct Bh90 {
     pub on: bool, pub used: bool,
     pub book: Book,
     pub n_fills: u64, pub n_papers: u64, pub n_events: u64, pub ctl_errors: u64,
+    /// dip90 part 3: the GATE TAP's main-loop state (ps90_gate.rs; kept in this struct so that PsLive's constructors need no edit;
+    /// reset by bh90_start, then set by gate90_start; nothing until a key of that part is set)
+    pub gate: super::ps90_gate::GateMain,
 }
 
 /// the key's value: Ok(None) absent, Ok(Some(on)); Err: refused

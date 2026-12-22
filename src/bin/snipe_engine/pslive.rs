@@ -465,6 +465,9 @@ pub mod ps90_sr1;
 /// dip90 part 4: the "behind" tag of live fills and papers ("behind_tag" absent or off = nothing)
 #[path = "ps90_bh.rs"]
 pub mod ps90_bh;
+/// dip90 part 3: THE GATE TAP in the engine, log only ("gate_tap" / "ra_gate"; no key of it = nothing)
+#[path = "ps90_gate.rs"]
+pub mod ps90_gate;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -2315,6 +2318,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if ab46 != 0 { rec["ab46"] = psprobe46::ab_names(ab46).into(); }
             // dip63: a base A/B cell's try (nothing for every other try)
             if let Some(st) = &a.sp { st.put(&mut rec); sh.sp63.cnt.add(&st.key(), pssend63::C_TRIES, 1); }
+            // dip90 part 3 GATE TAP (one relaxed load with the tap off; the try is already with its lane): a T2 / RA try's record gets the token's
+            // gate tries ("gate"); with "ra_gate": log an RA try's would-verdict ("ra_gate"). Nothing is withheld in this build
+            if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
             if let Some(p) = probe {
                 rec["ev"] = "presend_live_probe".into(); rec["filter"] = p.into(); rec["kind"] = (if w.rearm { "rearm" } else { "T2" }).into();
                 rec["would_limit"] = lim.into(); rec["would_min_out"] = min_out.into(); rec["min_out"] = psprobe46::PROBE_MIN_OUT.into();
@@ -3692,6 +3698,7 @@ impl PsLive {
         p.bn1_start();
         p.sr1_start();
         p.bh90_start();
+        p.gate90_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
@@ -3744,6 +3751,8 @@ impl PsLive {
         if self.fl48.is_some() { self.fl48_on_rec(&mut v); }
         // dip49: the realized record of a window gets its fill's rival-gate verdict
         if v["ev"] == "presend_live_realized" { if let Some(j) = self.rg49.as_ref().and_then(|r| v["w"].as_u64().and_then(|w| r.done.get(&w).cloned())) { v["rival_gate"] = j; } }
+        // dip90 part 3 (only with the GATE TAP on: one branch otherwise): a T2 / RA arm or fill record gets the token's gate tries ("gate"; log only)
+        if self.bh90.gate.on { self.gate90_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -4418,6 +4427,8 @@ impl PsLive {
         if self.sr1.core.is_some() { self.sr1_exec(a, x, &launch_of, reactive_open); }
         // dip90 part 4 ("behind_tag": on): this tx's trade events into the per-token rings, LAST as well (one branch with the key off)
         if self.bh90.on { self.bh90_exec(a, x); }
+        // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
+        if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);
         self.st.us.add((t0.elapsed().as_secs_f64() * 1e6) as f32);
     }
@@ -5578,6 +5589,8 @@ impl PsLive {
                 let ssz = self.ss55_rz();
                 // dip75 size tiers: a window armed while its arm's size key was set: its tier on the record, its result counted (None else)
                 let t75 = self.tr75_rz(w);
+                // dip90 part 3 (only with the GATE TAP on): the fill's gate tries for the realized record (None: no annotated T2 / RA fill)
+                let g90 = if self.bh90.gate.on { self.gate90_done(w) } else { None };
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut bs = Vec::with_capacity(buys.len());
@@ -5593,6 +5606,8 @@ impl PsLive {
                     let (mut rec, line) = realized_out(w, pid, &mint, pnl, &buys, &bs, nb, ns, sells.len(), rearm);
                     // dip75 size tiers (only a window armed under its arm's size key)
                     if let Some((z, re, tier)) = &t75 { z.add(*re, *tier, pnl); rec["tier"] = (*tier).into(); }
+                    // dip90 part 3 (only with the GATE TAP on): "gate" (and the filling RA try's "ra_gate"); an RA result into its band's totals
+                    if let Some(d) = &g90 { d.put(&mut rec, &sh.f47.gate, pnl); }
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
@@ -5715,6 +5730,8 @@ impl PsLive {
         if self.bn1.ctl.is_some() { self.bn1_tick(slot_now); }
         if self.sr1.ctl.is_some() { self.sr1_tick(slot_now); }
         if self.bh90.ctl.is_some() { self.bh90_ctl_check(false); }
+        // dip90 part 3 GATE TAP: its control keys / a drain without executed txs / its status (nothing without a control file and with the tap off)
+        if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
@@ -6253,6 +6270,8 @@ impl PsLive {
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
             + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.mc3_status() + &self.bn1_status() + &self.sr1_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status() + &self.bb89_status();
         let (u50, u99) = self.st.us.pct();
+        // dip90 part 3: the GATE TAP's part ("" with the tap off)
+        let qs = qs + &self.gate90_status();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
         let pp = |m: &FxHashMap<String, Cnt>| { let mut v: Vec<String> = m.iter().map(|(k, c)| format!("{k} {}/{}/{}/{}/{}/{}/{}", c[0], c[1], c[2], c[3], c[4], c[5], c[6])).collect(); v.sort(); v.join(", ") };
@@ -6492,6 +6511,7 @@ impl PsLive {
         if let Some(j) = self.bn1_finish() { fin["dip90_bouncer"] = j; }
         if let Some(j) = self.sr1_finish() { fin["dip90_seer"] = j; }
         if let Some(j) = self.bh90_finish() { fin["dip90_behind"] = j; }
+        if let Some(j) = self.gate90_finish() { fin["dip90_gate"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6756,6 +6776,7 @@ impl PsLive {
         p.bn1_start();
         p.sr1_start();
         p.bh90_start();
+        p.gate90_start();
         p.sch69_start();
         p.lc71_start();
         p.ps73_start();
