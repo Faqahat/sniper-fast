@@ -652,6 +652,7 @@ impl PsLive {
             deferred.map(|d| format!(" | armed after waiting {:.0} ms ({})", d.0, d.1)).unwrap_or_default()));
         // dip90 (after the window was handed to the sender): BOUNCER's would-window on the token ends "superseded" (nothing with it off)
         if self.bn1.core.is_some() { self.bn1_superseded(&mint); }
+        if self.sr1.core.is_some() { self.sr1_superseded(&mint); }
     }
 
     /// ONE TRADE (on_exec, after the detector took it and its trigger was decided): the token's armed window (QUIET's count, its stops),

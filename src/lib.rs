@@ -79,6 +79,11 @@ pub mod slotarm;
 pub mod bouncer;
 // dip90: the collector tape's reader / cache / block-order feed for the offline tools (never the engine)
 pub mod tape90;
+// dip90 SEER (sr1): the pure core (the 137 model inputs, the scorer, the two window tracks), its preload file and the offline driver
+// (the parity replay + the seed tool: src/bin/sr1_replay.rs)
+pub mod seer;
+pub mod seer_pre;
+pub mod seer_run;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)

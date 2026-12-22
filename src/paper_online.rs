@@ -562,6 +562,13 @@ impl Online {
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "bn1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "bn1_window_end", u(v, "k"), u(v, "size"), false, None);
             }
+            // dip90 SEER: its would-window (a state scored >= sr1_log_thr; ps90_sr1.rs), the same record as BOUNCER's; its own arm "sr1". (The
+            // windows at sr1_thr, sr1_thr_window_end, are NOT read: they lie inside these.)
+            "sr1_window_end" => {
+                if v.get("w").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                push(self, "sr1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "sr1_window_end", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)

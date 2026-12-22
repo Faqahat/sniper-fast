@@ -131,13 +131,16 @@ pub struct Bn1 {
     rows: Vec<bn::Row>, outs: Vec<Out>,
     pub n: Cnt, pub ctl_changes: u64, pub ctl_errors: u64,
     /// the added work per executed tx / per slot end (microseconds)
-    us_tx: Ring, us_slot: Ring,
+    pub us_tx: Ring, pub us_slot: Ring,
+    /// dip90 SEER: the core runs only as SEER's SILENT LEDGER FEEDER ("bn1" off / absent, "sr1" on): it feeds the shared dump ledger and
+    /// says, opens and saves nothing; the first slot this run fed the core (0: none yet)
+    pub feeder: bool, pub fed_from: u64,
 }
 impl Default for Bn1 {
     fn default() -> Bn1 {
         Bn1 { ctl: None, used: false, first_done: false, k: Keys::defaults(), core: None, pre_at: None, pre_rx: Arc::new(Mutex::new(None)), pre_loading: false, pre_info: None, last_save: None,
             save_busy: Arc::new(AtomicBool::new(false)), save_rx: Arc::new(Mutex::new(None)), good: None, last_status: None, last_retire: 0, defer: Vec::new(), rows: Vec::new(), outs: Vec::new(),
-            n: Cnt::default(), ctl_changes: 0, ctl_errors: 0, us_tx: Ring::default(), us_slot: Ring::default() }
+            n: Cnt::default(), ctl_changes: 0, ctl_errors: 0, us_tx: Ring::default(), us_slot: Ring::default(), feeder: false, fed_from: 0 }
     }
 }
 fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
@@ -183,7 +186,7 @@ impl PsLive {
         self.x90.arms[BN1].k.put("bn1", &mut j);
         j
     }
-    fn bn1_params(&self) -> bn::Params {
+    pub(super) fn bn1_params(&self) -> bn::Params {
         let (k, x) = (&self.bn1.k, &self.x90.arms[BN1].k);
         bn::Params { hold_pct: k.hold_pct, first_slots: k.first_slots, bots_min: k.bots_min, cap: x.cap, limit: x.limit, cooldown: x.cooldown }
     }
@@ -259,9 +262,12 @@ impl PsLive {
         if was_mode == M3::Live && want != M3::Live { self.x90_end_live(BN1, "bn1_mode"); }
         if want == M3::Off {
             // off: the windows end, the ledger is saved, nothing runs
-            if self.bn1.core.is_some() { self.bn1_end_all("stopped"); self.bn1_save(true); }
-            self.bn1.core = None; self.bn1.pre_at = None; self.bn1.defer.clear();
+            if self.bn1.core.is_some() && !self.bn1.feeder { self.bn1_end_all("stopped"); self.bn1_save(true); }
+            // dip90 SEER: while "sr1" is on the core stays, as its silent ledger feeder
+            if self.sr1_needs_ledger() { self.bn1.feeder = self.bn1.core.is_some(); } else { self.bn1.core = None; self.bn1.feeder = false; self.bn1.fed_from = 0; }
+            self.bn1.pre_at = None; self.bn1.defer.clear();
         } else {
+            self.bn1.feeder = false;
             let p = self.bn1_params();
             if let Some(core) = self.bn1.core.as_mut() { core.p = p; }
             self.bn1_preload_check();
@@ -377,6 +383,7 @@ impl PsLive {
     pub(super) fn bn1_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let Some(mut core) = self.bn1.core.take() else { return };
         let t0 = Instant::now();
+        if self.bn1.fed_from == 0 { self.bn1.fed_from = a.slot; }
         let mut outs = std::mem::take(&mut self.bn1.outs);
         let mut rows = std::mem::take(&mut self.bn1.rows);
         let slot_end = a.slot > core.clock;
@@ -394,6 +401,8 @@ impl PsLive {
         }
         self.bn1.core = Some(core);
         self.bn1.rows = rows;
+        // SEER's silent ledger feeder: the ledger was fed; BOUNCER itself opens and says nothing
+        if self.bn1.feeder { outs.clear(); }
         if !outs.is_empty() { for o in outs.drain(..) { self.bn1_on_out(o, None, launch_of, reactive_open); } }
         self.bn1.outs = outs;
         // the states that wait on a deferral block: open when it cleared (while still inside their cap)
@@ -459,6 +468,8 @@ impl PsLive {
             "holder": holder, "n_hold": st.n_hold, "bots": st.bots, "cap": w.cap, "limit": w.limit, "size": xk.size, "k": k, "vsol": st.vsol, "vtok": st.vtok, "w": live_id, "waited_ms": waited_ms,
             "would": would, "rival_gate": rival, "t": t});
         if let Some(j) = self.bd_json_ra(&mint, st.slot) { r["botdepth"] = j; }
+        // dip90 SEER (only while "sr1" runs): SEER has a would-window on the token already
+        if let Some(j) = self.sr1_also(&mint) { r["also"] = j; }
         self.rec(r);
         true
     }
@@ -545,12 +556,14 @@ impl PsLive {
     // ---- the ledger on the other arms (design section 5) ----
     /// a T2 arm record: the trigger whale's ledger at its buy
     pub(super) fn bn1_note_t2(&mut self, r: &mut serde_json::Value, whale: &Pk, slot: u64) {
+        if self.bn1.feeder { return; }
         let Some(c) = self.bn1.core.as_ref() else { return };
         r["bn1"] = serde_json::json!({"trig": led_json(c.led.look0(whale, slot))});
         self.bn1.n.note_t2 += 1;
     }
     /// a re-arm arm record: the largest armed holder's and the dump seller's ledger at the arm
     pub(super) fn bn1_note_ra(&mut self, r: &mut serde_json::Value, holders: &[(Pk, i64)], seller: &Pk, slot: u64, mult: Option<f64>) {
+        if self.bn1.feeder { return; }
         let Some(c) = self.bn1.core.as_ref() else { return };
         r["bn1"] = serde_json::json!({"h0": holders.first().map_or(serde_json::Value::Null, |h| led_json(c.led.look0(&h.0, slot))), "seller": led_json(c.led.look0(seller, slot))});
         if let Some(m) = mult { r["bn1_mult"] = m.into(); }
@@ -559,6 +572,7 @@ impl PsLive {
     /// THE RA SIZE TIER ("bn1_ra_mult"; None without the key / the ledger: the re-arm's size untouched): a re-arm window whose
     /// largest armed holder is GOOD at the arm's slot spends size x mult, never above the per-buy cap
     pub(super) fn bn1_ra_spend(&mut self, spend: u64, holders: &[(Pk, i64)], slot: u64) -> Option<(u64, f64)> {
+        if self.bn1.feeder { return None; }
         let m = self.bn1.k.ra_mult?;
         let c = self.bn1.core.as_ref()?;
         let h0 = holders.first()?;
@@ -575,7 +589,7 @@ impl PsLive {
         if self.x90_drain(BN1) && self.bn1_mode() != M3::Live { /* a budget sent it back to log */ }
         let saved = self.bn1.save_rx.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(r) = saved { self.bn1_save_done(r); }
-        if self.bn1.core.is_some() {
+        if self.bn1.core.is_some() && !self.bn1.feeder {
             if self.bn1.last_save.is_none_or(|t| t.elapsed() >= SAVE_EVERY) { self.bn1_save(false); }
             // the tokens the detector forgot leave the core; old events leave the ledger
             let clock = self.bn1.core.as_ref().map_or(0, |c| c.clock);
@@ -623,7 +637,7 @@ impl PsLive {
     /// run_end's part (None until the arm was used); the ledger's last save
     pub(super) fn bn1_finish(&mut self) -> Option<serde_json::Value> {
         if !self.bn1.used { return None; }
-        if self.bn1.core.is_some() { self.bn1_end_all("stopped"); self.bn1_save(true); }
+        if self.bn1.core.is_some() && !self.bn1.feeder { self.bn1_end_all("stopped"); self.bn1_save(true); }
         let (b, x) = (&self.bn1, &self.x90.arms[BN1]);
         let c = b.core.as_ref();
         let (tx, sl) = (b.us_tx.pct(), b.us_slot.pct());
