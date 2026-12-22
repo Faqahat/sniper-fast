@@ -137,6 +137,24 @@ pub fn gate(sh: &ShRg, snap: &RgSnap, probe: bool, slot: u64, now: u64) -> Optio
     Some(v)
 }
 
+/// dip90: the same verdict WITHOUT the gate's counters (a state arm's window: BOUNCER / SEER; its own key decides whether a
+/// blocked try is withheld). None: the run's gate off (no spec / the window carries no copy)
+#[inline]
+pub fn peek(sh: &ShRg, snap: &RgSnap, slot: u64, now: u64) -> Option<RgV> {
+    if !snap.on { return None; }
+    let sp = sh.spec.load(Ordering::Relaxed);
+    if sp == 0 { return None; }
+    let (r0, r2, slots) = ((sp >> 48) as u32, ((sp >> 32) & 0xFFFF) as u32, sp & 0xFFFF_FFFF);
+    let age = f64::from_bits(sh.age.load(Ordering::Relaxed));
+    let live = sh.live.load(Ordering::Relaxed);
+    let rivals = snap.rivals(slot, slots);
+    let young = snap.age_h.is_finite() && (snap.age_h as f64) < age;
+    let would = rivals <= r0 || (rivals <= r2 && young);
+    let lf = sh.last_fail.load(Ordering::Relaxed);
+    let open = if lf == 0 || now.saturating_sub(lf) > STALE_NS { Some("stale") } else if sh.blind.load(Ordering::Relaxed) { Some("blind") } else { None };
+    Some(RgV { rivals, age_h: snap.age_h, young, live, would, open, src: snap.src })
+}
+
 /// the sender's per-window counts and summary (~2 s after the window's last try)
 #[derive(Default)]
 pub struct SendRg { w: FxHashMap<u64, (Pk, [u32; 4], u32, &'static str, u64, bool, f32, u8)>, at: u64 }
@@ -417,7 +435,7 @@ impl PsLive {
         // dip62i: the armed PD7 windows' own copies (the PD7 rival gate; nothing with its flag off)
         self.rv62_touch(&touched);
         if !self.rg_on() { return; }
-        let snaps: Vec<(u64, RgSnap)> = touched.iter().filter_map(|m| { let id = *self.armed.get(m)?; (!self.rearm_w(id) && self.wd_win(id).is_none()).then(|| (id, self.rg49_snap(m, true))) }).collect();
+        let snaps: Vec<(u64, RgSnap)> = touched.iter().filter_map(|m| { let id = *self.armed.get(m)?; ((!self.rearm_w(id) || self.x90_arm_of(id).is_some()) && self.wd_win(id).is_none()).then(|| (id, self.rg49_snap(m, true))) }).collect();
         let mut g = self.sh.wins.lock().unwrap();
         for (id, s) in snaps { if let Some(w) = g.iter_mut().find(|w| w.id == id) { w.rg = s; } }
     }

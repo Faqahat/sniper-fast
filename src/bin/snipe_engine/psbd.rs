@@ -379,6 +379,18 @@ pub fn check(bs: &BdShared, g: &Gate, snap: Option<&Snap>, slot: u64, rearm: boo
     BdV { n, q, block: raw, raw, live, ok }
 }
 
+/// dip90: the same verdict WITHOUT the gate's counters and never a withhold (a state arm's window with "<arm>_botdepth": off)
+#[inline]
+pub fn peek(g: &Gate, snap: Option<&Snap>, slot: u64) -> BdV {
+    let Some(s) = snap else { return BdV { n: 0, q: 0, block: false, raw: false, live: false, ok: false } };
+    let (n, q, ok) = match g {
+        Gate::List { slots, .. } => (s.a.count(slot, *slots), 0, true),
+        Gate::Org(_) => (s.a.count(slot, ORG_A_SLOTS), s.b.count(slot, ORG_B_SLOTS), s.warm),
+    };
+    let raw = rule(g, n, q);
+    BdV { n, q, block: ok && raw, raw, live: false, ok }
+}
+
 /// the sender's per-window record limiter: Some(first) = write a record for (window, slot) (first = the window's first block); None = one
 /// was written for this slot already
 pub fn rec_due(last: &mut FxHashMap<u64, u64>, w: u64, slot: u64) -> Option<bool> {

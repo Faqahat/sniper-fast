@@ -555,6 +555,13 @@ impl Online {
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "mc2", lo, hi, Lim::Gate07, DryGuard::None, "mc2_window", u(v, "k"), u(v, "size"), false, None);
             }
+            // dip90 BOUNCER: its would-window's record, written at its end with its armed slots [lo, hi], its tries per slot, size and the limit's
+            // PRICE drop; its own arm "bn1". A window with a live part ("w") has its real tries (the live arm): no dry window then
+            "bn1_window_end" => {
+                if v.get("w").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                push(self, "bn1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "bn1_window_end", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)

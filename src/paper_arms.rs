@@ -167,6 +167,10 @@ pub fn table() -> Vec<PaperArm> {
         // slot 6), the decoded gate t07 as the limit (Lim::Gate07), mc2_size 0.25 SOL, deadline + 1, RA's landing library (borrowed), the sell one
         // slot after the landing; its live budgets 150 fills / 0.10 SOL fees / 0.15 SOL loss. A live window's own tries are the live part (dip70)
         a("mc2", "MC2", "rearm", Exit::TimerSlots { slots: 1 }, None, PLAIN, 16, 1, 250_000_000, Caps { max_fills: 150, max_positions: 2, fee_budget: 100_000_000, loss_cap: 150_000_000, ..none }, Some("mc2_window")),
+        // dip90 BOUNCER (ps90_bn1.rs): a window on the RE-ARM PATH opened by the dump ledger's state rule: RA's landing library (borrowed) and
+        // RA's exit (the ms timer + TP / SL); its would-window [lo, hi] is written at its end (bn1_window_end: k, size, the limit's price drop);
+        // no holder floors on its dry tries (PLAIN); a live window's own tries are the live part (dip70). Budgets 100 fills / 0.30 / 0.30 SOL
+        a("bn1", "BOUNCER", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 250_000_000, Caps { max_fills: 100, fee_budget: 300_000_000, loss_cap: 300_000_000, ..none }, Some("bn1_window_end")),
         // SCH: T2's path and exit (ps69_sch), its would-window in log
         a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
         // dip70a MC1 (ps68_mc1): mc1_k 12 tries per armed slot, the slot deadline + 1, base 0.5 SOL (the tiers: paper_online), the sell
@@ -286,7 +290,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc"] {
+        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc", "bn1"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));

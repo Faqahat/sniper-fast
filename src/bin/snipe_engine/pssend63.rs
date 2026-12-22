@@ -442,7 +442,7 @@ fn kind_s(w: &SWin) -> serde_json::Value {
     if let Some(b) = &w.bt { return ps57_bt::KEY[(b.kind & 1) as usize].into(); }
     if w.mh1.is_some() { return "mh1".into(); }
     if let Some(x) = &w.pd7 { return arbx::predl7::KINDS[x.var as usize].into(); }
-    if w.rearm { return "rearm".into(); }
+    if w.rearm { return super::ps90_x::kind_of(w.id).unwrap_or("rearm").into(); }
     serde_json::Value::Null
 }
 
@@ -614,7 +614,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
 
 /// a try's kind parts, as the base sender writes them (re-arm, the PD7 family, MH1, BT)
 fn kind_rec(rec: &mut serde_json::Value, w: &SWin, slot: u64, deadline: u64, lead61: bool, p61_i: u32) {
-    if w.rearm { rec["kind"] = "rearm".into(); }
+    if w.rearm { rec["kind"] = super::ps90_x::kind_of(w.id).unwrap_or("rearm").into(); }
     if let Some(x) = &w.pd7 { rec["kind"] = arbx::predl7::KINDS[x.var as usize].into(); rec["predl7"] = serde_json::json!({"ref_vsol": x.ref_vsol, "holder_bal": x.bal,
         "check": x.hold.map(|_| ps52_predl7::check_of(w.n)), "ceiling": x.hold.map(|h| h.1), "holder_acct": x.hold.map(|h| b58(&h.0))}); }
     if let Some(m) = &w.mh1 { let rf = m.refs[(slot.saturating_sub(m.lo) as usize).min(ps55_mh1::NREF - 1)];

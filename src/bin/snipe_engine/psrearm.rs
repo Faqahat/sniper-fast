@@ -135,6 +135,8 @@ impl Rearm {
         self.ids_q.push_back(id);
         while self.ids_q.len() > RE_IDS { if let Some(o) = self.ids_q.pop_front() { self.ids.remove(&o); } }
     }
+    /// dip90: a state arm's live window (BOUNCER / SEER, ps90_x.rs) is a re-arm window to the machinery: its id and its own spend
+    pub(super) fn ext_id(&mut self, id: u64, spend: u64) { self.note_id(id); self.ids.insert(id, spend); }
     /// a re-arm window ended (disarm): its counters, its record's "rearm" part. None: not a re-arm window
     pub(super) fn end(&mut self, id: u64, why: &'static str) -> Option<serde_json::Value> {
         let w = self.wins.remove(&id)?;
@@ -203,11 +205,11 @@ impl PsLive {
     /// dip52: or a PRE-DL7 window's (holder_dumped / dump_too_small)
     pub(super) fn rearm_stop_why(&self, id: u64) -> Option<&'static str> { self.rm.as_ref().and_then(|r| r.wins.get(&id)).and_then(|w| w.stop).or_else(|| self.pd7_stop_why(id)).or_else(|| self.sch69_stop_why(id)) }
     /// no new window may arm: the probe stopped (caps, run end) or the engine takes no new buys (kill switch, profit lock, run end)
-    fn rearm_halted(&self) -> bool { self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) }
+    pub(super) fn rearm_halted(&self) -> bool { self.stopped.is_some() || DIP_NO_FIRE.load(Ordering::Relaxed) }
     /// what keeps a window from arming on `mint` now (it waits): our position on it, its 300 ms margin, our token account of it open (kept
     /// open after a sell as the attempts' guard, or an UNSOLD retry's), an attempt of an earlier window on it that can still land (its
     /// deadline, or its window's disarm bound, not passed: its fill would hold the token while this window tries)
-    fn rearm_block(&self, mint: &Pk) -> Option<&'static str> {
+    pub(super) fn rearm_block(&self, mint: &Pk) -> Option<&'static str> {
         if self.pos.contains_key(mint) { Some("position") }
         else if self.free_at.get(mint).is_some_and(|f| Instant::now() < *f) { Some("margin") }
         else if self.atas.contains_key(mint) { Some("ata_open") }
@@ -314,7 +316,8 @@ impl PsLive {
         self.lc71_take_over(&mint);
         // dip78: an MC2 PROBE window gives the token up ("superseded"); a live MC2 window keeps it (this check: rearm_blocked_live_armed, recorded)
         self.mc2_take_over(&mint);
-        let armed = self.armed.get(&mint).copied();
+        // dip90: a state arm's window (BOUNCER / SEER) never blocks a re-arm check: the re-arm takes the token over when it arms (rearm_arm)
+        let armed = self.armed.get(&mint).copied().filter(|id| self.x90_arm_of(*id).is_none());
         if armed.is_some() && !halted && holders.as_ref().is_some_and(|h| !h.is_empty()) { self.mc2_blocked_note(&mint, "rearm"); }
         let armed_re = armed.is_some_and(|id| self.rearm_w(id));
         let launch = launch_of(&mint);
@@ -520,6 +523,8 @@ impl PsLive {
             self.rearm_skip(super::ps65_rg::WHY_C, &mint, &dump, ex);
             return;
         }
+        // dip90: the re-arm window arms now: a state arm's window on the token (BOUNCER / SEER, would or live) ends "superseded"
+        self.x90_take_over(&mint);
         // dip61: the re-arm's own k ("rearm_k" not set: the run's, as before)
         let (k, drop, dry) = (self.d61_rearm_k(), self.cfg.drop, self.cfg.dry);
         // the holders when a waiting window arms (the record's "holders" are the check's: the paper's)
@@ -533,6 +538,10 @@ impl PsLive {
         let spend = match tier75 { Some((true, s)) => s, _ => spend };
         let en_slot = dump.tr.s + RE_WAIT + gap;
         let arm_slot = rm.clock;
+        // dip90 THE RA SIZE TIER (None without "bn1_ra_mult": the size above untouched): the largest armed holder is GOOD in BOUNCER's ledger
+        let m90 = self.bn1_ra_spend(spend, &holders, arm_slot);
+        let spend = m90.map_or(spend, |x| x.0);
+        let Some(rm) = self.rm.as_mut() else { return };
         let (vsol, vtok, fr, pos) = rm.cur.get(&mint).copied().unwrap_or((dump.tr.vsol, dump.tr.vtok, dump.tr.fr(), dump.tr.pos()));
         let deferred_ms = deferred.map_or(0.0, |d| d.0);
         rm.wins.insert(id, RWin { mint, dump_slot: dump.tr.s, arm_slot, en_slot, others: 0, qdec: None, stop: None, deferred_ms, n_holders: holders.len() });
@@ -588,6 +597,8 @@ impl PsLive {
         self.rg65_arm_rec(&mut r, id, ra65.as_ref().map(|x| &x.0));
         // dip89 (only with a BUNDLEBAIT key log / live): the arm verdicts ("bundlebait", kept for the window's fill)
         self.bb89_arm_rec(&mut r, id, v89.as_ref());
+        // dip90 (only while "bn1" is log / live): BOUNCER's ledger on the largest armed holder and on the dump's seller ("bn1"; log only)
+        self.bn1_note_ra(&mut r, &holders, &dump.tr.user, arm_slot, m90.map(|x| x.1));
         // dip27 (log-only): only with the annotations on (off: dip26's record)
         if self.cfg.ann { r["ann"] = ann_arm(&self.det, &self.user, &mint, arm_slot); }
         // dip32: only when on (off: dip31's record): the creator's history, the fresh holders (log-only)
@@ -639,6 +650,8 @@ impl PsLive {
         self.line(format!("  PRESEND LIVE REARM ARM w{id} {} | dump {} {:.1}% ({:.2} SOL) slot {} age {} | holders {} | until slot {en_slot} | {k} attempts/slot, limit {:.2}x, {:.3} SOL{}",
             b58(&mint), &b58(&t.user)[..8], t.tok as f64 / pl::SUPPLY * 100.0, t.sol as f64 / 1e9, t.s, dump.age, holders_short(&holders), 1.0 - drop, spend as f64 / 1e9,
             deferred.map(|d| format!(" | armed after waiting {:.0} ms ({})", d.0, d.1)).unwrap_or_default()));
+        // dip90 (after the window was handed to the sender): BOUNCER's would-window on the token ends "superseded" (nothing with it off)
+        if self.bn1.core.is_some() { self.bn1_superseded(&mint); }
     }
 
     /// ONE TRADE (on_exec, after the detector took it and its trigger was decided): the token's armed window (QUIET's count, its stops),
@@ -704,7 +717,7 @@ impl PsLive {
         self.rearm_defer_sweep(clock);
         let mut i = 0;
         while let Some(mint) = self.rm.as_ref().and_then(|r| r.defer.get(i)).map(|d| d.mint) {
-            let armed = self.armed.get(&mint).copied();
+            let armed = self.armed.get(&mint).copied().filter(|id| self.x90_arm_of(*id).is_none());
             if armed.is_none() {
                 if let Some(b) = self.rearm_block(&mint) {
                     if let Some(d) = self.rm.as_mut().and_then(|r| r.defer.get_mut(i)) { d.why = b; }

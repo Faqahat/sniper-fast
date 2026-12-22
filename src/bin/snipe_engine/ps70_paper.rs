@@ -49,7 +49,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip75 E5F (log only): the rival-follow shadow window (ps75_e5f.rs; the paper arm "e5f")
         | "e5f_window"
         // dip78 MC2: the E5-follow window (ps78_mc2.rs; the paper arm "mc2")
-        | "mc2_window")
+        | "mc2_window"
+        // dip90 BOUNCER: its would-window, written at its end with its armed slots, k, size and limit (the paper arm "bn1")
+        | "bn1_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 

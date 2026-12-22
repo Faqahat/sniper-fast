@@ -70,6 +70,15 @@ pub mod rugguard;
 // dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm (rule A the launch run, rule B the create-slot seller): the pure state and rules
 // (the engine wrapper is src/bin/snipe_engine/ps89_bb.rs, the parity replay src/bin/bundlebait_replay.rs)
 pub mod bundlebait;
+// dip90 BOUNCER (bn1): the 7-day dump ledger, the slot-end window of the state arms (shared with SEER) and BOUNCER's pure core
+// (the engine wrapper is src/bin/snipe_engine/ps90_bn1.rs, the parity replay + ledger seed tool src/bin/bn1_replay.rs)
+pub mod dumpled;
+// dip90 part 4: what a fill landed behind (one big sell or a run of small ones): the tag of live fills and papers
+pub mod behind;
+pub mod slotarm;
+pub mod bouncer;
+// dip90: the collector tape's reader / cache / block-order feed for the offline tools (never the engine)
+pub mod tape90;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)

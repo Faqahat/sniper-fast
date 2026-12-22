@@ -157,7 +157,9 @@ impl PsLive {
 
     /// a position opened (pid): a re-arm position takes the re-arm exit of now (nothing while none is set)
     pub(super) fn rx62_pos_open(&mut self, pid: u64) {
-        let v = self.d62f.cur;
+        let mut v = self.d62f.cur;
+        // dip90: a state arm's position (BOUNCER / SEER): its own "<arm>_exit_slots" / "_exit_ms" over the RA position's values
+        if self.x90.any { if let Some((s, ms)) = self.pos.values().find(|p| p.pid == pid && p.rearm).and_then(|p| self.x90_exit_keys(p.w)) { v.slots = s.or(v.slots); v.ms = ms.or(v.ms); } }
         if !v.any() || !self.pos.values().any(|p| p.pid == pid && p.rearm) { return; }
         self.d62f.px.insert(pid, v);
         while self.d62f.px.len() > 4096 { let k = *self.d62f.px.keys().next().unwrap(); self.d62f.px.remove(&k); }
