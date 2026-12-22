@@ -405,9 +405,12 @@ impl PsLive {
                     let n = &mut self.mc68.n;
                     n.papers += 1; n.paper_fills += p.fills; n.paper_gross += p.gross;
                     let e = n.paper_days.entry(pkt_day(t)).or_default(); e.0 += p.fills; e.1 += p.gross; e.2 += 1;
-                    self.rec(serde_json::json!({"ev": "mc1_paper", "name": NAME, "mint": b58(&p.mint), "cw": p.w, "slot": p.s, "idx": p.i, "seller": b58(&p.seller), "sol": r6(p.amt),
+                    let mut r = serde_json::json!({"ev": "mc1_paper", "name": NAME, "mint": b58(&p.mint), "cw": p.w, "slot": p.s, "idx": p.i, "seller": b58(&p.seller), "sol": r6(p.amt),
                         "vdrop": r6(p.vdrop), "vpre": r6(p.vpre), "fills": r6(p.fills), "gross": r6(p.gross), "size": r6(p.size_mean),
-                        "gate": p.cells.iter().filter(|c| c.1).count(), "offsets": p.cells.len(), "t": t}));
+                        "gate": p.cells.iter().filter(|c| c.1).count(), "offsets": p.cells.len(), "t": t});
+                    // dip90 part 4 ("behind_tag": on): what a buy right behind this dump lands behind
+                    if self.bh90.on { self.bh90_paper(&mut r, &p.mint, p.s, p.i as u32); }
+                    self.rec(r);
                 }
             }
         }

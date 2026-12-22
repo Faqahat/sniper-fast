@@ -299,6 +299,37 @@ fn main() {
             std::fs::write(&outp, serde_json::to_string(&out).unwrap()).unwrap();
             log(format!("slice DONE: {} txs of {} mints -> {outp} ({fst:?})", out.len(), mints.len()));
         }
-        _ => { eprintln!("usage: bn1_replay extract | seed | replay | slice (see the head of src/bin/bn1_replay.rs)"); std::process::exit(2); }
+        // part 4: the "behind" tag of real fills, recomputed from the tape: --points FILE (lines mint,slot,idx = our buy's block position)
+        "behind" => {
+            let cache = arg(&a, "--cache").expect("--cache DIR");
+            let outp = arg(&a, "--out").expect("--out FILE");
+            let pts: FxHashSet<(Pk, u64, u32)> = std::fs::read_to_string(arg(&a, "--points").expect("--points FILE")).expect("points file").lines().filter_map(|l| { let v: Vec<&str> = l.split(',').collect(); Some((pk_of(v.first()?)?, v.get(1)?.parse().ok()?, v.get(2)?.parse().ok()?)) }).collect();
+            let rs = runs_of(&a, &tape);
+            let mut book = arbx::behind::Book::default();
+            let mut f = std::io::BufWriter::new(std::fs::File::create(&outp).unwrap());
+            writeln!(f, "mint,slot,idx,buyer,sell_drop,sells2,sellers2,sold2,cum_drop").unwrap();
+            let mut n = 0usize;
+            let fst = Feed { tape: tape.clone(), cache, runs: rs, lo: argn(&a, "--lo", 0), hi: argn(&a, "--hi", u64::MAX) }.run(&mut |t| {
+                for r in &t.rows {
+                    let (v0, t0_) = if r.buy { (r.vsol.saturating_sub(r.sol), r.vtok.saturating_add(r.tok)) } else { (r.vsol.saturating_add(r.sol), r.vtok.saturating_sub(r.tok)) };
+                    if t0_ == 0 || r.vtok == 0 { continue; }
+                    // a point: the tag BEFORE this tx goes into the ring (the engine reads it at the fill, before the fill's own tx is fed)
+                    if r.buy && pts.contains(&(r.mint, t.slot, t.idx)) {
+                        let g = book.tag(&r.mint, t.slot, t.idx, v0 as f64 / t0_ as f64, &r.user).unwrap_or_default();
+                        writeln!(f, "{},{},{},{},{},{},{},{},{}", b58(&r.mint), t.slot, t.idx, b58(&r.user), g.sell_drop, g.sells2, g.sellers2, g.sold2, g.cum_drop).unwrap();
+                        n += 1;
+                    }
+                }
+                for r in &t.rows {
+                    let (v0, t0_) = if r.buy { (r.vsol.saturating_sub(r.sol), r.vtok.saturating_add(r.tok)) } else { (r.vsol.saturating_add(r.sol), r.vtok.saturating_sub(r.tok)) };
+                    if t0_ == 0 || r.vtok == 0 { continue; }
+                    book.push(&r.mint, arbx::behind::Tr { slot: t.slot, idx: t.idx, user: r.user, buy: r.buy, sol: r.sol, p0: v0 as f64 / t0_ as f64, p1: r.vsol as f64 / r.vtok as f64 });
+                }
+                book.sweep(t.slot);
+            });
+            f.flush().unwrap();
+            log(format!("behind DONE: {n} of {} points tagged -> {outp} ({fst:?})", pts.len()));
+        }
+        _ => { eprintln!("usage: bn1_replay extract | seed | replay | slice | behind (see the head of src/bin/bn1_replay.rs)"); std::process::exit(2); }
     }
 }

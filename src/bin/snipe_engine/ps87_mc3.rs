@@ -41,6 +41,18 @@ pub const K_LOSS: &str = "mc3_loss_cap";
 /// the sells' CU price (micro-lamports; absent = the run's sell): the "cheap sells" option (a send-path change the owner switches on)
 pub const K_SELL: &str = "mc3_sell_cu_price";
 pub const KEYS: [&str; 15] = [K_MODE, K_THR, K_BASE, K_TIERS, K_K, K_MAXW, K_EXIT, K_COOL, K_OVER, K_SEND, K_PRE, K_FILLS, K_FEE, K_LOSS, K_SELL];
+/// dip90 part 4 THE CAPS (absent = no cap: every record, line and decision dip89's; a key is named in a record only once it is set):
+/// no MC3 window on a token whose reserve (SOL, 30..120) / age (slots since its create, 10..100000) at the fire is above the cap:
+/// its mc3_arm record says "not_armed": "max_vsol" | "max_age" (log and live alike; live: no window is armed)
+pub const K_MAXV: &str = "mc3_max_vsol";
+pub const K_MAXA: &str = "mc3_max_age";
+pub const CAPS: [&str; 2] = [K_MAXV, K_MAXA];
+/// the cap a fire runs into (pure): `vsol` the token's reserve (lamports; 0 = not known), `age` slots since its create (None: not known)
+pub fn cap_why(k: &Keys, vsol: u64, age: Option<u64>) -> Option<&'static str> {
+    if k.max_vsol.is_some_and(|m| vsol > m) { return Some("max_vsol"); }
+    if let (Some(m), Some(a)) = (k.max_age, age) { if a > m { return Some("max_age"); } }
+    None
+}
 /// the same preload format (and default file) as MC1: the trailing-ledger preload of the run serves both
 pub const PRELOAD_DEF: &str = "/root/dip/mc1_preload.json";
 /// the embedded scorer (status / run_end)
@@ -93,15 +105,21 @@ pub fn is_win(id: u64) -> bool { X3_N.load(Ordering::Relaxed) > 0 && X3.read().u
 // ---------------------------------------------------------------------------------------------------------------- the keys
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys { pub thr: f64, pub base: u64, pub tiers: Vec<(f64, f64)>, pub k: u32, pub max_windows: u64, pub exit: u64, pub cool: u64, pub first: bool, pub send: String, pub preload: String,
-    pub max_fills: u64, pub fee_cap: u64, pub loss_cap: u64, pub sell_cu: Option<u64> }
+    pub max_fills: u64, pub fee_cap: u64, pub loss_cap: u64, pub sell_cu: Option<u64>,
+    /// dip90 part 4: the caps (None = none)
+    pub max_vsol: Option<u64>, pub max_age: Option<u64> }
 impl Keys {
     pub fn defaults() -> Keys {
         Keys { thr: 0.7, base: 500_000_000, tiers: vec![(0.045, 1.0), (0.08, 1.5), (0.11, 2.0)], k: 12, max_windows: 1, exit: 1, cool: 2, first: false, send: "base".into(), preload: PRELOAD_DEF.into(),
-            max_fills: 150, fee_cap: 300_000_000, loss_cap: 100_000_000, sell_cu: None }
+            max_fills: 150, fee_cap: 300_000_000, loss_cap: 100_000_000, sell_cu: None, max_vsol: None, max_age: None }
     }
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({K_THR: self.thr, K_BASE: self.base as f64 / 1e9, K_TIERS: self.tiers.iter().map(|t| [t.0, t.1]).collect::<Vec<_>>(), K_K: self.k, K_MAXW: self.max_windows, K_EXIT: self.exit,
-            K_COOL: self.cool, K_OVER: if self.first { "first" } else { "skip" }, K_SEND: self.send, K_PRE: self.preload, K_FILLS: self.max_fills, K_FEE: self.fee_cap as f64 / 1e9, K_LOSS: self.loss_cap as f64 / 1e9, K_SELL: self.sell_cu})
+        let mut j = serde_json::json!({K_THR: self.thr, K_BASE: self.base as f64 / 1e9, K_TIERS: self.tiers.iter().map(|t| [t.0, t.1]).collect::<Vec<_>>(), K_K: self.k, K_MAXW: self.max_windows, K_EXIT: self.exit,
+            K_COOL: self.cool, K_OVER: if self.first { "first" } else { "skip" }, K_SEND: self.send, K_PRE: self.preload, K_FILLS: self.max_fills, K_FEE: self.fee_cap as f64 / 1e9, K_LOSS: self.loss_cap as f64 / 1e9, K_SELL: self.sell_cu});
+        // dip90 part 4: a cap is in the state only once it is set (no cap key: dip89's bytes)
+        if let Some(v) = self.max_vsol { j[K_MAXV] = (v as f64 / 1e9).into(); }
+        if let Some(a) = self.max_age { j[K_MAXA] = a.into(); }
+        j
     }
     /// the live tiers: (spend lamports, the price drop of the limit)
     pub fn live_tiers(&self, cap: u64) -> Vec<(u64, f64)> { self.tiers.iter().map(|t| (((self.base as f64 * t.1).round() as u64).min(cap), price_drop(t.0))).collect() }
@@ -134,6 +152,7 @@ fn check(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<(), St
         K_OVER => match x.as_str() { Some("skip") | Some("first") => Ok(()), _ => Err("skip | first (one window per token: no share)".into()) },
         K_SEND | K_PRE => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|_| ()).ok_or_else(|| "a name / path".into()),
         K_FILLS => i(1, 100_000), K_FEE => f(0.001, 100.0), K_LOSS => f(0.001, 100.0), K_SELL => i(0, 10_000_000),
+        K_MAXV => f(30.0, 120.0), K_MAXA => i(10, 100_000),
         _ => Err("unknown".into()),
     }
 }
@@ -143,12 +162,12 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let mut errs = Vec::new();
     let mode = match o.get(K_MODE).filter(|x| !x.is_null()) { None => Kv::Absent, Some(x) => match x.as_str().and_then(M3::parse) { Some(m) => Kv::Val(m), None => { errs.push((K_MODE, format!("\"{K_MODE}\": {x} (off | log | live)"))); Kv::Bad } } };
     let mut vals = Vec::new();
-    for k in KEYS.iter().skip(1) {
+    for k in KEYS.iter().skip(1).chain(CAPS.iter()) {
         let kv = match o.get(*k).filter(|x| !x.is_null()) { None => Kv::Absent, Some(x) => match check(k, x, cap) { Ok(()) => Kv::Val(x.clone()), Err(w) => { errs.push((*k, format!("\"{k}\": {x} ({w})"))); Kv::Bad } } };
         vals.push((*k, kv));
     }
     // a misspelled mc3_* key is refused aloud
-    for k in o.keys() { if k.starts_with("mc3_") && !KEYS.contains(&k.as_str()) { errs.push(("mc3_?", format!("\"{k}\": unknown MC3 key"))); } }
+    for k in o.keys() { if k.starts_with("mc3_") && !KEYS.contains(&k.as_str()) && !CAPS.contains(&k.as_str()) { errs.push(("mc3_?", format!("\"{k}\": unknown MC3 key"))); } }
     let any = o.keys().any(|k| k == K_MODE || k.starts_with("mc3_"));
     Ok(Ctl { mode, vals, errs, any })
 }
@@ -159,6 +178,7 @@ fn apply_val(k: &mut Keys, key: &str, x: &serde_json::Value) {
         K_K => k.k = x.as_u64().unwrap() as u32, K_MAXW => k.max_windows = x.as_u64().unwrap(), K_EXIT => k.exit = x.as_u64().unwrap(), K_COOL => k.cool = x.as_u64().unwrap(),
         K_OVER => k.first = x.as_str() == Some("first"), K_SEND => k.send = x.as_str().unwrap().trim().into(), K_PRE => k.preload = x.as_str().unwrap().trim().into(),
         K_SELL => k.sell_cu = x.as_u64(),
+        K_MAXV => k.max_vsol = x.as_f64().map(|v| (v * 1e9).round() as u64), K_MAXA => k.max_age = x.as_u64(),
         K_FILLS => k.max_fills = x.as_u64().unwrap(), K_FEE => k.fee_cap = (x.as_f64().unwrap() * 1e9).round() as u64, K_LOSS => k.loss_cap = (x.as_f64().unwrap() * 1e9).round() as u64,
         _ => {}
     }
@@ -391,7 +411,12 @@ impl PsLive {
                     self.mc3.n.windows += 1;
                     let other = self.armed.get(&mint).copied();
                     let overlap = other.map(|id| if self.rearm_w(id) { "rearm" } else if self.pd7_w(id) { "pd7" } else if self.mc68_w(id) { "mc1" } else if self.pf1_w(id) && !self.mc3_w(id) { "pf1" } else if self.bt_w(id) { "bt" } else if self.mh1_w(id) { "mh1" } else { "t2" });
-                    let (live_id, why) = if self.mc3.mode == M3::Live { self.mc3_arm_live(&mint, &w) } else { (None, None) };
+                    // dip90 part 4 THE CAPS (None without a cap key): the token's reserve / age at the fire above its cap: no MC3 window
+                    let capw = if self.mc3.k.max_vsol.is_some() || self.mc3.k.max_age.is_some() {
+                        cap_why(&self.mc3.k, self.mc3.curve.get(&mint).map_or(0, |c| c.0), self.det.create_slot(&mint).map(|s0| w.first_fire.saturating_sub(s0)))
+                    } else { None };
+                    if let Some(y) = capw { *self.mc3.n.not_armed.entry(y).or_default() += 1; }
+                    let (live_id, why) = if capw.is_some() { (None, capw) } else if self.mc3.mode == M3::Live { self.mc3_arm_live(&mint, &w) } else { (None, None) };
                     let feats: serde_json::Map<String, serde_json::Value> = [0usize, 1, 2, 3, 4, 7, 9, 11, 13, 14, 15, 17, 24, 26, 28].iter().map(|&i| (mc1::NAMES[i].to_string(), serde_json::json!(r6(x[i])))).collect();
                     self.rec(serde_json::json!({"ev": "mc3_arm", "name": NAME, "mode": self.mc3.mode.s(), "mint": b58(&mint), "cw": w.id, "lo": w.lo, "hi": w.hi, "fire_slot": w.first_fire,
                         "score": r6(w.max_score), "x": feats, "overlap": overlap, "w": live_id, "not_armed": why, "t": t}));
@@ -405,9 +430,12 @@ impl PsLive {
                     let n = &mut self.mc3.n;
                     n.papers += 1; n.paper_fills += p.fills; n.paper_gross += p.gross;
                     let e = n.paper_days.entry(pkt_day(t)).or_default(); e.0 += p.fills; e.1 += p.gross; e.2 += 1;
-                    self.rec(serde_json::json!({"ev": "mc3_paper", "name": NAME, "mint": b58(&p.mint), "cw": p.w, "slot": p.s, "idx": p.i, "seller": b58(&p.seller), "sol": r6(p.amt),
+                    let mut r = serde_json::json!({"ev": "mc3_paper", "name": NAME, "mint": b58(&p.mint), "cw": p.w, "slot": p.s, "idx": p.i, "seller": b58(&p.seller), "sol": r6(p.amt),
                         "vdrop": r6(p.vdrop), "vpre": r6(p.vpre), "fills": r6(p.fills), "gross": r6(p.gross), "size": r6(p.size_mean),
-                        "gate": p.cells.iter().filter(|c| c.1).count(), "offsets": p.cells.len(), "t": t}));
+                        "gate": p.cells.iter().filter(|c| c.1).count(), "offsets": p.cells.len(), "t": t});
+                    // dip90 part 4 ("behind_tag": on): what a buy right behind this dump lands behind
+                    if self.bh90.on { self.bh90_paper(&mut r, &p.mint, p.s, p.i as u32); }
+                    self.rec(r);
                 }
             }
         }

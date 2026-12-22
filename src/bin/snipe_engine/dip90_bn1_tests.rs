@@ -491,6 +491,7 @@ fn dip90_bn1_live_window_fill_exit_realized_tagged_and_budget() {
     let fill = c.ev("presend_live_fill").pop().unwrap();
     assert_eq!((fill["kind"].as_str(), fill["spend"].as_u64(), fill["window_open"].as_bool(), fill["bn1"]["cw"].as_u64(), fill["bn1"]["holder"].as_str(), fill["bn1"]["name"].as_str()),
         (Some("bn1"), Some(250_000_000), Some(true), Some(1), Some(b58(&G).as_str()), Some("BOUNCER")));
+    assert!(fill.get("behind").is_none(), "no \"behind_tag\" key: no field");
     let dis = c.ev("presend_live_disarm").pop().unwrap();
     assert_eq!((dis["kind"].as_str(), dis["why"].as_str(), dis["bn1"]["sent"].as_u64(), dis.get("rearm").is_none(), dis.get("quiet").is_none()), (Some("bn1"), Some("filled"), Some(1), true, true));
     let we = c.evm("bn1_window_end", &tk.mint).pop().unwrap();
@@ -807,4 +808,78 @@ fn dip90_anchor_engine_log_writes_the_replays_ledger() {
     let miss: Vec<&serde_json::Value> = dumps.iter().filter(|d| !have.contains(&(d[0].as_str().unwrap().to_string(), d[1].as_u64().unwrap(), d[2].as_u64().unwrap() as u32))).collect();
     eprintln!("dip90 anchor: journal dump records (r140, drop_pct >= 12) in the fixture: {} | events of the engine's ledger: {} | missing {}", dumps.len(), dumps.len() - miss.len(), miss.len());
     assert!(dumps.len() == 52 && miss.is_empty(), "{miss:?}");
+}
+
+/// PART 4, THE "BEHIND" TAG ("behind_tag": on; absent = nothing: the goldens run without it): a live fill's record says what our buy
+/// landed behind; with the key off no fill record carries the field
+#[test]
+fn dip90_behind_tag_on_a_live_fill() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let _g = BN_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch(USER);
+    assert_eq!((ps90_bh::ctl_parse(b"{}"), ps90_bh::ctl_parse(br#"{"behind_tag": "on"}"#), ps90_bh::ctl_parse(br#"{"behind_tag": "off"}"#)), (Ok(None), Ok(Some(true)), Ok(Some(false))));
+    assert!(ps90_bh::ctl_parse(br#"{"behind_tag": "live"}"#).is_err());
+    let mut c = Ctx::new("bh", &RE_ON);
+    c.live("");
+    assert!(!c.p.bh90.on && !c.p.bh90.used && c.p.bh90_fs().is_none() && c.p.bh90_finish().is_none());
+    c.p.bh90_apply(ps90_bh::ctl_parse(br#"{"behind_tag": "on"}"#), "t");
+    c.drain();
+    assert!(c.p.bh90.on && c.ev("presend_live_ledger_mode").iter().any(|r| r["dip90"]["behind_tag"] == "on") && c.lines.iter().any(|l| l.contains("dip90: behind_tag \"off\" -> \"on\"")));
+    let mut z = c.token(90, 1000, &[]);
+    let mut tk = c.token(1, 1000, &[(G, 8.0), (X, 3.0), (Y, 3.0), (BAD, 6.0)]);
+    c.clock(&mut z, 1001, 1001);
+    let w = c.p.armed[&tk.mint];
+    let sig = c.attempt(w, tk.mint, 1001);
+    // a slide: X, Y and BAD sell 2% of supply each, one after another (slots 1001 / 1002: ~4.5% of price each, 12.7% together); our
+    // try fills behind the third
+    let p_top = tk.v as f64 / tk.t as f64;
+    let e = tk.sell_tok(X, pct(2.0)); c.tx(1001, 5, vec![e], vec![]);
+    let e = tk.sell_tok(Y, pct(2.0)); c.tx(1002, 2, vec![e], vec![]);
+    assert!(c.evm("bn1_paper", &tk.mint).is_empty(), "two sells: 8.7%, no would-fill yet");
+    let p_before_last = tk.v as f64 / tk.t as f64;
+    let e = tk.sell_tok(BAD, pct(2.0)); c.tx(1002, 4, vec![e.clone()], vec![]);
+    let p_met = e.vsol as f64 / e.vtok as f64;
+    let pp = c.evm("bn1_paper", &tk.mint).pop().expect("the slide is a paper would-fill");
+    assert_eq!((pp["kind"].as_str(), pp["behind"]["sells2"].as_u64(), pp["behind"]["sellers2"].as_u64()), (Some("slide"), Some(3), Some(3)));
+    c.fill(&mut tk, sig, 1002, 5, 246_913_580);
+    let fill = c.ev("presend_live_fill").pop().unwrap();
+    let b = &fill["behind"];
+    assert_eq!((fill["kind"].as_str(), b["sells2"].as_u64(), b["sellers2"].as_u64(), b["sold2"].as_u64().is_some_and(|s| s > 2 * S)), (Some("bn1"), Some(3), Some(3), true), "{b}");
+    assert!((b["sell_drop"].as_f64().unwrap() - (1.0 - p_met / p_before_last) * 100.0).abs() < 2e-3, "the single sell we landed behind: {b}");
+    assert!((b["cum_drop"].as_f64().unwrap() - (1.0 - p_met / p_top) * 100.0).abs() < 2e-3 && b["cum_drop"].as_f64().unwrap() > 12.0 && b["sell_drop"].as_f64().unwrap() < 7.0, "{b}");
+    let fin = c.p.finish(1100, None);
+    assert_eq!((fin["dip90_behind"]["behind_tag"].as_str(), fin["dip90_behind"]["fills_tagged"].as_u64()), (Some("on"), Some(1)));
+    // off: no field (a second probe, the same fill)
+    let mut c = Ctx::new("bh2", &RE_ON);
+    c.live("");
+    let mut z = c.token(90, 1000, &[]);
+    let mut tk = c.token(1, 1000, &[(G, 8.0), (X, 5.9), (BAD, 5.0)]);
+    c.clock(&mut z, 1001, 1001);
+    let w = c.p.armed[&tk.mint];
+    let sig = c.attempt(w, tk.mint, 1001);
+    let e = tk.sell_tok(X, pct(5.9)); c.tx(1002, 5, vec![e], vec![]);
+    c.fill(&mut tk, sig, 1002, 6, 246_913_580);
+    assert!(c.ev("presend_live_fill").pop().unwrap().get("behind").is_none() && c.p.bh90.book.tokens() == 0);
+}
+
+/// PART 4, MC3's CAPS: the two keys' ranges; absent = not even named in MC3's state (dip89's bytes); the cap a fire runs into
+#[test]
+fn dip90_mc3_cap_keys() {
+    use super::super::ps87_mc3 as m3;
+    let c = m3::ctl_parse(br#"{"mc3": "log", "mc3_max_vsol": 85, "mc3_max_age": 400}"#, 1_000_000_000).unwrap();
+    assert!(c.errs.is_empty(), "{:?}", c.errs);
+    assert_eq!(c.vals.iter().filter(|v| matches!(v.1, Kv::Val(_))).map(|v| v.0).collect::<Vec<_>>(), vec![m3::K_MAXV, m3::K_MAXA]);
+    for (j, k, why) in [(r#"{"mc3_max_vsol": 20}"#, m3::K_MAXV, "30..120"), (r#"{"mc3_max_vsol": 130}"#, m3::K_MAXV, "30..120"), (r#"{"mc3_max_age": 5}"#, m3::K_MAXA, "10..100000")] {
+        let c = m3::ctl_parse(j.as_bytes(), 1_000_000_000).unwrap();
+        assert!(c.errs.len() == 1 && c.errs[0].0 == k && c.errs[0].1.contains(why), "{j}: {:?}", c.errs);
+    }
+    assert!(m3::ctl_parse(br#"{"mc3_max_sol": 85}"#, 1_000_000_000).unwrap().errs.iter().any(|e| e.1.contains("unknown MC3 key")));
+    let mut k = m3::Keys::defaults();
+    let j0 = k.json();
+    assert!(j0.get(m3::K_MAXV).is_none() && j0.get(m3::K_MAXA).is_none(), "no cap key: the state is dip89's");
+    assert_eq!(m3::cap_why(&k, 110_000_000_000, Some(5_000)), None);
+    k.max_vsol = Some(85_000_000_000); k.max_age = Some(300);
+    assert_eq!((k.json()[m3::K_MAXV].as_f64(), k.json()[m3::K_MAXA].as_u64()), (Some(85.0), Some(300)));
+    assert_eq!((m3::cap_why(&k, 106_000_000_000, Some(377)), m3::cap_why(&k, 60_000_000_000, Some(377)), m3::cap_why(&k, 60_000_000_000, Some(300)), m3::cap_why(&k, 85_000_000_000, None), m3::cap_why(&k, 0, None)),
+        (Some("max_vsol"), Some("max_age"), None, None, None), "the r142 fill D8jbmzwd (106 SOL reserve, 377 slots old) is above both");
 }
