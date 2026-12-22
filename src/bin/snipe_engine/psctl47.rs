@@ -820,6 +820,8 @@ impl PsLive {
         if let Some(j) = self.tm62_fs() { put(ps62l::KEY, j); }
         // dip65: the rug guard's keys, only once one was in the control file (else dip63's state, its hash unchanged)
         if let Some(j) = self.rg65_fs() { put("dip65", j); }
+        // dip89: BUNDLEBAIT's keys, only once a mode key read log / live (else dip88's state, its hash unchanged)
+        if let Some(j) = self.bb89_fs() { put("dip89_bundlebait", j); }
         if let Some(j) = self.cx68_fs() { put("dip68_crowdexit", j); }
         // dip79: CROWDEXIT2's keys and the buy table's, only once one was in the control file (else dip78's state, its hash unchanged)
         if let Some(j) = self.cx2_fs() { put("dip79_crowdexit2", j); }

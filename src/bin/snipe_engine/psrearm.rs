@@ -14,6 +14,9 @@
 //     ("rearm_blocked_rearm_armed"); the reactive bot holds it ("rearm_blocked_reactive"); no / non-vanilla launch accounts
 //     ("rearm_blocked_launch", as the T2 trigger); R5 (--presend-live-rearm-r5-skip on): all four QUIET arm signals of the LARGEST
 //     holder ("rearm_r5"; during the QUIET arm rule's warm-up only "would_skip").
+//     AT THE ARM (rearm_arm, at the check or when a waiting window's block cleared; each only with its flag / key, each a skip record,
+//     before the window gets an id), in this order: fresh_holders (dip48) -> FLEETSHIELD "rearm_fleet_fp" (dip65 rule A) -> dip89
+//     BUNDLEBAIT A "rearm_bundlebait" -> BUNDLEBAIT B "rearm_bundlebait_b" -> FRESHWHALE "rearm_nohist" (dip74 rule C).
 //   * DEFERRAL (never two fills on a token, never a double fill): our position open on the token (or its 300 ms margin), our token
 //     account of it still open (kept open as the attempts' guard after a sell, or an UNSOLD retry), or an attempt of an earlier window
 //     on it that can still land: the window WAITS ("presend_live_rearm_defer") and arms as soon as that clears, if it is still <= its
@@ -453,6 +456,9 @@ impl PsLive {
             if let Some(x) = self.fresh48(true, fresh, fresh_n).filter(|x| x.3) {
                 let mut ex = serde_json::json!({"fresh": x.0, "fresh_n": x.1, "thr": x.2, "check_slot": chk_slot});
                 if let Some(j) = ex49 { ex["fresh_def"] = j; }
+                // dip89 (only with a BUNDLEBAIT key log / live): its verdicts on the window this filter skips ("bundlebait")
+                let v89 = self.bb89_judge(&mint, &dump.tr.user, &holders);
+                self.bb89_on_skip(&mut ex, 0, v89.as_ref());
                 self.rearm_skip("fresh_holders", &mint, &dump, ex);
                 return;
             }
@@ -462,15 +468,39 @@ impl PsLive {
         // dip74 RULE C LIVE ("rearm_nohist": "live"; false at off / log: dip73's path): the arm verdict nohist.would_skip (r5.wh_dumps == 0)
         let c74 = self.rg65_c_live(r5.as_ref());
         let ra65 = self.rg65_arm(&mint, &dump.tr.user);
+        // dip89 BUNDLEBAIT (None with both keys off): its verdicts on the state now (pure: counted below, once the window reaches its
+        // place), and the live skip they mean (rule A before rule B)
+        let v89 = self.bb89_judge(&mint, &dump.tr.user, &holders);
+        let why89 = v89.as_ref().and_then(|v| self.bb89.live_why(v));
         if let Some((v, live)) = &ra65 {
-            // (rule A's log would-skip line says "armed as usual": not written for a window rule C skips below)
-            if v.would_skip() && (*live || !c74) { self.rg65_line(if *live { None } else { Some(self.wid + 1) }, &mint, &dump, v, *live); }
+            // (rule A's log would-skip line says "armed as usual": not written for a window rule C, or dip89 BUNDLEBAIT, skips below)
+            if v.would_skip() && (*live || !(c74 || why89.is_some())) { self.rg65_line(if *live { None } else { Some(self.wid + 1) }, &mint, &dump, v, *live); }
             if *live {
                 let slot = self.rm.as_ref().map_or(0, |r| r.clock);
                 let mut ex = serde_json::json!({"check_slot": chk_slot, "arm_slot": slot, "en_slot": dump.tr.s + RE_WAIT + self.rm.as_ref().map_or(0, |r| r.cfg.gap),
                     "holders": holders_json(&holders), "deferred": deferred.map(|d| d.1), "deferred_ms": deferred.map_or(0.0, |d| d.0), "fleetra": v.json(self.rg65.a.s())});
                 if let Some(j) = &r5 { ex["r5"] = j.clone(); }
+                // dip89 (only with a BUNDLEBAIT key log / live): its verdicts on the window this filter skips ("bundlebait")
+                self.bb89_on_skip(&mut ex, 1, v89.as_ref());
                 self.rearm_skip(super::ps65_rg::WHY_A, &mint, &dump, ex);
+                return;
+            }
+        }
+        // dip89 BUNDLEBAIT (only with "bundlebait" / "bundlebait_b" log / live). ITS PLACE: after the fresh_holders skip and FLEETSHIELD
+        // (rule A of dip65) above, BEFORE FRESHWHALE (rule C) below, before the window gets an id. A LIVE rule whose verdict says skip ->
+        // the window is NOT armed: presend_live_skip "rearm_bundlebait" (rule A) / "rearm_bundlebait_b" (rule B) {bundlebait, nohist,
+        // holders, r5, FLEETSHIELD's arm verdict when it is on} + its line; no try is sent for that window (exactly rule C's live path).
+        // With FRESHWHALE live too, a window both would skip is BUNDLEBAIT's. Log: the verdicts go on the arm record below
+        if let Some(v) = &v89 {
+            if let Some(why) = self.bb89_arm(v) {
+                self.bb89_line(why, &mint, &dump, &holders, v);
+                let slot = self.rm.as_ref().map_or(0, |r| r.clock);
+                let mut ex = serde_json::json!({"check_slot": chk_slot, "arm_slot": slot, "en_slot": dump.tr.s + RE_WAIT + self.rm.as_ref().map_or(0, |r| r.cfg.gap),
+                    "holders": holders_json(&holders), "deferred": deferred.map(|d| d.1), "deferred_ms": deferred.map_or(0.0, |d| d.0), "bundlebait": self.bb89.json(v),
+                    "nohist": self.bb89_nohist(r5.as_ref())});
+                if let Some((v, _)) = &ra65 { let mut j = v.json(self.rg65.a.s()); j["name"] = super::ps65_rg::NAME_A.into(); ex["fleetra"] = j; }
+                if let Some(j) = &r5 { ex["r5"] = j.clone(); }
+                self.rearm_skip(why, &mint, &dump, ex);
                 return;
             }
         }
@@ -484,6 +514,9 @@ impl PsLive {
                 "holders": holders_json(&holders), "deferred": deferred.map(|d| d.1), "deferred_ms": deferred.map_or(0.0, |d| d.0), "nohist": nh});
             if let Some((v, _)) = &ra65 { let mut j = v.json(self.rg65.a.s()); j["name"] = super::ps65_rg::NAME_A.into(); ex["fleetra"] = j; }
             if let Some(j) = &r5 { ex["r5"] = j.clone(); }
+            // dip89 (only with a BUNDLEBAIT key log / live): its verdicts on the window FRESHWHALE skips ("bundlebait": in log, or live
+            // and not a skip), so BUNDLEBAIT can be scored while rule C is live
+            self.bb89_on_skip(&mut ex, 2, v89.as_ref());
             self.rearm_skip(super::ps65_rg::WHY_C, &mint, &dump, ex);
             return;
         }
@@ -553,6 +586,8 @@ impl PsLive {
         if let Some((m, j)) = self.hls.bl_would_pend.take() { if m == mint { r["bl_would"] = j; } }
         // dip65 (only with its keys): rule A's verdict ("fleetra", kept for the window's fill), rule C's flag ("nohist", from r5)
         self.rg65_arm_rec(&mut r, id, ra65.as_ref().map(|x| &x.0));
+        // dip89 (only with a BUNDLEBAIT key log / live): the arm verdicts ("bundlebait", kept for the window's fill)
+        self.bb89_arm_rec(&mut r, id, v89.as_ref());
         // dip27 (log-only): only with the annotations on (off: dip26's record)
         if self.cfg.ann { r["ann"] = ann_arm(&self.det, &self.user, &mint, arm_slot); }
         // dip32: only when on (off: dip31's record): the creator's history, the fresh holders (log-only)

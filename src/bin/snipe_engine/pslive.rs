@@ -453,6 +453,10 @@ pub mod ps68_mc1;
 /// dip87 MC3: the MC1 arm with the retrained scorer, its own mc3* keys / records / budgets ("mc3" absent or off = dip82b byte for byte)
 #[path = "ps87_mc3.rs"]
 pub mod ps87_mc3;
+/// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
+/// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
+#[path = "ps89_bb.rs"]
+pub mod ps89_bb;
 // dip69 SCH: the scheduled-dumper arm (ps69_sch.rs; nothing until "sch" leaves off)
 #[path = "ps69_sch.rs"]
 pub mod ps69_sch;
@@ -3296,6 +3300,8 @@ pub struct PsLive {
     pf1: ps63_pf1::Pf1,
     /// dip65 the rug guard (its keys, rule A's state, the counters; nothing until a dip65 key is in the control file)
     rg65: ps65_rg::Rg65,
+    /// dip89 BUNDLEBAIT (ps89_bb.rs): its keys, the create-slot state, the counters
+    bb89: ps89_bb::Bb89,
     /// dip75: "tbal_prune" (the key, its counters)
     pr75: ps75_prune::Pr75,
     /// dip75: the size tiers (the keys, the windows armed under them, the counters)
@@ -3584,7 +3590,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3642,6 +3648,8 @@ impl PsLive {
         p.pf1_start();
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
+        // dip89: BUNDLEBAIT's first read of the control file (nothing until a mode key reads log / live; a "live" there is HELD)
+        p.bb89_start();
         p.gd67_start();
         p.cx68_start();
         p.mc68_start();
@@ -4120,6 +4128,8 @@ impl PsLive {
         self.tm62_exec(a, x);
         // dip65 RULE A: this tx's creates and trades into its state, before anything arms on it (nothing with rule A off)
         self.rg65_exec(a, x);
+        // dip89 BUNDLEBAIT: this tx's creates and create-slot trades into its state, before anything arms on it (nothing with both rules off)
+        self.bb89_exec(a, x);
         // dip67 GRAD-DUMP: this tx's curve trades into the fleet bags; GD's feed drained (nothing with GD off)
         self.gd67_exec(a, x);
         // dip49 RIVAL GATE: a followed token's creator age, looked up once (nothing with the gate off)
@@ -4888,6 +4898,8 @@ impl PsLive {
         if btk.is_none() && !pfk { self.fill43(&mut rec, &att, t); }
         // dip65 (only with its keys): rule B's small_floor (a T2 / re-arm fill with a cascade verdict), a re-arm fill's rule A verdict at its arm
         self.rg65_fill(&mut rec, att.w, rearm);
+        // dip89: a re-arm fill carries its window's BUNDLEBAIT verdicts (nothing with both rules off)
+        self.bb89_fill(&mut rec, att.w, rearm);
         // dip68 CROWDEXIT: the filling T2 / re-arm try's verdict at our buy's position (nothing with it off)
         if btk.is_none() && !pfk { self.cx68_fill(&mut rec, &att, &t.mint); }
         // dip79: CROWDEXIT2's verdict next to it; the filling try's "alt" mark (nothing with their keys off)
@@ -5606,6 +5618,8 @@ impl PsLive {
         if self.pf1.c.ctl.is_some() { self.pf1_tick(slot_now); }
         // dip65: the rug guard's control file / tip map / state sweep (nothing without a control file)
         if self.rg65.ctl.is_some() { self.rg65_tick(slot_now); }
+        // dip89: BUNDLEBAIT's control file / state sweep (nothing without a control file)
+        if self.bb89.ctl.is_some() { self.bb89_tick(slot_now); }
         // dip67: GRAD-DUMP's control file / feed / slot clock / exits / status (nothing without a control file)
         if self.gd67.ctl.is_some() { self.gd67_tick(slot_now); }
         if self.cx68.ctl.is_some() { self.cx68_tick(); }
@@ -6145,7 +6159,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.mc3_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.mc3_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status() + &self.bb89_status();
         let (u50, u99) = self.st.us.pct();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
@@ -6378,6 +6392,8 @@ impl PsLive {
         if let Some(j) = self.tm62_finish() { fin["dip62l"] = j; }
         // dip65: the rug guard's totals (only once a dip65 key was in the control file)
         if let Some(j) = self.rg65_finish() { fin["dip65"] = j; }
+        // dip89: BUNDLEBAIT's totals (only once a mode key read log / live)
+        if let Some(j) = self.bb89_finish() { fin["dip89_bundlebait"] = j; }
         if let Some(j) = self.cx68_finish() { fin["dip68_crowdexit"] = j; }
         if let Some(j) = self.mc68_finish() { fin["dip68_mc1"] = j; }
         if let Some(j) = self.mc3_finish() { fin["dip87_mc3"] = j; }
@@ -6594,7 +6610,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6635,6 +6651,8 @@ impl PsLive {
         p.pf1_start();
         // dip65: the rug guard's first read of the control file (nothing without a dip65 key in it; a "live" there is HELD)
         p.rg65_start();
+        // dip89: BUNDLEBAIT's first read of the control file (nothing until a mode key reads log / live; a "live" there is HELD)
+        p.bb89_start();
         p.gd67_start();
         p.cx68_start();
         p.mc68_start();
@@ -6868,6 +6886,11 @@ mod dip63_golden_tests;
 #[cfg(test)]
 #[path = "dip65_tests.rs"]
 mod dip65_tests;
+// dip89 (12-22): BUNDLEBAIT (rule A the launch run, rule B the create-slot seller): the keys, the holds, the live skips and their
+// records, the earlier filters' skip records, the golden (absent / off = dip88), the parity with the study on real windows
+#[cfg(test)]
+#[path = "dip89_bb_tests.rs"]
+mod dip89_bb_tests;
 #[cfg(test)]
 #[path = "dip77_golden_tests.rs"]
 mod dip77_golden_tests;

@@ -67,6 +67,9 @@ pub mod pf1;
 // dip65 RUG GUARD: rule A (re-arm fleet / launch-wallet skip), B (small-holder floor, log), C (no history, log): the pure state and rules
 // (the engine wrapper is src/bin/snipe_engine/ps65_rg.rs, the parity replay src/bin/rugguard_replay.rs)
 pub mod rugguard;
+// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm (rule A the launch run, rule B the create-slot seller): the pure state and rules
+// (the engine wrapper is src/bin/snipe_engine/ps89_bb.rs, the parity replay src/bin/bundlebait_replay.rs)
+pub mod bundlebait;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)
