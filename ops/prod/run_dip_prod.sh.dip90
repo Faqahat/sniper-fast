@@ -1408,7 +1408,7 @@ B=/root/sniper-dip/snipe_engine_dip77    # dip77 (12-12): dip76 + the exact LWR3
 B=/root/sniper-dip/snipe_engine_dip87    # dip79 (12-16): dip78 + CROWDEXIT2 / guard_max_floors / buy_alt / buy_alt_ab (hot keys only; every one absent = dip78). No launcher flag changed.
 B=/root/sniper-dip/snipe_engine_dip88   # dip88 (12-22): dip87 + --guard-program / --guard-expect (from /root/prod/guard_<region>.conf; absent = dip87 byte for byte) + MC3 paper fixes
 B=/root/sniper-dip/snipe_engine_dip89   # dip89 (12-22): dip88 + BUNDLEBAIT ("bundlebait" / "bundlebait_b" / "bundlebait_b_pct": hot keys only; both mode keys absent or off = dip88 byte for byte). No launcher flag changed.
-B=/root/sniper-dip/snipe_engine_dip90   # dip90 (12-22): dip89 + BOUNCER / SEER / the GATE TAP + SHADOW / the behind tag and caps (hot keys only; every new key absent = dip89 byte for byte). No launcher flag changed.
+B=/root/sniper-dip/snipe_engine_dip90   # dip90 (12-22): dip89 + BOUNCER (live-capable) / SEER (log only) / the GATE TAP (log only) / the behind tag and caps (hot keys only; every new key absent = dip89 byte for byte). No launcher flag changed.
 [ -x "$B" ] || die "missing engine $B"
 # dip67: the engine must be the handed-off build (its .sha256 beside it, when present)
 [ -f "$B.sha256" ] && { [ "$(sha256sum "$B" | cut -c1-64)" = "$(cut -c1-64 "$B.sha256")" ] || die "engine $B does not match $B.sha256"; }
