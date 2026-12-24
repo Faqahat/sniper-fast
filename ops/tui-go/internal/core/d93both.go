@@ -169,10 +169,13 @@ func (D *D52Acc) secD93Both() *D43Section {
 	if len(en) > 0 {
 		l += ": " + d90SortedS(en, nil)
 	}
-	if n, _ := d90I(S, "over_rec1"); n > 0 {
-		l += sep + "taken over from RECON " + IC(n)
-	}
 	add(false, l)
+	// where the tries landed against the slot each was sent for; how early the slots were decided
+	if d := mapOf(S["slots_decided"]); d != nil {
+		lt := mapOf(S["late"])
+		add(false, "  slots decided a slot ahead "+d90IC(d, "ahead")+", in the slot itself "+d90IC(d, "in_slot")+sep+"landed 0 / 1 / 2 / 3+ slots behind the wanted slot: failed "+d93List(lt["failed"])+", fills "+d93List(lt["fills"])+sep+
+			"a window's first landing behind its first slot "+d93List(lt["first"])+sep+"landed in a slot that was ON "+d90IC(lt, "on"))
+	}
 	co := mapOf(S["core"])
 	closed, _ := d90I(co, "list_open_slots")
 	slots, _ := d90I(co, "slots")
@@ -185,6 +188,9 @@ func (D *D52Acc) secD93Both() *D43Section {
 		sg, _ := numOf(pa["sigma_sol"])
 		add(false, "  PAPER ARM (never part of the run total): windows "+d90IC(pa, "windows")+sep+"EXPECTED FILLS "+F(wf+pf, 1)+sep+"PAPER P&L "+solU(ps, 4)+" ±"+F(sg, 4))
 	}
+	if w, l := d93Kill(A.pa, mapOf(S["kill"]), sep); l != "" {
+		add(w, l)
+	}
 	if su := mapOf(S["speed_us"]); su != nil {
 		add(false, "  added work p50 / p99: "+d90S(su["slot_end_p50"])+" / "+d90S(su["slot_end_p99"])+" us per slot end"+sep+"source: "+src)
 	}
@@ -192,4 +198,50 @@ func (D *D52Acc) secD93Both() *D43Section {
 		Set("core", d90J(co)).Set("live", d90J(S["live"])).Set("paper_arm", d90J(A.pa)).Set("records", (&JObj{}).Set("arms", A.arms).Set("skips", A.skips).Set("ends", A.ends).Set("swaps", A.swaps)).
 		Set("last_swap", d90J(A.lastSwap)).Set("model_state", d90J(A.state)).Set("source", src)
 	return s
+}
+
+// d93List: [a,b,c,d] -> "a / b / c / d"
+func d93List(v any) string {
+	a, _ := v.([]any)
+	if len(a) == 0 {
+		return "-"
+	}
+	out := ""
+	for i, x := range a {
+		if i > 0 {
+			out += " / "
+		}
+		n, _ := numOf(x)
+		out += IC(int64(n))
+	}
+	return out
+}
+
+// d93Kill: REDTEAM's kill mark: the paper row's own count (`pa`: "kill"), else the keys of the status record (`k`). true: the arm is dead by it
+func d93Kill(pa, k map[string]any, sep string) (bool, string) {
+	m := func(v any) string { x, _ := numOf(v); return FS(x*1e3, 1) }
+	if x := mapOf(pa["kill"]); x != nil {
+		n, _ := numOf(x["n"])
+		fills, _ := numOf(x["fills"])
+		l := "  KILL MARK (value per paper fill, our SOL in place of the first buys behind us; thousandths of a " + unitS() + "): "
+		at := mapOf(x["at"])
+		switch x["verdict"] {
+		case "dead":
+			l += "DEAD: " + m(at["caut"]) + " over the first " + F(n, 0) + " fills, needed more than " + m(x["mark"])
+		case "passed":
+			l += "passed: " + m(at["caut"]) + " over the first " + F(n, 0) + " fills, needed more than " + m(x["mark"])
+		default:
+			l += "waiting, " + F(fills, 1) + " of " + F(n, 0) + " fills (dead at " + m(x["mark"]) + " or less)"
+		}
+		if fills > 0 {
+			sd, _ := numOf(x["sd"])
+			l += sep + "now " + F(fills, 1) + " fills: cautious " + m(x["caut"]) + ", plain " + m(x["plain"]) + " (spread " + F(sd*1e3, 0) + ")" + sep + d90S(x["per_1000"]) + " fills per 1,000 slots"
+		}
+		return x["verdict"] == "dead", l
+	}
+	if k == nil {
+		return false, ""
+	}
+	n, _ := numOf(k["n"])
+	return false, "  KILL MARK: no paper window of the arm yet (over the first " + F(n, 0) + " paper fills, dead at " + m(k["mark"]) + " thousandths of a " + unitS() + " or less; needs \"paper\": \"on\")"
 }
