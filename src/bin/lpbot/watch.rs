@@ -34,10 +34,13 @@ pub fn now_ns() -> u64 { std::time::SystemTime::now().duration_since(std::time::
 
 /// reads a coin's normal pool (its address follows from the coin) when no trade of it was seen, and its biggest holdings (the operator's bags). A thread of its own; at most one question a second
 pub struct Look { ask: crossbeam_channel::Sender<(Pk, bool)>, back: crossbeam_channel::Receiver<Ans>, asked: rustc_hash::FxHashSet<(Pk, bool)>, pub programs: Option<Vec<String>> }
-pub enum Ans { Programs(Vec<String>), Normal(Pk, Last), Bag(Pk, Option<u64>) }
+pub enum Ans { Programs(Vec<String>), Normal(Pk, Last), NoNormal(Pk), Bag(Pk, Option<u64>) }
 impl Look {
     pub fn start(url: &str, stop: Arc<AtomicBool>) -> Result<Look> {
         let rpc = arbx::rpc::Rpc::new(arbx::config::expand(url).context("rpc_url names a variable that is not set")?);
+        Self::with(rpc, stop)
+    }
+    pub fn with(rpc: arbx::rpc::Rpc, stop: Arc<AtomicBool>) -> Result<Look> {
         let ((ask, q), (tx, back)) = (crossbeam_channel::bounded::<(Pk, bool)>(1_000), crossbeam_channel::unbounded());
         std::thread::Builder::new().name("lplook".into()).spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
@@ -59,6 +62,7 @@ impl Look {
                     let n = crate::ix::Pool::normal(coin);
                     if let Ok((slot, a)) = rt.block_on(rpc.accounts(&[n.pool, n.base_vault, n.quote_vault])) {
                         let a: Vec<crate::facts::Acc> = a.into_iter().map(|a| a.map(|a| (a.owner, a.data))).collect();
+                        if a.len() == 3 && a[0].is_none() { let _ = tx.send(Ans::NoNormal(coin)); }
                         if let (3, Some(p)) = (a.len(), crate::facts::pool(&a[0])) { if let Some(l) = crate::facts::state(&p, &a[1], &a[2], (20, 5, 5)) { let _ = tx.send(Ans::Normal(coin, Last { slot, base: l.base, quote: l.quote, virt: l.virt, lp: l.lp, proto: l.proto, cr: l.cr, ..Default::default() })); } }
                         break;
                     }
@@ -75,6 +79,8 @@ impl Look {
         while let Ok(a) = self.back.try_recv() { match a {
             Ans::Programs(v) => if self.programs.as_ref() != Some(&v) { core.out.push(json!({"ev": "programs", "tested": v.is_empty(), "no": v})); self.programs = Some(v); },
             Ans::Bag(coin, b) => { core.out.push(json!({"ev": "equal bags", "coin": b58(&coin), "bag": b.map(|b| b as f64 / 1e6)})); if let Some(b) = b { core.bags.insert(coin, b); } }
+            // a coin without a normal pool is refused anyway ("no state of the normal pool"); with older coins allowed the journal says why
+            Ans::NoNormal(coin) => if core.k.allow_old { core.out.push(json!({"ev": "no normal pool on the chain", "coin": b58(&coin)})); core.no_normal.insert(coin); },
             Ans::Normal(coin, l) => { core.out.push(json!({"ev": "normal pool read from the chain", "coin": b58(&coin), "slot": l.slot, "sol": l.sol()})); core.set_normal(&coin, l); }
         } }
         if self.asked.len() > 20_000 { self.asked.clear(); }
@@ -91,7 +97,10 @@ impl Grads {
             for l in s.lines() {
                 let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
                 let k = |n: &str| -> Option<Pk> { bs58::decode(v[n].as_str()?).into_vec().ok()?.try_into().ok() };
-                if let (Some(c), Some(pool), Some(s), Some(t)) = (k("coin"), k("pool"), v["slot"].as_u64(), v["t"].as_u64()) { if t >= day_ago { core.grads.entry(c).or_insert((pool, s)); have.insert(c); } }
+                if let (Some(c), Some(pool), Some(s), Some(t)) = (k("coin"), k("pool"), v["slot"].as_u64(), v["t"].as_u64()) {
+                    // a watcher with the key off also notes a coin / SOL pool that somebody opened himself: with older coins allowed that is no graduation
+                    if core.k.allow_old && pool != arbx::gd::canonical_pool(&c) { continue; }
+                    if t >= day_ago { core.grads.entry(c).or_insert((pool, s)); have.insert(c); } }
             }
         }
         Ok(Grads { path: p.to_path_buf(), f: std::fs::OpenOptions::new().create(true).append(true).open(p)?, have })
@@ -106,7 +115,7 @@ impl Grads {
 
 pub fn status(core: &Core, sh: &[Arc<Sh>], started: u64, silent: bool, extra: &[String]) -> String {
     let now = now_ns();
-    let mut o = vec![format!("LPBOT WATCH {} (up {} min){}", pkt(now / 1_000_000_000), (now - started) / 60_000_000_000, if silent { "  FEED SILENT" } else { "" })];
+    let mut o = vec![format!("LPBOT {} {} (up {} min){}", if extra.is_empty() { "WATCH" } else { "LIVE, REAL MONEY" }, pkt(now / 1_000_000_000), (now - started) / 60_000_000_000, if silent { "  FEED SILENT" } else { "" })];
     for s in sh {
         let last = s.last_rx.load(Relaxed);
         o.push(format!("feed {:12} last {} ms ago, {} txs, {} connections, {} dropped{}", s.name, if last == 0 { "-".into() } else { ((now.saturating_sub(last)) / 1_000_000).to_string() }, s.rx.load(Relaxed), s.conns.load(Relaxed), s.dropped.load(Relaxed),

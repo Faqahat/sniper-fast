@@ -20,7 +20,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Net { m: Market, slot: u64, idx: u64, n: u32, feed: tokio::sync::broadcast::Sender<Vec<u8>>, left_at: Option<Instant>, exit_us: Vec<f64>, got: Vec<(String, bool)>, bh: [u8; 32], silent: bool }
+struct Net { m: Market, slot: u64, idx: u64, n: u32, feed: tokio::sync::broadcast::Sender<Vec<u8>>, left_at: Option<Instant>, exit_us: Vec<f64>, got: Vec<(String, bool)>, bh: [u8; 32], silent: bool, hist: Vec<Value>, asked: std::collections::BTreeMap<String, u32> }
 impl Net {
     fn send(&self, sig: &[u8], signer: Pk, ok: bool, fee: u64, keys: &[Pk], evs: &[Vec<u8>]) {
         if self.silent { return; }
@@ -33,8 +33,16 @@ impl Net {
     }
     fn run(&mut self, raw: &[u8]) -> Res {
         self.idx += 1;
+        let b0 = self.m.sim.lam(&self.m.me);
         let r = self.m.sim.run(raw);
         let (t, _) = arbx::tx::parse_wire(raw).unwrap();
+        if t.keys[0] == self.m.me { // as getTransaction tells it
+            let (mut keys, me): (Vec<String>, _) = (t.keys.iter().map(b58).collect(), b58(&gd::PUMPSWAP));
+            let pi = keys.iter().position(|k| *k == me).unwrap_or_else(|| { keys.push(me); keys.len() - 1 });
+            let ins: Vec<Value> = r.evs.iter().map(|e| { let mut d = gd::EV_CPI.to_vec(); d.extend(e); json!({"programIdIndex": pi, "accounts": [], "data": bs58::encode(d).into_string()}) }).collect();
+            self.hist.push(json!({"slot": self.slot, "blockTime": 1_797_000_000u64, "transaction": {"signatures": [bs58::encode(&raw[1..65]).into_string()], "message": {"accountKeys": keys}},
+                "meta": {"err": r.err, "fee": r.fee, "innerInstructions": [{"index": 0, "instructions": ins}], "loadedAddresses": {"writable": [], "readonly": []}, "preBalances": [b0], "postBalances": [self.m.sim.lam(&self.m.me)]}}));
+        }
         self.send(&raw[1..65], t.keys[0], r.err.is_none(), r.fee, &t.keys[1..], &r.evs);
         r
     }
@@ -63,7 +71,11 @@ impl Net {
     /// the node and the sender
     fn answer(&mut self, q: &Value) -> Value {
         let ctx = |v: Value, s: u64| json!({"context": {"slot": s}, "value": v});
+        *self.asked.entry(q["method"].as_str().unwrap_or("").into()).or_default() += 1;
         match q["method"].as_str().unwrap_or("") {
+            "getSignatureStatuses" => ctx(Value::Array(q["params"][0].as_array().unwrap().iter().map(|s| self.hist.iter().find(|t| t["transaction"]["signatures"][0] == *s).map_or(Value::Null, |t| json!({"slot": t["slot"], "err": t["meta"]["err"], "confirmationStatus": "confirmed"}))).collect()), self.slot),
+            "getSignaturesForAddress" => Value::Array(self.hist.iter().rev().filter(|t| t["transaction"]["message"]["accountKeys"].as_array().unwrap().contains(&q["params"][0])).map(|t| json!({"signature": t["transaction"]["signatures"][0], "slot": t["slot"], "err": t["meta"]["err"]})).collect()),
+            "getTransaction" => self.hist.iter().find(|t| t["transaction"]["signatures"][0] == q["params"][0]).cloned().unwrap_or(Value::Null),
             "getHealth" => json!("ok"),
             "getSlot" => json!(self.slot),
             "getBalance" => ctx(json!(self.m.sim.lam(&self.m.me)), self.slot),
@@ -128,10 +140,10 @@ async fn rpc_server(l: tokio::net::TcpListener, net: N) {
 }
 struct Child(std::process::Child);
 impl Drop for Child { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
-fn start(dir: &str, n: u32) -> Child {
+fn start(dir: &str, n: u32, new: bool) -> Child {
     let log = std::fs::File::create(format!("{dir}/stdout{n}.log")).unwrap();
     let mut c = std::process::Command::new(std::env::var("LPBOT_BIN").expect("LPBOT_BIN"));
-    c.args(["live", "--config", &format!("{dir}/lpbot.toml"), "--out", &format!("{dir}/out"), "--start-live", "--max-sol", "1"]).current_dir(dir).stdin(std::process::Stdio::piped()).stdout(log.try_clone().unwrap()).stderr(log);
+    c.args(["live", "--config", &format!("{dir}/lpbot.toml"), "--out", &format!("{dir}/out"), "--start-live", "--max-sol", "2"]).args(if new { vec!["--new-test"] } else { vec![] }).current_dir(dir).stdin(std::process::Stdio::piped()).stdout(log.try_clone().unwrap()).stderr(log);
     let mut c = c.spawn().unwrap();
     c.stdin.take().unwrap().write_all(b"a passphrase only for this test\n").unwrap();
     Child(c)
@@ -142,12 +154,23 @@ fn wait(what: &str, secs: u64, f: impl Fn() -> bool) { let t = Instant::now(); w
 /// the operator takes his liquidity out
 #[test]
 #[ignore]
-fn dress_rehearsal() { rehearse("he-leaves", false); }
+fn dress_rehearsal() { rehearse("he-leaves", Mode::Leaves); }
 /// a holder of one of his equal bags sells it while the operator's pool stays open (uFXk2XvX, 23 Dec)
 #[test]
 #[ignore]
-fn dress_rehearsal_dump() { rehearse("dump", true); }
-fn rehearse(name: &str, dump: bool) {
+fn dress_rehearsal_dump() { rehearse("dump", Mode::Dump); }
+/// both streams fall silent while the deposit is open (24 Dec, 69 seconds), and stay silent: out within seconds, all of it confirmed by the node
+#[test]
+#[ignore]
+fn dress_rehearsal_dead_streams() { rehearse("dead", Mode::Dead); }
+/// stopped for good with a deposit open: the program is killed, and the next start only leaves
+#[test]
+#[ignore]
+fn dress_rehearsal_stopped_for_good() { rehearse("stopped", Mode::Stopped); }
+#[derive(Clone, Copy, PartialEq)]
+enum Mode { Leaves, Dump, Dead, Stopped }
+fn rehearse(name: &str, mode: Mode) {
+    let dump = mode == Mode::Dump;
     let dir = format!("{}/{name}", std::env::var("LPBOT_DIR").expect("LPBOT_DIR"));
     let _ = std::fs::remove_dir_all(format!("{dir}/out")); let _ = std::fs::remove_file(format!("{dir}/STOP"));
     std::fs::create_dir_all(&dir).unwrap();
@@ -158,7 +181,7 @@ fn rehearse(name: &str, dump: bool) {
     m.sim.fund(&bagk, SOL); m.sim.token(&ata(&bagk, &coin, &TOKEN_2022), &coin, &bagk, BAGC, None); m.sim.token(&ata(&bagk, &wsol(), &arbx::pda::TOKEN_PROGRAM), &wsol(), &bagk, SOL, None);
     let w0 = m.sim.lam(&m.me);
     let (me, slot) = (m.me, m.slot);
-    let net: N = Arc::new(Mutex::new(Net { m, slot, idx: 0, n: 0, feed: tx.clone(), left_at: None, exit_us: vec![], got: vec![], bh: [9; 32], silent: false }));
+    let net: N = Arc::new(Mutex::new(Net { m, slot, idx: 0, n: 0, feed: tx.clone(), left_at: None, exit_us: vec![], got: vec![], bh: [9; 32], silent: false, hist: vec![], asked: Default::default() }));
     let (lf, lr) = rt.block_on(async { (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()) });
     let (pf, pr) = (lf.local_addr().unwrap().port(), lr.local_addr().unwrap().port());
     rt.spawn(feed_server(lf, tx)); rt.spawn(rpc_server(lr, net.clone()));
@@ -178,9 +201,15 @@ url = "http://127.0.0.1:{pf}"
 wallet = "{}"
 wallet_keystore = "{dir}/wallet.enc"
 rpc_url = "http://127.0.0.1:{pr}"
-deposit_sol = 1.0
-max_total_sol = 1.0
-loss_cap_sol = 0.3
+rpc_backup_url = "http://127.0.0.1:{pr}"
+deposit_sol = 0.5
+max_total_sol = 2.0
+max_open = 4
+max_deposits = 20
+loss_cap_sol = 0.6
+max_exit_slots = 40
+max_drop_pct = {}
+allow_old_coins = true
 stop_file = "{dir}/STOP"
 [[live.send]]
 name = "node-a"
@@ -190,8 +219,12 @@ url = "http://127.0.0.1:{pr}"
 name = "node-b"
 kind = "rpc"
 url = "http://127.0.0.1:{pr}"
-"#, b58(&me))).unwrap();
-    let mut a = start(&dir, 1);
+"#, b58(&me), if mode == Mode::Dump { "30.0" } else { "5.0" })).unwrap();
+    { // without --new-test there is no first start
+        let mut x = start(&dir, 0, false); assert!(!x.0.wait().unwrap().success());
+        let t = std::fs::read_to_string(format!("{dir}/stdout0.log")).unwrap(); println!("without --new-test: {}", t.trim()); assert!(t.contains("--new-test"));
+    }
+    let mut a = start(&dir, 1, true);
     wait("the program runs", 30, || std::path::Path::new(&format!("{dir}/out/status.txt")).exists());
     std::thread::sleep(Duration::from_millis(1500));
     {
@@ -219,12 +252,19 @@ url = "http://127.0.0.1:{pr}"
     println!("{}", std::fs::read_to_string(format!("{dir}/out/status.txt")).unwrap());
     // killed without warning, and started again
     a.0.kill().unwrap(); a.0.wait().unwrap();
-    let mut b = start(&dir, 2);
+    if mode == Mode::Stopped { std::fs::write(format!("{dir}/out/STOPPED_FOR_GOOD.txt"), "written by the rehearsal\n").unwrap(); net.lock().unwrap().left_at = Some(Instant::now()); }
+    let mut b = start(&dir, 2, false);
     wait("the deposit is found again", 30, || journal(&dir).iter().any(|v| v["ev"] == "deposit found at the start"));
-    std::thread::sleep(Duration::from_secs(4));
+    if mode != Mode::Stopped { std::thread::sleep(Duration::from_secs(4)); }
     println!("{}", std::fs::read_to_string(format!("{dir}/out/status.txt")).unwrap());
+    if mode == Mode::Leaves { // the owner's check, beside the running program
+        let o = std::process::Command::new(std::env::var("LPBOT_BIN").unwrap()).args(["check", "--config", &format!("{dir}/lpbot.toml"), "--secs", "4"]).output().unwrap();
+        println!("---- lpbot check\n{}{}----", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(o.status.success() && !String::from_utf8_lossy(&o.stdout).contains(" FAIL "));
+    }
     // he leaves
-    {
+    if mode == Mode::Dead { let mut n = net.lock().unwrap(); n.silent = true; n.left_at = Some(Instant::now()); }
+    if matches!(mode, Mode::Leaves | Mode::Dump) {
         let mut n = net.lock().unwrap();
         let (o, side) = (n.m.op, n.m.side.clone());
         let lp = n.m.sim.tokens(&ata(&o, &side.lp_mint, &TOKEN_2022));
@@ -232,22 +272,34 @@ url = "http://127.0.0.1:{pr}"
         if dump { let nm = n.m.norm.clone(); n.by(5, vec![ix::sell_v2(&nm, bagk, ix::buyback(0), BAGC, 1)]); } else { n.by(2, vec![ix::withdraw(&side, o, lp, 0, 0)]); }
     }
     wait("the deposit is closed", 30, || journal(&dir).iter().any(|v| v["ev"] == "deposit closed"));
-    std::thread::sleep(Duration::from_secs(8)); // the emptied accounts
-    std::fs::write(format!("{dir}/STOP"), "").unwrap();
+    if mode != Mode::Stopped { std::thread::sleep(Duration::from_secs(8)); std::fs::write(format!("{dir}/STOP"), "").unwrap(); } // the emptied accounts first
     let t = Instant::now();
-    let code = loop { if let Some(c) = b.0.try_wait().unwrap() { break c; } assert!(t.elapsed().as_secs() < 30, "it does not stop"); std::thread::sleep(Duration::from_millis(20)); };
+    let code = loop { if let Some(c) = b.0.try_wait().unwrap() { break c; } assert!(t.elapsed().as_secs() < 60, "it does not stop"); std::thread::sleep(Duration::from_millis(20)); };
     end.store(true, std::sync::atomic::Ordering::Relaxed); th.join().unwrap();
     let n = net.lock().unwrap();
     let mut us = n.exit_us.clone(); us.sort_by(|a, b| a.total_cmp(b));
-    println!("from the {} put on the feed (its execution in the simulator included) to our first exit at the sender: {:.0} us; all {} sends of the exit: up to {:.0} us", if dump { "bag's sale" } else { "withdrawal" }, us[0], us.len(), us[us.len() - 1]);
+    println!("the program ended {:.1} s after it was told to; the node was asked: {:?}", t.elapsed().as_secs_f64(), n.asked);
+    println!("from the {} put on the feed (its execution in the simulator included) to our first exit at the sender: {:.0} us; all {} sends of the exit: up to {:.0} us", match mode { Mode::Dump => "bag's sale", Mode::Dead => "last message (silence)", Mode::Stopped => "restart", Mode::Leaves => "withdrawal" }, us[0], us.len(), us[us.len() - 1]);
     println!("transactions of ours that reached the network: {} landed, {} failed", n.got.iter().filter(|x| x.1).count(), n.got.iter().filter(|x| !x.1).count());
     let gain = n.m.sim.lam(&me) as i64 - w0 as i64;
     println!("the wallet: {:+} lamports; exit code {code}", gain);
     for v in journal(&dir).iter().filter(|v| ["start", "decision", "entry sent", "ours landed", "deposit found at the start", "sign", "equal bags", "accounts read", "programs", "leaving", "deposit closed", "stop", "end"].contains(&v["ev"].as_str().unwrap_or(""))) { println!("  {v}"); }
     for k in [ata(&me, &n.m.side.lp_mint, &TOKEN_2022), ata(&me, &n.m.coin, &TOKEN_2022)] { assert!(n.m.sim.get(&k).is_none(), "a token account is left"); }
-    assert!(code.success() && gain.abs() < if dump { 150_000_000 } else { 30_000_000 });
+    assert!(code.success() && gain.abs() < if dump { 100_000_000 } else { 15_000_000 });
+    let rec: Vec<Value> = std::fs::read_to_string(format!("{dir}/out/exits.jsonl")).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    println!("{}", rec[0]);
+    assert_eq!(rec.len(), 1); assert!((rec[0]["wallet_sol"].as_f64().unwrap() * 1e9 - gain as f64).abs() < 1.5, "the record is the wallet's own number");
+    let led: Value = serde_json::from_str(&std::fs::read_to_string(format!("{dir}/out/ledger.json")).unwrap()).unwrap();
+    assert!((led["deposits"] == 1) && led["realized"].as_i64().unwrap() == gain && led["open"].as_array().unwrap().is_empty() && led["unsettled"].as_array().unwrap().is_empty(), "{led}");
+    println!("{}", std::fs::read_to_string(format!("{dir}/stdout2.log")).unwrap());
+    if mode == Mode::Stopped { // and a third start does nothing at all, without asking for the key
+        drop(n);
+        let mut x = start(&dir, 3, false); assert!(!x.0.wait().unwrap().success());
+        let t = std::fs::read_to_string(format!("{dir}/stdout3.log")).unwrap(); println!("third start: {}", t.trim()); assert!(t.contains("nothing is started"));
+    }
+    if mode == Mode::Stopped { return; }
     let why = journal(&dir).iter().find(|v| v["ev"] == "leaving").unwrap()["why"].to_string();
-    assert!(why.contains(if dump { "equal bags" } else { "operator left" }), "{why}");
+    assert!(why.contains(match mode { Mode::Dump => "equal bags", Mode::Dead => "the feed is silent", _ => "operator left" }), "{why}");
 }
 
 /// WATCH AS IT WILL RUN: the real program on a (mock) live feed that brings a recorded day, two connections at once

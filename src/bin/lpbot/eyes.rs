@@ -30,10 +30,12 @@ pub struct Cfg {
     pub px_gap: f64, pub dump: f64, pub fall: f64,
     /// the frozen rule's result of every pool at the end of a tape (hindsight)
     pub hindsight: bool,
+    /// OLDER COINS (graduation more than `old` slots ago, or never seen) may be entered like any other. False = they stay on paper
+    pub allow_old: bool,
 }
 impl Default for Cfg {
     fn default() -> Cfg { Cfg { a: 4.0, wait: 1388, fee_min: 0.0005, ref_min: 2000.0, silent: 280, quiet: 2777, open_min: 300.0, track_min: 200.0, clock_gap: 5_000, clock_users: 99, crowd_open: 1000.0, old: 400_000,
-        lag_in: 3, lag_out: 2, px_gap: 0.05, dump: 0.10, fall: 0.05, hindsight: true } }
+        lag_in: 3, lag_out: 2, px_gap: 0.05, dump: 0.10, fall: 0.05, hindsight: true, allow_old: false } }
 }
 
 /// the last known state of any PumpSwap pool
@@ -69,6 +71,8 @@ pub struct Op {
     pub base: u64, pub quote: u64, pub virt: i64, pub vol: f64,
     /// the pool's first journal line, kept back for an operator of short rounds; after the decision only the last state is kept (live)
     pub held: Option<Value>, pub thin: bool, pub sup_at: (u64, u32),
+    /// slots from the coin's graduation to this pool's opening (None: the graduation was not seen)
+    pub age: Option<u64>,
 }
 /// a coin's rounds that ended before their decision
 #[derive(Clone, Copy, Debug, Default)]
@@ -95,13 +99,19 @@ pub struct Core {
     /// followed pools as the last transaction ARRIVED left them (`last` waits until a slot is over), and a side pool's provider tokens
     near: FxHashMap<Pk, Last>, near_sup: FxHashMap<Pk, u64>,
     buf: BTreeMap<u64, Vec<Tx>>, timers: BTreeMap<(u64, Tm), Vec<usize>>, pub closed: u64, pub top: u64, pub smax: u64, pub out: Vec<Value>, pub now: Vec<Now>, open: Vec<usize>, watch: Vec<usize>, pub bt: u64, pub rounds: FxHashMap<Pk, Rounds>, rounds_at: u64, pruned_at: u64,
+    /// the slot since which the stream has been watched without a hole (a hole: `HOLE` slots without any transaction)
+    pub since: u64,
+    /// coins for which the chain has no normal pool (only asked with `allow_old`)
+    pub no_normal: FxHashSet<Pk>,
 }
+/// about five seconds: PumpSwap is in every block, so nothing at all for that long is our stream, not the market
+pub const HOLE: u64 = 25;
 fn k8(k: &Pk) -> String { b58(k) }
 fn r(x: f64, d: i32) -> f64 { let m = 10f64.powi(d); (x * m).round() / m }
 
 impl Core {
     pub fn new(k: Cfg) -> Core { Core { k, n: Cnt::default(), last: FxHashMap::default(), grads: FxHashMap::default(), ops: Vec::new(), by_pool: FxHashMap::default(), refs: FxHashMap::default(), norm_of: FxHashMap::default(),
-        bags: FxHashMap::default(), near: FxHashMap::default(), near_sup: FxHashMap::default(), buf: BTreeMap::new(), timers: BTreeMap::new(), closed: 0, top: 0, smax: 0, out: Vec::new(), now: Vec::new(), open: Vec::new(), watch: Vec::new(), bt: 0, rounds: FxHashMap::default(), rounds_at: 0, pruned_at: 0 } }
+        bags: FxHashMap::default(), near: FxHashMap::default(), near_sup: FxHashMap::default(), buf: BTreeMap::new(), timers: BTreeMap::new(), closed: 0, top: 0, smax: 0, out: Vec::new(), now: Vec::new(), open: Vec::new(), watch: Vec::new(), bt: 0, rounds: FxHashMap::default(), rounds_at: 0, pruned_at: 0, since: 0, no_normal: FxHashSet::default() } }
     pub fn op(&self, pool: &Pk) -> Option<&Op> { self.by_pool.get(pool).map(|i| &self.ops[*i]) }
     pub fn normal(&self, o: &Op) -> Option<&Last> { self.last.get(&o.norm) }
     /// a pool as of the last transaction that arrived
@@ -129,6 +139,7 @@ impl Core {
     /// a landed transaction, on arrival. The operator's withdrawal is reported here, before its slot is over
     pub fn on_tx(&mut self, tx: Tx) {
         self.n.txs += 1;
+        if self.top == 0 || tx.slot > self.top + HOLE { self.since = tx.slot; }
         self.top = self.top.max(tx.slot);
         if !self.k.hindsight { self.arrive(&tx); }
         for e in &tx.evs {
@@ -228,7 +239,11 @@ impl Core {
     fn create(&mut self, tx: &Tx, c: &gd::CreatePool, liq: u64) {
         self.n.creates += 1;
         self.smax = self.smax.max(tx.slot);
-        if c.quote_mint == *gd::WSOL && c.quote > 50_000_000_000 { self.grads.entry(c.base_mint).or_insert((c.pool, tx.slot)); }
+        if c.quote_mint == *gd::WSOL && c.quote > 50_000_000_000 {
+            // anybody can open a coin / SOL pool of his own. With older coins allowed only pump.fun's own pool is a graduation, whatever came before it
+            if !self.k.allow_old { self.grads.entry(c.base_mint).or_insert((c.pool, tx.slot)); }
+            else if c.pool == gd::canonical_pool(&c.base_mint) { self.grads.insert(c.base_mint, (c.pool, tx.slot)); }
+        }
         if c.base_mint != *gd::WSOL || (c.base as f64) < self.k.track_min * 1e9 || self.by_pool.contains_key(&c.pool) { return; }
         self.n.ops += 1;
         let coin = c.quote_mint;
@@ -240,7 +255,7 @@ impl Core {
         let gap = made.map(|m| tx.slot.saturating_sub(m));
         if open < self.k.open_min { kind = Kind::Clock; why = format!("opened with {open:.0} SOL (under {:.0})", self.k.open_min); }
         else if gap.is_some_and(|g| g < self.k.clock_gap) { kind = Kind::Clock; why = format!("opened {} slots after the coin's graduation", gap.unwrap()); }
-        else if made.is_none() || gap.is_some_and(|g| g > self.k.old) { kind = Kind::Old; why = "older coin: its graduation was not seen in the last day (paper only)".into(); }
+        else if made.is_none() || gap.is_some_and(|g| g > self.k.old) { kind = Kind::Old; why = format!("older coin: its graduation was not seen in the last day{}", if self.k.allow_old { "" } else { " (paper only)" }); }
         else if norm != can { kind = Kind::NoNormal; why = "the coin's first SOL pool is not pump.fun's own".into(); }
         self.norm_of.insert(norm, coin);
         let rf = self.refs.entry(coin).or_default();
@@ -252,7 +267,7 @@ impl Core {
         // an operator with many short rounds (2,400 a day seen) gets a line only for the rounds that live to their decision
         let held = if !self.k.hindsight && self.rounds.get(&coin).is_some_and(|x| x.n >= 5) { Some(line) } else { self.out.push(line); None };
         self.ops.push(Op { pool: c.pool, coin, creator: c.creator, s0: tx.slot, open, norm, path, sup: liq, sup_top: liq, users: FxHashSet::default(), kind, why_kind: why,
-            entered: false, gone: None, paper: None, last_trade: tx.slot, ended: false, deposits: 0, withdrawals: 0, base: c.base, quote: c.quote, virt: 0, vol: 0.0, held, thin: false, sup_at: (tx.slot, tx.idx) });
+            entered: false, gone: None, paper: None, last_trade: tx.slot, ended: false, deposits: 0, withdrawals: 0, base: c.base, quote: c.quote, virt: 0, vol: 0.0, held, thin: false, sup_at: (tx.slot, tx.idx), age: gap });
         self.by_pool.insert(c.pool, i);
         self.watch.push(i);
         self.timer(tx.slot + self.k.wait, Tm::Decide, i);
@@ -292,7 +307,7 @@ impl Core {
         let i = self.ops.len();
         let open = s.base as f64 / 1e9;
         self.ops.push(Op { pool, coin, creator, s0: slot, open, norm, path: Path { s0: slot, open, ..Default::default() }, sup: s.sup, sup_top: s.sup, users: FxHashSet::default(), kind: Kind::Old, why_kind: "found at the start".into(),
-            entered: false, gone: None, paper: None, last_trade: slot, ended: false, deposits: 0, withdrawals: 0, base: s.base, quote: s.quote, virt: s.virt, vol: 0.0, held: None, thin: !self.k.hindsight, sup_at: (slot, 0) });
+            entered: false, gone: None, paper: None, last_trade: slot, ended: false, deposits: 0, withdrawals: 0, base: s.base, quote: s.quote, virt: s.virt, vol: 0.0, held: None, thin: !self.k.hindsight, sup_at: (slot, 0), age: None });
         self.by_pool.insert(pool, i);
         self.near.insert(pool, Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() });
         self.near_sup.insert(pool, s.sup);
@@ -356,10 +371,16 @@ impl Core {
         let crowd = users > k.clock_users && o.open < k.crowd_open;
         if matches!(kind, Kind::Big | Kind::Old) && crowd { kind = Kind::Clock; why = format!("{users} wallets in the first 5 minutes"); }
         if fees > 0.2 { no.push("more fees than a pool can earn in 5 minutes".into()); }
-        if kind != Kind::Big { no.push(format!("{}: {why}", kind.s())); }
-        // the same rule on an older coin: a paper deposit with its own mark, never a real one
-        let old = rule_ok && kind == Kind::Old && o.open >= k.open_min;
+        if kind != Kind::Big && !(k.allow_old && kind == Kind::Old) { no.push(format!("{}: {why}", kind.s())); }
+        if k.allow_old && kind == Kind::Old {
+            // a graduation we did not see is only an OLD one when we watched long enough before the pool opened: else it could be a clock pool
+            // (they open 0 to 128 slots after the graduation and lose everything)
+            if o.age.is_none() && o.s0 < self.since + k.clock_gap { no.push(format!("the coin's age is not known: its graduation was not seen, and the stream was watched for only {} slots before the pool opened ({} are needed)", o.s0.saturating_sub(self.since), k.clock_gap)); }
+            if self.no_normal.contains(&o.coin) { no.push("the coin has no normal pool on the chain".into()); }
+        }
         let go = no.is_empty();
+        // the same rule on an older coin while the key is off: a paper deposit with its own mark, never a real one
+        let old = rule_ok && kind == Kind::Old && o.open >= k.open_min && !go;
         if o.gone.is_some() && !k.hindsight { self.short_round(i, s); return; }
         let held = self.ops[i].held.take();
         self.out.extend(held);

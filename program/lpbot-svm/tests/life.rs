@@ -11,7 +11,9 @@ mod common;
 #[path = "../../../src/bin/lpbot/guard.rs"] mod guard;
 #[path = "../../../src/bin/lpbot/ix.rs"] mod ix;
 #[path = "../../../src/bin/lpbot/live.rs"] mod live;
+#[path = "../../../src/bin/lpbot/node.rs"] mod node;
 #[path = "../../../src/bin/lpbot/plan.rs"] mod plan;
+#[path = "../../../src/bin/lpbot/record.rs"] mod record;
 #[path = "../../../src/bin/lpbot/rule.rs"] mod rule;
 #[path = "../../../src/bin/lpbot/util.rs"] mod util;
 #[path = "../../../src/bin/lpbot/watch.rs"] mod watch;
@@ -34,9 +36,10 @@ const MS: u64 = 1_000_000;
 /// rent of PumpSwap's own counter for a wallet (its first trade ever makes it, it stays): once a wallet, not in the bot's book
 const COUNTER: u64 = 682_375;
 const SLOT_NS: u64 = 216 * MS;
-struct World { sim: Sim, bot: Bot, coin: Pk, side: ix::Pool, norm: ix::Pool, me: Pk, slot: u64, idx: u32, now: u64, n: u32, bytes: Vec<(&'static str, usize, u64)>, seed: u64, hold: bool, s0: u64, held: Vec<bot::Out> }
-struct Set { lim: Lim, lanes: usize, side_sol: u64, norm_sol: u64, wallet: u64 }
-impl Default for Set { fn default() -> Set { Set { lim: Lim { a: SOL, total: SOL, loss_cap: SOL, ..Lim::default() }, lanes: 1, side_sol: 1_031, norm_sol: 8_421, wallet: 3 * SOL } } }
+struct World { sim: Sim, bot: Bot, coin: Pk, side: ix::Pool, norm: ix::Pool, me: Pk, slot: u64, idx: u32, now: u64, n: u32, bytes: Vec<(&'static str, usize, u64)>, seed: u64, hold: bool, s0: u64, held: Vec<bot::Out>, hist: Vec<serde_json::Value> }
+/// `old`: 0 a coin that graduated today (as always); 1 the graduation seen, but older than a day; 2 never seen; 3 like 2 with the key off
+struct Set { lim: Lim, lanes: usize, side_sol: u64, norm_sol: u64, wallet: u64, old: u8 }
+impl Default for Set { fn default() -> Set { Set { lim: Lim { a: SOL, total: SOL, loss_cap: SOL, ..Lim::default() }, lanes: 1, side_sol: 1_031, norm_sol: 8_421, wallet: 3 * SOL, old: 0 } } }
 
 impl World {
     fn new(s: Set) -> World {
@@ -44,18 +47,19 @@ impl World {
         let (mut sim, me_k, coin, side, norm, me, opk, slot, index, sup, sb, sq, nb) = (m.sim, key(1), m.coin, m.side, m.norm, m.me, m.op, m.slot, m.index, m.sup, m.sb, m.sq, m.nb);
         let lanes = (0..s.lanes).map(|i| Lane { name: format!("lane{i}"), tips: vec![pkof(&key(50 + i as u8))], tip: 200_000 + 100_000 * i as u64 }).collect();
         for i in 0..s.lanes { sim.fund(&pkof(&key(50 + i as u8)), SOL); }
-        let core = eyes::Core::new(eyes::Cfg { hindsight: false, a: s.lim.a as f64 / 1e9, ..Default::default() });
+        let core = eyes::Core::new(eyes::Cfg { hindsight: false, a: s.lim.a as f64 / 1e9, allow_old: s.old == 1 || s.old == 2, old: if s.old == 1 { 50_000 } else { 400_000 }, ..Default::default() });
         let mut bot = Bot::new(me_k, s.lim, lanes, core);
         bot.balance = Some(s.wallet);
         bot.programs = Some(Vec::new());
-        let mut w = World { sim, bot, coin, side: side.clone(), norm: norm.clone(), me, slot, idx: 0, now: 1_797_000_000 * SOL, n: 0, bytes: Vec::new(), seed: 7, hold: false, s0: 0, held: Vec::new() };
+        let mut w = World { sim, bot, coin, side: side.clone(), norm: norm.clone(), me, slot, idx: 0, now: 1_797_000_000 * SOL, n: 0, bytes: Vec::new(), seed: 7, hold: false, s0: 0, held: Vec::new(), hist: Vec::new() };
         w.bot.bh = ([9; 32], w.now); w.bot.last_msg = w.now;
         // the graduation long before, then the opening, as events
         let mk = |pool: Pk, creator: Pk, base: Pk, quote: Pk, b: u64, q: u64, index: u16| gd::CreatePool { index, creator, base_mint: base, quote_mint: quote, base: b, quote: q, pool, coin_creator: opk, tail: vec![0; 8] };
         w.slot -= 100_000;
-        w.feed(vec![E::Create(mk(norm.pool, gd::pool_authority(&coin), coin, wsol(), nb, 85 * SOL, 0), 4_000_000_000_000)], opk, true, 5_000, [77; 64], vec![]);
+        if s.old < 2 { w.feed(vec![E::Create(mk(norm.pool, gd::pool_authority(&coin), coin, wsol(), nb, 85 * SOL, 0), 4_000_000_000_000)], opk, true, 5_000, [77; 64], vec![]); }
         w.slot += 100_000;
         w.trade_norm(SOL); // the bot knows the normal pool from its trades
+        if s.old >= 2 { for _ in 0..260 { w.slots(20); w.trade_norm(SOL / 100); } } // it watches long enough to know that no graduation was missed
         w.idx += 1;
         w.feed(vec![E::Create(mk(side.pool, opk, wsol(), coin, sb, sq, index), sup)], opk, true, 5_000, [78; 64], vec![]);
         w.s0 = w.slot;
@@ -69,8 +73,10 @@ impl World {
     /// one signed transaction into the program, its events to the bot. The bot's answer is run right away unless `hold`
     fn run(&mut self, raw: &[u8]) -> Res {
         self.idx += 1;
+        let b0 = self.wallet();
         let r = self.sim.run(raw);
         let (t, _) = arbx::tx::parse_wire(raw).unwrap();
+        if t.keys[0] == self.me { let b1 = self.wallet(); self.hist.push(attacks::as_node(raw, &r, self.slot, b0, b1)); }
         let evs = r.evs.iter().filter_map(|e| ev::event(e)).collect();
         let sig = raw[1..65].try_into().unwrap();
         self.feed(evs, t.keys[0], r.err.is_none(), r.fee, sig, t.keys.clone());
@@ -509,7 +515,7 @@ fn mock_node(w: &World) -> String {
     let m = w.mine();
     let mut all: std::collections::HashMap<String, serde_json::Value> = std::collections::HashMap::new();
     let mut ks = facts::keys(&w.side.pool, &w.coin);
-    ks.extend([w.side.pool, w.side.lp_mint, w.coin, w.side.base_vault, w.side.quote_vault, w.norm.base_vault, w.norm.quote_vault]);
+    ks.extend([w.side.pool, w.side.lp_mint, w.coin, w.side.base_vault, w.side.quote_vault, w.norm.base_vault, w.norm.quote_vault, ata(&pkof(&key(2)), &w.side.lp_mint, &TOKEN_2022)]);
     for k in ks { all.insert(b58(&k), js(&k)); }
     let own: Vec<serde_json::Value> = [m.lp, m.coin].iter().filter(|k| w.sim.get(k).is_some()).map(|k| serde_json::json!({"pubkey": b58(k), "account": js(k)})).collect();
     let slot = w.slot;
@@ -642,3 +648,6 @@ fn a_new_program_version_stops_entries_not_exits() {
     let r = w.land(); assert!(r[0].0 == "out" && r[0].1.is_none(), "{r:?}");
     finish(&mut w);
 }
+
+/// everything that can cost the whole deposit, with older coins in mind, and the limits of the small test
+#[path = "more/attacks.rs"] mod attacks;

@@ -1,5 +1,6 @@
 // What the accounts of a side pool and its coin say, read minutes before any money goes in and again at a restart. Pure: bytes in.
 use crate::bot::Facts;
+use crate::eyes::Last;
 use crate::ix::{self, Pool};
 use crate::plan::St;
 use arbx::gd::{self, PUMPSWAP, WSOL};
@@ -24,13 +25,20 @@ pub type Acc = Option<(Pk, Vec<u8>)>;
 fn key(d: &[u8], o: usize) -> Pk { d.get(o..o + 32).and_then(|x| x.try_into().ok()).unwrap_or([0; 32]) }
 fn u64_at(d: &[u8], o: usize) -> u64 { d.get(o..o + 8).map_or(0, |x| u64::from_le_bytes(x.try_into().unwrap())) }
 
-/// the keys to read for a new side pool, in the order `judge` wants them
+/// the keys to read for a new side pool, in the order `judge` wants them: 0 the coin, 1 the side pool, 2 the normal pool, 3 PumpSwap's
+/// configuration, 4..12 and 12..20 the buy-back accounts for the coin and for SOL, 20..22 the side pool's two vaults, 22..24 the normal pool's,
+/// 24 and 25 the two provider-token mints
 pub fn keys(pool: &Pk, coin: &Pk) -> Vec<Pk> {
-    let mut v = vec![*coin, *pool, gd::canonical_pool(coin), *gd::GLOBAL_CONFIG];
+    let (side, normal) = (Pool::side(*pool, *coin), Pool::normal(*coin));
+    let mut v = vec![*coin, *pool, normal.pool, *gd::GLOBAL_CONFIG];
     v.extend((0..8).map(|i| ata(&ix::buyback(i), coin, &TOKEN_2022)));
     v.extend((0..8).map(|i| ata(&ix::buyback(i), &WSOL, &TOKEN_PROGRAM)));
+    v.extend([side.base_vault, side.quote_vault, normal.base_vault, normal.quote_vault, side.lp_mint, normal.lp_mint]);
     v
 }
+pub const N_KEYS: usize = 26;
+/// THE NORMAL POOL MUST HOLD THIS MUCH SOL ON THE CHAIN (rule B's own number, `Cfg::ref_min`)
+pub const NORMAL_MIN: f64 = 2000.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct PoolAcc { pub index: u16, pub creator: Pk, pub base: Pk, pub quote: Pk, pub lp_mint: Pk, pub base_vault: Pk, pub quote_vault: Pk, pub sup: u64, pub mayhem: bool, pub cashback: bool, pub virt: i64, pub creator_bps: u64 }
 pub fn pool(a: &Acc) -> Option<PoolAcc> {
@@ -46,6 +54,7 @@ pub fn coin(a: &Acc) -> Vec<String> {
     if *owner != *TOKEN_2022 { no.push("the coin is not a Token-2022 coin".into()); }
     if d.len() < 82 { no.push("the coin's mint is too short".into()); return no; }
     if d[0] != 0 { no.push("the coin can still be minted".into()); }
+    if d[45] != 1 { no.push("the coin's mint was never set up".into()); }
     if d[46] != 0 { no.push("the coin has a freeze authority".into()); }
     let mut o = 166;
     while d.len() > 166 && o + 4 <= d.len() {
@@ -56,25 +65,52 @@ pub fn coin(a: &Acc) -> Vec<String> {
     }
     no
 }
-pub fn judge(pk: &Pk, c: &Pk, a: &[Acc]) -> Facts {
-    if a.len() != 20 { return Facts { no: vec!["accounts missing in the answer".into()], bb_side: None, bb_norm: None }; }
+/// a pool's vault: a usable token account of this mint that belongs to the pool
+fn vault(a: &Acc, mint: &Pk, prog: &Pk, pool: &Pk) -> bool { a.as_ref().is_some_and(|(o, d)| o == prog && d.len() >= 165 && key(d, 0) == *mint && key(d, 32) == *pool && d[108] == 1) }
+/// a pool's provider-token mint: only the pool itself can make more of them
+fn lp_mint_ok(a: &Acc, pool: &Pk) -> bool { a.as_ref().is_some_and(|(o, d)| *o == *TOKEN_2022 && d.len() >= 82 && d[0] == 1 && key(d, 4) == *pool) }
+/// IS THERE A REAL NORMAL POOL? Its address follows from the coin alone, and only pump.fun's own program can open a pool there: an account of
+/// PumpSwap at that address, with the right coin, vaults and provider token and with 2,000 SOL in it is the proof. Anything less is a refusal
+fn normal(c: &Pk, a: &[Acc], no: &mut Vec<String>) -> Option<St> {
+    let want = Pool::normal(*c);
+    if a[2].is_none() { no.push("the coin has no normal pool on the chain".into()); return None; }
+    let Some(p) = pool(&a[2]) else { no.push("the coin's normal pool cannot be read".into()); return None };
+    if p.cashback { no.push("a cashback coin: the trade instruction we use is refused there".into()); }
+    if p.base != *c || p.quote != *WSOL { no.push("the normal pool is not coin / SOL".into()); return None; }
+    if p.index != 0 || p.creator != gd::pool_authority(c) { no.push("the normal pool was not opened by pump.fun".into()); }
+    if (p.lp_mint, p.base_vault, p.quote_vault) != (want.lp_mint, want.base_vault, want.quote_vault) { no.push("the normal pool's accounts are not the usual ones".into()); }
+    if p.creator_bps > 100 { no.push(format!("the coin's creator takes {} bps in the normal pool", p.creator_bps)); }
+    if !vault(&a[22], c, &TOKEN_2022, &want.pool) || !vault(&a[23], &WSOL, &TOKEN_PROGRAM, &want.pool) { no.push("the normal pool's vaults are missing or not its own".into()); return None; }
+    if !lp_mint_ok(&a[25], &want.pool) { no.push("the normal pool's provider token is not the usual one".into()); }
+    let s = state(&p, &a[22], &a[23], (20, 5, 5))?;
+    let sol = s.eff() as f64 / 1e9;
+    if sol < NORMAL_MIN { no.push(format!("the normal pool holds {sol:.0} SOL on the chain (under {NORMAL_MIN:.0})")); }
+    if s.base == 0 { no.push("the normal pool holds no coins".into()); return None; }
+    Some(s)
+}
+/// `a` in the order of `keys`
+#[cfg(test)]
+#[allow(dead_code)]
+pub fn judge(pk: &Pk, c: &Pk, a: &[Acc]) -> Facts { judge_at(pk, c, a, 0) }
+pub fn judge_at(pk: &Pk, c: &Pk, a: &[Acc], slot: u64) -> Facts {
+    if a.len() != N_KEYS { return Facts { no: vec!["accounts missing in the answer".into()], ..Default::default() }; }
     let mut no = coin(&a[0]);
     let want = Pool::side(*pk, *c);
+    let mut side = None;
     match pool(&a[1]) { None => no.push("the side pool's account cannot be read".into()), Some(p) => {
         if (p.base, p.quote, p.lp_mint, p.base_vault, p.quote_vault) != (want.base, want.quote, want.lp_mint, want.base_vault, want.quote_vault) { no.push("the side pool's accounts are not the usual ones".into()); }
         if p.cashback || p.mayhem { no.push("the side pool is a cashback / mayhem pool".into()); }
+        if !vault(&a[20], &WSOL, &TOKEN_PROGRAM, pk) || !vault(&a[21], c, &TOKEN_2022, pk) { no.push("the side pool's vaults are missing or not its own".into()); }
+        else if !lp_mint_ok(&a[24], pk) { no.push("the side pool's provider token is not the usual one".into()); }
+        else { side = state(&p, &a[20], &a[21], (25, 5, 0)); }
     } }
-    match pool(&a[2]) { None => no.push("the coin's normal pool cannot be read".into()), Some(p) => {
-        if p.cashback { no.push("a cashback coin: the trade instruction we use is refused there".into()); }
-        if p.base != *c || p.quote != *WSOL { no.push("the normal pool is not coin / SOL".into()); }
-        if p.creator_bps > 100 { no.push(format!("the coin's creator takes {} bps in the normal pool", p.creator_bps)); }
-    } }
+    let norm = normal(c, a, &mut no).map(|s| Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() });
     // disable flags: create pool, deposit, withdraw, buy, sell
     match &a[3] { Some((_, d)) if d.len() > 56 => if d[56] & 0b11110 != 0 { no.push(format!("PumpSwap has switched off a part of itself (flags {:#07b})", d[56])); }, _ => no.push("PumpSwap's configuration cannot be read".into()) }
     let have = |r: std::ops::Range<usize>| r.clone().find(|i| a[*i].is_some()).map(|i| i - r.start);
     let bb_norm = have(12..20);
     if bb_norm.is_none() { no.push("no buy-back account for SOL found".into()); }
-    Facts { no, bb_side: have(4..12), bb_norm }
+    Facts { no, bb_side: have(4..12), bb_norm, side, norm }
 }
 /// a pool's state from its account and its two vaults
 pub fn state(p: &PoolAcc, base_vault: &Acc, quote_vault: &Acc, fees: (u64, u64, u64)) -> Option<St> {

@@ -2,14 +2,20 @@
 // LPBOT: provider deposits in the side pools a coin's operator opens by hand (base = wSOL, quote = his own pump.fun coin).
 // Its own program with its own wallet; it shares the library of the engine and changes nothing of it.
 //   lpbot watch --tape RUN_DIR [--journal F] [--threads N] [--a SOL]        replay of one recorded day, no network
-//       more: --bags FILE (coin -> equal bag), --fall X, --px-gap X, --dump X, --lag-in N, --lag-out N; tapes only: --quiet N, --clock-gap N
+//       more: --bags FILE (coin -> equal bag), --fall X, --px-gap X, --dump X, --lag-in N, --lag-out N; tapes only: --quiet N, --clock-gap N, --old-slots N (a coin counts as old after N slots)
 //   lpbot watch --lines FILE   [--journal F] [--as-live]                     the same from a small extract; --as-live: as the live watcher keeps it
 //   lpbot watch --feed lpbot.toml --out DIR [--secs N]                       the live feed: journal.jsonl + status.txt in DIR
-//   lpbot live --config lpbot.toml --out DIR --start-live --max-sol SOL        REAL MONEY: only the owner starts this (BUILD.md)
+//       more: --allow-old-coins: older coins are entered like any other (default: only on paper)
+//   lpbot live --config lpbot.toml --out DIR --start-live --max-sol SOL [--new-test]   REAL MONEY: only the owner starts this (START.md)
+//   lpbot check --config lpbot.toml      everything that can be checked before a start: limits, senders, node, wallet, stream. No key, sends nothing
+//   lpbot lanes --config lpbot.toml      the senders, how many copies go out, what a failed and a landed exit cost
+//   lpbot report DIR                     the test's pass marks in plain words
+//   lpbot pool --config lpbot.toml POOL  what the chain says about one side pool
 //   lpbot extract --tape RUN_DIR --pools FILE --out FILE                     that extract
 // WATCH never sends anything and never sees a wallet. Design: sniper-handoff/lpbot/DESIGN.md
 // =====================================================================================================================
 mod bot;
+mod desk;
 mod eyes;
 mod ev;
 mod facts;
@@ -17,7 +23,9 @@ mod feed;
 mod guard;
 mod ix;
 mod live;
+mod node;
 mod plan;
+mod record;
 mod rule;
 mod tape;
 mod util;
@@ -33,11 +41,11 @@ use std::sync::Arc;
 
 pub fn cfg(a: &Args) -> Result<eyes::Cfg> {
     let d = eyes::Cfg::default();
-    Ok(eyes::Cfg { a: a.num("--a", d.a)?, lag_in: a.num("--lag-in", d.lag_in)?, lag_out: a.num("--lag-out", d.lag_out)?, px_gap: a.num("--px-gap", d.px_gap)?, dump: a.num("--dump", d.dump)?, fall: a.num("--fall", d.fall)?, quiet: a.num("--quiet", d.quiet)?, clock_gap: a.num("--clock-gap", d.clock_gap)?, ..d })
+    Ok(eyes::Cfg { a: a.num("--a", d.a)?, lag_in: a.num("--lag-in", d.lag_in)?, lag_out: a.num("--lag-out", d.lag_out)?, px_gap: a.num("--px-gap", d.px_gap)?, dump: a.num("--dump", d.dump)?, fall: a.num("--fall", d.fall)?, quiet: a.num("--quiet", d.quiet)?, clock_gap: a.num("--clock-gap", d.clock_gap)?, old: a.num("--old-slots", d.old)?, allow_old: a.has("--allow-old-coins"), ..d })
 }
 
 /// the options that loosen the frozen rule are for tapes only
-fn frozen(k: eyes::Cfg) -> eyes::Cfg { let d = eyes::Cfg::default(); eyes::Cfg { quiet: d.quiet, clock_gap: d.clock_gap, ..k } }
+fn frozen(k: eyes::Cfg) -> eyes::Cfg { let d = eyes::Cfg::default(); eyes::Cfg { quiet: d.quiet, clock_gap: d.clock_gap, old: d.old, ..k } }
 fn watch_tape(a: &Args) -> Result<()> {
     // --as-live: keep and write only what the live watcher does (no hindsight lines, short memory)
     let k = eyes::Cfg { hindsight: !a.has("--as-live"), ..cfg(a)? };
@@ -89,6 +97,10 @@ fn main() -> Result<()> {
         Some("watch") => watch_tape(&a),
         Some("live") => live::run(&a, frozen(cfg(&a)?)),
         Some("extract") => extract(&a),
-        _ => bail!("lpbot watch|extract (see the head of src/bin/lpbot/main.rs)"),
+        Some("report") => { let d = a.0.get(1).filter(|d| !d.starts_with("--")).cloned().map_or_else(|| a.need("--out"), Ok)?; print!("{}", record::report(std::path::Path::new(&d))?); Ok(()) }
+        Some("lanes") => desk::lanes(&a),
+        Some("check") => desk::check(&a),
+        Some("pool") => desk::pool(&a),
+        _ => bail!("lpbot watch | live | check | lanes | report | pool | extract (BUILD.md; the head of src/bin/lpbot/main.rs)"),
     }
 }
