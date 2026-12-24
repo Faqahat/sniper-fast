@@ -41,13 +41,23 @@ type d98Acc struct {
 	at  map[string]float64 // the newest other size, SOL
 	e1  [2]d98Sum          // [the rule holds, all the other fills]
 	no  map[string]int64
+	noW map[int64]bool // the windows counted there (one fill can say it twice: for the other size and for E1)
 }
 
 func (D *D52Acc) d98() *d98Acc {
 	if D.d98s == nil {
-		D.d98s = &d98Acc{by: map[string]map[string]*[2]d98Cell{}, alt: map[string]*d98Sum{}, at: map[string]float64{}, no: map[string]int64{}}
+		D.d98s = &d98Acc{by: map[string]map[string]*[2]d98Cell{}, alt: map[string]*d98Sum{}, at: map[string]float64{}, no: map[string]int64{}, noW: map[int64]bool{}}
 	}
 	return D.d98s
+}
+
+// a followed fill that could not be replayed, once
+func (A *d98Acc) addNo(o map[string]any) {
+	w := int64(d91F(o, "w"))
+	if !A.noW[w] {
+		A.noW[w] = true
+		A.no[d90S(o["no"])]++
+	}
 }
 
 func d98Cls(s string) string {
@@ -120,6 +130,10 @@ func (D *D52Acc) d98Feed(ev string, line []byte) bool {
 	case "flag_size_budget":
 		A.stop = d90S(o["why"]) + ": " + d90S(o["what"])
 	case "flag_size_alt":
+		if o["no"] != nil {
+			A.addNo(o)
+			return true
+		}
 		// (what the fill really spent and the size it is replayed at)
 		k := d98Cls(d90S(o["cls"])) + " up"
 		if d91F(o, "at") < d91F(o, "spend") {
@@ -132,7 +146,7 @@ func (D *D52Acc) d98Feed(ev string, line []byte) bool {
 		A.at[k] = d91F(o, "at") / 1e9
 	case "e1_exit":
 		if o["no"] != nil {
-			A.no[d90S(o["no"])]++
+			A.addNo(o)
 			return true
 		}
 		s := &A.e1[1]

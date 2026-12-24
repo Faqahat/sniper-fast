@@ -33,7 +33,7 @@
 // RECORDS: "fsz" on presend_attempt / presend_live_fill / presend_live_exit / presend_live_realized of a T2 / RE-ARM window; after a fill is over:
 //   flag_size_alt (what the fill earns more or less at the other size: the enlarged one at today's, one flag at flag_size_one_log), e1_exit
 //   (the buyers beside us, E1's sale against the real one, what others traded in the slots after our exit); flag_size_state, flag_size_budget,
-//   flag_size_status + a line each minute, run_end dip98_flag_size.
+//   flag_size_status + a line each minute, run_end dip98_flag_size. ("no" on a flag_size_alt / e1_exit: why the fill has no replay.)
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
@@ -598,7 +598,13 @@ impl PsLive {
         let k = AfterK { n: g.k.e1_n, before: g.k.e1_b, after: g.k.e1_a, hold: g.k.e1_h, stop: g.k.e1_s };
         let alt = if f.t.big() { f.t.base } else if f.t.want > f.t.base { f.t.want } else { f.t.one_at };
         match path_of(&f, &self.user, &ln, &k) {
-            Err(why) => { *self.bh90.fs98.e1_no.entry(why).or_default() += 1; self.rec(serde_json::json!({"ev": "e1_exit", "w": f.t.w, "kind": if f.t.ra { "rearm" } else { "T2" }, "mint": b58(&f.mint), "slot": f.at.0, "idx": f.at.1, "no": why, "t": arbx::feeds::clock::now_ns()})); }
+            Err(why) => {
+                // (each of the two says it for itself; the other one's key off = nothing)
+                for (on, ev) in [(alt > 0 && alt != f.spend, "flag_size_alt"), (e1, "e1_exit")] { if on {
+                    self.rec(serde_json::json!({"ev": ev, "w": f.t.w, "kind": if f.t.ra { "rearm" } else { "T2" }, "mint": b58(&f.mint), "slot": f.at.0, "idx": f.at.1, "cls": f.t.f.cls.s(), "spend": f.spend, "no": why, "t": arbx::feeds::clock::now_ns()}));
+                } }
+                if e1 { *self.bh90.fs98.e1_no.entry(why).or_default() += 1; }
+            }
             Ok(p) => {
                 let (out, tx) = (self.out.clone(), self.sh.f47.fs98.al_tx.clone());
                 let job = move || {

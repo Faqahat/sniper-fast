@@ -124,6 +124,24 @@ fn dip98_hold_changes_and_no_model() {
     c.ticks(|p| p.sr1.core.is_some(), "SEER's core did not come up");
     assert!(c.p.sr1.b.core.is_some(), "BOTH runs for the flags");
 }
+/// EACH RECORD ONLY WITH ITS OWN KEY, also for a fill that cannot be replayed (its sale never shows)
+#[test]
+fn dip98_each_record_only_with_its_key() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch(USER);
+    let mut c = up("d98only", &RE_ON);
+    let mut z = c.token(90, 1000, &[]);
+    for (i, (k, both, alt, e1)) in [(r#""flag_size": "log""#, true, 1usize, 0usize), (r#""flag_size": "log""#, false, 2, 0), (r#""flag_size": "log", "e1_exit": "log""#, true, 3, 1), (r#""e1_exit": "log""#, true, 3, 2), (r#""flag_size": "log", "flag_size_both": 0.3"#, true, 3, 2)].into_iter().enumerate() {
+        keys(&mut c, k);
+        let s0 = 1010 + 400 * i as u64;
+        let (mut t, w) = ra(&mut c, 3 + i as u8, &mut z, s0, Some(0.01), both);
+        let (sg, _) = due(&mut c, w, s0 + 5, true); c.fill(&mut t, sg, s0 + 6, 4, 290_000_000);
+        c.clock(&mut z, s0 + 7, s0 + 7 + E1_GIVE_UP + 1);
+        // (one flag: the size written down, 0.75, is the other size; "flag_size_both" at the window's own size: no other size, nothing to say)
+        assert_eq!((c.ev("flag_size_alt").len(), c.ev("e1_exit").len(), c.p.bh90.fs98.e1_no.values().sum::<u64>() as usize, c.p.bh90.fs98.fol.len()), (alt, e1, e1, 0), "{k}, {}", if both { "both flags" } else { "one flag" });
+    }
+    assert!(c.ev("flag_size_alt").iter().all(|r| r["no"] == "no_sale" && r["cls"].is_string() && r["spend"].as_u64().is_some()));
+}
 /// ONE CONTROL FILE, read by SEER's part, the RECORD rules and this one: whatever changes in one edit works in any order
 #[test]
 fn dip98_one_control_file() {
@@ -208,6 +226,7 @@ fn dip98_golden_absent_off_log_and_held() {
         // (for a look: DIP98_DUMP=<dir> writes both sides)
         if let Ok(dir) = std::env::var("DIP98_DUMP") { for (n, v) in [("base", golden_ra_lines(CTL_R124ISH).unwrap()), ("got", ps.clone())] { std::fs::write(format!("{dir}/{n}.txt"), v.iter().map(|(t, l)| format!("== {t}\n{}\n", l.join("\n"))).collect::<String>()).unwrap(); } }
         assert!(own >= 2 && (arms, fills) == (arms0, fills0));
+        assert_eq!(e1 > 0, keys.contains(r#""e1_exit": "log""#), "{keys}: E1's records only with its key");
         assert_eq!(d, DIP63_GOLDEN_RA, "{keys} must not change any other record");
     }
     let _ = std::fs::remove_file(&pre);
