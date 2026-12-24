@@ -148,15 +148,17 @@ struct Pool1 {
     doubt: bool, doubts: u32,
 }
 struct Pos {
-    n: u64, cw: u64, fill: (u64, u32), t: u64, tokens: u64, sol_in: u64, entry: f64, costs: u64, exit: Option<(&'static str, u64)>, tries: u32, last_sell: u64, acct: PsAcct,
+    n: u64, cw: u64, fill: (u64, u32), t: u64, tokens: u64, sol_in: u64, entry: f64, costs: u64, exit: Option<(&'static str, u64)>, tries: u32, last_sell: u64, wait: Option<u64>, acct: PsAcct,
 }
 #[derive(Clone, Debug, Default)]
 pub struct LCnt {
     pub windows: u64, pub on_slots: u64, pub tries: u64, pub skips: BTreeMap<&'static str, u64>, pub res: BTreeMap<String, u64>, pub fills: u64, pub sells: u64, pub sold: u64, pub sell_fail: u64, pub wins: u64,
-    pub fees_failed: u64, pub realized: i64, pub exits: BTreeMap<&'static str, u64>, pub unseen_fills: u64, pub send_err: u64,
+    pub fees_failed: u64, pub realized: i64, pub exits: BTreeMap<&'static str, u64>, pub unseen_fills: u64,
 }
 /// a token account's balance as an RPC answered: None = no answer
 type Ans = Arc<Mutex<Vec<(Pk, Option<u64>)>>>;
+/// what the lanes refused, told by the send tasks: "lane: why" -> count
+type SendErrs = Arc<Mutex<BTreeMap<String, u64>>>;
 
 /// how a signed tx leaves: the run's lanes, or a test's list
 pub enum Wire { Paths(Arc<send::Paths>, tokio::runtime::Handle), Test(Arc<send::Paths>, Vec<(String, Vec<u8>)>) }
@@ -165,14 +167,14 @@ pub enum Wire { Paths(Arc<send::Paths>, tokio::runtime::Handle), Test(Arc<send::
 pub struct Lv {
     pub k: Keys, user: Pk, key: Arc<SigningKey>, rpc: Arc<rpc::Rpc>, out: crossbeam_channel::Sender<Out>, pub sh: Arc<LSh>, pub wire: Wire, dry: bool,
     pools: FxHashMap<Pk, Pool1>, pub(super) pos: FxHashMap<Pk, Pos>, pend: FxHashMap<[u8; 64], Tr>, pub n: LCnt, bucket: send::TokenBucket, rc: gd::Recipients,
-    clock: u64, t_clock: u64, li: u64, ans: Ans, pub asks: Vec<Pk>, us_try: Ring, late: Ring,
+    clock: u64, t_clock: u64, li: u64, ans: Ans, pub asks: Vec<Pk>, us_try: Ring, late: Ring, errs: SendErrs,
 }
 impl Lv {
     #[allow(clippy::too_many_arguments)]
     pub fn new(k: Keys, user: Pk, key: Arc<SigningKey>, rpc: Arc<rpc::Rpc>, out: crossbeam_channel::Sender<Out>, sh: Arc<LSh>, wire: Wire, dry: bool) -> Lv {
         let bucket = send::TokenBucket::new(k.l.per_sec as f64, (k.l.per_sec / 4).max(1) as u32);
         Lv { k, user, key, rpc, out, sh, wire, dry, pools: FxHashMap::default(), pos: FxHashMap::default(), pend: FxHashMap::default(), n: LCnt::default(), bucket, rc: gd::Recipients::default(), clock: 0, t_clock: 0, li: 0,
-            ans: Ans::default(), asks: Vec::new(), us_try: Ring::default(), late: Ring::default() }
+            ans: Ans::default(), asks: Vec::new(), us_try: Ring::default(), late: Ring::default(), errs: SendErrs::default() }
     }
     fn rec(&self, mut v: serde_json::Value, now: u64) { v["t"] = now.into(); let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
@@ -233,9 +235,12 @@ impl Lv {
             if stop { Some((*p, "run_end")) } else if self.clock + k.1 >= q.fill.0 + k.0 { Some((*p, "timer")) } else if now > q.t + (k.0 * 450 + 3_000) * 1_000_000 { Some((*p, "timer_wall")) } else { None }
         }).collect();
         for (p, why) in due { self.exit(&p, why, now); }
+        // a sale that found every lane full leaves as soon as one has room
+        let waits: Vec<Pk> = self.pos.iter().filter(|(_, q)| q.wait.is_some()).map(|(p, _)| *p).collect();
+        for p in waits { self.sell(&p, now, false); }
         if new_slot {
             let again: Vec<(Pk, bool)> = self.pos.iter().filter(|(_, q)| q.exit.is_some() && self.clock > q.last_sell + if q.tries < QUICK_SELLS || stop { 2 } else { 50 }).map(|(p, q)| (*p, stop && q.tries >= QUICK_SELLS)).collect();
-            for (p, give_up) in again { self.sell_failed(now); if give_up { self.unsold(&p, now); } else { self.sell(&p, now); } }
+            for (p, give_up) in again { self.sell_failed(now); if give_up { self.unsold(&p, now); } else { self.sell(&p, now, true); } }
             let left: Vec<Pk> = self.pools.iter().filter(|(k, p)| p.left.is_some_and(|at| self.clock > at + 4) && p.closes < MAX_CLOSES && self.clock > p.last_dl && !self.pos.contains_key(*k)).map(|(k, _)| *k).collect();
             for p in left { self.close(&p, now); }
             self.unseen();
@@ -314,7 +319,7 @@ impl Lv {
         ixs[2] = guard_ix_enc(SLOT_GUARD.get().unwrap().0, dl);
         ixs[7].data[16..24].copy_from_slice(&min_out.to_le_bytes());
         let (cw, mint, sp) = (p.cw, p.id.mint, p.st.price());
-        let (sig, tip, tips, bytes) = self.sign_send(&ixs, &lane, path, true)?;
+        let (sig, tip, tips, bytes) = self.sign_send(&ixs, &lane, path)?;
         let p = self.pools.get_mut(pool).unwrap();
         p.last_dl = p.last_dl.max(dl);
         self.n.tries += 1;
@@ -323,8 +328,8 @@ impl Lv {
             "p_sign": sp, "bytes": bytes}), now);
         Ok(())
     }
-    /// sign one tx for one lane and send it -> (signature, tip, tip transfers in front, bytes)
-    fn sign_send(&mut self, ixs: &[build::Ix], lane: &Lane, path: Arc<send::Path>, prepaid: bool) -> Result<([u8; 64], u64, u8, usize), &'static str> {
+    /// sign one tx for one lane and send it -> (signature, tip, tip transfers in front, bytes). The caller took the lane's slot (`fast_budget`)
+    fn sign_send(&mut self, ixs: &[build::Ix], lane: &Lane, path: Arc<send::Path>) -> Result<([u8; 64], u64, u8, usize), &'static str> {
         let bh = (*BLOCKHASH_CACHE.lock().unwrap_or_else(|e| e.into_inner())).filter(|(_, t, _)| t.elapsed() < Duration::from_secs(20)).map(|x| x.0).ok_or("no_blockhash")?;
         let mut fan = vec![path.clone()];
         let ovr: Vec<(String, u64)> = lane.tip.map(|t| vec![(lane.lane.clone(), t)]).unwrap_or_default();
@@ -335,7 +340,15 @@ impl Lv {
         let (tip, nt, n) = (tips.iter().map(|t| t.1).sum(), tips.len() as u8, raw.len());
         match &mut self.wire {
             Wire::Test(_, v) => v.push((lane.lane.clone(), raw)),
-            Wire::Paths(_, h) => { h.spawn(async move { let _ = if prepaid { path.send_prepaid(&raw, None).await } else { path.send(&raw, send::Prio::default(), None).await }; }); }
+            Wire::Paths(_, h) => {
+                let errs = self.errs.clone();
+                h.spawn(async move {
+                    if let Err(e) = path.send_prepaid(&raw, None).await {
+                        let why = e.code.map(str::to_string).or(e.status.map(|s| s.to_string())).unwrap_or_else(|| "no_answer".into());
+                        *errs.lock().unwrap_or_else(|e| e.into_inner()).entry(format!("{}: {why}", path.name)).or_default() += 1;
+                    }
+                });
+            }
         }
         Ok((sig, tip, nt, n))
     }
@@ -405,7 +418,7 @@ impl Lv {
             // cannot happen while our account exists; if it does, the tokens are sold with the rest
             q.tokens += tokens; q.sol_in += sol; q.costs += paid; q.acct.add(sol);
         } else {
-            let q = Pos { n: self.n.fills, cw: tr.cw, fill: at, t: now, tokens, sol_in: sol, entry, costs: paid, exit: None, tries: 0, last_sell: 0, acct: PsAcct::open(mint, sol, at.0) };
+            let q = Pos { n: self.n.fills, cw: tr.cw, fill: at, t: now, tokens, sol_in: sol, entry, costs: paid, exit: None, tries: 0, last_sell: 0, wait: None, acct: PsAcct::open(mint, sol, at.0) };
             self.pos.insert(tr.pool, q);
         }
         self.rec(serde_json::json!({"ev": "pp1_fill", "n": self.n.fills, "cw": tr.cw, "mint": b58(&mint), "pool": b58(&tr.pool), "slot": at.0, "idx": at.1, "sent_slot": tr.slot, "tokens": tokens, "sol_in": sol, "cost": paid, "price": entry, "via": via}), now);
@@ -421,13 +434,30 @@ impl Lv {
         let (n, held) = (q.n, clock.saturating_sub(q.fill.0));
         *self.n.exits.entry(why).or_default() += 1;
         self.rec(serde_json::json!({"ev": "pp1_exit", "n": n, "why": why, "slot": clock, "held": held}), now);
-        self.sell(pool, now);
+        self.sell(pool, now, true);
     }
-    fn sell(&mut self, pool: &Pk, now: u64) {
+    /// one round of the sale: a copy on each sale lane that has room NOW. None has (another arm's tries fill them): nothing is sent, and it is due
+    /// again at every step as the same try; three slots later it counts as a failed one. `round`: a new try
+    fn sell(&mut self, pool: &Pk, now: u64, round: bool) {
         let (clock, k) = (self.clock, self.k.l.clone());
         let (Some(q), Some(p)) = (self.pos.get_mut(pool), self.pools.get(pool)) else { return };
-        q.tries += 1; q.last_sell = clock;
-        let (n, tokens, id, cw) = (q.tries, q.tokens, q.n, q.cw);
+        if round { q.tries += 1; q.last_sell = clock; q.wait = None; }
+        let (n, tokens, id, cw, since) = (q.tries, q.tokens, q.n, q.cw, q.wait);
+        let lanes: Vec<Result<Arc<send::Path>, &'static str>> = k.sell_lanes().iter().map(|l| {
+            let path = self.paths().index(&l.lane).map(|j| self.paths().list[j].clone()).ok_or("no_lane")?;
+            if path.fast_budget() { Ok(path) } else { Err("lane_rate") }
+        }).collect();
+        let Some(q) = self.pos.get_mut(pool) else { return };
+        if lanes.iter().all(|l| l.is_err()) && lanes.iter().any(|l| l.as_ref().err() == Some(&"lane_rate")) {
+            if since.is_none() {
+                q.wait = Some(now);
+                *self.n.skips.entry("sell_waits").or_default() += 1;
+                self.rec(serde_json::json!({"ev": "pp1_exit", "what": "sell_waits", "why": "lane_rate", "n": id, "try": n, "slot": clock}), now);
+            }
+            return;
+        }
+        q.wait = None; q.last_sell = clock;
+        let waited = since.map_or(0.0, |t| now.saturating_sub(t) as f64 / 1e6);
         let slip = match n { 1 => k.slip, 2 => (k.slip * 2.0).min(0.9), _ => 1.0 };
         let est = p.st.sell_out(tokens).unwrap_or(0);
         let floor = ((est as f64) * (1.0 - slip)).floor().max(1.0) as u64;
@@ -435,10 +465,10 @@ impl Lv {
         let close = clock > p.last_dl && n <= 2;
         let (keys, rc, user) = (p.keys.clone(), self.rc.clone(), self.user);
         let mut sent = Vec::new();
-        for (ci, lane) in k.sell_lanes().iter().enumerate() {
+        for (ci, (lane, path)) in k.sell_lanes().iter().zip(lanes).enumerate() {
             let price = lane.cu_price + n as u64 * 10 + ci as u64;
             let ixs = gd::sell_tx_ixs(&keys, user, &rc, tokens, floor, k.sell_cu, price.max(1), close);
-            let r = match self.paths().index(&lane.lane).map(|j| self.paths().list[j].clone()) { Some(path) => self.sign_send(&ixs, lane, path, false), None => Err("no_lane") };
+            let r = path.and_then(|path| self.sign_send(&ixs, lane, path));
             match r {
                 Ok((sig, tip, tips, _)) => {
                     self.n.sells += 1;
@@ -449,20 +479,23 @@ impl Lv {
                 Err(e) => sent.push(serde_json::json!({"lane": lane.lane, "not_sent": e})),
             }
         }
-        self.rec(serde_json::json!({"ev": "pp1_exit", "what": "sell", "n": id, "try": n, "tokens": tokens, "est": est, "floor": floor, "close": close, "slot": clock, "sends": sent}), now);
+        self.rec(serde_json::json!({"ev": "pp1_exit", "what": "sell", "n": id, "try": n, "tokens": tokens, "est": est, "floor": floor, "close": close, "slot": clock, "waited_ms": waited, "sends": sent}), now);
         // the second try means that none of the first was seen to land: ask what the account holds (a landed sale must not be missed)
         if n >= 2 { self.ask(pool); }
     }
     /// our empty token account goes (its rent comes back), once no buy of ours can land any more
     fn close(&mut self, pool: &Pk, now: u64) {
         let clock = self.clock;
+        // no room on the lane now: this slot's turn is left out, not one of the few tries
+        let lane0 = self.k.l.sell_lanes().first().and_then(|l| self.paths().index(&l.lane)).map(|j| self.paths().list[j].clone());
+        if lane0.is_some_and(|p| !p.fast_budget()) { *self.n.skips.entry("close_waits").or_default() += 1; return; }
         let Some(p) = self.pools.get_mut(pool) else { return };
         p.left = Some(clock); p.closes += 1;
         let (cw, mint, ata, prog) = (p.cw, p.id.mint, arbx::pda::ata(&self.user, &p.id.mint, &p.id.base_prog), p.id.base_prog);
         let Some(lane) = self.k.l.sell_lanes().first().cloned() else { return };
         let Some(path) = self.paths().index(&lane.lane).map(|j| self.paths().list[j].clone()) else { return };
         let ixs = vec![build::cu_limit_ix(20_000), build::cu_price_ix((lane.cu_price + clock % 1_000).max(1)), build::close_account_ix(ata, self.user, self.user, prog)];
-        let r = self.sign_send(&ixs, &lane, path, false);
+        let r = self.sign_send(&ixs, &lane, path);
         if let Ok((sig, tip, tips, _)) = r { self.pend.insert(sig, Tr { pool: *pool, cw, kind: Kind::Close, slot: clock, dl: clock, lane: 0, tip, tips, t: now, asked: true }); }
         self.rec(serde_json::json!({"ev": "pp1_exit", "what": "close", "mint": b58(&mint), "slot": clock, "sig": r.as_ref().ok().map(|x| bs58::encode(&x.0).into_string()), "not_sent": r.err()}), now);
     }
@@ -576,7 +609,7 @@ impl Lv {
 
     pub fn json(&self) -> serde_json::Value {
         let (n, pc) = (&self.n, |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) });
-        serde_json::json!({"windows": n.windows, "on_slots": n.on_slots, "tries": n.tries, "skips": n.skips, "res": n.res, "fills": n.fills, "wins": n.wins, "sold": n.sold, "open": self.pos.len(), "pending": self.pend.len(), "sells": n.sells,
+        serde_json::json!({"windows": n.windows, "on_slots": n.on_slots, "tries": n.tries, "skips": n.skips, "res": n.res, "fills": n.fills, "wins": n.wins, "sold": n.sold, "open": self.pos.len(), "pending": self.pend.len(), "sells": n.sells, "send_err": *self.errs.lock().unwrap_or_else(|e| e.into_inner()),
             "sell_fail": n.sell_fail, "exits": n.exits, "unseen_fills": n.unseen_fills, "fees_failed": n.fees_failed, "realized": n.realized, "budget": *self.sh.budget.lock().unwrap_or_else(|e| e.into_inner()),
             "try_us": pc(&self.us_try), "try_late_ms": pc(&self.late), "msg_drop": self.sh.drop.load(Ordering::Relaxed)})
     }

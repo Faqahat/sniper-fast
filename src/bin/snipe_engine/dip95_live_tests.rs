@@ -536,3 +536,106 @@ fn dip95_live_shares_lanes_with_a_plan() {
     assert!(sum(&e.1) + 6 >= sum(&b.1) && sum(&e.0) <= 10, "{e:?} against {b:?}");
     assert!(sum(&f.1) < sum(&c.1), "the reserve is what protects the plan");
 }
+
+/// lanes with a limit a second and no queue, as the pre-send lanes have
+fn limited(v: &[(&str, u32)]) -> Arc<send::Paths> {
+    let v: Vec<arbx::config::SendPath> = v.iter().map(|(n, r)| toml::from_str(&format!("name = \"{n}\"\nkind = \"rpc\"\nurl = \"http://127.0.0.1:1/\"\nmax_per_sec = {r}\n")).unwrap()).collect();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(send::Paths::new(&v, send::PathsOpts::default(), arbx::rec::Rec::off(), false)).unwrap().0
+}
+fn drain(ps: &send::Paths, lane: &str) -> u64 { let p = &ps.list[ps.index(lane).unwrap()]; let mut n = 0; while p.fast_budget() { n += 1; } n }
+/// a filled position on lanes "a" (40 a second) and "b" (20), its sale due in slot S0 + 5
+fn held() -> (L, Arc<send::Paths>) {
+    let mut l = L::new(r#", "pp1_lanes": [{"lane": "a", "cu_price": 25000}], "pp1_sell_lanes": [{"lane": "a", "cu_price": 25000}, {"lane": "b", "cu_price": 25000}]"#);
+    let ps = limited(&[("a", 40), ("b", 20)]);
+    l.l.wire = Wire::Test(ps.clone(), Vec::new());
+    l.on(S0 + 1, true);
+    l.go(S0 + 1, 10);
+    assert!(!l.sent().is_empty());
+    l.fill(0, S0 + 1);
+    (l, ps)
+}
+
+/// A SALE NEXT TO FULL LANES: a copy whose lane is full is said not to be sent (it never disappears); with every lane full the sale waits as the
+/// SAME try and leaves at the first step with room; three slots without room count as a failed sale
+#[test]
+fn dip95_live_sale_waits_for_a_lane() {
+    locks!();
+    // one lane of two full: the other one takes the sale, the full one is named
+    let (mut l, ps) = held();
+    let n0 = l.sent().len();
+    assert!(drain(&ps, "a") > 0);
+    l.go(S0 + 5, 20);
+    assert_eq!(l.sent().len(), n0 + 1); assert_eq!(l.sent()[n0].0, "b");
+    { let e = l.ev("pp1_exit"); let x = e.iter().find(|x| x["what"] == "sell").unwrap(); assert_eq!((x["sends"][0]["not_sent"].as_str(), x["try"].as_u64(), x["waited_ms"].as_f64()), (Some("lane_rate"), Some(1), Some(0.0))); assert!(x["sends"][1]["sig"].is_string()); }
+    // both full: nothing leaves, one record; then room: the same try leaves, both copies
+    let (mut l, ps) = held();
+    let n0 = l.sent().len();
+    drain(&ps, "a"); drain(&ps, "b");
+    l.go(S0 + 5, 100);
+    assert_eq!(l.sent().len(), n0);
+    assert_eq!(l.ev("pp1_exit").iter().filter(|x| x["what"] == "sell_waits").count(), 1);
+    assert_eq!((l.l.n.sell_fail, l.skips("sell_waits")), (0, 1));
+    std::thread::sleep(Duration::from_millis(1_005));
+    l.go(S0 + 5, 104);
+    assert_eq!(l.sent().len(), n0 + 2);
+    { let e = l.ev("pp1_exit"); let x = e.iter().find(|x| x["what"] == "sell").unwrap(); assert_eq!(x["try"], 1); assert!(x["waited_ms"].as_f64().unwrap() > 50.0, "{x}"); }
+    l.go(S0 + 5, 120);
+    assert_eq!(l.sent().len(), n0 + 2, "once");
+}
+
+/// full for good (the test's slots pass faster than the lanes' second): each three slots are a failed sale = the arm goes back to log; and the run
+/// can still end: the position is called out, not waited for
+#[test]
+fn dip95_live_sale_no_lane_for_good() {
+    locks!();
+    let (mut l, ps) = held();
+    let n0 = l.sent().len();
+    let mut full = |l: &mut L, slot: u64| { while l.clock < slot { drain(&ps, "a"); drain(&ps, "b"); let t = l.now + 40 * MS; l.go(S0 + (t - T0) / (SLOT * MS), ((t - T0) % (SLOT * MS)) / MS); } };
+    full(&mut l, S0 + 15);
+    assert_eq!(l.sent().len(), n0);
+    assert_eq!(l.l.sh.budget.lock().unwrap().as_deref(), Some("sell_fail"));
+    l.l.sh.stop.store(true, Ordering::SeqCst);
+    full(&mut l, S0 + 90);
+    assert!(l.l.pos.is_empty(), "given up");
+    assert_eq!(l.ev("pp1_position").last().unwrap()["exit"], "UNSOLD");
+    assert_eq!(l.sent().len(), n0);
+}
+
+/// THE SALE AGAINST A RUNNING 14-TRY PLAN, in real time on the real budgets: how long it waits. Prints the number for BUILD.md
+#[test]
+fn dip95_live_sale_next_to_a_plan() {
+    locks!();
+    const F: &str = "flashblock-ps"; const S: &str = "speedlanding-ps"; const A: &str = "astralane-ps";
+    let order = [F, S, F, F, S, F, F, S, F, F, S, F, F, A];
+    let run = |sell: &[&str]| -> Vec<f64> {
+        let mut w = Vec::new();
+        for k in 0..6u64 {
+            let ps = limited(&[(F, 40), (S, 20), (A, 5)]);
+            let lanes: Vec<String> = sell.iter().map(|n| format!("{{\"lane\": \"{n}\", \"cu_price\": 25000}}")).collect();
+            let mut l = L::new(&format!(r#", "pp1_lanes": [{{"lane": "{F}", "cu_price": 25000}}], "pp1_sell_lanes": [{}]"#, lanes.join(",")));
+            l.l.wire = Wire::Test(ps.clone(), Vec::new());
+            l.on(S0 + 1, true); l.go(S0 + 1, 10); l.fill(0, S0 + 1);
+            let (t0, mut next, base, due, n0) = (Instant::now(), 0u64, l.now, 1_300 + k * 37, l.sent().len());
+            // the clock of the test stands before the sale until the plan has run for `due` ms
+            let clock = l.clock;
+            while l.sent().len() == n0 && t0.elapsed() < Duration::from_secs(4) {
+                let dt = t0.elapsed().as_nanos() as u64;
+                while dt >= next * 216 * MS / 14 { let i = (next % 14) as usize; next += 1; let _ = (0..14).map(|d| order[(i + d) % 14]).any(|x| ps.list[ps.index(x).unwrap()].fast_budget()); }
+                l.l.step(base + dt, if dt < due * MS { clock } else { S0 + 5 });
+                std::thread::sleep(Duration::from_micros(300));
+            }
+            l.take();
+            let e = l.ev("pp1_exit"); let x = e.iter().find(|x| x["what"] == "sell").expect("the sale left");
+            assert_eq!(x["try"], 1);
+            w.push(x["waited_ms"].as_f64().unwrap());
+        }
+        w.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        w
+    };
+    for (n, v) in [("flashblock only", vec![F]), ("flashblock + speedlanding", vec![F, S])] {
+        let w = run(&v);
+        println!("SALE next to a running 14-try plan, sale lanes {n}: waits ms {w:?}");
+        assert!(w[5] < 250.0, "{n}: {w:?}");
+    }
+}
