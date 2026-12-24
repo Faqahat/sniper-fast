@@ -166,9 +166,12 @@ pub struct Cnt {
 /// THE BOOK (the main loop's side)
 #[derive(Debug, Default)]
 pub struct Book { pub list: Arc<List>, t: FxHashMap<Pk, Tok>, own: Vec<u64>, pub n: Cnt, /// the newest slot with a counted try
-    pub newest: u64 }
+    pub newest: u64, /// the tokens that got a listed try, by slot (the newest TOUCH slots): what the REC arm looks at
+    touch: Vec<(u64, Vec<Pk>)> }
+/// slots of `Book::touched`
+pub const TOUCH: usize = 8;
 impl Book {
-    pub fn new(list: Arc<List>, own: &[Pk]) -> Book { Book { list, own: own.iter().map(head).collect(), ..Book::default() } }
+    pub fn new(list: Arc<List>, own: &[Pk]) -> Book { Book { list, own: own.iter().map(head).collect(), touch: vec![(0, Vec::new()); TOUCH], ..Book::default() } }
     pub fn len(&self) -> usize { self.t.len() }
     pub fn is_empty(&self) -> bool { self.t.is_empty() }
     pub fn tok(&self, m: &Pk) -> Option<&Tok> { self.t.get(m) }
@@ -195,7 +198,8 @@ impl Book {
             let x = self.t.get_mut(m).unwrap();
             match Self::put(x, slot, payer, q) {
                 (Add::Late, _) => { self.n.late += 1; continue; }
-                (a, nw) => { if a == Add::New { self.n.new += 1; moved += 1; self.n.max_w = self.n.max_w.max(nw as u64); } }
+                (a, nw) => { if a == Add::New { self.n.new += 1; moved += 1; self.n.max_w = self.n.max_w.max(nw as u64);
+                    if nw == 1 { if let Some(x) = self.touch.get_mut((slot % TOUCH as u64) as usize) { if x.0 < slot { x.0 = slot; x.1.clear(); } if x.0 == slot { x.1.push(*m); } } } } }
             }
             match kind { Kind::Noop => self.n.noop += 1, Kind::Early => self.n.early += 1, Kind::Buy => self.n.buy += 1 }
             self.newest = self.newest.max(slot);
@@ -214,6 +218,8 @@ impl Book {
         x.newest = x.newest.max(slot);
         (Add::New, c.w.len())
     }
+    /// the tokens with a listed try in `slot` (empty when the slot is older than the memory)
+    pub fn touched(&self, slot: u64) -> &[Pk] { self.touch.get((slot % TOUCH as u64) as usize).filter(|x| x.0 == slot && slot != 0).map_or(&[], |x| &x.1) }
     /// REC at a send slot (all 0 for a token without a listed try)
     pub fn read(&self, m: &Pk, slot: u64) -> Rec { self.t.get(m).map_or(Rec::default(), |x| x.cells.read(slot)) }
     /// the tokens that got no listed try for KEEP_SLOTS leave, never one whose cells a window still holds. -> how many
@@ -327,6 +333,11 @@ mod tests {
         // the readers' cells (taken before the first try) are the book's
         assert_eq!(cells.read(103), r);
         assert_eq!((b.n.early, b.n.new, b.n.own, b.n.unlisted, b.n.max_w), (4, 3, 1, 1, 2));
+        // the tokens touched by slot: once each; a late try reaches its slot; an old slot's list is gone
+        assert_eq!((b.touched(100), b.touched(101), b.touched(99), b.touched(109)), (&[m][..], &[m][..], &[][..], &[][..]));
+        b.add(100, head(&pk(2)), &[pk(78)], 1, Kind::Noop);
+        b.add(109, head(&pk(2)), &[pk(78)], 1, Kind::Noop);
+        assert_eq!((b.touched(100), b.touched(101), b.touched(109)), (&[m, pk(78)][..], &[][..], &[pk(78)][..]));
         assert_eq!(b.tok(&m).unwrap().at(100), (2, 3));
     }
 

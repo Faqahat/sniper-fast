@@ -9,6 +9,8 @@
 //       s-6..s-2); n5 / t5 = (wallet, slot) pairs / tries behind r5
 //   rec_replay rows --run RUN --list FILE --out FILE.csv [--mints FILE]
 //       every counted try of a listed wallet: slot,idx,kind,mint,wallet head (for tracing one difference)
+//   rec_replay recon --run RUN --list FILE --out FILE.csv      (dip92 RECON's pure core, arbx::recon, on the same rows)
+//       every ON slot: mint,slot,r2,r5,used (1: inside the 100-slot cap),run (the would-window's id). Curves, other windows: not asked
 use arbx::rectap::{self as rt, Book, List};
 use arbx::tape90::{files, pk_of, TAPE};
 use arbx::tape91::{scan, Row, St};
@@ -87,6 +89,32 @@ fn main() {
             o.flush().unwrap();
             println!("{st:?} | rows {} | {:.0} s", rs.len(), t0.elapsed().as_secs_f64());
         }
-        _ => { eprintln!("rec_replay points | rows (see the head of src/bin/rec_replay.rs)"); std::process::exit(2); }
+        Some("recon") => {
+            use arbx::recon::{Core, Look, Params};
+            let (rs, st) = rows(&a, &list);
+            let mut o = out_file(&need(&a, "--out"));
+            writeln!(o, "mint,slot,r2,r5,used,run").unwrap();
+            let mut b = Book::new(Arc::new(list), &[]);
+            let mut c = Core::new(Params::default());
+            let mut k = 0;
+            let mut ended = Vec::new();
+            while k < rs.len() {
+                // every tape line of slot p is in: the tokens it touched are looked at for slot p + 2 (the engine's first look)
+                let p = rs[k].slot;
+                while k < rs.len() && rs[k].slot == p { let r = &rs[k]; b.add(r.slot, r.payer, &r.mints, r.mints.len(), r.kind); k += 1; }
+                if p % 1000 == 0 { b.prune(p); }
+                if p + 2 < st.lo + 6 { continue; }
+                c.sweep(p + 1, &mut ended);
+                ended.clear();
+                for m in b.touched(p).to_vec() {
+                    let r = b.read(&m, p + 2);
+                    let used = match c.look(&m, p + 2, &r) { Look::Cand => { c.take(&m, p + 2, &r); true } Look::Full => false, _ => continue };
+                    writeln!(o, "{},{},{:.9},{:.9},{},{}", bs58::encode(m).into_string(), p + 2, r.r2, r.r5, used as u8, c.run(&m).map_or(0, |x| x.id)).unwrap();
+                }
+            }
+            o.flush().unwrap();
+            println!("{} | {st:?} | rows {} | {:?} | book {:?} | {:.0} s", need(&a, "--run"), rs.len(), c.n, b.n, t0.elapsed().as_secs_f64());
+        }
+        _ => { eprintln!("rec_replay points | rows | recon (see the head of src/bin/rec_replay.rs)"); std::process::exit(2); }
     }
 }
