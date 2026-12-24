@@ -130,6 +130,10 @@ pub mod fpnb;
 pub mod kestrel;
 // dip67 GRAD-DUMP: PumpSwap events, pool math, buy / sell builders, the fleet bags, the trigger and its paper (pure)
 pub mod gd;
+/// dip95 THE POOL ARM (P32): pools, rivals' tries, the 32 inputs, the frozen model's decision per slot (pure)
+pub mod pool;
+/// dip95 (offline only): the collector's tape as the pool arm's transactions
+pub mod tape95;
 pub mod probe;
 pub mod proglog;
 pub mod provenance;

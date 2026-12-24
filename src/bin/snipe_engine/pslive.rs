@@ -475,6 +475,9 @@ pub mod ps91_rec;
 /// dip92 RECON (rec1): the REC arm: any standard token while listed rivals try it ("rec1" absent or off = nothing); src/recon.rs is the pure part
 #[path = "ps92_rec1.rs"]
 pub mod ps92_rec1;
+/// dip95 THE POOL ARM (pp1, P32): PumpSwap pools on its own feed and core threads ("pp1" absent or off = nothing); src/pool.rs is the pure part
+#[path = "ps95_pp1.rs"]
+pub mod ps95_pp1;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -3389,6 +3392,8 @@ pub struct PsLive {
     pub(crate) sr1: ps90_sr1::Sr1,
     /// dip92 RECON (nothing until "rec1" leaves off)
     pub(crate) rec1: ps92_rec1::Rec1,
+    /// dip95 THE POOL ARM (nothing until "pp1" leaves off)
+    pub(crate) pp1: ps95_pp1::Pp1,
     /// dip90 part 4: the "behind" tag (nothing until "behind_tag" is on)
     pub(crate) bh90: ps90_bh::Bh90,
     /// dip69 SCH (nothing until "sch" leaves off)
@@ -3655,7 +3660,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3726,6 +3731,7 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.pp1_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
@@ -4470,6 +4476,8 @@ impl PsLive {
         if self.bh90.on || self.bh90.force { self.bh90_exec(a, x); }
         // dip92 RECON (one branch until "rec1" is log / live): LAST as well: the curves; at a new slot of our clock its slots and windows
         if self.rec1.core.is_some() { self.rec1_exec(a, x, &launch_of, reactive_open); }
+        // dip95 THE POOL ARM (one branch until "pp1" is on): this tx's launches and curve trades to its own thread (a try_send, never a wait)
+        if self.pp1.tap.is_some() { self.pp1_exec(x); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
         if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);
@@ -5813,6 +5821,8 @@ impl PsLive {
         if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
         // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
         if self.rec1.ctl.is_some() || self.rec1.used { self.rec1_tick(); }
+        // dip95 THE POOL ARM: its keys, its threads' life (nothing without a control file)
+        if self.pp1.ctl.is_some() || self.pp1.used { self.pp1_tick(); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
@@ -6595,6 +6605,7 @@ impl PsLive {
         if let Some(j) = self.gate90_finish() { fin["dip90_gate"] = j; }
         if let Some(j) = self.rec91_finish() { fin["dip91_rec"] = j; }
         if let Some(j) = self.rec1_finish() { fin["dip92_recon"] = j; }
+        if let Some(j) = self.pp1_finish() { fin["dip95_pool"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6808,7 +6819,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6862,6 +6873,7 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.pp1_start();
         p.sch69_start();
         p.lc71_start();
         p.ps73_start();

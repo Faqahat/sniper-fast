@@ -213,6 +213,8 @@ pub struct Online {
     pub gdk: GdKeys, gd_seen: HashSet<String>, gd_own: HashMap<String, (u64, f64, f64)>,
     /// dip88 MC3 (ps87_mc3: MC1's arm with its own mc3* keys / records): its keys (dip87.mc3), armed would-windows, own paper per window
     pub mc3k: Mc1Keys, mc3_cur: Vec<(u64, String)>, mc3_own: HashMap<u64, (u64, f64, f64)>,
+    /// dip95 THE POOL ARM: one position per pool: (mint, held until this slot, probability)
+    pp1_pos: Vec<(String, u64, f64)>,
 }
 
 fn u(v: &serde_json::Value, k: &str) -> Option<u64> { v.get(k).and_then(|x| x.as_u64().or_else(|| x.as_f64().filter(|f| *f >= 0.0).map(|f| f as u64))) }
@@ -225,7 +227,7 @@ impl Online {
             sig: HashMap::new(), lanes: HashMap::new(), dry: Vec::new(), dry_id: 0, pd7_open: HashMap::new(), pend: Vec::new(), rent_wait: HashMap::new(),
             stats: BTreeMap::new(), n_recs: 0, n_trades: 0, settled: 0, pruned_at: 0, arms: pa::table().into_iter().map(|a| (a.kind.to_string(), a)).collect(),
             mc1k: Mc1Keys::default(), pf1k: Pf1Keys::default(), mc1_cur: Vec::new(), held: HashSet::new(), mc1_own: HashMap::new(), lean: HashSet::new(),
-            gdk: GdKeys::default(), gd_seen: HashSet::new(), gd_own: HashMap::new(), mc3k: Mc1Keys::default(), mc3_cur: Vec::new(), mc3_own: HashMap::new() };
+            gdk: GdKeys::default(), gd_seen: HashSet::new(), gd_own: HashMap::new(), mc3k: Mc1Keys::default(), mc3_cur: Vec::new(), mc3_own: HashMap::new(), pp1_pos: Vec::new() };
         let ours = o.cfg.ours.clone();
         for w in ours { let k = o.key(&w); o.ours.insert(k); }
         o
@@ -262,6 +264,19 @@ impl Online {
             let n = d.len();
             if n >= 2 && d.pos[n - 1] < d.pos[n - 2] { d.finish(); }
         }
+    }
+    /// dip95: a PumpSwap pool's trades (GD's stream and the pool arm's both carry them): a trade already on the token's tape (the same tx, trader,
+    /// side and amounts) is left out; else exactly `on_trades`
+    pub fn on_pool_trades(&mut self, slot: u64, idx: u64, t_rx: u64, trades: &[FeedTrade]) {
+        let have = |o: &Online, e: &FeedTrade| -> bool {
+            let (Some(d), Some(u)) = (o.by.get(&e.mint), o.kix.get(&e.user)) else { return false };
+            let k = d.s.partition_point(|x| *x < slot);
+            (k..d.len()).take_while(|k| d.s[*k] == slot).any(|k| d.i[k] == idx as i64 && d.user[k] == *u && d.buy[k] == e.buy && d.sol[k] == e.sol && d.tok[k] == e.tok)
+        };
+        if trades.iter().any(|e| have(self, e)) {
+            let v: Vec<FeedTrade> = trades.iter().filter(|e| !have(self, e)).cloned().collect();
+            if !v.is_empty() { self.on_trades(slot, idx, t_rx, &v); }
+        } else { self.on_trades(slot, idx, t_rx, trades); }
     }
     /// one trade with its own place in its tx (a tape row: `j` counts every trade event of the tx)
     pub fn push_trade(&mut self, slot: u64, idx: u64, j: i64, t_rx: u64, e: &FeedTrade) {
@@ -574,6 +589,14 @@ impl Online {
                 if v.get("w").is_some_and(|x| !x.is_null()) { return; }
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "rec1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "rec1_window_end", u(v, "k"), u(v, "size"), false, None);
+            }
+            // dip95 THE POOL ARM: a window of ON slots on a PumpSwap pool (ps95_pp1.rs), the same record; its exit's slots come with it; its own arm
+            // "pp1". The mint's rows after its launch curve are the pool's (the arm's own stream)
+            "pp1_window_end" => {
+                if v.get("w").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                if let (Some(x), Some(a)) = (u(v, "exit").filter(|x| *x > 0), self.arms.get_mut("pp1")) { a.exit = pa::Exit::TimerSlots { slots: x }; }
+                push(self, "pp1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "pp1_window_end", u(v, "k"), u(v, "size"), false, None);
             }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
@@ -975,6 +998,12 @@ impl Online {
             if busy >= caps.max_positions as f64 { weight = 0.0; why = Some("max_positions"); }
             else if caps.max_positions == 1 { let free: f64 = st.cap_pos.iter().map(|x| 1.0 - x.1).product(); if free < 1.0 { weight = free; why = Some("max_positions"); } }
         }
+        // dip95 THE POOL ARM: one position per POOL (an earlier window's fill on this token holds it until its sale)
+        if d.kind == "pp1" && weight > 0.0 {
+            self.pp1_pos.retain(|x| x.1 + 64 >= d.lo);
+            let free: f64 = self.pp1_pos.iter().filter(|x| x.0 == d.mint && x.1 >= d.lo).map(|x| 1.0 - x.2).product();
+            if free < 1.0 { weight *= free; why = why.or(Some("pool_position")); }
+        }
         // (dip70a: a window of the new readers that was not armed holds no window slot; the older arms as dip70)
         if weight > 0.0 || !matches!(d.kind.as_str(), "mc1" | "mc3" | "pf1" | "pf2" | "gdp") { st.cap_wins.push(d.hi); }
         if weight < 1.0 {
@@ -983,6 +1012,7 @@ impl Online {
         }
         st.cap_fills += p.f; st.cap_bill += p.bill; st.cap_net += p.e_net;
         if p.f > 0.0 { st.cap_pos.push((d.hi + exit_slots, p.f.min(1.0))); }
+        if d.kind == "pp1" && p.f > 0.0 { self.pp1_pos.push((d.mint.clone(), d.hi + exit_slots, p.f.min(1.0))); }
         st.windows += 1; st.log_windows += 1; st.would_fills += p.f; st.paper += p.e_net; st.var += p.var;
         if st.mode != "live" { st.mode = "log"; }
         let mut r = window_json(a, model, &p, &cxs.iter().map(|c| (c.s, c.i)).collect::<Vec<_>>(), wi.tries.len(), 0, "dry_sender", weight, why);

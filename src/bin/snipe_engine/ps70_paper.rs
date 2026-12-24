@@ -55,13 +55,17 @@ pub fn wanted(ev: &str) -> bool {
         // dip90 SEER: its would-window (score >= sr1_log_thr), written at its end as BOUNCER's (the paper arm "sr1")
         | "sr1_window_end"
         // dip92 RECON: its would-window (a run of ON slots), written at its end as BOUNCER's (the paper arm "rec1")
-        | "rec1_window_end")
+        | "rec1_window_end"
+        // dip95 THE POOL ARM: its would-window on a PumpSwap pool, written at its end (the paper arm "pp1")
+        | "pp1_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 
 pub enum PIn {
     Rec(serde_json::Value),
     Trades { slot: u64, idx: u64, t_rx: u64, tr: Vec<(Pk, Pk, bool, u64, u64, u64, u64)> },
+    /// a PumpSwap pool's trades (GD's stream, dip95 the pool arm's: one of a pool both follow is taken once)
+    Pool { slot: u64, idx: u64, t_rx: u64, tr: Vec<(Pk, Pk, bool, u64, u64, u64, u64)> },
     Slot(u64),
     Model(String),
     Finish(crossbeam_channel::Sender<serde_json::Value>),
@@ -87,7 +91,7 @@ fn send(m: PIn) {
 #[inline]
 pub fn pool_trades(slot: u64, idx: u64, t_rx: u64, tr: Vec<(Pk, Pk, bool, u64, u64, u64, u64)>) {
     if !on() || tr.is_empty() { return; }
-    send(PIn::Trades { slot, idx, t_rx, tr });
+    send(PIn::Pool { slot, idx, t_rx, tr });
 }
 /// THE WRITER'S TEE (ps-log thread, after the batch is written): the records paper reads, copied (one relaxed load while paper is off)
 #[inline]
@@ -330,6 +334,10 @@ fn paper_thread(rx: crossbeam_channel::Receiver<PIn>, out: crossbeam_channel::Se
             Ok(PIn::Trades { slot, idx, t_rx, tr }) => {
                 let v: Vec<FeedTrade> = tr.iter().map(|(m, u, b, s, t, vs, vt)| FeedTrade { mint: b58(m), user: b58(u), buy: *b, sol: *s, tok: *t, vs: *vs, vt: *vt }).collect();
                 o.on_trades(slot, idx, t_rx, &v);
+            }
+            Ok(PIn::Pool { slot, idx, t_rx, tr }) => {
+                let v: Vec<FeedTrade> = tr.iter().map(|(m, u, b, s, t, vs, vt)| FeedTrade { mint: b58(m), user: b58(u), buy: *b, sol: *s, tok: *t, vs: *vs, vt: *vt }).collect();
+                o.on_pool_trades(slot, idx, t_rx, &v);
             }
             Ok(PIn::Slot(s)) => o.on_slot(s),
             Ok(PIn::Model(p)) => { path = p; try_load(&path, &mut model, &mut model_mt); }
