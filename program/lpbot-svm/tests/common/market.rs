@@ -10,6 +10,10 @@ use ed25519_dalek::SigningKey;
 use solana_account::Account;
 
 pub const SOL: u64 = 1_000_000_000;
+/// coins in the normal pool (raw), one bag (12.9 % of that), and what the operator's own wallet holds of the 1,000 M there are
+pub const NB: u64 = 3_430_453_000_000;
+pub const BAGC: u64 = 441_834_991_139;
+pub const OPC: u64 = 900_000_000_000_000;
 pub fn key(n: u8) -> SigningKey { SigningKey::from_bytes(&[n; 32]) }
 pub fn pkof(k: &SigningKey) -> Pk { *k.verifying_key().as_bytes() }
 /// buy_exact_quote_in_v2: quote in, base out (only the test's strangers use it: it is not in the program)
@@ -30,9 +34,9 @@ impl Market {
         use base64::Engine as _;
         sim.set(&wsol(), Account { lamports: a["lamports"].as_u64().unwrap(), data: base64::engine::general_purpose::STANDARD.decode(a["data"].as_str().unwrap()).unwrap(), owner: ad(&TOKEN_PROGRAM), executable: false, rent_epoch: u64::MAX });
         sim.mint(&coin, None, 1_000_000_000_000_000, 6);
-        // the normal pool: 8,421 SOL against 150 M coins; the side pool at the same price
+        // the normal pool as uFXk2XvX's on 23 Dec: 5,040 SOL against 3.43 M coins, 0.34 % of the supply; the side pool at the same price
         let norm = ix::Pool::normal(coin);
-        let (nb, nq) = (150_000_000_000_000u64, norm_sol * SOL);
+        let (nb, nq) = (NB, norm_sol * SOL);
         let na = PoolAcc { pool: norm.pool, index: 0, creator: gd::pool_authority(&coin), base: coin, quote: wsol(), sup: 4_000_000_000_000, coin_creator: opk, virt: 0, held: 0 };
         let (sb, sq) = (side_sol * SOL, (side_sol as u128 * SOL as u128 * nb as u128 / nq as u128) as u64);
         let sup = ((sb as f64) * (sq as f64)).sqrt() as u64;
@@ -47,7 +51,7 @@ impl Market {
         }
         // the operator holds all provider tokens but the locked minimum, and most of the coins; the trader has plenty of both
         sim.token(&ata(&opk, &side.lp_mint, &TOKEN_2022), &side.lp_mint, &opk, sup - 100, None);
-        for k in [opk, trk] { sim.token(&ata(&k, &coin, &TOKEN_2022), &coin, &k, 200_000_000_000_000, None); sim.token(&ata(&k, &wsol(), &TOKEN_PROGRAM), &wsol(), &k, 20_000 * SOL, None); }
+        for (k, c) in [(opk, OPC), (trk, 60_000_000_000_000)] { sim.token(&ata(&k, &coin, &TOKEN_2022), &coin, &k, c, None); sim.token(&ata(&k, &wsol(), &TOKEN_PROGRAM), &wsol(), &k, 20_000 * SOL, None); }
         // the buy-back wallet's account for the coin (its first trade in such a pool made it)
         sim.token(&ata(&ix::buyback(2), &coin, &TOKEN_2022), &coin, &ix::buyback(2), 0, None);
         Market { sim, coin, side, norm, me, op: opk, slot, index, sup, sb, sq, nb }

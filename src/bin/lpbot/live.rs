@@ -25,7 +25,7 @@ pub struct Live {
     /// the wallet's address, its keystore file (the engine's v3 format; the passphrase is asked at the start), the RPC for reading
     pub wallet: String, pub wallet_keystore: String, pub rpc_url: String,
     pub deposit_sol: f64, pub max_total_sol: f64, pub loss_cap_sol: f64,
-    pub max_open: Option<usize>, pub keep_sol: Option<f64>, pub slip_bps: Option<u64>, pub slack_bps: Option<u64>, pub tries_in: Option<u32>, pub cu_price: Option<u64>, pub cu_price_max: Option<u64>, pub px_gap: Option<f64>, pub dump: Option<f64>, pub retry_ms: Option<u64>,
+    pub max_open: Option<usize>, pub keep_sol: Option<f64>, pub slip_bps: Option<u64>, pub slack_bps: Option<u64>, pub tries_in: Option<u32>, pub cu_price: Option<u64>, pub cu_urgent: Option<u64>, pub cu_price_max: Option<u64>, pub px_gap: Option<f64>, pub dump: Option<f64>, pub fall: Option<f64>, pub retry_ms: Option<u64>,
     /// a file whose existence means: leave every deposit and stop
     pub stop_file: Option<String>,
     #[serde(rename = "send", default)]
@@ -47,10 +47,12 @@ pub fn limits(l: &Live, allowed: f64) -> Result<Lim> {
     if l.max_total_sol < l.deposit_sol { bail!("max_total_sol is smaller than deposit_sol"); }
     if !ok(allowed) || l.max_total_sol > allowed { bail!("--max-sol {allowed} does not cover the config's max_total_sol {}", l.max_total_sol); }
     let k = Lim { a: lam(l.deposit_sol), total: lam(l.max_total_sol), loss_cap: lam(l.loss_cap_sol), max_open: l.max_open.unwrap_or(d.max_open), keep: l.keep_sol.map_or(d.keep, lam), slip_bps: l.slip_bps.unwrap_or(d.slip_bps), slack_bps: l.slack_bps.unwrap_or(d.slack_bps), tries_in: l.tries_in.unwrap_or(d.tries_in),
-        cu_price: l.cu_price.unwrap_or(d.cu_price), cu_price_max: l.cu_price_max.unwrap_or(d.cu_price_max), px_gap: l.px_gap.unwrap_or(d.px_gap), dump: l.dump.unwrap_or(d.dump), retry_ns: l.retry_ms.map_or(d.retry_ns, |m| m * 1_000_000), ..d };
-    if k.max_open == 0 || k.slip_bps > 1_000 || k.slack_bps > 1_000 || !(0.005..0.5).contains(&k.px_gap) || !(0.01..0.9).contains(&k.dump) || k.retry_ns < 200_000_000 || k.tries_in == 0 || k.tries_in > 10 { bail!("a limit is out of its range"); }
+        cu_price: l.cu_price.unwrap_or(d.cu_price), cu_urgent: l.cu_urgent.unwrap_or(d.cu_urgent), cu_price_max: l.cu_price_max.unwrap_or(d.cu_price_max), px_gap: l.px_gap.unwrap_or(d.px_gap), dump: l.dump.unwrap_or(d.dump), fall: l.fall.unwrap_or(d.fall), retry_ns: l.retry_ms.map_or(d.retry_ns, |m| m * 1_000_000), ..d };
+    if k.max_open == 0 || k.slip_bps > 1_000 || k.slack_bps > 1_000 || !(0.005..0.5).contains(&k.px_gap) || !(0.01..0.9).contains(&k.dump) || !(0.01..0.9).contains(&k.fall) || k.retry_ns < 200_000_000 || k.tries_in == 0 || k.tries_in > 10 { bail!("a limit is out of its range"); }
     Ok(k)
 }
+/// the head of the two program accounts (45 bytes each): what speaks against new deposits
+pub async fn programs(rpc: &Rpc) -> Result<Vec<String>> { let (_, a) = rpc.accounts_slice(&facts::program_keys(), 0, 45).await?; Ok(facts::programs(&a.into_iter().map(acc).collect::<Vec<_>>())) }
 fn acc(a: Option<arbx::rpc::Account>) -> Acc { a.map(|a| (a.owner, a.data)) }
 
 /// every Token-2022 account of the wallet with something in it: (mint, amount), and the slot of the answer
@@ -118,10 +120,12 @@ pub fn known(saved: &Value) -> Vec<(Pk, Pk)> {
 pub fn take_over(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
     for f in found {
         if let Some((k, l)) = f.norm { bot.core.last.entry(k).or_insert(l); }
-        let flow = saved["open"].as_array().into_iter().flatten().find(|o| o["pool"].as_str() == Some(&b58(&f.side.pool))).and_then(|o| o["flow"].as_i64()).unwrap_or(0);
+        let old = saved["open"].as_array().into_iter().flatten().find(|o| o["pool"].as_str() == Some(&b58(&f.side.pool)));
+        let (flow, high) = (old.and_then(|o| o["flow"].as_i64()).unwrap_or(0), old.and_then(|o| o["high"].as_f64()).unwrap_or(0.0));
+        if let Some(b) = old.and_then(|o| o["bag"].as_u64()) { bot.core.bags.insert(f.coin, b); }
         let alone = f.lp > 0 && f.lp as f64 > 0.3 * f.st.sup as f64;
         bot.log.push(json!({"ev": "deposit found at the start", "pool": b58(&f.side.pool), "coin": b58(&f.coin), "lp": f.lp, "coins": f.coins, "our_share": f.lp as f64 / f.st.sup.max(1) as f64, "flow": flow}));
-        bot.adopt(f.coin, f.side, f.creator, f.st, f.lp, f.coins, flow, f.slot, f.facts);
+        bot.adopt(high, f.coin, f.side, f.creator, f.st, f.lp, f.coins, flow, f.slot, f.facts);
         if alone { let i = bot.pos.len() - 1; bot.leave(i, "the operator left while this program was down", true, now, now); }
     }
 }
@@ -179,6 +183,15 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
         rt.spawn(async move { while !stop.load(Relaxed) { if let Ok(r) = rpc.call("getBalance", json!([w, {"commitment": "processed"}])).await { if let Some(b) = r["value"].as_u64() { bal.store(b, Relaxed); } } tokio::time::sleep(Duration::from_secs(5)).await; } });
     }
     let (ftx, frx) = crossbeam_channel::unbounded::<(Pk, Facts)>();
+    // the version of PumpSwap and its fee program: now, and every 20 seconds
+    let (ptx, prx) = crossbeam_channel::unbounded::<Vec<String>>();
+    let v = rt.block_on(programs(&rpc)).unwrap_or_else(|_| vec!["the programs' deploy slots cannot be read".into()]);
+    for n in &v { println!("NO NEW DEPOSITS: {n}"); }
+    bot.programs = Some(v);
+    {
+        let (rpc, stop) = (rpc.clone(), stop.clone());
+        rt.spawn(async move { while !stop.load(Relaxed) { tokio::time::sleep(Duration::from_secs(20)).await; if let Ok(v) = programs(&rpc).await { let _ = ptx.send(v); } } });
+    }
     let found = rt.block_on(recover(&rpc, &me, &known(&saved))).context("looking for open deposits on chain")?;
     // the feed first, then the hand-over: from here on the core follows the found pools
     let sig = Arc::new(AtomicBool::new(false));
@@ -203,7 +216,8 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
             { let g = *bh.lock().unwrap(); if g.1 > bot.bh.1 { bot.bh = g; } }
             let b = bal.load(Relaxed);
             if b != u64::MAX { bot.balance = Some(b); if bot.balance0.is_none() { bot.balance0 = Some(b); } }
-            while let Ok((p, f)) = frx.try_recv() { let e = bot.facts.entry(p).or_default(); let seen = e.bb_side; *e = f; if seen.is_some() { e.bb_side = seen; } let v = json!({"ev": "accounts read", "pool": b58(&p), "no": e.no}); bot.log.push(v); }
+            while let Ok((p, f)) = frx.try_recv() { bot.took(p, f, now_ns()); }
+            while let Ok(v) = prx.try_recv() { if bot.programs.as_ref() != Some(&v) { bot.log.push(json!({"ev": "programs", "no": v})); bot.programs = Some(v); } }
             look.turn(&mut bot.core);
             // the wallet on chain against our own picture
             if last_look.elapsed() > Duration::from_secs(20) {

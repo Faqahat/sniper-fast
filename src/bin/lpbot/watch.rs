@@ -32,21 +32,34 @@ pub fn load(p: &str) -> Result<File> {
 }
 pub fn now_ns() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) }
 
-/// reads a coin's normal pool (its address follows from the coin) when no trade of it was seen. A thread of its own; at most one question a second
-pub struct Look { ask: crossbeam_channel::Sender<Pk>, back: crossbeam_channel::Receiver<(Pk, Last)>, asked: rustc_hash::FxHashSet<Pk> }
+/// reads a coin's normal pool (its address follows from the coin) when no trade of it was seen, and its biggest holdings (the operator's bags). A thread of its own; at most one question a second
+pub struct Look { ask: crossbeam_channel::Sender<(Pk, bool)>, back: crossbeam_channel::Receiver<Ans>, asked: rustc_hash::FxHashSet<(Pk, bool)>, pub programs: Option<Vec<String>> }
+pub enum Ans { Programs(Vec<String>), Normal(Pk, Last), Bag(Pk, Option<u64>) }
 impl Look {
     pub fn start(url: &str, stop: Arc<AtomicBool>) -> Result<Look> {
         let rpc = arbx::rpc::Rpc::new(arbx::config::expand(url).context("rpc_url names a variable that is not set")?);
-        let ((ask, q), (tx, back)) = (crossbeam_channel::bounded::<Pk>(1_000), crossbeam_channel::unbounded());
+        let ((ask, q), (tx, back)) = (crossbeam_channel::bounded::<(Pk, bool)>(1_000), crossbeam_channel::unbounded());
         std::thread::Builder::new().name("lplook".into()).spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
+            // the programs' versions, at the start and every ten minutes
+            let mut seen: Option<Instant> = None;
             while !stop.load(Relaxed) {
-                let Ok(coin) = q.recv_timeout(Duration::from_millis(500)) else { continue };
+                if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) { seen = Some(Instant::now()); if let Ok(v) = rt.block_on(crate::live::programs(&rpc)) { let _ = tx.send(Ans::Programs(v)); } }
+                let Ok((coin, bag)) = q.recv_timeout(Duration::from_millis(500)) else { continue };
                 for _ in 0..3 {
+                    if bag {
+                        if let Ok(v) = rt.block_on(rpc.call("getTokenLargestAccounts", json!([b58(&coin), {"commitment": "confirmed"}]))) {
+                            let have: Vec<u64> = v["value"].as_array().into_iter().flatten().filter_map(|a| a["amount"].as_str()?.parse().ok()).collect();
+                            let _ = tx.send(Ans::Bag(coin, crate::guard::bag_of(&have)));
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_secs(1));
+                        continue;
+                    }
                     let n = crate::ix::Pool::normal(coin);
                     if let Ok((slot, a)) = rt.block_on(rpc.accounts(&[n.pool, n.base_vault, n.quote_vault])) {
                         let a: Vec<crate::facts::Acc> = a.into_iter().map(|a| a.map(|a| (a.owner, a.data))).collect();
-                        if let (3, Some(p)) = (a.len(), crate::facts::pool(&a[0])) { if let Some(l) = crate::facts::state(&p, &a[1], &a[2], (20, 5, 5)) { let _ = tx.send((coin, Last { slot, base: l.base, quote: l.quote, virt: l.virt, lp: l.lp, proto: l.proto, cr: l.cr, ..Default::default() })); } }
+                        if let (3, Some(p)) = (a.len(), crate::facts::pool(&a[0])) { if let Some(l) = crate::facts::state(&p, &a[1], &a[2], (20, 5, 5)) { let _ = tx.send(Ans::Normal(coin, Last { slot, base: l.base, quote: l.quote, virt: l.virt, lp: l.lp, proto: l.proto, cr: l.cr, ..Default::default() })); } }
                         break;
                     }
                     std::thread::sleep(Duration::from_secs(1));
@@ -54,11 +67,16 @@ impl Look {
                 std::thread::sleep(Duration::from_secs(1));
             }
         })?;
-        Ok(Look { ask, back, asked: Default::default() })
+        Ok(Look { ask, back, asked: Default::default(), programs: None })
     }
     pub fn turn(&mut self, core: &mut Core) {
-        for (_, coin) in core.missing_normal() { if self.asked.insert(coin) { let _ = self.ask.try_send(coin); } }
-        while let Ok((coin, l)) = self.back.try_recv() { core.out.push(json!({"ev": "normal pool read from the chain", "coin": b58(&coin), "slot": l.slot, "sol": l.sol()})); core.set_normal(&coin, l); }
+        for (_, coin) in core.missing_normal() { if self.asked.insert((coin, false)) { let _ = self.ask.try_send((coin, false)); } }
+        for coin in core.missing_bag() { if self.asked.insert((coin, true)) { let _ = self.ask.try_send((coin, true)); } }
+        while let Ok(a) = self.back.try_recv() { match a {
+            Ans::Programs(v) => if self.programs.as_ref() != Some(&v) { core.out.push(json!({"ev": "programs", "tested": v.is_empty(), "no": v})); self.programs = Some(v); },
+            Ans::Bag(coin, b) => { core.out.push(json!({"ev": "equal bags", "coin": b58(&coin), "bag": b.map(|b| b as f64 / 1e6)})); if let Some(b) = b { core.bags.insert(coin, b); } }
+            Ans::Normal(coin, l) => { core.out.push(json!({"ev": "normal pool read from the chain", "coin": b58(&coin), "slot": l.slot, "sol": l.sol()})); core.set_normal(&coin, l); }
+        } }
         if self.asked.len() > 20_000 { self.asked.clear(); }
     }
 }
@@ -135,7 +153,7 @@ pub fn live(cfgp: &str, dir: &str, k: Cfg, secs: u64) -> Result<()> {
         if !silent && last_msg.elapsed() > Duration::from_secs(3) { silent = true; writeln!(j, "{}", json!({"ev": "feed silent", "at": pkt(now_ns() / 1_000_000_000)}))?; j.flush()?; }
         if let Some(l) = &mut look { l.turn(&mut core); }
         if !core.out.is_empty() { let at = pkt(now_ns() / 1_000_000_000); for mut v in std::mem::take(&mut core.out) { v["at"] = json!(at); writeln!(j, "{v}")?; } j.flush()?; }
-        if last_stat.elapsed() > Duration::from_secs(10) { last_stat = Instant::now(); gr.save(&core)?; j.flush()?; write_file(&dir.join("status.txt"), &status(&core, &sh, started, silent, &[]))?; }
+        if last_stat.elapsed() > Duration::from_secs(10) { last_stat = Instant::now(); gr.save(&core)?; j.flush()?; let no: Vec<String> = look.as_ref().and_then(|l| l.programs.clone()).unwrap_or_default().into_iter().map(|n| format!("NOTE: {n}")).collect(); write_file(&dir.join("status.txt"), &status(&core, &sh, started, silent, &no))?; }
     }
     stop.store(true, Relaxed);
     core.finish();

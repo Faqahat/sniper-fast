@@ -24,7 +24,8 @@ struct Net { m: Market, slot: u64, idx: u64, n: u32, feed: tokio::sync::broadcas
 impl Net {
     fn send(&self, sig: &[u8], signer: Pk, ok: bool, fee: u64, keys: &[Pk], evs: &[Vec<u8>]) {
         if self.silent { return; }
-        let mut u = synth(self.slot, self.idx, signer, ok, None, fee, keys, evs);
+        let keys: Vec<Pk> = keys.iter().filter(|k| **k != *gd::PUMPSWAP).copied().collect(); // synth names the program itself
+        let mut u = synth(self.slot, self.idx, signer, ok, None, fee, &keys, evs);
         u.transaction.as_mut().unwrap().signature = sig.to_vec();
         let mut b = SubscribeUpdate { transaction: Some(u), ..Default::default() }.encode_to_vec();
         let mut f = vec![0u8]; f.extend((b.len() as u32).to_be_bytes()); f.append(&mut b);
@@ -44,6 +45,7 @@ impl Net {
         let i = if back { let (b, q) = (self.m.sim.tokens(&s.base_vault), self.m.sim.tokens(&s.quote_vault)); buy_v2(&s, u, ix::buyback(2), (sol as u128 * q as u128 / b as u128) as u64) } else { ix::sell_v2(&s, u, ix::buyback(2), sol, 1) };
         self.by(3, vec![i]);
     }
+    fn high(&self) -> bool { let t = |k: &Pk| self.m.sim.tokens(k) as f64; let (s, n) = (&self.m.side, &self.m.norm); t(&s.base_vault) / t(&s.quote_vault) > t(&n.quote_vault) / t(&n.base_vault) }
     /// a CreatePoolEvent as the program writes it (the fields the reader uses)
     fn created(&mut self, pool: Pk, creator: Pk, base: Pk, quote: Pk, b: u64, q: u64, index: u16, liq: u64) {
         let mut e = vec![0u8; 340];
@@ -54,7 +56,10 @@ impl Net {
         let mut sig = [0u8; 64]; sig[..4].copy_from_slice(&self.n.to_le_bytes()); sig[5] = 7;
         self.send(&sig, creator, true, 5_000, &[pool], &[e]);
     }
-    fn account(&self, k: &Pk) -> Value { self.m.sim.get(k).map_or(Value::Null, |a| json!({"lamports": a.lamports, "owner": b58(&a.owner.to_bytes()), "data": [base64::engine::general_purpose::STANDARD.encode(&a.data), "base64"], "executable": false, "rentEpoch": 0, "space": a.data.len()})) }
+    fn account(&self, k: &Pk) -> Value {
+        // the two program accounts: only their heads are asked for
+        for (p, s) in [("6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc", 477_469_907u64), ("75Uu23mqWBb8LM8vDppqC1mQAnCcBuLXhVaDezVMQLRw", 471_854_409)] { if *k == arbx::tx::pk(p) { let mut d = vec![3u8, 0, 0, 0]; d.extend(s.to_le_bytes()); d.resize(45, 0); return json!({"lamports": 1, "owner": "BPFLoaderUpgradeab1e11111111111111111111111", "data": [base64::engine::general_purpose::STANDARD.encode(d), "base64"], "executable": false, "rentEpoch": 0, "space": 45}); } }
+        self.m.sim.get(k).map_or(Value::Null, |a| json!({"lamports": a.lamports, "owner": b58(&a.owner.to_bytes()), "data": [base64::engine::general_purpose::STANDARD.encode(&a.data), "base64"], "executable": false, "rentEpoch": 0, "space": a.data.len()})) }
     /// the node and the sender
     fn answer(&mut self, q: &Value) -> Value {
         let ctx = |v: Value, s: u64| json!({"context": {"slot": s}, "value": v});
@@ -65,6 +70,7 @@ impl Net {
             "getLatestBlockhash" => ctx(json!({"blockhash": bs58::encode(self.bh).into_string(), "lastValidBlockHeight": self.slot + 150}), self.slot),
             "getMultipleAccounts" => ctx(Value::Array(q["params"][0].as_array().unwrap().iter().map(|k| self.account(&arbx::tx::pk(k.as_str().unwrap()))).collect()), self.slot),
             "getTokenAccountsByOwner" => { let me = self.m.me; let v: Vec<Value> = [ata(&me, &self.m.side.lp_mint, &TOKEN_2022), ata(&me, &self.m.coin, &TOKEN_2022)].iter().filter(|k| self.m.sim.get(k).is_some()).map(|k| json!({"pubkey": b58(k), "account": self.account(k)})).collect(); ctx(json!(v), self.slot) }
+            "getTokenLargestAccounts" => ctx(Value::Array((0..20u8).map(|i| json!({"address": b58(&[i + 1; 32]), "amount": if i < 3 { NB as u128 * (i as u128 + 1) } else { BAGC as u128 }.to_string(), "decimals": 6})).collect()), self.slot),
             "sendTransaction" => {
                 let s = q["params"][0].as_str().unwrap();
                 let raw = base64::engine::general_purpose::STANDARD.decode(s).or_else(|_| bs58::decode(s).into_vec()).unwrap();
@@ -133,15 +139,23 @@ fn start(dir: &str, n: u32) -> Child {
 fn journal(dir: &str) -> Vec<Value> { std::fs::read_to_string(format!("{dir}/out/journal.jsonl")).unwrap_or_default().lines().filter_map(|l| serde_json::from_str(l).ok()).collect() }
 fn wait(what: &str, secs: u64, f: impl Fn() -> bool) { let t = Instant::now(); while !f() { assert!(t.elapsed().as_secs() < secs, "waited {secs} s for: {what}"); std::thread::sleep(Duration::from_millis(5)); } println!("{:6.1} s  {what}", t.elapsed().as_secs_f64()); }
 
+/// the operator takes his liquidity out
 #[test]
 #[ignore]
-fn dress_rehearsal() {
-    let dir = std::env::var("LPBOT_DIR").expect("LPBOT_DIR");
+fn dress_rehearsal() { rehearse("he-leaves", false); }
+/// a holder of one of his equal bags sells it while the operator's pool stays open (uFXk2XvX, 23 Dec)
+#[test]
+#[ignore]
+fn dress_rehearsal_dump() { rehearse("dump", true); }
+fn rehearse(name: &str, dump: bool) {
+    let dir = format!("{}/{name}", std::env::var("LPBOT_DIR").expect("LPBOT_DIR"));
     let _ = std::fs::remove_dir_all(format!("{dir}/out")); let _ = std::fs::remove_file(format!("{dir}/STOP"));
     std::fs::create_dir_all(&dir).unwrap();
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build().unwrap();
     let (tx, _keep) = tokio::sync::broadcast::channel(100_000);
-    let m = Market::new(1_031, 8_421, 3 * SOL);
+    let mut m = Market::new(1_031, 8_421, 3 * SOL);
+    let (coin, bagk) = (m.coin, pkof(&key(5)));
+    m.sim.fund(&bagk, SOL); m.sim.token(&ata(&bagk, &coin, &TOKEN_2022), &coin, &bagk, BAGC, None); m.sim.token(&ata(&bagk, &wsol(), &arbx::pda::TOKEN_PROGRAM), &wsol(), &bagk, SOL, None);
     let w0 = m.sim.lam(&m.me);
     let (me, slot) = (m.me, m.slot);
     let net: N = Arc::new(Mutex::new(Net { m, slot, idx: 0, n: 0, feed: tx.clone(), left_at: None, exit_us: vec![], got: vec![], bh: [9; 32], silent: false }));
@@ -196,7 +210,7 @@ url = "http://127.0.0.1:{pr}"
         std::thread::sleep(Duration::from_millis(if fast.load(std::sync::atomic::Ordering::Relaxed) { 25 } else { 216 }));
         let mut n = net.lock().unwrap();
         n.slot += 1; n.idx = 0; i += 1; let s = n.slot; n.m.sim.slot(s, 1_797_000_000 + (i / 5) as i64); n.bh = [(i % 250) as u8 + 1; 32];
-        if n.left_at.is_none() && i % 12 == 0 { n.swap(12 * SOL, i % 24 == 0); }
+        if n.left_at.is_none() && i % 12 == 0 { let b = n.high(); n.swap(12 * SOL, b); }
         if i % 3 == 0 { n.norm(SOL / 50); }
     } }) };
     wait("our deposit is in", 90, || journal(&dir).iter().any(|v| v["ev"] == "ours landed" && v["phase"] == "open"));
@@ -215,7 +229,7 @@ url = "http://127.0.0.1:{pr}"
         let (o, side) = (n.m.op, n.m.side.clone());
         let lp = n.m.sim.tokens(&ata(&o, &side.lp_mint, &TOKEN_2022));
         n.left_at = Some(Instant::now());
-        n.by(2, vec![ix::withdraw(&side, o, lp, 0, 0)]);
+        if dump { let nm = n.m.norm.clone(); n.by(5, vec![ix::sell_v2(&nm, bagk, ix::buyback(0), BAGC, 1)]); } else { n.by(2, vec![ix::withdraw(&side, o, lp, 0, 0)]); }
     }
     wait("the deposit is closed", 30, || journal(&dir).iter().any(|v| v["ev"] == "deposit closed"));
     std::thread::sleep(Duration::from_secs(8)); // the emptied accounts
@@ -225,13 +239,15 @@ url = "http://127.0.0.1:{pr}"
     end.store(true, std::sync::atomic::Ordering::Relaxed); th.join().unwrap();
     let n = net.lock().unwrap();
     let mut us = n.exit_us.clone(); us.sort_by(|a, b| a.total_cmp(b));
-    println!("from his withdrawal put on the feed (its execution in the simulator included) to our first exit at the sender: {:.0} us; all {} sends of the exit: up to {:.0} us", us[0], us.len(), us[us.len() - 1]);
+    println!("from the {} put on the feed (its execution in the simulator included) to our first exit at the sender: {:.0} us; all {} sends of the exit: up to {:.0} us", if dump { "bag's sale" } else { "withdrawal" }, us[0], us.len(), us[us.len() - 1]);
     println!("transactions of ours that reached the network: {} landed, {} failed", n.got.iter().filter(|x| x.1).count(), n.got.iter().filter(|x| !x.1).count());
     let gain = n.m.sim.lam(&me) as i64 - w0 as i64;
     println!("the wallet: {:+} lamports; exit code {code}", gain);
-    for v in journal(&dir).iter().filter(|v| ["start", "decision", "entry sent", "ours landed", "deposit found at the start", "leaving", "deposit closed", "stop", "end"].contains(&v["ev"].as_str().unwrap_or(""))) { println!("  {v}"); }
+    for v in journal(&dir).iter().filter(|v| ["start", "decision", "entry sent", "ours landed", "deposit found at the start", "sign", "equal bags", "accounts read", "programs", "leaving", "deposit closed", "stop", "end"].contains(&v["ev"].as_str().unwrap_or(""))) { println!("  {v}"); }
     for k in [ata(&me, &n.m.side.lp_mint, &TOKEN_2022), ata(&me, &n.m.coin, &TOKEN_2022)] { assert!(n.m.sim.get(&k).is_none(), "a token account is left"); }
-    assert!(code.success() && gain.abs() < 30_000_000);
+    assert!(code.success() && gain.abs() < if dump { 150_000_000 } else { 30_000_000 });
+    let why = journal(&dir).iter().find(|v| v["ev"] == "leaving").unwrap()["why"].to_string();
+    assert!(why.contains(if dump { "equal bags" } else { "operator left" }), "{why}");
 }
 
 /// WATCH AS IT WILL RUN: the real program on a (mock) live feed that brings a recorded day, two connections at once

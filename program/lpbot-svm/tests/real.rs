@@ -83,9 +83,9 @@ fn compare(c: &Value, w: &Case, r: &Res) -> Vec<String> {
     // pool's virtual reserve (trades: the 41 bytes behind it are the pool's running fee totals, which nobody can rebuild); the clock may be 1 s off
     for (i, (a, b)) in r.evs.iter().zip(&w.evs).enumerate() {
         let lp = a[..8] == DEP || a[..8] == WD;
-        let n = if lp { a.len() } else { b.len() - 41 - 8 };
+        let n = if lp { 256 } else { b.len() - 41 - 8 };
         let ts = |e: &[u8]| i64::from_le_bytes(e[8..16].try_into().unwrap());
-        if b.len() != a.len() + 8 || a[..8] != b[..8] || a[16..n] != b[16..n] || (ts(a) - ts(b)).abs() > 1 { let k = (16..n).find(|k| a[*k] != b[*k]); bad.push(format!("event {i}: {} v {} bytes, first difference at {k:?}", a.len(), b.len())); }
+        if !(b.len() == a.len() || b.len() == a.len() + 8) || a[..8] != b[..8] || a[16..n] != b[16..n] || (ts(a) - ts(b)).abs() > 1 { let k = (16..n).find(|k| a[*k] != b[*k]); bad.push(format!("event {i}: {} v {} bytes, first difference at {k:?}", a.len(), b.len())); }
     }
     for t in c["post_tok"].as_array().unwrap() { let i = t["i"].as_u64().unwrap() as usize; let (x, y) = (w.sim.tokens(&w.keys[i]), t["amt"].as_u64().unwrap()); if x != y { bad.push(format!("tokens of {}: {x} v {y}", &b58(&w.keys[i])[..8])); } }
     for (i, y) in c["post"].as_array().unwrap().iter().enumerate() { let (x, y) = (w.sim.lam(&w.keys[i]), y.as_u64().unwrap()); if x != y && w.sim.get(&w.keys[i]).is_none_or(|a| !a.executable) && !(y == 1) { bad.push(format!("lamports of {}: {x} v {y}", &b58(&w.keys[i])[..8])); } }

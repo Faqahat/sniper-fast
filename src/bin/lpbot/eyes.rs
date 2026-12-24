@@ -2,6 +2,7 @@
 // deposit with the exits a live deposit would have. Pure: no I/O, no clock, no send. The tape replay and the live feed drive it the same way:
 // `on_tx` when a transaction arrives, `close_to(slot)` when a slot is known to be over.
 use crate::ev::{self, Tx, E};
+use crate::guard::{self, Guard};
 use crate::rule::{self, Path, Ref};
 use arbx::gd;
 use arbx::tx::{b58, Pk};
@@ -24,14 +25,15 @@ pub struct Cfg {
     pub old: u64,
     /// slots from a decision to the landed deposit, from an exit's cause to the landed withdrawal
     pub lag_in: u64, pub lag_out: u64,
-    /// safety exits: price of the pool against the normal pool; share of the normal pool's SOL sold away in one slot
-    pub px_gap: f64, pub dump: f64,
+    /// safety exits: price of the pool against the normal pool; share of the normal pool's SOL sold away in one slot; the coin this far under its
+    /// high since the entry
+    pub px_gap: f64, pub dump: f64, pub fall: f64,
     /// the frozen rule's result of every pool at the end of a tape (hindsight)
     pub hindsight: bool,
 }
 impl Default for Cfg {
     fn default() -> Cfg { Cfg { a: 4.0, wait: 1388, fee_min: 0.0005, ref_min: 2000.0, silent: 280, quiet: 2777, open_min: 300.0, track_min: 200.0, clock_gap: 5_000, clock_users: 99, crowd_open: 1000.0, old: 400_000,
-        lag_in: 3, lag_out: 2, px_gap: 0.05, dump: 0.10, hindsight: true } }
+        lag_in: 3, lag_out: 2, px_gap: 0.05, dump: 0.10, fall: 0.05, hindsight: true } }
 }
 
 /// the last known state of any PumpSwap pool
@@ -41,7 +43,8 @@ impl Last {
     pub fn sol(&self) -> f64 { (self.quote as f64 + self.virt as f64) / 1e9 }
     /// SOL per coin (coins have 6 decimals)
     pub fn price(&self) -> f64 { if self.base == 0 { 0.0 } else { self.sol() / (self.base as f64 / 1e6) } }
-    pub fn st(&self) -> gd::PoolSt { gd::PoolSt { base: self.base, quote: self.quote, vq: self.virt.max(0) as u64, lp: self.lp, proto: self.proto, cr: self.cr } }
+    /// a negative virtual part = fees that wait in the vault and do not count for the price
+    pub fn st(&self) -> gd::PoolSt { gd::PoolSt { base: self.base, quote: self.quote.saturating_sub(self.virt.min(0).unsigned_abs()), vq: self.virt.max(0) as u64, lp: self.lp, proto: self.proto, cr: self.cr } }
     /// SOL for `coins` (raw) after every fee; what the pool cannot pay is lost
     pub fn sell(&self, coins: f64) -> f64 { if coins < 1.0 { return 0.0; } self.st().sell_out(coins as u64).map_or(self.quote as f64 / 1e9 * 0.99, |q| q as f64 / 1e9) }
 }
@@ -55,7 +58,9 @@ impl Kind { pub fn s(self) -> &'static str { match self { Kind::Big => "BIG", Ki
 pub struct Gone { pub slot: u64, pub idx: u32, pub sig: [u8; 64], pub share: f64, pub one_tx: bool, pub dump_gap: Option<u64>, pub p_before: f64, pub pool_p: f64, pub g: f64, pub last_trade: u64 }
 
 #[derive(Clone, Debug)]
-pub struct Paper { pub slot: u64, pub a: f64, pub v: f64, pub s0: f64, pub p0: f64, pub g0: f64, pub exit: Option<(u64, &'static str)>, pub safe: Option<(u64, &'static str, f64)>, pub done: bool, pub low: f64 }
+pub struct Paper { pub slot: u64, pub a: f64, pub v: f64, pub s0: f64, pub p0: f64, pub g0: f64, pub exit: Option<(u64, &'static str)>, pub done: bool, pub low: f64, pub guard: Guard,
+    /// the safety rules that fired, each once: (slot, rule, what leaving then would have brought)
+    pub signs: Vec<(u64, &'static str, f64)> }
 
 #[derive(Clone, Debug)]
 pub struct Op {
@@ -85,6 +90,10 @@ pub struct Cnt { pub txs: u64, pub trades: u64, pub creates: u64, pub deposits: 
 
 pub struct Core {
     pub k: Cfg, pub n: Cnt, pub last: FxHashMap<Pk, Last>, pub grads: FxHashMap<Pk, (Pk, u64)>, pub ops: Vec<Op>, by_pool: FxHashMap<Pk, usize>, pub refs: FxHashMap<Pk, Ref>, norm_of: FxHashMap<Pk, Pk>,
+    /// the operators' equal bags, coin by coin (raw units)
+    pub bags: FxHashMap<Pk, u64>,
+    /// followed pools as the last transaction ARRIVED left them (`last` waits until a slot is over), and a side pool's provider tokens
+    near: FxHashMap<Pk, Last>, near_sup: FxHashMap<Pk, u64>,
     buf: BTreeMap<u64, Vec<Tx>>, timers: BTreeMap<(u64, Tm), Vec<usize>>, pub closed: u64, pub top: u64, pub smax: u64, pub out: Vec<Value>, pub now: Vec<Now>, open: Vec<usize>, watch: Vec<usize>, pub bt: u64, pub rounds: FxHashMap<Pk, Rounds>, rounds_at: u64, pruned_at: u64,
 }
 fn k8(k: &Pk) -> String { b58(k) }
@@ -92,14 +101,36 @@ fn r(x: f64, d: i32) -> f64 { let m = 10f64.powi(d); (x * m).round() / m }
 
 impl Core {
     pub fn new(k: Cfg) -> Core { Core { k, n: Cnt::default(), last: FxHashMap::default(), grads: FxHashMap::default(), ops: Vec::new(), by_pool: FxHashMap::default(), refs: FxHashMap::default(), norm_of: FxHashMap::default(),
-        buf: BTreeMap::new(), timers: BTreeMap::new(), closed: 0, top: 0, smax: 0, out: Vec::new(), now: Vec::new(), open: Vec::new(), watch: Vec::new(), bt: 0, rounds: FxHashMap::default(), rounds_at: 0, pruned_at: 0 } }
+        bags: FxHashMap::default(), near: FxHashMap::default(), near_sup: FxHashMap::default(), buf: BTreeMap::new(), timers: BTreeMap::new(), closed: 0, top: 0, smax: 0, out: Vec::new(), now: Vec::new(), open: Vec::new(), watch: Vec::new(), bt: 0, rounds: FxHashMap::default(), rounds_at: 0, pruned_at: 0 } }
     pub fn op(&self, pool: &Pk) -> Option<&Op> { self.by_pool.get(pool).map(|i| &self.ops[*i]) }
     pub fn normal(&self, o: &Op) -> Option<&Last> { self.last.get(&o.norm) }
+    /// a pool as of the last transaction that arrived
+    pub fn now_of(&self, pool: &Pk) -> Option<Last> { match (self.near.get(pool), self.last.get(pool)) { (Some(n), Some(l)) => Some(if (n.slot, n.idx) >= (l.slot, l.idx) { *n } else { *l }), (n, l) => n.or(l).copied() } }
+    pub fn sup_now(&self, pool: &Pk) -> Option<u64> { self.near_sup.get(pool).copied().or_else(|| self.op(pool).map(|o| o.sup)) }
+    fn arrive(&mut self, tx: &Tx) {
+        for e in &tx.evs {
+            let (pool, side) = match e { E::Trade(t, _) => (t.pool, false), E::Lp(l) => (l.pool, true), E::Create(c, _) => (c.pool, c.base_mint == *gd::WSOL) };
+            if !(side && matches!(e, E::Create(..)) || self.near_sup.contains_key(&pool) || self.norm_of.contains_key(&pool)) { continue; }
+            let old = self.now_of(&pool).unwrap_or_default();
+            if (tx.slot, tx.idx) < (old.slot, old.idx) { continue; }
+            let n = match e {
+                E::Trade(t, _) => { let a = t.after(); Last { slot: tx.slot, idx: tx.idx, base: a.base, quote: a.quote, virt: t.virt, lp: t.lp_bps, proto: t.proto_bps, cr: t.cr_bps, coin_creator: t.coin_creator, slot_q0: if old.slot != tx.slot { ev::sides(t).q0 } else { old.slot_q0 } } }
+                E::Lp(l) => {
+                    let s = |x: u64, y: u64| if l.deposit { x.saturating_add(y) } else { x.saturating_sub(y) };
+                    if let Some(x) = self.near_sup.get_mut(&pool) { *x = s(l.supply, l.lp); }
+                    Last { slot: tx.slot, idx: tx.idx, base: s(l.pool_base, l.base), quote: s(l.pool_quote, l.quote), slot_q0: if old.slot != tx.slot { l.pool_quote as f64 + old.virt as f64 } else { old.slot_q0 }, ..old }
+                }
+                E::Create(c, liq) => { self.near_sup.insert(pool, *liq); Last { slot: tx.slot, idx: tx.idx, base: c.base, quote: c.quote, lp: 25, proto: 5, ..Default::default() } }
+            };
+            self.near.insert(pool, n);
+        }
+    }
 
     /// a landed transaction, on arrival. The operator's withdrawal is reported here, before its slot is over
     pub fn on_tx(&mut self, tx: Tx) {
         self.n.txs += 1;
         self.top = self.top.max(tx.slot);
+        if !self.k.hindsight { self.arrive(&tx); }
         for e in &tx.evs {
             if let E::Lp(l) = e { if !l.deposit { if let Some(o) = self.op(&l.pool) {
                 // more than half of all provider tokens in one go, or the sum of his withdrawals has halved the supply
@@ -137,6 +168,30 @@ impl Core {
                 E::Lp(l) => self.lp(&tx, l),
             }
         }
+        self.signs(&tx);
+    }
+    /// the first signs of a dump, for the open paper deposits
+    fn signs(&mut self, tx: &Tx) {
+        let (fall, lag) = (self.k.fall, self.k.lag_out);
+        for i in self.open.clone() {
+            let o = &mut self.ops[i];
+            let Some(p) = o.paper.as_mut().filter(|p| p.exit.is_none()) else { continue };
+            let Some(l) = self.last.get(&o.norm) else { continue };
+            let (fell, bag) = guard::signs(tx, &o.norm, self.bags.get(&o.coin).copied(), l.price(), fall, &mut p.guard);
+            for (hit, why) in [(bag, guard::BAG), (fell, guard::FELL)] { if hit { self.sign(i, tx.slot, why, lag); } }
+        }
+    }
+    /// a safety rule fired (each counts once a deposit)
+    fn sign(&mut self, i: usize, s: u64, why: &'static str, lag: u64) {
+        let np = self.last.get(&self.ops[i].norm).map_or(0.0, |l| l.price());
+        let o = &mut self.ops[i];
+        let p = o.paper.as_mut().unwrap();
+        if p.signs.iter().any(|x| x.1 == why) { return; }
+        p.signs.push((s, why, f64::NAN));
+        let hi = p.guard.hi;
+        self.now.push(Now::Leave { pool: o.pool, slot: s, why });
+        self.out.push(json!({"ev": "sign", "slot": s, "pool": k8(&o.pool), "coin": k8(&o.coin), "why": why, "price": np, "high": hi, "under_high": if hi > 0.0 { json!(r(1.0 - np / hi, 4)) } else { Value::Null }}));
+        self.timer(s + lag, Tm::Safe, i);
     }
     fn trade(&mut self, tx: &Tx, t: &arbx::pool::Trade, f: f64) {
         self.n.trades += 1;
@@ -239,6 +294,8 @@ impl Core {
         self.ops.push(Op { pool, coin, creator, s0: slot, open, norm, path: Path { s0: slot, open, ..Default::default() }, sup: s.sup, sup_top: s.sup, users: FxHashSet::default(), kind: Kind::Old, why_kind: "found at the start".into(),
             entered: false, gone: None, paper: None, last_trade: slot, ended: false, deposits: 0, withdrawals: 0, base: s.base, quote: s.quote, virt: s.virt, vol: 0.0, held: None, thin: !self.k.hindsight, sup_at: (slot, 0) });
         self.by_pool.insert(pool, i);
+        self.near.insert(pool, Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() });
+        self.near_sup.insert(pool, s.sup);
         self.watch.push(i);
     }
 
@@ -270,7 +327,7 @@ impl Core {
             Tm::Enter => self.enter(i, s),
             Tm::Minute => { if self.ops[i].paper.as_ref().is_some_and(|p| !p.done) { self.minute(i, s); self.timer(s + 278, Tm::Minute, i); } }
             Tm::Exit => self.leave(i, s),
-            Tm::Safe => { let v = self.worth(i); let o = &mut self.ops[i]; if let Some(p) = o.paper.as_mut() { if let Some(x) = p.safe.as_mut() { x.2 = v - p.a - rule::TX; } } }
+            Tm::Safe => { let (v, lag) = (self.worth(i), self.k.lag_out); if let Some(p) = self.ops[i].paper.as_mut() { let g = v - p.a - rule::TX; for x in p.signs.iter_mut().filter(|x| x.0 + lag == s) { x.2 = g; } } }
             Tm::EndWatch => self.end_watch(i, s),
         }
     }
@@ -319,7 +376,7 @@ impl Core {
     /// a round that was over before its decision: the first five of a coin get their ending line, the others are counted
     fn short_round(&mut self, i: usize, s: u64) {
         let o = &mut self.ops[i];
-        let (life, fees) = (o.gone.as_ref().map_or(0, |g| g.slot - o.s0), o.g());
+        let (life, fees) = o.gone.as_ref().map_or((0, 0.0), |g| (g.slot - o.s0, g.g));
         let quiet = o.held.take().is_some();
         (o.thin, o.users) = (true, FxHashSet::default());
         o.path = Path { s0: o.s0, open: o.open, ..Default::default() };
@@ -349,6 +406,10 @@ impl Core {
     pub fn missing_normal(&self) -> Vec<(Pk, Pk)> {
         self.ops.iter().rev().take(200).filter(|o| o.gone.is_none() && matches!(o.kind, Kind::Big | Kind::Old) && self.top >= o.s0 + 280 && self.top < o.s0 + self.k.wait && !self.last.contains_key(&o.norm)).map(|o| (o.pool, o.coin)).collect()
     }
+    /// coins whose bags should be read: a side pool worth an entry has been open for a minute
+    pub fn missing_bag(&self) -> Vec<Pk> {
+        self.ops.iter().rev().take(200).filter(|o| o.gone.is_none() && matches!(o.kind, Kind::Big | Kind::Old) && (self.top >= o.s0 + 280 || o.thin) && !o.ended && !self.bags.contains_key(&o.coin)).map(|o| o.coin).collect()
+    }
     /// what the chain said about it; a trade seen in the meantime is newer and stays
     pub fn set_normal(&mut self, coin: &Pk, l: Last) {
         let norm = gd::canonical_pool(coin);
@@ -362,10 +423,11 @@ impl Core {
         let o = &mut self.ops[i];
         if o.gone.is_some() { self.out.push(json!({"ev": "enter", "slot": s, "pool": k8(&o.pool), "done": false, "why": "the operator left before our deposit landed: our price limit refuses it"})); return; }
         let (s0, p0) = (o.base as f64 / 1e9, o.price());
+        let np = self.last.get(&o.norm).map_or(0.0, |l| l.price());
         let mark = o.kind.s();
         let x = a / 2.0;
         let v = a - (x * o.path.f + x * x / (s0 + x));
-        o.paper = Some(Paper { slot: s, a, v, s0, p0, g0: o.g(), exit: None, safe: None, done: false, low: 0.0 });
+        o.paper = Some(Paper { slot: s, a, v, s0, p0, g0: o.g(), exit: None, done: false, low: 0.0, guard: Guard::at(s, np), signs: Vec::new() });
         self.open.push(i);
         self.out.push(json!({"ev": "enter", "slot": s, "pool": k8(&o.pool), "done": true, "kind": mark, "a": a, "into": r(v, 6), "pool_sol": r(s0, 3), "price": p0}));
         self.timer(s + 278, Tm::Minute, i);
@@ -402,8 +464,8 @@ impl Core {
         p.done = true;
         let (at, why) = p.exit.unwrap();
         let pnl = w - p.a - rule::TX;
-        let safe = p.safe.map(|x| json!({"at": x.0, "why": x.1, "gain": r(x.2, 6)}));
-        self.out.push(json!({"ev": "exit", "slot": s, "pool": k8(&o.pool), "coin": k8(&o.coin), "kind": o.kind.s(), "why": why, "cause_slot": at, "held_min": r((s - p.slot) as f64 * rule::SL * 60.0, 1), "a": p.a, "gain": r(pnl, 6), "low": r(p.low, 6), "safe": safe,
+        let signs: Vec<Value> = p.signs.iter().map(|x| json!({"at": x.0, "why": x.1, "gain": r(x.2, 6)})).collect();
+        self.out.push(json!({"ev": "exit", "slot": s, "pool": k8(&o.pool), "coin": k8(&o.coin), "kind": o.kind.s(), "why": why, "cause_slot": at, "held_min": r((s - p.slot) as f64 * rule::SL * 60.0, 1), "a": p.a, "gain": r(pnl, 6), "low": r(p.low, 6), "signs": signs,
             "one_tx": o.gone.as_ref().map(|g| g.one_tx)}));
     }
     /// after every slot with trades: the safety exits of an open deposit, and the falls of the normal pools after an ending
@@ -412,14 +474,13 @@ impl Core {
         let mut due = Vec::new();
         for &i in &self.open {
             let o = &self.ops[i];
-            if !o.paper.as_ref().is_some_and(|p| p.exit.is_none() && p.safe.is_none()) { continue; }
+            if !o.paper.as_ref().is_some_and(|p| p.exit.is_none()) { continue; }
             let Some(nl) = self.last.get(&o.norm) else { continue };
             let np = nl.price();
-            let why = if np > 0.0 && (o.price() / np - 1.0).abs() > gap { Some("price apart from the normal pool") }
-                else if nl.slot == s && nl.slot_q0 > 0.0 && 1.0 - nl.sol() * 1e9 / nl.slot_q0 > dump { Some("a big sale in the normal pool") } else { None };
-            if let Some(w) = why { due.push((i, w)); }
+            if np > 0.0 && (o.price() / np - 1.0).abs() > gap { due.push((i, "price apart from the normal pool")); }
+            if nl.slot == s && nl.slot_q0 > 0.0 && 1.0 - nl.sol() * 1e9 / nl.slot_q0 > dump { due.push((i, "a big sale in the normal pool")); }
         }
-        for (i, w) in due { let o = &mut self.ops[i]; o.paper.as_mut().unwrap().safe = Some((s, w, f64::NAN)); self.now.push(Now::Leave { pool: o.pool, slot: s, why: w }); self.timer(s + lag, Tm::Safe, i); }
+        for (i, w) in due { self.sign(i, s, w, lag); }
         let mut end = Vec::new();
         self.watch.retain(|i| {
             let o = &mut self.ops[*i];

@@ -2,6 +2,7 @@
 // LPBOT: provider deposits in the side pools a coin's operator opens by hand (base = wSOL, quote = his own pump.fun coin).
 // Its own program with its own wallet; it shares the library of the engine and changes nothing of it.
 //   lpbot watch --tape RUN_DIR [--journal F] [--threads N] [--a SOL]        replay of one recorded day, no network
+//       more: --bags FILE (coin -> equal bag), --fall X, --px-gap X, --dump X, --lag-in N, --lag-out N; tapes only: --quiet N, --clock-gap N
 //   lpbot watch --lines FILE   [--journal F] [--as-live]                     the same from a small extract; --as-live: as the live watcher keeps it
 //   lpbot watch --feed lpbot.toml --out DIR [--secs N]                       the live feed: journal.jsonl + status.txt in DIR
 //   lpbot live --config lpbot.toml --out DIR --start-live --max-sol SOL        REAL MONEY: only the owner starts this (BUILD.md)
@@ -13,6 +14,7 @@ mod eyes;
 mod ev;
 mod facts;
 mod feed;
+mod guard;
 mod ix;
 mod live;
 mod plan;
@@ -31,13 +33,17 @@ use std::sync::Arc;
 
 pub fn cfg(a: &Args) -> Result<eyes::Cfg> {
     let d = eyes::Cfg::default();
-    Ok(eyes::Cfg { a: a.num("--a", d.a)?, lag_in: a.num("--lag-in", d.lag_in)?, lag_out: a.num("--lag-out", d.lag_out)?, px_gap: a.num("--px-gap", d.px_gap)?, dump: a.num("--dump", d.dump)?, ..d })
+    Ok(eyes::Cfg { a: a.num("--a", d.a)?, lag_in: a.num("--lag-in", d.lag_in)?, lag_out: a.num("--lag-out", d.lag_out)?, px_gap: a.num("--px-gap", d.px_gap)?, dump: a.num("--dump", d.dump)?, fall: a.num("--fall", d.fall)?, quiet: a.num("--quiet", d.quiet)?, clock_gap: a.num("--clock-gap", d.clock_gap)?, ..d })
 }
 
+/// the options that loosen the frozen rule are for tapes only
+fn frozen(k: eyes::Cfg) -> eyes::Cfg { let d = eyes::Cfg::default(); eyes::Cfg { quiet: d.quiet, clock_gap: d.clock_gap, ..k } }
 fn watch_tape(a: &Args) -> Result<()> {
     // --as-live: keep and write only what the live watcher does (no hindsight lines, short memory)
     let k = eyes::Cfg { hindsight: !a.has("--as-live"), ..cfg(a)? };
     let mut core = eyes::Core::new(k);
+    // the operators' equal bags, coin -> raw amount (live they are read from the chain)
+    if let Some(p) = a.get("--bags") { let v: std::collections::HashMap<String, u64> = serde_json::from_str(&std::fs::read_to_string(p)?)?; for (c, b) in v { if let Some(c) = bs58::decode(c).into_vec().ok().and_then(|c| c.try_into().ok()) { core.bags.insert(c, b); } } }
     let mut out: Box<dyn Write> = match a.get("--journal") { Some(p) => Box::new(std::io::BufWriter::new(std::fs::File::create(p)?)), None => Box::new(std::io::stdout()) };
     let fl: Vec<PathBuf> = match (a.get("--tape"), a.get("--lines")) { (Some(d), None) => tape::files(std::path::Path::new(&d)), (None, Some(f)) => vec![f.into()], _ => bail!("one of --tape RUN_DIR / --lines FILE") };
     if fl.is_empty() { bail!("no tape files there"); }
@@ -79,9 +85,9 @@ fn extract(a: &Args) -> Result<()> {
 fn main() -> Result<()> {
     let a = Args(std::env::args().skip(1).collect());
     match a.0.first().map(String::as_str) {
-        Some("watch") if a.get("--feed").is_some() => watch::live(&a.need("--feed")?, &a.need("--out")?, cfg(&a)?, a.num("--secs", 0)?),
+        Some("watch") if a.get("--feed").is_some() => watch::live(&a.need("--feed")?, &a.need("--out")?, frozen(cfg(&a)?), a.num("--secs", 0)?),
         Some("watch") => watch_tape(&a),
-        Some("live") => live::run(&a, cfg(&a)?),
+        Some("live") => live::run(&a, frozen(cfg(&a)?)),
         Some("extract") => extract(&a),
         _ => bail!("lpbot watch|extract (see the head of src/bin/lpbot/main.rs)"),
     }

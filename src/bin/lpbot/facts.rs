@@ -6,6 +6,19 @@ use arbx::gd::{self, PUMPSWAP, WSOL};
 use arbx::pda::{ata, TOKEN_2022, TOKEN_PROGRAM};
 use arbx::tx::Pk;
 
+/// THE PROGRAMS THIS VERSION WAS TESTED WITH (BUILD.md): name, the account that holds the code, the slot of its last deploy. A new deploy = other
+/// code = no new deposit until the tests ran again with it. An open deposit is left all the same
+pub const TESTED: [(&str, &str, u64); 2] = [("PumpSwap", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc", 477_469_907), ("PumpSwap's fee program", "75Uu23mqWBb8LM8vDppqC1mQAnCcBuLXhVaDezVMQLRw", 471_854_409)];
+pub fn program_keys() -> Vec<Pk> { TESTED.iter().map(|t| arbx::tx::pk(t.1)).collect() }
+/// the first bytes of those accounts -> what speaks against a new deposit
+pub fn programs(a: &[Acc]) -> Vec<String> {
+    TESTED.iter().enumerate().filter_map(|(i, (name, _, slot))| match a.get(i).and_then(|a| a.as_ref()).filter(|(_, d)| d.len() >= 12 && d[0] == 3).map(|(_, d)| u64_at(d, 4)) {
+        Some(s) if s == *slot => None,
+        Some(s) => Some(format!("{name} was replaced at slot {s}: this version was tested with the one of slot {slot}")),
+        None => Some(format!("the deploy slot of {name} cannot be read")),
+    }).collect()
+}
+
 /// an account as read: owner and data (None: it does not exist)
 pub type Acc = Option<(Pk, Vec<u8>)>;
 fn key(d: &[u8], o: usize) -> Pk { d.get(o..o + 32).and_then(|x| x.try_into().ok()).unwrap_or([0; 32]) }

@@ -20,7 +20,9 @@ impl Sim {
     pub fn new() -> Sim {
         let mut svm = LiteSVM::new().with_sigverify(true).with_blockhash_check(false);
         for p in ["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA", "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ"] {
-            svm.add_program(ad(&pk(p)), &std::fs::read(format!("{}/../arbx-exec/tests/fixtures/programs/{p}.so", env!("CARGO_MANIFEST_DIR"))).unwrap()).unwrap();
+            // PROGRAM_DIR: a folder with newer dumps (<address>.so) of the two programs
+            let dir = std::env::var("PROGRAM_DIR").unwrap_or_else(|_| format!("{}/../arbx-exec/tests/fixtures/programs", env!("CARGO_MANIFEST_DIR")));
+            svm.add_program(ad(&pk(p)), &std::fs::read(format!("{dir}/{p}.so")).unwrap()).unwrap();
         }
         let r = ad(&pk("SysvarRent111111111111111111111111111111111"));
         let mut x = svm.get_account(&r).unwrap();
@@ -71,8 +73,10 @@ impl Sim {
         self.svm.expire_blockhash();
         let keys: Vec<Pk> = t.message.static_account_keys().iter().map(|k| k.to_bytes()).collect();
         let (err, m) = match self.svm.send_transaction(t) { Ok(m) => (None, m), Err(f) => (Some(format!("{:?}", f.err)), f.meta) };
+        // today's program writes 8 bytes more behind every event than our dump of October: the readers count from the end, so they get them here
+        let old = std::env::var("PROGRAM_DIR").is_err();
         let mut evs = Vec::new();
-        for g in &m.inner_instructions { for i in g { if i.instruction.data.len() > 16 && i.instruction.data[..8] == arbx::gd::EV_CPI && keys.get(i.instruction.program_id_index as usize).is_none_or(|k| *k == *arbx::gd::PUMPSWAP) { evs.push(i.instruction.data[8..].to_vec()); } } }
+        for g in &m.inner_instructions { for i in g { if i.instruction.data.len() > 16 && i.instruction.data[..8] == arbx::gd::EV_CPI && keys.get(i.instruction.program_id_index as usize).is_none_or(|k| *k == *arbx::gd::PUMPSWAP) { let mut e = i.instruction.data[8..].to_vec(); if old { e.extend([0u8; 8]); } evs.push(e); } } }
         Res { err, cu: m.compute_units_consumed, evs, logs: m.logs, fee: m.fee }
     }
 }

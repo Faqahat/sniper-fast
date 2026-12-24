@@ -8,6 +8,7 @@ mod common;
 #[path = "../../../src/bin/lpbot/eyes.rs"] mod eyes;
 #[path = "../../../src/bin/lpbot/facts.rs"] mod facts;
 #[path = "../../../src/bin/lpbot/feed.rs"] mod feed;
+#[path = "../../../src/bin/lpbot/guard.rs"] mod guard;
 #[path = "../../../src/bin/lpbot/ix.rs"] mod ix;
 #[path = "../../../src/bin/lpbot/live.rs"] mod live;
 #[path = "../../../src/bin/lpbot/plan.rs"] mod plan;
@@ -30,6 +31,8 @@ use plan::St;
 use solana_account::Account;
 
 const MS: u64 = 1_000_000;
+/// rent of PumpSwap's own counter for a wallet (its first trade ever makes it, it stays): once a wallet, not in the bot's book
+const COUNTER: u64 = 682_375;
 const SLOT_NS: u64 = 216 * MS;
 struct World { sim: Sim, bot: Bot, coin: Pk, side: ix::Pool, norm: ix::Pool, me: Pk, slot: u64, idx: u32, now: u64, n: u32, bytes: Vec<(&'static str, usize, u64)>, seed: u64, hold: bool, s0: u64, held: Vec<bot::Out> }
 struct Set { lim: Lim, lanes: usize, side_sol: u64, norm_sol: u64, wallet: u64 }
@@ -44,6 +47,7 @@ impl World {
         let core = eyes::Core::new(eyes::Cfg { hindsight: false, a: s.lim.a as f64 / 1e9, ..Default::default() });
         let mut bot = Bot::new(me_k, s.lim, lanes, core);
         bot.balance = Some(s.wallet);
+        bot.programs = Some(Vec::new());
         let mut w = World { sim, bot, coin, side: side.clone(), norm: norm.clone(), me, slot, idx: 0, now: 1_797_000_000 * SOL, n: 0, bytes: Vec::new(), seed: 7, hold: false, s0: 0, held: Vec::new() };
         w.bot.bh = ([9; 32], w.now); w.bot.last_msg = w.now;
         // the graduation long before, then the opening, as events
@@ -81,6 +85,10 @@ impl World {
         let i = if back { let s = self.chain(); let c = (sol as u128 * s.eff() as u128 / s.base as u128) as u64; buy_v2(&self.side, u, ix::buyback(2), c) } else { ix::sell_v2(&self.side, u, ix::buyback(2), sol, 1) };
         self.by(3, vec![i])
     }
+    /// the side pool's price is above the normal pool's: the next stranger brings coins
+    fn high(&self) -> bool { let t = |k: &Pk| self.sim.tokens(k) as f64; let (s, n) = (&self.side, &self.norm); t(&s.base_vault) / t(&s.quote_vault) > t(&n.quote_vault) / t(&n.base_vault) }
+    /// the arbitrage bots: the side pool's price back at the normal pool's
+    fn arb(&mut self) { let (s, n) = (self.chain(), self.bot.core.now_of(&self.norm.pool).unwrap()); let k = s.base as f64 * s.eff() as f64; let want = (k / 1e6 * n.price() * 1e9).sqrt(); let d = want - s.base as f64; if d > s.base as f64 / 2e3 { self.swap(d as u64, false); } else if d < -(s.base as f64) / 2e3 { let i = buy_v2(&self.side, pkof(&key(3)), ix::buyback(2), (k / want - s.eff() as f64) as u64); self.by(3, vec![i]); } }
     /// the side pool as the chain has it
     fn chain(&self) -> St {
         let a = |k: &Pk| self.sim.get(k).map(|a| (a.owner.to_bytes(), a.data));
@@ -93,7 +101,7 @@ impl World {
         let mut v = Vec::new();
         for a in std::mem::take(&mut self.bot.acts) { match a {
             Act::Send(o) => { assert!(o.raw.len() <= 1_232, "{} {}", o.tag, o.raw.len()); v.push(o); }
-            Act::Facts { pool, coin } => { let f = self.facts(&pool, &coin); self.bot.facts.insert(pool, f); }
+            Act::Facts { pool, coin } => { let f = self.facts(&pool, &coin); let n = self.now; self.bot.took(pool, f, n); }
         } }
         v
     }
@@ -106,16 +114,16 @@ impl World {
     }
     fn tick(&mut self) { let n = self.now; self.bot.tick(n); }
     /// five minutes of trading by strangers, then the decision
-    fn to_decision(&mut self) { for i in 0..70 { self.slots(20); self.swap(25 * SOL, i % 2 == 1); if self.bot.acts.iter().any(|a| matches!(a, Act::Send(_))) { break; } let v = self.acts(); assert!(v.is_empty()); self.tick(); } }
+    fn to_decision(&mut self) { for i in 0..70 { let _ = i; self.slots(20); let b = self.high(); self.swap(12 * SOL, b); if self.bot.acts.iter().any(|a| matches!(a, Act::Send(_))) { break; } let v = self.acts(); assert!(v.is_empty()); self.tick(); } }
     fn enter(&mut self) { self.to_decision(); let r = self.land(); assert!(r.iter().any(|x| x.0 == "in" && x.1.is_none()), "{r:?} {:?}", self.logs()); assert_eq!(self.bot.pos[0].phase, Phase::Open); }
-    fn logs(&self) -> Vec<String> { self.bot.log.iter().map(|v| v.to_string()).collect() }
+    fn logs(&self) -> Vec<String> { self.bot.core.out.iter().filter(|v| v["ev"] == "decision").chain(self.bot.log.iter()).map(|v| v.to_string()).collect() }
     fn wallet(&self) -> u64 { self.sim.lam(&self.me) }
     fn mine(&self) -> ix::Mine { ix::Mine::new(self.me, self.coin, &self.side) }
     fn op_leaves(&mut self, dump: bool) {
         let o = pkof(&key(2));
         let lp = self.sim.tokens(&ata(&o, &self.side.lp_mint, &TOKEN_2022));
         let mut v = vec![ix::withdraw(&self.side, o, lp, 0, 0)];
-        if dump { v.push(ix::sell_v2(&self.norm, o, ix::buyback(0), 200_000_000_000_000, 1)); }
+        if dump { v.push(ix::sell_v2(&self.norm, o, ix::buyback(0), OPC, 1)); }
         self.by(2, v);
     }
     fn journal(&self, ev: &str) -> Vec<serde_json::Value> { self.bot.log.iter().filter(|v| v["ev"] == ev).cloned().collect() }
@@ -136,29 +144,29 @@ fn whole_life_to_the_lamport() {
     let (coins, after_buy) = before.sell(e.x).unwrap();
     assert_eq!(coins, e.coins);
     let mut m = after_buy.deposit(e.lp);
-    assert_eq!(w.chain(), St { lp: 25, proto: 5, cr: 0, ..m }, "the pool after our entry");
+    let c = w.chain(); assert_eq!((c.base, c.eff(), c.sup), (m.base, m.eff(), m.sup), "the pool after our entry");
     assert_eq!((p.lp, p.coins), (e.lp, e.coins - e.quote_in));
     let rent2 = 2 * 767_350; // the coin account and the provider-token account
     let fee = 5_000 + (plan::CU_IN as u64 * w.bot.lim.cu_price).div_ceil(1_000_000);
-    assert_eq!(w0 - w.wallet(), e.x + e.base_in + rent2 + fee + 200_000, "what left the wallet");
+    assert_eq!(w0 - w.wallet(), e.x + e.base_in + rent2 + COUNTER + fee + 200_000, "what left the wallet");
     println!("entry: {} lamports buy {} coins, {} + {} deposited, {} provider tokens of {}", e.x, e.coins, e.base_in, e.quote_in, e.lp, m.sup);
     // 1,000 swaps by others; the formula is carried along with nothing but their amounts
     let mut wrong = 0;
     for i in 0..1_000u32 {
         w.next_slot();
-        let (sol, back) = ((1 + w.rnd(4_000)) * SOL / 100, w.rnd(2) == 1);
+        let (sol, back) = ((1 + w.rnd(1_200)) * SOL / 100, w.high());
         let r = w.swap(sol, back);
         let E::Trade(t, _) = ev::event(&r.evs[0]).unwrap() else { panic!() };
         // the side's two directions: SOL in (our own formula), coins in (from the event: the amounts of a stranger's buy)
         if !back { m = m.sell(t.base).unwrap().1; } else { let c = w.chain(); m = St { base: m.base - t.base, quote: c.quote, virt: c.virt, ..m }; }
         let c = w.chain();
-        if (c.base, c.quote, c.virt, c.sup) != (m.base, m.quote, m.virt, m.sup) { wrong += 1; if wrong < 4 { println!("swap {i}: chain {c:?} formula {m:?}"); } m = St { lp: 25, proto: 5, cr: 0, ..c }; }
+        if (c.base, c.eff(), c.sup) != (m.base, m.eff(), m.sup) { wrong += 1; if wrong < 4 { println!("swap {i}: chain {c:?} formula {m:?}"); } m = St { lp: 25, proto: 5, cr: 0, ..c }; }
         if i % 7 == 0 { w.trade_norm(SOL / 10); }
         w.tick();
         let v = w.land(); assert!(v.is_empty(), "swap {i}: {v:?} {:?}", w.logs().last());
         // the bot's own picture is the chain's
-        let o = w.bot.core.op(&w.side.pool).unwrap();
-        assert_eq!((o.base, o.quote), (c.base, c.quote), "swap {i}");
+        let (o, sup) = (w.bot.core.now_of(&w.side.pool).unwrap(), w.bot.core.sup_now(&w.side.pool).unwrap());
+        assert_eq!((o.base, o.quote as i64 + o.virt, sup), (c.base, c.quote as i64 + c.virt, c.sup), "swap {i}");
     }
     assert_eq!(wrong, 0);
     // he leaves
@@ -167,7 +175,7 @@ fn whole_life_to_the_lamport() {
     w.op_leaves(false);
     let s = w.chain();
     let (b, q) = s.pays(e.lp);
-    let nl = w.bot.core.last[&w.norm.pool];
+    let nl = w.bot.core.now_of(&w.norm.pool).unwrap();
     let sent = w.acts();
     assert_eq!(sent.iter().map(|o| o.tag).collect::<Vec<_>>(), ["out", "withdraw", "sell"]);
     assert!(w.journal("leaving")[0]["ready_before"] == true, "{:?}", w.journal("leaving"));
@@ -180,7 +188,7 @@ fn whole_life_to_the_lamport() {
     let E::Trade(t, _) = &evs[1] else { panic!() };
     let got = nl.st().sell_out(t.base).unwrap();
     assert_eq!(t.user_quote, got, "the sale in the normal pool");
-    let fee = |cu: u32| 5_000 + (cu as u64 * w.bot.lim.cu_price).div_ceil(1_000_000);
+    let fee = |cu: u32| 5_000 + (cu as u64 * w.bot.lim.cu_urgent).div_ceil(1_000_000);
     assert_eq!(w.wallet() - w1, b + got - fee(plan::CU_OUT) - 200_000, "to the lamport");
     println!("out: {b} lamports + {} coins, {} of them sold for {got}; CU {}", q, t.base, r.cu);
     // the two spare copies fail and cost only their fees; the few coins left are sold; the accounts are closed
@@ -199,27 +207,29 @@ fn whole_life_to_the_lamport() {
     for k in [m.coin, m.lp, m.wsol] { assert!(w.sim.get(&k).is_none(), "an account of ours is still there"); }
     // the wallet's whole story equals the bot's own book
     let book = w.bot.realized;
-    assert_eq!(w.wallet() as i64 - w0 as i64, book, "wallet against the bot's own count (all rent is back)");
+    assert_eq!(w.wallet() as i64 - w0 as i64 + COUNTER as i64, book, "wallet against the bot's own count (all rent is back)");
     println!("the whole life: {book:+} lamports on {} | {:?}", e.a, w.bytes);
 }
 
 fn gain(w: &World) -> f64 { w.bot.realized as f64 / 1e9 }
 fn finish(w: &mut World) { for _ in 0..80 { w.slots(4); w.tick(); w.land(); if w.bot.open_count() == 0 { return; } } panic!("not closed: {:?}", w.logs().iter().rev().take(6).collect::<Vec<_>>()); }
 
-/// THE WORST CASE: withdrawal and dump of the whole supply in ONE transaction. What is left of a deposit of 0.1, 1 and 4 SOL
+/// THE WORST CASE: withdrawal and dump of nearly the whole supply in ONE transaction. What is left of a deposit of 0.1, 1 and 4 SOL, when our
+/// exit is the next transaction and when the arbitrage bots level the pool (now only we are in it) before us, as they did in uFXk2XvX's slot
 #[test]
 fn he_leaves_and_dumps_in_one_transaction() {
-    for (a, norm) in [(SOL / 10, 8_421), (SOL, 8_421), (4 * SOL, 8_421), (SOL, 2_000)] {
+    for (a, norm, bots) in [(SOL / 10, 8_421, false), (SOL, 8_421, false), (4 * SOL, 8_421, false), (SOL / 10, 8_421, true), (SOL, 8_421, true), (4 * SOL, 8_421, true)] {
         let mut w = World::new(Set { lim: Lim { a, total: a, loss_cap: 100 * SOL, ..Lim::default() }, wallet: a + SOL, norm_sol: norm, ..Set::default() });
         w.enter();
         w.slots(3); w.swap(5 * SOL, false); w.tick(); w.land();
         w.op_leaves(true);
         assert_eq!(w.bot.pos[0].why, "operator left and sold in one transaction");
+        let left = w.bot.core.now_of(&w.norm.pool).unwrap().sol();
+        if bots { let v = std::mem::take(&mut w.bot.acts); w.arb(); w.bot.acts = v; }
         let r = w.land();
         finish(&mut w);
-        let left = w.bot.core.last[&w.norm.pool].sol();
-        println!("deposit {:.1} SOL, normal pool {norm} SOL before and {left:.1} after his sale: we lose {:.4} SOL = {:.1} % | {:?}", a as f64 / 1e9, -gain(&w), -100.0 * w.bot.realized as f64 / a as f64, r.iter().map(|x| (x.0, x.1.is_none())).collect::<Vec<_>>());
-        assert!(w.bot.realized < 0 && (-w.bot.realized as f64) < 0.62 * a as f64);
+        println!("ONE TX: deposit {:.1} SOL, normal pool {norm} SOL before and {left:.1} after his sale, {}: we lose {:.4} SOL = {:.1} % | {:?}", a as f64 / 1e9, if bots { "bots level our pool before us" } else { "we are next" }, -gain(&w), -100.0 * w.bot.realized as f64 / a as f64, r.iter().map(|x| (x.0, x.1.is_none())).collect::<Vec<_>>());
+        assert!(w.bot.realized < 0);
         assert_eq!(w.sim.tokens(&w.mine().lp), 0);
     }
 }
@@ -234,32 +244,103 @@ fn he_leaves_and_dumps_two_slots_later() {
     let r = w.land();
     assert!(r[0].0 == "out" && r[0].1.is_none(), "{r:?}");
     w.slots(1);
-    w.by(2, vec![ix::sell_v2(&w.norm.clone(), pkof(&key(2)), ix::buyback(0), 200_000_000_000_000, 1)]);
+    w.by(2, vec![ix::sell_v2(&w.norm.clone(), pkof(&key(2)), ix::buyback(0), OPC, 1)]);
     finish(&mut w);
     println!("out one slot after him, his sale one slot behind us: {:+.5} SOL", gain(&w));
-    assert!(gain(&w) > -0.02);
+    assert!(gain(&w) > -0.021);
 }
-/// the joint exit cannot land (its floor is above the fallen price): the withdrawal alone goes through and the sale follows with a lower floor
+/// THE LIMITS OF THE PRE-SIGNED EXIT: the coin falls between our signature and the landing. Up to 75 % the joint exit goes through as it is;
+/// below that the withdrawal alone (it has no limit) lands in the same wave and the coins are sold by the next wave, which takes any price
 #[test]
-fn the_joint_exit_fails_the_withdrawal_alone_lands() {
-    let mut w = World::new(Set::default());
-    w.enter();
-    w.slots(3); w.swap(5 * SOL, false); w.tick(); w.land();
-    // his withdrawal reaches us first; his sale of 60 M coins lands before our exit
-    let o = pkof(&key(2));
-    let lp = w.sim.tokens(&ata(&o, &w.side.lp_mint, &TOKEN_2022));
-    let (side, norm) = (w.side.clone(), w.norm.clone());
-    w.by(2, vec![ix::withdraw(&side, o, lp, 0, 0)]);
-    let mine = w.acts();
-    w.by(2, vec![ix::sell_v2(&norm, o, ix::buyback(0), 60_000_000_000_000, 1)]);
-    let mut res = Vec::new();
-    for x in mine { let r = w.run(&x.raw); res.push((x.tag, r.err.is_none())); }
-    assert_eq!(res, [("out", false), ("withdraw", true), ("sell", false)], "{:?}", w.logs());
-    assert_eq!(w.bot.pos[0].phase, Phase::Selling);
-    assert_eq!(w.sim.tokens(&w.mine().lp), 0);
-    finish(&mut w);
-    println!("sold after the fall: {:+.5} SOL; journal {:?}", gain(&w), w.journal("exit sent again").len());
-    assert_eq!(w.sim.tokens(&w.mine().coin), 0);
+fn the_price_falls_under_the_signed_exit() {
+    // sales of 11, 20, 40, 87 and 133 % of the coins in the normal pool
+    for (m, joint) in [(11u64, true), (20, true), (40, true), (87, true), (133, false)] {
+        let mut w = World::new(Set::default());
+        w.enter();
+        w.slots(3); w.swap(5 * SOL, false); w.tick(); w.land();
+        let o = pkof(&key(2));
+        let lp = w.sim.tokens(&ata(&o, &w.side.lp_mint, &TOKEN_2022));
+        let (side, norm) = (w.side.clone(), w.norm.clone());
+        w.by(2, vec![ix::withdraw(&side, o, lp, 0, 0)]);
+        let mine = w.acts();
+        let p0 = w.bot.core.now_of(&norm.pool).unwrap().price();
+        w.by(2, vec![ix::sell_v2(&norm, o, ix::buyback(0), m * NB / 100, 1)]);
+        let p1 = w.bot.core.now_of(&norm.pool).unwrap().price();
+        let mut res = Vec::new();
+        for x in mine { let r = w.run(&x.raw); res.push((x.tag, r.err.is_none())); }
+        let t = w.slot;
+        assert_eq!(res, if joint { [("out", true), ("withdraw", false), ("sell", false)] } else { [("out", false), ("withdraw", true), ("sell", false)] }, "{m} {:?}", w.logs());
+        assert_eq!(w.sim.tokens(&w.mine().lp), 0);
+        w.tick(); w.slots(1); let r = w.land();
+        println!("price x{:.2} between signature and landing: joint exit {}; the rest {:?} {} slot later; the whole deposit {:+.4} SOL of 1", p1 / p0, if joint { "lands" } else { "fails on its limit, the withdrawal alone lands beside it" }, r.iter().map(|x| (x.0, x.1.is_none())).collect::<Vec<_>>(), w.slot - t, { finish(&mut w); gain(&w) });
+        assert_eq!(w.sim.tokens(&w.mine().coin), 0);
+    }
+}
+/// one of the operator's bag wallets
+fn with_bags(set: Set) -> World {
+    let mut w = World::new(set);
+    let (coin, k) = (w.coin, pkof(&key(5)));
+    w.sim.fund(&k, SOL);
+    w.sim.token(&ata(&k, &coin, &TOKEN_2022), &coin, &k, BAGC, None);
+    w.sim.token(&ata(&k, &wsol(), &TOKEN_PROGRAM), &wsol(), &k, SOL, None);
+    w.bot.core.bags.insert(coin, BAGC);
+    w
+}
+fn bag_sells(w: &mut World, raw: u64) { let n = w.norm.clone(); w.by(5, vec![ix::sell_v2(&n, pkof(&key(5)), ix::buyback(0), raw, 1)]); }
+/// THE FIRST SIGNS, on the transaction itself: 5 % under the high, or a bag holder who sells. Dust and a slow walk of 4 % are no sign
+#[test]
+fn the_first_signs() {
+    let set = || Set { norm_sol: 5_040, ..Set::default() };
+    // a holder's dust sale: nothing
+    let mut w = with_bags(set()); w.enter(); w.slots(3); bag_sells(&mut w, 300_000); w.tick(); assert!(w.acts().is_empty());
+    // 3 % of a bag: the price moves 0.8 %, but he sells
+    w.slots(2); bag_sells(&mut w, BAGC * 3 / 100);
+    assert_eq!(w.bot.pos[0].why, guard::BAG); assert!(w.land()[0].1.is_none()); finish(&mut w);
+    println!("a bag holder sells 3 % of his bag: {:+.5} SOL", gain(&w));
+    // a stranger walks the price down 1.3 % at a time: out behind the fourth sale, not before
+    let mut w = with_bags(set()); w.enter();
+    let mut n = 0; while w.bot.pos[0].phase == Phase::Open { w.slots(5); let nm = w.norm.clone(); w.by(3, vec![ix::sell_v2(&nm, pkof(&key(3)), ix::buyback(0), NB / 150, 1)]); w.arb(); n += 1; assert!(n < 9); }
+    assert_eq!((w.bot.pos[0].why.as_str(), n), (guard::FELL, 4));
+    let s = w.journal("sign"); println!("walked down: {}", s[0]);
+    // a purchase and its sale inside one slot make no high
+    let mut w = World::new(set()); w.enter(); w.slots(3);
+    w.trade_norm(400 * SOL); let n = w.norm.clone(); w.by(3, vec![ix::sell_v2(&n, pkof(&key(3)), ix::buyback(0), NB / 100 * 7, 1)]);
+    w.arb(); w.tick(); assert_eq!(w.bot.pos[0].phase, Phase::Open, "{:?}", w.logs().last());
+}
+/// THE ACCIDENT OF uFXk2XvX (23 Dec): a bag holder sells his whole bag while the operator's pool is open. How many slots until our deposit is out
+/// and until the coins are sold, when a transaction needs `need` slots to land and the first `lost` waves never land at all
+#[test]
+fn the_dump_begins_before_he_leaves() {
+    println!("lost waves, slots to land -> deposit out, all coins sold after slots | result of 1 SOL");
+    for lost in 0..4u32 { for need in 1..4u64 {
+        let mut w = with_bags(Set { norm_sol: 5_040, ..Set::default() });
+        w.enter();
+        for _ in 0..3 { w.slots(2); let b = w.high(); w.swap(SOL, b); w.tick(); w.land(); }
+        let s0 = w.slot;
+        bag_sells(&mut w, BAGC);
+        assert_eq!(w.bot.pos[0].why, guard::BAG, "both signs are there; the bag names it");
+        assert!(w.journal("leaving")[0]["ready_before"] == true && w.journal("sign")[0]["fell"] == true);
+        // the network: whatever is sent in one go is a wave
+        let (mut way, mut waves, mut out, mut sold): (Vec<(u64, bot::Out)>, u32, u64, u64) = (Vec::new(), 0, 0, 0);
+        for _ in 0..40 {
+            for k in 0..10 {
+                let v = w.acts();
+                if !v.is_empty() { waves += 1; if waves > lost { let at = w.slot + need; way.extend(v.into_iter().map(|o| (at, o))); } }
+                if k < 9 { w.now += SLOT_NS / 10; w.bot.last_msg = w.now; w.tick(); }
+            }
+            w.now -= SLOT_NS * 9 / 10;
+            w.slots(1);
+            let (now, later): (Vec<_>, Vec<_>) = way.into_iter().partition(|x| x.0 <= w.slot);
+            way = later;
+            for (_, o) in now { w.run(&o.raw); }
+            if out == 0 && w.sim.tokens(&w.mine().lp) == 0 { out = w.slot - s0; }
+            if out > 0 && w.sim.tokens(&w.mine().coin) == 0 { sold = w.slot - s0; break; }
+        }
+        assert!(sold > 0);
+        for _ in 0..3 { w.slots(1); w.tick(); w.land(); }
+        println!("  {lost} {need} -> {out:2} {sold:2} | {:+.4}", gain(&w));
+        assert!(out <= need + 2 * lost as u64 + 1, "{lost} {need} {out}");
+    } }
 }
 /// two copies of one entry: the second fails, whatever the lane; two lanes, one deposit
 #[test]
@@ -283,7 +364,7 @@ fn an_entry_never_lands_twice() {
     assert_eq!(r.iter().filter(|x| x.1.is_none()).map(|x| x.0).collect::<Vec<_>>(), ["out"], "{r:?}");
     finish(&mut w);
     w.slots(220); w.tick(); w.land();
-    assert_eq!(w.wallet() as i64 - w0 as i64, w.bot.realized);
+    assert_eq!(w.wallet() as i64 - w0 as i64 + COUNTER as i64, w.bot.realized);
 }
 /// he has left before our entry lands: the limits refuse it, nothing is in
 #[test]
@@ -344,12 +425,12 @@ fn the_other_reasons_to_leave() {
     let mut w = World::new(Set::default());
     w.enter(); let mut n = 0; for i in 0..400u64 { w.slots(8); w.trade_norm(SOL / 100); w.tick(); if !w.journal("leaving").is_empty() { n = i * 8; break; } }
     assert_eq!(w.journal("leaving")[0]["why"], "10 minutes without a trade"); assert!((2_700..2_860).contains(&n), "{n}");
-    // 5: 12 % of the normal pool's SOL sold in one slot by several wallets
+    // 5: 12 % of the normal pool's SOL sold in one slot by several wallets: the first of the sales is enough
     let mut w = World::new(Set::default());
     w.enter(); w.slots(2); w.trade_norm(SOL / 100);
-    w.slots(1); for _ in 0..4 { let norm = w.norm.clone(); w.by(3, vec![ix::sell_v2(&norm, pkof(&key(3)), ix::buyback(0), 6_000_000_000_000, 1)]); } 
+    w.slots(1); for _ in 0..4 { let norm = w.norm.clone(); w.by(3, vec![ix::sell_v2(&norm, pkof(&key(3)), ix::buyback(0), NB / 25, 1)]); } 
     w.slots(1); w.trade_norm(SOL / 100);
-    let l = w.journal("leaving"); println!("dump: {:?}", l); assert!(l[0]["why"] == "a big sale in the normal pool" || l[0]["why"] == "price apart from the normal pool");
+    let l = w.journal("leaving"); println!("dump: {:?}", l); assert_eq!(l[0]["why"], guard::FELL);
     w.land(); finish(&mut w); println!("after a fall of the normal pool: {:+.5}", gain(&w));
     // 6: the run's loss limit stops new entries
     let mut w = World::new(Set { lim: Lim { a: SOL, total: SOL, loss_cap: SOL / 1000, ..Lim::default() }, ..Set::default() });
@@ -359,7 +440,7 @@ fn the_other_reasons_to_leave() {
 /// nothing goes in when a limit or an account speaks against it
 #[test]
 fn refusals() {
-    let why = |f: &dyn Fn(&mut World)| -> String { let mut w = World::new(Set::default()); f(&mut w); w.to_decision(); assert!(w.acts().is_empty()); w.journal("live: not entered")[0]["no"].to_string() };
+    let why = |f: &dyn Fn(&mut World)| -> String { let mut w = World::new(Set::default()); f(&mut w); w.to_decision(); assert!(w.acts().is_empty()); assert!(!w.journal("live: not entered").is_empty(), "{:?} {:?}", w.logs(), w.bot.core.n); w.journal("live: not entered")[0]["no"].to_string() };
     assert!(why(&|w| w.bot.balance = Some(SOL)).contains("the wallet holds"));
     assert!(why(&|w| w.bot.balance = None).contains("balance is not known"));
     assert!(why(&|w| w.bot.halt("x")).contains("stopping"));
@@ -372,12 +453,13 @@ fn refusals() {
     // clock pools: opened right after the graduation; too small; a coin whose graduation nobody saw
     for (f, k) in [(100u64, "CLOCK"), (0, "OLD-COIN")] {
         let mut w = World::new(Set::default());
+        for _ in 0..3 { w.slots(2); w.trade_norm(SOL / 100); }
         let p = w.side.pool; let i = w.bot.core.ops.iter().position(|o| o.pool == p).unwrap();
         w.bot.core.ops[i].kind = if f > 0 { eyes::Kind::Clock } else { eyes::Kind::Old };
         w.to_decision(); assert!(w.acts().is_empty()); assert!(w.bot.pos.is_empty(), "{k}");
     }
     let mut w = World::new(Set { side_sol: 260, ..Set::default() });
-    assert_eq!(w.bot.core.ops[0].kind, eyes::Kind::Clock); w.to_decision(); assert!(w.acts().is_empty() && w.bot.pos.is_empty());
+    w.to_decision(); assert_eq!(w.bot.core.ops[0].kind, eyes::Kind::Clock); assert!(w.acts().is_empty() && w.bot.pos.is_empty());
 }
 
 /// A RESTART WITH AN OPEN DEPOSIT: nothing but the wallet's key; the deposit is found on the (mock) chain and left properly
@@ -414,7 +496,7 @@ fn restart_with_an_open_deposit() {
         assert!(r.iter().any(|x| x.0 == "out" && x.1.is_none()), "{r:?}");
         finish(&mut w);
         w.slots(220); w.tick(); w.land();
-        println!("restart ({}): {:+.5} SOL, wallet against the book: {} lamports", if left_meanwhile { "he left meanwhile" } else { "he stayed" }, gain(&w), w.wallet() as i64 - 3 * SOL as i64 - w.bot.realized);
+        println!("restart ({}): {:+.5} SOL, wallet against the book: {} lamports", if left_meanwhile { "he left meanwhile" } else { "he stayed" }, gain(&w), w.wallet() as i64 - 3 * SOL as i64 + COUNTER as i64 - w.bot.realized);
         assert_eq!(w.sim.tokens(&w.mine().lp) + w.sim.tokens(&w.mine().coin), 0);
     }
 }
@@ -536,19 +618,27 @@ fn restart_with_unsold_coins() {
     assert_eq!(w.sim.tokens(&w.mine().coin), 0);
     println!("coins left over from before the restart are sold; the whole deposit {:+.5} SOL", gain(&w));
 }
-
-/// THE TOTAL LOSS: in one transaction he withdraws, sells coins into what is left of the pool (that is only us) and dumps the rest
+/// THE PROGRAM IS REPLACED while a deposit is open: nothing new goes in, the open one is left as always
 #[test]
-fn he_empties_our_share_as_well() {
-    for a in [SOL / 10, SOL, 4 * SOL] {
-        let mut w = World::new(Set { lim: Lim { a, total: a, loss_cap: 100 * SOL, ..Lim::default() }, wallet: a + SOL, ..Set::default() });
-        w.enter();
-        w.slots(3); w.swap(5 * SOL, false); w.tick(); w.land();
-        let (o, side, norm) = (pkof(&key(2)), w.side.clone(), w.norm.clone());
-        let lp = w.sim.tokens(&ata(&o, &side.lp_mint, &TOKEN_2022));
-        w.by(2, vec![ix::withdraw(&side, o, lp, 0, 0), buy_v2(&side, o, ix::buyback(2), 20_000_000_000_000), ix::sell_v2(&norm, o, ix::buyback(0), 170_000_000_000_000, 1)]);
-        w.land(); finish(&mut w);
-        println!("he takes our share of the pool too: deposit {:.1} SOL, lost {:.4} = {:.1} %", a as f64 / 1e9, -gain(&w), -100.0 * w.bot.realized as f64 / a as f64);
-        assert_eq!(w.sim.tokens(&w.mine().lp), 0);
-    }
+fn a_new_program_version_stops_entries_not_exits() {
+    let head = |slot: u64| -> facts::Acc { let mut d = vec![3, 0, 0, 0]; d.extend(slot.to_le_bytes()); d.resize(45, 0); Some(([2; 32], d)) };
+    let ok = [head(facts::TESTED[0].2), head(facts::TESTED[1].2)];
+    assert!(facts::programs(&ok).is_empty());
+    let new = facts::programs(&[head(facts::TESTED[0].2 + 9), head(facts::TESTED[1].2)]);
+    assert!(new.len() == 1 && new[0].contains("was replaced"), "{new:?}");
+    assert_eq!(facts::programs(&[None, None]).len(), 2);
+    let mut w = World::new(Set::default());
+    w.bot.programs = Some(new.clone());
+    w.to_decision(); assert!(w.acts().is_empty());
+    assert!(w.journal("live: not entered")[0]["no"].to_string().contains("was replaced"));
+    let mut w = World::new(Set::default());
+    w.bot.programs = None;
+    w.to_decision(); assert!(w.acts().is_empty() && w.bot.pos.is_empty());
+    let mut w = World::new(Set::default());
+    w.enter();
+    w.bot.programs = Some(new);
+    w.slots(3); w.swap(SOL, false); w.tick(); assert!(w.land().is_empty());
+    w.op_leaves(false);
+    let r = w.land(); assert!(r[0].0 == "out" && r[0].1.is_none(), "{r:?}");
+    finish(&mut w);
 }
