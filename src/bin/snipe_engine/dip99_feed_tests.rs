@@ -557,3 +557,49 @@ async fn dip99_the_watch_writes_its_records() {
     assert!((1_500..1_560).contains(&v[0]["silent_ms"].as_u64().unwrap()) && (5_000..5_060).contains(&v[2]["dur_ms"].as_u64().unwrap()));
     assert_eq!(v.last().unwrap()["ev"], "exec_merge");
 }
+
+/// THE CONFIG: the lines of BUILD.md in the run's own config format. The backup on: the gate and the watch exist; off (today): neither, also with
+/// the second shred location on; P32, GD and the gate all take the first executed stream as the main one
+#[test]
+fn dip99_config_lines() {
+    let today = r#"
+[[feed]]
+name = "kaldera"
+kind = "yellowstone-deshred"
+url = "https://kaldera-amsterdam.constant-k.com:8443"
+token_env = "KALDERA_TOKEN"
+token_header = "x-token"
+account_include = ["6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"]
+
+[[feed]]
+name = "kaldera-tx"
+kind = "yellowstone-tx"
+url = "https://kaldera-amsterdam.constant-k.com:8443"
+token_env = "KALDERA_TOKEN"
+token_header = "x-token"
+account_include = ["6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"]
+
+[[feed]]
+name    = "erpc-grpc-ams"
+enabled = ENABLED
+kind    = "yellowstone-tx"
+url     = "https://grpc-ams1.erpc.global"
+account_include = ["6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"]
+"#;
+    let fra = r#"
+[[feed]]
+name = "kaldera-fra"
+enabled = true
+kind = "yellowstone-deshred"
+url = "https://kaldera-frankfurt.constant-k.com:8443"
+token_env = "KALDERA_TOKEN"
+token_header = "x-token"
+account_include = ["6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"]
+"#;
+    for (backup, second) in [(false, false), (false, true), (true, false), (true, true)] {
+        let f: crate::Probe = toml::from_str(&format!("{}{}", today.replace("ENABLED", if backup { "true" } else { "false" }), if second { fra } else { "" })).unwrap();
+        let ex: Vec<(u16, String)> = f.feeds.iter().filter(|f| f.enabled).enumerate().filter(|(_, f)| f.kind == arbx::config::FeedKind::YellowstoneTx).map(|(i, f)| (i as u16, f.name.clone())).collect();
+        assert_eq!((ExecMerge::new(ex.clone(), USER).is_some(), arbx::feeds::watch::Watch::new(&f.feeds, 1).is_some()), (backup, backup));
+        assert_eq!(ex[0], (1, "kaldera-tx".to_string()));
+    }
+}
