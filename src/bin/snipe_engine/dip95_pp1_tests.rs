@@ -46,11 +46,12 @@ fn dip95_pp1_keys() {
     assert_eq!((d.grace_ms, d.stale_ms, d.gap_slots, d.size, d.limit, d.k, d.exit, d.split()), (60, 2000, 21, 490_000_000, 0.12, 10, 5, 6));
     assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.to_vec(), "every key has its value in the state");
     let c = parse(r#"{"pp1": "log", "pp1_list": " /a ", "pp1_model": "/b", "pp1_max_age_h": 30, "pp1_min5": 0.002, "pp1_thr": 0.0003, "pp1_min_open": 60, "pp1_need_launch": false, "pp1_ours": ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA"],
-        "pp1_feed": "f", "pp1_grace_ms": 10, "pp1_stale_ms": 900, "pp1_gap_slots": 5, "pp1_size": 0.2, "pp1_limit": 0.1, "pp1_k": 4, "pp1_exit_slots": 3, "pp1_split": 9, "pp1_xlog": false}"#).unwrap();
+        "pp1_feed": "f", "pp1_include": ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA"], "pp1_grace_ms": 10, "pp1_stale_ms": 900, "pp1_gap_slots": 5, "pp1_size": 0.2, "pp1_limit": 0.1, "pp1_k": 4, "pp1_exit_slots": 3, "pp1_split": 9, "pp1_xlog": false}"#).unwrap();
     assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Log), "{:?}", c.errs);
     let k = &c.k;
     assert_eq!((k.list.as_str(), k.model.as_str(), k.age_h, k.min5, k.thr, k.min_open, k.need_launch, k.ours.len(), k.feed.as_deref()), ("/a", "/b", 30.0, 0.002, Some(0.0003), 60 * S, false, 1, Some("f")));
     assert_eq!((k.grace_ms, k.stale_ms, k.gap_slots, k.size, k.limit, k.k, k.exit, k.split(), k.xlog), (10, 900, 5, 200_000_000, 0.1, 4, 3, 9, false));
+    assert_eq!(k.include, k.ours);
     // refused: the value in force stays, the rest is taken; a misspelled key is refused aloud
     let cur = c.k.clone();
     for (j, key) in [(r#""pp1": "on""#, "pp1"), (r#""pp1_size": 1.5"#, "pp1_size"), (r#""pp1_k": 0"#, "pp1_k"), (r#""pp1_limit": -1"#, "pp1_limit"), (r#""pp1_model_sha256": "abc""#, "pp1_model_sha256"), (r#""pp1_ours": ["x"]"#, "pp1_ours"), (r#""pp1_sise": 1"#, "pp1_sise"),
@@ -88,11 +89,13 @@ fn dip95_pp1_modes_hold_and_changes() {
     let r = recs(&rx);
     let ch = r.iter().find(|r| r["ok"] == true).unwrap();
     assert!(p.pp1.mode == M3::Log && ch["dip95"]["pp1_size"] == 0.2 && ch["was"]["dip95"]["pp1_size"] == 0.49, "{ch}");
-    p.pp1_apply(parse(r#"{"pp1": "log"}"#), "t");
-    recs(&rx);
-    p.pp1.mode = M3::Off; // as if it were off: the switch to live says why it stays at log
+    let no = |r: &[serde_json::Value]| r.iter().filter(|r| r["err"] == "no live path in this build" && r["ok"] == false).count();
+    assert_eq!(no(&r), 1, "log -> live: refused aloud, never ignored");
+    p.pp1_apply(parse(r#"{"pp1": "live", "pp1_size": 0.3}"#), "t");
+    assert_eq!(no(&recs(&rx)), 0, "the file still says live: said once");
+    p.pp1_apply(parse(r#"{"pp1": "off"}"#), "t"); recs(&rx);
     p.pp1_apply(parse(r#"{"pp1": "live"}"#), "t");
-    assert!(recs(&rx).iter().any(|r| r["err"] == "no live path in this build") && p.pp1.mode == M3::Log);
+    assert!(no(&recs(&rx)) == 1 && p.pp1.mode == M3::Log, "off -> live: refused again, log");
     p.pp1_apply(ctl_parse(br#"{"pp1": "log", "pp1_k": 99}"#, &p.pp1.k.clone(), S), "t");
     assert!(p.pp1.ctl_errors == 1 && p.pp1.k.k == 10);
     assert!(p.pp1_fs().unwrap()["pp1"] == "log");
@@ -245,6 +248,30 @@ fn dip95_pp1_fails_closed() {
     assert!(a.len() > n0 && a[n0]["lo"].as_u64().unwrap() > S0 + 45 + 21 && k.k.n.not_used["gap"] > 10, "{:?}", a[n0]);
 }
 
+/// a SHORT break loses tries without ever being silent for pp1_stale_ms: a new connection and a full queue are gaps too: the open window ends
+/// ("gap"), the ON slots of the next pp1_gap_slots are not used; a tx delivered twice counts once
+#[test]
+fn dip95_pp1_short_breaks_are_gaps() {
+    let l = list_file("gap", 3600);
+    for what in ["connection", "drop"] {
+        let mut k = K::new(&format!(r#", "pp1_list": "{l}""#));
+        let step = |k: &mut K, s: u64| { k.buy(s, 0, w(60), S / 2); k.tx(s, 5, w(1), false, vec![]); k.tx(s, 6, w(2), false, vec![]); k.tx(s, 6, w(2), false, vec![]); k.go(s, 200); };
+        for s in S0 + 1..S0 + 30 { step(&mut k, s); }
+        let (n0, e0) = (k.ev("pp1_arm").len(), k.ev("pp1_window_end").len());
+        assert!(n0 >= 4 && k.k.n.not_used.is_empty() && !k.k.runs.open.is_empty());
+        if what == "drop" { k.k.sh.drop.fetch_add(3, Ordering::Relaxed); } else { k.k.broke(); }
+        for s in S0 + 30..S0 + 70 { step(&mut k, s); }
+        let j = k.k.json(k.now);
+        assert!(!k.k.is_stale && j["feed"]["silences"].as_u64() == Some(0), "{what}: never silent");
+        assert_eq!(k.ev("pp1_window_end")[e0]["why"], "gap", "{what}");
+        let a = k.ev("pp1_arm");
+        let next = a[n0]["lo"].as_u64().unwrap();
+        assert!((S0 + 29 + 21..=S0 + 30 + 21 + 1).contains(&next), "{what}: the next window opens at {}", next - S0);
+        assert!(k.k.n.not_used["gap"] >= 19, "{what}: {:?}", k.k.n.not_used);
+        assert!(j["twice"].as_u64().unwrap() >= 60 && j["listed"].as_u64().unwrap() <= 2 * 69, "{what}: {j}");
+    }
+}
+
 /// NOTHING WAITS: the arm's threads stuck (nobody reads its queues), both queues full: the tap of 200,000 txs only counts what it dropped;
 /// and with the arm off nothing is done
 #[test]
@@ -294,11 +321,11 @@ fn dip95_pp1_threads() {
     p.pp1_exec(&ex);
     std::thread::sleep(Duration::from_millis(300));
     let mut st = st0();
-    f.send((tx(S0, 0, now_ns(), w(50), true, vec![synth::create(&P, &M, &arbx::gd::WSOL, st.base, st.quote)], vec![M]), None)).unwrap();
+    f.send(Some((tx(S0, 0, now_ns(), w(50), true, vec![synth::create(&P, &M, &arbx::gd::WSOL, st.base, st.quote)], vec![M]), None))).unwrap();
     for s in S0 + 1..S0 + 20 {
         let (e, s2) = synth::buy(&P, &w(60), S, 0, &st); st = s2;
-        f.send((tx(s, 0, now_ns(), w(60), true, vec![e], vec![M]), None)).unwrap();
-        for x in [1u8, 2] { f.send((tx(s, 5 + x as u32, now_ns(), w(x), false, vec![], vec![M]), None)).unwrap(); }
+        f.send(Some((tx(s, 0, now_ns(), w(60), true, vec![e], vec![M]), None))).unwrap();
+        for x in [1u8, 2] { f.send(Some((tx(s, 5 + x as u32, now_ns(), w(x), false, vec![], vec![M]), None))).unwrap(); }
         std::thread::sleep(Duration::from_millis(12));
     }
     std::thread::sleep(Duration::from_millis(200));

@@ -15,6 +15,9 @@ use std::time::Instant;
 
 const OURS: [&str; 3] = ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA", "EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x", "G27GWaRgSQ8z2VbHDyPxCNaoM4zdXCnJGEC9vV9vc1Pn"];
 
+/// this thread's CPU time: the work itself, not the waits of a shared, loaded machine
+fn cpu_ns() -> u64 { let mut t = libc::timespec { tv_sec: 0, tv_nsec: 0 }; unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }; t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64 }
+
 fn main() -> anyhow::Result<()> {
     let av: Vec<String> = std::env::args().collect();
     let arg = |k: &str| av.iter().position(|x| x == k).and_then(|i| av.get(i + 1)).cloned();
@@ -66,11 +69,11 @@ fn main() -> anyhow::Result<()> {
         if core.closed == 0 { dec.clear(); core.close_to(to, &list, Some(&model), &mut dec); return Ok(()); }
         while core.closed < to {
             dec.clear();
-            let t = Instant::now();
+            let t = cpu_ns();
             let s = core.closed + 1;
             core.close_to(s, &list, Some(&model), &mut dec);
             let done = runs.slot(s + 2, &dec, max_win);
-            if !dec.is_empty() { h_slot.push(t.elapsed().as_nanos().min(u32::MAX as u128) as u32); }
+            if !dec.is_empty() { h_slot.push((cpu_ns() - t).min(u32::MAX as u64) as u32); }
             for d in &dec {
                 w_rows += 1;
                 if d.on { n_on += 1; }
@@ -97,9 +100,9 @@ fn main() -> anyhow::Result<()> {
             for m in &r.launches { core.on_launch(m); }
             for m in &r.curve { core.on_curve(m, 1); }
             cov.note(&r, &core, &list);
-            let t = Instant::now();
+            let t = cpu_ns();
             core.on_tx(r.tx, &list);
-            if st.lines % 8 == 0 { h_tx.push(t.elapsed().as_nanos().min(u32::MAX as u128) as u32); }
+            if st.lines % 8 == 0 { h_tx.push((cpu_ns() - t).min(u32::MAX as u64) as u32); }
         }
         if i % 20 == 0 { eprintln!("  file {i} slot {cur} pools {} cands {} on {} | {:.0} s", core.pools.len(), core.n.cands, core.n.on, t0.elapsed().as_secs_f64()); }
     }
@@ -110,7 +113,7 @@ fn main() -> anyhow::Result<()> {
     let q = |v: &mut Vec<u32>, p: f64| -> f64 { if v.is_empty() { return 0.0; } v.sort_unstable(); v[((v.len() - 1) as f64 * p) as usize] as f64 / 1e3 };
     let mem = std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l.split_whitespace().nth(1).unwrap_or("0").to_string())).unwrap_or_default();
     println!("files {} lines {} bad {} | launches {} pools {} | {:?}", st.files, st.lines, st.bad, core.n_launches(), core.pools.len(), core.n);
-    println!("rows {w_rows} on {n_on} windows {n_win} | per tx us p50 {:.2} p99 {:.2} max {:.0} | per slot end (with candidates) us p50 {:.1} p99 {:.1} max {:.0} | {:.0} s, peak {} kB", q(&mut h_tx, 0.5), q(&mut h_tx, 0.99), q(&mut h_tx, 1.0),
+    println!("rows {w_rows} on {n_on} windows {n_win} | CPU time per tx us p50 {:.2} p99 {:.2} max {:.0} | per slot end (with candidates) us p50 {:.1} p99 {:.1} max {:.0} | {:.0} s, peak {} kB", q(&mut h_tx, 0.5), q(&mut h_tx, 0.99), q(&mut h_tx, 1.0),
         q(&mut h_slot, 0.5), q(&mut h_slot, 0.99), q(&mut h_slot, 1.0), t0.elapsed().as_secs_f64(), mem);
     ex.print();
     cov.print();

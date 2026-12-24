@@ -13,13 +13,14 @@
 // THE CLOCK: slot x is closed when the stream has shown a tx of a later slot for pp1_grace_ms, at the latest when the engine's slot clock
 // reaches x + 2; closing x decides slot x + 2 (what the study armed from "the end of slot s - 2").
 // FAIL CLOSED: no decision without the model (its sha256 must be the frozen one's), without a list younger than pp1_max_age_h (its age
-// counts from the last second of tape it was made from), for pp1_gap_slots after a silent / broken stream, or for a token whose launch
+// counts from the last second of tape it was made from), for pp1_gap_slots after a silent stream, a new connection or a dropped tx, or for a token whose launch
 // this run did not see.
 //
 // KEYS (the ledger control file; no "pp1" key = the engine without it byte for byte): "pp1" off | log ("live" is refused in this build) ·
 // pp1_list /root/dip/pp1_list.json · pp1_model /root/dip/pp1_model.json · pp1_model_sha256 (absent = the frozen P32 export) · pp1_max_age_h 36
 // · pp1_min5 0.0015 · pp1_thr (absent = the model file's) · pp1_min_open 50 SOL · pp1_need_launch true · pp1_ours [wallets whose tries never
-// count] · pp1_feed (a yellowstone-tx [[feed]]'s name; absent = the first one) · pp1_grace_ms 60 · pp1_stale_ms 2000 · pp1_gap_slots 21 ·
+// count] · pp1_feed (a yellowstone-tx [[feed]]'s name; absent = the first one) · pp1_include [more accounts whose txs the stream carries:
+// a rival's program whose tries do not name PumpSwap] · pp1_grace_ms 60 · pp1_stale_ms 2000 · pp1_gap_slots 21 ·
 // pp1_size 0.49 · pp1_limit 0.12 (price drop) · pp1_k 10 (tries a slot) · pp1_exit_slots 5 · pp1_split (absent = pp1_exit_slots + 1: a longer
 // run of ON slots is cut into windows of this many slots, each can fill once) · pp1_xlog true (the 32 inputs in the window's record).
 // RECORDS: pp1_feed, pp1_file (list / model), pp1_pool (a pool is followed), pp1_arm (a window opens), pp1_window_end (its end: the common
@@ -33,7 +34,7 @@ use std::collections::BTreeMap;
 
 pub const K_MODE: &str = "pp1";
 pub const NAME: &str = "POOL";
-pub const KEYS: [&str; 19] = ["pp1_list", "pp1_model", "pp1_model_sha256", "pp1_max_age_h", "pp1_min5", "pp1_thr", "pp1_min_open", "pp1_need_launch", "pp1_ours", "pp1_feed", "pp1_grace_ms", "pp1_stale_ms",
+pub const KEYS: [&str; 20] = ["pp1_list", "pp1_model", "pp1_model_sha256", "pp1_max_age_h", "pp1_min5", "pp1_thr", "pp1_min_open", "pp1_need_launch", "pp1_ours", "pp1_feed", "pp1_include", "pp1_grace_ms", "pp1_stale_ms",
     "pp1_gap_slots", "pp1_size", "pp1_limit", "pp1_k", "pp1_exit_slots", "pp1_split", "pp1_xlog"];
 /// the frozen P32 model as ops/pp1/pp1_model_export.py wrote it (rm_s.pkl 7ee85e35...)
 pub const MODEL_SHA256: &str = "63ae3cf57e76d5032cc5917cab9089cd625ce7824b999052fa9ddfb91c5f3ae4";
@@ -51,13 +52,13 @@ pub static PP1_FEEDS: std::sync::OnceLock<Vec<arbx::config::Feed>> = std::sync::
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys {
-    pub list: String, pub model: String, pub sha: String, pub age_h: f64, pub min5: f64, pub thr: Option<f64>, pub min_open: u64, pub need_launch: bool, pub ours: Vec<Pk>, pub feed: Option<String>,
+    pub list: String, pub model: String, pub sha: String, pub age_h: f64, pub min5: f64, pub thr: Option<f64>, pub min_open: u64, pub need_launch: bool, pub ours: Vec<Pk>, pub feed: Option<String>, pub include: Vec<Pk>,
     pub grace_ms: u64, pub stale_ms: u64, pub gap_slots: u64, pub size: u64, pub limit: f64, pub k: u64, pub exit: u64, pub split: Option<u64>, pub xlog: bool,
 }
 impl Default for Keys {
     fn default() -> Keys {
         Keys { list: "/root/dip/pp1_list.json".into(), model: "/root/dip/pp1_model.json".into(), sha: MODEL_SHA256.into(), age_h: 36.0, min5: 0.0015, thr: None, min_open: 50_000_000_000, need_launch: true,
-            ours: OURS.iter().map(|s| arbx::tx::pk(s)).collect(), feed: None, grace_ms: 60, stale_ms: 2_000, gap_slots: 21, size: 490_000_000, limit: 0.12, k: 10, exit: 5, split: None, xlog: true }
+            ours: OURS.iter().map(|s| arbx::tx::pk(s)).collect(), feed: None, include: Vec::new(), grace_ms: 60, stale_ms: 2_000, gap_slots: 21, size: 490_000_000, limit: 0.12, k: 10, exit: 5, split: None, xlog: true }
     }
 }
 fn sol_j(l: u64) -> serde_json::Value { serde_json::json!(l as f64 / 1e9) }
@@ -70,7 +71,7 @@ impl Keys {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         vec![("pp1_list", self.list.clone().into()), ("pp1_model", self.model.clone().into()), ("pp1_model_sha256", self.sha.clone().into()), ("pp1_max_age_h", self.age_h.into()), ("pp1_min5", self.min5.into()),
             ("pp1_thr", self.thr.into()), ("pp1_min_open", sol_j(self.min_open)), ("pp1_need_launch", self.need_launch.into()), ("pp1_ours", serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())),
-            ("pp1_feed", self.feed.clone().into()), ("pp1_grace_ms", self.grace_ms.into()), ("pp1_stale_ms", self.stale_ms.into()), ("pp1_gap_slots", self.gap_slots.into()), ("pp1_size", sol_j(self.size)),
+            ("pp1_feed", self.feed.clone().into()), ("pp1_include", serde_json::json!(self.include.iter().map(b58).collect::<Vec<_>>())), ("pp1_grace_ms", self.grace_ms.into()), ("pp1_stale_ms", self.stale_ms.into()), ("pp1_gap_slots", self.gap_slots.into()), ("pp1_size", sol_j(self.size)),
             ("pp1_limit", self.limit.into()), ("pp1_k", self.k.into()), ("pp1_exit_slots", self.exit.into()), ("pp1_split", self.split.into()), ("pp1_xlog", self.xlog.into())]
     }
 }
@@ -79,6 +80,10 @@ fn flt(x: &serde_json::Value, lo: f64, hi: f64) -> Result<f64, String> { x.as_f6
 fn lam(x: &serde_json::Value, lo: f64, hi: f64) -> Result<u64, String> { flt(x, lo, hi).map(|v| (v * 1e9).round() as u64).map_err(|_| format!("SOL {lo}..{hi}")) }
 fn txt(x: &serde_json::Value) -> Result<String, String> { x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "a text".into()) }
 fn yes(x: &serde_json::Value) -> Result<bool, String> { x.as_bool().ok_or_else(|| "true | false".into()) }
+fn addrs(x: &serde_json::Value) -> Result<Vec<Pk>, String> {
+    const W: &str = "a list of up to 32 base58 addresses";
+    x.as_array().filter(|a| a.len() <= 32).ok_or(W)?.iter().map(|s| s.as_str().and_then(|s| bs58::decode(s.trim()).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok()).ok_or_else(|| W.to_string())).collect()
+}
 /// one key into `k` (Err: refused, `k` unchanged)
 fn set_key(k: &mut Keys, key: &str, x: &serde_json::Value, cap: u64) -> Result<(), String> {
     match key {
@@ -90,11 +95,9 @@ fn set_key(k: &mut Keys, key: &str, x: &serde_json::Value, cap: u64) -> Result<(
         "pp1_thr" => k.thr = Some(flt(x, -1.0, 1.0)?),
         "pp1_min_open" => k.min_open = lam(x, 1.0, 10_000.0)?,
         "pp1_need_launch" => k.need_launch = yes(x)?,
-        "pp1_ours" => {
-            const W: &str = "a list of up to 32 base58 wallets";
-            k.ours = x.as_array().filter(|a| a.len() <= 32).ok_or(W)?.iter().map(|s| s.as_str().and_then(|s| bs58::decode(s.trim()).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok()).ok_or_else(|| W.to_string())).collect::<Result<_, _>>()?;
-        }
+        "pp1_ours" => k.ours = addrs(x)?,
         "pp1_feed" => k.feed = Some(txt(x)?),
+        "pp1_include" => k.include = addrs(x)?,
         "pp1_grace_ms" => k.grace_ms = int(x, 0, 1_000)?,
         "pp1_stale_ms" => k.stale_ms = int(x, 200, 60_000)?,
         "pp1_gap_slots" => k.gap_slots = int(x, 0, 10_000)?,
@@ -113,7 +116,7 @@ fn keep_key(d: &mut Keys, src: &Keys, key: &str) {
     let s = src.clone();
     match key {
         "pp1_list" => d.list = s.list, "pp1_model" => d.model = s.model, "pp1_model_sha256" => d.sha = s.sha, "pp1_max_age_h" => d.age_h = s.age_h, "pp1_min5" => d.min5 = s.min5, "pp1_thr" => d.thr = s.thr,
-        "pp1_min_open" => d.min_open = s.min_open, "pp1_need_launch" => d.need_launch = s.need_launch, "pp1_ours" => d.ours = s.ours, "pp1_feed" => d.feed = s.feed, "pp1_grace_ms" => d.grace_ms = s.grace_ms,
+        "pp1_min_open" => d.min_open = s.min_open, "pp1_need_launch" => d.need_launch = s.need_launch, "pp1_ours" => d.ours = s.ours, "pp1_feed" => d.feed = s.feed, "pp1_include" => d.include = s.include, "pp1_grace_ms" => d.grace_ms = s.grace_ms,
         "pp1_stale_ms" => d.stale_ms = s.stale_ms, "pp1_gap_slots" => d.gap_slots = s.gap_slots, "pp1_size" => d.size = s.size, "pp1_limit" => d.limit = s.limit, "pp1_k" => d.k = s.k, "pp1_exit_slots" => d.exit = s.exit,
         "pp1_split" => d.split = s.split, "pp1_xlog" => d.xlog = s.xlog, _ => {}
     }
@@ -139,10 +142,12 @@ pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, Str
 // ---------------------------------------------------------------------------------------------------------------- the threads' shared part
 #[derive(Default)]
 pub struct FeedSh {
-    pub stop: AtomicBool, pub rx: AtomicU64, pub drop: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>,
+    pub rx: AtomicU64, pub drop: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>,
     /// the main loop's launches / curve trades not handed over (the queue was full or the core thread is gone)
     pub tap_drop: AtomicU64,
 }
+/// the stream's queue: a transaction with the provider's lag, or None = a new connection begins (what came between is lost: a gap)
+pub type FeedMsg = Option<(PTx, Option<i64>)>;
 pub enum CIn { Curve(Vec<Pk>, Vec<Pk>), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
 
 /// a file the core thread loads (the list, the model): re-read on its mtime
@@ -151,13 +156,13 @@ struct F { path: String, mt: Option<std::time::SystemTime>, err: Option<String> 
 impl F { fn changed(&mut self, path: &str) -> bool { let mt = std::fs::metadata(path).and_then(|m| m.modified()).ok(); if self.path == path && self.mt == mt && (mt.is_some() || self.err.is_some()) { return false; } self.path = path.into(); self.mt = mt; true } }
 
 #[derive(Clone, Debug, Default)]
-pub struct Cnt { pub forced: u64, pub windows: u64, pub ends: BTreeMap<&'static str, u64>, pub not_used: BTreeMap<&'static str, u64>, pub on: u64, pub stale: u64, pub after2: u64, pub pool_msgs: u64 }
+pub struct Cnt { pub forced: u64, pub windows: u64, pub ends: BTreeMap<&'static str, u64>, pub not_used: BTreeMap<&'static str, u64>, pub on: u64, pub stale: u64, pub breaks: u64, pub after2: u64, pub pool_msgs: u64 }
 
 /// THE CORE THREAD's state (its tests drive it without a thread)
 pub struct Ker {
     pub core: Core, pub runs: Runs, pub k: Keys, user: Pk, pub list: List, pub list_ok: bool, pub model: Option<Model>, f_list: F, f_model: F, files_at: u64,
     /// the newest slot the stream has shown, when it first showed each slot; our slot clock and when it reached each slot
-    pub seen: u64, t_seen: BTreeMap<u64, u64>, pub clock: u64, t_clock: BTreeMap<u64, u64>, pub last_rx: u64, pub gap_until: u64, pub is_stale: bool,
+    pub seen: u64, t_seen: BTreeMap<u64, u64>, pub clock: u64, t_clock: BTreeMap<u64, u64>, pub last_rx: u64, pub gap_until: u64, pub is_stale: bool, broken: bool, drops: u64,
     cw: u64, ids: FxHashMap<u32, u64>, npools: usize,
     pub n: Cnt, us_tx: Ring, us_slot: Ring, lag_slot: Ring, lag_feed: Ring, lead: Ring, pend: Vec<(u64, u64)>, dec: Vec<Dec>,
     out: crossbeam_channel::Sender<Out>, pub sh: Arc<FeedSh>, last_status: u64,
@@ -168,7 +173,7 @@ impl Ker {
         let mut core = Core::new(k.core(&user));
         core.keep_trades = true;
         Ker { core, runs: Runs::default(), k, user, list: List::default(), list_ok: false, model: None, f_list: F::default(), f_model: F::default(), files_at: 0, seen: 0, t_seen: BTreeMap::new(), clock: 0, t_clock: BTreeMap::new(),
-            last_rx: 0, gap_until: 0, is_stale: false, cw: 0, ids: FxHashMap::default(), npools: 0, n: Cnt::default(), us_tx: Ring::default(), us_slot: Ring::default(), lag_slot: Ring::default(), lag_feed: Ring::default(),
+            last_rx: 0, gap_until: 0, is_stale: false, broken: false, drops: 0, cw: 0, ids: FxHashMap::default(), npools: 0, n: Cnt::default(), us_tx: Ring::default(), us_slot: Ring::default(), lag_slot: Ring::default(), lag_feed: Ring::default(),
             lead: Ring::default(), pend: Vec::new(), dec: Vec::new(), out, sh, last_status: 0 }
     }
     fn rec(&self, mut v: serde_json::Value, now: u64) { v["t"] = now.into(); let _ = self.out.send(Out::Rec(v)); }
@@ -224,10 +229,13 @@ impl Ker {
 
     /// the main loop's tap: launches, curve trades
     pub fn curve(&mut self, launches: &[Pk], trades: &[Pk]) { for m in launches { self.core.on_launch(m); } for m in trades { self.core.on_curve(m, 1); } }
+    /// a new connection: what the stream carried since the last tx is lost. No decision until pp1_gap_slots after its first tx
+    pub fn broke(&mut self) { self.broken = true; self.n.breaks += 1; }
     /// one transaction of the stream
     pub fn feed(&mut self, x: PTx, lag: Option<i64>, now: u64) {
         let t0 = Instant::now();
         self.last_rx = now;
+        if self.broken { self.broken = false; self.gap_until = self.gap_until.max(x.slot + self.k.gap_slots); }
         if x.slot > self.seen { self.seen = x.slot; self.t_seen.insert(x.slot, now); while self.t_seen.len() > 64 { self.t_seen.pop_first(); } }
         // when it came, against our slot clock: ms after the slot after its own began (negative: before); how many came after the slot they decide began
         if self.clock >= x.slot + 2 { self.n.after2 += 1; }
@@ -252,6 +260,9 @@ impl Ker {
             self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "silent", "ms": (now - self.last_rx) / 1_000_000, "slot": self.seen}), now);
             self.line(format!("  PP1 FEED: silent for {} ms: no decision until it runs again + {} slots", (now - self.last_rx) / 1_000_000, self.k.gap_slots));
         } else if !stale && self.is_stale { self.is_stale = false; self.gap_until = self.gap_until.max(self.seen + self.k.gap_slots); }
+        // a full queue lost transactions: a gap too
+        let d = self.sh.drop.load(Ordering::Relaxed);
+        if d != self.drops { self.drops = d; self.gap_until = self.gap_until.max(self.seen + self.k.gap_slots); }
         loop {
             let x = if self.core.closed == 0 { if self.seen == 0 { break; } self.seen - 1 } else { self.core.closed + 1 };
             // a later slot shown for the grace time, or our clock already in the slot this one decides
@@ -274,11 +285,11 @@ impl Ker {
         let on = dec.iter().filter(|d| d.on).count() as u64;
         self.n.on += on;
         // fail closed: the decisions of these slots are not used
-        let why = if !self.list_ok { Some("list") } else if self.is_stale { Some("stale") } else if ca <= self.gap_until { Some("gap") } else { None };
+        let why = if !self.list_ok { Some("list") } else if self.is_stale { Some("stale") } else if self.broken || ca <= self.gap_until { Some("gap") } else { None };
         if let Some(w) = why { if on > 0 { *self.n.not_used.entry(w).or_default() += on; } dec.clear(); }
         let opened: Vec<u32> = dec.iter().filter(|d| d.on && !self.runs.open.iter().any(|r| r.pool == d.pool && r.hi + 1 == ca && ca - r.lo < self.k.split())).map(|d| d.pool).collect();
         let done = self.runs.slot(ca, &dec, self.k.split());
-        for r in done { self.end_rec(r, "off", now); }
+        for r in done { self.end_rec(r, why.unwrap_or("off"), now); }
         for p in opened { self.arm_rec(p, now); }
         self.new_pools(now);
         self.dec = dec;
@@ -337,10 +348,10 @@ impl Ker {
         let pc = |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) };
         serde_json::json!({"name": NAME, "pools": self.core.pools.len(), "launches": self.core.n_launches(), "slots": c.slots, "tx": c.tx, "trades": c.trades, "tries": c.tries, "tries_failed": c.tries_failed, "listed": c.listed,
             "cands": c.cands, "on": self.n.on, "windows": self.n.windows, "open": self.runs.open.len(), "ends": self.n.ends, "not_used": self.n.not_used, "chain_breaks": c.breaks, "unlaunched": c.unlaunched, "small": c.small, "second": c.second,
-            "bad_events": c.bad_ev, "late": {"tx": c.late_tx, "trades": c.late_trades, "listed": c.late_listed, "after_decision_slot": self.n.after2, "forced_slots": self.n.forced},
+            "bad_events": c.bad_ev, "twice": c.dup, "late": {"tx": c.late_tx, "trades": c.late_trades, "listed": c.late_listed, "after_decision_slot": self.n.after2, "forced_slots": self.n.forced},
             "list": {"ok": self.list_ok, "run": self.list.run, "wallets": self.list.main.len(), "age_h": if self.list.run.is_empty() { None } else { Some((self.age_h(now) * 100.0).round() / 100.0) }, "err": self.f_list.err},
             "model": {"ok": self.model.is_some(), "sha": self.model.as_ref().map(|m| m.sha256[..12].to_string()), "err": self.f_model.err},
-            "feed": {"rx": sh.rx.load(o), "drop": sh.drop.load(o), "conns": sh.conns.load(o), "errs": sh.errs.load(o), "last_err": sh.last_err.lock().unwrap_or_else(|e| e.into_inner()).clone(), "silent": self.is_stale, "silences": self.n.stale,
+            "feed": {"rx": sh.rx.load(o), "drop": sh.drop.load(o), "conns": sh.conns.load(o), "errs": sh.errs.load(o), "last_err": sh.last_err.lock().unwrap_or_else(|e| e.into_inner()).clone(), "silent": self.is_stale, "silences": self.n.stale, "new_connections": self.n.breaks,
                 "tap_drop": sh.tap_drop.load(o), "slot": self.seen, "closed": self.core.closed, "clock": self.clock, "buffered": self.core.buffered()},
             "ms": {"after_slot_end": pc(&self.lag_slot), "provider_lag": pc(&self.lag_feed), "before_decided_slot": pc(&self.lead)},
             "speed_us": {"tx": pc(&self.us_tx), "slot": pc(&self.us_slot)}, "paper_msgs": self.n.pool_msgs})
@@ -359,13 +370,13 @@ impl Ker {
 }
 
 /// THE CORE THREAD
-fn core_thread(mut k: Ker, feed: crossbeam_channel::Receiver<(PTx, Option<i64>)>, ctl: crossbeam_channel::Receiver<CIn>, slot: Arc<Shared>) {
+fn core_thread(mut k: Ker, feed: crossbeam_channel::Receiver<FeedMsg>, ctl: crossbeam_channel::Receiver<CIn>, slot: Arc<Shared>) {
     let idle = Duration::from_millis(4);
     let mut last_tick = Instant::now();
     k.tick(now_ns(), slot.cur_slot());
     loop {
         crossbeam_channel::select! {
-            recv(feed) -> m => if let Ok((x, lag)) = m { k.feed(x, lag, now_ns()); } else { std::thread::sleep(idle); },
+            recv(feed) -> m => match m { Ok(Some((x, lag))) => k.feed(x, lag, now_ns()), Ok(None) => k.broke(), Err(_) => std::thread::sleep(idle) },
             recv(ctl) -> m => match m {
                 Ok(CIn::Curve(l, t)) => k.curve(&l, &t),
                 Ok(CIn::Set(x)) => k.set(*x),
@@ -379,22 +390,24 @@ fn core_thread(mut k: Ker, feed: crossbeam_channel::Receiver<(PTx, Option<i64>)>
 }
 
 /// THE FEED THREAD: its own connection, reconnecting until told to stop
-fn feed_thread(f: arbx::config::Feed, sh: Arc<FeedSh>, tx: crossbeam_channel::Sender<(PTx, Option<i64>)>) {
+fn feed_thread(f: arbx::config::Feed, include: Vec<String>, stop: Arc<AtomicBool>, sh: Arc<FeedSh>, tx: crossbeam_channel::Sender<FeedMsg>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let url = f.url.clone().unwrap_or_default();
     let token = f.token().ok().flatten();
     let err = |e: String| { sh.errs.fetch_add(1, Ordering::Relaxed); *sh.last_err.lock().unwrap_or_else(|x| x.into_inner()) = redact(&e).chars().take(200).collect(); };
-    while !sh.stop.load(Ordering::SeqCst) {
+    while !stop.load(Ordering::SeqCst) {
         sh.conns.fetch_add(1, Ordering::Relaxed);
-        let r = rt.block_on(arbx::feeds::grpc::pool::pool_once(&url, token.as_deref(), f.token_header.as_deref(), vec![b58(&arbx::gd::PUMPSWAP)], &mut |x, lag| {
-            if sh.stop.load(Ordering::Relaxed) { return false; }
+        // in the queue's own order: everything before it came from the old connection (this thread may wait, nothing else does)
+        while tx.send_timeout(None, Duration::from_millis(200)).is_err() { if stop.load(Ordering::SeqCst) { return; } }
+        let r = rt.block_on(arbx::feeds::grpc::pool::pool_once(&url, token.as_deref(), f.token_header.as_deref(), include.clone(), &mut |x, lag| {
+            if stop.load(Ordering::Relaxed) { return false; }
             sh.rx.fetch_add(1, Ordering::Relaxed);
             sh.last_rx.store(x.t, Ordering::Relaxed);
-            if tx.try_send((x, lag)).is_err() { sh.drop.fetch_add(1, Ordering::Relaxed); }
+            if tx.try_send(Some((x, lag))).is_err() { sh.drop.fetch_add(1, Ordering::Relaxed); }
             true
         }));
         if let Err(e) = r { err(format!("{e:#}")); }
-        if sh.stop.load(Ordering::SeqCst) { break; }
+        if stop.load(Ordering::SeqCst) { break; }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
@@ -402,18 +415,19 @@ fn feed_thread(f: arbx::config::Feed, sh: Arc<FeedSh>, tx: crossbeam_channel::Se
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Pp1 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
-    pub used: bool, first_done: bool, pub mode: M3, pub held: bool, pub k: Keys,
+    pub used: bool, first_done: bool, pub mode: M3, pub held: bool, live_said: bool, pub k: Keys,
     /// the core thread's control queue: Some = the arm runs (on_exec's one branch)
     pub tap: Option<crossbeam_channel::Sender<CIn>>, pub sh: Arc<FeedSh>, core_h: Option<std::thread::JoinHandle<()>>, dead: bool,
-    /// tests: the stream's side of the queue (no feed thread then)
-    pub feed_tx: Option<crossbeam_channel::Sender<(PTx, Option<i64>)>>, pub no_threads: bool,
+    /// the feed thread's stop flag; the stream's side of the queue (kept: a changed feed gets a new thread, the core thread keeps its pools)
+    feed_stop: Option<Arc<AtomicBool>>,
+    pub feed_tx: Option<crossbeam_channel::Sender<FeedMsg>>, pub no_threads: bool,
     pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring,
     /// tests: the queues' other ends, read by nobody (threads that hang)
     #[cfg(test)]
-    pub parked: Option<(crossbeam_channel::Receiver<(PTx, Option<i64>)>, crossbeam_channel::Receiver<CIn>)>,
+    pub parked: Option<(crossbeam_channel::Receiver<FeedMsg>, crossbeam_channel::Receiver<CIn>)>,
 }
 impl Default for Pp1 {
-    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), #[cfg(test)] parked: None } }
+    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, live_said: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_stop: None, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), #[cfg(test)] parked: None } }
 }
 
 impl PsLive {
@@ -458,19 +472,21 @@ impl PsLive {
         if want == M3::Live {
             if first { self.pp1.held = true; }
             want = M3::Log;
-            if c.mode == Kv::Val(M3::Live) && self.pp1.mode != M3::Log || first {
+            // said once for as long as the file says "live", never silently ignored
+            if !std::mem::replace(&mut self.pp1.live_said, true) {
                 self.pp1_out(false, serde_json::json!({"key": K_MODE, "err": if first { "held" } else { "no live path in this build" }, "kept": "log", "path": path}),
                     format!("  PRESEND LIVE LEDGER MODES dip95: \"{K_MODE}\" \"live\" {}: log", if first { "is HELD (present at the first read)" } else { "REFUSED (this build has no live path)" }));
             }
-        } else { self.pp1.held = false; }
+        } else { self.pp1.held = false; self.pp1.live_said = false; }
         self.pp1.mode = want;
         let ch_k = self.pp1.k != c.k;
-        let feed_was = self.pp1.k.feed.clone();
+        let feed_was = (self.pp1.k.feed.clone(), self.pp1.k.include.clone());
         self.pp1.k = c.k;
         if want == M3::Off { self.pp1_threads_stop(); } else if self.pp1.tap.is_none() { self.pp1_threads_start(); }
         else if ch_k {
-            if feed_was != self.pp1.k.feed { self.pp1_threads_stop(); self.pp1_threads_start(); }
-            else if let Some(t) = self.pp1.tap.as_ref() { let _ = t.try_send(CIn::Set(Box::new(self.pp1.k.clone()))); }
+            if let Some(t) = self.pp1.tap.as_ref() { let _ = t.try_send(CIn::Set(Box::new(self.pp1.k.clone()))); }
+            // another stream: a new feed thread into the same queue; the silence between them is a gap like any other (no decision, pp1_gap_slots)
+            if feed_was != (self.pp1.k.feed.clone(), self.pp1.k.include.clone()) { self.pp1_feed_stop(); self.pp1_feed_start(); }
         }
         let now_s = self.pp1_state();
         if now_s != was {
@@ -491,7 +507,7 @@ impl PsLive {
     }
     fn pp1_threads_start(&mut self) {
         let sh = Arc::new(FeedSh::default());
-        let (ftx, frx) = crossbeam_channel::bounded::<(PTx, Option<i64>)>(Q_FEED);
+        let (ftx, frx) = crossbeam_channel::bounded::<FeedMsg>(Q_FEED);
         let (ctx, crx) = crossbeam_channel::bounded::<CIn>(Q_TAP);
         let ker = Ker::new(self.pp1.k.clone(), self.user, self.out.clone(), sh.clone());
         self.pp1.sh = sh.clone(); self.pp1.dead = false;
@@ -502,22 +518,31 @@ impl PsLive {
             Ok(h) => { self.pp1.core_h = Some(h); self.pp1.tap = Some(ctx); }
             Err(e) => { self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "no core thread", "err": e.to_string(), "t": now_ns()})); return; }
         }
+        self.pp1.feed_tx = Some(ftx);
+        self.pp1_feed_start();
+    }
+    fn pp1_feed_stop(&mut self) { if let Some(s) = self.pp1.feed_stop.take() { s.store(true, Ordering::SeqCst); } }
+    fn pp1_feed_start(&mut self) {
+        if self.pp1.core_h.is_none() { return; }
+        let Some(ftx) = self.pp1.feed_tx.clone() else { return };
         let want = self.pp1.k.feed.clone();
         let f = PP1_FEEDS.get().and_then(|v| match &want { Some(n) => v.iter().find(|f| f.name == *n).cloned(), None => v.first().cloned() });
         let Some(f) = f else {
-            self.pp1.feed_tx = Some(ftx);
             self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "none", "err": "no such yellowstone-tx feed in the run's config: the arm sees no pool", "want": want, "t": now_ns()}));
             self.line(format!("  PP1 FEED: NONE ({}): the arm sees no pool", want.map_or("no yellowstone-tx [[feed]] in the run's config".into(), |n| format!("no yellowstone-tx [[feed]] named {n}"))));
             return;
         };
-        let name = f.name.clone();
-        let ok = std::thread::Builder::new().name("pp1-feed".into()).spawn(move || feed_thread(f, sh, ftx)).is_ok();
-        self.rec(serde_json::json!({"ev": "pp1_feed", "ok": ok, "what": "started", "feed": name, "include": "PumpSwap", "failed": true, "t": now_ns()}));
+        let (name, sh, stop) = (f.name.clone(), self.pp1.sh.clone(), Arc::new(AtomicBool::new(false)));
+        self.pp1.feed_stop = Some(stop.clone());
+        let include: Vec<String> = std::iter::once(&arbx::gd::PUMPSWAP as &Pk).chain(self.pp1.k.include.iter()).map(b58).collect();
+        let more = include.len() - 1;
+        let ok = std::thread::Builder::new().name("pp1-feed".into()).spawn(move || feed_thread(f, include, stop, sh, ftx)).is_ok();
+        self.rec(serde_json::json!({"ev": "pp1_feed", "ok": ok, "what": "started", "feed": name, "include": "PumpSwap", "include_more": more, "failed": true, "t": now_ns()}));
         self.line(format!("  PP1 FEED: its own PumpSwap stream on {name}'s endpoint {} (failed and do-nothing txs included)", if ok { "started" } else { "FAILED TO START" }));
     }
     fn pp1_threads_stop(&mut self) {
         let Some(t) = self.pp1.tap.take() else { return };
-        self.pp1.sh.stop.store(true, Ordering::SeqCst);
+        self.pp1_feed_stop();
         // never waits: the core ends by itself on the Stop, or when the queue's sender goes
         let _ = t.try_send(CIn::Stop);
         self.pp1.feed_tx = None; self.pp1.core_h = None;
@@ -536,7 +561,7 @@ impl PsLive {
     pub(super) fn pp1_tick(&mut self) {
         self.pp1_ctl_check(false);
         if !self.pp1.dead && self.pp1.core_h.as_ref().is_some_and(|h| h.is_finished()) {
-            self.pp1.dead = true; self.pp1.tap = None; self.pp1.sh.stop.store(true, Ordering::SeqCst);
+            self.pp1.dead = true; self.pp1.tap = None; self.pp1_feed_stop();
             self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "core thread died", "t": now_ns()}));
             self.line("  PP1: its core thread DIED: the pool arm is off for this run (nothing else is touched)".into());
         }
@@ -550,7 +575,7 @@ impl PsLive {
             Some(t) if !self.pp1.no_threads => { let sent = t.send_timeout(CIn::Finish(tx), Duration::from_secs(1)).is_ok(); if sent { rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| serde_json::json!({"err": "no answer from the core thread"})) } else { serde_json::json!({"err": "the core thread takes nothing"}) } }
             _ => serde_json::json!({}),
         };
-        self.pp1.sh.stop.store(true, Ordering::SeqCst);
+        self.pp1_feed_stop();
         let p = self.pp1.us_tap.pct();
         j["mode"] = self.pp1.mode.s().into(); j["dead"] = self.pp1.dead.into(); j["ctl_changes"] = self.pp1.ctl_changes.into(); j["ctl_errors"] = self.pp1.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["keys"] = self.pp1_state();
         Some(j)

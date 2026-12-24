@@ -246,6 +246,8 @@ pub struct Dec { pub pool: u32, pub slot: u64, pub sum5: f64, pub x: [f32; NF], 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Counts {
     pub tx: u64, pub trades: u64, pub tries: u64, pub tries_failed: u64, pub listed: u64, pub creates: u64, pub pools: u64, pub small: u64, pub unlaunched: u64, pub second: u64, pub bad_ev: u64,
+    /// transactions delivered twice (taken once)
+    pub dup: u64,
     /// transactions that came after their slot was closed: trades on followed pools, listed tries
     pub late_tx: u64, pub late_trades: u64, pub late_listed: u64, pub slots: u64, pub cands: u64, pub on: u64, pub breaks: u64,
 }
@@ -289,7 +291,11 @@ impl Core {
             let next = self.buf.keys().next().copied().unwrap_or(u64::MAX);
             if self.active.is_empty() && next > self.closed + 1 { self.closed = slot.min(next - 1); if self.closed >= slot { break; } }
             let s = self.closed + 1;
-            if let Some(mut v) = self.buf.remove(&s) { v.sort_by_key(|x| x.idx); for x in &v { self.apply(x, list, false); } }
+            if let Some(mut v) = self.buf.remove(&s) {
+                v.sort_by_key(|x| x.idx);
+                // a tx delivered twice (a feed change, a provider's repeat): once
+                let n0 = v.len(); v.dedup_by(|a, b| a.idx == b.idx && a.sig == b.sig); self.n.dup += (n0 - v.len()) as u64;
+                for x in &v { self.apply(x, list, false); } }
             self.closed = s;
             self.n.slots += 1;
             if let Some(m) = model { self.decide(s + LAG_LO, m, out); }
