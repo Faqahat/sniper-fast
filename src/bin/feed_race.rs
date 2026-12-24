@@ -7,6 +7,9 @@
 //!   jito-entries         gRPC /shredstream.ShredstreamProxy/SubscribeEntries (ShredStream-proxy style, erpc)
 //!   yellowstone-deshred  gRPC /geyser.Geyser/SubscribeDeshred (Kaldera style), + slot statuses (first-shred-received)
 //!   yellowstone-tx       gRPC /geyser.Geyser/Subscribe, processed transactions (executed; later by design)
+//!   shreder-binary       gRPC /shreder_binary.ShrederBinaryService/SubscribeBinaryTransactions (preconf = true: the
+//!                        Preconfs source; false: transactions rebuilt from shreds); payload = wire bytes
+//!   shreder-decoded      gRPC /shredstream.ShrederService/SubscribeTransactions (structured transactions)
 //!   udp-shreds           raw shreds pushed to a local UDP port (bind = "0.0.0.0:PORT"), kernel SO_TIMESTAMPNS times
 //!   udp-multicast        raw shreds on a multicast group (group, port, interface; DoubleZero Edge), kernel times
 //!
@@ -14,7 +17,9 @@
 //!   S feed t slot how                     first data of a slot seen by this feed (how = msg | shred | tx)
 //!   U feed t slot status created_at       yellowstone slot status update (3 = first shred received at the provider)
 //!   E feed t slot eidx hashes_cum ntx ticks_before   one entry (entries feeds), PoH position
-//!   X feed t slot sig16 create eidx created_at       one pump transaction (eidx '-' if unknown; created_at 0 if none)
+//!   X feed t slot sig16 create eidx created_at mask signer16   one transaction (eidx '-' if unknown; created_at 0 if
+//!                                         none; mask: 1 pump.fun in the static keys, 2 only by lookup table, 4 / 8 the
+//!                                         same for PumpSwap, 16 the update was marked preconf)
 //!   R feed t slot sig16 create t_kernel_pkt t_batch t_start t_decoded   udp receive path (creates + 1/N txs)
 //!   H feed t key=value ...                health every 30 s (msgs, txs, reconnects, errors, last error class)
 //! Each feed task reconnects forever with backoff (1 s .. 10 s); a silent feed (FEED_IDLE_MS, default 15 s) is
@@ -33,12 +38,16 @@ use std::time::Duration;
 use tonic::codec::ProstCodec;
 
 static PUMP: LazyLock<Pk> = LazyLock::new(|| arbx::tx::pk("6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P"));
+static AMM: LazyLock<Pk> = LazyLock::new(|| arbx::tx::pk("pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"));
+/// top-level `amm = true`: PumpSwap transactions are logged too (feeds must include that program in account_include)
+static WITH_AMM: AtomicBool = AtomicBool::new(false);
 static MINT_AUTH: LazyLock<Pk> = LazyLock::new(|| arbx::tx::pk("TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"));
 static STOP: AtomicBool = AtomicBool::new(false);
 
 #[derive(serde::Deserialize)]
 struct Cfg {
     #[serde(default)] env_file: Option<String>,
+    #[serde(default)] amm: bool,
     #[serde(default)] feed: Vec<FeedCfg>,
 }
 
@@ -56,6 +65,10 @@ struct FeedCfg {
     /// URL env var: the whole endpoint taken from the env (for endpoints that embed a key)
     url_env: Option<String>,
     #[serde(default)] account_include: Vec<String>,
+    /// shreder-binary: take the Preconfs source instead of the shred-rebuilt one
+    #[serde(default)] preconf: bool,
+    /// silence after which this feed is reconnected (default FEED_IDLE_MS); preconfs come only in connected leaders' slots
+    idle_ms: Option<u64>,
     /// udp-shreds: local bind address, e.g. "0.0.0.0:20000"
     bind: Option<String>,
     /// udp-multicast: group, port, interface (DoubleZero Edge: 233.84.178.x, 7733, doublezero1)
@@ -85,6 +98,18 @@ fn hex16(sig: &[u8]) -> String { sig.iter().take(8).map(|b| format!("{b:02x}")).
 fn is_pump(tx: &Tx) -> bool {
     tx.keys.iter().any(|k| *k == *PUMP || *k == *MINT_AUTH)
         || tx.loaded.as_ref().is_some_and(|(w, r)| w.iter().chain(r.iter()).any(|k| *k == *PUMP))
+}
+fn mask(tx: &Tx) -> u8 {
+    let st = |p: &Pk| tx.keys.iter().any(|k| k == p);
+    let lo = |p: &Pk| tx.loaded.as_ref().is_some_and(|(w, r)| w.iter().chain(r.iter()).any(|k| k == p));
+    (st(&PUMP) as u8) | ((lo(&PUMP) as u8) << 1) | ((st(&AMM) as u8) << 2) | ((lo(&AMM) as u8) << 3)
+}
+fn keep(tx: &Tx) -> bool { is_pump(tx) || (WITH_AMM.load(Ordering::Relaxed) && mask(tx) & 12 != 0) }
+/// one X line
+fn x_line(name: &str, t: u64, slot: u64, tx: &Tx, eidx: Option<u32>, created: u64, preconf: bool) -> String {
+    let e = eidx.map(|e| e.to_string()).unwrap_or_else(|| "-".into());
+    let signer = tx.keys.first().map(|k| hex16(&k[..])).unwrap_or_default();
+    format!("X\t{name}\t{t}\t{slot}\t{}\t{}\t{e}\t{created}\t{}\t{signer}", hex16(&tx.sig), is_create(tx) as u8, mask(tx) | ((preconf as u8) << 4))
 }
 fn is_create(tx: &Tx) -> bool {
     tx.keys.iter().any(|k| *k == *MINT_AUTH) || tx.loaded.as_ref().is_some_and(|(w, r)| w.iter().chain(r.iter()).any(|k| *k == *MINT_AUTH))
@@ -122,9 +147,9 @@ fn handle_entries(name: &str, slot: u64, buf: &[u8], t: u64, st: &mut EntriesSta
     }
     for r in txs.iter().filter(|r| !r.is_vote) {
         let Some((tx, _)) = parse_wire(&buf[r.start..r.end]) else { continue };
-        if !is_pump(&tx) { continue; }
+        if !keep(&tx) { continue; }
         h.txs.fetch_add(1, Ordering::Relaxed);
-        let _ = out.try_send(format!("X\t{name}\t{t}\t{slot}\t{}\t{}\t{}\t0", hex16(&r.sig), is_create(&tx) as u8, base + r.entry));
+        let _ = out.try_send(x_line(name, t, slot, &tx, Some(base + r.entry), 0, false));
     }
 }
 
@@ -180,13 +205,14 @@ async fn entries_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &
     }
 }
 
-/// bidi Yellowstone call: send `first`, ping every 10 s, hand each update to `on_msg`
-async fn bidi<Req, Resp>(grpc: &mut tonic::client::Grpc<tonic::transport::Channel>, path: &'static str, first: Req, ping: Req,
-    tok: Option<&str>, header: Option<&str>, mut on_msg: impl FnMut(Resp)) -> Result<()>
+/// bidi call: send `first`, ping every 10 s if the service has pings (else only hold the request side open: a second
+/// request could replace the filter), hand each update to `on_msg`
+async fn bidi<Req, Resp>(grpc: &mut tonic::client::Grpc<tonic::transport::Channel>, path: &'static str, first: Req, ping: Option<Req>,
+    tok: Option<&str>, header: Option<&str>, idle: Duration, mut on_msg: impl FnMut(Resp)) -> Result<()>
 where Req: prost::Message + Clone + Default + Send + 'static, Resp: prost::Message + Default + Send + 'static {
     let (tx, rx) = tokio::sync::mpsc::channel::<Req>(16);
     tx.send(first).await.ok();
-    let pinger = tokio::spawn(async move { loop { tokio::time::sleep(Duration::from_secs(10)).await; if tx.send(ping.clone()).await.is_err() { break; } } });
+    let pinger = tokio::spawn(async move { let Some(ping) = ping else { std::future::pending::<()>().await; drop(tx); return; }; loop { tokio::time::sleep(Duration::from_secs(10)).await; if tx.send(ping.clone()).await.is_err() { break; } } });
     let mut req = tonic::Request::new(tokio_stream::wrappers::ReceiverStream::new(rx));
     add_token(&mut req, tok, header)?;
     let codec: ProstCodec<Req, Resp> = ProstCodec::default();
@@ -194,7 +220,7 @@ where Req: prost::Message + Clone + Default + Send + 'static, Resp: prost::Messa
         let mut st = grpc.streaming(req, http::uri::PathAndQuery::from_static(path), codec).await?.into_inner();
         loop {
             if STOP.load(Ordering::Relaxed) { return Ok(()); }
-            let m = match tokio::time::timeout(idle(), st.message()).await { Ok(r) => r?, Err(_) => bail!("silent for {:?}", idle()) };
+            let m = match tokio::time::timeout(idle, st.message()).await { Ok(r) => r?, Err(_) => bail!("silent for {idle:?}") };
             let Some(m) = m else { bail!("stream ended") };
             on_msg(m);
         }
@@ -214,9 +240,9 @@ fn on_tx(name: &str, t: u64, created: u64, slot: u64, sig: &[u8], is_vote: bool,
     seen: &mut Seen, out: &Out, h: &Health) {
     if seen.first(slot) { let _ = out.try_send(format!("S\t{name}\t{t}\t{slot}\ttx")); }
     let Some(tx) = tx_from_pb(sig, is_vote, pb, lw, lr) else { return };
-    if tx.is_vote || !is_pump(&tx) { return; }
+    if tx.is_vote || !keep(&tx) { return; }
     h.txs.fetch_add(1, Ordering::Relaxed);
-    let _ = out.try_send(format!("X\t{name}\t{t}\t{slot}\t{}\t{}\t-\t{created}", hex16(sig), is_create(&tx) as u8));
+    let _ = out.try_send(x_line(name, t, slot, &tx, None, created, false));
 }
 
 async fn deshred_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &Health) -> Result<()> {
@@ -226,7 +252,7 @@ async fn deshred_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &
     let ping = SubscribeDeshredRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     let mut seen = Seen::default();
     let name = f.name.clone();
-    bidi(&mut grpc, "/geyser.Geyser/SubscribeDeshred", first, ping, tok, f.token_header.as_deref(), |m: SubscribeUpdateDeshred| {
+    bidi(&mut grpc, "/geyser.Geyser/SubscribeDeshred", first, Some(ping), tok, f.token_header.as_deref(), idle(), |m: SubscribeUpdateDeshred| {
         let t = now_ns();
         h.msgs.fetch_add(1, Ordering::Relaxed);
         h.last_t.store(t, Ordering::Relaxed);
@@ -246,7 +272,7 @@ async fn ytx_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &Heal
     let ping = SubscribeRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     let mut seen = Seen::default();
     let name = f.name.clone();
-    bidi(&mut grpc, "/geyser.Geyser/Subscribe", first, ping, tok, f.token_header.as_deref(), |m: SubscribeUpdate| {
+    bidi(&mut grpc, "/geyser.Geyser/Subscribe", first, Some(ping), tok, f.token_header.as_deref(), idle(), |m: SubscribeUpdate| {
         let t = now_ns();
         h.msgs.fetch_add(1, Ordering::Relaxed);
         h.last_t.store(t, Ordering::Relaxed);
@@ -256,6 +282,100 @@ async fn ytx_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &Heal
         let Some(info) = u.transaction else { return };
         let Some(pb) = info.transaction.as_ref() else { return };
         on_tx(&name, t, created, u.slot, &info.signature, info.is_vote, pb, &[], &[], &mut seen, out, h);
+    }).await
+}
+
+// ---- Shreder (proto/shreder_preconf.proto and proto/shredstream.proto of shreder-rust-example) ----
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShFilter {
+    #[prost(string, repeated, tag = "3")] account_include: Vec<String>,
+    #[prost(string, repeated, tag = "4")] account_exclude: Vec<String>,
+    #[prost(string, repeated, tag = "6")] account_required: Vec<String>,
+    /// Binary service only; never set for the decoded service
+    #[prost(bool, tag = "7")] preconf: bool,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShReq { #[prost(map = "string, message", tag = "3")] transactions: HashMap<String, ShFilter> }
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShBinTx {
+    #[prost(bytes = "vec", repeated, tag = "1")] signatures: Vec<Vec<u8>>,
+    #[prost(bytes = "vec", tag = "3")] binary_transaction: Vec<u8>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShBinUpdate {
+    #[prost(message, optional, tag = "1")] transaction: Option<ShBinTx>,
+    #[prost(uint64, tag = "2")] slot: u64,
+    #[prost(bool, tag = "3")] preconf: bool,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShBinResp {
+    #[prost(string, repeated, tag = "1")] filters: Vec<String>,
+    #[prost(message, optional, tag = "4")] transaction: Option<ShBinUpdate>,
+    #[prost(message, optional, tag = "11")] created_at: Option<PbTimestamp>,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShDecUpdate {
+    #[prost(message, optional, tag = "1")] transaction: Option<PbTransaction>,
+    #[prost(uint64, tag = "2")] slot: u64,
+}
+#[derive(Clone, PartialEq, prost::Message)]
+struct ShDecResp {
+    #[prost(string, repeated, tag = "1")] filters: Vec<String>,
+    #[prost(message, optional, tag = "4")] transaction: Option<ShDecUpdate>,
+    #[prost(message, optional, tag = "11")] created_at: Option<PbTimestamp>,
+}
+const SH_BIN: &str = "/shreder_binary.ShrederBinaryService/SubscribeBinaryTransactions";
+const SH_DEC: &str = "/shredstream.ShrederService/SubscribeTransactions";
+
+async fn shreder_once(f: &FeedCfg, url: &str, tok: Option<&str>, out: &Out, h: &Health) -> Result<()> {
+    let mut grpc = grpc_client(url).await?;
+    let decoded = f.kind == "shreder-decoded";
+    let filt = ShFilter { account_include: include(f), preconf: f.preconf && !decoded, ..Default::default() };
+    let first = ShReq { transactions: HashMap::from([("race".to_string(), filt)]) };
+    let idle = f.idle_ms.map(Duration::from_millis).unwrap_or_else(idle);
+    let mut seen = Seen::default();
+    let name = f.name.clone();
+    let mut bad = 0u64;
+    let begin = |created: &Option<PbTimestamp>| {
+        let t = now_ns();
+        h.msgs.fetch_add(1, Ordering::Relaxed);
+        h.last_t.store(t, Ordering::Relaxed);
+        (t, created.as_ref().and_then(|c| c.ns()).unwrap_or(0))
+    };
+    if decoded {
+        return bidi(&mut grpc, SH_DEC, first, None, tok, f.token_header.as_deref(), idle, |m: ShDecResp| {
+            let (t, created) = begin(&m.created_at);
+            let Some(u) = m.transaction else { return };
+            let Some(pb) = u.transaction.as_ref() else { return };
+            let Some(sig) = pb.signatures.first() else { return };
+            if seen.first(u.slot) { let _ = out.try_send(format!("S\t{name}\t{t}\t{}\ttx", u.slot)); }
+            h.txs.fetch_add(1, Ordering::Relaxed);
+            let _ = out.try_send(match tx_from_pb(sig, false, pb, &[], &[]) {
+                Some(tx) => x_line(&name, t, u.slot, &tx, None, created, false),
+                None => format!("X\t{name}\t{t}\t{}\t{}\t0\t-\t{created}\t0\t-", u.slot, hex16(sig)),
+            });
+        }).await;
+    }
+    bidi(&mut grpc, SH_BIN, first, None, tok, f.token_header.as_deref(), idle, |m: ShBinResp| {
+        let (t, created) = begin(&m.created_at);
+        let Some(u) = m.transaction else { return };
+        if seen.first(u.slot) { let _ = out.try_send(format!("S\t{name}\t{t}\t{}\ttx", u.slot)); }
+        let Some(b) = u.transaction.as_ref() else { return };
+        // everything the service sends is logged (it filters by itself; a program named only by a lookup table is not in
+        // the static keys): an unreadable payload still gives its time and signature
+        h.txs.fetch_add(1, Ordering::Relaxed);
+        match parse_wire(&b.binary_transaction) {
+            Some((tx, _)) => { let _ = out.try_send(x_line(&name, t, u.slot, &tx, None, created, u.preconf)); }
+            None => {
+                bad += 1;
+                let sig = b.signatures.first().map(|s| hex16(s)).unwrap_or_default();
+                let _ = out.try_send(format!("X\t{name}\t{t}\t{}\t{sig}\t0\t-\t{created}\t{}\t-", u.slot, (u.preconf as u8) << 4));
+                if bad == 1 || bad % 1000 == 0 {
+                    let head: String = b.binary_transaction.iter().take(80).map(|x| format!("{x:02x}")).collect();
+                    let l = format!("H\t{name}\t{t}\tunreadable={bad} len={} head={head}", b.binary_transaction.len()); eprintln!("{l}"); let _ = out.try_send(l);
+                }
+            }
+        }
     }).await
 }
 
@@ -430,6 +550,7 @@ async fn grpc_loop(f: FeedCfg, env: Arc<HashMap<String, String>>, out: Out, h: A
                 "jito-entries" => entries_once(&f, &url, tok.as_deref(), &out, &h).await,
                 "yellowstone-deshred" => deshred_once(&f, &url, tok.as_deref(), &out, &h).await,
                 "yellowstone-tx" => ytx_once(&f, &url, tok.as_deref(), &out, &h).await,
+                "shreder-binary" | "shreder-decoded" => shreder_once(&f, &url, tok.as_deref(), &out, &h).await,
                 k => bail!("unknown kind {k}"),
             }
         }.await;
@@ -457,6 +578,7 @@ fn main() -> Result<()> {
     let minutes: u64 = arg("--minutes").and_then(|v| v.parse().ok()).unwrap_or(10);
     let only: Option<Vec<String>> = arg("--feeds").map(|s| s.split(',').map(|x| x.to_string()).collect());
     let cfg: Cfg = toml::from_str(&std::fs::read_to_string(&cfg_path).with_context(|| format!("read {cfg_path}"))?).context("parse config")?;
+    WITH_AMM.store(cfg.amm, Ordering::Relaxed);
     // tokens: only the names the feeds ask for, from env_file (never printed)
     let wanted: HashSet<String> = cfg.feed.iter().flat_map(|f| f.token_env.iter().chain(f.url_env.iter()).cloned()).collect();
     let mut env = HashMap::new();
