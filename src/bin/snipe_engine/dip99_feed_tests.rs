@@ -127,7 +127,7 @@ impl Rig {
     }
     /// one copy from stream `feed`, received at `t`
     pub fn copy(&mut self, feed: u16, u: UpdateTx, t: u64) { for a in feed_layer(self.m.as_ref(), feed, u, t, &mut self.recent[feed as usize], &self.ct[feed as usize], &self.interest) { self.step(a); } }
-    fn step(&mut self, a: arbx::feeds::Arrival) {
+    pub fn step(&mut self, a: arbx::feeds::Arrival) {
         self.seen += 1;
         self.slot_now = self.slot_now.max(a.slot);
         self.c.p.on_arrival(&a, self.slot_now);

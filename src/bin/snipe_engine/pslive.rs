@@ -7232,6 +7232,9 @@ mod dip97_all_log_tests;
 #[cfg(test)]
 #[path = "dip99_feed_tests.rs"]
 mod dip99_feed_tests;
+#[cfg(test)]
+#[path = "dip99_cost_tests.rs"]
+mod dip99_cost_tests;
 // dip89 (12-22): BUNDLEBAIT (rule A the launch run, rule B the create-slot seller): the keys, the holds, the live skips and their
 // records, the earlier filters' skip records, the golden (absent / off = dip88), the parity with the study on real windows
 #[cfg(test)]
