@@ -135,7 +135,7 @@ impl Ctx {
     fn both(&mut self, mint: &Pk, slot: u64) { self.tries(mint, slot, R1, Kind::Early); self.tries(mint, slot, R2, Kind::Buy); }
     fn core(&self) -> &Core { self.p.rec1.core.as_ref().expect("the core runs") }
     fn x(&self) -> &x90::XArm { &self.p.x90.arms[REC1] }
-    fn off_slot(&self, w: u64, s: u64) -> bool { send_ok(&self.p.sh.f47.rec1, w, s) }
+    fn off_slot(&self, w: u64, s: u64) -> bool { send_ok(&self.p.sh.f47.rec1, w, s, true) }
 }
 fn sold(c: Option<u64>, sigs: &[&str], qty: u64) -> SellOut {
     SellOut { sold_at: c, sigs: sigs.iter().map(|s| (s.to_string(), true, 1_200_000)).collect(), last: None, attempts: sigs.len() as u32, last_qty: (qty, true), first_send_us: None }
@@ -155,6 +155,27 @@ fn dip92_rec1_ctl_parse_and_defaults() {
     let k = x90::XKeys::rec1();
     assert_eq!((k.cap, k.limit, k.size, k.k, k.max_windows, k.cooldown, k.exit_slots, k.exit_ms), (3, 0.12, 490_000_000, None, 4, 2, None, None));
     assert_eq!((k.bd_run, k.rg_run, k.max_fills, k.fee_cap, k.loss_cap), (false, false, 80, 600_000_000, 500_000_000));
+}
+
+/// the sender's view: unknown windows pass unless the registry says RECON; approved slots only; an ended window stays closed; the closed are pruned
+#[test]
+fn dip92_rec1_send_ok() {
+    let g = Rec1Sh::default();
+    assert!(send_ok(&g, 5, 100, false) && !send_ok(&g, 5, 100, true), "no RECON window yet");
+    g.put(5);
+    let a = g.wins.read().unwrap()[&5].clone();
+    a.approve(100); a.approve(101);
+    assert_eq!([99, 100, 101, 102].map(|s| send_ok(&g, 5, s, true)), [false, true, true, false]);
+    assert!(send_ok(&g, 5, 100, false) && !send_ok(&g, 5, 102, false) && send_ok(&g, 6, 102, false), "the registry's word is not needed for a known window");
+    a.approve(108);
+    assert!(!send_ok(&g, 5, 100, true) && send_ok(&g, 5, 108, true), "the ring's cell went to slot 108");
+    g.close(5); a.approve(109);
+    assert!([100, 101, 108, 109].iter().all(|s| !send_ok(&g, 5, *s, false) && !send_ok(&g, 5, *s, true)), "ended: nothing, whatever is approved");
+    // a live window outlives the pruning of the closed ones
+    g.put(6);
+    for id in 7..200 { g.put(id); g.close(id); }
+    let w = g.wins.read().unwrap();
+    assert!(w.len() == KEEP_CLOSED && w.contains_key(&6) && w.contains_key(&199) && !w.contains_key(&5) && g.n.load(Ordering::Relaxed) == KEEP_CLOSED);
 }
 
 /// absent / off: nothing; a live at the first read is HELD; refusals; changes; the tap, the list and the book run for it alone
@@ -356,7 +377,8 @@ fn dip92_rec1_live_window_fill_realized_and_budget() {
     let we = c.evm("rec1_window_end", &tk.mint).pop().unwrap();
     assert_eq!((we["why"].as_str(), we["lo"].as_u64(), we["w"].as_u64()), (Some("filled"), Some(1014), Some(w)));
     assert!(c.lines.iter().any(|l| l.starts_with(&format!("  PRESEND LIVE FILL w{w} ")) && l.ends_with(" [rec1]")));
-    assert!(!c.off_slot(w, 1014) && x90::get(w).is_none(), "the sender's approvals went with the window");
+    assert!(!c.off_slot(w, 1014) && x90::get(w).is_none(), "the sender's approvals are closed with the window");
+    assert!(!send_ok(&c.p.sh.f47.rec1, w, 1014, false) && send_ok(&c.p.sh.f47.rec1, w + 100, 1014, false), "a try taken before the end, asked after it: the registry no longer knows the window, its closed entry does");
     assert_eq!((c.x().n.fills, c.p.st.fills, c.p.rm.as_ref().unwrap().st.fills), (1, 1, 0));
     // the cooldown (2 slots behind the fill), then our open position keeps the token out
     c.both(&tk.mint, 1014); c.clock(&mut z, 1015, 1015);
@@ -423,7 +445,7 @@ fn dip92_rec1_live_superseded_caps_lapse_mode() {
     assert!(c.p.armed.values().any(|x| *x == w), "until slot 1033 + 3");
     c.clock(&mut z, 1037, 1037);
     assert_eq!(c.ev("presend_live_disarm").into_iter().find(|r| r["w"] == w).map(|r| r["why"].as_str().map(String::from)), Some(Some("lapsed".into())));
-    assert!(c.x().by_mint.is_empty() && c.p.sh.f47.rec1.wins.read().unwrap().is_empty());
+    assert!(c.x().by_mint.is_empty() && c.p.sh.f47.rec1.wins.read().unwrap().values().all(|a| a.closed.load(Ordering::Relaxed)));
     // the fee budget
     let t6 = c.token(6, 1040, &[]);
     let w6 = arm(&mut c, &mut z, &t6, 1041).unwrap();
@@ -474,6 +496,7 @@ async fn dip92_rec1_sender_thread() {
     }
     let ap = Arc::new(Appr::default());
     sh.f47.rec1.wins.write().unwrap().insert(a, ap.clone());
+    sh.f47.rec1.n.store(1, Ordering::Release);
     ap.approve(Z + 1);
     sh.slot.store(Z, Ordering::Relaxed);
     let (atx, arx) = crossbeam_channel::unbounded::<Att>();
@@ -481,15 +504,19 @@ async fn dip92_rec1_sender_thread() {
     let th = { let sh = sh.clone(); std::thread::spawn(move || sender(sh, sc, out, atx)) };
     let mut recs: Vec<serde_json::Value> = Vec::new();
     let n = |recs: &[serde_json::Value], w: u64, s: u64| recs.iter().filter(|r| r["ev"] == "presend_attempt" && r["w"] == w && r["slot"] == s).count();
-    for s in [Z, Z + 1, Z + 2, Z + 3] {
+    for s in Z..=Z + 5 {
+        // Z + 2: the state arms' registry forgets the window (what a window's end does, before the sender's pass is over): still not sent
+        if s == Z + 2 { x90::del(a); }
         if s == Z + 3 { ap.approve(Z + 3); }
+        // Z + 4, Z + 5: the window has ended (closed): approved or not, nothing goes out
+        if s == Z + 4 { ap.close(); ap.approve(Z + 4); ap.approve(Z + 5); }
         sh.slot.store(s, Ordering::Relaxed);
         let t = Instant::now();
         while t.elapsed() < Duration::from_millis(200) { for o in orx.try_iter() { if let POut::Rec(v) = o { recs.push(v); } } std::thread::sleep(Duration::from_millis(2)); }
     }
-    let got: Vec<(usize, usize)> = (0..4).map(|i| (n(&recs, a, Z + i), n(&recs, b, Z + i))).collect();
+    let got: Vec<(usize, usize)> = (0..6).map(|i| (n(&recs, a, Z + i), n(&recs, b, Z + i))).collect();
     assert!(got.iter().all(|g| g.1 > 0), "BOUNCER's window sends in every slot: {got:?}");
-    assert!(got[0].0 == 0 && got[1].0 > 0 && got[2].0 == 0 && got[3].0 > 0, "RECON's only in Z+1 and Z+3: {got:?}");
+    assert!(got[0].0 == 0 && got[1].0 > 0 && got[2].0 == 0 && got[3].0 > 0 && got[4].0 == 0 && got[5].0 == 0, "RECON's only in Z+1 and Z+3: {got:?}");
     let r = recs.iter().find(|r| r["ev"] == "presend_attempt" && r["w"] == a).unwrap();
     assert!(r["spend"] == 490_000_000 && r["dry"] == true, "{r}");
     assert!(sh.skips.lock().unwrap().get(SK_OFF).copied().unwrap_or(0) > 0 && sh.f47.rec1.off.load(Ordering::Relaxed) > 0);

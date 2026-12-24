@@ -1957,8 +1957,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let lc71 = ps71_lc::live_set(w.id);
             // dip90: a live state-arm window (BOUNCER / SEER; None for every other window: one relaxed load for a re-arm window while none is live)
             let x90 = if w.rearm { ps90_x::get(w.id) } else { None };
-            // dip92 RECON: its live window sends only in the slots the main loop approved (one compare for BOUNCER / SEER, nothing for the rest)
-            if x90.is_some_and(|x| x.arm as usize == ps90_x::REC1) && !ps92_rec1::send_ok(&sh.f47.rec1, w.id, slot) { sh.skip(ps92_rec1::SK_OFF); continue; }
+            // dip92 RECON: its live window sends only in the slots the main loop approved, and never once it has ended (one load for a re-arm
+            // window while RECON has had none, nothing for the rest)
+            if w.rearm && !ps92_rec1::send_ok(&sh.f47.rec1, w.id, slot, x90.is_some_and(|x| x.arm as usize == ps90_x::REC1)) { sh.skip(ps92_rec1::SK_OFF); continue; }
             let skp = |sh: &Shared, probe: Option<&'static str>, why: &'static str| if p1.is_some() { sh.pf1.skip(why) } else { match (&w.mh1, &w.bt, &w.wf1) { (Some(m), _, _) => m.sh.skip(why), (_, Some(b), _) => b.sh.skip(why), (_, _, Some(x)) => x.sh.skip(why), _ => skp(sh, probe, why) } };
             // dip46: Some(filter) = this try is a PROBE (an arm-time probe window's, or a real window's try a live filter withheld below):
             // built as the real try, signed with min_out u64::MAX (never a fill); `ab46` = the A/B'd filters this real try bypasses

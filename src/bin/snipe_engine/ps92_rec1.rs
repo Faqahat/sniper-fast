@@ -16,7 +16,7 @@
 // look: the window is with the sender before slot c+1 begins).
 // THE LIVE WINDOW stays with the sender rec1_cap (3) slots behind its last ON slot (closing and re-opening would block it on our own tries
 // in flight) but THE SENDER SENDS ONLY IN SLOTS THE MAIN LOOP APPROVED (`approve` / `ok`: a lock-free ring of slot numbers): every other
-// slot of it is "rec1_off".
+// slot of it is "rec1_off", and so is every try the sender had already taken when the window ended.
 //
 // KEYS (the ledger control file; no "rec1" key = the engine without it byte for byte): "rec1" off | log | live (a live at the first read is HELD
 // at log; a budget sends it back to log and holds it) · rec1_min5 0.016 · rec1_min2 0.002 · rec1_max_slots 100 · the state arms' common keys:
@@ -78,22 +78,41 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's view
-/// the slots the main loop approved for a live window: slot numbers in a small ring
+/// the slots the main loop approved for a live window: slot numbers in a small ring; an ended window's is closed for good
 #[derive(Debug, Default)]
-pub struct Appr { s: [AtomicU64; APPR] }
+pub struct Appr { s: [AtomicU64; APPR], closed: AtomicBool }
 impl Appr {
     pub fn approve(&self, slot: u64) { self.s[(slot % APPR as u64) as usize].store(slot, Ordering::Release); }
+    pub fn close(&self) { self.closed.store(true, Ordering::Release); }
     #[inline]
-    pub fn ok(&self, slot: u64) -> bool { slot != 0 && self.s[(slot % APPR as u64) as usize].load(Ordering::Acquire) == slot }
+    pub fn ok(&self, slot: u64) -> bool { slot != 0 && !self.closed.load(Ordering::Acquire) && self.s[(slot % APPR as u64) as usize].load(Ordering::Acquire) == slot }
 }
 /// the sender <-> main loop part (psctl47::Sh47's field)
 #[derive(Default)]
-pub struct Rec1Sh { pub wins: std::sync::RwLock<FxHashMap<u64, Arc<Appr>>>, /// due tries in slots that were not approved
+pub struct Rec1Sh { /// the live windows and the last KEEP_CLOSED ended ones (closed)
+    pub wins: std::sync::RwLock<FxHashMap<u64, Arc<Appr>>>, pub n: std::sync::atomic::AtomicUsize, /// due tries in slots that were not approved
     pub off: AtomicU64 }
-/// a due try of RECON's live window `w` may go out in `slot`
+/// ended windows whose closed entry stays: THE SENDER TAKES A PASS'S DUE TRIES FIRST AND ASKS THEN, so a window can end in between, when
+/// the state arms' registry (ps90_x) no longer knows it: without its entry here that try would go out as a plain re-arm try
+const KEEP_CLOSED: usize = 64;
+impl Rec1Sh {
+    fn put(&self, id: u64) { let mut g = self.wins.write().unwrap_or_else(|e| e.into_inner()); g.insert(id, Arc::new(Appr::default())); self.n.store(g.len(), Ordering::Release); }
+    fn close(&self, id: u64) {
+        let mut g = self.wins.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(a) = g.get(&id) { a.close(); }
+        while g.len() > KEEP_CLOSED { // (window ids only grow: the smallest closed one is the oldest)
+            let Some(o) = g.iter().filter(|x| x.1.closed.load(Ordering::Relaxed)).map(|x| *x.0).min() else { break };
+            g.remove(&o);
+        }
+        self.n.store(g.len(), Ordering::Release);
+    }
+}
+/// a due try of the re-arm-path window `w` may go out in `slot`: true for every window that is not RECON's (one load while it has had none);
+/// `is_rec1`: the state arms' registry says it is RECON's (an approval must be there)
 #[inline]
-pub fn send_ok(g: &Rec1Sh, w: u64, slot: u64) -> bool {
-    let ok = g.wins.read().unwrap_or_else(|e| e.into_inner()).get(&w).is_some_and(|a| a.ok(slot));
+pub fn send_ok(g: &Rec1Sh, w: u64, slot: u64, is_rec1: bool) -> bool {
+    if !is_rec1 && g.n.load(Ordering::Acquire) == 0 { return true; }
+    let ok = g.wins.read().unwrap_or_else(|e| e.into_inner()).get(&w).map_or(!is_rec1, |a| a.ok(slot));
     if !ok { g.off.fetch_add(1, Ordering::Relaxed); }
     ok
 }
@@ -286,7 +305,7 @@ impl PsLive {
         // the wallet the window "waits behind": none (a zero key: nobody is left out of the holder reads)
         let cw = self.rec1.n.arms + 1;
         let Some(id) = self.x90_arm_live(REC1, *m, launch, cw, [0u8; 32], s.saturating_sub(1), s + cap, (cv.vsol, cv.vtok, cv.fr, cv.pos), None, tag, rec) else { return };
-        self.sh.f47.rec1.wins.write().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(Appr::default()));
+        self.sh.f47.rec1.put(id);
         self.rec1_approve(id, s);
         self.rec1_use(m, s, &r, Some(id), &cv);
     }
@@ -336,7 +355,7 @@ impl PsLive {
     }
     /// disarm(): the machinery ended RECON's live window `id`: the sender's approvals go, its run ends with it; a fill starts the cooldown
     pub(super) fn rec1_live_ended(&mut self, mint: &Pk, id: u64, why: &'static str) {
-        self.sh.f47.rec1.wins.write().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        self.sh.f47.rec1.close(id);
         let (c, cool) = (self.rec1.clock, self.x90.arms[REC1].k.cooldown);
         let Some(core) = self.rec1.core.as_mut() else { return };
         if why == "filled" { core.cooldown(mint, c, cool); }
