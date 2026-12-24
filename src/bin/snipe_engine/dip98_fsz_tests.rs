@@ -11,12 +11,9 @@
 //  * (ignored) a day of the tape: the flags against HOLDON's table (logs/scripts/e2e98.sh)
 // =====================================================================================================================
 use super::*;
-use super::super::dip63_golden_tests as gold;
 use super::super::dip65_tests::{cut_key, golden_ra_lines, ra_digest, CTL_R124ISH, DIP63_GOLDEN_RA};
-use super::super::ps90_x as x90;
 use super::super::ps93_both::dip93_both_tests as t93;
 use super::super::ps94_sp1::dip94_sp1_tests as t94;
-use arbx::rectap::Kind;
 use t93::Ctx;
 
 const USER: Pk = [0x5Au8; 32];
@@ -24,7 +21,6 @@ const S: u64 = 1_000_000_000;
 const G: Pk = [0xA1u8; 32];
 const X: Pk = [0xE1u8; 32];
 const BAD: Pk = [0xBDu8; 32];
-const R1: Pk = [0xB1u8; 32];
 const RE_ON: [&str; 4] = ["--presend-live-rearm", "on", "--presend-live-rearm-size-sol", "0.3"];
 const CAP: u64 = 1_000_000_000;
 fn parse(j: &str) -> std::result::Result<Ctl, String> { ctl_parse(j.as_bytes(), CAP) }
@@ -546,5 +542,100 @@ fn dip98_judge_speed_and_no_torn_reads() {
     assert!(!sh.put(5000));
     sh.free(61); assert!(sh.put(5000) && sh.get(5000, 100).is_none(), "a reused place starts empty");
 }
-#[allow(dead_code)]
-fn unused(_: &gold::Own, _: &x90::XW, _: Pk, _: Kind) { let _ = R1; }
+/// (ignored: it needs the tape) THE FLAGS OVER A DAY OF THE TAPE, as the engine has them, for a list of (token, slot): DIP98_E2E = the directory with
+/// meta.txt (dip93's format) and want.txt ("<token's first 8 bytes> <slot> f|t"): f = one of our real tries: its window is registered two slots before, its cell read by
+/// the sender's own function at the slot; t = a row of HOLDON's slot table. -> flags98.txt
+#[test]
+#[ignore]
+fn dip98_flags_e2e_replay() {
+    use arbx::dip::{CreateEvent, TradeEvent};
+    use std::io::Write as _;
+    let Ok(dir) = std::env::var("DIP98_E2E") else { eprintln!("DIP98_E2E not set"); return };
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let meta: Vec<Vec<String>> = std::fs::read_to_string(format!("{dir}/meta.txt")).unwrap().lines().map(|l| l.split_whitespace().map(String::from).collect()).collect();
+    let mut want: BTreeMap<u64, Vec<(u64, bool)>> = BTreeMap::new();
+    for l in std::fs::read_to_string(format!("{dir}/want.txt")).unwrap().lines() { let f: Vec<&str> = l.split_whitespace().collect(); want.entry(f[1].parse().unwrap()).or_default().push((f[0].parse().unwrap(), f[2] == "f")); }
+    let mut c = Ctx::new("d98e2e", &["--presend-live-min-age-slots", "1000000"]);
+    c.p.sr1.t_fix = None;
+    let _ = std::fs::remove_file(&c.pre);
+    std::fs::copy(&meta[0][0], &c.pre).unwrap();
+    c.keys(&format!(r#""sr1": "log", "sr1_need": "both", "sr1_thr": {t}, "sr1_log_thr": {t}, "sr1_rec_min": {}, "sr1_model": "{}", "sr1_model_sha256": "{}""#, meta[0][4], meta[0][1], meta[0][2], t = meta[0][3]));
+    c.ticks(|p| p.sr1.core.is_some(), "SEER's core did not come up");
+    assert_eq!((c.p.sr1.model.as_ref().unwrap().sha256.as_str(), c.p.sr1.core.as_ref().unwrap().tables.loaded), (meta[0][2].as_str(), true));
+    c.fresh();
+    keys(&mut c, r#""flag_size": "log""#);
+    let (big, rx) = crossbeam_channel::unbounded(); c.rtx = big; c.p.bh90.rec.rx = Some(rx);
+    let mut out = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/flags98.txt")).unwrap());
+    let mut la: FxHashMap<Pk, Launch> = FxHashMap::default();
+    let mut toks: FxHashMap<u64, Pk> = FxHashMap::default();
+    let (mut now, mut id, mut n) = (0u64, 9_800_000u64, [0u64; 3]);
+    let mut open: Vec<(u64, u64, Pk)> = Vec::new();
+    let sh = c.p.sh.clone();
+    for part in &meta[1..] {
+        let (run, lo, hi) = (part[0].clone(), part[1].parse::<u64>().unwrap(), part[2].parse::<u64>().unwrap());
+        let mut list = arbx::rectap::List::default();
+        for x in std::fs::read_to_string(&part[3]).unwrap().lines() { let mut f = x.split_whitespace(); list.m.insert(f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap()); }
+        let q = Mutex::new(arbx::tape90::files(arbx::tape90::TAPE, &run));
+        let agg: Mutex<(Vec<arbx::tape90::CTx>, Vec<arbx::tape91::Row>)> = Mutex::new((Vec::new(), Vec::new()));
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let Some(f) = q.lock().unwrap().pop() else { break };
+            let mut st1 = arbx::tape91::St { lo: u64::MAX, ..Default::default() };
+            let r = arbx::tape91::scan(&f, &list, &mut st1);
+            if st1.hi < lo || st1.lo > hi { continue; }
+            let (t, _, _) = arbx::tape90::decode_file(&f).unwrap();
+            let mut g = agg.lock().unwrap();
+            g.0.extend(t.into_iter().filter(|t| t.slot >= lo && t.slot <= hi)); g.1.extend(r.into_iter().filter(|t| t.slot >= lo && t.slot <= hi));
+        }); });
+        let (mut txs, mut tr) = agg.into_inner().unwrap();
+        txs.sort_by_key(|t| (t.slot, t.idx)); txs.dedup_by_key(|t| (t.slot, t.idx));
+        tr.sort_by_key(|t| (t.slot, t.idx)); tr.dedup_by_key(|t| (t.slot, t.idx));
+        list.made = arbx::feeds::clock::now_ns() / 1_000_000_000; list.to_slot = hi;
+        c.p.rec91_list_set(Ok(list));
+        // (the model's date is watched against the real clock, a list and its stream likewise)
+        c.p.sr1.b.date = Some((t93::now_s(), "made")); c.p.b93_hold(true);
+        let mut k = 0usize;
+        for t in &txs {
+            while k < tr.len() && (tr[k].slot, tr[k].idx) < (t.slot, t.idx) {
+                let r = &tr[k]; k += 1;
+                let _ = c.rtx.send(arbx::feeds::RecTx { slot: r.slot, idx: r.idx as u64, t_rx: arbx::feeds::clock::now_ns(), kind: r.kind, payer: r.payer, keys: r.mints.clone() });
+                if k % 256 == 0 { c.p.rec91_drain(); }
+            }
+            for cr in &t.creates { la.insert(cr.mint, snipe_build::launch_from_target(cr.mint, cr.creator)); }
+            for r in &t.rows { toks.entry(arbx::rectap::head(&r.mint)).or_insert(r.mint); }
+            let x = arbx::feeds::ExecInfo { index: t.idx as u64, fee: t.fee as u64, ok: true, mayhem: t.mayhem,
+                creates: t.creates.iter().map(|c| CreateEvent { mint: c.mint, bonding_curve: la[&c.mint].bonding_curve, user: c.user, creator: c.creator }).collect(),
+                trades: t.rows.iter().map(|r| TradeEvent { mint: r.mint, sol: r.sol, tok: r.tok, buy: r.buy, user: r.user, vsol: r.vsol, vtok: r.vtok, fbps: 95, cbps: 30 }).collect() };
+            let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&t.slot.to_be_bytes()); sig[8..16].copy_from_slice(&(t.idx as u64).to_be_bytes()); sig[16] = 0x93;
+            let a = arbx::feeds::Arrival { feed: 0, slot: t.slot, t_rx: t.bt as u64 * 1_000_000_000, t_decoded: 0, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![t.payer], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            c.p.on_arrival(&a, t.slot);
+            c.p.on_exec(&a, &x, t.slot, |m: &Pk| la.get(m).cloned(), &|_| false, None);
+            c.recs.clear(); c.lines.clear(); c.cmds.clear();
+            if t.slot <= now { c.drain(); continue; }
+            // THE CLOCK ENTERED SLOT `now`: both looks at it are done; a try signed in it reads what stands here
+            now = t.slot;
+            assert_eq!(c.p.bh90.fs98.state, S_OK, "slot {now}: {:?}", c.p.bh90.fs98.said);
+            for (id, l, m) in open.iter().filter(|o| o.1 == now) {
+                let j = sh.f47.fs98.judge(*id, 1, *l, false, 490_000_000, |_| true).unwrap();
+                writeln!(out, "{} {l} f {} {} {} {} {} {}", arbx::rectap::head(m), j.f.cls.s(), j.f.st, j.f.score, j.f.str_, j.want, j.one_at).unwrap(); n[0] += 1;
+            }
+            for (id, _, _) in open.iter().filter(|o| o.1 <= now) { c.p.fs98_end(*id); sh.f47.fs98.free(*id); }
+            open.retain(|o| o.1 > now);
+            c.p.bh90.fs98.ended.clear();
+            for (h, f) in want.get(&now).into_iter().flatten().filter(|w| !w.1) {
+                let _ = f;
+                let g = toks.get(h).and_then(|m| c.p.fs98_of(m, now));
+                match g { Some(g) => writeln!(out, "{h} {now} t {} {} {} {}", g.cls.s(), g.st, g.score, g.str_).unwrap(), None => writeln!(out, "{h} {now} t unseen 0 NaN NaN").unwrap() }; n[1] += 1;
+            }
+            // our tries' windows, armed two slots before (a real T2 window: the slot after its trigger)
+            for l in [now + 1, now + 2] { for (h, _) in want.get(&l).into_iter().flatten().filter(|w| w.1) {
+                let Some(m) = toks.get(h).copied() else { n[2] += (l == now + 1) as u64; continue };
+                if open.iter().any(|o| o.1 == l && o.2 == m) { continue; }
+                id += 1; c.p.fs98_reg(id, false, m); open.push((id, l, m));
+            } }
+            c.drain();
+        }
+        eprintln!("dip98 flags: {run} {lo}..{hi}: {} pump txs, {} listed tries; so far {} of our tries, {} table rows, {} tokens not seen", txs.len(), tr.len(), n[0], n[1], n[2]);
+    }
+    let (p50, p99) = c.p.bh90.fs98.us.pct();
+    eprintln!("dip98 flags: the main loop's work per slot with open windows p50 {p50:.1} p99 {p99:.1} us");
+}
