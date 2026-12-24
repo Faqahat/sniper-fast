@@ -617,6 +617,43 @@ fn the_stream_dies_with_a_deposit_open() {
         assert!(w.bot.trip.is_none());
     }
 }
+/// STREAM AND NODE DIE TOGETHER (two companies at once) for 69 seconds. The exits go out all the same, with the last blockhash; the chain takes it for
+/// 150 slots. Either ours lands at once and nobody tells us, or every copy of these 150 slots is lost and the exit waits until the node is back
+#[test]
+fn stream_and_node_die_together() {
+    // every lane has many tip addresses in turn: each makes a transaction of its own, which the chain charges
+    for lost in [false, true] {
+        let mut w = World::new(Set { old: 1, ..set() }); w.enter();
+        for l in w.bot.lanes.iter_mut() { l.tips = (0..10).map(|i| pkof(&key(60 + i))).collect(); }
+        for _ in 0..3 { w.slots(2); w.swap(SOL, false); w.trade_norm(SOL / 100); w.tick(); w.land(); }
+        let (t0, bh, b0) = (w.slot, w.bot.bh, w.wallet());
+        let (mut first, mut out, mut n, mut failed, mut twice, mut paid) = (None, None, 0, 0, 0, 0u64);
+        while w.slot < t0 + 320 { // 69 seconds
+            w.slots(1); w.bot.bh = bh; w.tick();
+            for o in w.acts() {
+                n += 1; first.get_or_insert(w.slot - t0);
+                if lost || w.slot > t0 + 150 { continue; }
+                w.idx += 1; let (x, lp) = (w.wallet(), w.sim.tokens(&w.mine().lp));
+                let r = w.sim.run(&o.raw); let y = w.wallet(); w.hist.push(as_node(&o.raw, &r, w.slot, x, y));
+                if r.err.is_some() { if x > y { failed += 1; paid += x - y; } else { twice += 1; } } else if lp > 0 && w.sim.tokens(&w.mine().lp) == 0 { out = Some(w.slot - t0); }
+            }
+        }
+        assert!(first.unwrap() <= 15, "{first:?}");
+        println!("stream and node dead for 69 s, {}: first exit after {} slots, {n} copies sent; out after {out:?} slots; {failed} copies failed on the chain and cost {:.4} SOL, {twice} were the same transaction again (the chain takes and charges it once); wallet {:+.4}", if lost { "every copy lost" } else { "the exit lands at once" }, first.unwrap(), paid as f64 / 1e9, (w.wallet() as i64 - b0 as i64) as f64 / 1e9);
+        assert_eq!(out.is_some(), !lost);
+        // nobody can tell us that it landed, so it is sent until the blockhash is dead: dear (9 % of the deposit), and still right: silence is no landing
+        assert!(paid < 60_000_000, "the fees end with the blockhash's life ({paid})");
+        // the node is back: a fresh blockhash, and what landed is learned from it
+        for _ in 0..40 {
+            w.slots(3); w.tick();
+            for o in w.acts() { w.idx += 1; let x = w.wallet(); let r = w.sim.run(&o.raw); let y = w.wallet(); w.hist.push(as_node(&o.raw, &r, w.slot, x, y)); }
+            let held = [(w.side.pool, w.sim.tokens(&w.mine().lp), w.sim.tokens(&w.mine().coin))]; let (s, t) = (w.slot, w.now); w.bot.reconcile(&held, s, t);
+            if w.bot.open_count() == 0 { break; }
+        }
+        assert_eq!((w.bot.open_count(), w.sim.tokens(&w.mine().lp)), (0, 0), "{:?}", w.logs().last());
+        println!("   after the node is back: closed, wallet {:+.4} SOL against before the exit, {} | {:?}", (w.wallet() as i64 - b0 as i64) as f64 / 1e9, w.logs().last().map_or(String::new(), |x| x.to_string().chars().take(160).collect()), w.bot.trip);
+    }
+}
 /// the stream is alive but hangs behind the chain: the node's slot runs away from it
 #[test]
 fn a_stream_that_falls_behind_counts_as_dead() {
