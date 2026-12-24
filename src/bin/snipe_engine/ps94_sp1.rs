@@ -47,6 +47,7 @@ use super::ps55_mh1::{Kv, M3};
 use super::ps90_x as x90;
 use super::ps91_rec::{RecSh, W91};
 use super::ps92_rec1::Appr;
+use super::ps93_both::Appr as ApprB;
 use arbx::sendplan::{self as sp, ArmDef, Plan, LT};
 use std::collections::BTreeMap;
 
@@ -73,7 +74,7 @@ pub const CAP_DEF: u64 = 300_000_000;
 /// the plan's arms: t2, ra, then the state arms (ps90_x::KINDS). "pass" exists for the arms whose slots a record rule picks
 pub fn arms() -> Vec<ArmDef> {
     let mut v = vec![ArmDef { name: "t2", pass: true }, ArmDef { name: "ra", pass: true }];
-    v.extend(x90::KINDS.iter().enumerate().map(|(i, k)| ArmDef { name: k, pass: i == x90::REC1 }));
+    v.extend(x90::KINDS.iter().enumerate().map(|(i, k)| ArmDef { name: k, pass: i == x90::REC1 || i == x90::SR1 }));
     v
 }
 pub fn arm_name(a: u8) -> &'static str { match a { 0 => "t2", 1 => "ra", x => x90::KINDS.get(x as usize - 2).copied().unwrap_or("?") } }
@@ -167,7 +168,14 @@ impl Default for Sp1Sh { fn default() -> Sp1Sh { let (tx, rx) = crossbeam_channe
 // ---------------------------------------------------------------------------------------------------------------- the sender's side
 /// who a window belongs to
 #[derive(Clone, Default)]
-enum Reg { #[default] None, Rec(Arc<W91>), X(u8, Option<Arc<Appr>>) }
+enum Reg { #[default] None, Rec(Arc<W91>), X(u8, Yes) }
+/// where a state arm's slots are approved (No: an arm without approvals, or a window whose approvals are not registered yet)
+#[derive(Clone)]
+enum Yes { No, Rec1(Arc<Appr>), Both(Arc<ApprB>) }
+impl Yes {
+    /// RECON: the slot is approved. SEER's arm: approved AND both halves said yes (a slot of SEER alone or of the record alone is not a pass)
+    fn ok(&self, slot: u64) -> bool { match self { Yes::No => false, Yes::Rec1(a) => a.ok(slot), Yes::Both(a) => a.ok(slot) && a.get(slot).is_some_and(|n| n.cls == arbx::both::Cls::Both) } }
+}
 /// the decision on one window's slot
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Dec { arm: u8, lt: u8, /// the window's plan (0 A, 1 B), the plan's arm / cell (covered slots)
@@ -265,7 +273,7 @@ impl Snd94 {
             match a.cell(lt as usize) {
                 None => "no_cell",
                 Some((c, _)) => {
-                    let (pass, open) = if !a.pass { (true, false) } else { match &e.reg { Reg::Rec(x) => pass_a(&sh.f47.rec, x, slot, now), Reg::X(_, Some(ap)) => (ap.ok(slot), false), _ => (false, false) } };
+                    let (pass, open) = if !a.pass { (true, false) } else { match &e.reg { Reg::Rec(x) => pass_a(&sh.f47.rec, x, slot, now), Reg::X(_, y) => (y.ok(slot), false), Reg::None => (false, false) } };
                     if pass { d.pa = pa; d.cell = c as u8; d.would = true; d.on = st.live && on; "" } else if open { "no_record" } else { "no_pass" }
                 }
             }
@@ -274,7 +282,14 @@ impl Snd94 {
         Some(d)
     }
     fn reg_of(sh: &Shared, w: &SWin) -> Reg {
-        if let Some(x) = if w.rearm { x90::get(w.id) } else { None } { return Reg::X(x.arm, sh.f47.rec1.wins.read().unwrap_or_else(|e| e.into_inner()).get(&w.id).cloned()); }
+        if let Some(x) = if w.rearm { x90::get(w.id) } else { None } {
+            let y = match x.arm as usize {
+                x90::REC1 => sh.f47.rec1.wins.read().unwrap_or_else(|e| e.into_inner()).get(&w.id).cloned().map(Yes::Rec1),
+                x90::SR1 => sh.f47.both.wins.read().unwrap_or_else(|e| e.into_inner()).get(&w.id).cloned().map(Yes::Both),
+                _ => None,
+            };
+            return Reg::X(x.arm, y.unwrap_or(Yes::No));
+        }
         match sh.f47.rec.get(w.id) { Some(x) if w.p46.is_none() => Reg::Rec(x), _ => Reg::None }
     }
     /// THE WINDOW'S CLOCK: is a try due now? A slot the plan sends: its tries a slot; every other: exactly today's clock (`Pace::due`)

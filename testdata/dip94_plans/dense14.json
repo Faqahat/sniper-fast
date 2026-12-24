@@ -1,6 +1,6 @@
 {
  "name": "dense14",
- "note": "DENSE's recipe on slots that pass stack A: BAM 10 x 50k + 4 x 420k, Harmonic 14 x 50k, Jito 14 x 1k, 5 of 14 on speedlanding / astralane. RECON (rec1): the same without any dear step (REDTEAM T4). Other leaders as today",
+ "note": "DENSE's recipe on slots that pass (T2, RE-ARM: stack A; sr1: both halves of BOTH): BAM 10 x 50k + 4 x 420k, Harmonic 14 x 50k, Jito 14 x 1k, 5 of 14 on speedlanding / astralane. RECON (rec1): the same without any dear step (REDTEAM T4). Other leaders as today",
  "arms": {
   "t2": {
    "when": "pass",
@@ -22,6 +22,25 @@
    }
   },
   "ra": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "harmonic": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "jito": {
+    "tries": 14,
+    "prices": [{"cu_price": 1000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   }
+  },
+  "sr1": {
    "when": "pass",
    "first_slots": 0,
    "bam": {

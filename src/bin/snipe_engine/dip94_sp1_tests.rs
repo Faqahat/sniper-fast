@@ -47,12 +47,16 @@ const DENSE: &str = r#"{"name": "dense", "arms": {
          "harmonic": {"tries": 14, "prices": [{"cu_price": 50000, "n": 14}]}, "jito": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}]}},
   "ra": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}]}, "harmonic": {"tries": 14, "prices": [{"cu_price": 50000, "n": 14}]}, "jito": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}]}},
   "rec1": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}]}},
+  "sr1": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}]}},
   "bn1": {"when": "all", "bam": {"tries": 14, "prices": [{"cu_price": 420000, "n": 14}]}}}}"#;
 
 /// the leader book of a test: every 1,000 slots another client, from slot `base`
 const CLIENTS: [&str; 7] = ["AgaveBam", "HarmonicFiredancer", "JitoLabs", "Firedancer", "Agave", "Rakurai", ""];
 fn at(base: u64, c: usize, k: u64) -> u64 { base + c as u64 * 100 + k }
 fn book(base: u64) { let v: Vec<&str> = CLIENTS.iter().flat_map(|c| std::iter::repeat_n(*c, 100)).collect(); lat::test_book(base, Some(&v)); }
+
+use arbx::both::{Cls, No};
+fn b_no(slot: u64, cls: Cls) -> No { No { slot, st: slot - 2, score: 0.9, r2: 0.01, r5: 0.02, str_: 0.04, cls, dec: slot - 2 } }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender thread
 struct Th { p: PsLive, orx: crossbeam_channel::Receiver<POut>, arx: crossbeam_channel::Receiver<Att>, th: Option<std::thread::JoinHandle<()>>, recs: Vec<serde_json::Value>, cfg: Cfg, book: Book, tips: FxHashMap<String, Vec<Pk>> }
@@ -107,6 +111,12 @@ impl Th {
                 for s in slot..slot + 6 { ap.approve(s); }
                 sh.f47.rec1.wins.write().unwrap().insert(id, ap);
                 sh.f47.rec1.n.store(1, Ordering::Release);
+            }
+            if arm as usize - 2 == x90::SR1 {
+                // `pass`: both halves of BOTH said yes; else SEER alone ("sr1_need": "seer")
+                let ap = Arc::new(ApprB::default());
+                for s in slot..slot + 6 { ap.approve(&b_no(s, if pass { Cls::Both } else { Cls::Seer })); }
+                sh.f47.both.wins.write().unwrap().insert(id, ap);
             }
         }
         w
@@ -171,14 +181,14 @@ async fn dip94_sp1_equal_plan_same_transactions() {
     // the number of tries stays today's pace (12 a slot in the first 6 slots, then 6)
     let arm = |w: &str| format!(r#"{{"when": "{w}", "bam": {{"prices": [{{"cu_price": 50000, "n": 1}}], "lanes": {l}}}, "harmonic": {{"prices": [{{"cu_price": 50000, "n": 6}}], "lanes": {l}}}, "jito": {{"prices": [{{"cu_price": 1000, "n": 1}}], "lanes": {l}}},
         "firedancer": {{"prices": [{{"cu_price": 50000, "n": 1}}]}}, "default": {{"lanes": {l}}}}}"#);
-    let same = plan(&format!(r#"{{"name": "same", "arms": {{"t2": {}, "ra": {}, "rec1": {}, "bn1": {}}}}}"#, arm("pass"), arm("pass"), arm("pass"), arm("all")));
+    let same = plan(&format!(r#"{{"name": "same", "arms": {{"t2": {}, "ra": {}, "rec1": {}, "sr1": {}, "bn1": {}}}}}"#, arm("pass"), arm("pass"), arm("pass"), arm("pass"), arm("all")));
     let mut runs: Vec<Vec<serde_json::Value>> = Vec::new();
     for st in [None, Some(state(false, Ab::Off, &same, None)), Some(state(true, Ab::Off, &same, None))] {
         let mut t = Th::new(cfg_of(&["--presend-live-max-per-sec", "1000", "--presend-live-path-max-per-sec", "1000"]), [None; 3]).await;
         let live = st.as_ref().is_some_and(|s| s.live);
         put(&t.p.sh, st);
         let mut out = Vec::new();
-        for (a, arm) in [0u8, 1, 2, 2 + x90::REC1 as u8].into_iter().enumerate() {
+        for (a, arm) in [0u8, 1, 2, 2 + x90::REC1 as u8, 2 + x90::SR1 as u8].into_iter().enumerate() {
             for c in 0..CLIENTS.len() {
                 let id = 9_400_000 + (a * 10 + c) as u64;
                 let v = t.alone(id, arm, at(Z, c, 5 + a as u64), true, 8);
@@ -191,7 +201,7 @@ async fn dip94_sp1_equal_plan_same_transactions() {
         t.end();
         runs.push(out);
     }
-    assert_eq!(runs[0].len(), 4 * 7 * 8);
+    assert_eq!(runs[0].len(), 5 * 7 * 8);
     for k in [1, 2] { for (a, b) in runs[0].iter().zip(&runs[k]) { assert_eq!(a, b, "run {k}"); } }
     let p: std::collections::BTreeSet<(String, u64)> = runs[0].iter().map(|r| (r["client"].as_str().unwrap().into(), r["cu_price"].as_u64().unwrap())).collect();
     assert_eq!(p.iter().map(|x| x.1).collect::<Vec<_>>(), vec![1_000, 50_000, 50_000, 50_000, 50_000, 1_000, 1_000], "{p:?}");
@@ -213,7 +223,7 @@ async fn dip94_sp1_recipe_exact_transactions() {
     let mut used: FxHashMap<String, usize> = FxHashMap::default();
     let lanes: Vec<String> = d.arm("t2").unwrap().cells[0].as_ref().unwrap().lanes.clone().unwrap();
     for (id, arm, c, want) in [(9_410_001u64, 0u8, 0usize, vec![50_000u64, 420_000, 50_000, 50_000, 50_000, 420_000, 50_000, 50_000, 420_000, 50_000, 50_000, 50_000, 420_000, 50_000]),
-        (9_410_002, 1, 0, vec![50_000, 420_000, 50_000, 50_000, 50_000, 420_000]), (9_410_003, 0, 1, vec![50_000; 14]), (9_410_004, 1, 2, vec![1_000; 14]), (9_410_005, 2, 0, vec![420_000; 14]), (9_410_006, 2 + x90::REC1 as u8, 0, vec![50_000, 420_000, 50_000])] {
+        (9_410_002, 1, 0, vec![50_000, 420_000, 50_000, 50_000, 50_000, 420_000]), (9_410_003, 0, 1, vec![50_000; 14]), (9_410_004, 1, 2, vec![1_000; 14]), (9_410_005, 2, 0, vec![420_000; 14]), (9_410_006, 2 + x90::REC1 as u8, 0, vec![50_000, 420_000, 50_000]), (9_410_007, 2 + x90::SR1 as u8, 0, vec![50_000, 420_000, 50_000])] {
         let slot = at(Z, c, 10 + arm as u64);
         let w0 = { let w = t.win(id, arm, slot, true); x90::del(id); w };
         let v = t.alone(id, arm, slot, true, want.len());
@@ -271,8 +281,12 @@ async fn dip94_sp1_pass_and_fall_backs() {
     today(&t.alone(9_420_005, 0, at(Z, 3, 5), true, 3), "no_cell");
     today(&t.alone(9_420_006, 0, at(Z, 4, 6), true, 3), "no_cell");
     today(&t.alone(9_420_007, 0, at(Z, 6, 7), true, 3), "no_leader");
-    // an arm the plan does not name (SEER); a window that was armed before the key (never registered): no field at all
-    today(&t.alone(9_420_008, 2 + 1, at(Z, 0, 8), true, 3), "no_arm");
+    // BOTH's arm in a slot that only ONE half said yes to ("sr1_need": "seer"): sent, but as today
+    today(&t.alone(9_420_013, 2 + x90::SR1 as u8, at(Z, 0, 13), false, 4), "no_pass");
+    // an arm the plan does not name; a window that was armed before the key (never registered): no field at all
+    put(&sh, Some(state(true, Ab::Off, &plan(r#"{"name": "t2only", "arms": {"t2": {"bam": {"tries": 14}}}}"#), None)));
+    today(&t.alone(9_420_008, 2 + x90::SR1 as u8, at(Z, 0, 8), true, 3), "no_arm");
+    put(&sh, Some(state(true, Ab::Off, &d, None)));
     let mut w = t.win(9_420_009, 0, at(Z, 0, 9), true);
     sh.f47.rec.wins.write().unwrap().remove(&9_420_009);
     sh.slot.store(at(Z, 0, 9), Ordering::Relaxed);
@@ -290,6 +304,15 @@ async fn dip94_sp1_pass_and_fall_backs() {
     assert!(t.tries(9_420_010).is_empty());
     sh.wins.lock().unwrap().clear();
     x90::del(9_420_010);
+    // BOTH's window that has ended: not sent (dip93's own gate), whatever the plan says
+    let w = t.win(9_420_014, 2 + x90::SR1 as u8, at(Z, 0, 14), true);
+    sh.f47.both.wins.read().unwrap()[&9_420_014].close();
+    sh.slot.store(at(Z, 0, 14), Ordering::Relaxed);
+    t.push(w);
+    t.run(100);
+    assert!(t.tries(9_420_014).is_empty());
+    sh.wins.lock().unwrap().clear();
+    x90::del(9_420_014);
     // A RIVAL'S TRY THAT ARRIVES WHILE THE SLOT RUNS: today's tries until then, the plan's from the next try on, and it stays the plan's
     let slot = at(Z, 0, 20);
     sh.slot.store(slot, Ordering::Relaxed);
@@ -872,10 +895,12 @@ fn dip94_sp1_plan_files() {
     let good = |p: &Plan, lt: usize| { let l = p.arm("ra").unwrap().cell(lt).unwrap().1.lanes.clone().unwrap(); (l.iter().filter(|x| x.as_str() != "flashblock-ps").count(), l.len()) };
     let (d, t, l, n) = (rd("dense14"), rd("tries14"), rd("ladder"), rd("lanes"));
     for p in [&d, &t, &l, &n] {
-        let want = [("ra", true, 0), ("rec1", true, 0), ("t2", true, 0)]; // (the file's names in the order of the alphabet)
-        assert_eq!(p.arms.iter().map(|a| (a.0.as_str(), a.1.pass, a.1.first_slots)).collect::<Vec<_>>(), if p.name == "ladder" { vec![want[0], want[2]] } else { want.to_vec() });
+        let want = [("ra", true, 0), ("rec1", true, 0), ("sr1", true, 0), ("t2", true, 0)]; // (the file's names in the order of the alphabet)
+        assert_eq!(p.arms.iter().map(|a| (a.0.as_str(), a.1.pass, a.1.first_slots)).collect::<Vec<_>>(), if p.name == "ladder" { vec![want[0], want[2], want[3]] } else { want.to_vec() });
         // RECON's slots never get a dear try (REDTEAM T4: the ladder loses there)
         assert!((0..5).flat_map(|c| step(p, "rec1", c)).all(|s| s.0 <= 50_000), "{}", p.name);
+        // BOTH's slots are sent as RE-ARM's
+        for c in 0..5 { assert_eq!(p.arm("sr1").unwrap().cell(c).map(|x| x.1.clone()), p.arm("ra").unwrap().cell(c).map(|x| x.1.clone())); }
         assert!(p.arm("ra").unwrap().cell(3).is_none() && p.arm("ra").unwrap().cell(4).is_none(), "Firedancer and the rest: as today");
     }
     assert_eq!((d.name.as_str(), step(&d, "ra", 0), step(&d, "t2", 1), step(&d, "rec1", 2), good(&d, 0), good(&d, 2)), ("dense14", vec![(50_000, 10), (420_000, 4)], vec![(50_000, 14)], vec![(1_000, 14)], (5, 14), (5, 14)));
