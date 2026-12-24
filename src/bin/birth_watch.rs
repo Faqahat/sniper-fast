@@ -14,6 +14,9 @@
 //!   P START route mint t t_done slot idx feed payer sig old_ms          paper: we would start sending now
 //!   P END route mint t0 slot0 idx0 feed0 payer0 tc slotc idxc feedc lead_ms lead_slots tries wallets how dev fee uri
 //!   P NONE route mint t0 slot0 payer0 tries t_last slot_last            no create within the time limit
+//!   O END feed mint t0 slot0 idx0 payer0 kind0 sig0 tc slotc idxc tries wallets   per feed: the first buy by ANY wallet that
+//!                                                                       reached this feed before the create did (same feed, same clock)
+//!   O NONE feed mint t0 slot0 idx0 payer0 kind0 sig0 t_last tries wallets        such buys, but no create and no trade ever seen
 //!   G feed t gap_ms        silent gap > 1 s        H feed t key=value    health every 30 s, reconnects, stop reason
 //! Routes: watch = a watch-list wallet's buy names the mint; table = a lookup table gets a mint and its curve; other =
 //! somebody else's buy names it (only written when it was before the create).
@@ -47,6 +50,8 @@ const WATCH: [&str; 6] = ["6Kj5ChEZnyNjgATjjSvp8AveJRa9Nerjir2c4Nh2RVRp", "7VJZm
     "6p9YWCTr3zYbFxdRJTq7en3AUXXAxzVC4b8u1pFjsd9P", "4waprGTUVhLLz8UBPFTovR7YiFMdENU56PWVGxanLddn"];
 /// a warned mint without a create is given up this long after its last warning
 const NONE_AFTER_NS: u64 = 600_000_000_000;
+/// a mint only named by other wallets' buys is given up after this
+const ANY_AFTER_NS: u64 = 300_000_000_000;
 /// executed trades of a warned mint are written this long after its create
 const TRADES_FOR_NS: u64 = 120_000_000_000;
 
@@ -181,8 +186,12 @@ enum Route { Watch = 0, Table = 1, Other = 2 }
 impl Route { fn s(self) -> &'static str { match self { Route::Watch => "watch", Route::Table => "table", Route::Other => "other" } } }
 #[derive(Clone)]
 struct Sight { t: u64, slot: u64, idx: Option<u32>, feed: String, payer: Pk }
+/// one feed's own view of a mint: the first buy by any wallet, how many, and whether this feed has shown the create yet
+struct Any { feed: String, s: Sight, kind: String, sig: String, n: u32, wallets: FxHashSet<Pk>, last_t: u64 }
 #[derive(Default)]
-struct MintSt { first: [Option<Sight>; 3], tries: FxHashSet<u64>, wallets: FxHashSet<Pk>, last_t: u64, last_slot: u64, created: Option<u64>, warned: bool, closed: bool }
+struct MintSt {
+    any: Vec<Any>, cre: Vec<String>,
+    first: [Option<Sight>; 3], tries: FxHashSet<u64>, wallets: FxHashSet<Pk>, last_t: u64, last_slot: u64, created: Option<u64>, warned: bool, closed: bool }
 #[derive(Default)]
 struct State {
     m: FxHashMap<Pk, MintSt>,
@@ -219,6 +228,28 @@ impl Ctx {
         self.put(format!("P\tSTART\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.s(), b58(mint), a.t, now_ns(), a.slot, opt(a.idx), a.feed, b58(payer), bs58::encode(sig).into_string(), opt(old)));
     }
 
+    /// a buy by any wallet, kept per feed so that one feed's delay never looks like a warning
+    fn any_buy(&self, mint: &Pk, a: &At, payer: &Pk, kind: &str, sig: &[u8; 64]) {
+        let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
+        if g.known.contains(mint) && !g.m.contains_key(mint) { return; }
+        let e = g.m.entry(*mint).or_default();
+        if e.cre.iter().any(|f| f == a.feed) { return; }
+        e.last_t = e.last_t.max(a.t);
+        if let Some(x) = e.any.iter_mut().find(|x| x.feed == a.feed) { x.n += 1; x.last_t = a.t; if x.wallets.len() < 200 { x.wallets.insert(*payer); } return; }
+        e.any.push(Any { feed: a.feed.into(), s: Sight { t: a.t, slot: a.slot, idx: a.idx, feed: a.feed.into(), payer: *payer }, kind: kind.into(), sig: bs58::encode(sig).into_string(), n: 1, wallets: [*payer].into_iter().collect(), last_t: a.t });
+    }
+    /// this feed shows the create: write what this same feed had shown before it
+    fn any_created(&self, mint: &Pk, a: &At) {
+        let l = {
+            let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(e) = g.m.get_mut(mint) else { return };
+            if e.cre.iter().any(|f| f == a.feed) { return; }
+            e.cre.push(a.feed.into());
+            e.any.iter().find(|x| x.feed == a.feed).map(|x| format!("O\tEND\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", x.feed, b58(mint), x.s.t, x.s.slot, opt(x.s.idx), b58(&x.s.payer), x.kind, x.sig, a.t, a.slot, opt(a.idx), x.n, x.wallets.len()))
+        };
+        if let Some(l) = l { self.put(l); }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn created(&self, mint: &Pk, a: &At, how: &str, dev: u64, fee: Option<u64>, uri: &str) {
         let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
@@ -245,10 +276,15 @@ impl Ctx {
         if now < g.last_prune + 5_000_000_000 { return; }
         g.last_prune = now;
         let mut v = Vec::new();
-        g.m.retain(|k, e| {
+        let State { m, known, .. } = &mut *g;
+        m.retain(|k, e| {
             if let Some(c) = e.created { return now < c + 2 * TRADES_FOR_NS; }
-            if !e.warned { return now < e.last_t + 60_000_000_000; }
-            if now < e.last_t + NONE_AFTER_NS { return true; }
+            if !e.warned && now < e.last_t + ANY_AFTER_NS { return true; }
+            if e.warned && now < e.last_t + NONE_AFTER_NS { return true; }
+            if !known.contains(k) {
+                for x in &e.any { v.push(format!("O\tNONE\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", x.feed, b58(k), x.s.t, x.s.slot, opt(x.s.idx), b58(&x.s.payer), x.kind, x.sig, x.last_t, x.n, x.wallets.len())); }
+            }
+            if !e.warned { return false; }
             for r in [Route::Watch, Route::Table] {
                 if let Some(f) = &e.first[r as usize] {
                     v.push(format!("P\tNONE\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", r.s(), b58(k), f.t, f.slot, b58(&f.payer), e.tries.len(), e.last_t, e.last_slot));
@@ -272,7 +308,7 @@ impl Ctx {
             let fee = exec.as_ref().map(|e| e.fee).or_else(|| fee_of(tx));
             self.put(format!("C\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), opt(a.eidx), sig(), b58(&payer), b58(&c.mint), c.how, c.dev, opt(fee), ver(tx),
                 c.quote.map(|q| if q == snipe::UNRESOLVED_QUOTE { "?".into() } else { b58(&q)[..8].to_string() }).unwrap_or_else(|| "SOL".into()), a.made, opt(ok.map(|x| x as u8)), clean(&c.uri)));
-            if ok != Some(false) { self.created(&c.mint, a, c.how, c.dev, fee, &c.uri); }
+            if ok != Some(false) { self.any_created(&c.mint, a); self.created(&c.mint, a, c.how, c.dev, fee, &c.uri); }
         }
         if let Some((mint, disc)) = launchlab_of(tx) {
             let j7 = tx.keys.contains(&*J7PROG);
@@ -294,13 +330,14 @@ impl Ctx {
             self.put(format!("A\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), sig(), b58(&payer), b58(&x.table), b58(&x.authority), x.addrs.len(), j(&hits), opt(ok.map(|x| x as u8)), if exec.is_some() { "=".into() } else { j(&x.addrs) }));
         }
         let watched = self.watch.contains(&payer);
-        if watched || (exec.is_none() && create.is_none()) {
+        if watched || create.is_none() {
             let (kind, mints, p, q) = named(tx);
+            if create.is_none() && is_buyish(&kind) { for m in &mints { self.any_buy(m, a, &payer, &kind, &tx.sig); } }
             if watched {
                 if create.is_none() && is_buyish(&kind) { for m in &mints { self.sight(Route::Watch, m, a, &payer, &tx.sig); } }
                 let ms = if mints.is_empty() { "-".to_string() } else { mints.iter().map(b58).collect::<Vec<_>>().join(",") };
                 self.put(format!("W\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{kind}\t{ms}\t{p}\t{q}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), opt(a.eidx), sig(), b58(&payer), ver(tx), opt(ok.map(|x| x as u8)), a.made));
-            } else if is_buyish(&kind) {
+            } else if is_buyish(&kind) && exec.is_none() {
                 for m in &mints { self.sight(Route::Other, m, a, &payer, &tx.sig); }
             }
         }
@@ -776,6 +813,35 @@ mod tests {
         c.tx(&at("kaldera", 2_000_000_000, 11), &tx, None);
         let l: Vec<String> = rx.try_iter().collect();
         assert_eq!(l.len(), 1); assert!(l[0].starts_with("W\tkaldera"));
+    }
+
+    /// any wallet: only what the same feed showed before the same feed's create counts
+    #[test]
+    fn any_wallet_first_buy_is_judged_per_feed() {
+        let (c, rx) = ctx();
+        let (create, _, _) = real("j7_create");
+        let mint = create_of(&create).unwrap().mint;
+        let (mut t, _, _) = real("k6_legacy");
+        let old = named(&t).1[0]; let oldc = curve_of(&old);
+        for k in t.keys.iter_mut() { if *k == old { *k = mint } else if *k == oldc { *k = curve_of(&mint) } }
+        t.keys[0] = [9; 32]; // a wallet nobody watches
+        let fail = |t: &Tx, a: &At| c.tx(a, t, Some(Exec { ok: false, fee: 5000, logs: &[] }));
+        c.tx(&at("turbo", 1_000, 50), &t, None);
+        c.tx(&at("turbo", 2_000, 50), &t, None);
+        c.tx(&at("kaldera", 3_000, 51), &create, None);            // kaldera shows the create first ..
+        c.tx(&at("kaldera", 4_000, 51), &t, None);                 // .. and the buy after it: no warning there
+        fail(&t, &at("exec", 4_500, 51));                          // the executed feed still had the buy before its own create
+        c.tx(&at("exec", 5_000, 51), &create, Some(Exec { ok: true, fee: 5000, logs: &[] }));
+        c.tx(&at("turbo", 6_000, 51), &create, None);
+        let l: Vec<String> = rx.try_iter().filter(|x| x.starts_with("O\t")).collect();
+        assert_eq!(l.len(), 2, "{l:#?}");
+        assert!(l[0].starts_with(&format!("O\tEND\texec\t{}\t4500\t51\t7\t", b58(&mint))));
+        assert!(l[1].starts_with(&format!("O\tEND\tturbo\t{}\t1000\t50\t7\t", b58(&mint))) && l[1].ends_with("\t6000\t51\t7\t2\t1"), "{l:#?}");
+        // a mint that never launches
+        let (t2, _, _) = real("k6_legacy");
+        c.tx(&at("turbo", 1_000_000_000, 60), &t2, None);
+        c.prune(1_000_000_000 + NONE_AFTER_NS + ANY_AFTER_NS);
+        assert!(rx.try_iter().any(|x| x.starts_with("O\tNONE\tturbo\t")));
     }
 
     #[test]
