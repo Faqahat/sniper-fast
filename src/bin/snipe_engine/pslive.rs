@@ -3887,13 +3887,13 @@ impl PsLive {
     pub fn idle(&self) -> bool {
         // after a stop the sender must have left its loop (an attempt built at that moment is still registered and watched)
         (self.stopped.is_none() || self.sh.exited.load(Ordering::SeqCst)) && self.arx.is_empty() && self.pos.is_empty() && self.checks == 0
-            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle()
+            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle() && self.pp1_idle()
     }
 
     /// the run may end: idle, or no pre-send position open and `grace` since the stop. dip15 fix: AMS run 17 (10-25) sent 3,429
     /// attempts, resolved 3,420 and never went idle, so the engine never exited; finish() resolves what is left as unseen
     pub fn can_end(&self, grace: Duration) -> bool {
-        self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
+        self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.pp1_open() == 0 && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
     }
 
     /// which idle() condition still holds the run (the forced end's log line)
@@ -3903,6 +3903,7 @@ impl PsLive {
         if !self.arx.is_empty() { v.push("attempt registrations queued".into()); }
         if !self.pos.is_empty() { v.push(format!("{} position(s) open", self.pos.len())); }
         if !self.gd67.idle() { v.push(format!("GD: {} position(s) open, {} send(s) unresolved", self.gd67.pos.len(), self.gd67.pend.values().filter(|c| !c.done).count())); }
+        if !self.pp1_idle() { v.push(self.pp1_why()); }
         if self.checks != 0 { v.push(format!("{} token-account check(s) pending", self.checks)); }
         let un = self.atts.values().filter(|x| !x.1).count();
         if un > 0 { v.push(format!("{un} attempt(s) unresolved")); }

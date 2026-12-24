@@ -16,7 +16,7 @@
 // counts from the last second of tape it was made from), for pp1_gap_slots after a silent stream, a new connection or a dropped tx, or for a token whose launch
 // this run did not see.
 //
-// KEYS (the ledger control file; no "pp1" key = the engine without it byte for byte): "pp1" off | log ("live" is refused in this build) ·
+// KEYS (the ledger control file; no "pp1" key = the engine without it byte for byte): "pp1" off | log | live (stage 2: ps95_live.rs has the live path, its keys and its caps; a "live" at the run's first read is HELD at log) ·
 // pp1_list /root/dip/pp1_list.json · pp1_model /root/dip/pp1_model.json · pp1_model_sha256 (absent = the frozen P32 export) · pp1_max_age_h 36
 // · pp1_min5 0.0015 · pp1_thr (absent = the model file's) · pp1_min_open 50 SOL · pp1_need_launch true · pp1_ours [wallets whose tries never
 // count] · pp1_feed (a yellowstone-tx [[feed]]'s name; absent = the first one) · pp1_include [more accounts whose txs the stream carries:
@@ -31,6 +31,10 @@ use super::ps55_mh1::{Kv, M3};
 use arbx::feeds::clock::now_ns;
 use arbx::pool::{self, Core, Dec, List, Model, PTx, Run, Runs};
 use std::collections::BTreeMap;
+use ps95_live::{LIn, LSh, PoolId};
+
+#[path = "ps95_live.rs"]
+pub mod ps95_live;
 
 pub const K_MODE: &str = "pp1";
 pub const NAME: &str = "POOL";
@@ -54,11 +58,13 @@ pub static PP1_FEEDS: std::sync::OnceLock<Vec<arbx::config::Feed>> = std::sync::
 pub struct Keys {
     pub list: String, pub model: String, pub sha: String, pub age_h: f64, pub min5: f64, pub thr: Option<f64>, pub min_open: u64, pub need_launch: bool, pub ours: Vec<Pk>, pub feed: Option<String>, pub include: Vec<Pk>,
     pub grace_ms: u64, pub stale_ms: u64, pub gap_slots: u64, pub size: u64, pub limit: f64, pub k: u64, pub exit: u64, pub split: Option<u64>, pub xlog: bool,
+    /// stage 2: the live path's keys (ps95_live.rs)
+    pub l: ps95_live::LKeys,
 }
 impl Default for Keys {
     fn default() -> Keys {
         Keys { list: "/root/dip/pp1_list.json".into(), model: "/root/dip/pp1_model.json".into(), sha: MODEL_SHA256.into(), age_h: 36.0, min5: 0.0015, thr: None, min_open: 50_000_000_000, need_launch: true,
-            ours: OURS.iter().map(|s| arbx::tx::pk(s)).collect(), feed: None, include: Vec::new(), grace_ms: 60, stale_ms: 2_000, gap_slots: 21, size: 490_000_000, limit: 0.12, k: 10, exit: 5, split: None, xlog: true }
+            ours: OURS.iter().map(|s| arbx::tx::pk(s)).collect(), feed: None, include: Vec::new(), grace_ms: 60, stale_ms: 2_000, gap_slots: 21, size: 490_000_000, limit: 0.12, k: 10, exit: 5, split: None, xlog: true, l: Default::default() }
     }
 }
 fn sol_j(l: u64) -> serde_json::Value { serde_json::json!(l as f64 / 1e9) }
@@ -69,10 +75,12 @@ impl Keys {
     }
     /// every key's value in force (KEYS' order)
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
-        vec![("pp1_list", self.list.clone().into()), ("pp1_model", self.model.clone().into()), ("pp1_model_sha256", self.sha.clone().into()), ("pp1_max_age_h", self.age_h.into()), ("pp1_min5", self.min5.into()),
+        let mut v = vec![("pp1_list", self.list.clone().into()), ("pp1_model", self.model.clone().into()), ("pp1_model_sha256", self.sha.clone().into()), ("pp1_max_age_h", self.age_h.into()), ("pp1_min5", self.min5.into()),
             ("pp1_thr", self.thr.into()), ("pp1_min_open", sol_j(self.min_open)), ("pp1_need_launch", self.need_launch.into()), ("pp1_ours", serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())),
             ("pp1_feed", self.feed.clone().into()), ("pp1_include", serde_json::json!(self.include.iter().map(b58).collect::<Vec<_>>())), ("pp1_grace_ms", self.grace_ms.into()), ("pp1_stale_ms", self.stale_ms.into()), ("pp1_gap_slots", self.gap_slots.into()), ("pp1_size", sol_j(self.size)),
-            ("pp1_limit", self.limit.into()), ("pp1_k", self.k.into()), ("pp1_exit_slots", self.exit.into()), ("pp1_split", self.split.into()), ("pp1_xlog", self.xlog.into())]
+            ("pp1_limit", self.limit.into()), ("pp1_k", self.k.into()), ("pp1_exit_slots", self.exit.into()), ("pp1_split", self.split.into()), ("pp1_xlog", self.xlog.into())];
+        v.extend(self.l.state());
+        v
     }
 }
 fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}")) }
@@ -107,7 +115,7 @@ fn set_key(k: &mut Keys, key: &str, x: &serde_json::Value, cap: u64) -> Result<(
         "pp1_exit_slots" => k.exit = int(x, 1, 200)?,
         "pp1_split" => k.split = Some(int(x, 1, 1_000)?),
         "pp1_xlog" => k.xlog = yes(x)?,
-        _ => return Err("unknown pp1 key".into()),
+        _ => return k.l.set(key, x).unwrap_or_else(|| Err("unknown pp1 key".into())),
     }
     Ok(())
 }
@@ -118,7 +126,7 @@ fn keep_key(d: &mut Keys, src: &Keys, key: &str) {
         "pp1_list" => d.list = s.list, "pp1_model" => d.model = s.model, "pp1_model_sha256" => d.sha = s.sha, "pp1_max_age_h" => d.age_h = s.age_h, "pp1_min5" => d.min5 = s.min5, "pp1_thr" => d.thr = s.thr,
         "pp1_min_open" => d.min_open = s.min_open, "pp1_need_launch" => d.need_launch = s.need_launch, "pp1_ours" => d.ours = s.ours, "pp1_feed" => d.feed = s.feed, "pp1_include" => d.include = s.include, "pp1_grace_ms" => d.grace_ms = s.grace_ms,
         "pp1_stale_ms" => d.stale_ms = s.stale_ms, "pp1_gap_slots" => d.gap_slots = s.gap_slots, "pp1_size" => d.size = s.size, "pp1_limit" => d.limit = s.limit, "pp1_k" => d.k = s.k, "pp1_exit_slots" => d.exit = s.exit,
-        "pp1_split" => d.split = s.split, "pp1_xlog" => d.xlog = s.xlog, _ => {}
+        "pp1_split" => d.split = s.split, "pp1_xlog" => d.xlog = s.xlog, _ => d.l.keep(&s.l, key)
     }
 }
 #[derive(Debug, PartialEq)]
@@ -130,11 +138,11 @@ pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, Str
     let mut errs = Vec::new();
     let mode = match o.get(K_MODE).filter(|x| !x.is_null()) { None => Kv::Absent, Some(x) => match x.as_str().and_then(M3::parse) { Some(m) => Kv::Val(m), None => { errs.push((K_MODE.to_string(), format!("\"{K_MODE}\": {x} (off | log | live)"))); Kv::Bad } } };
     let mut k = Keys::default();
-    for key in KEYS {
+    for key in KEYS.into_iter().chain(ps95_live::KEYS_L) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x, cap) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); keep_key(&mut k, cur, key); }
     }
-    for key in o.keys() { if (key.starts_with("pp1_") || key.starts_with("pp1-")) && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown pp1 key"))); } }
+    for key in o.keys() { if (key.starts_with("pp1_") || key.starts_with("pp1-")) && !KEYS.contains(&key.as_str()) && !ps95_live::KEYS_L.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown pp1 key"))); } }
     let any = o.keys().any(|k| k == K_MODE || k.starts_with("pp1_"));
     Ok(Ctl { mode, k, errs, any })
 }
@@ -148,7 +156,7 @@ pub struct FeedSh {
 }
 /// the stream's queue: a transaction with the provider's lag, or None = a new connection begins (what came between is lost: a gap)
 pub type FeedMsg = Option<(PTx, Option<i64>)>;
-pub enum CIn { Curve(Vec<Pk>, Vec<Pk>), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
+pub enum CIn { Curve(Vec<Pk>, Vec<Pk>), Set(Box<Keys>), Live(crossbeam_channel::Sender<LIn>, Arc<LSh>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
 
 /// a file the core thread loads (the list, the model): re-read on its mtime
 #[derive(Default)]
@@ -166,6 +174,8 @@ pub struct Ker {
     cw: u64, ids: FxHashMap<u32, u64>, npools: usize,
     pub n: Cnt, us_tx: Ring, us_slot: Ring, lag_slot: Ring, lag_feed: Ring, lead: Ring, pend: Vec<(u64, u64)>, dec: Vec<Dec>,
     out: crossbeam_channel::Sender<Out>, pub sh: Arc<FeedSh>, last_status: u64,
+    /// stage 2: the live thread's queue and flags (None: never live in this run); the pools whose trades it needs, until which slot
+    pub lv: Option<(crossbeam_channel::Sender<LIn>, Arc<LSh>)>, watch: FxHashMap<Pk, u64>,
 }
 fn r7(x: f64) -> f64 { (x * 1e7).round() / 1e7 }
 impl Ker {
@@ -174,7 +184,7 @@ impl Ker {
         core.keep_trades = true;
         Ker { core, runs: Runs::default(), k, user, list: List::default(), list_ok: false, model: None, f_list: F::default(), f_model: F::default(), files_at: 0, seen: 0, t_seen: BTreeMap::new(), clock: 0, t_clock: BTreeMap::new(),
             last_rx: 0, gap_until: 0, is_stale: false, broken: false, drops: 0, cw: 0, ids: FxHashMap::default(), npools: 0, n: Cnt::default(), us_tx: Ring::default(), us_slot: Ring::default(), lag_slot: Ring::default(), lag_feed: Ring::default(),
-            lead: Ring::default(), pend: Vec::new(), dec: Vec::new(), out, sh, last_status: 0 }
+            lead: Ring::default(), pend: Vec::new(), dec: Vec::new(), out, sh, last_status: 0, lv: None, watch: FxHashMap::default() }
     }
     fn rec(&self, mut v: serde_json::Value, now: u64) { v["t"] = now.into(); let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
@@ -230,7 +240,19 @@ impl Ker {
     /// the main loop's tap: launches, curve trades
     pub fn curve(&mut self, launches: &[Pk], trades: &[Pk]) { for m in launches { self.core.on_launch(m); } for m in trades { self.core.on_curve(m, 1); } }
     /// a new connection: what the stream carried since the last tx is lost. No decision until pp1_gap_slots after its first tx
-    pub fn broke(&mut self) { self.broken = true; self.n.breaks += 1; }
+    pub fn broke(&mut self) { self.broken = true; self.n.breaks += 1; self.to_live(LIn::Gap); }
+    fn live_on(&self) -> bool { self.lv.as_ref().is_some_and(|l| l.1.live.load(Ordering::SeqCst)) }
+    fn mode_s(&self) -> &'static str { if self.live_on() { "live" } else { "log" } }
+    fn to_live(&self, m: LIn) { if let Some((t, sh)) = &self.lv { if t.try_send(m).is_err() { sh.drop.fetch_add(1, Ordering::Relaxed); } } }
+    /// what of a tx the live thread needs at once: our own txs, trades on the pools it sends for or holds
+    fn live_tx(&self, x: &PTx) {
+        if x.signer == self.user { self.to_live(LIn::Own(Box::new(x.clone()))); }
+        if self.watch.is_empty() { return; }
+        for (_, raw) in &x.evs {
+            let Some(pool::Ev::Trade(t)) = pool::event(raw) else { continue };
+            if self.watch.contains_key(&t.pool) { self.to_live(LIn::St { pool: t.pool, st: t.after(), coin_creator: t.coin_creator }); }
+        }
+    }
     /// one transaction of the stream
     pub fn feed(&mut self, x: PTx, lag: Option<i64>, now: u64) {
         let t0 = Instant::now();
@@ -243,6 +265,7 @@ impl Ker {
             if let Some(t1) = self.t_clock.get(&(x.slot + 1)) { self.lag_slot.add((x.t as f64 / 1e6 - *t1 as f64 / 1e6) as f32); }
             if let Some(l) = lag { self.lag_feed.add(l as f32 / 1e6); }
         }
+        if self.lv.is_some() { self.live_tx(&x); }
         self.core.on_tx(x, &self.list);
         self.us_tx.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
@@ -256,6 +279,7 @@ impl Ker {
         let stale = self.last_rx != 0 && now > self.last_rx + self.k.stale_ms * 1_000_000;
         if stale && !self.is_stale {
             self.is_stale = true; self.n.stale += 1;
+            self.to_live(LIn::Gap);
             self.end_runs("stale", now);
             self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "silent", "ms": (now - self.last_rx) / 1_000_000, "slot": self.seen}), now);
             self.line(format!("  PP1 FEED: silent for {} ms: no decision until it runs again + {} slots", (now - self.last_rx) / 1_000_000, self.k.gap_slots));
@@ -290,13 +314,29 @@ impl Ker {
         let opened: Vec<u32> = dec.iter().filter(|d| d.on && !self.runs.open.iter().any(|r| r.pool == d.pool && r.hi + 1 == ca && ca - r.lo < self.k.split())).map(|d| d.pool).collect();
         let done = self.runs.slot(ca, &dec, self.k.split());
         for r in done { self.end_rec(r, why.unwrap_or("off"), now); }
-        for p in opened { self.arm_rec(p, now); }
+        for p in &opened { self.arm_rec(*p, now); }
+        if self.lv.is_some() { self.arm_live(ca, &dec, &opened); }
         self.new_pools(now);
         self.dec = dec;
         self.paper();
         // how long before the decided slot began (our clock) the decision was there: negative = after it began
         if had { match self.t_clock.get(&ca) { Some(t) => self.lead.add((*t as f64 / 1e6 - now as f64 / 1e6) as f32), None => self.pend.push((ca, now)) } }
         self.us_slot.add(t0.elapsed().as_nanos() as f32 / 1e3);
+    }
+    /// the ON slots to the live thread (only while live), and whose trades it needs
+    fn arm_live(&mut self, ca: u64, dec: &[Dec], opened: &[u32]) {
+        let live = self.live_on();
+        for d in dec.iter().filter(|d| d.on && live) {
+            let p = &self.core.pools[d.pool as usize];
+            let (Some(st), Some(prog)) = (p.st, p.base_prog) else { *self.n.not_used.entry("live_no_state").or_default() += 1; continue };
+            self.watch.insert(p.pool, ca + 64);
+            let id = PoolId { pool: p.pool, mint: p.mint, coin_creator: p.coin_creator, base_prog: prog };
+            self.to_live(LIn::On { id, slot: ca, st, cw: self.ids.get(&d.pool).copied().unwrap_or(0), new: opened.contains(&d.pool) });
+        }
+        if ca % 16 == 0 || !self.watch.is_empty() && ca % 2 == 0 {
+            if let Some((_, sh)) = &self.lv { for (p, ..) in sh.held.lock().unwrap_or_else(|e| e.into_inner()).iter() { self.watch.insert(*p, ca + 64); } }
+            self.watch.retain(|_, u| *u >= ca);
+        }
     }
     /// the followed pools' trades of the closed slot for the paper thread, one message per tx
     fn paper(&mut self) {
@@ -328,14 +368,14 @@ impl Ker {
         self.cw += 1; self.n.windows += 1;
         self.ids.insert(p, self.cw);
         let pl = &self.core.pools[p as usize];
-        let j = serde_json::json!({"ev": "pp1_arm", "name": NAME, "mode": "log", "mint": b58(&pl.mint), "pool": b58(&pl.pool), "cw": self.cw, "lo": r.lo, "part": r.part, "score": r7(r.score), "sum5": r7(r.sum5),
+        let j = serde_json::json!({"ev": "pp1_arm", "name": NAME, "mode": self.mode_s(), "mint": b58(&pl.mint), "pool": b58(&pl.pool), "cw": self.cw, "lo": r.lo, "part": r.part, "score": r7(r.score), "sum5": r7(r.sum5),
             "price": pl.st.map(|s| s.price()), "vsol": pl.st.map(|s| s.qv()), "fee_bps": pl.st.map(|s| s.fee_bps()), "age": r.lo - pl.slot, "clock": self.clock});
         self.rec(j, now);
     }
     fn end_rec(&mut self, r: Run, why: &'static str, now: u64) {
         *self.n.ends.entry(why).or_default() += 1;
         let pl = &self.core.pools[r.pool as usize];
-        let mut j = serde_json::json!({"ev": "pp1_window_end", "name": NAME, "mode": "log", "mint": b58(&pl.mint), "pool": b58(&pl.pool), "cw": self.ids.remove(&r.pool), "w": null, "why": why, "lo": r.lo, "hi": r.hi, "part": r.part,
+        let mut j = serde_json::json!({"ev": "pp1_window_end", "name": NAME, "mode": self.mode_s(), "mint": b58(&pl.mint), "pool": b58(&pl.pool), "cw": self.ids.remove(&r.pool), "w": null, "why": why, "lo": r.lo, "hi": r.hi, "part": r.part,
             "score": r7(r.score), "best": r7(r.best), "sum5": r7(r.sum5), "k": self.k.k, "size": self.k.size, "drop": self.k.limit, "exit": self.k.exit, "fee_bps": pl.st.map(|s| s.fee_bps())});
         if self.k.xlog { j["x"] = r.first.iter().map(|v| if v.is_nan() { serde_json::Value::Null } else { serde_json::json!(*v) }).collect::<Vec<_>>().into(); }
         self.rec(j, now);
@@ -358,11 +398,13 @@ impl Ker {
     }
     fn status(&mut self, now: u64) {
         let mut j = self.json(now);
-        j["ev"] = "pp1_status".into(); j["mode"] = "log".into();
+        j["ev"] = "pp1_status".into(); j["mode"] = self.mode_s().into();
+        if let Some((_, sh)) = &self.lv { j["live"] = sh.stat.lock().unwrap_or_else(|e| e.into_inner()).clone(); }
         let c = &self.core.n;
         let (ls, ld) = (self.lag_slot.pct(), self.lead.pct());
-        self.line(format!("PP1 status: LOG | pools {} | listed tries {} ON slots {} in {} window(s) (open {}) | not used {:?} | list {} ({:.1} h) model {} | feed {} txs, {} dropped, {} errors{} | came {:.0} / {:.0} ms after the slot's end (p50 / p99), {} listed tries + {} trades late | decided {:.0} ms before the slot (p50) | per tx {:.1} / {:.1} us, per slot {:.0} / {:.0} us",
-            self.core.pools.len(), c.listed, self.n.on, self.n.windows, self.runs.open.len(), self.n.not_used, if self.list_ok { "ok" } else { "NOT USABLE" }, if self.list.run.is_empty() { 0.0 } else { self.age_h(now) }, if self.model.is_some() { "ok" } else { "MISSING" },
+        let lt = self.lv.as_ref().map(|(_, sh)| ps95_live::line(&sh.stat.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default();
+        self.line(format!("PP1 status: {} | pools {} | listed tries {} ON slots {} in {} window(s) (open {}) | not used {:?} | list {} ({:.1} h) model {} | feed {} txs, {} dropped, {} errors{} | came {:.0} / {:.0} ms after the slot's end (p50 / p99), {} listed tries + {} trades late | decided {:.0} ms before the slot (p50) | per tx {:.1} / {:.1} us, per slot {:.0} / {:.0} us{lt}",
+            self.mode_s().to_uppercase(), self.core.pools.len(), c.listed, self.n.on, self.n.windows, self.runs.open.len(), self.n.not_used, if self.list_ok { "ok" } else { "NOT USABLE" }, if self.list.run.is_empty() { 0.0 } else { self.age_h(now) }, if self.model.is_some() { "ok" } else { "MISSING" },
             self.sh.rx.load(Ordering::Relaxed), self.sh.drop.load(Ordering::Relaxed), self.sh.errs.load(Ordering::Relaxed), if self.is_stale { " SILENT" } else { "" }, ls.0, ls.1, c.late_listed, c.late_trades, ld.0,
             self.us_tx.pct().0, self.us_tx.pct().1, self.us_slot.pct().0, self.us_slot.pct().1));
         self.rec(j, now);
@@ -380,6 +422,7 @@ fn core_thread(mut k: Ker, feed: crossbeam_channel::Receiver<FeedMsg>, ctl: cros
             recv(ctl) -> m => match m {
                 Ok(CIn::Curve(l, t)) => k.curve(&l, &t),
                 Ok(CIn::Set(x)) => k.set(*x),
+                Ok(CIn::Live(t, sh)) => k.lv = Some((t, sh)),
                 Ok(CIn::Finish(r)) => { let now = now_ns(); k.end_runs("stopped", now); let _ = r.send(k.json(now)); return; }
                 Ok(CIn::Stop) | Err(_) => { k.end_runs("stopped", now_ns()); return; }
             },
@@ -422,12 +465,20 @@ pub struct Pp1 {
     feed_stop: Option<Arc<AtomicBool>>,
     pub feed_tx: Option<crossbeam_channel::Sender<FeedMsg>>, pub no_threads: bool,
     pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring,
+    /// stage 2: the live thread's queue (Some: it was started in this run), its flags, its handle; it died; tests: its state driven by hand
+    pub l_tx: Option<crossbeam_channel::Sender<LIn>>, pub l_sh: Arc<LSh>, l_h: Option<std::thread::JoinHandle<()>>, l_dead: bool,
+    /// new keys a full queue did not take (sent again at the next tick); "off" waits until nothing of the live path is open
+    set_due: bool, stop_due: bool,
+    #[cfg(test)]
+    pub test_paths: Option<Arc<send::Paths>>,
+    #[cfg(test)]
+    pub test_lv: Option<(ps95_live::Lv, crossbeam_channel::Receiver<LIn>)>,
     /// tests: the queues' other ends, read by nobody (threads that hang)
     #[cfg(test)]
     pub parked: Option<(crossbeam_channel::Receiver<FeedMsg>, crossbeam_channel::Receiver<CIn>)>,
 }
 impl Default for Pp1 {
-    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, live_said: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_stop: None, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), #[cfg(test)] parked: None } }
+    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, live_said: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_stop: None, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), l_tx: None, l_sh: Arc::new(LSh::default()), l_h: None, l_dead: false, set_due: false, stop_due: false, #[cfg(test)] test_paths: None, #[cfg(test)] test_lv: None, #[cfg(test)] parked: None } }
 }
 
 impl PsLive {
@@ -471,23 +522,37 @@ impl PsLive {
         let mut want = match c.mode { Kv::Absent => M3::Off, Kv::Val(m) => m, Kv::Bad => self.pp1.mode };
         if want == M3::Live {
             if first { self.pp1.held = true; }
-            want = M3::Log;
-            // said once for as long as the file says "live", never silently ignored
-            if !std::mem::replace(&mut self.pp1.live_said, true) {
-                self.pp1_out(false, serde_json::json!({"key": K_MODE, "err": if first { "held" } else { "no live path in this build" }, "kept": "log", "path": path}),
-                    format!("  PRESEND LIVE LEDGER MODES dip95: \"{K_MODE}\" \"live\" {}: log", if first { "is HELD (present at the first read)" } else { "REFUSED (this build has no live path)" }));
-            }
-        } else { self.pp1.held = false; self.pp1.live_said = false; }
+            let why = if self.pp1.held { Some("held".to_string()) } else { self.pp1_live_err(&c.k) };
+            if let Some(e) = why {
+                want = M3::Log;
+                // said once for as long as the file says "live", never silently ignored
+                if !std::mem::replace(&mut self.pp1.live_said, true) {
+                    self.pp1_out(false, serde_json::json!({"key": K_MODE, "err": e, "kept": "log", "path": path}),
+                        format!("  PRESEND LIVE LEDGER MODES dip95: \"{K_MODE}\" \"live\" {}: log", if self.pp1.held { "is HELD (write \"log\" first, then \"live\")".to_string() } else { format!("REFUSED ({e})") }));
+                }
+            } else { self.pp1.live_said = false; }
+        } else {
+            self.pp1.held = false; self.pp1.live_said = false;
+            // a cap that was reached is forgotten with the "log": the next "live" counts on (its counters are the run's)
+            *self.pp1.l_sh.budget.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            self.pp1.l_sh.cap.store(false, Ordering::SeqCst);
+        }
         self.pp1.mode = want;
         let ch_k = self.pp1.k != c.k;
         let feed_was = (self.pp1.k.feed.clone(), self.pp1.k.include.clone());
         self.pp1.k = c.k;
-        if want == M3::Off { self.pp1_threads_stop(); } else if self.pp1.tap.is_none() { self.pp1_threads_start(); }
+        self.pp1.stop_due = want == M3::Off && !self.pp1_idle();
+        if self.pp1.stop_due { self.line("  PP1 OFF: a position or a try is still open: no buy from here, its stream stays until that is over".into()); }
+        else if want == M3::Off { self.pp1_threads_stop(); } else if self.pp1.tap.is_none() { self.pp1_threads_start(); }
         else if ch_k {
-            if let Some(t) = self.pp1.tap.as_ref() { let _ = t.try_send(CIn::Set(Box::new(self.pp1.k.clone()))); }
+            self.pp1.set_due = true;
             // another stream: a new feed thread into the same queue; the silence between them is a gap like any other (no decision, pp1_gap_slots)
             if feed_was != (self.pp1.k.feed.clone(), self.pp1.k.include.clone()) { self.pp1_feed_stop(); self.pp1_feed_start(); }
         }
+        if ch_k && self.pp1.l_tx.is_some() { self.pp1.set_due = true; }
+        self.pp1_set();
+        if want == M3::Live { self.pp1_live_start(); }
+        self.pp1.l_sh.live.store(self.pp1.mode == M3::Live, Ordering::SeqCst);
         let now_s = self.pp1_state();
         if now_s != was {
             self.pp1.ctl_changes += 1;
@@ -497,12 +562,90 @@ impl PsLive {
             self.pp1_out(true, serde_json::json!({"dip95": ch, "was": {"dip95": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip95: {} ({path}) | {m}", txt.join(", ")));
         }
     }
+    /// the new keys to both threads; a full queue: again at the next tick
+    fn pp1_set(&mut self) {
+        if !std::mem::take(&mut self.pp1.set_due) { return; }
+        let k = &self.pp1.k;
+        let a = self.pp1.tap.as_ref().is_none_or(|t| !matches!(t.try_send(CIn::Set(Box::new(k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))));
+        let b = self.pp1.l_tx.as_ref().is_none_or(|t| !matches!(t.try_send(LIn::Set(Box::new(k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))));
+        self.pp1.set_due = !(a && b);
+    }
     fn pp1_meaning(&self) -> String {
         let k = &self.pp1.k;
         match self.pp1.mode {
             M3::Off => format!("{NAME} OFF: nothing, no feed"),
-            _ => format!("{NAME} LOG: PumpSwap pools of pump tokens opened with > {} SOL, slots with REC(s-6..s-2) > {} scored by the model{} | would buy {} SOL, {} tries a slot, limit {:.0}% price drop, sold {} slots after the buy | paper only, nothing sent",
-                k.min_open as f64 / 1e9, k.min5, k.thr.map(|t| format!(" (threshold {t:e})")).unwrap_or_default(), k.size as f64 / 1e9, k.k, k.limit * 100.0, k.exit),
+            m => format!("{NAME} {}: PumpSwap pools of pump tokens opened with > {} SOL, slots with REC(s-6..s-2) > {} scored by the model{} | {} {} SOL, {} tries a slot, limit {:.0}% price drop, sold {} slots after the buy | {}",
+                m.s().to_uppercase(), k.min_open as f64 / 1e9, k.min5, k.thr.map(|t| format!(" (threshold {t:e})")).unwrap_or_default(), if m == M3::Live { "BUYS" } else { "would buy" }, k.size as f64 / 1e9, k.k, k.limit * 100.0, k.exit,
+                if m == M3::Live { format!("caps: {} fills, failed tries {} SOL, loss {} SOL, {} windows, {} pools at once", k.l.max_fills, k.l.fee_cap as f64 / 1e9, k.l.loss_cap as f64 / 1e9, k.l.max_windows, k.l.max_open) } else { "paper only, nothing sent".to_string() }),
+        }
+    }
+    /// why "live" cannot be (None: it can)
+    fn pp1_live_err(&self, k: &Keys) -> Option<String> {
+        if self.cfg.dry { return Some("a dry run".into()); }
+        if self.pp1.dead || self.pp1.l_dead { return Some("its thread died in this run".into()); }
+        if k.l.lanes.is_empty() { return Some("pp1_lanes names no lane".into()); }
+        if k.l.sell_lanes().is_empty() { return Some("pp1_sell_lanes names no lane".into()); }
+        // both arms would use one token account per mint: a balance could not be told apart
+        if self.gd67.mode == super::ps52_predl7::Mode::Live || !self.gd67.pos.is_empty() { return Some("the GD arm is live or holds a position (one token account per mint)".into()); }
+        let Some(ps) = self.pp1_paths() else { return Some("no send paths".into()) };
+        if let Some(l) = k.l.lanes.iter().chain(k.l.sell_lanes()).find(|l| ps.index(&l.lane).is_none()) { return Some(format!("lane {} is not one of this run's send paths", l.lane)); }
+        if SLOT_GUARD.get().is_none() { return Some("no slot guard in this run".into()); }
+        None
+    }
+    fn pp1_paths(&self) -> Option<Arc<send::Paths>> {
+        #[cfg(test)]
+        if let Some(p) = &self.pp1.test_paths { return Some(p.clone()); }
+        ALL_PATHS.get().cloned()
+    }
+    /// the live thread (once per run, at the first "live"); the core thread gets its queue
+    fn pp1_live_start(&mut self) {
+        if self.pp1.l_tx.is_none() {
+            let Some(paths) = self.pp1_paths() else { self.pp1.mode = M3::Log; return };
+            let (tx, rx) = crossbeam_channel::bounded::<LIn>(ps95_live::Q_LIVE);
+            #[cfg(test)]
+            if self.pp1.no_threads {
+                let l = ps95_live::Lv::new(self.pp1.k.clone(), self.user, self.key.clone(), self.rpc.clone(), self.out.clone(), self.pp1.l_sh.clone(), ps95_live::Wire::Test(paths, Vec::new()), true);
+                self.pp1.test_lv = Some((l, rx)); self.pp1.l_tx = Some(tx);
+                if let Some(t) = self.pp1.tap.as_ref() { let _ = t.try_send(CIn::Live(self.pp1.l_tx.clone().unwrap(), self.pp1.l_sh.clone())); }
+                return;
+            }
+            let Ok(h) = tokio::runtime::Handle::try_current() else { self.pp1.mode = M3::Log; self.line("  PP1 LIVE: no async runtime here: log".into()); return };
+            let l = ps95_live::Lv::new(self.pp1.k.clone(), self.user, self.key.clone(), self.rpc.clone(), self.out.clone(), self.pp1.l_sh.clone(), ps95_live::Wire::Paths(paths, h), self.cfg.dry);
+            let clock = self.sh.clone();
+            match std::thread::Builder::new().name("pp1-live".into()).spawn(move || ps95_live::live_thread(l, rx, clock)) {
+                Ok(h) => { self.pp1.l_h = Some(h); self.pp1.l_tx = Some(tx); self.pp1.l_dead = false; }
+                Err(e) => { self.pp1.mode = M3::Log; self.line(format!("  PP1 LIVE: no thread ({e}): log")); return; }
+            }
+        }
+        if let (Some(t), Some(l)) = (self.pp1.tap.as_ref(), self.pp1.l_tx.clone()) { let _ = t.try_send(CIn::Live(l, self.pp1.l_sh.clone())); }
+    }
+    /// nothing of the live path is open (a dead thread holds the run no longer: its positions were called out)
+    pub(super) fn pp1_idle(&self) -> bool { self.pp1.l_tx.is_none() || self.pp1.l_dead || ps95_live::idle(&self.pp1.l_sh) }
+    pub(super) fn pp1_open(&self) -> u64 { if self.pp1.l_tx.is_none() || self.pp1.l_dead { 0 } else { self.pp1.l_sh.open.load(Ordering::SeqCst) } }
+    pub(super) fn pp1_why(&self) -> String { format!("POOL: {} position(s) open, {} tries unresolved", self.pp1.l_sh.open.load(Ordering::SeqCst), self.pp1.l_sh.pend.load(Ordering::SeqCst)) }
+    fn pp1_live_tick(&mut self) {
+        if self.pp1.l_tx.is_none() { return; }
+        // a stop of the run (or a kill switch) reaches the thread within one tick: no buy, everything sold
+        self.pp1.l_sh.stop.store(matches!(self.stopped, Some("run_end") | Some("run_stopping") | Some("kill_switch")) || self.stopped.is_some() && DIP_NO_FIRE.load(Ordering::Relaxed), Ordering::SeqCst);
+        if self.pp1.stop_due && self.pp1_idle() { self.pp1.stop_due = false; self.pp1_threads_stop(); }
+        if self.pp1.mode == M3::Live && self.gd67.mode == super::ps52_predl7::Mode::Live {
+            self.pp1.mode = M3::Log; self.pp1.held = true; self.pp1.l_sh.live.store(false, Ordering::SeqCst);
+            self.pp1_out(true, serde_json::json!({"dip95": {K_MODE: "log"}, "was": {"dip95": {K_MODE: "live"}}, "why": "the GD arm went live"}), format!("  PRESEND LIVE LEDGER MODES dip95: {K_MODE} \"live\" -> \"log\" (the GD arm went live: one token account per mint)"));
+        }
+        if self.pp1.mode == M3::Live {
+            let b = *self.pp1.l_sh.budget.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(w) = b {
+                self.pp1.mode = M3::Log; self.pp1.held = true; self.pp1.live_said = false;
+                self.pp1_out(true, serde_json::json!({"dip95": {K_MODE: "log"}, "was": {"dip95": {K_MODE: "live"}}, "why": format!("cap {w}")}), format!("  PRESEND LIVE LEDGER MODES dip95: {K_MODE} \"live\" -> \"log\" (cap {w})"));
+            }
+        }
+        if !self.pp1.l_dead && self.pp1.l_h.as_ref().is_some_and(|h| h.is_finished()) {
+            self.pp1.l_dead = true; self.pp1.l_sh.live.store(false, Ordering::SeqCst); if self.pp1.mode == M3::Live { self.pp1.mode = M3::Log; }
+            let held: Vec<String> = self.pp1.l_sh.held.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(p, m, n)| format!("mint {} pool {} tokens {n}", b58(m), b58(p))).collect();
+            let held = if self.pp1.l_sh.open.load(Ordering::SeqCst) == 0 { Vec::new() } else { held };
+            self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "live thread died", "held": held, "t": now_ns()}));
+            self.line(format!("  PP1: its live thread DIED: no more buys. {}", if held.is_empty() { "It held nothing.".into() } else { format!("SELL BY HAND: {}", held.join("; ")) }));
+            if !self.cfg.dry { tg::raise(arbx::alerts::Level::Critical, "dip_pp1_dead", "dead", "🛑", "Pool arm: its live thread died", arbx::alerts::format::Body::new().txt(&if held.is_empty() { "it held nothing".to_string() } else { format!("sell by hand: {}", held.join("; ")) }), false); }
         }
     }
     fn pp1_threads_start(&mut self) {
@@ -560,8 +703,12 @@ impl PsLive {
     }
     pub(super) fn pp1_tick(&mut self) {
         self.pp1_ctl_check(false);
+        self.pp1_set();
+        self.pp1_live_tick();
         if !self.pp1.dead && self.pp1.core_h.as_ref().is_some_and(|h| h.is_finished()) {
             self.pp1.dead = true; self.pp1.tap = None; self.pp1_feed_stop();
+            // no decisions any more: no buys; what is open leaves on the live thread's clock
+            self.pp1.l_sh.live.store(false, Ordering::SeqCst); if self.pp1.mode == M3::Live { self.pp1.mode = M3::Log; }
             self.rec(serde_json::json!({"ev": "pp1_feed", "ok": false, "what": "core thread died", "t": now_ns()}));
             self.line("  PP1: its core thread DIED: the pool arm is off for this run (nothing else is touched)".into());
         }
@@ -576,6 +723,11 @@ impl PsLive {
             _ => serde_json::json!({}),
         };
         self.pp1_feed_stop();
+        if let Some(t) = self.pp1.l_tx.take() {
+            let (tx, rx) = crossbeam_channel::bounded(1);
+            j["live"] = if self.pp1.l_dead || t.send_timeout(LIn::Finish(tx), Duration::from_secs(1)).is_err() { serde_json::json!({"err": "no live thread", "last": self.pp1.l_sh.stat.lock().unwrap_or_else(|e| e.into_inner()).clone()}) }
+                else { rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| self.pp1.l_sh.stat.lock().unwrap_or_else(|e| e.into_inner()).clone()) };
+        }
         let p = self.pp1.us_tap.pct();
         j["mode"] = self.pp1.mode.s().into(); j["dead"] = self.pp1.dead.into(); j["ctl_changes"] = self.pp1.ctl_changes.into(); j["ctl_errors"] = self.pp1.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["keys"] = self.pp1_state();
         Some(j)

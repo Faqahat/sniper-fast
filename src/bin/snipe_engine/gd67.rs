@@ -56,7 +56,7 @@ const MAX_SELL_TRIES: u32 = 20;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lane { pub lane: String, pub tip: Option<u64>, pub cu_price: u64 }
 impl Lane {
-    fn json(&self) -> serde_json::Value { let mut j = serde_json::json!({"lane": self.lane, "cu_price": self.cu_price}); if let Some(t) = self.tip { j["tip"] = t.into(); } j }
+    pub(super) fn json(&self) -> serde_json::Value { let mut j = serde_json::json!({"lane": self.lane, "cu_price": self.cu_price}); if let Some(t) = self.tip { j["tip"] = t.into(); } j }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -97,7 +97,7 @@ fn lam(x: &serde_json::Value, lo: f64, hi: f64) -> Result<u64, String> {
 }
 fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}")) }
 fn flt(x: &serde_json::Value, lo: f64, hi: f64) -> Result<f64, String> { x.as_f64().filter(|v| *v >= lo && *v <= hi).ok_or_else(|| format!("a number {lo}..{hi}")) }
-fn lanes_of(x: &serde_json::Value) -> Result<Vec<Lane>, String> {
+pub(super) fn lanes_of(x: &serde_json::Value) -> Result<Vec<Lane>, String> {
     const W: &str = "a list of 1..4 {\"lane\": name, \"cu_price\": micro-lamports 0..10000000, \"tip\": lamports 0..10000000 (optional)}";
     let a = x.as_array().filter(|a| !a.is_empty() && a.len() <= 4).ok_or(W)?;
     a.iter().map(|l| {

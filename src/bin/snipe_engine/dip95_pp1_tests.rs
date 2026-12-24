@@ -44,7 +44,7 @@ fn dip95_pp1_keys() {
     let d = Keys::default();
     assert_eq!((d.age_h, d.min5, d.thr, d.min_open, d.need_launch, d.xlog), (36.0, 0.0015, None, 50 * S, true, true));
     assert_eq!((d.grace_ms, d.stale_ms, d.gap_slots, d.size, d.limit, d.k, d.exit, d.split()), (60, 2000, 21, 490_000_000, 0.12, 10, 5, 6));
-    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.to_vec(), "every key has its value in the state");
+    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain(ps95_live::KEYS_L).collect::<Vec<_>>(), "every key has its value in the state");
     let c = parse(r#"{"pp1": "log", "pp1_list": " /a ", "pp1_model": "/b", "pp1_max_age_h": 30, "pp1_min5": 0.002, "pp1_thr": 0.0003, "pp1_min_open": 60, "pp1_need_launch": false, "pp1_ours": ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA"],
         "pp1_feed": "f", "pp1_include": ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA"], "pp1_grace_ms": 10, "pp1_stale_ms": 900, "pp1_gap_slots": 5, "pp1_size": 0.2, "pp1_limit": 0.1, "pp1_k": 4, "pp1_exit_slots": 3, "pp1_split": 9, "pp1_xlog": false}"#).unwrap();
     assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Log), "{:?}", c.errs);
@@ -63,7 +63,7 @@ fn dip95_pp1_keys() {
     assert!(parse("[]").is_err() && parse("{").is_err());
 }
 
-fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {
+pub(super) fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.4"].iter().map(|s| s.to_string()).collect();
     a.extend(extra.iter().map(|s| s.to_string()));
     let cfg = Cfg::from_argv(&a, &arbx::presend::Params::default(), true, S).unwrap().unwrap();
@@ -89,7 +89,7 @@ fn dip95_pp1_modes_hold_and_changes() {
     let r = recs(&rx);
     let ch = r.iter().find(|r| r["ok"] == true).unwrap();
     assert!(p.pp1.mode == M3::Log && ch["dip95"]["pp1_size"] == 0.2 && ch["was"]["dip95"]["pp1_size"] == 0.49, "{ch}");
-    let no = |r: &[serde_json::Value]| r.iter().filter(|r| r["err"] == "no live path in this build" && r["ok"] == false).count();
+    let no = |r: &[serde_json::Value]| r.iter().filter(|r| r["err"] == "pp1_lanes names no lane" && r["ok"] == false).count();
     assert_eq!(no(&r), 1, "log -> live: refused aloud, never ignored");
     p.pp1_apply(parse(r#"{"pp1": "live", "pp1_size": 0.3}"#), "t");
     assert_eq!(no(&recs(&rx)), 0, "the file still says live: said once");
@@ -158,14 +158,18 @@ struct K { k: Ker, rx: crossbeam_channel::Receiver<POut>, st: arbx::gd::PoolSt, 
 const S0: u64 = 1000;
 fn at(slot: u64, ms: u64) -> u64 { T0 + (slot - S0) * 214 * MS + ms * MS }
 impl K {
-    fn new(keys: &str) -> K {
+    fn new(keys: &str) -> K { K::with(keys, vec![M]) }
+    /// `named`: the accounts the pool's creating tx names
+    fn with(keys: &str, named: Vec<Pk>) -> K {
         let (tx, rx) = crossbeam_channel::unbounded();
         let c = parse(&format!("{{\"pp1\": \"log\", \"pp1_thr\": -1.0, \"pp1_model\": \"{}\"{keys}}}", model())).unwrap();
         assert!(c.errs.is_empty(), "{:?}", c.errs);
         let mut k = K { k: Ker::new(c.k, USER, tx, Arc::new(FeedSh::default())), rx, st: st0(), r: Vec::new(), now: at(S0, 0) };
         k.k.curve(&[M], &[M, M, M]);
         k.k.tick(at(S0, 0), S0);
-        k.tx(S0, 1, w(50), true, vec![synth::create(&P, &M, &arbx::gd::WSOL, st0().base, st0().quote)]);
+        k.adv(at(S0, 30));
+        let t = k.now;
+        k.k.feed(self::tx(S0, 1, t, w(50), true, vec![synth::create(&P, &M, &arbx::gd::WSOL, st0().base, st0().quote)], named), None, t);
         k
     }
     fn adv(&mut self, t: u64) {
@@ -334,4 +338,42 @@ fn dip95_pp1_threads() {
     // 18 closed slots x 2 listed tries: the 19th slot never showed a later one, so it is not closed and nothing is decided from it
     assert!(j["pools"] == 1 && j["windows"].as_u64().unwrap() >= 2 && j["listed"].as_u64() == Some(36) && j["feed"]["closed"].as_u64() == Some(S0 + 18), "{j}");
     assert!(evs(&r, "pp1_window_end").len() >= 2 && evs(&r, "pp1_file").iter().all(|r| r["ok"] == true) && evs(&r, "pp1_feed").iter().any(|r| r["what"] == "none"));
+}
+
+/// stage 2, THE HAND-OVER: while live the live thread gets exactly the ON slots (with the pool's state, its token program from the creating tx),
+/// at once the trades of those pools and our own txs, and a gap; in log nothing but our own txs; a pool whose token program is not known: nothing
+#[test]
+fn dip95_live_core_hands_over() {
+    let l = list_file("over", 3600);
+    let vault = arbx::pda::ata(&P, &M, &arbx::pda::TOKEN_2022);
+    let run = |live: bool, named: Vec<Pk>| {
+        let mut k = K::with(&format!(r#", "pp1_list": "{l}""#), named);
+        let (tx, rx) = crossbeam_channel::unbounded::<LIn>();
+        let sh = Arc::new(LSh::default());
+        sh.live.store(live, Ordering::SeqCst);
+        k.k.lv = Some((tx, sh));
+        for s in S0 + 1..S0 + 60 {
+            k.buy(s, 0, w(60), S / 2);
+            if (S0 + 10..=S0 + 16).contains(&s) { k.tx(s, 5, w(1), false, vec![]); k.tx(s, 6, w(2), true, vec![]); }
+            if s == S0 + 14 { k.tx(s, 7, USER, false, vec![]); }
+            k.go(s, 200);
+        }
+        k.k.broke();
+        (k, rx.try_iter().collect::<Vec<_>>())
+    };
+    let (k, m) = run(true, vec![M, vault]);
+    let on: Vec<(u64, bool, u64)> = m.iter().filter_map(|x| if let LIn::On { slot, new, cw, id, st } = x { assert!(id.pool == P && id.mint == M && id.base_prog == *arbx::pda::TOKEN_2022 && st.base > 0); Some((slot - S0, *new, *cw)) } else { None }).collect();
+    // the windows of the log test: 12 .. 17 and 18 .. 22
+    assert_eq!(on, (12..=22u64).map(|s| (s, s == 12 || s == 18, 1 + (s >= 18) as u64)).collect::<Vec<_>>());
+    assert!(k.ev("pp1_arm").iter().chain(&k.ev("pp1_window_end")).all(|r| r["mode"] == "live") && k.ev("pp1_window_end").iter().all(|r| r["w"].is_null()));
+    // the trades from the first ON decision (during slot 11) until 64 slots after the last ON slot: each one at once, each with the state after it
+    let st: Vec<arbx::gd::PoolSt> = m.iter().filter_map(|x| if let LIn::St { st, pool, .. } = x { assert_eq!(*pool, P); Some(*st) } else { None }).collect();
+    assert_eq!(st.len(), 59 - 11, "slots 12 .. 59");
+    assert_eq!(*st.last().unwrap(), k.st);
+    assert_eq!(m.iter().filter(|x| matches!(x, LIn::Own(x) if x.signer == USER && x.slot == S0 + 14)).count(), 1);
+    assert_eq!(m.iter().filter(|x| matches!(x, LIn::Gap)).count(), 1);
+    let (k, m) = run(false, vec![M, vault]);
+    assert!(m.iter().all(|x| matches!(x, LIn::Own(_) | LIn::Gap)) && k.ev("pp1_arm").iter().all(|r| r["mode"] == "log"), "log: no ON slot, no trade goes over");
+    let (k, m) = run(true, vec![M]);
+    assert!(!m.iter().any(|x| matches!(x, LIn::On { .. })) && k.k.n.not_used["live_no_state"] == 11);
 }

@@ -12,7 +12,7 @@
 // decision threshold is a key of the engine.
 // =====================================================================================================================
 use crate::gbt::Ensemble;
-use crate::gd;
+use crate::{gd, pda};
 use crate::tx::Pk;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, VecDeque};
@@ -56,6 +56,8 @@ pub struct Trade {
     pub virt: i64, pub lp_bps: u64, pub proto_bps: u64, pub cr_bps: u64,
     /// the pool vault's quote change (in on a buy, out on a sell)
     pub quote_lp: u64, pub user_quote: u64,
+    /// the token's creator as the trade names it (it can change after the pool opened): a buy / sale must name the current one
+    pub coin_creator: Pk,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev { Trade(Trade), Create(gd::CreatePool), Bad }
@@ -73,7 +75,8 @@ pub fn event(raw: &[u8]) -> Option<Ev> {
     if vq > 1i128 << 62 || vq < -(1i128 << 62) { return Some(Ev::Bad); }
     let q = if buy && v(13) < v(7) { v(13) } else { v(7) };
     Some(Ev::Trade(Trade { buy, pool: raw[120..152].try_into().unwrap(), user: raw[152..184].try_into().unwrap(), base: v(1), q, user_base: v(3), pool_base: v(5), pool_quote: v(6),
-        virt: vq as i64, lp_bps: v(8), proto_bps: v(10), cr_bps: u64::from_le_bytes(raw[344..352].try_into().unwrap()), quote_lp: v(12), user_quote: v(13) }))
+        virt: vq as i64, lp_bps: v(8), proto_bps: v(10), cr_bps: u64::from_le_bytes(raw[344..352].try_into().unwrap()), quote_lp: v(12), user_quote: v(13),
+        coin_creator: raw[312..344].try_into().unwrap() }))
 }
 impl Trade {
     /// the pool right after it: the vaults it moved, its virtual quote, its fees
@@ -214,6 +217,8 @@ pub struct Pool {
     pub st: Option<gd::PoolSt>, pub at: (u64, u32), pub trades: u64,
     /// the chain test: trades whose vault amounts are not what the trade before left (a deposit / withdrawal, or a trade not seen)
     pub breaks: u64,
+    /// the token's program, proven by the pool's own token vault being named in the creating tx (None: neither: no live trade there)
+    pub base_prog: Option<Pk>,
     feat: Feat, tries: VecDeque<TrySlot>,
 }
 impl Pool {
@@ -358,9 +363,10 @@ impl Core {
         if self.k.need_launch && !self.launch.contains_key(&c.base_mint) { self.n.unlaunched += 1; return; }
         if self.by_mint.contains_key(&c.base_mint) { self.n.second += 1; return; }
         let ix = self.pools.len() as u32;
+        let base_prog = [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].into_iter().find(|p| x.keys.contains(&pda::ata(&c.pool, &c.base_mint, p)));
         self.known.insert(c.pool);
         self.by_pool.insert(c.pool, ix); self.by_mint.insert(c.base_mint, ix);
-        self.pools.push(Pool { pool: c.pool, mint: c.base_mint, coin_creator: c.coin_creator, creator: c.creator, slot: x.slot, idx: x.idx, quote0: c.quote, base0: c.base, st: None, at: (x.slot, x.idx), trades: 0, breaks: 0,
+        self.pools.push(Pool { pool: c.pool, mint: c.base_mint, coin_creator: c.coin_creator, creator: c.creator, slot: x.slot, idx: x.idx, quote0: c.quote, base0: c.base, st: None, at: (x.slot, x.idx), trades: 0, breaks: 0, base_prog,
             feat: Feat::default(), tries: VecDeque::new() });
         self.n.pools += 1;
     }
@@ -374,7 +380,7 @@ impl Core {
         let nc = self.launch.get(&pl.mint).copied().unwrap_or(0);
         let late_older = (x.slot, x.idx) < pl.at;
         pl.feat.event(x.slot, t, list.experts.contains(&id(&t.user)), x.slot.saturating_sub(pl.slot), nc);
-        if !late_older { pl.st = Some(t.after()); pl.at = (x.slot, x.idx); }
+        if !late_older { pl.st = Some(t.after()); pl.at = (x.slot, x.idx); pl.coin_creator = t.coin_creator; }
         pl.trades += 1;
         if self.keep_trades { self.out_trades.push((x.slot, x.idx, x.t, p, *t)); }
     }

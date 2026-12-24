@@ -3,6 +3,7 @@
 // the decisions come out as the engine would make them, one row per candidate slot, for the comparison with the study's tables
 // (ops/pp1/compare_pp1.py). Also: the pool state against the chain's own numbers at every trade.
 //   pp1_replay --tape RUN_DIR --model pp1_model.json --list pp1_list.json --out DUMP.bin [--files N] [--threads 4] [--windows W.jsonl]
+//              [--trades T.bin]           every trade of the followed pools with the pool after it (ops/pp1/stop_check.py)
 //              [--paper paper_model.json]   the windows and the pools' trades through the engine's COMMON PAPER (src/paper_online.rs, arm "pp1")
 // Offline: reads the tape (never writes it), no network. Build without the `offline-sim` feature.
 // =====================================================================================================================
@@ -55,6 +56,7 @@ fn main() -> anyhow::Result<()> {
     let mut runs = Runs::default();
     let mut out = std::io::BufWriter::new(std::fs::File::create(&outp)?);
     let mut wins = match arg("--windows") { Some(p) => Some(std::io::BufWriter::new(std::fs::File::create(p)?)), None => None };
+    let mut trd = match arg("--trades") { Some(p) => Some(std::io::BufWriter::new(std::fs::File::create(p)?)), None => None };
     let (mut st, mut cur, mut n_win, mut n_on) = (St::default(), 0u64, 0u64, 0u64);
     let mut ex = Exact::default();
     // work per tx and per slot end, ns
@@ -87,6 +89,13 @@ fn main() -> anyhow::Result<()> {
                 if let Some(w) = wins.as_mut() { let p = &core.pools[r.pool as usize]; writeln!(w, "{}", serde_json::json!({"mint": b58(&p.mint), "pool": b58(&p.pool), "lo": r.lo, "hi": r.hi, "part": r.part, "score": r.score, "best": r.best, "sum5": r.sum5}))?; }
             }
             if let Some(q) = pap.as_mut() { q.slot(core, s); }
+            if let Some(f) = trd.as_mut() {
+                for (s, i, _, p, t) in &core.out_trades {
+                    let a = t.after();
+                    f.write_all(&arbx::pool::id(&core.pools[*p as usize].mint).to_le_bytes())?; f.write_all(&s.to_le_bytes())?; f.write_all(&(*i as u64 * 2 + t.buy as u64).to_le_bytes())?;
+                    f.write_all(&a.base.to_le_bytes())?; f.write_all(&(a.quote + a.vq).to_le_bytes())?; f.write_all(&(a.fee_bps()).to_le_bytes())?;
+                }
+            }
             for (_, _, _, p, t) in core.out_trades.drain(..) { ex.trade(p, &t); }
         }
         Ok(())
@@ -110,6 +119,7 @@ fn main() -> anyhow::Result<()> {
     n_win += runs.finish().len() as u64;
     out.flush()?;
     if let Some(w) = wins.as_mut() { w.flush()?; }
+    if let Some(f) = trd.as_mut() { f.flush()?; }
     let q = |v: &mut Vec<u32>, p: f64| -> f64 { if v.is_empty() { return 0.0; } v.sort_unstable(); v[((v.len() - 1) as f64 * p) as usize] as f64 / 1e3 };
     let mem = std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmHWM")).map(|l| l.split_whitespace().nth(1).unwrap_or("0").to_string())).unwrap_or_default();
     println!("files {} lines {} bad {} | launches {} pools {} | {:?}", st.files, st.lines, st.bad, core.n_launches(), core.pools.len(), core.n);
