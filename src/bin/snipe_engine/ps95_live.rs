@@ -115,14 +115,14 @@ pub struct LSh {
     /// the thread's numbers (each second), for the status
     pub stat: Mutex<serde_json::Value>,
 }
-/// a pool as the live thread needs it
+/// a pool as the live thread needs it. `fee_to`: the protocol fee recipient the pool's newest v1 trade named (zero: none seen)
 #[derive(Clone, Debug, PartialEq)]
-pub struct PoolId { pub pool: Pk, pub mint: Pk, pub coin_creator: Pk, pub base_prog: Pk }
+pub struct PoolId { pub pool: Pk, pub mint: Pk, pub coin_creator: Pk, pub base_prog: Pk, pub fee_to: Pk }
 pub enum LIn {
     /// slot `slot` is ON for the pool, its state then; `new`: a window begins
     On { id: PoolId, slot: u64, st: PoolSt, cw: u64, new: bool },
     /// a trade on a pool with ON slots or a position
-    St { pool: Pk, st: PoolSt, coin_creator: Pk },
+    St { pool: Pk, st: PoolSt, coin_creator: Pk, fee_to: Pk },
     Own(Box<PTx>),
     /// the stream has a gap: what is armed is not sent
     Gap,
@@ -146,6 +146,22 @@ struct Pool1 {
     left: Option<u64>, closes: u32,
     /// a try said the account exists and we hold nothing we know of: asked, no try until the answer; how often the answer was "empty"
     doubt: bool, doubts: u32,
+}
+impl Pool1 {
+    /// a trade on the pool named this protocol fee recipient (zero: a v2 trade, none). The buy's instructions are made again only when the account
+    /// they name changes
+    fn pays(&mut self, rc: &gd::Recipients, to: Pk) {
+        if to == [0; 32] || to == self.id.fee_to { return; }
+        let old = std::mem::replace(&mut self.id.fee_to, to);
+        if !rc.protocol.contains(&to) || old != [0; 32] && !rc.protocol.contains(&old) { self.tpl.clear(); }
+    }
+    /// the fee recipients our instructions may name: the built-in list, unless the pool's newest trade paid one that is not in it (the program's list was
+    /// changed: all 8 were between October and December; or a mayhem coin, which has a list of its own): then that one. A name the program does not
+    /// know fails the tx (6013): a buy only costs its fee, a sale would leave us with the tokens
+    fn rc(&self, rc: &gd::Recipients) -> gd::Recipients {
+        let to = self.id.fee_to;
+        if to == [0; 32] || rc.protocol.contains(&to) { rc.clone() } else { gd::Recipients { protocol: vec![to], buyback: rc.buyback.clone() } }
+    }
 }
 struct Pos {
     n: u64, cw: u64, fill: (u64, u32), t: u64, tokens: u64, sol_in: u64, entry: f64, costs: u64, exit: Option<(&'static str, u64)>, tries: u32, last_sell: u64, wait: Option<u64>, acct: PsAcct,
@@ -187,19 +203,22 @@ impl Lv {
                 if new { self.n.windows += 1; }
                 self.n.on_slots += 1;
                 let (user, rc, k) = (self.user, self.rc.clone(), &self.k);
+                let fee_to = id.fee_to;
                 let p = self.pools.entry(id.pool).or_insert_with(|| {
                     let keys = gd::PoolKeys::new(id.pool, id.mint, id.coin_creator, id.base_prog);
                     Pool1 { tpl: Vec::new(), keys, st, cw, armed: VecDeque::new(), cur: None, m: 0, last_dl: 0, id: id.clone(), left: None, closes: 0, doubt: false, doubts: 0 }
                 });
                 if p.id.coin_creator != id.coin_creator { p.keys = gd::PoolKeys::new(id.pool, id.mint, id.coin_creator, id.base_prog); p.id = id; p.tpl.clear(); }
-                if p.tpl.is_empty() { p.tpl = gd::buy_tx_ixs(&p.keys, user, &rc, k.size, 1, k.l.cu_limit, 1, Some(guard_ix_enc(SLOT_GUARD.get().map_or(GuardEnc { disc: 0, op: 0, acct: false }, |g| g.0), 0))); }
+                p.pays(&rc, fee_to);
+                if p.tpl.is_empty() { p.tpl = gd::buy_tx_ixs(&p.keys, user, &p.rc(&rc), k.size, 1, k.l.cu_limit, 1, Some(guard_ix_enc(SLOT_GUARD.get().map_or(GuardEnc { disc: 0, op: 0, acct: false }, |g| g.0), 0))); }
                 p.st = st; p.cw = cw;
                 if !p.armed.contains(&slot) { p.armed.push_back(slot); }
                 self.budgets(now);
             }
-            LIn::St { pool, st, coin_creator } => {
+            LIn::St { pool, st, coin_creator, fee_to } => {
                 if let Some(p) = self.pools.get_mut(&pool) {
                     p.st = st;
+                    p.pays(&self.rc, fee_to);
                     if p.id.coin_creator != coin_creator { p.id.coin_creator = coin_creator; p.keys = gd::PoolKeys::new(p.id.pool, p.id.mint, coin_creator, p.id.base_prog); p.tpl.clear(); }
                 }
                 let stop = self.k.l.stop;
@@ -311,7 +330,7 @@ impl Lv {
         let (user, rc) = (self.user, self.rc.clone());
         let p = self.pools.get_mut(pool).ok_or("no_pool")?;
         let min_out = gd::min_out_at_cap(&p.st, size, 1.0 - limit).ok_or("no_quote")?;
-        if p.tpl.is_empty() { p.tpl = gd::buy_tx_ixs(&p.keys, user, &rc, size, 1, cul, 1, Some(guard_ix_enc(SLOT_GUARD.get().unwrap().0, 0))); }
+        if p.tpl.is_empty() { p.tpl = gd::buy_tx_ixs(&p.keys, user, &p.rc(&rc), size, 1, cul, 1, Some(guard_ix_enc(SLOT_GUARD.get().unwrap().0, 0))); }
         p.m += 1;
         let price = lane.cu_price + p.m % 1_000;
         let mut ixs = p.tpl.clone();
@@ -463,7 +482,7 @@ impl Lv {
         let floor = ((est as f64) * (1.0 - slip)).floor().max(1.0) as u64;
         // a buy of ours that could still land would find the account gone and fill again: then it stays open
         let close = clock > p.last_dl && n <= 2;
-        let (keys, rc, user) = (p.keys.clone(), self.rc.clone(), self.user);
+        let (keys, rc, user) = (p.keys.clone(), p.rc(&self.rc), self.user);
         let mut sent = Vec::new();
         for (ci, (lane, path)) in k.sell_lanes().iter().zip(lanes).enumerate() {
             let price = lane.cu_price + n as u64 * 10 + ci as u64;
@@ -644,3 +663,6 @@ pub fn live_thread(mut l: Lv, rx: crossbeam_channel::Receiver<LIn>, slot: Arc<Sh
 #[cfg(test)]
 #[path = "dip95_live_tests.rs"]
 mod dip95_live_tests;
+#[cfg(test)]
+#[path = "dip98_p32_svm_tests.rs"]
+mod dip98_p32_svm_tests;

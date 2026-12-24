@@ -218,8 +218,12 @@ impl Fixtures {
     pub fn find(&self, prefix: &str) -> Option<&PoolFixture> { self.pools.values().find(|p| p.pool.starts_with(prefix) || p.label == prefix) }
 }
 
+/// `VENUE_PROGRAMS`: a folder whose program files are used instead of the pinned ones (another day's programs on the same snapshots; what is
+/// not in it stays pinned). Unset: the pinned files
 pub fn program_elf(entry: &ProgramEntry) -> Result<Vec<u8>, String> {
-    let p = fixtures_dir().join("programs").join(&entry.file);
+    let other = std::env::var_os("VENUE_PROGRAMS").map(|d| PathBuf::from(d).join(&entry.file)).filter(|p| p.exists());
+    if let Some(p) = &other { eprintln!("program from {}", p.display()); }
+    let p = other.unwrap_or_else(|| fixtures_dir().join("programs").join(&entry.file));
     std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))
 }
 

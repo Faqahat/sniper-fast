@@ -250,7 +250,7 @@ impl Ker {
         if self.watch.is_empty() { return; }
         for (_, raw) in &x.evs {
             let Some(pool::Ev::Trade(t)) = pool::event(raw) else { continue };
-            if self.watch.contains_key(&t.pool) { self.to_live(LIn::St { pool: t.pool, st: t.after(), coin_creator: t.coin_creator }); }
+            if self.watch.contains_key(&t.pool) { self.to_live(LIn::St { pool: t.pool, st: t.after(), coin_creator: t.coin_creator, fee_to: t.fee_to }); }
         }
     }
     /// one transaction of the stream
@@ -330,7 +330,7 @@ impl Ker {
             let p = &self.core.pools[d.pool as usize];
             let (Some(st), Some(prog)) = (p.st, p.base_prog) else { *self.n.not_used.entry("live_no_state").or_default() += 1; continue };
             self.watch.insert(p.pool, ca + 64);
-            let id = PoolId { pool: p.pool, mint: p.mint, coin_creator: p.coin_creator, base_prog: prog };
+            let id = PoolId { pool: p.pool, mint: p.mint, coin_creator: p.coin_creator, base_prog: prog, fee_to: p.fee_to.unwrap_or_default() };
             self.to_live(LIn::On { id, slot: ca, st, cw: self.ids.get(&d.pool).copied().unwrap_or(0), new: opened.contains(&d.pool) });
         }
         if ca % 16 == 0 || !self.watch.is_empty() && ca % 2 == 0 {

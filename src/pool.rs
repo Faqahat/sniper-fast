@@ -52,12 +52,15 @@ pub struct PTx {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Trade {
     pub buy: bool, pub pool: Pk, pub user: Pk, pub base: u64, pub q: u64, pub user_base: u64, pub pool_base: u64, pub pool_quote: u64,
-    /// the pool's virtual quote reserve, from the event's own field (57 bytes before its end)
+    /// the pool's virtual quote reserve, from the event's own field. It can be NEGATIVE (since 4 Dec 2026 the program keeps fees of its v2 trades
+    /// in the vault and takes them off here; 4 of the 111 pools followed on 24 Dec, down to -59.6 SOL)
     pub virt: i64, pub lp_bps: u64, pub proto_bps: u64, pub cr_bps: u64,
     /// the pool vault's quote change (in on a buy, out on a sell)
     pub quote_lp: u64, pub user_quote: u64,
     /// the token's creator as the trade names it (it can change after the pool opened): a buy / sale must name the current one
     pub coin_creator: Pk,
+    /// the protocol fee recipient the trade named (zero: a v2 trade names none)
+    pub fee_to: Pk,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub enum Ev { Trade(Trade), Create(gd::CreatePool), Bad }
@@ -70,22 +73,31 @@ pub fn event(raw: &[u8]) -> Option<Ev> {
     if !is_trade(raw) { return None; }
     let v = |k: usize| u64::from_le_bytes(raw[8 + 8 * k..16 + 8 * k].try_into().unwrap());
     let buy = raw[..8] == gd::EV_BUY;
-    let n = raw.len();
-    let vq = i128::from_le_bytes(raw[n - 57..n - 41].try_into().unwrap());
+    // by its place in the program's published layout, counted from the front (a buy names its instruction, a string, before it): fields added at the
+    // end (as between October and 4 Dec 2026) do not move it
+    let Some(vq) = vq_at(raw, buy).and_then(|o| raw.get(o..o + 16)).map(|b| i128::from_le_bytes(b.try_into().unwrap())) else { return Some(Ev::Bad) };
     if vq > 1i128 << 62 || vq < -(1i128 << 62) { return Some(Ev::Bad); }
     let q = if buy && v(13) < v(7) { v(13) } else { v(7) };
     Some(Ev::Trade(Trade { buy, pool: raw[120..152].try_into().unwrap(), user: raw[152..184].try_into().unwrap(), base: v(1), q, user_base: v(3), pool_base: v(5), pool_quote: v(6),
         virt: vq as i64, lp_bps: v(8), proto_bps: v(10), cr_bps: u64::from_le_bytes(raw[344..352].try_into().unwrap()), quote_lp: v(12), user_quote: v(13),
-        coin_creator: raw[312..344].try_into().unwrap() }))
+        coin_creator: raw[312..344].try_into().unwrap(), fee_to: raw[248..280].try_into().unwrap() }))
 }
+/// where a trade event keeps the virtual quote reserve: after creator bps / fee come, on a buy, 41 bytes and the instruction's name; then cashback and
+/// buyback bps / amount
+fn vq_at(raw: &[u8], buy: bool) -> Option<usize> { if !buy { return Some(392); } let l = u32::from_le_bytes(raw.get(401..405)?.try_into().unwrap()) as usize; (l <= 64).then_some(437 + l) }
 impl Trade {
     /// the pool right after it: the vaults it moved, its virtual quote, its fees
     pub fn after(&self) -> gd::PoolSt {
         let (base, quote) = if self.buy { (self.pool_base.saturating_sub(self.base), self.pool_quote.saturating_add(self.quote_lp)) }
             else { (self.pool_base.saturating_add(self.base), self.pool_quote.saturating_sub(self.quote_lp)) };
-        gd::PoolSt { base, quote, vq: self.virt.max(0) as u64, lp: self.lp_bps, proto: self.proto_bps, cr: self.cr_bps }
+        self.st(base, quote)
     }
-    pub fn before(&self) -> gd::PoolSt { gd::PoolSt { base: self.pool_base, quote: self.pool_quote, vq: self.virt.max(0) as u64, lp: self.lp_bps, proto: self.proto_bps, cr: self.cr_bps } }
+    pub fn before(&self) -> gd::PoolSt { self.st(self.pool_base, self.pool_quote) }
+    /// a negative virtual reserve is taken off the quote (the state shared with GD holds none): what sets the price is their sum
+    fn st(&self, base: u64, quote: u64) -> gd::PoolSt {
+        let (quote, vq) = if self.virt < 0 { (quote.saturating_sub(self.virt.unsigned_abs()), 0) } else { (quote, self.virt as u64) };
+        gd::PoolSt { base, quote, vq, lp: self.lp_bps, proto: self.proto_bps, cr: self.cr_bps }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------- the files
@@ -215,10 +227,13 @@ pub struct Pool {
     pub pool: Pk, pub mint: Pk, pub coin_creator: Pk, pub creator: Pk, pub slot: u64, pub idx: u32, pub quote0: u64, pub base0: u64,
     /// the pool after its last trade (None: no trade yet) and that trade's place
     pub st: Option<gd::PoolSt>, pub at: (u64, u32), pub trades: u64,
-    /// the chain test: trades whose vault amounts are not what the trade before left (a deposit / withdrawal, or a trade not seen)
+    /// the chain test: trades that did not find what the trade before left (a deposit / withdrawal, or a trade not seen): the tokens, and the quote with
+    /// its virtual part (the program itself moves fees from one to the other between trades)
     pub breaks: u64,
     /// the token's program, proven by the pool's own token vault being named in the creating tx (None: neither: no live trade there)
     pub base_prog: Option<Pk>,
+    /// the protocol fee recipient its newest v1 trade named (None: none seen)
+    pub fee_to: Option<Pk>,
     feat: Feat, tries: VecDeque<TrySlot>,
 }
 impl Pool {
@@ -366,7 +381,7 @@ impl Core {
         let base_prog = [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].into_iter().find(|p| x.keys.contains(&pda::ata(&c.pool, &c.base_mint, p)));
         self.known.insert(c.pool);
         self.by_pool.insert(c.pool, ix); self.by_mint.insert(c.base_mint, ix);
-        self.pools.push(Pool { pool: c.pool, mint: c.base_mint, coin_creator: c.coin_creator, creator: c.creator, slot: x.slot, idx: x.idx, quote0: c.quote, base0: c.base, st: None, at: (x.slot, x.idx), trades: 0, breaks: 0, base_prog,
+        self.pools.push(Pool { pool: c.pool, mint: c.base_mint, coin_creator: c.coin_creator, creator: c.creator, slot: x.slot, idx: x.idx, quote0: c.quote, base0: c.base, st: None, at: (x.slot, x.idx), trades: 0, breaks: 0, base_prog, fee_to: None,
             feat: Feat::default(), tries: VecDeque::new() });
         self.n.pools += 1;
     }
@@ -376,11 +391,11 @@ impl Core {
         self.n.trades += 1;
         if late { self.n.late_trades += 1; }
         let pl = &mut self.pools[p as usize];
-        if let Some(st) = &pl.st { if st.base != t.pool_base || st.quote != t.pool_quote { pl.breaks += 1; self.n.breaks += 1; } }
+        if let Some(st) = &pl.st { let b = t.before(); if st.base != b.base || st.quote + st.vq != b.quote + b.vq { pl.breaks += 1; self.n.breaks += 1; } }
         let nc = self.launch.get(&pl.mint).copied().unwrap_or(0);
         let late_older = (x.slot, x.idx) < pl.at;
         pl.feat.event(x.slot, t, list.experts.contains(&id(&t.user)), x.slot.saturating_sub(pl.slot), nc);
-        if !late_older { pl.st = Some(t.after()); pl.at = (x.slot, x.idx); pl.coin_creator = t.coin_creator; }
+        if !late_older { pl.st = Some(t.after()); pl.at = (x.slot, x.idx); pl.coin_creator = t.coin_creator; if t.fee_to != [0; 32] { pl.fee_to = Some(t.fee_to); } }
         pl.trades += 1;
         if self.keep_trades { self.out_trades.push((x.slot, x.idx, x.t, p, *t)); }
     }
@@ -464,7 +479,8 @@ pub mod synth {
         p(12, if buy { q + lp } else { q - lp }); p(13, if buy { q + fee } else { q - fee });
         r[120..152].copy_from_slice(pool); r[152..184].copy_from_slice(user);
         r[344..352].copy_from_slice(&st.cr.to_le_bytes());
-        r[EV_LEN - 57..EV_LEN - 41].copy_from_slice(&(st.vq as i128).to_le_bytes());
+        let o = vq_at(&r, buy).unwrap();
+        r[o..o + 16].copy_from_slice(&(st.vq as i128).to_le_bytes());
         r
     }
     pub fn create(pool: &Pk, mint: &Pk, quote_mint: &Pk, base: u64, quote: u64) -> Vec<u8> {
@@ -635,7 +651,19 @@ mod tests {
         e[64..72].copy_from_slice(&b); e[112..120].copy_from_slice(&a);
         let Some(Ev::Trade(t2)) = event(&e) else { panic!() };
         assert_eq!((t2.q, t2.after()), (t.q, t.after()));
-        let n = e.len(); e[n - 45] = 0x7f;
+        // a negative virtual reserve: off the quote; the state prices as the program does (qv = quote + virtual)
+        let o = vq_at(&e, true).unwrap();
+        e[o..o + 16].copy_from_slice(&(-3_000_000_000i128).to_le_bytes());
+        let Some(Ev::Trade(t3)) = event(&e) else { panic!() };
+        assert_eq!((t3.virt, t3.before().quote, t3.before().vq, t3.after().quote), (-3_000_000_000, st0().quote - 3_000_000_000, 0, t.after().quote - 3_000_000_000));
+        // the instruction's name moves it; fields added at the end do not
+        let mut g = e.clone(); g.splice(401..405, [vec![6, 0, 0, 0], b"buy_v2".to_vec()].concat()); g.extend([9u8; 24]);
+        assert_eq!(event(&g), Some(Ev::Trade(t3)));
+        g[401..405].copy_from_slice(&900u32.to_le_bytes());
+        assert_eq!(event(&g), Some(Ev::Bad));
+        e[248..280].copy_from_slice(&[7; 32]);
+        assert!(matches!(event(&e), Some(Ev::Trade(t)) if t.fee_to == [7; 32]));
+        e[o + 12] = 0x7f;
         assert_eq!(event(&e), Some(Ev::Bad));
         assert_eq!(event(&e[..300]), None);
     }

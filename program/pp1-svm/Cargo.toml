@@ -1,0 +1,22 @@
+[package]
+name = "pp1-svm"
+version = "0.1.0"
+edition = "2021"
+description = "P32 against the REAL PumpSwap program: LiteSVM as a child process of the engine's test dip98_p32_svm (one command a line on stdin, one answer a line). No network"
+publish = false
+[workspace]
+[dependencies]
+# the versions program/arbx-exec uses (litesvm 0.17 = agave 4.3)
+litesvm = "0.17"
+solana-account = "4"
+solana-address = { version = "2.7", features = ["curve25519"] }
+solana-clock = "3.2"
+solana-transaction = { version = "4", features = ["wincode"] }
+wincode = "0.6"
+[profile.dev]
+opt-level = 0
+debug = 0
+incremental = false
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0

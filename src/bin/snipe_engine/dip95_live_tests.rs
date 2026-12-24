@@ -14,7 +14,7 @@ const T0: u64 = 1_798_100_000_000_000_000;
 const S0: u64 = 5_000;
 const SLOT: u64 = 216;
 fn st0() -> PoolSt { PoolSt { base: 206_900_000_000_000, quote: 85_000_000_000, vq: 17_560_000_000, lp: 20, proto: 5, cr: 100 } }
-fn id_of(p: Pk, m: Pk) -> PoolId { PoolId { pool: p, mint: m, coin_creator: [9; 32], base_prog: *arbx::pda::TOKEN_2022 } }
+fn id_of(p: Pk, m: Pk) -> PoolId { PoolId { pool: p, mint: m, coin_creator: [9; 32], base_prog: *arbx::pda::TOKEN_2022, fee_to: [0; 32] } }
 fn at(slot: u64, ms: u64) -> u64 { T0 + ((slot - S0) * SLOT + ms) * MS }
 
 pub(super) fn paths() -> Arc<send::Paths> {
@@ -54,7 +54,7 @@ impl L {
         self.take();
     }
     /// others sell `f` of the price away; the live thread is told
-    fn dump(&mut self, base: u64) { let (_, s) = synth::sell(&P, &[1; 32], base, 0, &self.st); self.st = s; self.l.on_msg(LIn::St { pool: P, st: s, coin_creator: [9; 32] }, self.now); }
+    fn dump(&mut self, base: u64) { let (_, s) = synth::sell(&P, &[1; 32], base, 0, &self.st); self.st = s; self.l.on_msg(LIn::St { pool: P, st: s, coin_creator: [9; 32], fee_to: [0; 32] }, self.now); }
     /// our try `i` fills in `slot`: 0.49 SOL into the pool as it is now -> the tokens
     fn fill(&mut self, i: usize, slot: u64) -> u64 { let (e, s) = synth::buy(&P, &USER, 483_950_617, 0, &self.st); self.st = s; let n = u64::from_le_bytes(e[16..24].try_into().unwrap()); let g = self.sig(i); self.own(g, slot, true, vec![e], None, None); n }
     fn sale(&mut self, i: usize, slot: u64, tokens: u64) -> u64 { let (e, s) = synth::sell(&P, &USER, tokens, 0, &self.st); self.st = s; let q = u64::from_le_bytes(e[112..120].try_into().unwrap()); let g = self.sig(i); self.own(g, slot, true, vec![e], None, None); q }

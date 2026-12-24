@@ -1,0 +1,21 @@
+{
+ "what": "PumpSwap and its fee program as they were on chain on 24 Dec 2026 (downloaded by REDTEAM-LP), without the program account's zero tail; and 8 real accounts of the same day (one normal pool)",
+ "programs": {
+  "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA": {
+   "bytes": 1274264,
+   "sha256": "74db8c466746205890d3b5a2d46ef39139b1b1dcce92162d311d04fce295c2d7",
+   "download_bytes": 10485715,
+   "download_sha256": "f805e0e4f4af4113e4b131b845de63d4c3562c0c7dc26a7d92b1717253e2f47e"
+  },
+  "pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ": {
+   "bytes": 916440,
+   "sha256": "a2f8ffec6c018fd5d006041753c59fc47c29dfd572759264045b6fa03b8a2957",
+   "download_bytes": 948944,
+   "download_sha256": "303fd7a4540bcd42e9ce715cb7ee5bcde9a1dae27605955d6a45228ed9503e73"
+  }
+ },
+ "accounts_sha256": "bd7e467acc1dc8a207de7d2bb32e0fccc55ef11bf73a0219338d3fb33e8b0b2e",
+ "real_trades_sha256": "28ab022d49c82ca0cba82ac3cef0853e81f06258b02f2c16a1b60a44fbc860e0",
+ "real_trades": "99 landed v1 trades on WSOL pools, 5 to 24 Dec 2026 (34 of 24 Dec): accounts, rights, data, event",
+ "lighthouse_sha256": "a89179ae024ac36aa5fc308251caa84cd0a3390ae66d8523514004a86d5148bb"
+}
