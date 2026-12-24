@@ -52,8 +52,8 @@ pub struct PTx {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Trade {
     pub buy: bool, pub pool: Pk, pub user: Pk, pub base: u64, pub q: u64, pub user_base: u64, pub pool_base: u64, pub pool_quote: u64,
-    /// the pool's virtual quote reserve, from the event's own field. It can be NEGATIVE (since 4 Dec 2026 the program keeps fees of its v2 trades
-    /// in the vault and takes them off here; 4 of the 111 pools followed on 24 Dec, down to -59.6 SOL)
+    /// the pool's virtual quote reserve, from the event's own field. It can be NEGATIVE (the program keeps the fees of its v2 trades
+    /// in the vault and takes them off here; 34 of the 407 pools followed on 23 Dec 2026)
     pub virt: i64, pub lp_bps: u64, pub proto_bps: u64, pub cr_bps: u64,
     /// the pool vault's quote change (in on a buy, out on a sell)
     pub quote_lp: u64, pub user_quote: u64,
