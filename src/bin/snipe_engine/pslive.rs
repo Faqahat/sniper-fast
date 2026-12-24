@@ -7180,6 +7180,10 @@ mod dip63_golden_tests;
 #[cfg(test)]
 #[path = "dip65_tests.rs"]
 mod dip65_tests;
+// dip97 (12-24): P32 (dip95), the send plan with Jito tips (dip94 / dip96) and BOTH (dip93) in ONE engine, all at log: the golden, the sender thread
+#[cfg(test)]
+#[path = "dip97_all_log_tests.rs"]
+mod dip97_all_log_tests;
 // dip89 (12-22): BUNDLEBAIT (rule A the launch run, rule B the create-slot seller): the keys, the holds, the live skips and their
 // records, the earlier filters' skip records, the golden (absent / off = dip88), the parity with the study on real windows
 #[cfg(test)]
