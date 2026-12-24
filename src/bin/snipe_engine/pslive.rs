@@ -472,6 +472,9 @@ pub mod ps90_gate;
 /// it = dip90 byte for byte); src/rectap.rs is the pure part
 #[path = "ps91_rec.rs"]
 pub mod ps91_rec;
+/// dip92 RECON (rec1): the REC arm: any standard token while listed rivals try it ("rec1" absent or off = nothing); src/recon.rs is the pure part
+#[path = "ps92_rec1.rs"]
+pub mod ps92_rec1;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -1954,6 +1957,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let lc71 = ps71_lc::live_set(w.id);
             // dip90: a live state-arm window (BOUNCER / SEER; None for every other window: one relaxed load for a re-arm window while none is live)
             let x90 = if w.rearm { ps90_x::get(w.id) } else { None };
+            // dip92 RECON: its live window sends only in the slots the main loop approved (one compare for BOUNCER / SEER, nothing for the rest)
+            if x90.is_some_and(|x| x.arm as usize == ps90_x::REC1) && !ps92_rec1::send_ok(&sh.f47.rec1, w.id, slot) { sh.skip(ps92_rec1::SK_OFF); continue; }
             let skp = |sh: &Shared, probe: Option<&'static str>, why: &'static str| if p1.is_some() { sh.pf1.skip(why) } else { match (&w.mh1, &w.bt, &w.wf1) { (Some(m), _, _) => m.sh.skip(why), (_, Some(b), _) => b.sh.skip(why), (_, _, Some(x)) => x.sh.skip(why), _ => skp(sh, probe, why) } };
             // dip46: Some(filter) = this try is a PROBE (an arm-time probe window's, or a real window's try a live filter withheld below):
             // built as the real try, signed with min_out u64::MAX (never a fill); `ab46` = the A/B'd filters this real try bypasses
@@ -3381,6 +3386,8 @@ pub struct PsLive {
     pub(crate) bn1: ps90_bn1::Bn1,
     /// dip90 SEER (nothing until "sr1" leaves off)
     pub(crate) sr1: ps90_sr1::Sr1,
+    /// dip92 RECON (nothing until "rec1" leaves off)
+    pub(crate) rec1: ps92_rec1::Rec1,
     /// dip90 part 4: the "behind" tag (nothing until "behind_tag" is on)
     pub(crate) bh90: ps90_bh::Bh90,
     /// dip69 SCH (nothing until "sch" leaves off)
@@ -3647,7 +3654,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -3717,6 +3724,7 @@ impl PsLive {
         p.bh90_start();
         p.gate90_start();
         p.rec91_start();
+        p.rec1_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
@@ -3785,7 +3793,7 @@ impl PsLive {
         // dip55: never an MH1 window's (thousands of Mayhem windows must not move the T2 / re-arm filters' history)
         // dip57: nor a BT window's
         // dip90: nor a state arm's window's (BOUNCER / SEER)
-        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" { f.on_rec(&v); } }
+        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" && v["kind"] != "rec1" { f.on_rec(&v); } }
         // dip45 (log-only): our arms and fills get the fleet flags (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.on_rec(&v); }
         // dip70 PAPER (the tests' PsLive only: no writer thread): its copy
@@ -3901,7 +3909,7 @@ impl PsLive {
     /// every executed or unexecuted arrival, before its pump events: our failed attempts (no pump event, so no ExecInfo)
     pub fn on_arrival(&mut self, a: &arbx::feeds::Arrival, slot_now: u64) {
         // dip91 (one branch with every rec key absent): the listed rivals' tries the feed handed over before this executed tx, into the record book
-        if self.bh90.rec.on && a.executed.is_some() { self.rec91_drain(); }
+        if self.bh90.rec.tap && a.executed.is_some() { self.rec91_drain(); }
         // dip67 GRAD-DUMP: its own feed's transactions first (a try_recv; nothing with GD off)
         if self.gd67.rx.is_some() { self.gd67_drain(slot_now); }
         // dip45 (log-only): the slot clock and the fleet-shape test, every feed (nothing with it off)
@@ -4091,6 +4099,7 @@ impl PsLive {
         // dip90: BOUNCER's would-windows end (its live ones were disarmed above; nothing with it off)
         self.bn1_end_all("stopped");
         self.sr1_end_all("stopped");
+        self.rec1_end_all("stopped");
         // dip78: MC2's probe windows end (nothing without one)
         if !self.mc2.pby.is_empty() { self.mc2_end_probes("stopped"); }
         // dip81: LC1's catch windows end (nothing without one; its live windows were disarmed above)
@@ -4179,7 +4188,7 @@ impl PsLive {
         self.acct_disarm43(&mut r, id);
         self.rec(r);
         // dip90: the arm's would-window ends with its live window
-        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } }
+        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } }
     }
 
     /// an executed tx with pump events (after the reactive bot's decisions and sends of it): creates, triggers, the windows'
@@ -4201,7 +4210,7 @@ impl PsLive {
         // the observatory's (nothing without it)
         if self.rm.is_some() { self.rearm_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip91 (one branch with every rec key absent): this tx's creates (known tokens); a new slot: the windows the RECORD release holds
-        if self.bh90.rec.on { self.rec91_exec(x, &launch_of, reactive_open); }
+        if self.bh90.rec.tap { self.rec91_exec(x, &launch_of, reactive_open); }
         // dip69 SCH: its clock (the candidates due are judged at the end of their slot a - 1; nothing with it off)
         if self.sch69.on() { self.sch69_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip71 LEADCOPY: its clock (the would-windows' last slots, the finished windows' paper; nothing with it off)
@@ -4457,7 +4466,9 @@ impl PsLive {
         // this tx's creates and trades into its token states (nothing until its tables are loaded)
         if self.sr1.core.is_some() { self.sr1_exec(a, x, &launch_of, reactive_open); }
         // dip90 part 4 ("behind_tag": on): this tx's trade events into the per-token rings, LAST as well (one branch with the key off)
-        if self.bh90.on { self.bh90_exec(a, x); }
+        if self.bh90.on || self.bh90.force { self.bh90_exec(a, x); }
+        // dip92 RECON (one branch until "rec1" is log / live): LAST as well: the curves; at a new slot of our clock its slots and windows
+        if self.rec1.core.is_some() { self.rec1_exec(a, x, &launch_of, reactive_open); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
         if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);
@@ -4827,6 +4838,7 @@ impl PsLive {
         // only), and its would-window on the token ends "superseded"
         if self.bn1.core.is_some() { self.bn1_note_t2(&mut r, &whale, t.s); self.bn1_superseded(&t.mint); }
         if self.sr1.core.is_some() { self.sr1_superseded(&t.mint); }
+        if self.rec1.core.is_some() { self.rec1_superseded(&t.mint); }
         if let Some(j) = qj { r["quiet"] = j; r["quiet_skip"] = false.into(); }
         if let Some(v) = v2 { self.st.v2_arm[if v["skip"] == true { 0 } else { 1 }] += 1; r["v2"] = v; }
         // dip27: only when on (off: dip26's record)
@@ -5062,7 +5074,7 @@ impl PsLive {
         // dip63: every fill's tx_behind / trigger; a profile try's fields
         self.fill63(&mut rec, &att, t);
         // dip90 part 4 ("behind_tag": on; every arm): what our buy landed behind (one big sell or a run of small ones; log only)
-        if self.bh90.on { self.bh90_fill(&mut rec, t); }
+        if self.bh90.on || (self.bh90.force && self.x90_arm_of(att.w) == Some(ps90_x::REC1)) { self.bh90_fill(&mut rec, t); }
         self.rec(rec);
         let sig = bs58::encode(&t.sig).into_string();
         let buy = Buy { sig: sig.clone(), w: att.w, slot: t.s, idx: t.i as u64, t_rx: t.t_rx, tokens: t.tok, sol_in: t.sol, fee, tip: att.tip, cost, round: 0, via: "feed" };
@@ -5797,7 +5809,9 @@ impl PsLive {
         // dip90 part 3 GATE TAP: its control keys / a drain without executed txs / its status (nothing without a control file and with the tap off)
         if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
         // dip91: the RECORD rules' keys / list / a drain / the release's budget / its status (nothing without a control file and with them off)
-        if self.bh90.rec.ctl.is_some() || self.bh90.rec.on { self.rec91_tick(); }
+        if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
+        // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
+        if self.rec1.ctl.is_some() || self.rec1.used { self.rec1_tick(); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
@@ -6579,6 +6593,7 @@ impl PsLive {
         if let Some(j) = self.bh90_finish() { fin["dip90_behind"] = j; }
         if let Some(j) = self.gate90_finish() { fin["dip90_gate"] = j; }
         if let Some(j) = self.rec91_finish() { fin["dip91_rec"] = j; }
+        if let Some(j) = self.rec1_finish() { fin["dip92_recon"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6792,7 +6807,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -6845,6 +6860,7 @@ impl PsLive {
         p.bh90_start();
         p.gate90_start();
         p.rec91_start();
+        p.rec1_start();
         p.sch69_start();
         p.lc71_start();
         p.ps73_start();

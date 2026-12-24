@@ -53,7 +53,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip90 BOUNCER: its would-window, written at its end with its armed slots, k, size and limit (the paper arm "bn1")
         | "bn1_window_end"
         // dip90 SEER: its would-window (score >= sr1_log_thr), written at its end as BOUNCER's (the paper arm "sr1")
-        | "sr1_window_end")
+        | "sr1_window_end"
+        // dip92 RECON: its would-window (a run of ON slots), written at its end as BOUNCER's (the paper arm "rec1")
+        | "rec1_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 

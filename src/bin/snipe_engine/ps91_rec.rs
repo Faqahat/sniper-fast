@@ -333,10 +333,12 @@ pub struct Rec91 {
     pub k: Keys, pub eff: Keys,
     /// a mode key read live at the first read: held at log until it reads something else ("rec_size_mult" likewise)
     pub held_keys: Vec<&'static str>, pub budget: Option<&'static str>,
-    pub used: bool, pub on: bool,
+    pub used: bool, /// a rule of this part runs
+    pub on: bool, /// the tap, the list and the book run (a rule, or dip92's RECON needs them)
+    pub tap: bool, pub need: bool,
     pub book: Option<Book>, pub rx: Option<crossbeam_channel::Receiver<RecTx>>,
     known: FxHashSet<u64>,
-    pub list: Option<Arc<List>>, list_path: Option<String>, list_mt: Option<std::time::SystemTime>, list_at: Option<Instant>, loading: bool, load_rx: Arc<Mutex<Option<Loaded>>>,
+    pub list: Option<Arc<List>>, list_path: Option<String>, list_mt: Option<std::time::SystemTime>, list_at: Option<Instant>, pub(super) loading: bool, load_rx: Arc<Mutex<Option<Loaded>>>,
     pub list_err: Option<String>, pub fallback: Option<String>,
     /// every window of this part (kept after its end for its landings); the armed ones are the sender's
     pub wins: FxHashMap<u64, Arc<W91>>, wins_q: VecDeque<u64>, ended: VecDeque<(u64, Instant)>,
@@ -433,7 +435,7 @@ impl PsLive {
     /// what is in force now: the file's keys, less the first-read holds, the budget, what the run cannot do, and the list's state
     fn rec91_effect(&mut self, path: &str) {
         let was = self.bh90.rec.eff.clone();
-        let was_on = self.bh90.rec.on;
+        let was_tap = self.bh90.rec.tap;
         let wh_can = self.cfg.wh_on() && self.cfg.wh_learn;
         let g = &mut self.bh90.rec;
         let mut e = g.k.clone();
@@ -443,19 +445,23 @@ impl PsLive {
         if !wh_can { log(&mut e.wh_mode); }
         g.eff = e.clone();
         let on = e.on();
+        let tap = on || g.need;
+        g.tap = tap;
         g.on = on;
         self.sh.f47.rec.set(&e, self.cfg.size_cap);
-        if on && !was_on {
+        if tap && !was_tap {
             let g = &mut self.bh90.rec;
             g.on_at = Some(Instant::now()); g.feed0 = feed_n(); g.status_at = Some(Instant::now());
             g.rx = Some(arbx::feeds::rec_tap_rx());
             g.book = Some(Book::new(g.list.clone().unwrap_or_default(), &[self.user]));
             self.rec91_tap();
-        } else if !on && was_on {
+        } else if !tap && was_tap {
             arbx::feeds::rec_tap_set(None);
-            for h in std::mem::take(&mut self.bh90.rec.held) { self.rec91_held_end(h, "off"); }
             let g = &mut self.bh90.rec;
             g.rx = None; g.book = None; g.known.clear(); g.ended.clear();
+        }
+        if !on {
+            for h in std::mem::take(&mut self.bh90.rec.held) { self.rec91_held_end(h, "off"); }
             self.sh.f47.rec.wins.write().unwrap_or_else(|e| e.into_inner()).clear();
         }
         // the release leaves live: the windows only it armed end
@@ -471,6 +477,19 @@ impl PsLive {
                 self.line(format!("  *** REC SIZE: T2 / RE-ARM tries signed while REC(s-6..s-2) > {} now spend {:.2} x the window's size (cap {:.3} SOL a buy; was {:.2} x) ***", e.mult_min, e.mult, self.cfg.size_cap as f64 / 1e9, was.mult));
             }
         }
+    }
+    /// dip92 RECON needs the tap, the list and the book (or no longer): they run without any rule of this part
+    pub(super) fn rec91_need(&mut self, need: bool, path: &str) {
+        if self.bh90.rec.need == need { return; }
+        self.bh90.rec.need = need;
+        if need {
+            // its records (rec_list, rec_list_state, rec_status, run_end dip91_rec) say the list's and the tap's state; the file's
+            // "rec_preload" / "rec_max_age_h" count from now on (they were not read while no part used them)
+            self.bh90.rec.used = true;
+            self.rec91_ctl_check(true);
+        }
+        self.rec91_effect(path);
+        self.rec91_list_check();
     }
     fn rec91_meaning(&self) -> String {
         let e = &self.bh90.rec.eff;
@@ -488,7 +507,7 @@ impl PsLive {
     // ---- the list ----
     /// the preload's mtime check and its age (every control-file check): a new file is read on a loader thread
     fn rec91_list_check(&mut self) {
-        if !self.bh90.rec.on { return; }
+        if !self.bh90.rec.tap { return; }
         let g = &mut self.bh90.rec;
         if !g.loading {
             let path = g.k.preload.clone();
@@ -512,7 +531,7 @@ impl PsLive {
     }
     /// a list (or why it was refused: the list in force stays)
     pub(super) fn rec91_list_set(&mut self, r: Loaded) {
-        if !self.bh90.rec.on { return; }
+        if !self.bh90.rec.tap { return; }
         let path = self.bh90.rec.k.preload.clone();
         let t = arbx::feeds::clock::now_ns();
         match r {
@@ -544,7 +563,7 @@ impl PsLive {
     /// the feed tap follows the list
     fn rec91_tap(&mut self) {
         let g = &self.bh90.rec;
-        if !g.on { return; }
+        if !g.tap { return; }
         arbx::feeds::rec_tap_set(Some(Arc::new(g.list.as_ref().map(|l| l.m.keys().copied().collect()).unwrap_or_default())));
     }
     /// a usable list is in force? (loud at each change; without one the record rules fail open: what live would hold is logged only)
@@ -559,7 +578,7 @@ impl PsLive {
             if (old == "no list") == (b == "no list") { self.bh90.rec.fallback = bad; return; }
         } else if bad.is_none() && self.bh90.rec.fallback.is_none() { return; }
         let e = &self.bh90.rec.eff;
-        let live: Vec<&str> = [(K_GATE, e.gate == M3::Live), (K_REL, e.rel == M3::Live), (K_MULT, e.mult > 1.0)].iter().filter(|x| x.1).map(|x| x.0).collect();
+        let live: Vec<&str> = [(K_GATE, e.gate == M3::Live), (K_REL, e.rel == M3::Live), (K_MULT, e.mult > 1.0), ("rec1", self.x90.arms[super::ps90_x::REC1].mode == M3::Live)].iter().filter(|x| x.1).map(|x| x.0).collect();
         let t = arbx::feeds::clock::now_ns();
         match &bad {
             Some(w) => {
@@ -834,7 +853,7 @@ impl PsLive {
     // ---- the tick, the status ----
     pub(super) fn rec91_tick(&mut self) {
         if self.bh90.rec.ctl.is_some() { self.rec91_ctl_check(false); }
-        if !self.bh90.rec.on { return; }
+        if !self.bh90.rec.tap { return; }
         self.rec91_list_take();
         self.rec91_end_sweep();
         self.rec91_drain();

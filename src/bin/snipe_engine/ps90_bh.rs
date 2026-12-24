@@ -24,6 +24,8 @@ const CTL_EVERY: Duration = Duration::from_secs(10);
 pub struct Bh90 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     pub on: bool, pub used: bool,
+    /// dip92: RECON (log / live) keeps the rings: its fills carry the tag whatever "behind_tag" says
+    pub force: bool,
     pub book: Book,
     pub n_fills: u64, pub n_papers: u64, pub n_events: u64, pub ctl_errors: u64,
     /// dip90 part 3: the GATE TAP's main-loop state (ps90_gate.rs; kept in this struct so that PsLive's constructors need no edit;
@@ -73,7 +75,7 @@ impl PsLive {
         if want == self.bh90.on { return; }
         self.bh90.on = want;
         self.bh90.used = true;
-        if !want { self.bh90.book = Book::default(); }
+        if !want && !self.bh90.force { self.bh90.book = Book::default(); }
         let s = |b: bool| if b { "on" } else { "off" };
         self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip90": {K_MODE: s(want)}, "was": {"dip90": {K_MODE: s(!want)}}, "path": path, "t": t}));
         self.line(format!("  PRESEND LIVE LEDGER MODES dip90: {K_MODE} \"{}\" -> \"{}\" ({path}) | {}", s(!want), s(want),
