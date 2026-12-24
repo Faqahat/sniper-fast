@@ -33,17 +33,17 @@ const RE_ON: [&str; 4] = ["--presend-live-rearm", "on", "--presend-live-rearm-si
 /// PKT day 20802, 12:00
 const T12: f64 = 20802.0 * 86400.0 - 18_000.0 + 12.0 * 3600.0;
 
-fn pct(x: f64) -> u64 { (x / 100.0 * pl::SUPPLY) as u64 }
-fn parse(j: &str) -> std::result::Result<ps90_sr1::Ctl, String> { ps90_sr1::ctl_parse(j.as_bytes(), 1_000_000_000) }
-fn tmp(tag: &str, ext: &str) -> String { std::env::temp_dir().join(format!("dip93_both_{}_{tag}.{ext}", std::process::id())).display().to_string() }
-fn pre_file(tag: &str) -> String {
+pub fn pct(x: f64) -> u64 { (x / 100.0 * pl::SUPPLY) as u64 }
+pub fn parse(j: &str) -> std::result::Result<ps90_sr1::Ctl, String> { ps90_sr1::ctl_parse(j.as_bytes(), 1_000_000_000) }
+pub fn tmp(tag: &str, ext: &str) -> String { std::env::temp_dir().join(format!("dip93_both_{}_{tag}.{ext}", std::process::id())).display().to_string() }
+pub fn pre_file(tag: &str) -> String {
     let p = tmp(tag, "bin");
     std::fs::write(&p, Preload { t_ns: 1, slot: 500, day: 20802, t_slot: T12 - 600.0, days: vec![(20801, 200), (20802, 400)], events: vec![], dip: vec![], dip_today: vec![], creators: vec![], untraded: vec![], r83: vec![] }.to_bytes()).unwrap();
     p
 }
-fn now_s() -> f64 { arbx::feeds::clock::now_ns() as f64 / 1e9 }
+pub fn now_s() -> f64 { arbx::feeds::clock::now_ns() as f64 / 1e9 }
 /// the embedded model's file under another sha256: `more` = JSON members put in front ("\"made\": 1.0, ")
-fn model_file(tag: &str, more: &str) -> (String, String) {
+pub fn model_file(tag: &str, more: &str) -> (String, String) {
     let i = sr::MODEL_JSON.find('{').unwrap();
     let s = format!("{{{more}{}", &sr::MODEL_JSON[i + 1..]);
     let p = tmp(tag, "json");
@@ -51,31 +51,31 @@ fn model_file(tag: &str, more: &str) -> (String, String) {
     (p, sr::sha256_hex(s.as_bytes()))
 }
 
-struct Tk { mint: Pk, v: u64, t: u64, launch: Launch }
+pub struct Tk { pub mint: Pk, pub v: u64, pub t: u64, pub launch: Launch }
 impl Tk {
-    fn new(k: u8) -> Tk { let mint = [k; 32]; Tk { mint, v: 30 * S, t: 1_073_000_000_000_000, launch: snipe_build::launch_from_target(mint, CREATOR) } }
-    fn buy(&mut self, user: Pk, sol: u64) -> TradeEvent {
+    pub fn new(k: u8) -> Tk { let mint = [k; 32]; Tk { mint, v: 30 * S, t: 1_073_000_000_000_000, launch: snipe_build::launch_from_target(mint, CREATOR) } }
+    pub fn buy(&mut self, user: Pk, sol: u64) -> TradeEvent {
         let q = (self.t as u128 * sol as u128 / (self.v + sol) as u128) as u64;
         self.v += sol; self.t -= q;
         TradeEvent { mint: self.mint, sol, tok: q, buy: true, user, vsol: self.v, vtok: self.t, fbps: 95, cbps: 30 }
     }
-    fn buy_tok(&mut self, user: Pk, q: u64) -> TradeEvent {
+    pub fn buy_tok(&mut self, user: Pk, q: u64) -> TradeEvent {
         let sol = ((self.v as u128 * q as u128).div_ceil((self.t - q) as u128)) as u64;
         self.v += sol; self.t -= q;
         TradeEvent { mint: self.mint, sol, tok: q, buy: true, user, vsol: self.v, vtok: self.t, fbps: 95, cbps: 30 }
     }
-    fn sell_tok(&mut self, user: Pk, q: u64) -> TradeEvent {
+    pub fn sell_tok(&mut self, user: Pk, q: u64) -> TradeEvent {
         let sol = (self.v as u128 * q as u128 / (self.t + q) as u128) as u64;
         self.v -= sol; self.t += q;
         TradeEvent { mint: self.mint, sol, tok: q, buy: false, user, vsol: self.v, vtok: self.t, fbps: 95, cbps: 30 }
     }
-    fn create(&self) -> CreateEvent { CreateEvent { mint: self.mint, bonding_curve: self.launch.bonding_curve, user: CREATOR, creator: CREATOR } }
+    pub fn create(&self) -> CreateEvent { CreateEvent { mint: self.mint, bonding_curve: self.launch.bonding_curve, user: CREATOR, creator: CREATOR } }
 }
 
-struct Ctx { p: PsLive, atx: crossbeam_channel::Sender<Att>, orx: crossbeam_channel::Receiver<POut>, rtx: crossbeam_channel::Sender<RecTx>, launches: HashMap<Pk, Launch>,
-    recs: Vec<serde_json::Value>, lines: Vec<String>, cmds: Vec<Cmd>, seq: u64, pre: String }
+pub struct Ctx { pub p: PsLive, pub atx: crossbeam_channel::Sender<Att>, pub orx: crossbeam_channel::Receiver<POut>, pub rtx: crossbeam_channel::Sender<RecTx>, pub launches: HashMap<Pk, Launch>,
+    pub recs: Vec<serde_json::Value>, pub lines: Vec<String>, pub cmds: Vec<Cmd>, pub seq: u64, pub pre: String }
 impl Ctx {
-    fn new(tag: &str, extra: &[&str]) -> Ctx {
+    pub fn new(tag: &str, extra: &[&str]) -> Ctx {
         let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-max-fills", "100",
             "--presend-live-fee-budget-sol", "0.1", "--presend-live-size-sol", "0.4"].iter().map(|s| s.to_string()).collect();
         a.extend(extra.iter().map(|s| s.to_string()));
@@ -88,9 +88,9 @@ impl Ctx {
         c
     }
     /// SEER's control keys (JSON members); the tap's channel becomes the test's own (the feed's is one per process); no list loader thread
-    fn keys(&mut self, j: &str) { let j = format!(r#"{{{j}, "sr1_preload": "{}"}}"#, self.pre); self.tap(|p| p.sr1_apply(parse(&j), "t")); }
-    fn rkeys(&mut self, j: &str) { let j = format!("{{{j}}}"); self.tap(|p| p.rec1_apply(super::super::ps92_rec1::ctl_parse(j.as_bytes(), 1_000_000_000), "t")); }
-    fn tap(&mut self, f: impl Fn(&mut PsLive)) {
+    pub fn keys(&mut self, j: &str) { let j = format!(r#"{{{j}, "sr1_preload": "{}"}}"#, self.pre); self.tap(|p| p.sr1_apply(parse(&j), "t")); }
+    pub fn rkeys(&mut self, j: &str) { let j = format!("{{{j}}}"); self.tap(|p| p.rec1_apply(super::super::ps92_rec1::ctl_parse(j.as_bytes(), 1_000_000_000), "t")); }
+    pub fn tap(&mut self, f: impl Fn(&mut PsLive)) {
         let was = self.p.bh90.rec.tap;
         self.p.bh90.rec.loading = true;
         f(&mut self.p);
@@ -98,36 +98,36 @@ impl Ctx {
         if self.p.bh90.rec.tap && !was { let (tx, rx) = crossbeam_channel::bounded(4096); self.rtx = tx; self.p.bh90.rec.rx = Some(rx); }
         self.drain();
     }
-    fn ticks(&mut self, done: impl Fn(&PsLive) -> bool, what: &str) {
+    pub fn ticks(&mut self, done: impl Fn(&PsLive) -> bool, what: &str) {
         for _ in 0..900 { self.p.bn1_tick(0); self.p.sr1_tick(0); if done(&self.p) { self.drain(); return; } std::thread::sleep(Duration::from_millis(10)); }
         panic!("{what}");
     }
     /// the part on in log, SEER's core up, a list
-    fn on(&mut self, more: &str) {
+    pub fn on(&mut self, more: &str) {
         self.keys(&format!(r#""sr1": "log", "sr1_need": "both"{}{more}"#, if more.is_empty() { "" } else { ", " }));
         self.ticks(|p| p.sr1.core.is_some(), "SEER's core did not come up");
         self.list();
     }
     /// ... then live, on a model that is dated now
-    fn live(&mut self, more: &str) {
+    pub fn live(&mut self, more: &str) {
         let m = if more.is_empty() { String::new() } else { format!(", {more}") };
         self.on(more);
         self.fresh();
         self.keys(&format!(r#""sr1": "live"{m}"#));
         assert_eq!((self.p.sr1_mode(), self.p.sr1.b.hold), (M3::Live, None));
     }
-    fn fresh(&mut self) { self.p.sr1.b.date = Some((now_s(), "made")); self.p.b93_hold(true); self.drain(); }
-    fn list(&mut self) {
+    pub fn fresh(&mut self) { self.p.sr1.b.date = Some((now_s(), "made")); self.p.b93_hold(true); self.drain(); }
+    pub fn list(&mut self) {
         let made = arbx::feeds::clock::now_ns() / 1_000_000_000;
         self.p.rec91_list_set(Ok(List { m: [(rt::head(&R1), 0.010), (rt::head(&R2), 0.007)].into_iter().collect(), made, to_slot: self.p.sh.cur_slot() }));
         self.tries(&[0xEE; 32], 1, R1, Kind::Noop); self.p.rec91_drain(); self.drain();
     }
-    fn tx(&mut self, slot: u64, idx: u64, trades: Vec<TradeEvent>, creates: Vec<CreateEvent>) {
+    pub fn tx(&mut self, slot: u64, idx: u64, trades: Vec<TradeEvent>, creates: Vec<CreateEvent>) {
         let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&slot.to_be_bytes()); sig[8..16].copy_from_slice(&idx.to_be_bytes()); sig[16] = 0x93;
         if let Some(m) = trades.first().map(|t| t.mint).or_else(|| creates.first().map(|c| c.mint)) { sig[17..49].copy_from_slice(&m); }
         self.tx_sig(slot, idx, sig, [0x77; 32], trades, creates);
     }
-    fn tx_sig(&mut self, slot: u64, idx: u64, sig: [u8; 64], payer: Pk, trades: Vec<TradeEvent>, creates: Vec<CreateEvent>) {
+    pub fn tx_sig(&mut self, slot: u64, idx: u64, sig: [u8; 64], payer: Pk, trades: Vec<TradeEvent>, creates: Vec<CreateEvent>) {
         let x = arbx::feeds::ExecInfo { index: idx, fee: 5_000, ok: true, trades, creates, mayhem: false };
         let a = arbx::feeds::Arrival { feed: 0, slot, t_rx: slot * 1_000_000 + idx, t_decoded: slot * 1_000_000 + idx, executed: Some(true),
             tx: arbx::tx::Tx { sig, keys: vec![payer], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
@@ -136,7 +136,7 @@ impl Ctx {
         self.p.on_exec(&a, &x, slot, move |m: &Pk| ls.get(m).cloned(), &|_| false, None);
         self.drain();
     }
-    fn attempt(&mut self, w: u64, mint: Pk, slot: u64) -> [u8; 64] {
+    pub fn attempt(&mut self, w: u64, mint: Pk, slot: u64) -> [u8; 64] {
         self.seq += 1;
         let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&self.seq.to_be_bytes()); sg[8] = 0x93; sg[9] = 0xA7;
         self.atx.send(Att { sp: None, w, n: self.seq as u32, mint, sig: sg, tag: pl::PS_TAG | (0xD93A << 32) | self.seq, path: "helius-ps".into(), client: "JitoLabs".into(), slot, deadline: slot + 1,
@@ -145,15 +145,15 @@ impl Ctx {
         self.p.drain_atts();
         sg
     }
-    fn fill(&mut self, tk: &mut Tk, sig: [u8; 64], slot: u64, idx: u64, sol: u64) -> TradeEvent { let e = tk.buy(USER, sol); self.tx_sig(slot, idx, sig, USER, vec![e.clone()], vec![]); e }
-    fn drain(&mut self) {
+    pub fn fill(&mut self, tk: &mut Tk, sig: [u8; 64], slot: u64, idx: u64, sol: u64) -> TradeEvent { let e = tk.buy(USER, sol); self.tx_sig(slot, idx, sig, USER, vec![e.clone()], vec![]); e }
+    pub fn drain(&mut self) {
         for o in self.orx.try_iter() { match o { POut::Rec(v) => self.recs.push(v), POut::Line(l) => self.lines.push(l) } }
         self.cmds.extend(self.p.take_cmds());
     }
-    fn ev(&self, k: &str) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k).cloned().collect() }
-    fn evm(&self, k: &str, m: &Pk) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k && r["mint"] == b58(m).as_str()).cloned().collect() }
-    fn last(&self, k: &str, m: &Pk) -> serde_json::Value { self.evm(k, m).pop().unwrap_or_default() }
-    fn token(&mut self, k: u8, s0: u64, ins: &[(Pk, f64)]) -> Tk {
+    pub fn ev(&self, k: &str) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k).cloned().collect() }
+    pub fn evm(&self, k: &str, m: &Pk) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k && r["mint"] == b58(m).as_str()).cloned().collect() }
+    pub fn last(&self, k: &str, m: &Pk) -> serde_json::Value { self.evm(k, m).pop().unwrap_or_default() }
+    pub fn token(&mut self, k: u8, s0: u64, ins: &[(Pk, f64)]) -> Tk {
         let mut tk = Tk::new(k);
         self.launches.insert(tk.mint, tk.launch.clone());
         let dev = tk.buy(CREATOR, S / 2);
@@ -161,20 +161,20 @@ impl Ctx {
         for (n, (w, x)) in ins.iter().enumerate() { let e = tk.buy_tok(*w, pct(*x)); self.tx(s0, 2 + n as u64, vec![e], vec![]); }
         tk
     }
-    fn clock(&mut self, z: &mut Tk, from: u64, to: u64) { for s in from..=to { let e = z.buy([0x2F; 32], 1_000_000); self.tx(s, 900, vec![e], vec![]); } }
-    fn tries(&mut self, mint: &Pk, slot: u64, payer: Pk, kind: Kind) { self.rtx.send(RecTx { slot, idx: 1, t_rx: arbx::feeds::clock::now_ns(), kind, payer: rt::head(&payer), keys: vec![payer, *mint, [0x0C; 32]] }).unwrap(); }
+    pub fn clock(&mut self, z: &mut Tk, from: u64, to: u64) { for s in from..=to { let e = z.buy([0x2F; 32], 1_000_000); self.tx(s, 900, vec![e], vec![]); } }
+    pub fn tries(&mut self, mint: &Pk, slot: u64, payer: Pk, kind: Kind) { self.rtx.send(RecTx { slot, idx: 1, t_rx: arbx::feeds::clock::now_ns(), kind, payer: rt::head(&payer), keys: vec![payer, *mint, [0x0C; 32]] }).unwrap(); }
     /// both listed rivals try `mint` in `slot`: slot + 2 is record-on
-    fn both(&mut self, mint: &Pk, slot: u64) { self.tries(mint, slot, R1, Kind::Early); self.tries(mint, slot, R2, Kind::Buy); }
+    pub fn both(&mut self, mint: &Pk, slot: u64) { self.tries(mint, slot, R1, Kind::Early); self.tries(mint, slot, R2, Kind::Buy); }
     /// SEER says `score` of the token's state at the end of (traded) slot `s`
-    fn say(&mut self, mint: &Pk, s: u64, score: f64) { assert!(self.p.sr1.core.as_ref().unwrap().decs.is_some(), "the part takes SEER's decisions"); self.p.sr1.b.t_say.push(sr::Dec { mint: *mint, slot: s, score }); }
-    fn yes(&mut self, mint: &Pk, s: u64) { self.say(mint, s, 0.01); }
-    fn core(&self) -> &Core { self.p.sr1.b.core.as_ref().expect("the part runs") }
-    fn x(&self) -> &x90::XArm { &self.p.x90.arms[SR1] }
+    pub fn say(&mut self, mint: &Pk, s: u64, score: f64) { assert!(self.p.sr1.core.as_ref().unwrap().decs.is_some(), "the part takes SEER's decisions"); self.p.sr1.b.t_say.push(sr::Dec { mint: *mint, slot: s, score }); }
+    pub fn yes(&mut self, mint: &Pk, s: u64) { self.say(mint, s, 0.01); }
+    pub fn core(&self) -> &Core { self.p.sr1.b.core.as_ref().expect("the part runs") }
+    pub fn x(&self) -> &x90::XArm { &self.p.x90.arms[SR1] }
     /// may a try of window `w` go out in slot `s`
-    fn may(&self, w: u64, s: u64) -> bool { send_no(&self.p.sh.f47.both, w, s, x90::get(w)).is_none() }
+    pub fn may(&self, w: u64, s: u64) -> bool { send_no(&self.p.sh.f47.both, w, s, x90::get(w)).is_none() }
 }
 impl Drop for Ctx { fn drop(&mut self) { let _ = std::fs::remove_file(&self.pre); } }
-fn sold(c: Option<u64>, sigs: &[&str], qty: u64) -> SellOut {
+pub fn sold(c: Option<u64>, sigs: &[&str], qty: u64) -> SellOut {
     SellOut { sold_at: c, sigs: sigs.iter().map(|s| (s.to_string(), true, 1_200_000)).collect(), last: None, attempts: sigs.len() as u32, last_qty: (qty, true), first_send_us: None }
 }
 

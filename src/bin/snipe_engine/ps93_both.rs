@@ -691,4 +691,4 @@ impl PsLive {
 
 #[cfg(test)]
 #[path = "dip93_both_tests.rs"]
-mod dip93_both_tests;
+pub mod dip93_both_tests;
