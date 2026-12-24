@@ -170,7 +170,9 @@ fn dip100_reads_the_file() {
 
 /// THE GOLDEN: dip65's passes with the bot-depth list gate live, and this part on top
 fn passes(l1: &str, extra: &[&str], ctl_json: &str) -> Vec<(u8, Vec<String>)> {
-    [(65u8, 5u64), (66u8, 0u64)].iter().map(|(tag, fe)| {
+    // (own tags: the harness makes a try's signature from them, and a failed try's note is taken from ONE process-wide table: two goldens with the same tag
+    // running at once take each other's notes)
+    [(0x64u8, 5u64), (0x65u8, 0u64)].iter().map(|(tag, fe)| {
         let ctl = ctl_file(&format!("d100g{tag}"), ctl_json);
         let mut fl = ra_flags(&ctl);
         fl.extend(["--presend-live-botdepth", "3:100", "--presend-live-botdepth-list", l1, "--presend-live-botdepth-mode", "live"].iter().map(|s| s.to_string()));
@@ -191,6 +193,12 @@ fn cfg_cut(l2: &str, ps: Vec<(u8, Vec<String>)>) -> Vec<(u8, Vec<String>)> {
         (t, ls)
     }).collect()
 }
+/// the same lines, or the first ones that are not
+fn same(a: &[(u8, Vec<String>)], b: &[(u8, Vec<String>)], what: &str) {
+    let d: Vec<_> = a.iter().zip(b).flat_map(|(x, y)| x.1.iter().zip(&y.1).filter(|(p, q)| p != q)).map(|(p, q)| { let i = p.bytes().zip(q.bytes()).position(|(a, b)| a != b).unwrap_or(0); let c = |s: &str| String::from_utf8_lossy(&s.as_bytes()[i.saturating_sub(160).min(s.len())..(i + 160).min(s.len())]).into_owned(); (p.chars().take(80).collect::<String>(), c(p), c(q)) }).collect();
+    assert!(d.is_empty(), "{what}: {} lines differ: {:#?}", d.len(), &d[..d.len().min(3)]);
+    assert_eq!(ra_digest(b), ra_digest(a), "{what}");
+}
 #[test]
 fn dip100_golden_absent_off_log_and_held() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -205,11 +213,13 @@ fn dip100_golden_absent_off_log_and_held() {
     let l2 = file("d100gold_l2", &body(now_s(), 0, &w2));
     let with = |x: &str| format!("{}, {x}}}", CTL_R124ISH.trim_end().trim_end_matches('}'));
     let fl = ["--presend-live-botdepth2", "8:100", "--presend-live-botdepth2-list", l2.as_str()];
-    let base = ra_digest(&passes(&l1, &[], CTL_R124ISH));
+    let b0 = passes(&l1, &[], CTL_R124ISH);
+    let base = ra_digest(&b0);
     assert!(base.2 > 0 && base.3 > 0, "{base:?}");
-    assert_eq!(ra_digest(&passes(&l1, &[], CTL_R124ISH)), base, "two passes of the same run are the same bytes");
-    assert_eq!(ra_digest(&cfg_cut(&l2, passes(&l1, &fl, CTL_R124ISH))), base, "the flags, no key: the same bytes as without them");
-    assert_eq!(ra_digest(&cfg_cut(&l2, passes(&l1, &fl, &with(r#""botdepth2": "off""#)))), base, "the flags, the key off: the same bytes");
+    let b1 = passes(&l1, &[], CTL_R124ISH);
+    same(&b0, &b1, "two passes of the same run WITHOUT the part");
+    same(&b0, &cfg_cut(&l2, passes(&l1, &fl, CTL_R124ISH)), "the flags, no key: the same bytes as without them");
+    same(&b0, &cfg_cut(&l2, passes(&l1, &fl, &with(r#""botdepth2": "off""#))), "the flags, the key off: the same bytes");
     for k in ["log", "live"] {
         let mut n = 0;
         let ps: Vec<(u8, Vec<String>)> = cfg_cut(&l2, passes(&l1, &fl, &with(&format!(r#""botdepth2": "{k}""#)))).into_iter().map(|(t, ls)| (t, ls.into_iter().filter_map(|l| {
@@ -225,7 +235,7 @@ fn dip100_golden_absent_off_log_and_held() {
         eprintln!("dip100 golden, {k}: {n} own records / lines cut, {} lines left", ps.iter().map(|p| p.1.len()).sum::<usize>());
         if let Ok(dir) = std::env::var("DIP100_DUMP") { for (n, v) in [("base", passes(&l1, &[], CTL_R124ISH)), ("got", ps.clone())] { std::fs::write(format!("{dir}/{n}.txt"), v.iter().map(|(t, l)| format!("== {t}\n{}\n", l.join("\n"))).collect::<String>()).unwrap(); } }
         assert!(n >= 2);
-        assert_eq!(ra_digest(&ps), base, "{k} (live is held at the first read) must not change any other record");
+        same(&b0, &ps, &format!("{k} (live is held at the first read) must not change any other record"));
     }
     for f in [l1, l2] { let _ = std::fs::remove_file(f); }
 }
