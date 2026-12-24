@@ -2210,7 +2210,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip96: the plan cell's CU limit and the try's Jito tip (a cell without these fields: today's, none)
             let (cu_limit, fa) = ps96_tip::limit_of(p94.as_ref(), cu_limit, fa);
             let tip96 = ps96_tip::want(p94.as_mut(), bits94.get(ri).is_some_and(|b| b & sh.f47.sp1.tip_off.load(Ordering::Acquire) != 0));
-            let no96 = std::cell::Cell::new("");
+            let (no96, memo96) = (std::cell::Cell::new(""), ps96_tip::Memo::default());
             let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skp(&sh, probe, "no_blockhash"); continue };
             if bh_age > Duration::from_secs(20) { skp(&sh, probe, "blockhash_old"); continue; }
             // dip43 C2 (ps43_guard::try_ixs): the guard at index 2 = dip42's Lighthouse deadline (guard off / the A/B's Lighthouse arm: exactly the
@@ -2252,10 +2252,13 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip96: built through ps96_tip::build: a planned tip last of all, floors dropped for it; every other try: exactly one call, as before
             ps96_tip::build(p94.as_mut(), cap79, tip96, sp94.min_floors(), &no96, |g| build::compile_v0(sc.user, &g.ixs, bh, alts79, keep79).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap79, tip96|
             ps43_guard::try_ixs_k79(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), t0, sc.user, deadline, bh, band_live, cap79, cx68.as_ref().and_then(|c| c.ga), alts79, keep79, |d| guard_ix_enc(sc.guard, d), |gix| {
-                let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
-                // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
-                ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
-                speed16::add_ll(&mut ixs, speed16::loaded_limit());
+                let (mut ixs, roles) = ps96_tip::body(&memo96, tip96.is_some(), gix, |gix| {
+                    let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
+                    // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
+                    ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
+                    speed16::add_ll(&mut ixs, speed16::loaded_limit());
+                    (ixs, roles)
+                });
                 ps96_tip::put(&mut ixs, sc.user, tip96, &no96);
                 (ixs, roles)
             }))

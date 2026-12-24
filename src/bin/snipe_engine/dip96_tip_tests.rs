@@ -180,6 +180,7 @@ fn g43(n: usize) -> g43m::G43 {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dip96_tip_floors_in_the_sender() {
     let _g = locks();
+    let _h = ps79_cx2::Hold::take(); // the live sets are one per process: no other test's engine may switch them off
     const Z: u64 = 800_000;
     book(Z);
     let mut t = Th::new(cfg_of(&[]), [None; 3]).await;
@@ -244,15 +245,18 @@ fn dip96_tip_build_step_and_fall_backs() {
     let bytes = |g: &GTry| build::sign(&build::compile_v0(user, &g.ixs, BH, &[], &[]).unwrap(), &k).len();
     let run = |set: u8, fmax: u8, floors: u8, tip: Option<(Pk, u64)>, extra: usize, min: u64| {
         let (g, h) = (g43(16), hset(set));
-        let no = std::cell::Cell::new("");
+        let (no, memo) = (std::cell::Cell::new(""), Memo::default());
         let mut t = tp(tip.map_or(0, |t| t.1), fmax);
         let calls = std::cell::Cell::new(0);
         let gt = build(Some(&mut t), 12, tip, floors, &no, |g| build::compile_v0(user, &g.ixs, BH, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap, tip| {
             calls.set(calls.get() + 1);
             g43m::try_ixs_k79(if set > 0 { Some(&g) } else { None }, 5, false, false, &h, arbx::fast::mono_ns(), user, 461_000_123, BH, None, cap, None, &[], &[], |d| guard_ix_enc(lh, d), |gix| {
-                let (mut i, r) = att_ixs_fee(user, &w, min, 110_000, 1_000, gix, lane);
-                if extra > 0 { i.push(build::Ix { program: [0x44; 32], accounts: vec![], data: vec![1; extra] }); }
-                speed16::add_ll(&mut i, Some(16 << 20));
+                let (mut i, r) = body(&memo, tip.is_some(), gix, |gix| {
+                    let (mut i, r) = att_ixs_fee(user, &w, min, 110_000, 1_000, gix, lane);
+                    if extra > 0 { i.push(build::Ix { program: [0x44; 32], accounts: vec![], data: vec![1; extra] }); }
+                    speed16::add_ll(&mut i, Some(16 << 20));
+                    (i, r)
+                });
                 put(&mut i, user, tip, &no);
                 (i, r)
             })
@@ -455,15 +459,14 @@ fn dip96_tip_speed() {
     let (w, lh, h, g) = (swin(5), GuardEnc { disc: 15, op: 5, acct: false }, hset(8), g43(16));
     let lane = Some((arbx::tx::pk(send::known_tip_accounts(config::SendKind::Helius)[0]), MB));
     let one = |tip: bool| {
-        let no = std::cell::Cell::new("");
+        let (no, memo) = (std::cell::Cell::new(""), Memo::default());
         let mut t = tp(if tip { 150_000 } else { 0 }, 0);
         t.t.x.on = tip;
         let t0 = Instant::now();
         let j = super::want(Some(&mut t), false);
         let gt = build(Some(&mut t), 12, j, 6, &no, |g| build::compile_v0(user, &g.ixs, BH, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap, tip| {
             g43m::try_ixs_k79(Some(&g), 5, false, false, &h, arbx::fast::mono_ns(), user, 461_000_123, BH, None, cap, None, &[], &[], |d| guard_ix_enc(lh, d), |gix| {
-                let (mut i, r) = att_ixs_fee(user, &w, 5, 110_000, 1_000, gix, lane);
-                speed16::add_ll(&mut i, Some(16 << 20));
+                let (mut i, r) = body(&memo, tip.is_some(), gix, |gix| { let (mut i, r) = att_ixs_fee(user, &w, 5, 110_000, 1_000, gix, lane); speed16::add_ll(&mut i, Some(16 << 20)); (i, r) });
                 put(&mut i, user, tip, &no);
                 (i, r)
             })
@@ -478,7 +481,7 @@ fn dip96_tip_speed() {
     let mut s: Vec<f64> = (0..2_000u32).map(|i| { let mut m = [7u8; 32]; m[..4].copy_from_slice(&i.to_le_bytes()); let t = Instant::now(); std::hint::black_box(jt::ata_steps(&user, &m)); t.elapsed().as_nanos() as f64 / 1e3 }).collect();
     let r = (q(&mut a, 0.5), q(&mut a, 0.99), q(&mut b, 0.5), q(&mut b, 0.99), q(&mut s, 0.5), q(&mut s, 0.99));
     eprintln!("dip96 tip, a try's instructions: without p50 {:.1} us p99 {:.1} us; with the tip (8 -> 6 floors) p50 {:.1} us p99 {:.1} us; the token account's address steps (once a window) p50 {:.1} us p99 {:.1} us", r.0, r.1, r.2, r.3, r.4, r.5);
-    if !cfg!(debug_assertions) { assert!(r.2 - r.0 < 50.0 && r.5 < 300.0, "{r:?}"); }
+    if !cfg!(debug_assertions) { assert!(r.2 - r.0 < 50.0 && r.3 - r.1 < 100.0 && r.5 < 300.0, "{r:?}"); }
 }
 
 /// THE HAND-OFF'S PLAN FILES: the ladder and its control differ in the tip alone; the rank test's plan
@@ -565,4 +568,45 @@ fn dip96_dump_svm() {
     out += &format!("tx lock.engine.ok {}\n", sg(lk, false));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(format!("{dir}/tx.txt"), out).unwrap();
+}
+
+/// A FILL FROM END TO END: the tipped try's transaction lands with our buy on the feed: the Jito tip is in the fill's record, in its cost, in the
+/// position's, in the run's tips and in "sp1_fee_cap"; the same fill without a tip costs exactly the tip less
+#[test]
+fn dip96_tip_fill_end_to_end() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const ME: Pk = [0x5A; 32];
+    let one = |tip: u64, tag: &str| {
+        let mut c = Ctx::new(tag, &[]);
+        let fa = c.file("a.json", &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/dip96_plans/harmtip.json")).unwrap(), false);
+        c.keys(&format!("\"sp1\": \"log\", {fa}"));
+        c.keys(&format!("\"sp1\": \"live\", {fa}"));
+        let mint: Pk = [0x33; 32];
+        let l = snipe_build::launch_from_target(mint, [0x0C; 32]);
+        // as the sender hands it over (its Att carries the lane's tip + the Jito tip: dip96_tip_exact_transactions)
+        let ptag = c.g().f[0].tag;
+        let t = t96(1, 1, ptag, tip);
+        c.seq += 1;
+        let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&c.seq.to_be_bytes()); sig[8] = 0x96;
+        c.p.sh.f47.sp1.tx.send(t).unwrap();
+        ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(110_000, 1_000));
+        c.atx.send(Att { sp: None, w: 1, n: 1, mint, sig, tag: pl::PS_TAG | (0xD96A << 32) | c.seq, path: "flashblock-ps".into(), client: "HarmonicFiredancer".into(), slot: 900, deadline: 901, lim: 1.0, min_out: 1, p_sign: 1.0,
+            sign_pos: (900, 0, 0), t_send: 900_000_000, roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: MB + tip, wst: "written", ob6: 0.0, grd: Default::default(), fa: None, bd: None,
+            x46: Default::default(), rf: None, rg: None, rv7: None }).unwrap();
+        c.p.drain_atts();
+        let buy = arbx::dip::TradeEvent { mint, sol: 480_000_000, tok: 10_000_000_000, buy: true, user: ME, vsol: 40_000_000_000, vtok: 800_000_000_000_000, fbps: 95, cbps: 30 };
+        let x = arbx::feeds::ExecInfo { index: 7, fee: 5_110, ok: true, trades: vec![buy], creates: vec![], mayhem: false };
+        let a = arbx::feeds::Arrival { feed: 0, slot: 900, t_rx: 900_000_007, t_decoded: 900_000_007, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![ME], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+        c.p.on_arrival(&a, 900);
+        c.p.on_exec(&a, &x, 900, move |_: &Pk| Some(l.clone()), &|_| false, None);
+        c.drain(); c.p.sp1_tick(); c.drain();
+        let f = c.ev("presend_live_fill").pop().expect("a fill");
+        let pos = c.p.pos.get(&mint).expect("a position");
+        ((f["tip"].as_u64().unwrap(), f["fee"].as_u64().unwrap(), f["cost"].as_u64().unwrap_or(0), f["sp1"]["tip"].as_u64()), pos.buys[0].cost, c.p.st.tips, c.g().tip.paid, c.g().extra)
+    };
+    let (a, b) = (one(500_000, "fillwith"), one(0, "fillno"));
+    assert_eq!((a.0.0, a.0.3, b.0.0, b.0.3), (MB + 500_000, Some(500_000), MB, Some(0)));
+    assert_eq!((a.0.1, b.0.1), (5_110, 5_110), "the same fee");
+    assert_eq!((a.1 - b.1, a.2, b.2, a.3, b.3), (500_000, MB + 500_000, MB, 500_000, 0), "the cost, the run's tips, the Jito tips paid");
+    assert_eq!(a.4 - b.4, 500_000, "the fee cap counts it");
 }

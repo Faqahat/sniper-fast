@@ -133,7 +133,21 @@ pub fn build(t: Option<&mut Tp>, cap: usize, tip: Option<(Pk, u64)>, floors: u8,
     if g.used { x.nf = g.nf as i8; x.drop = g.dropped.min(255) as u8; }
     g
 }
-/// the body's last step: the tip behind everything else, if the list allows it
+/// A TIPPED TRY'S INSTRUCTIONS ARE COMPOSED ONCE: the size loop asks for the same list again with fewer floors, and only the guard instruction differs
+/// (measured: a second and third composing cost 90 us each, almost all of it address derivation). `on` false: `mk` alone, exactly as before
+#[derive(Default)]
+pub struct Memo(std::cell::RefCell<Option<(Vec<build::Ix>, pl::Roles)>>);
+#[inline]
+pub fn body(m: &Memo, on: bool, gix: build::Ix, mk: impl Fn(build::Ix) -> (Vec<build::Ix>, pl::Roles)) -> (Vec<build::Ix>, pl::Roles) {
+    if !on { return mk(gix); }
+    if let Some((v, r)) = m.0.borrow().as_ref() {
+        if let Some(i) = r.guard.map(|g| g as usize).filter(|i| *i < v.len()) { let mut v = v.clone(); v[i] = gix; return (v, *r); }
+    }
+    let x = mk(gix);
+    *m.0.borrow_mut() = Some((x.0.clone(), x.1));
+    x
+}
+/// the body's last step: the tip behind everything else, if the list allows it (asked anew on every list)
 #[inline]
 pub fn put(ixs: &mut Vec<build::Ix>, user: Pk, tip: Option<(Pk, u64)>, no: &std::cell::Cell<&'static str>) {
     if let Some((to, l)) = tip { if let Err(e) = jt::add(ixs, user, to, l) { no.set(e); } }
