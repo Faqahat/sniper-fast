@@ -9,7 +9,7 @@
 //!   W feed t slot idx eidx sig payer kind mints sol_in tok ver ok made  a tx whose fee payer is on the watch list
 //!   C feed t slot idx eidx sig payer mint how dev fee ver quote made ok uri      a pump create
 //!   L feed t slot idx sig payer mint j7 disc fee ver                    a LaunchLab / J7Tracker-program launch elsewhere
-//!   A feed t slot idx sig payer table authority n hits addrs            ExtendLookupTable adding >= 2 addresses
+//!   A feed t slot idx sig payer table authority n hits ok addrs         ExtendLookupTable adding >= 2 addresses
 //!   T t slot idx mint buy sol tok vsol vtok user sig                    executed trade on a mint we were warned about
 //!   P START route mint t t_done slot idx feed payer sig old_ms          paper: we would start sending now
 //!   P END route mint t0 slot0 idx0 feed0 payer0 tc slotc idxc feedc lead_ms lead_slots tries wallets how dev fee uri
@@ -192,6 +192,8 @@ struct State {
     last_prune: u64,
 }
 
+/// what an executed feed adds: did it succeed, the fee paid, its log lines
+struct Exec<'a> { ok: bool, fee: u64, logs: &'a [String] }
 struct Ctx { out: mpsc::SyncSender<String>, st: Mutex<State>, watch: HashSet<Pk> }
 struct At<'a> { feed: &'a str, t: u64, slot: u64, idx: Option<u32>, eidx: Option<u32>, made: u64 }
 
@@ -259,22 +261,22 @@ impl Ctx {
         for l in v { self.put(l); }
     }
 
-    /// one decoded transaction from any feed. `exec`: executed feeds only, (succeeded, its log lines)
-    fn tx(&self, a: &At, tx: &Tx, exec: Option<(bool, &[String])>) {
+    /// one decoded transaction from any feed. `exec`: executed feeds only
+    fn tx(&self, a: &At, tx: &Tx, exec: Option<Exec>) {
         if tx.is_vote { return; }
         let Some(payer) = tx.fee_payer().copied() else { return };
-        let ok = exec.map(|e| e.0);
+        let ok = exec.as_ref().map(|e| e.ok);
         let sig = || bs58::encode(tx.sig).into_string();
         let create = create_of(tx);
         if let Some(c) = &create {
-            let fee = fee_of(tx);
+            let fee = exec.as_ref().map(|e| e.fee).or_else(|| fee_of(tx));
             self.put(format!("C\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), opt(a.eidx), sig(), b58(&payer), b58(&c.mint), c.how, c.dev, opt(fee), ver(tx),
                 c.quote.map(|q| if q == snipe::UNRESOLVED_QUOTE { "?".into() } else { b58(&q)[..8].to_string() }).unwrap_or_else(|| "SOL".into()), a.made, opt(ok.map(|x| x as u8)), clean(&c.uri)));
             if ok != Some(false) { self.created(&c.mint, a, c.how, c.dev, fee, &c.uri); }
         }
         if let Some((mint, disc)) = launchlab_of(tx) {
             let j7 = tx.keys.contains(&*J7PROG);
-            let fee = fee_of(tx);
+            let fee = exec.as_ref().map(|e| e.fee).or_else(|| fee_of(tx));
             self.put(format!("L\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{disc}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), sig(), b58(&payer), b58(&mint), j7 as u8, opt(fee), ver(tx)));
             self.created(&mint, a, if j7 { "launchlab-j7" } else { "launchlab" }, 0, fee, "");
         }
@@ -289,7 +291,7 @@ impl Ctx {
             let hits = table_hits(&all);
             let j = |v: &[Pk]| if v.is_empty() { "-".to_string() } else { v.iter().map(b58).collect::<Vec<_>>().join(",") };
             for h in &hits { self.sight(Route::Table, h, a, &payer, &tx.sig); }
-            self.put(format!("A\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), sig(), b58(&payer), b58(&x.table), b58(&x.authority), x.addrs.len(), j(&hits), j(&x.addrs)));
+            self.put(format!("A\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", a.feed, a.t, a.slot, opt(a.idx), sig(), b58(&payer), b58(&x.table), b58(&x.authority), x.addrs.len(), j(&hits), opt(ok.map(|x| x as u8)), if exec.is_some() { "=".into() } else { j(&x.addrs) }));
         }
         let watched = self.watch.contains(&payer);
         if watched || (exec.is_none() && create.is_none()) {
@@ -302,7 +304,7 @@ impl Ctx {
                 for m in &mints { self.sight(Route::Other, m, a, &payer, &tx.sig); }
             }
         }
-        if let Some((true, logs)) = exec {
+        if let Some(Exec { ok: true, logs, .. }) = exec {
             for e in arbx::dip::trade_events(logs) {
                 let warned = {
                     let mut g = self.st.lock().unwrap_or_else(|e| e.into_inner());
@@ -428,12 +430,23 @@ where Req: prost::Message + Clone + Default + Send + 'static, Resp: prost::Messa
     pinger.abort();
     res
 }
-fn include(f: &FeedCfg) -> Vec<String> { if f.account_include.is_empty() { vec![b58(&PUMP)] } else { f.account_include.clone() } }
+/// what our own subscription asks for: pump (from the feed block) plus the lookup-table program, J7Tracker's program (its
+/// launches on LaunchLab) and the watched wallets. This is what the whole-block feed gave before (erpc is dead from FRA)
+fn include(f: &FeedCfg, c: &Ctx) -> Vec<String> {
+    let mut v = if f.account_include.is_empty() { vec![b58(&PUMP)] } else { f.account_include.clone() };
+    v.extend([b58(&ALT), b58(&J7PROG)]);
+    v.extend(c.watch.iter().map(b58));
+    v
+}
+/// a v1 transaction as Yellowstone sends it: its fee and limit sit in the message config
+fn v1_config(tx: &mut Tx, pb: &PbTransaction) {
+    if let Some(cf) = pb.message.as_ref().and_then(|m| m.config.as_ref()) { tx.v1 = true; tx.cu_price_micro = cf.priority_fee; tx.cu_limit = cf.compute_unit_limit; }
+}
 fn slot_filter() -> HashMap<String, FilterSlots> { HashMap::from([("s".to_string(), FilterSlots { filter_by_commitment: None, interslot_updates: Some(true) })]) }
 
 async fn deshred_once(f: &FeedCfg, url: &str, tok: Option<&str>, c: &Ctx, h: &Health) -> Result<()> {
     let mut g = client(url).await?;
-    let filter = FilterDeshredTx { vote: Some(false), account_include: include(f), ..Default::default() };
+    let filter = FilterDeshredTx { vote: Some(false), account_include: include(f, c), ..Default::default() };
     let first = SubscribeDeshredRequest { deshred_transactions: HashMap::from([("bw".to_string(), filter)]), slots: slot_filter(), ..Default::default() };
     let ping = SubscribeDeshredRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     let mut last = 0u64;
@@ -445,7 +458,8 @@ async fn deshred_once(f: &FeedCfg, url: &str, tok: Option<&str>, c: &Ctx, h: &He
         let Some(i) = d.transaction else { return };
         let Some(pb) = i.transaction.as_ref() else { return };
         if d.slot > last { last = d.slot; c.put(format!("S\t{}\t{t}\t{}", f.name, d.slot)); }
-        let Some(tx) = tx_from_pb(&i.signature, i.is_vote, pb, &i.loaded_writable_addresses, &i.loaded_readonly_addresses) else { h.bad.fetch_add(1, Relaxed); return };
+        let Some(mut tx) = tx_from_pb(&i.signature, i.is_vote, pb, &i.loaded_writable_addresses, &i.loaded_readonly_addresses) else { h.bad.fetch_add(1, Relaxed); return };
+        v1_config(&mut tx, pb);
         h.txs.fetch_add(1, Relaxed);
         c.tx(&At { feed: &f.name, t, slot: d.slot, idx: None, eidx: None, made }, &tx, None);
     }).await
@@ -453,7 +467,7 @@ async fn deshred_once(f: &FeedCfg, url: &str, tok: Option<&str>, c: &Ctx, h: &He
 
 async fn ytx_once(f: &FeedCfg, url: &str, tok: Option<&str>, c: &Ctx, h: &Health) -> Result<()> {
     let mut g = client(url).await?;
-    let filt = FilterTx { vote: Some(false), failed: None, account_include: include(f), ..Default::default() };
+    let filt = FilterTx { vote: Some(false), failed: None, account_include: include(f, c), ..Default::default() };
     let first = SubscribeRequest { transactions: HashMap::from([("bw".to_string(), filt)]), slots: slot_filter(), commitment: Some(0), ..Default::default() };
     let ping = SubscribeRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     bidi(&mut g, "/geyser.Geyser/Subscribe", first, ping, tok, f.token_header.as_deref(), |m: SubscribeUpdate| {
@@ -463,9 +477,10 @@ async fn ytx_once(f: &FeedCfg, url: &str, tok: Option<&str>, c: &Ctx, h: &Health
         let Some(u) = m.transaction else { return };
         let Some(i) = u.transaction else { return };
         let (Some(pb), Some(meta)) = (i.transaction.as_ref(), i.meta.as_ref()) else { return };
-        let Some(tx) = tx_from_pb(&i.signature, i.is_vote, pb, &meta.loaded_writable_addresses, &meta.loaded_readonly_addresses) else { h.bad.fetch_add(1, Relaxed); return };
+        let Some(mut tx) = tx_from_pb(&i.signature, i.is_vote, pb, &meta.loaded_writable_addresses, &meta.loaded_readonly_addresses) else { h.bad.fetch_add(1, Relaxed); return };
+        v1_config(&mut tx, pb);
         h.txs.fetch_add(1, Relaxed);
-        c.tx(&At { feed: &f.name, t, slot: u.slot, idx: Some(i.index as u32), eidx: None, made }, &tx, Some((meta.err.is_none(), &meta.log_messages)));
+        c.tx(&At { feed: &f.name, t, slot: u.slot, idx: Some(i.index as u32), eidx: None, made }, &tx, Some(Exec { ok: meta.err.is_none(), fee: meta.fee, logs: &meta.log_messages }));
     }).await
 }
 
