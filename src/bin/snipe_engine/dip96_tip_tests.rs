@@ -238,7 +238,7 @@ fn tp(tip: u64, fmax: u8) -> Tp {
 fn dip96_tip_build_step_and_fall_backs() {
     let k = key();
     let user = k.verifying_key().to_bytes();
-    let (w, lh) = (swin(5), GuardEnc { disc: 15, op: 4, acct: true });
+    let (w, lh) = (swin(5), GuardEnc { disc: 15, op: 5, acct: false });
     let lane = Some((arbx::tx::pk(send::known_tip_accounts(config::SendKind::Helius)[0]), MB));
     let j = Some((jt::account(1), 150_000u64));
     let bytes = |g: &GTry| build::sign(&build::compile_v0(user, &g.ixs, BH, &[], &[]).unwrap(), &k).len();
@@ -287,7 +287,7 @@ fn dip96_tip_build_step_and_fall_backs() {
 fn dip96_tip_never_without_a_buy() {
     let user = key().verifying_key().to_bytes();
     let w = swin(5);
-    let g = || guard_ix_enc(GuardEnc { disc: 15, op: 4, acct: true }, 461_000_123);
+    let g = || guard_ix_enc(GuardEnc { disc: 15, op: 5, acct: false }, 461_000_123);
     let lane = Some(([0x55; 32], MB));
     let mut probe2 = pl::attempt_ixs(user, &w.launch, w.spend, psprobe46::PROBE_MIN_OUT, 110_000, 1_000, g(), lane).0;
     speed16::add_ll(&mut probe2, Some(16 << 20));
@@ -451,7 +451,7 @@ fn dip96_tip_money() {
 fn dip96_tip_speed() {
     let k = key();
     let user = k.verifying_key().to_bytes();
-    let (w, lh, h, g) = (swin(5), GuardEnc { disc: 15, op: 4, acct: true }, hset(8), g43(16));
+    let (w, lh, h, g) = (swin(5), GuardEnc { disc: 15, op: 5, acct: false }, hset(8), g43(16));
     let lane = Some((arbx::tx::pk(send::known_tip_accounts(config::SendKind::Helius)[0]), MB));
     let one = |tip: bool| {
         let no = std::cell::Cell::new("");
@@ -493,4 +493,75 @@ fn dip96_tip_plan_files() {
     assert_eq!((a.name.as_str(), b.name.as_str(), o.name.as_str()), ("harmtip", "harmtip-ctl", "harmtip-one"));
     let _ = tag_of(&a, &sp::sha256_hex(b"x"));
     let _ = Snd94::default();
+}
+
+/// THE SIMULATOR'S INPUT (not a test of its own; `--ignored`): the engine's exact transactions for a real token's recorded accounts, written to
+/// $DIP96_SVM/tx.txt as "name hex" and the accounts as "acct key owner lamports hexdata". program/snipe-guard-svm/tests/tip96.rs runs them against the
+/// real pump program, the real Lighthouse program and our guard program. The wallet is the recorded buyer's address (the simulator checks no signature);
+/// nothing here is ever sent
+#[test]
+#[ignore]
+fn dip96_dump_svm() {
+    let dir = std::env::var("DIP96_SVM").expect("DIP96_SVM: the output folder");
+    let fx = std::env::var("DIP96_FIX").expect("DIP96_FIX: pump_buy_accounts.json");
+    let j: serde_json::Value = serde_json::from_slice(&std::fs::read(fx).unwrap()).unwrap();
+    use base64::Engine as _;
+    let d64 = |v: &serde_json::Value| base64::engine::general_purpose::STANDARD.decode(v.as_str().unwrap()).unwrap();
+    let a: Vec<Pk> = j["accounts"].as_array().unwrap().iter().map(|x| arbx::tx::pk(x.as_str().unwrap())).collect();
+    let curve = d64(&j["snap"][b58(&a[5])]["data_b64"]);
+    let (user, mint) = (a[8], a[1]);
+    let creator: Pk = curve[49..81].try_into().unwrap();
+    let mut l = snipe_build::launch_from_target(mint, creator);
+    l.buyback_fee_recipient = a[13];
+    // the engine derives the recorded buy's accounts; [9], the buyer's token account, was one of his own making (not the derived address): ours is used
+    let bx = snipe_build::buy_ix(user, &l, 1, 1, true);
+    assert_eq!(bx.accounts.len(), a.len());
+    for k in (0..a.len()).filter(|k| *k != 9) { assert_eq!(b58(&bx.accounts[k].key), b58(&a[k]), "account {k}"); }
+    let ata = bx.accounts[9].key;
+    let mut w = gold::gold_win(5, false, None, 0);
+    (w.mint, w.launch, w.spend) = (mint, l, 490_000_000);
+    let mut out = String::new();
+    let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+    for (k, v) in j["snap"].as_object().unwrap() { out += &format!("acct {k} {} {} {}\n", v["owner"].as_str().unwrap(), v["lamports"], hex(&d64(&v["data_b64"]))); }
+    out += &format!("who {} {} {} {}\n", b58(&user), b58(&ata), b58(&a[10]), b58(&a[5]));
+    let (g, h) = (g43(16), hset(8));
+    for i in 0..8 { out += &format!("holder {} {}\n", b58(&h.f[i].0), h.f[i].1); }
+    let lane = Some((arbx::tx::pk(send::known_tip_accounts(config::SendKind::Helius)[0]), MB));
+    out += &format!("tips {} {}\n", b58(&lane.unwrap().0), b58(&jt::account(2)));
+    // the encoding every engine start verifies on chain: "slot <= deadline"
+    let lh = GuardEnc { disc: 15, op: 5, acct: false };
+    let (slot, tip) = (1_000u64, 150_000u64);
+    // `guard`: our program with 8 floors before the size loop, or the plain Lighthouse deadline; through the sender's own build step
+    let one = |ours: bool, tipped: bool, min: u64, extra: &dyn Fn(&mut Vec<build::Ix>)| {
+        let no = std::cell::Cell::new("");
+        let mut t = tp(if tipped { tip } else { 0 }, 0);
+        let j = tipped.then(|| (jt::account(2), tip));
+        let gt = build(Some(&mut t), 12, j, 6, &no, |g| build::compile_v0(user, &g.ixs, BH, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap, tip| {
+            g43m::try_ixs_k79(ours.then_some(&g), 5, false, false, &h, arbx::fast::mono_ns(), user, slot + 1, BH, None, cap, None, &[], &[], |d| guard_ix_enc(lh, d), |gix| {
+                let (mut i, r) = att_ixs_fee(user, &w, min, 150_000, 1_000, gix, lane);
+                speed16::add_ll(&mut i, Some(32 << 20));
+                put(&mut i, user, tip, &no);
+                (i, r)
+            })
+        });
+        assert_eq!((t.t.x.tip, gt.nf), (if tipped { tip } else { 0 }, if !ours { 0 } else if tipped { 6 } else { 8 }), "{:?}", t.t.x);
+        let mut v = gt.ixs; extra(&mut v);
+        build::sign(&build::compile_v0(user, &v, BH, &[], &[]).unwrap(), &key())
+    };
+    for (g, ours) in [("guard", true), ("lighthouse", false)] { for (nt, tipped) in [("tip", true), ("plain", false)] {
+        out += &format!("tx {g}.{nt}.ok {}\n", hex(&one(ours, tipped, 1, &|_| ())));
+        // the price above the limit: more tokens asked for than the spend can buy
+        out += &format!("tx {g}.{nt}.price {}\n", hex(&one(ours, tipped, 900_000_000_000_000, &|_| ())));
+    } }
+    // the shapes that succeed without a buy, as the engine builds them (no Jito tip can be on them); and, FOR THE SIMULATOR ONLY, the set-up with a Jito
+    // transfer pushed on by hand: what the check in jitotip.rs prevents
+    let sg = |mut v: Vec<build::Ix>, force: bool| { if force { v.push(build::transfer_ix(user, jt::account(2), tip)); } hex(&build::sign(&build::compile_v0(user, &v, BH, &[], &[]).unwrap(), &key())) };
+    let su = plean::setup_tx_ixs(user, mint, 1_000, guard_ix_enc(lh, slot + 1), lane);
+    { let mut v = su.clone(); assert_eq!(jt::add(&mut v, user, jt::account(2), tip), Err(jt::NO_BUY)); }
+    out += &format!("tx setup.engine.ok {}\ntx setup.forced.ok {}\n", sg(su.clone(), false), sg(su, true));
+    let lk = speed16::lock_probe_ixs(user, &w.launch, &[lane.unwrap()], 1_000, 1_000, None);
+    { let mut v = lk.clone(); assert_eq!(jt::add(&mut v, user, jt::account(2), tip), Err(jt::NO_BUY)); }
+    out += &format!("tx lock.engine.ok {}\n", sg(lk, false));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(format!("{dir}/tx.txt"), out).unwrap();
 }
