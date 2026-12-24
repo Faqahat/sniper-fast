@@ -4033,7 +4033,7 @@ impl PsLive {
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fail += 1; c.fail_fee += fee; }
         // dip26: the re-arm's share of the failed-attempt fees (the 24 h budget below is shared)
         // dip90: a state arm's failed try: its arm's own count and budget (never the re-arm's)
-        if self.x90.any && self.x90_failed(att.w, fee) { self.b93_failed(att.w, att.slot, fee); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
+        if self.x90.any && self.x90_failed(att.w, fee) { self.b93_failed(att.w, att.slot, fee, (a.slot, idx.map(|i| i as u64))); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
         // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }
         self.resolve(&att, &res);
@@ -4942,7 +4942,7 @@ impl PsLive {
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fills += 1; c.fill_fee += fee; c.tips += att.tip; }
         // dip37 holder ledger: the holders at our landing join the window's keys (nothing with it off)
         // dip90: a state arm's fill (BOUNCER / SEER): its arm's own count; it does not teach the holder ledger
-        let xfill = if self.x90.any { self.b93_fill(att.w, att.slot, &t.mint); self.x90_fill(att.w) } else { None };
+        let xfill = if self.x90.any { self.b93_fill(att.w, att.slot, &t.mint, (t.s, Some(t.i as u64))); self.x90_fill(att.w) } else { None };
         if self.cfg.hl_on() && !own && xfill.is_none() { let wh = self.wins.get(&att.w).map_or(self.user, |w| w.whale); self.hl_fill(att.w, &t.mint, &wh); }
         // dip26: a re-arm window's fill (its size; its records and lines say so; the re-arm's own count)
         let (rearm, spend) = (self.rearm_w(att.w), self.w_spend(att.w));

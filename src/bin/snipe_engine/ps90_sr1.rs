@@ -377,6 +377,8 @@ impl PsLive {
         }
         self.b93_sync(path);
         self.sr1_said(was, path);
+        // dip93: BOTH asked live: RECON's live run ends (one rival-following arm)
+        if c.mode == Kv::Val(M3::Live) && self.x90.arms[super::ps90_x::REC1].mode == M3::Live { self.rec1_yield(path, true); }
     }
     /// the change record and line of what the keys (or, dip93, a new model file) moved
     pub(super) fn sr1_said(&mut self, was: serde_json::Value, path: &str) {
@@ -754,6 +756,8 @@ impl PsLive {
     pub(super) fn sr1_finish(&mut self) -> Option<serde_json::Value> {
         if !self.sr1.used { return None; }
         if self.sr1.core.is_some() { self.sr1_end_all("stopped"); }
+        // dip93: the live windows whose landings were still awaited
+        self.b93_lands(true);
         let b = &self.sr1;
         let x = &self.x90.arms[SR1];
         let n = &b.n[sr::LOG];

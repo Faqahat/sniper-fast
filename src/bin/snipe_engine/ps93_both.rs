@@ -11,8 +11,14 @@
 //   skip rules, because this arm OPENS risk.
 // THE CLOCK: at the end of sr1_exec (END of on_exec: behind the tx's T2 / RA decisions and sends): landing slot L is looked at once SEER has
 //   decided the tokens that traded in slot L-2 (its clock is at L-1) and again when our slot clock reaches L (late tries).
-// WHO GOES FIRST on a token: T2 / RA (their arm ends this arm's live window: x90_take_over; this arm never arms where one of theirs runs), then
-//   BOTH, then RECON (BOTH ends RECON's live window "superseded" and arms; RECON never arms where BOTH's runs). Never two windows.
+// WHO GOES FIRST on a token: T2 / RA (their arm ends this arm's live window: x90_take_over; this arm never arms where one of theirs runs). Never
+//   two windows.
+// NEVER LIVE TOGETHER WITH RECON (dip92): both follow the same rivals. While "sr1": "live" is asked for, "rec1": "live" is refused aloud and held
+//   at log (rec1_yield), whichever came first; RECON's running live windows end at once.
+// THE KILL MARK (REDTEAM's): the common paper counts, over this arm's would-windows, the value per paper fill with our SOL in place of the first
+//   buys behind us, and says "dead" / "passed" once on the first sr1_kill_fills fills (paper_online::Kill; its row's "kill"; record paper_kill).
+// WHERE WE LANDED: every slot's numbers carry the slot clock they were decided at (dec_slot: a slot ahead or in the slot itself); a landed try's
+//   slot against the slot it was sent for: sr1_both_land per live window, "late" on the fill and the result, the totals in the status.
 // THE LIVE WINDOW stays with the sender sr1_cap (3) slots behind its last ON slot; THE SENDER SENDS ONLY IN APPROVED SLOTS (`Appr`: a
 //   lock-free ring of slots with their numbers), and never once the window has ended.
 // A TRY OF AN ENDED STATE-ARM WINDOW IS NEVER SENT (all three arms): the sender takes a pass's due tries first and asks the registry (ps90_x)
@@ -28,10 +34,11 @@
 //
 // KEYS (the ledger control file; absent = default): sr1_need "both" | "seer" | "rec" · sr1_allow_single false (live with "seer" / "rec" is refused
 //   without it) · sr1_rec_w2 2.0 · sr1_rec_min 0.026 · sr1_rec_max_slots 120 (record-on slots a token) · sr1_rec_idle_slots 150 ·
-//   sr1_rec_max_vsol 114.5 · sr1_land_slots 3 · sr1_model_max_age_h 36 · SEER's own: sr1_thr, sr1_model, ... · the state arms' common keys with
+//   sr1_rec_max_vsol 114.5 · sr1_land_slots 3 · sr1_model_max_age_h 36 · sr1_kill_fills 60 · sr1_kill_avg 0.010 · sr1_kill_prev (the "carry" of an
+//   earlier run's kill mark) · SEER's own: sr1_thr, sr1_model, ... · the state arms' common keys with
 //   this part's defaults: sr1_size 0.49, sr1_limit 0.12, sr1_cap 3, sr1_k (the re-arm's), sr1_max_windows 4, sr1_cooldown 2, sr1_max_fills 80,
 //   sr1_fee_cap 0.3, sr1_loss_cap 0.5, sr1_rivalgate off, sr1_botdepth off, sr1_exit_slots / sr1_exit_ms / sr1_max_vsol / sr1_max_age absent.
-// RECORDS: sr1_both_arm / sr1_both_skip / sr1_both_window_end (with every used slot's numbers; the common paper's arm "both" reads it) /
+// RECORDS: sr1_both_land; sr1_both_arm / sr1_both_skip / sr1_both_window_end (with every used slot's numbers; the common paper's arm "both" reads it) /
 //   sr1_both_status + "BOTH status:" each minute; run_end dip90_seer.both. On presend_attempt / _fill / _realized of a "kind": "sr1" window:
 //   "sr1": {cls, st, score, r2, r5, str}: the numbers of the try's slot (a fill's and a result's: the filling try's).
 // =====================================================================================================================
@@ -53,7 +60,13 @@ pub const K_IDLE: &str = "sr1_rec_idle_slots";
 pub const K_RVS: &str = "sr1_rec_max_vsol";
 pub const K_LAND: &str = "sr1_land_slots";
 pub const K_AGE: &str = "sr1_model_max_age_h";
-pub const KEYS: [&str; 9] = [K_NEED, K_SINGLE, K_W2, K_RMIN, K_RMAX, K_IDLE, K_RVS, K_LAND, K_AGE];
+/// the paper's kill mark (REDTEAM): fills, the cautious average per fill (SOL) at or below which the arm is dead, earlier runs' sums
+pub const K_KN: &str = "sr1_kill_fills";
+pub const K_KM: &str = "sr1_kill_avg";
+pub const K_KP: &str = "sr1_kill_prev";
+pub const KEYS: [&str; 12] = [K_NEED, K_SINGLE, K_W2, K_RMIN, K_RMAX, K_IDLE, K_RVS, K_LAND, K_AGE, K_KN, K_KM, K_KP];
+/// the reason of a live refused because the other rival-following arm is asked live
+pub const ONE: &str = "one_rival_arm";
 pub const SK_OFF: &str = "sr1_off";
 pub const SK_ENDED: &str = "x90_ended";
 const CTL_EVERY: Duration = Duration::from_secs(10);
@@ -69,6 +82,8 @@ pub fn check_own(k: &str, x: &serde_json::Value) -> std::result::Result<(), Stri
         K_NEED => x.as_str().and_then(Need::parse).map(|_| ()).ok_or_else(|| "both | seer | rec".into()),
         K_SINGLE => x.as_bool().map(|_| ()).ok_or_else(|| "true | false".into()),
         K_W2 => f(0.0, 100.0), K_RMIN => f(0.0, 10.0), K_RMAX => i(1, 100_000), K_IDLE => i(1, 1_000_000), K_RVS => f(30.0, 120.0), K_LAND => i(1, 10), K_AGE => f(0.1, 10_000.0),
+        K_KN => i(1, 100_000), K_KM => f(-1.0, 1.0),
+        K_KP => x.as_array().filter(|a| a.len() == 5 && a.iter().all(|y| y.as_f64().is_some_and(f64::is_finite)) && [0, 3, 4].iter().all(|i| a[*i].as_f64().unwrap() >= 0.0)).map(|_| ()).ok_or_else(|| "the \"carry\" list of an earlier run's kill mark: 5 numbers".into()),
         _ => Err("unknown".into()),
     }
 }
@@ -79,12 +94,12 @@ pub fn xkeys() -> XKeys { XKeys { size: 490_000_000, rg_run: false, max_fills: 8
 const APPR: usize = 8;
 /// the slots the main loop approved for a live window, with their numbers; an ended window's is closed for good
 #[derive(Debug, Default)]
-pub struct Appr { s: [AtomicU64; APPR], v: [[AtomicU64; 6]; APPR], closed: AtomicBool }
+pub struct Appr { s: [AtomicU64; APPR], v: [[AtomicU64; 7]; APPR], closed: AtomicBool }
 impl Appr {
     pub fn approve(&self, n: &No) {
         let i = (n.slot % APPR as u64) as usize;
         self.s[i].store(0, Ordering::Release);
-        for (c, x) in self.v[i].iter().zip([n.score.to_bits(), n.r2.to_bits(), n.r5.to_bits(), n.str_.to_bits(), n.st, n.cls as u64]) { c.store(x, Ordering::Release); }
+        for (c, x) in self.v[i].iter().zip([n.score.to_bits(), n.r2.to_bits(), n.r5.to_bits(), n.str_.to_bits(), n.st, n.cls as u64, n.dec]) { c.store(x, Ordering::Release); }
         self.s[i].store(n.slot, Ordering::Release);
     }
     pub fn close(&self) { self.closed.store(true, Ordering::Release); }
@@ -95,7 +110,7 @@ impl Appr {
         let i = (slot % APPR as u64) as usize;
         if slot == 0 || self.s[i].load(Ordering::Acquire) != slot { return None; }
         let g = |j: usize| self.v[i][j].load(Ordering::Acquire);
-        let n = No { slot, score: f64::from_bits(g(0)), r2: f64::from_bits(g(1)), r5: f64::from_bits(g(2)), str_: f64::from_bits(g(3)), st: g(4), cls: Cls::from_u(g(5))? };
+        let n = No { slot, score: f64::from_bits(g(0)), r2: f64::from_bits(g(1)), r5: f64::from_bits(g(2)), str_: f64::from_bits(g(3)), st: g(4), cls: Cls::from_u(g(5))?, dec: g(6) };
         (self.s[i].load(Ordering::Acquire) == slot).then_some(n)
     }
 }
@@ -137,7 +152,7 @@ pub fn att_rec(g: &BothSh, rec: &mut serde_json::Value, w: u64, slot: u64) { if 
 fn r7(x: f64) -> serde_json::Value { if x.is_finite() { serde_json::json!((x * 1e7).round() / 1e7) } else { serde_json::Value::Null } }
 fn r1(x: f64) -> f64 { (x * 10.0).round() / 10.0 }
 pub fn no_json(n: &No) -> serde_json::Value {
-    serde_json::json!({"cls": n.cls.s(), "slot": n.slot, "st": if n.st == 0 { None } else { Some(n.st) }, "score": if n.score.is_finite() { Some(n.score) } else { None }, "r2": r7(n.r2), "r5": r7(n.r5), "str": r7(n.str_)})
+    serde_json::json!({"cls": n.cls.s(), "slot": n.slot, "dec_slot": n.dec, "st": if n.st == 0 { None } else { Some(n.st) }, "score": if n.score.is_finite() { Some(n.score) } else { None }, "r2": r7(n.r2), "r5": r7(n.r5), "str": r7(n.str_)})
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the model's date
@@ -186,21 +201,38 @@ pub fn read_model(path: &str, sha: &str) -> std::result::Result<Fresh, String> {
 pub struct Swap { keys: (String, String), res: std::result::Result<(Fresh, sr::Model), String>, ms: f64 }
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
+/// the paper's kill mark (the paper counts: paper_online::Kill; these are its keys)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kill { pub n: u64, pub mark: f64, pub prev: [f64; 5] }
+impl Default for Kill { fn default() -> Kill { Kill { n: 60, mark: 0.010, prev: [0.0; 5] } } }
+impl Kill { pub fn json(&self) -> serde_json::Value { serde_json::json!({"n": self.n, "mark": self.mark, "prev": self.prev}) } }
+/// WHERE WE LANDED against where we wanted: a live window's tries (each was sent for its slot: the wanted one)
+#[derive(Clone, Debug)]
+pub struct Ld { pub mint: Pk, pub tries: u32, /// the first try's slot; (wanted, landed, index, filled) of the landed ones
+    pub t0: u64, pub lands: Vec<(u64, u64, Option<u64>, bool)>, /// the clock when the window ended
+    pub end: Option<u64> }
+/// landed - wanted, as counted: 0, 1, 2, 3 or more slots late
+fn late_i(want: u64, at: u64) -> usize { at.saturating_sub(want).min(3) as usize }
+/// slots behind a window's end until its landings are complete (a try is dead long before)
+const LAND_WAIT: u64 = 40;
 /// one class's totals of the run
 #[derive(Clone, Debug, Default)]
 pub struct CCnt { pub used: u64, pub tries: u64, pub failed: u64, pub fee_failed: u64, pub fills: u64, pub realized: i64, pub realized_n: u64 }
 #[derive(Clone, Debug, Default)]
-pub struct Cnt { pub arms: u64, pub skips: BTreeMap<&'static str, u64>, pub ends: BTreeMap<&'static str, u64>, pub c: [CCnt; 3], pub no_curve: u64, pub slots: u64, pub open_loop: u64, pub over_rec1: u64, pub retired: u64 }
+pub struct Cnt { pub arms: u64, pub skips: BTreeMap<&'static str, u64>, pub ends: BTreeMap<&'static str, u64>, pub c: [CCnt; 3], pub no_curve: u64, pub slots: u64, pub open_loop: u64, pub retired: u64,
+    /// used slots decided a slot ahead / in the slot itself; landed tries (failed, filled) by slots late; windows by their first landed try's slots
+    /// behind the first wanted slot; landed tries whose landing slot was itself approved
+    pub lead: [u64; 2], pub late: [[u64; 4]; 2], pub first: [u64; 4], pub land_on: u64 }
 #[derive(Default)]
 pub struct Bo {
     /// the part runs (see WHEN IT RUNS); it ran in this run
     pub on: bool, pub used: bool,
-    pub p: Params, pub single: bool, pub max_age_h: f64,
+    pub p: Params, pub single: bool, pub max_age_h: f64, pub kill: Kill,
     pub core: Option<Core>,
     /// (SEER's clock, our slot clock) at the last look
     clock: (u64, u64), toks: Vec<Pk>, dbuf: Vec<sr::Dec>, ends: Vec<(Pk, Run)>, last_retire: u64, last_status: Option<Instant>,
     /// run -> its live window; a live window's used slots; its class (its first slot's, then its filling try's)
-    lw: FxHashMap<u64, u64>, ws: FxHashMap<u64, Vec<No>>, wq: VecDeque<u64>, wcls: FxHashMap<u64, Cls>,
+    lw: FxHashMap<u64, u64>, ws: FxHashMap<u64, Vec<No>>, wq: VecDeque<u64>, wcls: FxHashMap<u64, Cls>, ld: BTreeMap<u64, Ld>,
     /// the model in use: its date; why live acts as log (None: nothing); what was said last
     pub date: Option<(f64, &'static str)>, pub hold: Option<&'static str>, hold_said: Option<(Option<&'static str>, bool)>, hold_at: Option<Instant>,
     /// a model asked for in the control file that is not the one in use, the thresholds written with it, the loader
@@ -225,8 +257,8 @@ impl PsLive {
     // ---- the keys (called from sr1_apply) ----
     /// the part's own keys into the state: absent = default, a value = it, a refused one = the old value
     pub(super) fn b93_keys(&mut self, vals: &[(String, Kv<serde_json::Value>)]) {
-        let old = (self.sr1.b.p, self.sr1.b.single, self.sr1.b.max_age_h);
-        let (mut p, mut single, mut age) = (Params::default(), false, MAX_AGE_H);
+        let old = (self.sr1.b.p, self.sr1.b.single, self.sr1.b.max_age_h, self.sr1.b.kill);
+        let (mut p, mut single, mut age, mut kill) = (Params::default(), false, MAX_AGE_H, Kill::default());
         for (k, v) in vals {
             match (k.as_str(), v) {
                 (_, Kv::Absent) => {}
@@ -239,17 +271,21 @@ impl PsLive {
                 (K_RVS, Kv::Val(j)) => p.vmax = (j.as_f64().unwrap() * 1e9).round() as u64, (K_RVS, Kv::Bad) => p.vmax = old.0.vmax,
                 (K_LAND, Kv::Val(j)) => p.land = j.as_u64().unwrap(), (K_LAND, Kv::Bad) => p.land = old.0.land,
                 (K_AGE, Kv::Val(j)) => age = j.as_f64().unwrap(), (K_AGE, Kv::Bad) => age = old.2,
+                (K_KN, Kv::Val(j)) => kill.n = j.as_u64().unwrap(), (K_KN, Kv::Bad) => kill.n = old.3.n,
+                (K_KM, Kv::Val(j)) => kill.mark = j.as_f64().unwrap(), (K_KM, Kv::Bad) => kill.mark = old.3.mark,
+                (K_KP, Kv::Val(j)) => kill.prev = std::array::from_fn(|i| j[i].as_f64().unwrap()), (K_KP, Kv::Bad) => kill.prev = old.3.prev,
                 _ => {}
             }
         }
         let b = &mut self.sr1.b;
-        b.p = p; b.single = single; b.max_age_h = age;
+        b.p = p; b.single = single; b.max_age_h = age; b.kill = kill;
         if let Some(c) = b.core.as_mut() { c.p = p; }
     }
     pub(super) fn b93_put(&self, j: &mut serde_json::Value) {
         let (b, p) = (&self.sr1.b, &self.sr1.b.p);
         j[K_NEED] = p.need.s().into(); j[K_SINGLE] = b.single.into(); j[K_W2] = p.w2.into(); j[K_RMIN] = p.rec_min.into(); j[K_RMAX] = p.max_slots.into(); j[K_IDLE] = p.idle.into();
         j[K_RVS] = (p.vmax as f64 / 1e9).into(); j[K_LAND] = p.land.into(); j[K_AGE] = b.max_age_h.into();
+        j[K_KN] = b.kill.n.into(); j[K_KM] = b.kill.mark.into(); j[K_KP] = b.kill.prev.to_vec().into();
     }
     /// why "sr1": "live" cannot be in this run / with these keys: (the reason, short)
     pub(super) fn b93_live_no(&self) -> Option<(String, &'static str)> {
@@ -259,6 +295,24 @@ impl PsLive {
             return Some((format!("live with \"{K_NEED}\": \"{}\" needs \"{K_SINGLE}\": true (the evidence is for both rules together)", self.sr1.b.p.need.s()), "one rule alone is not the tested arm"));
         }
         None
+    }
+    /// ONE RIVAL-FOLLOWING ARM: is BOTH's live asked for? `ask`: by the control file RECON's keys come from (else by what runs; SEER's keys are
+    /// read again first: one edit may switch BOTH off and RECON on)
+    pub(super) fn b93_one(&mut self, ask: bool) -> bool {
+        if !ask && self.sr1_mode() == M3::Live { self.sr1_ctl_check(true); }
+        ask || self.sr1_mode() == M3::Live
+    }
+    /// RECON and BOTH follow the same rivals: never both live. BOTH is the one that runs; RECON acts as log, HELD: "rec1" must read something
+    /// else first (a later edit of "sr1" alone never starts RECON). `ran`: RECON was live until now
+    pub(super) fn rec1_yield(&mut self, path: &str, ran: bool) {
+        let x = &mut self.x90.arms[REC1];
+        let new = ran || !x.held;
+        x.held = true; x.mode = M3::Log;
+        if ran { self.x90_end_live(REC1, ONE); }
+        if ran { self.rec1_out(true, serde_json::json!({"dip92": {"rec1": "log"}, "was": {"dip92": {"rec1": "live"}}, "why": ONE, "path": path}), "  *** RECON WAS LIVE AND GOES TO LOG: BOTH (\"sr1\") is asked live ***".into()); }
+        self.rec1_out(false, serde_json::json!({"key": "rec1", "err": ONE, "kept": "log", "path": path}),
+            "  *** PRESEND LIVE LEDGER MODES dip93: \"rec1\" live REFUSED: RECON AND BOTH ARE NEVER LIVE TOGETHER (they follow the same rivals; \"sr1\" is asked live): BOTH is the one, RECON stays log until \"rec1\" reads \"log\" and then \"live\" with \"sr1\" not live ***".into());
+        if new { self.alert(arbx::alerts::Level::Warning, "dip_one_rival_arm", "rec1", "✋", "RECON stays log: BOTH is asked live, never both", arbx::alerts::format::Body::new().kv("rec1", "log (held)".to_string()).kv("sr1", self.sr1_mode().s().to_string())); }
     }
     /// the mode and the keys are set: the core, SEER's decision output and the record sums follow
     pub(super) fn b93_sync(&mut self, path: &str) {
@@ -439,7 +493,8 @@ impl PsLive {
         let tail = self.sr1.core.as_ref().and_then(|x| x.tail(m));
         let p = self.sr1.b.p;
         let alive = tail.is_some_and(|t| l.saturating_sub(t.slot) <= p.idle && t.vsol < p.vmax);
-        let Some((look, no)) = self.sr1.b.core.as_mut().map(|x| x.look(m, l, r.as_ref(), alive)) else { return };
+        let Some((look, mut no)) = self.sr1.b.core.as_mut().map(|x| x.look(m, l, r.as_ref(), alive)) else { return };
+        no.dec = c;
         match look {
             Look::Off | Look::Used => return,
             Look::Closed => return self.b93_deny(m, &no, "rec_closed", None),
@@ -452,39 +507,34 @@ impl PsLive {
         // its live window runs already: this slot joins it
         if let Some(&id) = self.x90.arms[SR1].by_mint.get(m) {
             if self.rearm_halted() || breaker_paused(&self.sh) { return self.b93_deny(m, &no, "stopped", None); }
-            self.b93_use(m, no, Some(id), &cv, None);
+            self.b93_use(m, no, Some(id), &cv);
             self.b93_approve(id, &no);
             let cap = self.x90.arms[SR1].k.cap;
             self.x90_extend(SR1, id, l + cap);
             return;
         }
         let live = self.sr1_mode() == M3::Live && self.sr1.b.hold.is_none();
-        // BOTH goes before RECON: RECON's window on the token does not stop it
-        // ... nor do its tries still in flight (nobody else's: RECON opens only on a token without any): the create of our token account in every
-        // try lets only the first fill succeed, as when a T2 window takes a token over. Lean tries have no such create: then it waits as RA does
-        let quiet = if self.x90.arms[REC1].by_mint.contains_key(m) && !self.snap63().lean_ok { self.quiet.remove(m) } else { None };
-        let gate = self.x90_gate_over(REC1, m, l.saturating_sub(1), cv.vsol, live, launch_of, reactive_open);
-        if let Some(q) = quiet { self.quiet.insert(*m, q); }
-        let (launch, over) = match gate { Ok(x) => x, Err((why, _, det)) => return self.b93_deny(m, &no, why, det) };
-        if !live { self.b93_use(m, no, None, &cv, over); return; }
-        if let Some(id) = over { self.sr1.b.n.over_rec1 += 1; self.disarm(id, "superseded"); }
+        let launch = match self.x90_gate(SR1, m, l.saturating_sub(1), cv.vsol, live, launch_of, reactive_open) { Ok(x) => x, Err((why, _, det)) => return self.b93_deny(m, &no, why, det) };
+        if !live { self.b93_use(m, no, None, &cv); return; }
         let mut rec = no_json(&no);
-        rec["name"] = NAME.into(); rec["dec_slot"] = c.into(); rec["vsol"] = cv.vsol.into(); rec["rec_slots"] = self.sr1.b.core.as_ref().map_or(0, |x| x.rec_slots(m)).into(); rec["over"] = over.into();
-        let mut tag = no_json(&no); tag["dec_slot"] = c.into();
+        rec["name"] = NAME.into(); rec["vsol"] = cv.vsol.into(); rec["rec_slots"] = self.sr1.b.core.as_ref().map_or(0, |x| x.rec_slots(m)).into();
+        let tag = no_json(&no);
         let cap = self.x90.arms[SR1].k.cap;
         let cw = self.sr1.b.n.arms + 1;
         let curve = (cv.vsol, cv.vtok, arbx::presend::fee_rate(cv.fbps as u64, cv.cbps as u64), (cv.slot, cv.idx, i32::MAX));
         // (it waits behind nobody: a zero key, as RECON's)
         let Some(id) = self.x90_arm_live(SR1, *m, launch, cw, [0u8; 32], l.saturating_sub(1), l + cap, curve, None, tag, rec) else { return };
         self.sh.f47.both.put(id);
-        self.b93_use(m, no, Some(id), &cv, over);
+        self.sr1.b.ld.insert(id, Ld { mint: *m, tries: 0, t0: 0, lands: Vec::new(), end: None });
+        self.b93_use(m, no, Some(id), &cv);
         self.b93_approve(id, &no);
     }
     fn b93_approve(&self, id: u64, n: &No) { if let Some(a) = self.sh.f47.both.get(id) { a.approve(n); } }
     /// a slot is used: the run's record when it opens
-    fn b93_use(&mut self, m: &Pk, no: No, w: Option<u64>, cv: &sr::Tail, over: Option<u64>) {
+    fn b93_use(&mut self, m: &Pk, no: No, w: Option<u64>, cv: &sr::Tail) {
         let Some((old, new)) = self.sr1.b.core.as_mut().map(|c| c.take(m, no)) else { return };
         self.sr1.b.n.c[no.cls as usize].used += 1;
+        self.sr1.b.n.lead[(no.dec >= no.slot) as usize] += 1;
         if let Some(w) = w {
             let b = &mut self.sr1.b;
             if !b.ws.contains_key(&w) { b.wq.push_back(w); b.wcls.insert(w, no.cls); if b.wq.len() > KEEP_WS { if let Some(o) = b.wq.pop_front() { b.ws.remove(&o); b.wcls.remove(&o); } } }
@@ -501,7 +551,7 @@ impl PsLive {
         rec["ev"] = "sr1_both_arm".into(); rec["name"] = NAME.into(); rec["mode"] = self.sr1_mode().s().into(); rec["hold"] = self.sr1.b.hold.into(); rec["need"] = self.sr1.b.p.need.s().into(); rec["mint"] = b58(m).into();
         rec["cw"] = id.into(); rec["lo"] = no.slot.into(); rec["thr"] = self.sr1.k.thr.into(); rec["rec_min"] = self.sr1.b.p.rec_min.into(); rec["rec_slots"] = rs.into(); rec["used"] = n0.into();
         rec["vsol"] = cv.vsol.into(); rec["vtok"] = cv.vtok.into(); rec["age"] = no.slot.saturating_sub(cv.created).into(); rec["limit"] = limit.into(); rec["size"] = size.into(); rec["k"] = k.into(); rec["w"] = w.into();
-        rec["over_rec1"] = over.into(); rec["t"] = arbx::feeds::clock::now_ns().into();
+        rec["t"] = arbx::feeds::clock::now_ns().into();
         if let Some(j) = self.bd_json_ra(m, no.slot) { rec["botdepth"] = j; }
         self.rec(rec);
     }
@@ -522,10 +572,10 @@ impl PsLive {
         let (k, size, limit) = (xk.k.unwrap_or_else(|| self.d61_rearm_k()), xk.size, xk.limit);
         let mut cls = [0u32; 3];
         for s in &r.slots { cls[s.cls as usize] += 1; }
-        let slots: Vec<serde_json::Value> = r.slots.iter().map(|n| serde_json::json!([n.slot, if n.score.is_finite() { Some(n.score) } else { None }, r7(n.r2), r7(n.r5), n.cls.s()])).collect();
+        let slots: Vec<serde_json::Value> = r.slots.iter().map(|n| serde_json::json!([n.slot, if n.score.is_finite() { Some(n.score) } else { None }, r7(n.r2), r7(n.r5), n.cls.s(), n.dec])).collect();
         let first = r.slots.first().map(no_json).unwrap_or_default();
         self.rec(serde_json::json!({"ev": "sr1_both_window_end", "name": NAME, "mode": self.sr1_mode().s(), "mint": b58(m), "cw": r.id, "w": w, "why": why, "lo": r.lo, "hi": r.hi, "n": r.n, "used": r.n0,
-            "cls": {"both": cls[0], "seer": cls[1], "rec": cls[2]}, "first": first, "slots": slots, "k": k, "size": size, "drop": limit, "t": arbx::feeds::clock::now_ns()}));
+            "cls": {"both": cls[0], "seer": cls[1], "rec": cls[2]}, "first": first, "slots": slots, "k": k, "size": size, "drop": limit, "kill": self.sr1.b.kill.json(), "t": arbx::feeds::clock::now_ns()}));
     }
     pub(super) fn b93_end_all(&mut self, why: &'static str) {
         let c = self.sr1.b.clock.1;
@@ -543,6 +593,8 @@ impl PsLive {
     /// disarm(): the machinery ended a live window of this arm: the sender's approvals go, its run ends with it; a fill starts the cooldown
     pub(super) fn sr1_live_ended(&mut self, mint: &Pk, id: u64, why: &'static str) {
         self.sh.f47.both.close(id);
+        let now = self.sh.cur_slot();
+        if let Some(l) = self.sr1.b.ld.get_mut(&id) { l.end = Some(now); }
         let (c, cool) = (self.sr1.b.clock.1, self.x90.arms[SR1].k.cooldown);
         let Some(core) = self.sr1.b.core.as_mut() else { return };
         if why == "filled" { core.cooldown(mint, c, cool); }
@@ -551,16 +603,51 @@ impl PsLive {
     /// the numbers of window `w`'s slot `slot` (else its newest slot before it, else its first)
     fn b93_no(&self, w: u64, slot: u64) -> Option<No> { let v = self.sr1.b.ws.get(&w)?; v.iter().rev().find(|n| n.slot <= slot).or(v.first()).copied() }
     /// a try of a state arm's window was handed over / failed on chain (nothing unless it is this arm's)
-    pub(super) fn b93_att(&mut self, w: u64, slot: u64) { if let Some(n) = self.b93_no(w, slot) { self.sr1.b.n.c[n.cls as usize].tries += 1; } }
-    pub(super) fn b93_failed(&mut self, w: u64, slot: u64, fee: u64) { if let Some(n) = self.b93_no(w, slot) { let c = &mut self.sr1.b.n.c[n.cls as usize]; c.failed += 1; c.fee_failed += fee; } }
-    /// a state arm's fill, BEFORE its record is made: the filling try's numbers become the window's (its fill and its result say them). A late
-    /// fill of RECON's window that BOTH had taken over: BOTH's window on the token ends (we hold a position there)
-    pub(super) fn b93_fill(&mut self, w: u64, slot: u64, mint: &Pk) {
+    pub(super) fn b93_att(&mut self, w: u64, slot: u64) {
+        let Some(n) = self.b93_no(w, slot) else { return };
+        self.sr1.b.n.c[n.cls as usize].tries += 1;
+        if let Some(l) = self.sr1.b.ld.get_mut(&w) { l.tries += 1; if l.t0 == 0 || slot < l.t0 { l.t0 = slot; } }
+    }
+    pub(super) fn b93_failed(&mut self, w: u64, slot: u64, fee: u64, at: (u64, Option<u64>)) {
+        let Some(n) = self.b93_no(w, slot) else { return };
+        let c = &mut self.sr1.b.n.c[n.cls as usize]; c.failed += 1; c.fee_failed += fee;
+        self.b93_landed(w, slot, at, false);
+    }
+    /// a try sent for slot `want` landed at `at` (slot, index)
+    fn b93_landed(&mut self, w: u64, want: u64, at: (u64, Option<u64>), filled: bool) {
+        let on = self.sr1.b.ws.get(&w).is_some_and(|v| v.iter().any(|n| n.slot == at.0));
+        let b = &mut self.sr1.b;
+        b.n.late[filled as usize][late_i(want, at.0)] += 1;
+        b.n.land_on += on as u64;
+        if let Some(l) = b.ld.get_mut(&w) { l.lands.push((want, at.0, at.1, filled)); }
+    }
+    /// a state arm's fill, BEFORE its record is made: the filling try's numbers become the window's (its fill and its result say them, and how
+    /// many slots behind the wanted one it landed). Another arm's late fill on a token where a window of ours is open: ours ends (a position)
+    pub(super) fn b93_fill(&mut self, w: u64, slot: u64, mint: &Pk, at: (u64, Option<u64>)) {
         if let Some(n) = self.b93_no(w, slot) {
             self.sr1.b.n.c[n.cls as usize].fills += 1;
             self.sr1.b.wcls.insert(w, n.cls);
-            if let Some(l) = self.x90.arms[SR1].live.get_mut(&w) { let d = l.tag["dec_slot"].take(); l.tag = no_json(&n); l.tag["dec_slot"] = d; }
+            if let Some(l) = self.x90.arms[SR1].live.get_mut(&w) { l.tag = no_json(&n); l.tag["late"] = at.0.saturating_sub(slot).into(); }
+            self.b93_landed(w, slot, at, true);
         } else if let Some(id) = self.x90.arms[SR1].by_mint.get(mint).copied().filter(|id| *id != w) { self.disarm(id, "position"); }
+    }
+    /// THE LANDING RECORD of each live window whose landings are complete (`all`: every one, at the end)
+    pub(super) fn b93_lands(&mut self, all: bool) {
+        let now = self.sh.cur_slot();
+        let due: Vec<u64> = self.sr1.b.ld.iter().filter(|(_, l)| all || l.end.is_some_and(|e| now >= e + LAND_WAIT)).map(|x| *x.0).collect();
+        for w in due {
+            let Some(mut l) = self.sr1.b.ld.remove(&w) else { continue };
+            let want = self.sr1.b.ws.get(&w).and_then(|v| Some((v.first()?.slot, v.last()?.slot, v.len())));
+            l.lands.sort_unstable_by_key(|x| (x.1, x.2));
+            let first = l.lands.first().map(|x| x.1);
+            if let (Some(f), Some(x)) = (first, want) { self.sr1.b.n.first[late_i(x.0, f)] += 1; }
+            let mut late = [0u32; 4];
+            for x in &l.lands { late[late_i(x.0, x.1)] += 1; }
+            let fill = l.lands.iter().find(|x| x.3).map(|x| serde_json::json!({"want": x.0, "slot": x.1, "idx": x.2, "late": x.1.saturating_sub(x.0)}));
+            let rows: Vec<serde_json::Value> = l.lands.iter().take(60).map(|x| serde_json::json!([x.0, x.1, x.2, if x.3 { "fill" } else { "fail" }])).collect();
+            self.rec(serde_json::json!({"ev": "sr1_both_land", "name": NAME, "w": w, "mint": b58(&l.mint), "want": want.map(|x| [x.0, x.1]), "want_n": want.map(|x| x.2), "tries": l.tries, "first_try": (l.t0 != 0).then_some(l.t0),
+                "first_land": first, "first_late": first.zip(want).map(|(f, x)| f.saturating_sub(x.0)), "landed": l.lands.len(), "late": late, "fill": fill, "lands": rows, "t": arbx::feeds::clock::now_ns()}));
+        }
     }
     /// a position's result
     pub(super) fn b93_realized(&mut self, w: u64, pnl: i64) { let k = self.sr1.b.wcls.get(&w).copied().unwrap_or(Cls::Both); let c = &mut self.sr1.b.n.c[k as usize]; c.realized += pnl; c.realized_n += 1; }
@@ -571,6 +658,7 @@ impl PsLive {
         if !self.sr1.b.used { return; }
         self.x90_drain(SR1);
         self.b93_hold(false);
+        self.b93_lands(false);
         if self.sr1.b.last_status.is_none_or(|t| t.elapsed() >= STATUS_EVERY) { self.sr1.b.last_status = Some(Instant::now()); self.b93_status_rec(); }
     }
     pub(super) fn b93_json(&self) -> serde_json::Value {
@@ -583,7 +671,8 @@ impl PsLive {
                 "max_age_h": b.max_age_h, "swaps": b.swaps, "swap_errs": b.swap_errs, "asked": b.want.as_ref().map(|w| w.1.clone())},
             "core": c.map(|c| serde_json::json!({"tokens": c.tokens(), "decisions": c.n.decs, "on": c.n.decs_on, "looks": c.n.looks, "used": c.n.used, "windows": c.n.runs, "full": c.n.full, "cool": c.n.cool, "closed": c.n.closed, "slots": b.n.slots,
                 "no_curve": b.n.no_curve, "list_open_slots": b.n.open_loop, "retired": b.n.retired})),
-            "windows": b.n.arms, "open": c.map_or(0, |c| c.open_runs()), "not_armed": b.n.skips, "ends": b.n.ends, "by": by, "over_rec1": b.n.over_rec1, "live": x.live_json(),
+            "windows": b.n.arms, "open": c.map_or(0, |c| c.open_runs()), "not_armed": b.n.skips, "ends": b.n.ends, "by": by, "kill": b.kill.json(),
+            "slots_decided": {"ahead": b.n.lead[0], "in_slot": b.n.lead[1]}, "late": {"failed": b.n.late[0], "fills": b.n.late[1], "first": b.n.first, "on": b.n.land_on}, "live": x.live_json(),
             "sender_off": self.sh.f47.both.off.load(Ordering::Relaxed), "sender_late": self.sh.f47.both.late.load(Ordering::Relaxed), "speed_us": {"slot_end_p50": r1(sl.0 as f64), "slot_end_p99": r1(sl.1 as f64)}})
     }
     fn b93_status_rec(&mut self) {
@@ -592,9 +681,9 @@ impl PsLive {
         let (b, x) = (&self.sr1.b, &self.x90.arms[SR1]);
         let c = b.core.as_ref();
         let k = |i: usize| { let k = &b.n.c[i]; format!("{} slots {} used {} tries {} fills {} realized {:+.4} SOL fees {:.4}", CLS[i], c.map_or(0, |c| c.n.slots[i]), k.used, k.tries, k.fills, k.realized as f64 / 1e9, k.fee_failed as f64 / 1e9) };
-        let line = format!("BOTH status: {}{}{}{} need {} | {} | {} | {} | windows {} (open {}) live arms {} open {} | not used {:?} | model {} | added work per slot end {:.1} / {:.1} us", x.mode.s().to_uppercase(), if x.held { " (live HELD)" } else { "" },
+        let line = format!("BOTH status: {}{}{}{} need {} | {} | {} | {} | windows {} (open {}) live arms {} open {} | decided a slot ahead {} / in the slot {} | landed 0 / 1 / 2 / 3+ slots late: tries {:?} fills {:?} | not used {:?} | model {} | added work per slot end {:.1} / {:.1} us", x.mode.s().to_uppercase(), if x.held { " (live HELD)" } else { "" },
             x.budget.map(|b| format!(" (budget {b})")).unwrap_or_default(), b.hold.map(|h| format!(" (held back: {h})")).unwrap_or_default(), b.p.need.s(), k(0), k(1), k(2), b.n.arms, c.map_or(0, |c| c.open_runs()), x.n.live_arms, x.open_live(),
-            b.n.skips, self.b93_date_txt(), b.us_slot.pct().0, b.us_slot.pct().1);
+            b.n.lead[0], b.n.lead[1], b.n.late[0], b.n.late[1], b.n.skips, self.b93_date_txt(), b.us_slot.pct().0, b.us_slot.pct().1);
         self.rec(j);
         self.line(line);
     }

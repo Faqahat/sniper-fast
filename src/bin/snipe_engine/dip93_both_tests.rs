@@ -181,11 +181,12 @@ fn sold(c: Option<u64>, sigs: &[&str], qty: u64) -> SellOut {
 #[test]
 fn dip93_ctl_parse_and_defaults() {
     let c = parse(r#"{"sr1": "live", "sr1_need": "both", "sr1_allow_single": false, "sr1_rec_w2": 1.5, "sr1_rec_min": 0.02758, "sr1_rec_max_slots": 100, "sr1_rec_idle_slots": 90, "sr1_rec_max_vsol": 100,
-        "sr1_land_slots": 2, "sr1_model_max_age_h": 30, "sr1_thr": 0.0003206, "sr1_log_thr": 0.0003206}"#).unwrap();
+        "sr1_land_slots": 2, "sr1_model_max_age_h": 30, "sr1_kill_fills": 40, "sr1_kill_avg": -0.002, "sr1_kill_prev": [12.5, 0.2, 0.3, 0.05, 400], "sr1_thr": 0.0003206, "sr1_log_thr": 0.0003206}"#).unwrap();
     assert!(c.any && c.errs.is_empty() && c.mode == Kv::Val(M3::Live), "{:?}", c.errs);
     assert!(any_key(&c.vals) && !any_key(&parse(r#"{"sr1": "log", "sr1_thr": 0.001, "sr1_size": 0.3}"#).unwrap().vals));
     for (j, k) in [(r#"{"sr1_need": "model"}"#, K_NEED), (r#"{"sr1_allow_single": "yes"}"#, K_SINGLE), (r#"{"sr1_rec_w2": -1}"#, K_W2), (r#"{"sr1_rec_min": "x"}"#, K_RMIN), (r#"{"sr1_rec_max_slots": 0}"#, K_RMAX),
-        (r#"{"sr1_rec_idle_slots": 0}"#, K_IDLE), (r#"{"sr1_rec_max_vsol": 200}"#, K_RVS), (r#"{"sr1_land_slots": 0}"#, K_LAND), (r#"{"sr1_model_max_age_h": 0}"#, K_AGE), (r#"{"sr1_ned": "both"}"#, "sr1_ned")] {
+        (r#"{"sr1_rec_idle_slots": 0}"#, K_IDLE), (r#"{"sr1_rec_max_vsol": 200}"#, K_RVS), (r#"{"sr1_land_slots": 0}"#, K_LAND), (r#"{"sr1_model_max_age_h": 0}"#, K_AGE), (r#"{"sr1_kill_fills": 0}"#, K_KN), (r#"{"sr1_kill_avg": "x"}"#, K_KM),
+        (r#"{"sr1_kill_prev": [1, 2, 3]}"#, K_KP), (r#"{"sr1_kill_prev": [-1, 0, 0, 0, 0]}"#, K_KP), (r#"{"sr1_ned": "both"}"#, "sr1_ned")] {
         let c = parse(j).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == k, "{j}: {:?}", c.errs);
     }
@@ -202,11 +203,11 @@ fn dip93_send_no() {
     assert_eq!((send_no(&g, 5, 100, None), send_no(&g, 5, 100, Some(bx)), send_no(&g, 5, 100, Some(sx))), (None, None, Some(SK_OFF)), "a re-arm window, BOUNCER's, SEER's without an approval");
     g.put(5);
     let a = g.get(5).unwrap();
-    let n = |s: u64| No { slot: s, st: s - 2, score: 0.0012, r2: 0.01, r5: f64::NAN, str_: 0.04, cls: Cls::Rec };
+    let n = |s: u64| No { slot: s, st: s - 2, score: 0.0012, r2: 0.01, r5: f64::NAN, str_: 0.04, cls: Cls::Rec, dec: s - 1 };
     a.approve(&n(100)); a.approve(&n(101));
     assert_eq!([99, 100, 101, 102].map(|s| send_no(&g, 5, s, Some(sx)).is_none()), [false, true, true, false]);
     let x = a.get(100).unwrap();
-    assert!((x.slot, x.st, x.score, x.r2, x.str_, x.cls) == (100, 98, 0.0012, 0.01, 0.04, Cls::Rec) && x.r5.is_nan() && a.get(99).is_none());
+    assert!((x.slot, x.st, x.score, x.r2, x.str_, x.cls, x.dec) == (100, 98, 0.0012, 0.01, 0.04, Cls::Rec, 99) && x.r5.is_nan() && a.get(99).is_none());
     let mut r = serde_json::json!({});
     att_rec(&g, &mut r, 5, 101); assert_eq!((r["sr1"]["cls"].as_str(), r["sr1"]["score"].as_f64(), r["sr1"]["str"].as_f64(), r["sr1"]["r5"].is_null()), (Some("rec"), Some(0.0012), Some(0.04), true));
     let mut r = serde_json::json!({}); att_rec(&g, &mut r, 6, 101); assert!(r.get("sr1").is_none(), "another arm's window");
@@ -357,7 +358,8 @@ fn dip93_log_end_to_end() {
     c.clock(&mut z, 1014, 1014);
     let e = c.last("sr1_both_window_end", &t1.mint);
     assert_eq!((e["lo"].as_u64(), e["hi"].as_u64(), e["why"].as_str(), e["w"].is_null(), e["k"].as_u64(), e["size"].as_u64(), e["drop"].as_f64(), e["cls"]["both"].as_u64()), (Some(1012), Some(1013), Some("off"), true, Some(c.p.cfg.k), Some(490_000_000), Some(0.12), Some(2)));
-    assert_eq!(e["slots"], serde_json::json!([[1012, 0.01, 0.017, 0.017, "both"], [1013, 0.01, 0.017, 0.034, "both"]]));
+    assert_eq!(e["slots"], serde_json::json!([[1012, 0.01, 0.017, 0.017, "both", 1011], [1013, 0.01, 0.017, 0.034, "both", 1012]]), "each slot: SEER's score, REC2, REC5, the class, the clock it was decided at");
+    assert_eq!(e["kill"], serde_json::json!({"n": 60, "mark": 0.01, "prev": [0.0, 0.0, 0.0, 0.0, 0.0]}), "the paper takes the kill mark from here");
     assert!(ps70_paper::wanted("sr1_both_window_end") && !ps70_paper::wanted("sr1_both_arm"), "the common paper reads the run's end");
     assert_eq!((c.core().n.slots, c.p.armed.contains_key(&t1.mint), c.x().n.live_arms), ([2, 1, 0], false, 0), "log: nothing armed");
     // the token's next traded slot says no: its landing slots end there, whatever the rivals do (a record-only slot)
@@ -366,7 +368,7 @@ fn dip93_log_end_to_end() {
     assert_eq!((c.evm("sr1_both_arm", &t1.mint).len(), c.core().n.slots), (1, [2, 2, 1]), "1022 is SEER's alone, 1023 the rivals' alone");
     // a LATE try (slot 1031's, in only after slot 1032 began) still counts at the second look
     c.yes(&t1.mint, 1031); c.clock(&mut z, 1032, 1032); c.both(&t1.mint, 1031); c.clock(&mut z, 1033, 1033);
-    assert_eq!(c.last("sr1_both_arm", &t1.mint)["lo"], 1033);
+    assert_eq!((c.last("sr1_both_arm", &t1.mint)["lo"].as_u64(), c.last("sr1_both_arm", &t1.mint)["dec_slot"].as_u64(), c.p.sr1.b.n.lead), (Some(1033), Some(1033), [2, 1]), "decided in the slot itself");
     // FAIL CLOSED: the tap goes silent: SEER's word alone opens nothing, and it is said once
     c.p.sh.f47.rec.last_ns.store(1, Ordering::Relaxed);
     let arms = c.p.sr1.b.n.arms;
@@ -435,14 +437,15 @@ fn dip93_live_window_fill_realized_and_budget() {
     assert_eq!((r["sr1"]["score"].as_f64(), r["sr1"]["st"].as_u64(), r["sr1"]["r5"].as_f64()), (Some(0.02), Some(1012), Some(0.051)));
     // a failed try and a filling one of slot 1014
     c.attempt(w, tk.mint, 1012);
-    c.p.b93_failed(w, 1012, 90_000);
+    c.p.b93_failed(w, 1012, 90_000, (1013, Some(44)));
     let sig = c.attempt(w, tk.mint, 1014);
     let d = tk.sell_tok(X, pct(5.5)); c.tx(1014, 7, vec![d], vec![]);
     let f = c.fill(&mut tk, sig, 1014, 9, 480_000_000);
     let pos = &c.p.pos[&tk.mint];
     assert_eq!((pos.spend, pos.rearm, pos.tokens, pos.w), (490_000_000, true, f.tok, w));
     let fill = c.ev("presend_live_fill").pop().unwrap();
-    assert_eq!((fill["kind"].as_str(), fill["sr1"]["slot"].as_u64(), fill["sr1"]["score"].as_f64(), fill["sr1"]["r5"].as_f64(), fill["sr1"]["cls"].as_str(), fill["sr1"]["dec_slot"].as_u64()), (Some("sr1"), Some(1014), Some(0.02), Some(0.051), Some("both"), Some(1011)));
+    assert_eq!((fill["kind"].as_str(), fill["sr1"]["slot"].as_u64(), fill["sr1"]["score"].as_f64(), fill["sr1"]["r5"].as_f64(), fill["sr1"]["cls"].as_str(), fill["sr1"]["dec_slot"].as_u64()), (Some("sr1"), Some(1014), Some(0.02), Some(0.051), Some("both"), Some(1013)));
+    assert_eq!((fill["sr1"]["late"].as_u64(), c.p.sr1.b.n.late, c.p.sr1.b.n.land_on), (Some(0), [[0, 1, 0, 0], [1, 0, 0, 0]], 2), "the failed one landed a slot late, in a slot that was ON too");
     assert!(fill["behind"].is_object(), "the behind tag is always on for this arm: {fill}");
     let we = c.last("sr1_both_window_end", &tk.mint);
     assert_eq!((we["why"].as_str(), we["lo"].as_u64(), we["hi"].as_u64(), we["w"].as_u64(), we["slots"].as_array().unwrap().len()), (Some("filled"), Some(1012), Some(1014), Some(w), 3));
@@ -450,6 +453,7 @@ fn dip93_live_window_fill_realized_and_budget() {
     let k = &c.p.sr1.b.n.c[0];
     assert_eq!((k.used, k.tries, k.failed, k.fee_failed, k.fills), (3, 2, 1, 90_000, 1));
     assert_eq!((c.x().n.fills, c.p.st.fills, c.p.rm.as_ref().unwrap().st.fills), (1, 1, 0));
+    c.p.sr1_tick(0); c.drain(); assert!(c.ev("sr1_both_land").is_empty(), "its other tries may still land");
     // the cooldown (2 slots behind the fill), then our open position keeps the token out
     c.both(&tk.mint, 1014); c.yes(&tk.mint, 1014); c.clock(&mut z, 1015, 1015);
     assert_eq!(c.last("sr1_both_skip", &tk.mint)["why"], "cooldown");
@@ -469,8 +473,16 @@ fn dip93_live_window_fill_realized_and_budget() {
     assert!(c.ev("sr1_budget").len() == 1);
     c.keys(r#""sr1": "live", "sr1_loss_cap": 0.05"#); assert_eq!(c.p.sr1_mode(), M3::Log, "held after a budget");
     c.keys(r#""sr1": "log""#); c.keys(r#""sr1": "live", "sr1_loss_cap": 1.0"#); assert_eq!(c.p.sr1_mode(), M3::Live);
+    // the landing record, once nothing more can land
+    c.clock(&mut z, 1053, 1053); c.p.sr1_tick(0); c.drain(); assert!(c.ev("sr1_both_land").is_empty());
+    c.clock(&mut z, 1054, 1054); c.p.sr1_tick(0); c.drain();
+    let l = c.ev("sr1_both_land"); assert_eq!(l.len(), 1); let l = &l[0];
+    assert_eq!((l["w"].as_u64(), l["want"].clone(), l["want_n"].as_u64(), l["tries"].as_u64(), l["first_try"].as_u64(), l["first_land"].as_u64(), l["first_late"].as_u64(), l["landed"].as_u64()),
+        (Some(w), serde_json::json!([1012, 1014]), Some(3), Some(2), Some(1012), Some(1013), Some(1), Some(2)), "{l}");
+    assert_eq!((l["late"].clone(), l["fill"].clone(), l["lands"].clone()), (serde_json::json!([1, 1, 0, 0]), serde_json::json!({"want": 1014, "slot": 1014, "idx": 9, "late": 0}), serde_json::json!([[1012, 1013, 44, "fail"], [1014, 1014, 9, "fill"]])));
     let fin = c.p.finish(1100, None);
     let b = &fin["dip90_seer"]["both"];
+    assert_eq!((b["late"].clone(), b["slots_decided"].clone()), (serde_json::json!({"failed": [0, 1, 0, 0], "fills": [1, 0, 0, 0], "first": [0, 1, 0, 0], "on": 2}), serde_json::json!({"ahead": 3, "in_slot": 0})));
     // (the monitor's test takes these records)
     if let Ok(p) = std::env::var("DIP93_RECS_OUT") {
         let mut v = c.recs.clone(); v.push(serde_json::json!({"ev": "run_end", "presend_live": fin}));
@@ -481,8 +493,7 @@ fn dip93_live_window_fill_realized_and_budget() {
     assert_eq!(ACCT.inflight.load(Ordering::SeqCst), inflight0);
 }
 
-/// LIVE, WHO GOES FIRST: T2 and RA take the token over; BOTH takes it over from RECON, RECON waits behind BOTH; a late fill of the window
-/// RECON lost ends BOTH's; then max_windows, the lapse, the fee and fill budgets, the mode, the stop
+/// LIVE, WHO GOES FIRST: T2 and RA take the token over; then max_windows, the lapse, the fee and fill budgets, the mode, the stop
 #[test]
 fn dip93_live_priority_caps_lapse_mode() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -507,27 +518,6 @@ fn dip93_live_priority_caps_lapse_mode() {
     c.clock(&mut z, 1014, 1015);
     let wr = c.p.armed[&t2.mint];
     assert!(wr != w2 && c.p.rearm_w(wr) && c.p.x90_arm_of(wr).is_none(), "the re-arm window holds the token");
-    // RECON armed first; BOTH takes the token over, one window stays; RECON's fill comes in late: BOTH's window ends
-    c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live""#); c.list();
-    let mut t3 = c.token(3, 1020, &[(G, 3.0)]);
-    c.both(&t3.mint, 1021); c.clock(&mut z, 1022, 1022);
-    let r3 = c.p.armed[&t3.mint];
-    assert_eq!(c.p.x90_arm_of(r3), Some(REC1));
-    let sig = c.attempt(r3, t3.mint, 1023);
-    // (a lean try has no create that lets only the first fill succeed: while lean tries are allowed BOTH waits for RECON's in flight)
-    *c.p.sh.sp63.over.lock().unwrap() = Some(Arc::new(super::super::super::sendctl::SendState { lean_ok: true, ..super::super::super::sendctl::SendState::base() }));
-    assert!(arm(&mut c, &mut z, &t3, 1022) == Some(r3) && c.last("sr1_both_skip", &t3.mint)["why"] == "blocked_inflight");
-    *c.p.sh.sp63.over.lock().unwrap() = None;
-    let w3 = arm(&mut c, &mut z, &t3, 1023).unwrap();
-    assert_eq!((w3 != r3, c.p.x90_arm_of(w3), why(&c, r3).as_str(), c.p.x90.arms[REC1].by_mint.get(&t3.mint), c.p.sr1.b.n.over_rec1), (true, Some(SR1), "superseded", None, 1), "{:?}", c.evm("sr1_both_skip", &t3.mint));
-    assert_eq!((c.last("rec1_window_end", &t3.mint)["why"].as_str(), c.last("sr1_both_arm", &t3.mint)["over_rec1"].as_u64()), (Some("superseded"), Some(r3)));
-    assert_eq!(c.p.sh.wins.lock().unwrap().iter().filter(|s| s.mint == t3.mint).count(), 1, "never two windows of ours on a token");
-    c.both(&t3.mint, 1024); c.clock(&mut z, 1025, 1025);
-    assert!(c.p.armed[&t3.mint] == w3 && c.last("rec1_skip", &t3.mint)["detail"] == "sr1", "RECON waits while BOTH's window runs");
-    arbx::feeds::own_fail_watch(USER);
-    c.fill(&mut t3, sig, 1025, 950, 100_000_000);
-    assert!(why(&c, w3) == "position" && !c.p.armed.contains_key(&t3.mint) && c.p.pos.contains_key(&t3.mint), "we hold the token now");
-    c.rkeys(r#""rec1": "off""#);
     // max_windows 2; then "lapsed" 3 slots behind the last approved slot
     let (t4, t5, t6) = (c.token(4, 1030, &[]), c.token(5, 1030, &[]), c.token(6, 1030, &[]));
     for t in [&t4, &t5, &t6] { c.both(&t.mint, 1031); c.yes(&t.mint, 1031); }
@@ -560,6 +550,56 @@ fn dip93_live_priority_caps_lapse_mode() {
     let t9 = c.token(9, 1060, &[]);
     assert!(arm(&mut c, &mut z, &t9, 1061).is_none());
     assert_eq!(c.last("sr1_both_skip", &t9.mint)["why"], "stopped");
+}
+
+/// NEVER LIVE TOGETHER WITH RECON: BOTH is the one, whichever came first and however the keys are applied; RECON is held at log, said aloud,
+/// and never starts by itself; its running live window ends; a late fill of it is still a position that keeps BOTH out
+#[test]
+fn dip93_recon_and_both_are_never_both_live() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch(USER);
+    let mut c = Ctx::new("one", &RE_ON);
+    let mut z = c.token(90, 1000, &[]);
+    let (m1, m2) = (|c: &Ctx| c.p.rec1_mode(), |c: &Ctx| c.p.sr1_mode());
+    let said = |c: &Ctx| c.recs.iter().filter(|r| r["ev"] == "presend_live_ledger_mode" && r["ok"] == false && r["key"] == "rec1" && r["err"] == ONE).count();
+    // RECON live first, with a window and a try in flight
+    c.on(""); c.fresh();
+    c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live""#); c.list();
+    assert_eq!((m1(&c), m2(&c)), (M3::Live, M3::Log));
+    let mut t1 = c.token(1, 1010, &[(G, 3.0)]);
+    c.both(&t1.mint, 1011); c.clock(&mut z, 1012, 1012);
+    let r1 = c.p.armed[&t1.mint];
+    assert_eq!(c.p.x90_arm_of(r1), Some(REC1));
+    let sig = c.attempt(r1, t1.mint, 1013);
+    // BOTH is asked live: RECON's live run ends there and then, loud, once
+    c.keys(r#""sr1": "live""#);
+    assert_eq!((m2(&c), m1(&c), c.p.x90.arms[REC1].held, c.p.x90.arms[REC1].by_mint.len(), c.p.armed.contains_key(&t1.mint), said(&c)), (M3::Live, M3::Log, true, 0, false, 1));
+    assert!(c.ev("presend_live_disarm").iter().any(|r| r["w"] == r1 && r["why"] == ONE) && send_no(&c.p.sh.f47.both, r1, 1013, x90::get(r1)) == Some(SK_ENDED), "its window ended, a due try of it is not sent");
+    assert!(c.lines.iter().any(|l| l.contains("RECON WAS LIVE AND GOES TO LOG")) && c.lines.iter().any(|l| l.contains("NEVER LIVE TOGETHER")));
+    assert_eq!(c.cmds.iter().filter(|x| matches!(x, Cmd::Alert { title, .. } if title.contains("RECON stays log"))).count(), 1);
+    // its try is still in flight: BOTH waits; it fills: a position, BOTH stays out
+    c.yes(&t1.mint, 1012); c.both(&t1.mint, 1012); c.clock(&mut z, 1013, 1013);
+    assert_eq!((c.p.armed.contains_key(&t1.mint), c.last("sr1_both_skip", &t1.mint)["why"].as_str()), (false, Some("blocked_inflight")));
+    c.fill(&mut t1, sig, 1013, 950, 100_000_000);
+    c.yes(&t1.mint, 1013); c.both(&t1.mint, 1013); c.clock(&mut z, 1014, 1015);
+    assert!(c.p.pos.contains_key(&t1.mint) && !c.p.armed.contains_key(&t1.mint), "we hold the token");
+    // the key file goes on asking for both: refused again; BOTH back at log alone does not start RECON (held); log, then live does
+    c.rkeys(r#""rec1": "live", "sr1": "live""#); assert_eq!((m1(&c), said(&c)), (M3::Log, 2));
+    c.keys(r#""sr1": "log""#); c.rkeys(r#""rec1": "live", "sr1": "log""#); assert_eq!((m1(&c), c.p.x90.arms[REC1].held), (M3::Log, true));
+    c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live""#); assert_eq!(m1(&c), M3::Live);
+    // one edit asks for both at once, RECON's keys read first: it never gets live
+    c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live", "sr1": "live""#); assert_eq!((m1(&c), m2(&c)), (M3::Log, M3::Log));
+    c.keys(r#""sr1": "live""#); assert_eq!((m1(&c), m2(&c)), (M3::Log, M3::Live));
+    // RECON's keys do not name "sr1" but BOTH is live: refused all the same
+    c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live""#); assert_eq!((m1(&c), m2(&c)), (M3::Log, M3::Live));
+    // the asking counts: a "sr1": "live" that is itself refused keeps RECON at log too
+    c.keys(r#""sr1": "log""#); c.rkeys(r#""rec1": "log""#); c.rkeys(r#""rec1": "live""#); assert_eq!(m1(&c), M3::Live);
+    c.keys(r#""sr1": "live", "sr1_need": "rec""#); assert_eq!((m1(&c), m2(&c)), (M3::Log, M3::Log));
+    // both in log: each writes its own would-windows on the same slots
+    c.keys(r#""sr1": "log", "sr1_need": "both""#); c.rkeys(r#""rec1": "log""#); c.list();
+    let t2 = c.token(2, 1030, &[(G, 3.0)]);
+    c.both(&t2.mint, 1031); c.yes(&t2.mint, 1031); c.clock(&mut z, 1032, 1032);
+    assert_eq!((c.evm("rec1_arm", &t2.mint).len(), c.evm("sr1_both_arm", &t2.mint).len(), c.p.armed.contains_key(&t2.mint)), (1, 1, false));
 }
 
 /// THE MODEL'S AGE: live only on a dated, young model: else it is held back aloud, its windows end, would-windows go on; a fresh one ends it
@@ -676,7 +716,7 @@ async fn dip93_sender_thread() {
     for id in [a, b] { x90::put(id, x90::XW { arm: (if id == a { SR1 } else { x90::BN1 }) as u8, drop: 0.12, bd_run: false, rg_run: false }); }
     sh.f47.both.put(a);
     let ap = sh.f47.both.get(a).unwrap();
-    let no = |s: u64| No { slot: s, st: s - 2, score: 0.0042, r2: 0.01, r5: 0.02, str_: 0.04, cls: Cls::Both };
+    let no = |s: u64| No { slot: s, st: s - 2, score: 0.0042, r2: 0.01, r5: 0.02, str_: 0.04, cls: Cls::Both, dec: s - 1 };
     ap.approve(&no(Z + 1));
     sh.slot.store(Z, Ordering::Relaxed);
     let (atx, arx) = crossbeam_channel::unbounded::<Att>();

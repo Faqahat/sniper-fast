@@ -156,6 +156,28 @@ impl MintTape {
         }
         (vs, vt)
     }
+    /// dip93: `replay` with `left` lamports of the others' buys gone: the first buys give way to ours until it is used up (REDTEAM's
+    /// "cautious": our SOL replaces the first buys behind us). left 0 = `replay`
+    pub fn replay_eat(&self, k0: i64, st: (i128, i128), p_end: i64, left: &mut i128) -> (i128, i128) {
+        let (mut vs, mut vt) = st;
+        let mut k = (k0 + 1).max(0) as usize;
+        while k < self.len() && self.pos[k] < p_end {
+            if !self.ours[k] {
+                if self.buy[k] {
+                    let u = (*left).min(self.sol[k] as i128);
+                    *left -= u;
+                    let sol = self.sol[k] as i128 - u;
+                    if sol > 0 { let t = vt - (vs * vt).div_euclid(vs + sol); vs += sol; vt -= t; }
+                } else {
+                    let tok = self.tok[k] as i128;
+                    let so = (vs * tok).div_euclid(vt + tok);
+                    vs -= so; vt += tok;
+                }
+            }
+            k += 1;
+        }
+        (vs, vt)
+    }
     /// other wallets' trades strictly between two positions
     pub fn others_between(&self, p_lo: i64, p_hi: i64) -> usize {
         let a = self.ub(p_lo);
@@ -296,9 +318,11 @@ pub struct WinIn {
     pub tpsl: Option<Option<(f64, f64)>>,
     /// the slots the contest looks after C (the prototype's 2)
     pub horizon: u64,
+    /// dip93: also the CAUTIOUS value of a fill (PaperOut.caut: our SOL replaces the first buys behind us). false: nothing more is computed
+    pub caut: bool,
 }
 impl Default for WinIn {
-    fn default() -> WinIn { WinIn { group: "t2".into(), sell_group: None, spend: 0, spends: None, tries: Vec::new(), cs: Vec::new(), buy_cost: 110_500.0, sell_shift: 0, tpsl: None, horizon: 2 } }
+    fn default() -> WinIn { WinIn { group: "t2".into(), sell_group: None, spend: 0, spends: None, tries: Vec::new(), cs: Vec::new(), buy_cost: 110_500.0, sell_shift: 0, tpsl: None, horizon: 2, caut: false } }
 }
 
 /// the paper of one window: expected values over the model's paths (lamports)
@@ -310,6 +334,9 @@ pub struct PaperOut {
     pub cell: Option<String>, pub n_lib: usize, pub paths: usize, pub n_cross: usize, pub reb: Option<i64>, pub nb: Option<i64>,
     /// per path: filled, net (the landing lottery itself; for the drift check's per-arm sigma and the ideal lines)
     pub path_net: Vec<f64>, pub path_fill: Vec<bool>,
+    /// dip93 (WinIn.caut): the mean over the filling paths of a fill's net WITHOUT the failed tries' bill, lamports: (others unchanged = the
+    /// paper's own value, our SOL in place of the first buys behind us, that one's square)
+    pub caut: Option<(f64, f64, f64)>,
 }
 impl PaperOut {
     pub fn json(&self) -> serde_json::Value {
@@ -375,6 +402,38 @@ fn try_fill(cv: &MintTape, pat: &[PatEnt], xp: &Xp, model: &Model, valid: Option
     None
 }
 
+/// dip93: the sale of `tok` at each of the sells' places `sp` (the value exit first), others' buys behind us reduced by `eat` lamports: the
+/// same walk as paper_window's own (eat 0: the same numbers, unit-tested). -> the mean SOL out
+#[allow(clippy::too_many_arguments)]
+fn sale_eat(cv: &MintTape, st: (i128, i128), tok: i128, spend: i128, k0: i64, sp: &[i64], tpsl: Option<(f64, f64)>, eat: i128) -> f64 {
+    let (mut tp_at, mut tp_val): (Option<i64>, i128) = (None, 0);
+    if let (Some((tp, slx)), Some(&last)) = (tpsl, sp.last()) {
+        let (mut v, mut left) = (st, eat);
+        let mut hit: Option<usize> = None;
+        let mut k = (k0 + 1) as usize;
+        while k < cv.len() && cv.pos[k] < last {
+            if !cv.ours[k] {
+                v = cv.replay_eat(k as i64 - 1, v, cv.pos[k] + 1, &mut left);
+                match hit {
+                    None => { let val = sell_net(v.0, v.1, tok).0 as f64 / spend as f64; if val >= 1.0 + tp || val <= 1.0 - slx { hit = Some(k); } }
+                    Some(h) => { tp_at = Some(cv.pos[h]); tp_val = sell_net(v.0, v.1, tok).0; break; }
+                }
+            }
+            k += 1;
+        }
+        if let (Some(h), None) = (hit, tp_at) { tp_at = Some(cv.pos[h]); tp_val = sell_net(v.0, v.1, tok).0; }
+    }
+    let (mut v, mut left, mut kk) = (st, eat, k0);
+    let mut vals: Vec<f64> = Vec::with_capacity(sp.len());
+    for &q in sp {
+        if tp_at.is_some_and(|t| q > t) { vals.push(tp_val as f64); continue; }
+        v = cv.replay_eat(kk, v, q, &mut left);
+        kk = cv.k_before(q);
+        vals.push(sell_net(v.0, v.1, tok).0 as f64);
+    }
+    np_mean(&vals)
+}
+
 /// THE PAPER of one window (the prototype's paper_window): expected values over the model's library; deterministic
 pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Option<TryValid>) -> PaperOut {
     let group = win.group.as_str();
@@ -413,6 +472,7 @@ pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Op
     let tpsl = match win.tpsl { None => model.tpsl, Some(x) => x };
     let (mut nets, mut gross, mut bills, mut isf) = (Vec::with_capacity(n), Vec::new(), Vec::with_capacity(n), Vec::with_capacity(n));
     let mut fill_at: Vec<(u64, i64, u64, i64)> = Vec::new();
+    let (mut cau, mut pla): (Vec<f64>, Vec<f64>) = (Vec::new(), Vec::new());
     for j in 0..n {
         let mut filled = None;
         for (xp, (_, lib)) in xps.iter().zip(libs.iter()) {
@@ -473,6 +533,12 @@ pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Op
         }
         let g = np_mean(&vals) - spend as f64;
         nets.push(g - win.buy_cost - sell_cost - ATA_NET - bill);
+        // dip93: the same fill with our SOL in place of the first buys behind it, both without the failed tries' bill
+        if win.caut {
+            let c = sale_eat(cv, (st.0 + sol_in, st.1 - tok), tok, spend, k0, &sp, tpsl, sol_in);
+            pla.push(g - win.buy_cost - sell_cost - ATA_NET);
+            cau.push(c - spend as f64 - win.buy_cost - sell_cost - ATA_NET);
+        }
         gross.push(g); bills.push(bill); isf.push(true);
     }
     out.paths = n;
@@ -494,6 +560,7 @@ pub fn paper_window(cv: Option<&MintTape>, win: &WinIn, model: &Model, valid: Op
         let (c0s, c0i) = (win.cs[0].s, win.cs[0].i);
         out.fill_cross2 = Some(fill_at.iter().filter(|&&(cs_, ci_, _, _)| (cs_, ci_) != (c0s, c0i)).count() as f64 / n as f64);
     }
+    if !cau.is_empty() { let sq: Vec<f64> = cau.iter().map(|x| x * x).collect(); out.caut = Some((np_mean(&pla), np_mean(&cau), np_mean(&sq))); }
     out.path_net = nets;
     out.path_fill = isf;
     out
@@ -542,5 +609,44 @@ mod tests {
         assert_eq!(tok, vt - (vs * vt) / (vs + si) - 1);
         let (net, so) = sell_net(vs + si, vt - tok, tok);
         assert!(so <= si && net == so - (so * 125 + 9999) / 10000);
+    }
+
+    /// dip93: the cautious sale: with nothing to eat it is paper_window's own walk; our SOL takes the place of the first buys behind us only
+    #[test]
+    fn dip93_cautious_sale_and_replay() {
+        let (v0, t0) = (40_000_000_000i128, 32_190_005_730_000_000i128 / 40);
+        let mut d = MintTape::default();
+        let (mut vs, mut vt) = (v0, t0);
+        let mut put = |d: &mut MintTape, s: u64, i: i64, buy: bool, x: i128| {
+            let (sol, tok) = if buy { let t = vt - (vs * vt).div_euclid(vs + x); vs += x; vt -= t; (x, t) } else { let so = (vs * x).div_euclid(vt + x); vs -= so; vt += x; (so, x) };
+            d.push(s, i, 0, buy, sol as u64, tok as u64, vs as u64, vt as u64, false, 1, 0, 0);
+        };
+        put(&mut d, 100, 5, true, 1);                     // the state we buy at
+        put(&mut d, 100, 9, true, 300_000_000);           // the first buys behind us
+        put(&mut d, 100, 12, true, 400_000_000);
+        put(&mut d, 101, 3, false, 1_000_000_000_000);    // a sell
+        put(&mut d, 101, 8, true, 900_000_000);
+        let st = (d.vs[0] as i128, d.vt[0] as i128);
+        let end = pos(102, 0, 0);
+        let mut left = 0; assert_eq!(d.replay_eat(0, st, end, &mut left), d.replay(0, st, end));
+        // 490 mSOL of ours: the first buy is gone, the second keeps 210
+        let mut left = 490_000_000i128;
+        let a = d.replay_eat(0, st, pos(100, 12, 9), &mut left);
+        assert_eq!((left, a.0), (0, st.0 + 210_000_000));
+        let mut left = 5_000_000_000i128;
+        let b = d.replay_eat(0, st, end, &mut left);
+        assert!(left == 3_400_000_000 && b.0 < st.0, "only the sell is left");
+        // the sale: eat 0 = the plain value; cautious less; each with and without the value exit
+        let spend = 490_000_000i128;
+        let (sin, tok) = buy_tokens(st.0, st.1, spend);
+        let (s1, sp) = ((st.0 + sin, st.1 - tok), [pos(101, 5, 0), end]);
+        for tpsl in [None, Some((0.02, 0.2)), Some((0.5, 0.0001))] {
+            let plain = sale_eat(&d, s1, tok, spend, 0, &sp, tpsl, 0);
+            if tpsl.is_none() {
+                let v: Vec<f64> = sp.iter().map(|q| { let r = d.replay(0, s1, *q); sell_net(r.0, r.1, tok).0 as f64 }).collect();
+                assert_eq!(plain, np_mean(&v));
+            }
+            assert!(sale_eat(&d, s1, tok, spend, 0, &sp, tpsl, sin) < plain, "{tpsl:?}");
+        }
     }
 }

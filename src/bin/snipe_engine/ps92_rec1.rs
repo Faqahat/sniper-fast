@@ -50,7 +50,8 @@ const RETIRE_SLOTS: u64 = 2048;
 const APPR: usize = 8;
 
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: Kv<M3>, pub vals: Vec<(String, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool }
+pub struct Ctl { pub mode: Kv<M3>, pub vals: Vec<(String, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool, /// dip93: the same file asks for "sr1": "live" (BOTH)
+    pub both_live: bool }
 fn check_own(k: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
     match k {
         K_MAX => x.as_u64().filter(|v| (1..=100_000).contains(v)).map(|_| ()).ok_or_else(|| "an integer 1..100000".into()),
@@ -74,7 +75,7 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     }
     for k in o.keys() { if k.starts_with("rec1_") && !all.contains(k) { errs.push((k.clone(), format!("\"{k}\": unknown RECON key"))); } }
     let any = o.keys().any(|k| k == K_MODE || k.starts_with("rec1_"));
-    Ok(Ctl { mode, vals, errs, any })
+    Ok(Ctl { mode, vals, errs, any, both_live: o.get("sr1").and_then(|x| x.as_str()) == Some("live") })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's view
@@ -159,7 +160,7 @@ impl PsLive {
         let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, self.cfg.size_cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", self.cfg.size_cap), Err(e) => Err(e.to_string()) };
         self.rec1_apply(got, &path);
     }
-    fn rec1_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) {
+    pub(super) fn rec1_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) {
         r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip92").is_none() { r["dip92"] = true.into(); } r["t"] = arbx::feeds::clock::now_ns().into();
         self.rec(r);
         self.line(l);
@@ -208,6 +209,8 @@ impl PsLive {
         let live_no = if want != M3::Live { None } else if self.cfg.dry { Some(("live in a dry run", "a dry run")) } else if !self.cfg.rearm.on { Some(("live needs --presend-live-rearm on", "its window is a re-arm-path window: --presend-live-rearm on was not given")) } else { None };
         if let Some((e, w)) = live_no { want = M3::Log; self.rec1_out(false, serde_json::json!({"key": K_MODE, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip92: \"{K_MODE}\" live REFUSED ({w}): stays log")); }
         let was_mode = self.x90.arms[REC1].mode;
+        // dip93: NEVER live while "sr1" (BOTH) is asked to be: one rival-following arm (ps93_both.rs)
+        if c.mode == Kv::Val(M3::Live) && self.b93_one(c.both_live) { want = M3::Log; self.rec1_yield(path, was_mode == M3::Live); }
         self.x90.arms[REC1].mode = want;
         if held_now {
             self.rec1_out(false, serde_json::json!({"key": K_MODE, "err": "held", "kept": "log", "path": path}),

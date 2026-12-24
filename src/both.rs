@@ -58,7 +58,8 @@ impl Params {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct No { pub slot: u64, /// SEER's newest decision that still rules the slot: its slot (0: none) and score (NaN: none / not a candidate)
     pub st: u64, pub score: f64, /// the record reads (NaN: the record half was closed) and the strength
-    pub r2: f64, pub r5: f64, pub str_: f64, pub cls: Cls }
+    pub r2: f64, pub r5: f64, pub str_: f64, pub cls: Cls, /// our slot clock when the slot was decided (the caller's: `slot` - `dec` = 1: a slot ahead, 0: in the slot itself)
+    pub dec: u64 }
 
 /// consecutive used slots of a token
 #[derive(Clone, Debug, PartialEq)]
@@ -132,7 +133,7 @@ impl Core {
         let (st, score, s_on) = self.ruling(m, l).unwrap_or((0, f64::NAN, false));
         let p = self.p;
         let r_on = alive && rec.is_some_and(|r| p.rec_on(r));
-        let mut no = No { slot: l, st, score, r2: rec.map_or(f64::NAN, |r| r.r2), r5: rec.map_or(f64::NAN, |r| r.r5), str_: rec.map_or(f64::NAN, |r| p.strength(r)), cls: Cls::Seer };
+        let mut no = No { slot: l, st, score, r2: rec.map_or(f64::NAN, |r| r.r2), r5: rec.map_or(f64::NAN, |r| r.r5), str_: rec.map_or(f64::NAN, |r| p.strength(r)), cls: Cls::Seer, dec: 0 };
         if !s_on && !r_on { return (Look::Off, no); }
         let t = self.t.entry(*m).or_default();
         // the token's count of record-on slots: every one counts once, in slot order
@@ -283,7 +284,7 @@ mod tests {
         let mut c = Core::new(Params::default());
         let y = r(0.01, 0.02);
         c.decide(&M, 98, YES, true);
-        let no = |l: u64| No { slot: l, st: 98, score: YES, r2: 0.01, r5: 0.02, str_: 0.04, cls: Cls::Both };
+        let no = |l: u64| No { slot: l, st: 98, score: YES, r2: 0.01, r5: 0.02, str_: 0.04, cls: Cls::Both, dec: 0 };
         assert_eq!(c.look(&M, 100, Some(&y), true), (Look::Cand, no(100)));
         assert_eq!(c.take(&M, no(100)), (None, true));
         assert_eq!(c.look(&M, 100, Some(&y), true).0, Look::Used);
