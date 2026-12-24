@@ -177,6 +177,9 @@ pub fn table() -> Vec<PaperArm> {
         // dip92 RECON (ps92_rec1.rs): BOUNCER's shape (a re-arm-path window, RA's landing library and exit) on the slots listed rivals try; its
         // would-window [lo, hi] = a run of ON slots, written at its end (rec1_window_end). 0.49 SOL; budgets 80 fills / 0.60 / 0.50 SOL
         a("rec1", "RECON", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 490_000_000, Caps { max_fills: 80, fee_budget: 600_000_000, loss_cap: 500_000_000, ..none }, Some("rec1_window_end")),
+        // dip93 BOTH (ps93_both.rs): RECON's shape on the slots where SEER's model and the record rule agree; its would-window [lo, hi] = a run of such
+        // slots (sr1_both_window_end); its live tries are the "kind": "sr1" records. 0.49 SOL; budgets 80 fills / 0.30 / 0.50 SOL
+        a("both", "BOTH", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 490_000_000, Caps { max_fills: 80, fee_budget: 300_000_000, loss_cap: 500_000_000, ..none }, Some("sr1_both_window_end")),
         // dip95 THE POOL ARM (ps95_pp1.rs): PumpSwap pools (its own stream's trades), a run of ON slots of the frozen model cut into windows of
         // pp1_split slots, written at their end (pp1_window_end); 10 tries a slot, 12 % under the price a try was made from, 0.49 SOL, sold 5
         // slots after the landing, no value exit; RA's landing library (borrowed: a landing on pools was never measured); one position per POOL
@@ -301,7 +304,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc", "bn1", "sr1", "rec1", "pp1"] {
+        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc", "bn1", "sr1", "rec1", "both", "pp1"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));

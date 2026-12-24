@@ -481,3 +481,58 @@ fn dip95_live_thread_outlives_its_core() {
     assert!(!h.is_finished() && sh.open.load(Ordering::SeqCst) == 1);
     ACCT.realized.store(real0, Ordering::SeqCst);
 }
+
+/// WHO GETS THE LANES when P32 and a 14-try plan window (dip94) run at the same time: the real [[send]] budgets (a count per lane over the last
+/// second, shared by every arm), in real time. The plan's side is played as BUILD.md of dip94 states it: 14 tries evenly over 216 ms, its lane
+/// order 9 / 4 / 1, a full lane = the next one of its list, none = the try is not sent. Prints the table for BUILD.md
+#[test]
+fn dip95_live_shares_lanes_with_a_plan() {
+    locks!();
+    let one = |n: &str, r: u32| -> arbx::config::SendPath { toml::from_str(&format!("name = \"{n}\"\nkind = \"rpc\"\nurl = \"http://127.0.0.1:1/\"\nmax_per_sec = {r}\n")).unwrap() };
+    const F: &str = "flashblock-ps"; const S: &str = "speedlanding-ps"; const A: &str = "astralane-ps";
+    let order = [F, S, F, F, S, F, F, S, F, F, S, F, F, A];
+    let slot = 216 * MS;
+    // (P32 from slot, plan from slot): 14 slots = 3 s; -> tries sent per second of each side
+    let run = |p32: Option<u64>, plan: Option<u64>, reserve: f64| -> ([u64; 3], [u64; 3], BTreeMap<&'static str, u64>, [u64; 14]) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let ps = rt.block_on(send::Paths::new(&[one(F, 40), one(S, 20), one(A, 5)], send::PathsOpts::default(), arbx::rec::Rec::off(), false)).unwrap().0;
+        let mut l = L::new(&format!(r#", "pp1_reserve": {reserve}, "pp1_lanes": [{{"lane": "{F}"}}, {{"lane": "{S}"}}, {{"lane": "{A}"}}]"#));
+        l.l.wire = Wire::Test(ps.clone(), Vec::new());
+        *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5B; 32], Instant::now(), 1_000));
+        let (t0, mut mine, mut theirs, mut next, mut n0) = (Instant::now(), [0u64; 3], [0u64; 3], 0u64, 0usize);
+        for s in 1..=14u64 { if p32.is_some_and(|f| s >= f) { let id = id_of(P, M); let st = l.st; l.l.on_msg(LIn::On { id, slot: S0 + s, st, cw: 1, new: s == 1 }, T0); } }
+        while t0.elapsed() < Duration::from_nanos(slot * 14) {
+            let dt = t0.elapsed().as_nanos() as u64;
+            let sec = ((dt / (1_000 * MS)) as usize).min(2);
+            if let Some(f) = plan {
+                while dt >= (f - 1) * slot + next * slot / 14 {
+                    let i = (next % 14) as usize; next += 1;
+                    let ok = (0..14).map(|d| order[(i + d) % 14]).fold(Vec::new(), |mut v: Vec<&str>, x| { if !v.contains(&x) { v.push(x); } v }).into_iter().any(|x| ps.list[ps.index(x).unwrap()].fast_budget());
+                    if ok { theirs[sec] += 1; }
+                }
+            }
+            l.l.step(T0 + dt, S0 + 1 + dt / slot);
+            let n = l.sent().len(); mine[sec] += (n - n0) as u64; n0 = n;
+            std::thread::sleep(Duration::from_micros(300));
+        }
+        l.take();
+        let mut per = [0u64; 14];
+        for x in l.ev("pp1_try") { per[(x["slot"].as_u64().unwrap() - S0 - 1) as usize] += 1; }
+        (mine, theirs, l.l.n.skips.clone(), per)
+    };
+    let sum = |v: &[u64; 3]| v.iter().sum::<u64>();
+    let show = |what: &str, r: &([u64; 3], [u64; 3], BTreeMap<&'static str, u64>, [u64; 14])| println!("LANES {what}: P32 {:?} = {} of 140, plan {:?} = {} of 196 | P32 not sent {:?} | P32 by slot {:?}", r.0, sum(&r.0), r.1, sum(&r.1), r.2, r.3);
+    let a = run(Some(1), None, 0.5); show("P32 alone, reserve 0.5", &a);
+    let b = run(None, Some(1), 0.5); show("the plan alone", &b);
+    let c = run(Some(1), Some(1), 0.5); show("both from the start, reserve 0.5", &c);
+    let d = run(Some(1), Some(6), 0.5); show("P32 first, the plan 5 slots later, reserve 0.5", &d);
+    let e = run(Some(6), Some(1), 0.5); show("the plan first, P32 5 slots later, reserve 0.5", &e);
+    let f = run(Some(1), Some(1), 0.0); show("both from the start, reserve 0 (P32 gives nothing up)", &f);
+    let g = run(Some(1), None, 0.2); show("P32 alone, reserve 0.2", &g);
+    // never more than the lanes allow, together
+    for r in [&a, &b, &c, &d, &e, &f, &g] { assert!((0..3).all(|k| r.0[k] + r.1[k] <= 2 * 65) && sum(&r.0) + sum(&r.1) <= 4 * 65); }
+    // P32 alone never takes a lane past its reserve; with the plan already running it gets next to nothing and takes next to nothing from it
+    assert!(a.0[1] <= 33 && a.2["lane_reserve"] > 0, "{a:?}");
+    assert!(sum(&e.1) + 6 >= sum(&b.1) && sum(&e.0) <= 10, "{e:?} against {b:?}");
+    assert!(sum(&f.1) < sum(&c.1), "the reserve is what protects the plan");
+}

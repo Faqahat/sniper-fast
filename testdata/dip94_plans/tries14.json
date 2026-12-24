@@ -1,0 +1,82 @@
+{
+ "name": "tries14",
+ "note": "the recipe WITHOUT any dear step: 14 tries at today's price of each leader type, 5 of 14 on speedlanding / astralane",
+ "arms": {
+  "t2": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "harmonic": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "jito": {
+    "tries": 14,
+    "prices": [{"cu_price": 1000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   }
+  },
+  "ra": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "harmonic": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "jito": {
+    "tries": 14,
+    "prices": [{"cu_price": 1000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   }
+  },
+  "sr1": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "harmonic": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "jito": {
+    "tries": 14,
+    "prices": [{"cu_price": 1000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   }
+  },
+  "rec1": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "harmonic": {
+    "tries": 14,
+    "prices": [{"cu_price": 50000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   },
+   "jito": {
+    "tries": 14,
+    "prices": [{"cu_price": 1000, "n": 14}],
+    "lanes": ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "astralane-ps"]
+   }
+  }
+ }
+}

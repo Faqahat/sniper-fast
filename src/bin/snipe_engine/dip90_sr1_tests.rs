@@ -1,7 +1,7 @@
 // =====================================================================================================================
 // dip90 SEER engine tests (ps90_sr1.rs; the pure core's own tests: src/seer_tests.rs)
-//  * the keys: ranges, refusals (a misspelled sr1_* key, sr1_log_thr above sr1_thr, the model keys after the start), "live" REFUSED
-//    with its reason (a LOG-ONLY build), the change record {"dip90": {changed keys}}
+//  * the keys: ranges, refusals (a misspelled sr1_* key, sr1_log_thr above sr1_thr, a model file at the start; "live": dip93_both_tests.rs),
+//    the change record {"dip90": {changed keys}}
 //  * no key / "off": nothing at all; THE GOLDEN: absent and off = dip89's digest; log (also with BOUNCER in log beside it) = the same
 //    digest once the arms' own records / lines / fields are cut; SEER alone writes NO BOUNCER record (the silent ledger feeder)
 //  * LOG end to end through on_exec on a REAL token (testdata/dip90/sr1_fix_txs.json + sr1_fix_rows.json): the engine's candidate
@@ -11,7 +11,7 @@
 //  * the shared ledger: the feeder mode (sr1 log, bn1 absent), BOUNCER coming on and going off beside it, "also"
 //  * the preload: missing -> EMPTY tables and why; a late first load; the HOT RELOAD on a new mtime; a refused reload; the ledger's
 //    adoption = src/seer_pre.rs apply_ledger
-//  * the model file: refused (sha) -> the embedded one; accepted; a later change refused
+//  * the model file: refused (sha) -> the embedded one; accepted; a later change is loaded (dip93)
 // =====================================================================================================================
 use super::*;
 use super::ps90_x::{self as x90, SR1};
@@ -197,10 +197,10 @@ fn dip90_sr1_ctl_parse() {
 }
 use super::ps90_x::X90;
 
-/// no key / "off": nothing; "live" is REFUSED in this build (the arm goes to / stays at log, with the reason); values that cannot be
+/// no key / "off": nothing; log (dip93: "live" has a window of its own: dip93_both_tests.rs); values that cannot be
 /// used are refused and the old value stays; a change writes {"dip90": {changed keys}}; off drops the core and its ledger feeder
 #[test]
-fn dip90_sr1_absent_off_live_refused_and_changes() {
+fn dip90_sr1_absent_off_log_and_changes() {
     let _g = SR_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     // off with every other key: nothing written, nothing loaded, no BOUNCER core
     let mut c = Ctx::new("a1", &RE_ON);
@@ -210,20 +210,12 @@ fn dip90_sr1_absent_off_live_refused_and_changes() {
     c.p.sr1_apply(parse(r#"{"mc3": "off", "bn1": "off"}"#), "t");
     c.drain();
     assert!(c.sr_own() == 0 && !c.p.sr1.used);
-    // "live": REFUSED aloud with the reason; the arm is at LOG
-    c.apply(r#""sr1": "live""#);
-    assert!(c.p.sr1_mode() == M3::Log && c.p.sr1.used && c.p.sr1.live_refused == 1 && !c.p.x90.arms[SR1].held);
-    let rf = c.ev("presend_live_ledger_mode").into_iter().find(|r| r["ok"] == false).expect("the refusal");
-    assert_eq!((rf["key"].as_str(), rf["kept"].as_str(), rf["dip90"].as_bool()), (Some("sr1"), Some("log"), Some(true)));
-    assert!(rf["err"].as_str().unwrap().contains("LOG-ONLY") && rf["err"].as_str().unwrap().contains("38 of 137 inputs"), "{rf}");
-    assert!(c.lines.iter().any(|l| l.contains("dip90: \"sr1\" live REFUSED") && l.contains("stays log")), "{:?}", c.lines);
+    // log: the arm runs, nothing of it ever reaches the machinery; the change record ("live": dip93's tests)
+    c.apply(r#""sr1": "log""#);
+    assert!(c.p.sr1_mode() == M3::Log && c.p.sr1.used && c.p.sr1.live_refused == 0 && !c.p.x90.arms[SR1].held && !c.p.sr1.b.on);
     let ch = c.ev("presend_live_ledger_mode").into_iter().find(|r| r["ok"] == true).expect("the change record");
     assert_eq!((ch["dip90"]["sr1"].as_str(), ch["was"]["dip90"]["sr1"].as_str()), (Some("log"), Some("off")));
-    assert!(c.lines.iter().any(|l| l.starts_with("  PRESEND LIVE LEDGER MODES dip90: sr1 \"off\" -> \"log\"") && l.contains("SEER LOG (a LOG-ONLY build: live is refused)")), "{:?}", c.lines);
-    // again live: refused again, nothing else changes; nothing of it ever reaches the machinery
-    c.recs.clear();
-    c.apply(r#""sr1": "live""#);
-    assert!(c.p.sr1_mode() == M3::Log && c.p.sr1.live_refused == 2 && c.ev("presend_live_ledger_mode").iter().all(|r| r["ok"] == false));
+    assert!(c.lines.iter().any(|l| l.starts_with("  PRESEND LIVE LEDGER MODES dip90: sr1 \"off\" -> \"log\"") && l.contains("SEER LOG (its live window is BOTH's: dip93)")), "{:?}", c.lines);
     assert!(!c.p.x90.any && c.p.armed.is_empty());
     // a change of values: one record with the changed keys only; a bad value is refused and the old one stays
     c.recs.clear();
@@ -261,7 +253,7 @@ fn dip90_sr1_absent_off_live_refused_and_changes() {
 ///  * "sr1": "off" with every other sr1 key = the same digest
 ///  * "sr1": "log" = the same digest once SEER's own records / lines / status part / run_end key are cut: SEER in log changes no
 ///    decision AND its ledger feeder writes no BOUNCER record, field or line
-///  * "sr1": "live" (refused: log) = the same
+///  (dip93: "sr1": "live" and the part's own keys: dip93_golden_absent_off_log_and_held)
 ///  * "bn1": "log" + "sr1": "log" = the same digest once both arms' own parts are cut
 #[test]
 fn dip90_golden_sr1_absent_off_log_and_both_arms() {
@@ -285,7 +277,7 @@ fn dip90_golden_sr1_absent_off_log_and_both_arms() {
     eprintln!("dip90 golden, sr1 off + every key: {n} lines, sha256 {d}");
     assert_eq!((d.as_str(), n), (DIP63_GOLDEN_RA, n0), "\"sr1\": \"off\" with every other key: nothing written");
     let bn = format!(r#""bn1": "log", "bn1_preload": "{bn_pre}", "bn1_state": "{bn_state}""#);
-    for (tag, keys, both) in [("log", format!(r#""sr1": "log", {all}"#), false), ("live (refused: log)", format!(r#""sr1": "live", {all}"#), false), ("log + bn1 log", format!(r#""sr1": "log", {all}, {bn}"#), true)] {
+    for (tag, keys, both) in [("log", format!(r#""sr1": "log", {all}"#), false), ("log + bn1 log", format!(r#""sr1": "log", {all}, {bn}"#), true)] {
         let p = golden_ra_lines(&with(&keys)).unwrap();
         let (mut own, mut own_bn, mut notes) = (0usize, 0usize, 0usize);
         let ps: Vec<(u8, Vec<String>)> = p.iter().map(|(t, lines)| (*t, lines.iter().filter_map(|l| {
@@ -733,8 +725,8 @@ fn dip90_sr1_adopt_equals_apply_ledger() {
     }
 }
 
-/// THE MODEL FILE ("sr1_model" + "sr1_model_sha256", read at the start only): a wrong sha256 -> refused aloud, the embedded model
-/// stays; the right one -> the file is the run's model; a later change of either key is refused; one key without the other is refused
+/// THE MODEL FILE ("sr1_model" + "sr1_model_sha256") AT THE START: a wrong sha256 -> refused aloud, the embedded model stays; the right one ->
+/// the file is the run's model; one key without the other is refused (dip93: a later change of both loads the new file: dip93_model_swap)
 #[test]
 fn dip90_sr1_model_file() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -757,11 +749,13 @@ fn dip90_sr1_model_file() {
     let md = c.ev("sr1_model").pop().unwrap();
     assert!(md["ok"] == true && md["embedded"] == false && md["path"] == mf.as_str() && md["sha256"] == sr::MODEL_SHA256 && md["refused"].is_null() && !c.core().model.embedded, "{md}");
     assert!(c.lines.iter().any(|l| l.contains("SEER MODEL: the file")) && c.ev("presend_live_ledger_mode").iter().all(|r| r["ok"] == true));
-    // a later change of a model key: refused (read at the start only); the keys' state stays the start's
+    // dip93: a later change asks for that file (here a wrong sha256: refused on the loader thread, this run's model and its keys stay)
     c.recs.clear();
     c.apply(&format!(r#""sr1": "log", "sr1_model": "{mf}", "sr1_model_sha256": "{bad}""#));
-    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == K_SHA && r["err"].as_str().unwrap().contains("read at the start only")), "{:?}", c.recs);
+    c.ticks(|p| p.sr1.b.swap_errs == 1, "the refusal");
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["key"] == K_SHA && r["err"].as_str().unwrap().contains("sha256 is")), "{:?}", c.recs);
     assert_eq!(c.p.sr1_state()["sr1_model_sha256"], sr::MODEL_SHA256);
+    // both keys gone: both refused, the model stays
     c.recs.clear();
     c.apply(r#""sr1": "log""#);
     assert_eq!(c.ev("presend_live_ledger_mode").iter().filter(|r| r["ok"] == false).count(), 2, "both keys gone: both refused: {:?}", c.recs);

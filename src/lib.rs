@@ -94,6 +94,11 @@ pub mod rectap;
 pub mod tape91;
 // dip92 RECON ("rec1"): the REC arm's pure core (the frozen rule, the slot cap, the runs); the engine wrapper is ps92_rec1.rs
 pub mod recon;
+// dip93 BOTH (keys sr1_*): SEER's landing slots AND the rivals' record strength: the pure core; the engine wrapper is ps93_both.rs
+pub mod both;
+// dip94 THE SEND PLAN ("sp1"): the plan file's rules, the spread of the price steps over a slot's tries, a slot's cost (pure); the engine
+// part is ps94_sp1.rs
+pub mod sendplan;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)
