@@ -132,6 +132,7 @@ fn gcmd(c: &Cmd) -> String {
 /// lines, the chain work, the shadow's records, the totals: one text line each
 pub(super) fn golden_pass(tag: u8, extra: &[&str], ps: arbx::presend::Params, fill_every: u64) -> Option<Vec<String>> {
     let (txs, launches) = gtapes(312)?;
+    dip99_feed_tests::new_pass();
     let cfg = Cfg::from_argv(&gargs(extra), &ps, true, 1_000_000_000).unwrap().unwrap();
     let fail_fee = cfg.fail_fee();
     let spend = cfg.spend;
@@ -152,10 +153,15 @@ pub(super) fn golden_pass(tag: u8, extra: &[&str], ps: arbx::presend::Params, fi
             tx: arbx::tx::Tx { sig: *sig, keys: vec![[3u8; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
         // dip45 tests: a fleet-shape try on the tx's token first (an unexecuted feed; off = no arrival added)
         if GOLDEN_FLEET.with(|c| c.get()) { if let Some(e) = x.trades.first() { p.on_arrival(&dip45_tests::fleet_arrival(e.mint, *s, *s * 1_000_000 + *idx, *idx), slot_now); } }
-        p.on_arrival(&a, slot_now);
-        p.on_exec(&a, x, slot_now, launch_of, &|_| false, None);
-        let marks: Vec<[u64; 5]> = (0..=x.trades.len()).map(|_| [0u64; 5]).collect();
-        presend_tx_live(&mut sh, *s, slot_now, x, sig, *s * 1_000_000 + *idx, &marks, &log, Some(&mut p));
+        // (dip99: the arrivals the engine gets of it when the executed streams are played for real; without its hook exactly this one)
+        for a in dip99_feed_tests::streams(a, None) {
+            let Some(x) = a.exec.clone() else { p.on_arrival(&a, slot_now); continue }; // (a late copy of a failed try of ours)
+            let x = &*x;
+            p.on_arrival(&a, slot_now);
+            p.on_exec(&a, x, slot_now, launch_of, &|_| false, None);
+            let marks: Vec<[u64; 5]> = (0..=x.trades.len()).map(|_| [0u64; 5]).collect();
+            presend_tx_live(&mut sh, *s, slot_now, x, sig, *s * 1_000_000 + *idx, &marks, &log, Some(&mut p));
+        }
         gtake(&mut p, &mut cmds, &mut held);
         let mut armed: Vec<(Pk, u64)> = p.armed.iter().map(|(m, w)| (*m, *w)).collect();
         armed.sort_by_key(|x| x.1);
@@ -177,13 +183,11 @@ pub(super) fn golden_pass(tag: u8, extra: &[&str], ps: arbx::presend::Params, fi
                 let xf = arbx::feeds::ExecInfo { index: 50, fee: 5_090, ok: true, trades: vec![ev], creates: Vec::new(), mayhem: false };
                 let af = arbx::feeds::Arrival { feed: 0, slot: *s, t_rx: *s * 1_000_000 + 40_000_000, t_decoded: *s * 1_000_000 + 40_000_000, executed: Some(true),
                     tx: arbx::tx::Tx { sig: sg, keys: vec![USER], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(xf.clone())) };
-                p.on_arrival(&af, slot_now);
-                p.on_exec(&af, &xf, slot_now, launch_of, &|_| false, None);
+                for af in dip99_feed_tests::streams(af, None) { p.on_arrival(&af, slot_now); p.on_exec(&af, &xf, slot_now, launch_of, &|_| false, None); }
             } else {
-                arbx::feeds::own_fail_note(&sg, Some(&USER[..]), *s, 60, fail_fee, &err6042);
                 let af = arbx::feeds::Arrival { feed: 0, slot: *s, t_rx: *s * 1_000_000 + 30_000_000, t_decoded: *s * 1_000_000 + 30_000_000, executed: Some(false),
                     tx: arbx::tx::Tx { sig: sg, keys: vec![USER], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: None };
-                p.on_arrival(&af, slot_now);
+                for af in dip99_feed_tests::streams(af, Some((60, fail_fee, &err6042))) { p.on_arrival(&af, slot_now); }
             }
             gtake(&mut p, &mut cmds, &mut held);
         }
