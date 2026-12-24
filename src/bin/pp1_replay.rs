@@ -3,6 +3,7 @@
 // the decisions come out as the engine would make them, one row per candidate slot, for the comparison with the study's tables
 // (ops/pp1/compare_pp1.py). Also: the pool state against the chain's own numbers at every trade.
 //   pp1_replay --tape RUN_DIR --model pp1_model.json --list pp1_list.json --out DUMP.bin [--files N] [--threads 4] [--windows W.jsonl]
+//              [--paper paper_model.json]   the windows and the pools' trades through the engine's COMMON PAPER (src/paper_online.rs, arm "pp1")
 // Offline: reads the tape (never writes it), no network. Build without the `offline-sim` feature.
 // =====================================================================================================================
 use arbx::pool::{Core, Dec, Keys, List, Model, Runs, Trade};
@@ -58,9 +59,10 @@ fn main() -> anyhow::Result<()> {
     // listed tries by what they ran: PumpSwap itself, another program; for the coverage of a PumpSwap-only subscription
     let mut cov: Cov = Cov::default();
     let t0 = Instant::now();
+    let mut pap = match arg("--paper") { Some(p) => Some(Pap::new(&p, max_win - 1)?), None => None };
     let mut dec: Vec<Dec> = Vec::new();
     let mut w_rows = 0u64;
-    let mut end = |core: &mut Core, runs: &mut Runs, to: u64, ex: &mut Exact, h_slot: &mut Vec<u32>| -> anyhow::Result<()> {
+    let mut end = |core: &mut Core, runs: &mut Runs, to: u64, ex: &mut Exact, h_slot: &mut Vec<u32>, pap: &mut Option<Pap>| -> anyhow::Result<()> {
         if core.closed == 0 { dec.clear(); core.close_to(to, &list, Some(&model), &mut dec); return Ok(()); }
         while core.closed < to {
             dec.clear();
@@ -78,8 +80,10 @@ fn main() -> anyhow::Result<()> {
             }
             for r in done {
                 n_win += 1;
+                if let Some(q) = pap.as_mut() { q.window(&b58(&core.pools[r.pool as usize].mint), r.lo, r.hi); }
                 if let Some(w) = wins.as_mut() { let p = &core.pools[r.pool as usize]; writeln!(w, "{}", serde_json::json!({"mint": b58(&p.mint), "pool": b58(&p.pool), "lo": r.lo, "hi": r.hi, "part": r.part, "score": r.score, "best": r.best, "sum5": r.sum5}))?; }
             }
+            if let Some(q) = pap.as_mut() { q.slot(core, s); }
             for (_, _, _, p, t) in core.out_trades.drain(..) { ex.trade(p, &t); }
         }
         Ok(())
@@ -89,7 +93,7 @@ fn main() -> anyhow::Result<()> {
         { let mut d = done.0.lock().unwrap(); *d = i + 1; done.1.notify_all(); }
         st.files += 1; st.lines += s.lines; st.bad += s.bad;
         for r in rows {
-            if r.tx.slot > cur { if cur != 0 { end(&mut core, &mut runs, r.tx.slot - 1, &mut ex, &mut h_slot)?; } cur = r.tx.slot; }
+            if r.tx.slot > cur { if cur != 0 { end(&mut core, &mut runs, r.tx.slot - 1, &mut ex, &mut h_slot, &mut pap)?; } cur = r.tx.slot; }
             for m in &r.launches { core.on_launch(m); }
             for m in &r.curve { core.on_curve(m, 1); }
             cov.note(&r, &core, &list);
@@ -99,7 +103,7 @@ fn main() -> anyhow::Result<()> {
         }
         if i % 20 == 0 { eprintln!("  file {i} slot {cur} pools {} cands {} on {} | {:.0} s", core.pools.len(), core.n.cands, core.n.on, t0.elapsed().as_secs_f64()); }
     }
-    end(&mut core, &mut runs, cur + 6, &mut ex, &mut h_slot)?;
+    end(&mut core, &mut runs, cur + 6, &mut ex, &mut h_slot, &mut pap)?;
     n_win += runs.finish().len() as u64;
     out.flush()?;
     if let Some(w) = wins.as_mut() { w.flush()?; }
@@ -110,7 +114,55 @@ fn main() -> anyhow::Result<()> {
         q(&mut h_slot, 0.5), q(&mut h_slot, 0.99), q(&mut h_slot, 1.0), t0.elapsed().as_secs_f64(), mem);
     ex.print();
     cov.print();
+    if let Some(q) = pap.as_mut() { q.print(); }
     Ok(())
+}
+
+/// the engine's common paper on the tape: what ps70_paper's thread does with the arm's messages (one per tx; the windows' records), twice:
+/// with the arm's own budgets (a run stops at 100 expected fills / 0.60 / 0.50 SOL) and without them
+struct Pap { on: [arbx::paper_online::Online; 2], model: arbx::paper_model::Model, exit: u64, n: [(u64, f64, f64, f64, f64); 2] }
+impl Pap {
+    fn new(f: &str, exit: u64) -> anyhow::Result<Pap> {
+        let on = [false, true].map(|no_budgets| arbx::paper_online::Online::new(arbx::paper_online::OnlineCfg { synth_clock: true, no_budgets, ..Default::default() }));
+        Ok(Pap { on, model: arbx::paper_model::Model::load(f).map_err(|e| anyhow::anyhow!("paper model: {e}"))?, exit, n: Default::default() })
+    }
+    fn window(&mut self, mint: &str, lo: u64, hi: u64) {
+        let v = serde_json::json!({"ev": "pp1_window_end", "mint": mint, "mode": "log", "w": null, "lo": lo, "hi": hi, "k": 10, "size": 490_000_000u64, "drop": 0.12, "exit": self.exit});
+        for o in &mut self.on { o.on_rec(&v); }
+    }
+    fn slot(&mut self, core: &Core, s: u64) {
+        let v = &core.out_trades;
+        let mut i = 0;
+        while i < v.len() {
+            let mut j = i;
+            let mut tr = Vec::new();
+            while j < v.len() && (v[j].0, v[j].1) == (v[i].0, v[i].1) {
+                let (p, t) = (&core.pools[v[j].3 as usize], &v[j].4);
+                let st = t.after();
+                tr.push(arbx::paper_online::FeedTrade { mint: b58(&p.mint), user: b58(&t.user), buy: t.buy, sol: t.q, tok: t.base, vs: st.quote.saturating_add(st.vq), vt: st.base });
+                j += 1;
+            }
+            for o in &mut self.on { o.on_pool_trades(v[i].0, v[i].1 as u64, 0, &tr); }
+            i = j;
+        }
+        for o in &mut self.on { o.on_slot(s); }
+        if s % 16 == 0 { self.poll(false); }
+    }
+    fn poll(&mut self, all: bool) {
+        for k in 0..2 {
+            for x in self.on[k].poll(&self.model, all).into_iter().filter(|x| x.kind == "pp1") {
+                let (n, Some(p)) = (&mut self.n[k], x.out.as_ref()) else { continue };
+                n.0 += 1; n.1 += p.f; n.2 += p.e_net; n.3 += p.bill; n.4 += p.var;
+            }
+        }
+    }
+    fn print(&mut self) {
+        self.poll(true);
+        for (k, w) in ["with its budgets", "without budgets"].iter().enumerate() {
+            let n = self.n[k];
+            println!("common paper {} ({w}): {} windows, {:.1} expected fills, net {:+.4} SOL (+/- {:.4}), of it failed tries -{:.4} | exit {} slots, 0.49 SOL, 10 tries a slot, the CURVE's landing borrowed, fee 1.25 % a side", self.model.version, n.0, n.1, n.2 / 1e9, n.4.sqrt() / 1e9, n.3 / 1e9, self.exit);
+        }
+    }
 }
 
 /// the pool state against the chain: the state after a trade = the next trade's own "before" (vaults and virtual quote, to the unit), and

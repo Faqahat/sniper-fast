@@ -1281,6 +1281,61 @@ mod tests {
         o.on_rec(&serde_json::json!({"ev": "presend_live_rearm_skip_shadow", "why": "rearm_age", "mint": "M", "lo": 1005, "hi": 1025, "drop": 0.12, "sample": 0.1}));
         assert_eq!(o.dry.last().and_then(|d| d.shadow.clone()), Some(("rearm_age".to_string(), 0.1)));
     }
+    /// dip95 THE POOL ARM: its window's record -> a dry window of the arm "pp1" (its k / size / limit, the exit's slots from the record, RA's
+    /// landing borrowed) -> a paper_window; ONE POSITION PER POOL: a later window on the same token is only counted for the part of it that
+    /// is free, another token's window is not touched; a live window ("w") or an empty one is none
+    #[test]
+    fn dip95_pp1_window_record_and_one_position_per_pool() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        // the frozen LM-v2 the runs use
+        let m = Model::load(&format!("{}/testdata/dip70/paper_model_v2.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        // both tokens rise by small buys; slots 1021, 1027 and 1061 have a dump to 0.81 x the price, bought back in the same slot (the buys are
+        // limits 12 % under the price: without such a dump nothing of a window fills)
+        for mint in ["M", "N"] {
+            let (mut vs, mut vt) = (40_000_000_000u64, 800_000_000_000_000u64);
+            for s in 1000..1080u64 {
+                for i in [100u64, 500, 900] { vs += 10_000_000; vt -= 200_000_000_000; o.on_trades(s, i, 0, &[tr(mint, true, 10_000_000, 200_000_000_000, "X", vs, vt)]); }
+                if [1021, 1027, 1061].contains(&s) {
+                    let (v2, t2) = (vs / 10 * 9, vt / 9 * 10);
+                    o.on_trades(s, 950, 0, &[tr(mint, false, vs - v2, t2 - vt, "D", v2, t2)]);
+                    // the paper's landing is some trades behind the dump: it stays down for ten small ones
+                    for j in 0..10u64 { o.on_trades(s, 951 + j, 0, &[tr(mint, j % 2 == 0, 1_000, 0, "Z", v2, t2)]); }
+                    o.on_trades(s, 990, 0, &[tr(mint, true, vs - v2, t2 - vt, "Y", vs, vt)]);
+                }
+            }
+        }
+        let w = |mint: &str, lo: u64, hi: u64| serde_json::json!({"ev": "pp1_window_end", "mint": mint, "pool": "P", "mode": "log", "w": null, "cw": 1, "lo": lo, "hi": hi, "k": 10, "size": 490_000_000u64, "drop": 0.12, "exit": 7});
+        o.on_rec(&w("M", 1020, 1025));
+        let d = &o.dry[0];
+        assert_eq!((d.kind.as_str(), d.lo, d.hi, d.k, d.size, d.lim, d.src, d.open), ("pp1", 1020, 1025, 10, 490_000_000, Lim::Drop(0.12), "pp1_window_end", false));
+        let a = o.arm("pp1");
+        assert_eq!((a.name, a.group, a.exit.clone(), a.tpsl, a.caps.max_fills, a.caps.max_positions, a.log_window), ("POOL", "rearm", pa::Exit::TimerSlots { slots: 7 }, None, 100, 0, Some("pp1_window_end")));
+        o.on_rec(&w("M", 1026, 1028)); o.on_rec(&w("N", 1026, 1028)); o.on_rec(&w("M", 1060, 1062));
+        let mut live = w("N", 1040, 1041); live["w"] = 5.into();
+        o.on_rec(&live); o.on_rec(&w("N", 1041, 1040));
+        assert_eq!(o.dry.len(), 4, "a live window and an empty one are none");
+        let st: Vec<Settled> = o.poll(&m, true).into_iter().filter(|s| s.kind == "pp1").collect();
+        let g = |mint: &str, lo: u64| st.iter().find(|s| s.mint == mint && s.rec["window"][0].as_u64() == Some(lo)).unwrap_or_else(|| panic!("no {mint} {lo}: {:?}", st.iter().map(|s| s.rec.to_string()).collect::<Vec<_>>()));
+        let f = |s: &Settled| s.out.as_ref().map_or(0.0, |p| p.f);
+        let (a1, a2, b, a3) = (g("M", 1020), g("M", 1026), g("N", 1026), g("M", 1060));
+        assert!(st.len() == 4 && f(a1) > 0.0 && a1.rec["ev"] == "paper_window" && a1.rec["arm"] == "pp1" && a1.weight == 1.0, "{}", a1.rec);
+        // the same shape of window on both tokens: M's is scaled by what its first window left free, N's is whole; long after the sale M is free again
+        assert!((a2.weight - (1.0 - f(a1).min(1.0))).abs() < 1e-9 && b.weight == 1.0 && a3.weight == 1.0, "weights {} {} {}", a2.weight, b.weight, a3.weight);
+        assert!((f(a2) - f(b) * a2.weight).abs() < 1e-9);
+    }
+    /// dip95: a pool that GD and the pool arm both follow comes twice: every trade once on the token's tape, whatever the order; two
+    /// different trades of one tx stay two
+    #[test]
+    fn dip95_pool_trades_once() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let (a, b) = (tr("M", true, 5, 7, "X", 100, 1000), tr("M", false, 6, 8, "X", 94, 1008));
+        o.on_pool_trades(50, 3, 0, &[a.clone(), b.clone()]);
+        o.on_pool_trades(50, 3, 0, &[a.clone(), b.clone()]);
+        o.on_pool_trades(50, 3, 0, &[a.clone()]);
+        assert_eq!(o.by["M"].len(), 2);
+        o.on_pool_trades(50, 4, 0, &[a.clone()]); o.on_pool_trades(51, 3, 0, &[a.clone()]); o.on_pool_trades(50, 3, 0, &[a.clone(), tr("N", true, 5, 7, "X", 100, 1000)]);
+        assert_eq!((o.by["M"].len(), o.by["N"].len()), (4, 1), "another tx, another slot, the part that is new");
+    }
     /// dip75 E5F (log only): the rival-follow shadow window's record -> a dry window of the arm "e5f" (name E5F: our limit (1 - drop) x the
     /// latest price, the record's k / size, RA's landing library borrowed, the sell one slot after the landing); a window without an
     /// armed slot (hi < lo) is none; the RA arms get nothing
