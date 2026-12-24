@@ -228,7 +228,7 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return true
 	case "rec_slot", "rec_held", "rec_status", "rec_list", "rec_list_state", "rec_budget": // dip91 (d91rec.go): consumed
 		return D.d91Feed(string(ev), line)
-	case "pp1_status", "pp1_arm", "pp1_window_end", "pp1_pool", "pp1_file", "pp1_feed": // dip95 (d95pool.go): consumed
+	case "pp1_status", "pp1_arm", "pp1_window_end", "pp1_pool", "pp1_file", "pp1_feed", "pp1_try", "pp1_land", "pp1_fill", "pp1_exit", "pp1_position", "pp1_budget": // dip95 (d95pool.go): consumed
 		return D.d95Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {

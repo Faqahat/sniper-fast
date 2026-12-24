@@ -152,6 +152,7 @@ fn dip95_live_buy_and_timer_sale() {
     let tip3 = 0; // try 3 went through staked-rpc
     assert_eq!((c, net), (9_500 * 3 + tip3 + 100_000, o - sol_in as i64 - c));
     assert_eq!(l.l.n.realized, net - 9_500 * 2, "the failed tries outside the position are in the result too");
+    assert_eq!(l.ev("pp1_land").last().unwrap()["run_net"].as_i64(), Some(l.l.n.realized), "what the monitor adds to the RUN P&L");
     assert_eq!((ACCT.open.load(Ordering::SeqCst), ACCT.realized.load(Ordering::SeqCst) - real0), (open0, l.l.n.realized));
     assert_eq!(l.l.sh.open.load(Ordering::SeqCst), 0);
     // the tries the stream never showed are asked about once (one question for the pool) and then forgotten: idle
@@ -159,6 +160,12 @@ fn dip95_live_buy_and_timer_sale() {
     assert!(l.l.asks == vec![P] && !idle(&l.l.sh));
     l.l.answer(P, Some(0)); l.go(S0 + 12, 4);
     assert!(idle(&l.l.sh));
+    // these records are the monitor's test data (ops/tui-go/internal/core/testdata/d95live.jsonl)
+    if let Ok(f) = std::env::var("DIP95_DUMP") {
+        let mut v: Vec<String> = l.r.iter().map(|r| r.to_string()).collect();
+        v.push(serde_json::json!({"ev": "pp1_status", "mode": "live", "live": l.l.json(), "t": l.now}).to_string());
+        std::fs::write(f, v.join("\n") + "\n").unwrap();
+    }
     // sold: the pool can be bought again
     l.on(S0 + 14, true); l.go(S0 + 15, 0);
     assert_eq!(l.sent().len(), 22);

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -73,5 +74,44 @@ func TestD95Pool(t *testing.T) {
 	v, _ := d52View(M)
 	if d52Sec(M.D52.Report(v, M), "d95pool") != nil {
 		t.Error("a section without a record")
+	}
+}
+
+// STAGE 2: the records are the engine's own (dip95_live_buy_and_timer_sale with DIP95_DUMP): 10 tries, one fill, the timer's sale. The arm's
+// result is in the RUN P&L exactly once; a cap, unsold tokens and tokens that are not the arm's are said.
+func TestD95PoolLive(t *testing.T) {
+	raw, err := os.ReadFile("testdata/d95live.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	recs := append([]string{`{"ev":"run_start","t":1798100000000000000}`}, strings.Split(strings.TrimSpace(string(raw)), "\n")...)
+	const net = int64(-12241691) // the engine's own "realized" in the last record
+	txt, sec, _, v := d90Text(t, recs, "d95pool")
+	t.Log("\n" + sec.Title + "\n" + strings.Join(sec.Lines, "\n"))
+	if v.Total != net || !strings.Contains(recs[len(recs)-1], `"realized":-12241691`) {
+		t.Errorf("RUN P&L %d, the engine's result %d", v.Total, net)
+	}
+	if r := d90Row(v, "pp1"); r == nil || r.Net != net || r.Fills != 1 {
+		t.Errorf("the arm's row: %+v", r)
+	}
+	for _, w := range []string{"LIVE: 10 tries, 1 fills (0 won, 0 open), net -0.0122 SOL", "timer, held 5 slots, net -0.0122 SOL", "tries not sent: holding 10"} {
+		if !strings.Contains(txt, w) {
+			t.Errorf("the block misses %q:\n%s", w, txt)
+		}
+	}
+	if !strings.Contains(sec.Title, "in the run total") || len(sec.Tones) != 1 { // (no list / model in this file: NO DECISIONS)
+		t.Errorf("title %q tones %v", sec.Title, sec.Tones)
+	}
+	txt, _, _, v = d90Text(t, append(append([]string{}, recs...),
+		`{"ev":"pp1_budget","why":"loss_cap","fills":1,"t":1798100002000000000}`,
+		`{"ev":"pp1_position","n":2,"mint":"MintZ","pool":"PoolZ","exit":"UNSOLD","tokens":777,"sol_in":490000000,"sol_out":0,"costs":9500,"net":-490009500,"run_net":-502251191,"t":1798100003000000000}`,
+		`{"ev":"pp1_exit","what":"not_ours","mint":"MintQ","tokens":5,"other_arm":true,"t":1798100003000000000}`), "d95pool")
+	for _, w := range []string{"CAP REACHED (loss_cap)", "SELL BY HAND: MintZ (777 tokens)", "MintQ (5 tokens, not the arm's)"} {
+		if !strings.Contains(txt, w) {
+			t.Errorf("lacks %q:\n%s", w, txt)
+		}
+	}
+	if v.Total != -502251191 {
+		t.Errorf("RUN P&L with an unsold position: %d", v.Total)
 	}
 }

@@ -359,8 +359,9 @@ impl Lv {
         let kind = match tr.kind { Kind::Buy => "buy", Kind::Sell(_) => "sell", Kind::Close => "close" };
         *self.n.res.entry(format!("{kind}:{}", res.split(':').next().unwrap_or(""))).or_default() += 1;
         if !x.ok { self.n.fees_failed += x.fee; }
-        self.rec(serde_json::json!({"ev": "pp1_land", "cw": tr.cw, "kind": kind, "sig": bs58::encode(&x.sig).into_string(), "res": res, "err": x.err, "err_ix": x.err_ix, "sent_slot": tr.slot, "deadline": tr.dl,
-            "slot": x.slot, "idx": x.idx, "fee": x.fee, "tip": if x.ok { tr.tip } else { 0 }, "lane": tr.lane, "ms": (x.t as f64 - tr.t as f64) / 1e6}), now);
+        // (written at the end of this function, with the arm's result after this tx: the monitor's RUN P&L follows "run_net")
+        let mut land = serde_json::json!({"ev": "pp1_land", "cw": tr.cw, "kind": kind, "sig": bs58::encode(&x.sig).into_string(), "res": res, "err": x.err, "err_ix": x.err_ix, "sent_slot": tr.slot, "deadline": tr.dl,
+            "slot": x.slot, "idx": x.idx, "fee": x.fee, "tip": if x.ok { tr.tip } else { 0 }, "lane": tr.lane, "ms": (x.t as f64 - tr.t as f64) / 1e6});
         match tr.kind {
             Kind::Buy => match ours.filter(|e| x.ok && e.0.buy) {
                 Some((e, t)) => self.filled(&tr, (x.slot, x.idx), e.base, e.user_sol(), t.after().price(), paid, "stream", now),
@@ -386,6 +387,8 @@ impl Lv {
                 } else if x.ok { self.ask(&tr.pool); }
             }
         }
+        land["run_net"] = self.n.realized.into();
+        self.rec(land, now);
         self.budgets(now);
         self.share();
     }

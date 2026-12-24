@@ -4,9 +4,15 @@
 // loaded or refused), pp1_feed (the stream started / silent / none / the thread died), pp1_pool, pp1_arm, pp1_window_end; run_end's
 // "dip95_pool" is the last word. Its paper P&L is the common paper's row "pp1", never part of the run total. A journal without any of
 // them = no block, no JSON key: dipmon-go-92's output.
+//
+// STAGE 2, live (ps95_live.rs): pp1_try, pp1_land (each tx of ours seen), pp1_fill, pp1_exit, pp1_position, pp1_budget. "run_net" in
+// pp1_land / pp1_position = the arm's own result so far (closed positions and every fee): its change goes into the RUN P&L (jPP1).
 package core
 
-import "strings"
+import (
+	"bytes"
+	"strings"
+)
 
 func init() { kindNames["pp1"] = "POOL" }
 
@@ -18,6 +24,70 @@ type d95PoolAcc struct {
 	bad                  map[string]string // the list's / the model's last refusal ("" = loaded)
 	feed                 string            // the stream's last trouble ("" = none)
 	paper                map[string]any    // the common paper's newest row of the arm
+	live                 bool              // a record of the live path was seen
+	nTry, nFill          int64
+	cap                  string           // the cap that sent it back to log
+	pos                  []map[string]any // its last positions
+	stuck                []string         // tokens left in the wallet
+}
+
+// jPP1 (model.go's switch): the POOL arm's own result into the run's
+func (M *Model) jPP1(line, ev []byte) {
+	S := M.jcur()
+	if string(ev) == "pp1_position" {
+		r := S.kindRec("pp1")
+		r.Fills++
+		r.NReal++
+		if n, ok := numAfter(line, `"net":`); ok && n > 0 {
+			r.Wins++
+		}
+	}
+	net, ok := numAfter(line, `"run_net":`)
+	if !ok || net == S.PP1Net {
+		return
+	}
+	d := net - S.PP1Net
+	S.PP1Net = net
+	S.PSRec = true
+	S.PSRealized += d
+	S.kindRec("pp1").Realized += d
+	t := tOf(line)
+	if !TimeOKi(t) {
+		if t = S.CurT; t == 0 {
+			t = M.CurT
+		}
+	}
+	S.Buckets[floorDiv(t, minuteNS)] += d
+}
+
+// d95Live: the live path's records in the block
+func (A *d95PoolAcc) d95Live(ev string, line []byte) {
+	A.live = true
+	switch ev {
+	case "pp1_try":
+		A.nTry++
+	case "pp1_fill":
+		A.nFill++
+	case "pp1_budget":
+		if o := d90Decode(line); o != nil {
+			A.cap = d90S(o["why"])
+		}
+	case "pp1_position":
+		if o := d90Decode(line); o != nil {
+			if A.pos = append(A.pos, o); len(A.pos) > 5 {
+				A.pos = A.pos[1:]
+			}
+			if d90S(o["exit"]) == "UNSOLD" {
+				A.stuck = append(A.stuck, d90S(o["mint"])+" ("+d90IC(o, "tokens")+" tokens)")
+			}
+		}
+	case "pp1_exit":
+		if bytes.Contains(line, []byte(`"what":"not_ours"`)) {
+			if o := d90Decode(line); o != nil {
+				A.stuck = append(A.stuck, d90S(o["mint"])+" ("+d90IC(o, "tokens")+" tokens, not the arm's)")
+			}
+		}
+	}
 }
 
 func (D *D52Acc) d95() *d95PoolAcc {
@@ -30,6 +100,8 @@ func (D *D52Acc) d95() *d95PoolAcc {
 // d95Feed: the arm's own records (consumed: nobody else knows them)
 func (D *D52Acc) d95Feed(ev string, line []byte) bool {
 	switch ev {
+	case "pp1_try", "pp1_land", "pp1_fill", "pp1_exit", "pp1_position", "pp1_budget":
+		D.d95().d95Live(ev, line)
 	case "pp1_pool":
 		D.d95().nPool++
 	case "pp1_arm":
@@ -133,7 +205,11 @@ func (D *D52Acc) secD95Pool() *D43Section {
 	if A.end != nil && mapOf(A.end["feed"]) != nil {
 		S, src = A.end, "run_end"
 	}
-	s := &D43Section{Key: "d95pool", Title: "POOL (dip95: PumpSwap pools of pump tokens while listed rivals try them; PAPER only, never part of the run total)", JSON: &JObj{}, Tones: map[int]string{}}
+	title := "PAPER only, never part of the run total"
+	if A.live {
+		title = "its LIVE result is in the run total, its paper is not"
+	}
+	s := &D43Section{Key: "d95pool", Title: "POOL (dip95: PumpSwap pools of pump tokens while listed rivals try them; " + title + ")", JSON: &JObj{}, Tones: map[int]string{}}
 	add := func(warn bool, l string) {
 		if warn {
 			s.Tones[len(s.Lines)] = "warn"
@@ -148,6 +224,12 @@ func (D *D52Acc) secD95Pool() *D43Section {
 	}
 	if A.feed != "" {
 		add(true, "  its stream: "+A.feed)
+	}
+	if A.cap != "" {
+		add(true, "  CAP REACHED ("+A.cap+"): back to LOG and held")
+	}
+	for _, x := range A.stuck {
+		add(true, "  TOKENS IN THE WALLET, SELL BY HAND: "+x)
 	}
 	if S == nil {
 		add(false, "no status record yet")
@@ -185,6 +267,22 @@ func (D *D52Acc) secD95Pool() *D43Section {
 	}
 	if sp := mapOf(S["speed_us"]); sp != nil {
 		add(false, "  own thread's work us p50 / p99: per tx "+d95Pair(sp, "tx", 1)+", per slot "+d95Pair(sp, "slot", 0)+sep+"pool state breaks "+d90IC(S, "chain_breaks"))
+	}
+	if l := mapOf(S["live"]); l != nil && A.live {
+		n, _ := d90I(l, "realized")
+		f, _ := d90I(l, "fees_failed")
+		add(false, "  LIVE: "+d90IC(l, "tries")+" tries, "+d90IC(l, "fills")+" fills ("+d90IC(l, "wins")+" won, "+d90IC(l, "open")+" open), net "+SolS(n)+" SOL, of it failed txs -"+Sol(f, true, 4, false)+sep+"landed: "+d90SortedS(d90Sorted(mapOf(l["res"])), nil))
+		if sk := mapOf(l["skips"]); len(sk) > 0 {
+			add(false, "  tries not sent: "+d90SortedS(d90Sorted(sk), nil))
+		}
+		sf, _ := d90I(l, "sell_fail")
+		uf, _ := d90I(l, "unseen_fills")
+		md, _ := d90I(l, "msg_drop")
+		add(sf > 0 || md > 0, "  sales sent "+d90IC(l, "sells")+", repeated "+IC(sf)+", fills the stream did not show "+IC(uf)+sep+"a try is signed and handed over in "+d95Pair(l, "try_us", 0)+" us, "+d95Pair(l, "try_late_ms", 1)+" ms after its turn (p50 / p99)"+sep+"messages dropped "+IC(md))
+	}
+	for _, o := range A.pos {
+		n, _ := d90I(o, "net")
+		add(false, "  #"+d90IC(o, "n")+" "+d90S(o["mint"])+" "+d90S(o["exit"])+", held "+d90IC(o, "held")+" slots, net "+SolS(n)+" SOL")
 	}
 	if p := A.paper; p != nil {
 		n, _ := numOf(p["paper_sol"])
