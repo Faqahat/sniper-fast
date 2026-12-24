@@ -183,6 +183,8 @@ impl PsLive {
     pub(super) fn rearm_w(&self, w: u64) -> bool { self.rm.as_ref().is_some_and(|r| r.is_win(w)) }
     /// dip26: what an attempt of window `w` spends (the pre-send size; a re-arm window's own size)
     pub(super) fn w_spend(&self, w: u64) -> u64 {
+        // dip91 "rec_size_mult": a T2 / re-arm window with a bigger try signed (nothing without the key: an empty map)
+        if let Some(s) = self.rec91_spend(w) { return s; }
         // dip41: a wide window's size (the WIDE-DUMPER tier live)
         if let Some((d, k)) = self.wd.as_ref().and_then(|d| d.wins.get(&w).map(|x| (d, x.0))) { return d.size_of(k); }
         // dip52: a PRE-DL7 window's size
@@ -448,11 +450,12 @@ impl PsLive {
     /// ARM a re-arm window now (at the check, or when its wait ended): the sender's window (the re-arm size), the probe's window, the
     /// record and the line. `deferred`: (ms waited, on what)
     #[allow(clippy::too_many_arguments)]
-    fn rearm_arm(&mut self, mint: Pk, dump: RDump, holders: Vec<(Pk, i64)>, launch: Launch, chk_slot: u64, chk_t: u64, deferred: Option<(f64, &'static str)>,
+    pub(super) fn rearm_arm(&mut self, mint: Pk, dump: RDump, holders: Vec<(Pk, i64)>, launch: Launch, chk_slot: u64, chk_t: u64, deferred: Option<(f64, &'static str)>,
                  r5: Option<serde_json::Value>, s1: Option<super::pss1::S1V>) {
         // dip48 FRESH-HOLDERS skip (re-arm lane, LIVE): the same f3.fresh the arm record logs (the same slot: the re-arm clock), >= the lane's
         // threshold -> the window is not armed (presend_live_skip "fresh_holders"); nothing without the flag / in log mode
-        if self.cfg.fresh_skip.is_some() && self.cfg.f3_log {
+        // dip91: a window the RECORD release arms now was refused here before (rec91_hold below): not asked again
+        if self.cfg.fresh_skip.is_some() && self.cfg.f3_log && self.bh90.rec.rel_now.is_none() {
             let slot = self.rm.as_ref().map_or(0, |r| r.clock);
             // dip49: the lane's definition (f3 = dip48; f1 = rugdet's: top 12, the dumper and the R5 holder out)
             let (fresh, fresh_n, ex49) = self.fresh_ra49(&mint, &dump.tr.user, r5.as_ref(), slot);
@@ -463,6 +466,14 @@ impl PsLive {
                 let v89 = self.bb89_judge(&mint, &dump.tr.user, &holders);
                 self.bb89_on_skip(&mut ex, 0, v89.as_ref());
                 self.rearm_skip("fresh_holders", &mint, &dump, ex);
+                // dip91 "rec_release" (one branch with it off): the refused window is kept while its slots may still be sent
+                if self.rec91_holding() {
+                    let (gap, cur) = self.rm.as_ref().map_or((0, None), |r| (r.cfg.gap, r.cur.get(&mint).copied()));
+                    let cur = cur.unwrap_or((dump.tr.vsol, dump.tr.vtok, dump.tr.fr(), dump.tr.pos()));
+                    let (en, v0, s0, hist) = (dump.tr.s + RE_WAIT + gap, dump.tr.vsol, dump.tr.s, super::ps91_rec::ra_hist(r5.as_ref()));
+                    let win = super::ps91_rec::HWin::Ra(Box::new(super::ps91_rec::HRa { dump, holders, launch, chk_slot, chk_t, deferred, r5, s1 }));
+                    self.rec91_hold(mint, win, arbx::rectap::WinIn { ra: true, wh_ok: true, hist_ok: hist }, s0, v0, cur, slot, en);
+                }
                 return;
             }
         }
@@ -545,6 +556,8 @@ impl PsLive {
         let (vsol, vtok, fr, pos) = rm.cur.get(&mint).copied().unwrap_or((dump.tr.vsol, dump.tr.vtok, dump.tr.fr(), dump.tr.pos()));
         let deferred_ms = deferred.map_or(0.0, |d| d.0);
         rm.wins.insert(id, RWin { mint, dump_slot: dump.tr.s, arm_slot, en_slot, others: 0, qdec: None, stop: None, deferred_ms, n_holders: holders.len() });
+        // dip91: a window the RECORD release arms: its QUIET clock is the refused window's (since its own arm slot)
+        if let Some(r) = &self.bh90.rec.rel_now { if let Some(w) = rm.wins.get_mut(&id) { w.arm_slot = r.lo; w.others = r.others; w.qdec = r.qdec.then_some(false); } }
         rm.note_id(id);
         // dip75: a tier window's own size (w_spend: its fill is costed / valued at it)
         if spend != rm.cfg.spend { rm.ids.insert(id, spend); }
@@ -560,6 +573,8 @@ impl PsLive {
         let fpg = self.fp.as_ref().map(|_| Arc::new(pslog36::Gate::default()));
         // dip37: the window's fee arm, once, now (None with the fee A/B off)
         let fab = self.fab_assign(id);
+        // dip91 (one branch with every rec key absent): the RECORD rules know the window before the sender can see it
+        if self.bh90.rec.on { self.rec91_reg(id, true, mint, dump.tr.s, dump.tr.vsol, (pos.0, vsol), None, super::ps91_rec::ra_hist(r5.as_ref())); }
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, self.cfg.d51.front_for(true)), n: 0, done: false,
             spend, rearm: true, ob6, grd: grd_set(&self.det, self.cfg.ann, &mint, &self.user, dump.tr.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&mint), bd: self.bd_snap(&mint), g43: self.g43_set(&mint), p46: None, rfl: self.rf47_snap(&mint), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);

@@ -468,6 +468,10 @@ pub mod ps90_bh;
 /// dip90 part 3: THE GATE TAP in the engine, log only ("gate_tap" / "ra_gate"; no key of it = nothing)
 #[path = "ps90_gate.rs"]
 pub mod ps90_gate;
+/// dip91: trade only where a rival with a good recent record is trying (the rec_* / ra_rec_* / ra_nobounce* / t2_min_wh_n* keys; no key of
+/// it = dip90 byte for byte); src/rectap.rs is the pure part
+#[path = "ps91_rec.rs"]
+pub mod ps91_rec;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -1937,6 +1941,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip87 MC3: its windows ride the same path (its own registry: one more relaxed load while MC3 has none)
             let m1t = ps68_mc1::tier_of(w.id, w.n).or_else(|| ps87_mc3::tier_of(w.id, w.n));
             if let Some(t) = m1t { w.spend = t.spend; }
+            // dip91 (one relaxed load with every rec key absent; None: not a T2 / RE-ARM window of the part, a probe): the RECORD rules' verdict on
+            // this slot, from what is known now (atomics the main loop keeps; no wait), and the try's spend ("rec_size_mult")
+            let mut v91 = if sh.f47.rec.on.load(Ordering::Relaxed) && w.p46.is_none() { ps91_rec::judge(&sh, &w, slot, t0) } else { None };
+            if let Some(j) = &v91 { w.spend = j.spend; }
             let w = w;
             // dip63 part 3: a live PF1 window's values (None for every other window: one relaxed load while PF1 has none)
             let p1 = sh.pf1.get(w.id).map(|p| m1t.map_or(p, |t| ps63_pf1::P1W { lo: p.lo, drop: t.drop }));
@@ -2036,7 +2044,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 // "run": the re-arm lane's gate exactly
                 bdv = sc.cfg.bd.as_ref().filter(|_| w.pd7.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none() && lc71.is_none())
                     .map(|g| if x90.is_some_and(|x| !x.bd_run) { psbd::peek(g, w.bd.as_ref(), slot) } else { psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm) });
-                if let Some(v) = bdv.filter(|v| v.ok && v.block && !x90.is_some_and(|x| !x.bd_run)) {
+                // dip91 "rec_release": live: a slot bot depth would hold is sent anyway when listed rivals are trying and it passes the rules (None / log
+                // / off: the gate exactly as before; log: counted)
+                if bdv.is_some_and(|v| v.withhold()) && v91.as_mut().is_some_and(|j| j.release_bd(&sh.f47.rec)) { sh.bd.withheld[w.rearm as usize].fetch_sub(1, Ordering::Relaxed); }
+                else if let Some(v) = bdv.filter(|v| v.ok && v.block && !x90.is_some_and(|x| !x.bd_run)) {
                     let first = psbd::rec_due(&mut bd_last, w.id, slot);
                     if first == Some(true) { let c = if v.live { &sh.bd.wins_held } else { &sh.bd.wins_would }; c.fetch_add(1, Ordering::Relaxed); }
                     // dip46 A/B (botdepth A/B'd): odd windows send anyway (logged); even ones as today
@@ -2050,6 +2061,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                             match sc.cfg.bd { Some(psbd::Gate::List { min, slots }) => { r["depth"] = v.n.into(); r["min"] = min.into(); r["slots"] = slots.into(); }
                                 Some(psbd::Gate::Org(o)) => { r["src"] = "organic".into(); r["dipb"] = v.n.into(); r["qt"] = v.q.into(); r["dmin"] = o.dmin.into(); r["qmin"] = o.qmin.into(); }
                                 None => {} }
+                            if let Some(j) = &v91 { r["rec"] = j.bd_json(); }
                             let _ = out.send(Out::Rec(r));
                         }
                         s46.ab_rec(&out, &sh.p46, psprobe46::AB_BD, &w, slot, false);
@@ -2078,6 +2090,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 rv7 = ps62i::gate(&sh.rv7, &sh.rg, &x.rv, probe.is_some(), slot, now);
                 if let Some(v) = rv7 { srv7.note(w.id, w.mint, &v, now); if v.withhold() { sh.skip(ps62i::SKIP); continue 'due; } }
             }
+            // dip91 THE RECORD RULES (T2 / RE-ARM windows' real tries only; nothing with their keys absent): the slot's record; live: a slot with no
+            // listed rival trying / no bounce / of a window only the release armed that does not pass now: nothing is sent
+            if let Some(j) = v91.as_ref().filter(|_| probe.is_none()) { if let Some(why) = ps91_rec::slot_gate(&sh.f47.rec, j, &out, w.n, t0) { sh.skip(why); continue 'due; } }
             // dip55: an MH1 try's deadline is its armed slot itself (its limit is that slot's)
             // dip57: so is a BT try's (a fill one slot after the dump loses: the slot deadline is not optional)
             // dip61: a BT try's deadline = its armed slot + "bt_deadline_slots" (0 = dip60)
@@ -2321,6 +2336,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip90 part 3 GATE TAP (one relaxed load with the tap off; the try is already with its lane): a T2 / RA try's record gets the token's
             // gate tries ("gate"); with "ra_gate": log an RA try's would-verdict ("ra_gate"). Nothing is withheld in this build
             if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
+            // dip91 (one relaxed load with every rec key absent; the try is already with its lane): its record verdict ("rec")
+            if probe.is_none() && sh.f47.rec.on.load(Ordering::Relaxed) { ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
             if let Some(p) = probe {
                 rec["ev"] = "presend_live_probe".into(); rec["filter"] = p.into(); rec["kind"] = (if w.rearm { "rearm" } else { "T2" }).into();
                 rec["would_limit"] = lim.into(); rec["would_min_out"] = min_out.into(); rec["min_out"] = psprobe46::PROBE_MIN_OUT.into();
@@ -3699,6 +3716,7 @@ impl PsLive {
         p.sr1_start();
         p.bh90_start();
         p.gate90_start();
+        p.rec91_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
@@ -3753,6 +3771,8 @@ impl PsLive {
         if v["ev"] == "presend_live_realized" { if let Some(j) = self.rg49.as_ref().and_then(|r| v["w"].as_u64().and_then(|w| r.done.get(&w).cloned())) { v["rival_gate"] = j; } }
         // dip90 part 3 (only with the GATE TAP on: one branch otherwise): a T2 / RA arm or fill record gets the token's gate tries ("gate"; log only)
         if self.bh90.gate.on { self.gate90_rec(&mut v); }
+        // dip91 (one branch with every rec key absent): a T2 / RA arm record gets the token's REC, a fill the filling try's verdict ("rec")
+        if self.bh90.rec.on { self.rec91_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -3804,6 +3824,8 @@ impl PsLive {
             // dip26: the re-arm's own count (nothing without it)
             // dip90: a state arm's try goes to its arm's own count (never the re-arm's)
             if self.x90.any && self.x90_att(a.w) {} else if let Some(rm) = self.rm.as_mut() { if rm.is_win(a.w) { rm.st.sent += 1; } }
+            // dip91 "rec_size_mult": a T2 / re-arm try with a bigger spend (one branch with every rec key absent)
+            if self.bh90.rec.on { self.rec91_att(&a); }
             // dip69: an SCH try's own count (nothing for any other window)
             self.sch69_att(&a);
             // dip71: an LC try's own count (nothing for any other window)
@@ -3878,6 +3900,8 @@ impl PsLive {
 
     /// every executed or unexecuted arrival, before its pump events: our failed attempts (no pump event, so no ExecInfo)
     pub fn on_arrival(&mut self, a: &arbx::feeds::Arrival, slot_now: u64) {
+        // dip91 (one branch with every rec key absent): the listed rivals' tries the feed handed over before this executed tx, into the record book
+        if self.bh90.rec.on && a.executed.is_some() { self.rec91_drain(); }
         // dip67 GRAD-DUMP: its own feed's transactions first (a try_recv; nothing with GD off)
         if self.gd67.rx.is_some() { self.gd67_drain(slot_now); }
         // dip45 (log-only): the slot clock and the fleet-shape test, every feed (nothing with it off)
@@ -3993,6 +4017,8 @@ impl PsLive {
         // dip26: the re-arm's share of the failed-attempt fees (the 24 h budget below is shared)
         // dip90: a state arm's failed try: its arm's own count and budget (never the re-arm's)
         if self.x90.any && self.x90_failed(att.w, fee) {} else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
+        // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
+        if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }
         self.resolve(&att, &res);
         self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
         // dip24: the rolling 24 h budget (pauses the sender, never stops the stream)
@@ -4091,6 +4117,7 @@ impl PsLive {
         let q = self.quiet.entry(w.mint).or_default(); *q = (*q).max(w.quiet);
         if self.armed.get(&w.mint) == Some(&id) { self.armed.remove(&w.mint); }
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
+        if self.bh90.rec.on { self.rec91_end(id); }
         // dip26: a re-arm window's end goes to the re-arm's own counters and its record says so (T2 windows: dip25's)
         let re = self.rm.as_mut().and_then(|rm| rm.end(id, why));
         // dip52: a PRE-DL7 window's end goes to its own counters too (None without the flag / for every other window)
@@ -4173,6 +4200,8 @@ impl PsLive {
         // dip26 RE-ARM: the executed feed's slot clock first (a new slot: the re-arm windows' stops, the candidates' holders checks), as
         // the observatory's (nothing without it)
         if self.rm.is_some() { self.rearm_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
+        // dip91 (one branch with every rec key absent): this tx's creates (known tokens); a new slot: the windows the RECORD release holds
+        if self.bh90.rec.on { self.rec91_exec(x, &launch_of, reactive_open); }
         // dip69 SCH: its clock (the candidates due are judged at the end of their slot a - 1; nothing with it off)
         if self.sch69.on() { self.sch69_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip71 LEADCOPY: its clock (the would-windows' last slots, the finished windows' paper; nothing with it off)
@@ -4365,6 +4394,8 @@ impl PsLive {
             if self.cfg.grpsign { if let Some(id) = self.armed.get(&e.mint).copied().filter(|id| !self.bt_w(*id) && !self.wf1l_w(*id) && !self.pf1_w(*id)) { self.g47_snap(id, &e.mint, t.pos(), t.s); } }
             // dip26 RE-ARM: this trade for the re-arm (its windows' stops and QUIET count, a new candidate; nothing without it)
             if self.rm.is_some() { self.rearm_trade(&t); }
+            // dip91 (one branch with every rec key absent): the curve SOL the bounce rule reads; the held windows' stops
+            if self.bh90.rec.on { self.rec91_trade(&t); }
             // dip69 SCH: the crossings, the candidates' and the would-windows' trades (nothing with it off)
             if self.sch69.on() { self.sch69_trade(&t); }
             // dip71 LEADCOPY: the precursors' first buys, the would-windows' trades and the leaders' buys (nothing with it off)
@@ -4477,11 +4508,14 @@ impl PsLive {
                      wide: Option<(psdl::Kind, psdl::WdV)>) {
         // dip20 QUIET: the window's start is taken BEFORE the QUIET work, so it never moves an attempt (without QUIET: dip19's moment)
         let t_top = self.qt.as_ref().map(|_| arbx::fast::mono_ns());
-        if wide.is_none() { self.st.triggers += 1; }
+        // dip91: Some only while the RECORD release arms a create-slot window it held (rec91_arm): a trigger that was counted, recorded and
+        // refused at its own time; what is asked again now: the safety gates and every filter but create_slot / young_age / lone_whale / QUIET
+        let rel91 = if self.bh90.rec.on { self.bh90.rec.rel_now.as_ref().map(|r| (r.qkey, r.qj.clone(), r.cur)) } else { None };
+        if wide.is_none() && rel91.is_none() { self.st.triggers += 1; }
         let (mint_s, sig_s) = (b58(&t.mint), bs58::encode(&t.sig).into_string());
         let trig = serde_json::json!({"mint": mint_s, "wallet": b58(&whale), "pct": pct, "bal": bal, "sig": sig_s, "slot": t.s, "idx": t.i, "j": t.j, "t": t.t_rx, "a": t.a(),
             "age_slots": age_slots, "sol": t.sol, "tok": t.tok, "vsol": t.vsol, "vtok": t.vtok});
-        if wide.is_none() { self.par.insert((mint_s.clone(), sig_s.clone(), t.j as i64), (t.s, trig.clone())); }
+        if wide.is_none() && rel91.is_none() { self.par.insert((mint_s.clone(), sig_s.clone(), t.j as i64), (t.s, trig.clone())); }
         // dip41: the wide window's size (T2: the pre-send size)
         let spend = match wide { Some((k, _)) => self.wd.as_ref().map_or(self.cfg.spend, |w| w.size_of(k)), None => self.size_t2_47() };
         // dip75 SIZE TIER (None without "size_t2_tier": dip74): a T2 trigger whose whale has wh_n >= N ledger positions and whose buy is
@@ -4490,7 +4524,7 @@ impl PsLive {
         let spend = match tier75 { Some((true, s)) => s, _ => spend };
         let launch = launch_of(&t.mint);
         // dip43 A9: the create-slot / young-age gates' control keys ("log": the verdict is kept in would43, the trigger goes on; live: dip42)
-        let (cs_hit, ya_hit) = (age_slots == 0 && !self.cfg.create_slot, age_slots < self.cfg.min_age_slots);
+        let (cs_hit, ya_hit) = if rel91.is_some() { (false, false) } else { (age_slots == 0 && !self.cfg.create_slot, age_slots < self.cfg.min_age_slots) };
         let mut would43: Vec<&'static str> = Vec::new();
         if cs_hit && !self.d43.g.create_slot { would43.push("create_slot"); }
         if ya_hit && !self.d43.g.young_age { would43.push("young_age"); }
@@ -4514,11 +4548,11 @@ impl PsLive {
         // dip78: a live MC2 window holds the token: recorded as MC2's overlap (one branch; nothing else changes)
         if why == Some("blocked_armed") { self.mc2_blocked_note(&t.mint, "t2"); }
         // dip23 v2 (log-only): the candidate's features at this trigger (the ring holds the token's trades before it), for the records
-        let v2 = self.v2.as_mut().map(|r| r.feats(&t.mint, t.t_rx, t.p_pre()).json());
+        let v2 = if rel91.is_some() { None } else { self.v2.as_mut().map(|r| r.feats(&t.mint, t.t_rx, t.p_pre()).json()) };
         // dip20 QUIET: the four signals (skip on; every trigger, for the records and the shadow's paper), the ARM RULE (last: only a
         // trigger that would arm can be skipped "quiet"; off during the warm-up), the trigger's stop watch (stop on)
         let (mut qj, mut qkey): (Option<serde_json::Value>, Option<u64>) = (None, None);
-        if let Some(q) = self.qt.as_mut() {
+        if let Some(r) = &rel91 { (qkey, qj) = (r.0, r.1.clone()); } else if let Some(q) = self.qt.as_mut() {
             let mut j = serde_json::json!({});
             if q.cfg.skip {
                 let t0 = Instant::now();
@@ -4553,7 +4587,7 @@ impl PsLive {
         // dip27 LONE WHALE (decided LAST: only a trigger that would arm is skipped "lone_whale"; the detector took its buy already)
         let lw = self.cfg.lone_whale_slots;
         let nb = if lw > 0 { self.det.buyers_since(&t.mint, t.s.saturating_sub(lw - 1), &self.user) } else { None };
-        if why.is_none() && nb.is_some_and(|n| n <= 1) { if self.d43.g.lone_whale { why = Some("lone_whale"); } else { would43.push("lone_whale"); } }
+        if why.is_none() && rel91.is_none() && nb.is_some_and(|n| n <= 1) { if self.d43.g.lone_whale { why = Some("lone_whale"); } else { would43.push("lone_whale"); } }
         // dip31 the circuit breaker's pause (decided last, like the lone whale: only a trigger that would arm is skipped "breaker")
         if why.is_none() && breaker_paused(&self.sh) { why = Some("breaker"); }
         // dip62l TOOLMARK (decided last, as the breaker: only a trigger that would arm): live = skipped "toolmark"; log = counted
@@ -4588,7 +4622,7 @@ impl PsLive {
         if why.is_none() && self.fan_skip43(&t.mint) { why = Some("fanout"); }
         let mlv = self.ml_view43(&t.mint);
         if why.is_none() && mlv.is_some_and(|v| v.2) { if self.cfg.c43.ml_live { self.d43.ml_skips += 1; why = Some("mint_ledger"); } else { self.d43.ml_would += 1; } }
-        if wide.is_none() { self.paper43(t, why, spend); }
+        if wide.is_none() && rel91.is_none() { self.paper43(t, why, spend); }
         // dip38 PSM12-S1 (log only; LIVE only with its gate on for T2): decided LAST, on a trigger that would arm (None with the log off)
         let s1v = if why.is_none() { self.s1_view(false, h2v.map(|v| v.0), age_slots, &whale) } else { None };
         if let Some(w) = s1v.as_ref().and_then(|v| self.s1_skip_why(v)) { why = Some(w); }
@@ -4607,6 +4641,10 @@ impl PsLive {
         // dip48 FRESH-HOLDERS skip (T2 lane; never wide): the logged f3.fresh >= the lane's threshold -> skipped (live) / would (log)
         let fs48 = if wide.is_none() { fr48.and_then(|(p, n)| self.fresh48(false, p, n)) } else { None };
         if why.is_none() && fs48.as_ref().is_some_and(|x| x.3) { why = Some("fresh_holders"); }
+        // dip91 "t2_min_wh_n" (decided LAST: only a trigger that would arm; nothing with the key absent): a whale with fewer than N positions in
+        // the whale ledger: live = skipped "wh_new" (its paper result still teaches the ledger: below); log = "rec_wh" on the arm record
+        let wn91 = if wide.is_none() { self.rec91_wh(whg.map(|g| g.1.n)) } else { None };
+        if why.is_none() { if let Some((_, _, live)) = wn91 { if live { why = Some(ps91_rec::WHY_WH); self.bh90.rec.n.wh_skip += 1; } else { self.bh90.rec.n.wh_would += 1; } } }
         let tags = (self.cfg.f3_log && !self.cfg.tag_wallets.is_empty()).then(|| tags_json(&self.det, &t.mint, &self.cfg.tag_wallets)).flatten();
         // dip27 (log-only): the annotations
         let ann = self.cfg.ann.then(|| ann_arm(&self.det, &self.user, &t.mint, t.s));
@@ -4618,6 +4656,7 @@ impl PsLive {
             if wide.is_none() { *self.st.skips.entry(why).or_default() += 1; }
             let mut r = serde_json::json!({"ev": "presend_live_skip", "why": why, "trig": trig});
             if let Some((p, thr)) = grp47.filter(|_| why == "grp_t2") { r["grp_t2"] = serde_json::json!({"pct": p, "thr": thr}); }
+            if let Some((n, min, _)) = wn91.filter(|_| why == ps91_rec::WHY_WH) { r["rec_wh"] = serde_json::json!({"n": n, "min": min}); }
             if let Some(x) = fs48.as_ref().filter(|_| why == "fresh_holders") { r["fresh"] = x.0.into(); r["fresh_n"] = x.1.into(); r["thr"] = x.2.into(); }
             // dip41: a wide window's skip says so; a T2 skip carries the whale's dumper ledger values (each only with the ledger on)
             if let Some((k, v)) = wide { r["kind"] = k.key().into(); r[k.field()] = v.json(k); } else { self.wd_t2_fields(&mut r, &whale, t, age_slots); }
@@ -4661,6 +4700,12 @@ impl PsLive {
                 // --presend-live-wh-learn paper: the shadow's row c on this trigger will be added to the whale's ledger
                 self.wh_paper_note(sig_s.clone(), whale, t.mint, t.t_rx);
             }
+            // dip91: a skipped NEW whale keeps teaching the whale ledger the same way ("wh_new" exists only with "t2_min_wh_n" live)
+            if why == ps91_rec::WHY_WH {
+                self.wh_paper_note(sig_s.clone(), whale, t.mint, t.t_rx);
+                self.line(format!("  PRESEND LIVE NEW-WHALE SKIP {} whale {} {:.1}% ({:.2} SOL) | {} position(s) in the whale ledger (needs {})", b58(&t.mint), &b58(&whale)[..8], pct,
+                    t.sol as f64 / 1e9, wn91.map_or(0, |x| x.0), wn91.map_or(0, |x| x.1)));
+            }
             if why == "holder_loss" {
                 if let Some(h) = hlg { self.hl_note(&t.mint, &h, false, true); }
                 // --presend-live-holder-learn paper: the shadow's row c on this trigger will be added to its holders' ledger
@@ -4692,6 +4737,13 @@ impl PsLive {
                 let j = qj.as_ref().unwrap();
                 self.line(format!("  PRESEND LIVE QUIET SKIP {} whale {} {:.1}% ({:.2} SOL) | since last trade {} slots, cohort holders {}, follower bots {}, whale's dumps drew {:.2} ({})",
                     b58(&t.mint), &b58(&whale)[..8], pct, t.sol as f64 / 1e9, j["since_last"], j["coh_hold"], j["fb_n"], j["wh_fol"].as_f64().unwrap_or(-1.0), j["wh_dumps"]));
+            }
+            // dip91 "rec_release" (one branch with it off): a create-slot window is kept while its slots may still be sent
+            if why == "create_slot" && launch.is_some() && psrearm::launch_refusal(launch.as_ref(), self.allow_holder).is_none() && self.rec91_holding() {
+                let wi = arbx::rectap::WinIn { ra: false, wh_ok: whg.is_some_and(|g| g.1.n >= self.bh90.rec.k.wh_need()), hist_ok: true };
+                let en = ((t.a() + self.cfg.live_ms + self.cfg.window_slots as f64 * pl::SMS) / pl::SMS).floor() as u64;
+                let win = ps91_rec::HWin::T2(Box::new(ps91_rec::HT2 { t: t.clone(), whale, pct, bal, age: age_slots, qkey, qj }));
+                self.rec91_hold(t.mint, win, wi, t.s, t.vsol, (t.vsol, t.vtok, t.fr(), t.pos()), t.s + 1, en);
             }
             return;
         }
@@ -4725,6 +4777,8 @@ impl PsLive {
         let en_slot = ((t.a() + self.cfg.live_ms + self.cfg.window_slots as f64 * pl::SMS) / pl::SMS).floor() as u64;
         // dip43 B5 --presend-live-start-ms: the first try's offset (off: --presend-live-ms, dip42); the end slot above unchanged
         let st_ns = t_top.unwrap_or_else(arbx::fast::mono_ns) + (self.cfg.b43.start_ms.unwrap_or(self.cfg.live_ms) * 1e6) as u64;
+        // dip91: a held window armed now is late already: its tries start at once, on the token's curve now
+        let st_ns = if rel91.is_some() { arbx::fast::mono_ns() } else { st_ns };
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         // dip36 live gate: the window's verdict cell (shared with the FP thread; None without the log)
         let fpg = self.fp.as_ref().map(|_| Arc::new(pslog36::Gate::default()));
@@ -4733,6 +4787,9 @@ impl PsLive {
         let sw = SWin { id, mint: t.mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol: t.vsol, vtok: t.vtok, fr: t.fr(), pos: t.pos(), pace: pl::Pace::with_front(st_ns, self.cfg.k, slot_ns, self.cfg.d51.front_for(false)), n: 0, done: false,
             spend, rearm: false, ob6: ob6_pct(&self.det, self.cfg.ann || self.cfg.deep_drop > 0.0, &t.mint, &whale, &self.user),
             grd: grd_set(&self.det, self.cfg.ann, &t.mint, &self.user, t.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&t.mint), bd: self.bd_snap(&t.mint), g43: self.g43_set(&t.mint), p46: None, rfl: Default::default(), rg: self.rg49_snap(&t.mint, wide.is_none()), pd7: None, mh1: None, bt: None, wf1: None };
+        let sw = match &rel91 { Some(r) => SWin { vsol: r.2 .0, vtok: r.2 .1, fr: r.2 .2, pos: r.2 .3, ..sw }, None => sw };
+        // dip91 (one branch with every rec key absent): the RECORD rules know the window before the sender can see it
+        if self.bh90.rec.on && wide.is_none() { self.rec91_reg(id, false, t.mint, t.s, t.vsol, (t.s, t.vsol), whg.map(|g| g.1.n), true); }
         // dip49b: a failed dev-age lookup: one more at the trigger; its error text for the window's summary (nothing with the gate off)
         if wide.is_none() { if let Some(r) = self.rg49.as_mut() { r.trigger(&t.mint); if let Some(e) = r.err_of(&t.mint) { psrival49::Rg49::note_err(&self.sh.rg, id, e); } } }
         self.sh.wins.lock().unwrap().push(sw);
@@ -4762,6 +4819,8 @@ impl PsLive {
         if let Some((tr, _)) = tier75 { r["tier"] = tr.into(); }
         // dip48 fresh-holders skip (log mode / below the threshold): its verdict on the arm record; kept for the fill record
         if let Some(x) = fs48.as_ref() { let j = psctl47::fresh_json(x); r["fresh_skip"] = j.clone(); self.f47.fresh_w.insert(id, j); }
+        // dip91 "t2_min_wh_n": log: a new whale's window says so
+        if let Some((n, min, _)) = wn91 { r["rec_wh"] = serde_json::json!({"n": n, "min": min, "would_skip": true}); }
         // dip41: a wide window says so (its values kept for its fill / realized); a T2 arm carries the whale's dumper ledger values
         if let Some((k, v)) = wide { r["kind"] = k.key().into(); r[k.field()] = v.json(k); self.wd_armed(id, k, v); } else { self.wd_t2_fields(&mut r, &whale, t, age_slots); }
         // dip90 (only while "bn1" is log / live; after the window was handed to the sender): BOUNCER's ledger on the trigger whale ("bn1"; log
@@ -4868,6 +4927,8 @@ impl PsLive {
         let (rearm, spend) = (self.rearm_w(att.w), self.w_spend(att.w));
         // dip55: an MH1 try's size is its own (capped against the pool at its signing)
         let spend = if own { att.x46.spend } else { spend };
+        // dip91 "rec_size_mult": the filling try's own spend (nothing without a bigger try signed in this window)
+        let spend = if self.rec91_spend(att.w).is_some() { att.x46.spend } else { spend };
         if rearm && xfill.is_none() { if let Some(rm) = self.rm.as_mut() { rm.st.fills += 1; } *self.f47.rfills.entry(t.mint).or_default() += 1; }
         // a fill while its window was still armed, or a late one (an attempt in flight when the window ended)
         let window_open = self.wins.get(&att.w).is_some_and(|w| w.disarmed.is_none());
@@ -5591,6 +5652,8 @@ impl PsLive {
                 let t75 = self.tr75_rz(w);
                 // dip90 part 3 (only with the GATE TAP on): the fill's gate tries for the realized record (None: no annotated T2 / RA fill)
                 let g90 = if self.bh90.gate.on { self.gate90_done(w) } else { None };
+                // dip91 (only while a rec rule runs): the filling try's record verdict
+                let r91 = if self.bh90.rec.on { self.rec91_done(w) } else { None };
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut bs = Vec::with_capacity(buys.len());
@@ -5608,6 +5671,7 @@ impl PsLive {
                     if let Some((z, re, tier)) = &t75 { z.add(*re, *tier, pnl); rec["tier"] = (*tier).into(); }
                     // dip90 part 3 (only with the GATE TAP on): "gate" (and the filling RA try's "ra_gate"); an RA result into its band's totals
                     if let Some(d) = &g90 { d.put(&mut rec, &sh.f47.gate, pnl); }
+                    if let Some(d) = &r91 { ps91_rec::realized(d, &mut rec, &sh.f47.rec, pnl); }
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
@@ -5732,6 +5796,8 @@ impl PsLive {
         if self.bh90.ctl.is_some() { self.bh90_ctl_check(false); }
         // dip90 part 3 GATE TAP: its control keys / a drain without executed txs / its status (nothing without a control file and with the tap off)
         if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
+        // dip91: the RECORD rules' keys / list / a drain / the release's budget / its status (nothing without a control file and with them off)
+        if self.bh90.rec.ctl.is_some() || self.bh90.rec.on { self.rec91_tick(); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
@@ -6512,6 +6578,7 @@ impl PsLive {
         if let Some(j) = self.sr1_finish() { fin["dip90_seer"] = j; }
         if let Some(j) = self.bh90_finish() { fin["dip90_behind"] = j; }
         if let Some(j) = self.gate90_finish() { fin["dip90_gate"] = j; }
+        if let Some(j) = self.rec91_finish() { fin["dip91_rec"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6777,6 +6844,7 @@ impl PsLive {
         p.sr1_start();
         p.bh90_start();
         p.gate90_start();
+        p.rec91_start();
         p.sch69_start();
         p.lc71_start();
         p.ps73_start();

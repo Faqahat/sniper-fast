@@ -609,6 +609,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if x.ab46 != 0 { rec["ab46"] = psprobe46::ab_names(x.ab46).into(); }
         // dip90 part 3 GATE TAP (as the base path's: one relaxed load with the tap off; the copy is already with its lane)
         if sh.f47.gate.on.load(Ordering::Relaxed) { super::ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
+        // dip91 (as the base path's): the try's record verdict
+        if sh.f47.rec.on.load(Ordering::Relaxed) { super::ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
         st.put(&mut rec);
         let _ = out.send(Out::Rec(rec));
     }

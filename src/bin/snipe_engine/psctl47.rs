@@ -418,7 +418,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip62m: the drop and the deep drop once a hot key moved one ("t2_drop" / "t2_deep_drop"; None: the start flags')
     pub drops: Mutex<Option<(f64, f64)>>,
     /// dip90 part 3: the GATE TAP's sender <-> main loop part (ps90_gate.rs; idle with the tap off: one relaxed load per attempt record)
-    pub gate: super::ps90_gate::GateSh }
+    pub gate: super::ps90_gate::GateSh,
+    /// dip91: the RECORD rules' sender <-> main loop part (ps91_rec.rs; idle with every rec key absent: one relaxed load per try)
+    pub rec: super::ps91_rec::RecSh }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -834,6 +836,7 @@ impl PsLive {
         if let Some(j) = self.sr1_fs() { put("dip90_seer", j); }
         if let Some(j) = self.bh90_fs() { put("dip90_behind", j); }
         if let Some(j) = self.gate90_fs() { put("dip90_gate", j); }
+        if let Some(j) = self.rec91_fs() { put("dip91_rec", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }
         // dip71: the LEADCOPY keys, only once one was in the control file (else dip70's state, its hash unchanged)

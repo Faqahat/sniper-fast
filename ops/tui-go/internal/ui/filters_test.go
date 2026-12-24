@@ -364,7 +364,9 @@ func TestFiltersVerdicts(t *testing.T) {
 		// v5 (dip47)
 		"grp_t2": true, "rearm_cap": true, "pause_window": true, "rfleet_live": true, "mint_ledger": true, "fanout_live": true, "fresh_holders": true, "rgate_live": true,
 		// dip89 BUNDLEBAIT (the re-arm arm's live skips)
-		"rearm_bundlebait": true, "rearm_bundlebait_b": true}
+		"rearm_bundlebait": true, "rearm_bundlebait_b": true,
+		// dip91
+		"wh_new": true}
 	for k, v := range fltVerdicts {
 		if !known[k] || v.label == "" || v.why == "" || len(v.label) > 10 {
 			t.Errorf("verdict %q: %+v", k, v)

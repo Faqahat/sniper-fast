@@ -29,6 +29,8 @@ pub struct Bh90 {
     /// dip90 part 3: the GATE TAP's main-loop state (ps90_gate.rs; kept in this struct so that PsLive's constructors need no edit;
     /// reset by bh90_start, then set by gate90_start; nothing until a key of that part is set)
     pub gate: super::ps90_gate::GateMain,
+    /// dip91: the RECORD rules' main-loop state (ps91_rec.rs; reset by bh90_start, then set by rec91_start; nothing until a rec key is set)
+    pub rec: super::ps91_rec::Rec91,
 }
 
 /// the key's value: Ok(None) absent, Ok(Some(on)); Err: refused
