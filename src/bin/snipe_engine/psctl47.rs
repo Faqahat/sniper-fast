@@ -422,7 +422,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip91: the RECORD rules' sender <-> main loop part (ps91_rec.rs; idle with every rec key absent: one relaxed load per try)
     pub rec: super::ps91_rec::RecSh,
     /// dip92 RECON: the slots the main loop approved for its live windows (empty while it has none)
-    pub rec1: super::ps92_rec1::Rec1Sh }
+    pub rec1: super::ps92_rec1::Rec1Sh,
+    /// dip93: SEER's approved slots with their numbers, the state arms' ended windows (ps93_both.rs)
+    pub both: super::ps93_both::BothSh }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {

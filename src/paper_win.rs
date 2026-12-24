@@ -123,7 +123,8 @@ pub struct Run {
 }
 
 /// the kind of a record ("t2" when absent)
-pub fn kind_of(v: &serde_json::Value) -> String { v.get("kind").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("t2").to_string() }
+/// (dip93: a real window of the state arm SEER, kind "sr1", is BOTH's: before dip93 SEER never had one; the paper arm "sr1" is its would-window)
+pub fn kind_of(v: &serde_json::Value) -> String { match v.get("kind").and_then(|x| x.as_str()).filter(|s| !s.is_empty()).unwrap_or("t2") { "sr1" => "both", k => k }.to_string() }
 
 impl Run {
     fn sess(&self, ln: u64) -> usize { if self.starts.is_empty() { return 0; } self.starts.partition_point(|&s| s <= ln).saturating_sub(1) }

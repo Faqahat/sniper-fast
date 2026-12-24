@@ -738,6 +738,14 @@ pub enum Out {
     Paper(Paper),
 }
 
+/// dip93 (BOTH): what the core decided at the end of one traded slot of a token, whatever it was: `score` NaN = not a candidate state (nobody
+/// can drop the price 12% alone) or no whole chain from the create: OFF, but it decides (it ends the ON state before it)
+#[derive(Clone, Copy, Debug)]
+pub struct Dec { pub mint: Pk, pub slot: u64, pub score: f64 }
+/// a tracked token's curve after its newest trade (dip93)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Tail { pub slot: u64, pub idx: u32, pub vsol: u64, pub vtok: u64, pub fbps: u32, pub cbps: u32, pub full: bool, pub created: u64 }
+
 /// the offline tools: every candidate state
 #[derive(Clone, Debug)]
 pub struct Sample { pub mint: Pk, pub slot: u64, pub idx: u32, pub score: f64, pub np12: u32, pub top: [Option<Pk>; 3], pub x: [f32; NF] }
@@ -773,6 +781,8 @@ pub struct Core {
     /// caller no longer follows it); the driver adds 5 (a mayhem launch), 6 (a create the detector does not follow) and 9 (the
     /// detector's non-standard-curve rule excluded it)
     pub fate: Option<Vec<(Pk, u8, u64)>>,
+    /// dip93: every traded slot's decision since the caller took them last (None, the default: not kept)
+    pub decs: Option<Vec<Dec>>,
 }
 
 impl Core {
@@ -782,13 +792,15 @@ impl Core {
         // room in the growing tables: none of them re-hashes while the engine runs (a re-hash of the creator table was a 15 ms stall)
         let mut tables = tables;
         tables.reserve(1 << 18);
-        Core { p, model, tables, user, clock: 0, clock_t: 0.0, toks, dirty: Vec::with_capacity(4096), open: [FxHashSet::default(), FxHashSet::default()], wid: 0, wal_total: 0, n: Cnt::default(), trace: None, fate: None }
+        Core { p, model, tables, user, clock: 0, clock_t: 0.0, toks, dirty: Vec::with_capacity(4096), open: [FxHashSet::default(), FxHashSet::default()], wid: 0, wal_total: 0, n: Cnt::default(), trace: None, fate: None, decs: None }
     }
     pub fn tokens(&self) -> usize { self.toks.len() }
     /// the wallet states held in all (the bound's count)
     pub fn wallets(&self) -> usize { self.wal_total }
     pub fn open_windows(&self, tr: usize) -> usize { self.open[tr].len() }
     pub fn tracked(&self, mint: &Pk) -> bool { self.toks.contains_key(mint) }
+    /// dip93: the token's curve after its newest trade (None: not tracked, or no trade yet)
+    pub fn tail(&self, mint: &Pk) -> Option<Tail> { self.toks.get(mint).filter(|t| t.ntx > 0).map(|t| Tail { slot: t.last, idx: t.last_idx, vsol: t.vsol, vtok: t.vtok, fbps: t.fee.0, cbps: t.fee.1, full: t.full, created: t.cs }) }
     pub fn window(&self, mint: &Pk, tr: usize) -> Option<&SWin> { self.toks.get(mint).and_then(|t| t.win[tr].as_ref()) }
     /// the token's chain is unbroken from the initial curve
     pub fn full(&self, mint: &Pk) -> Option<bool> { self.toks.get(mint).map(|t| t.full) }
@@ -994,10 +1006,11 @@ impl Core {
     /// the state of a token at the end of its last traded slot (time `t`), and what it means for its windows
     fn eval(&mut self, m: &Pk, t: f64, led: &Ledger, out: &mut Vec<Out>) {
         let (clock, def) = (self.clock, self.p);
-        let Core { toks, tables, model, n, open, trace, .. } = self;
+        let Core { toks, tables, model, n, open, trace, decs, .. } = self;
         let Some(tk) = toks.get_mut(m) else { return };
         tk.dirty = false;
         let l = tk.last;
+        let mut dec = f64::NAN;
         let mut st: Option<Box<State>> = None;
         let mut on = [false; 2];
         if tk.full {
@@ -1007,6 +1020,7 @@ impl Core {
             if s.cand {
                 n.cands += 1;
                 let score = model.score(&x);
+                dec = score;
                 for tr in 0..2 { on[tr] = is_on(score, tk.win[tr].as_ref().map_or(def.thr[tr], |w| w.x.p.thr[tr])); if on[tr] { n.on[tr] += 1; } }
                 if let Some(tv) = trace.as_mut() { tv.push(Sample { mint: *m, slot: l, idx: tk.last_idx, score, np12: s.np12, top: s.top, x }); }
                 if on[0] || on[1] {
@@ -1014,6 +1028,7 @@ impl Core {
                 }
             }
         }
+        if let Some(d) = decs.as_mut() { d.push(Dec { mint: *m, slot: l, score: dec }); }
         // the slot is over
         tk.prev_slot = l as i64; tk.sl_nb = 0; tk.sl_ns = 0; tk.sl_v0 = tk.vb;
         tk.pend_st = None;

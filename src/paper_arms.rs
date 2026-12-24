@@ -177,6 +177,9 @@ pub fn table() -> Vec<PaperArm> {
         // dip92 RECON (ps92_rec1.rs): BOUNCER's shape (a re-arm-path window, RA's landing library and exit) on the slots listed rivals try; its
         // would-window [lo, hi] = a run of ON slots, written at its end (rec1_window_end). 0.49 SOL; budgets 80 fills / 0.60 / 0.50 SOL
         a("rec1", "RECON", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 490_000_000, Caps { max_fills: 80, fee_budget: 600_000_000, loss_cap: 500_000_000, ..none }, Some("rec1_window_end")),
+        // dip93 BOTH (ps93_both.rs): RECON's shape on the slots where SEER's model and the record rule agree; its would-window [lo, hi] = a run of such
+        // slots (sr1_both_window_end); its live tries are the "kind": "sr1" records. 0.49 SOL; budgets 80 fills / 0.30 / 0.50 SOL
+        a("both", "BOTH", "rearm", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 490_000_000, Caps { max_fills: 80, fee_budget: 300_000_000, loss_cap: 500_000_000, ..none }, Some("sr1_both_window_end")),
         // SCH: T2's path and exit (ps69_sch), its would-window in log
         a("sch", "SCH", "sch", Exit::TimerMs { ms: T2_EXIT_MS }, Some(T2_TPSL), PLAIN, 12, 1, 100_000_000, Caps { max_fills: 150, fee_budget: 300_000_000, loss_cap: 150_000_000, ..none }, Some("presend_sch_would_arm")),
         // dip70a MC1 (ps68_mc1): mc1_k 12 tries per armed slot, the slot deadline + 1, base 0.5 SOL (the tiers: paper_online), the sell
@@ -296,7 +299,7 @@ mod tests {
         let n = kinds.len();
         kinds.dedup();
         assert_eq!(n, kinds.len(), "one description per kind");
-        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc", "bn1", "sr1", "rec1"] {
+        for k in ["t2", "rearm", "sch", "mc1", "mc3", "pf1", "pf2", "mh1", "hm1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "gdp", "lc", "bn1", "sr1", "rec1", "both"] {
             assert_eq!(arm_of(k).support, Support::Full, "{k}");
         }
         assert!(matches!(arm_of("lr1").support, Support::Unsupported(_)));

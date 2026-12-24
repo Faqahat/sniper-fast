@@ -55,7 +55,9 @@ var d90Specs = []d90Spec{
 	{Kind: "sr1", Tick: "SR1", Name: "SEER", Sec: "d90sr1",
 		Rule:    "dip90 model arm: a state scored >= its threshold -> a window on the re-arm path; PAPER = the common paper, never part of the run total",
 		EndKeys: []string{"dip90_seer", "dip90_sr1"},
-		Own:     map[string]string{"thr": "threshold", "log_thr": "log threshold", "preload": "tables preload", "model": "model file", "model_sha256": "model sha256"},
+		Own:     map[string]string{"thr": "threshold", "log_thr": "log threshold", "preload": "tables preload", "model": "model file", "model_sha256": "model sha256",
+			"need": "both rules / one", "allow_single": "one rule alone in live", "rec_w2": "weight of REC2", "rec_min": "record strength at least", "rec_max_slots": "record slots per token",
+			"rec_idle_slots": "no trade for", "rec_max_vsol": "curve below", "land_slots": "landing slots per decision", "model_max_age_h": "model age at most (h)"},
 		Paths:   []string{"preload", "model", "state"}},
 	// dip92 RECON (ps92_rec1.rs): the same records (rec1_arm / _skip / _window_end / _status / _budget; it has no ledger, preload or
 	// _paper record of its own: its list and tap are dip91's, the RECORD RULES block)
@@ -216,6 +218,9 @@ type d90Rec struct {
 // d90Feed: the state arms' own records (consumed: nobody else knows them); their kind's T2-machinery records and the common paper's
 // status (looked at, never consumed).
 func (D *D52Acc) d90Feed(ev, line []byte) bool {
+	if D.d93Feed(ev, line) { // dip93 BOTH (d93both.go): the sr1_both_* records
+		return true
+	}
 	if i := bytes.IndexByte(ev, '_'); i > 0 && i < len(ev)-1 {
 		if sp := d90ByKind[string(ev[:i])]; sp != nil {
 			D.d90Own(sp, string(ev[i+1:]), line)

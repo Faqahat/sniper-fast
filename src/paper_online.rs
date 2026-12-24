@@ -575,6 +575,13 @@ impl Online {
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "rec1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "rec1_window_end", u(v, "k"), u(v, "size"), false, None);
             }
+            // dip93 BOTH: a run of slots where SEER and the record rule agree (ps93_both.rs), RECON's record shape; its own arm "both" (whose live
+            // tries are the "kind": "sr1" records: paper_win::kind_of)
+            "sr1_both_window_end" => {
+                if v.get("w").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                push(self, "both", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "sr1_both_window_end", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)

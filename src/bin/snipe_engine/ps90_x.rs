@@ -286,6 +286,8 @@ impl PsLive {
     /// disarm(): a state arm's live window ended: its own counters, the record's part; None: not one. The arm's core is told by the caller
     pub(super) fn x90_end(&mut self, id: u64, why: &'static str) -> Option<(usize, Pk, serde_json::Value)> {
         let a = self.x90_arm_of(id)?;
+        // dip93: the sender refuses this window by name from here on (before the registry forgets it: ps93_both.rs)
+        self.sh.f47.both.ended_put(id);
         del(id);
         let x = &mut self.x90.arms[a];
         let l = x.live.get_mut(&id)?;
@@ -358,7 +360,7 @@ impl PsLive {
     /// tick: the realized results; -> true when one arrived
     pub(super) fn x90_drain(&mut self, a: usize) -> bool {
         let mut any = false;
-        while let Ok((_, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; }
+        while let Ok((w, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; if a == SR1 { self.b93_realized(w, pnl); } }
         if any { self.x90_budget(a); }
         any
     }

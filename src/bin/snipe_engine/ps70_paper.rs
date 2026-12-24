@@ -55,7 +55,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip90 SEER: its would-window (score >= sr1_log_thr), written at its end as BOUNCER's (the paper arm "sr1")
         | "sr1_window_end"
         // dip92 RECON: its would-window (a run of ON slots), written at its end as BOUNCER's (the paper arm "rec1")
-        | "rec1_window_end")
+        | "rec1_window_end"
+        // dip93 BOTH: its would-window (a run of slots where the model and the record rule agree), written at its end (the paper arm "both")
+        | "sr1_both_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 

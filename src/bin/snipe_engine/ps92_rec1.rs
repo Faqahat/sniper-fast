@@ -216,9 +216,8 @@ impl PsLive {
         if was_mode == M3::Live && want != M3::Live { self.x90_end_live(REC1, "rec1_mode"); }
         if want == M3::Off { if self.rec1.core.is_some() { self.rec1_end_all("stopped"); } self.rec1.core = None; self.rec1.cur.clear(); self.rec1.clock = 0; }
         else if self.rec1.core.is_none() { self.rec1.core = Some(Core::new(p)); }
-        self.bh90.force = want != M3::Off;
-        // the record sums (dip91's tap, list and book) run while this arm does
-        self.rec91_need(want != M3::Off, path);
+        // the record sums (dip91's tap, list and book) and the "behind" rings run while this arm does (dip93: or BOTH)
+        self.recs_need(path);
         let now_s = self.rec1_state();
         if now_s != was {
             self.rec1.ctl_changes += 1;

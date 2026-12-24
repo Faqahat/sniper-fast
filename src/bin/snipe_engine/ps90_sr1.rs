@@ -1,15 +1,13 @@
 // =====================================================================================================================
-// dip90 SEER (ticker / keys / journal kind sr1): THE ENGINE WRAPPER, LOG-ONLY IN THIS BUILD. The pure core is src/seer.rs (the frozen
+// dip90 SEER (ticker / keys / journal kind sr1): THE ENGINE WRAPPER (its LIVE window: dip93, ps93_both.rs). The pure core is src/seer.rs (the frozen
 // model m2r_EVQ: 400 trees, 137 inputs; the per-token states; the two window tracks by src/slotarm.rs), the preload file
 // src/seer_pre.rs, the offline replay / seed tool src/bin/sr1_replay.rs. Design: ~/sniper-handoff/dip90/DESIGN.md part 2; research:
 // ARMHUNT round 2 part B, arm "MOD-Q".
 //
 // NO "sr1" KEY (or "off") = THE ENGINE WITHOUT SEER BYTE FOR BYTE: no record, no line, no status part, no state, no work (and no
 // BOUNCER core running for it).
-//   "sr1": off | log | live. LIVE IS REFUSED IN THIS BUILD (presend_live_ledger_mode {ok: false} + a REFUSED line; the arm is / stays
-//          at log): SEER's feature parity missed its per-input target (design 12.5: 38 of 137 inputs under 99.5% equal to the research
-//          rows), so it ships LOG-ONLY and the lead decides. There is no live path here; the shared live frame (ps90_x.rs, arm index
-//          SR1) is where one would go.
+//   "sr1": off | log | live. LIVE (dip93) = the arm BOTH: windows only in slots where this model AND the rivals' record rule agree
+//          (ps93_both.rs: its keys, records, budgets, the model's age); the model's would-windows below run beside it unchanged.
 //   LOG    the core runs. At the END of every traded slot of a followed token with >= 1 holder able to drop the price >= 12% alone
 //          (a candidate) the model scores its state. TWO would-window tracks, each by the common slot-end rules (open at the first ON
 //          state, stay while ON, off, lapsed after sr1_cap slots, superseded, stopped, token_gone):
@@ -38,20 +36,21 @@
 //   thread and merged on the main loop (the day tables before the file's own day; `sr1_preload` record: day / slot / counts /
 //   apply_ms). Missing / refused: EMPTY tables + a warning record, SEER stays in LOG and the status says why; a refused RELOAD leaves
 //   the tables in memory. The core rolls its own day tables at PKT midnight: a reload is not needed for that.
-// THE MODEL: embedded (src/seer.rs MODEL_JSON, its sha256 checked). "sr1_model" + "sr1_model_sha256" are read AT THE START ONLY (the
-//   first read of the control file): a file whose sha256 or feature list differs is refused and the embedded model stays (record +
-//   line); a later change of either key is refused.
+// THE MODEL: embedded (src/seer.rs MODEL_JSON, its sha256 checked). "sr1_model" + "sr1_model_sha256" at the first read of the control
+//   file: a file whose sha256 or feature list differs is refused and the embedded model stays (record + line); a later change of both
+//   loads that file on a thread (dip93: ps93_both.rs b93_swap_check), refused the same way (the running model stays).
 // HOT KEYS (the ledger control file, read every ~10 s on its mtime; absent = default; a bad value is refused and the old value stays;
 // a change writes presend_live_ledger_mode {ok: true, dip90: {changed keys}, was: {dip90: {..}}} + one line):
 //   sr1_thr 0.0007987704455935 (0.00001..0.1) | sr1_log_thr 0.0003680669760263 (0.00001..0.1, <= sr1_thr) | sr1_cap 3 (1..40) |
 //   sr1_limit 0.12 | sr1_cooldown 2 | sr1_max_vsol / sr1_max_age (absent = no cap) | sr1_preload | sr1_model / sr1_model_sha256 |
-//   and, recorded and shown but used by nothing while there is no live path: sr1_size 0.25 (it is the paper's size), sr1_k (the
-//   paper's tries per slot; absent = the re-arm's), sr1_max_windows, sr1_exit_slots / sr1_exit_ms, sr1_botdepth, sr1_rivalgate,
-//   sr1_max_fills / sr1_fee_cap / sr1_loss_cap.
+//   sr1_size 0.25 (the paper's size), sr1_k (the paper's tries per slot; absent = the re-arm's) and, used by BOTH's live window only:
+//   sr1_max_windows, sr1_exit_slots / sr1_exit_ms, sr1_botdepth, sr1_rivalgate, sr1_max_fills / sr1_fee_cap / sr1_loss_cap. (While
+//   BOTH's part runs the defaults of these are its own: ps93_both.rs xkeys.)
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
 use super::ps90_x::{self as x90, SR1};
+use super::ps93_both as b93;
 use arbx::bouncer as bn;
 use arbx::dumpled::{Ev, Ledger};
 use arbx::seer::{self as sr, Out};
@@ -70,7 +69,7 @@ pub const PRELOAD_DEF: &str = "/root/dip/sr1_tables.bin";
 pub const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: Duration = Duration::from_secs(60);
 const RETIRE_SLOTS: u64 = 2048;
-/// why "sr1": "live" is refused in this build
+/// what the records say of live while dip93's part (ps93_both.rs: the live window) was not asked for: dip92's words
 pub const LIVE_REFUSED: &str = "live is not in this build: SEER ships LOG-ONLY (its feature parity missed the per-input target: 38 of 137 inputs under 99.5% equal to the research rows)";
 /// the record names of the two tracks: [the would-window (score >= sr1_log_thr), the window live would arm (score >= sr1_thr)]
 const EV_ARM: [&str; 2] = ["sr1_arm", "sr1_thr_arm"];
@@ -102,12 +101,13 @@ pub fn ctl_parse(b: &[u8], cap: u64) -> std::result::Result<Ctl, String> {
     let mut errs = Vec::new();
     let mode = match o.get(K_MODE).filter(|x| !x.is_null()) { None => Kv::Absent, Some(x) => match x.as_str().and_then(M3::parse) { Some(m) => Kv::Val(m), None => { errs.push((K_MODE.to_string(), format!("\"{K_MODE}\": {x} (off | log | live)"))); Kv::Bad } } };
     let mut vals = Vec::new();
-    let all: Vec<String> = OWN.iter().map(|k| k.to_string()).chain(x90::XSUF.iter().map(|s| format!("sr1_{s}"))).collect();
+    // (dip93: + BOTH's keys)
+    let all: Vec<String> = OWN.iter().map(|k| k.to_string()).chain(x90::XSUF.iter().map(|s| format!("sr1_{s}"))).chain(b93::KEYS.iter().map(|k| k.to_string())).collect();
     for k in &all {
         let kv = match o.get(k).filter(|x| !x.is_null()) {
             None => Kv::Absent,
             Some(x) => {
-                let r = if OWN.contains(&k.as_str()) { check_own(k, x) } else { x90::xcheck(&k[4..], x, cap) };
+                let r = if OWN.contains(&k.as_str()) { check_own(k, x) } else if b93::KEYS.contains(&k.as_str()) { b93::check_own(k, x) } else { x90::xcheck(&k[4..], x, cap) };
                 match r { Ok(()) => Kv::Val(x.clone()), Err(w) => { errs.push((k.clone(), format!("\"{k}\": {x} ({w})"))); Kv::Bad } }
             }
         };
@@ -137,6 +137,8 @@ pub struct Loaded {
     pub path: String, pub mtime: Option<std::time::SystemTime>, pub first: bool, pub ms: f64, pub bytes: usize,
     /// the run's model (Err: not even the embedded one loads: SEER cannot run) and why a model FILE was refused
     pub model: std::result::Result<sr::Model, String>, pub model_err: Option<String>,
+    /// dip93: the model file's date (None: the embedded model, no date in the file, a reload)
+    pub mdate: Option<(f64, &'static str)>,
     /// the file's header values | why it was refused / could not be read
     pub hdr: std::result::Result<Hdr, String>,
     /// a first load: the ready core (the file's tables, or EMPTY ones); a reload: the file (its tables are merged on the main loop)
@@ -144,20 +146,22 @@ pub struct Loaded {
     /// the file's ledger events (a first load: all; a reload: those before the engine's own first slot), their wallets / good wallets
     pub led: Ledger, pub taken: usize, pub good: usize,
 }
-fn resolve_model(keys: &(Option<String>, Option<String>)) -> (std::result::Result<sr::Model, String>, Option<String>) {
+/// (the run's model, why a model FILE was refused, the file's date)
+type Resolved = (std::result::Result<sr::Model, String>, Option<String>, Option<(f64, &'static str)>);
+fn resolve_model(keys: &(Option<String>, Option<String>)) -> Resolved {
     let emb = sr::Model::embedded;
     match keys {
-        (Some(p), Some(s)) => match std::fs::read(p).map_err(|e| format!("{p}: {e}")).and_then(|b| sr::Model::from_bytes(&b, s).map_err(|e| format!("{p}: {e}"))) { Ok(m) => (Ok(m), None), Err(e) => (emb(), Some(e)) },
-        (Some(_), None) => (emb(), Some(format!("\"{K_MODEL}\" needs \"{K_SHA}\""))),
-        (None, Some(_)) => (emb(), Some(format!("\"{K_SHA}\" without \"{K_MODEL}\""))),
-        (None, None) => (emb(), None),
+        (Some(p), Some(s)) => match b93::read_model(p, s) { Ok(f) => (Ok(f.model), None, f.date), Err(e) => (emb(), Some(e), None) },
+        (Some(_), None) => (emb(), Some(format!("\"{K_MODEL}\" needs \"{K_SHA}\"")), None),
+        (None, Some(_)) => (emb(), Some(format!("\"{K_SHA}\" without \"{K_MODEL}\"")), None),
+        (None, None) => (emb(), None, None),
     }
 }
 /// THE LOADER (its own thread; pure but for the two file reads): everything heavy happens here, never on the main loop
 pub fn load(j: Job) -> Loaded {
     let t0 = Instant::now();
     let mtime = std::fs::metadata(&j.path).and_then(|m| m.modified()).ok();
-    let (model, model_err) = match j.model { Some(m) => (Ok(m), None), None => resolve_model(&j.model_keys) };
+    let (model, model_err, mdate) = match j.model { Some(m) => (Ok(m), None, None), None => resolve_model(&j.model_keys) };
     let mut bytes = 0usize;
     let pre = std::fs::read(&j.path).map_err(|e| format!("{}: {e}", j.path)).and_then(|b| { bytes = b.len(); Preload::from_bytes(&b).map_err(|e| format!("{}: {e}", j.path)) });
     let mut led = Ledger::default();
@@ -174,7 +178,7 @@ pub fn load(j: Job) -> Loaded {
     };
     let core = match (&model, j.first) { (Ok(m), true) => Some(Box::new(sr::Core::new(j.user, j.p, m.clone(), tables))), _ => None };
     let pre = if j.first { None } else { pre.ok().map(Box::new) };
-    Loaded { path: j.path, mtime, first: j.first, ms: t0.elapsed().as_secs_f64() * 1e3, bytes, model, model_err, hdr, core, pre, led, taken, good }
+    Loaded { path: j.path, mtime, first: j.first, ms: t0.elapsed().as_secs_f64() * 1e3, bytes, model, model_err, mdate, hdr, core, pre, led, taken, good }
 }
 /// THE FILE's LEDGER TAKES OVER (src/seer_pre.rs apply_ledger's second half, the first half having run on the loader thread): `new`
 /// holds the file's events; the running ledger's events that `keep` says are its own move in, with its pending events, its log and its
@@ -199,7 +203,7 @@ pub struct Sr1 {
     pub k: Keys,
     pub core: Option<sr::Core>,
     /// the run's model (resolved by the first load), what the records say of it, the start's "sr1_model" / "sr1_model_sha256"
-    model: Option<sr::Model>, pub model_info: Option<serde_json::Value>, model_keys: (Option<String>, Option<String>),
+    pub model: Option<sr::Model>, pub model_info: Option<serde_json::Value>, pub model_keys: (Option<String>, Option<String>),
     /// the preload: the (path, mtime) taken last, the loader's answer, one under way, the last look at the file, the last record
     pre_at: Option<(String, Option<std::time::SystemTime>)>, pre_rx: Arc<Mutex<Option<Loaded>>>, pre_loading: bool, pre_looked: Option<Instant>, pub pre_info: Option<serde_json::Value>,
     pub pre_loads: u64, pub pre_errs: u64, pre_ok_at: Option<Instant>,
@@ -214,12 +218,14 @@ pub struct Sr1 {
     pub us_tx: Ring, pub us_slot: Ring,
     /// THE TESTS ONLY: the unix time handed to the core's clock (None: the receive time of the slot's first executed tx)
     pub t_fix: Option<f64>,
+    /// dip93 BOTH (ps93_both.rs): the live window of this arm, the model file's swap and age
+    pub b: b93::Bo,
 }
 impl Default for Sr1 {
     fn default() -> Sr1 {
         Sr1 { ctl: None, used: false, first_done: false, k: Keys::defaults(), core: None, model: None, model_info: None, model_keys: (None, None), pre_at: None, pre_rx: Arc::new(Mutex::new(None)), pre_loading: false,
             pre_looked: None, pre_info: None, pre_loads: 0, pre_errs: 0, pre_ok_at: None, last_status: None, last_retire: 0, defer: Vec::new(), tops: FxHashMap::default(), rows: Vec::new(), outs: Vec::new(),
-            n: [TCnt::default(), TCnt::default()], ctl_changes: 0, ctl_errors: 0, live_refused: 0, retired: 0, us_tx: Ring::default(), us_slot: Ring::default(), t_fix: None }
+            n: [TCnt::default(), TCnt::default()], ctl_changes: 0, ctl_errors: 0, live_refused: 0, retired: 0, us_tx: Ring::default(), us_slot: Ring::default(), t_fix: None, b: b93::Bo::new() }
     }
 }
 fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
@@ -244,7 +250,7 @@ impl PsLive {
         self.sr1 = Sr1 { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() };
         self.sr1_ctl_check(true);
     }
-    fn sr1_out(&mut self, ok: bool, j: serde_json::Value, l: String) {
+    pub(super) fn sr1_out(&mut self, ok: bool, j: serde_json::Value, l: String) {
         let mut r = j;
         r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip90").is_none() { r["dip90"] = true.into(); } r["t"] = arbx::feeds::clock::now_ns().into();
         self.rec(r);
@@ -268,9 +274,11 @@ impl PsLive {
         let (k, mk) = (&self.sr1.k, &self.sr1.model_keys);
         let mut j = serde_json::json!({K_MODE: self.sr1_mode().s(), K_THR: k.thr, K_LOG: k.log_thr, K_PRE: k.preload, K_MODEL: mk.0, K_SHA: mk.1});
         self.x90.arms[SR1].k.put("sr1", &mut j);
+        // (dip93: its keys only while its part runs)
+        if self.sr1.b.on { self.b93_put(&mut j); }
         j
     }
-    fn sr1_params(&self) -> sr::Params {
+    pub(super) fn sr1_params(&self) -> sr::Params {
         let (k, x) = (&self.sr1.k, &self.x90.arms[SR1].k);
         sr::Params { thr: [k.log_thr, k.thr], cap: x.cap, limit: x.limit, cooldown: x.cooldown }
     }
@@ -279,15 +287,21 @@ impl PsLive {
         let Ok(mut c) = got else { return };
         let first = !self.sr1.first_done;
         self.sr1.first_done = true;
-        // the model keys: the START's values; a later change is refused
+        // the model keys: the START's values; dip93: a later change of BOTH asks for that model file (ps93_both.rs b93_swap_check: a loader
+        // thread); one key alone, or a key that went away, is refused: this run's model stays
         let sval = |c: &Ctl, k: &str| c.vals.iter().find(|v| v.0 == k).and_then(|v| match &v.1 { Kv::Val(j) => j.as_str().map(|s| s.trim().to_string()), _ => None });
         if first { self.sr1.model_keys = (sval(&c, K_MODEL), sval(&c, K_SHA)); }
-        else {
+        else if let (Some(p), Some(s)) = (sval(&c, K_MODEL), sval(&c, K_SHA)) {
+            // (the keys the start refused may name a good file by now)
+            let refused = self.sr1.model_info.as_ref().is_some_and(|m| m["refused"].is_string());
+            self.sr1.b.want = ((Some(&p), Some(&s)) != (self.sr1.model_keys.0.as_ref(), self.sr1.model_keys.1.as_ref()) || refused).then_some((p, s));
+        } else {
+            self.sr1.b.want = None;
             for (k, old) in [(K_MODEL, self.sr1.model_keys.0.clone()), (K_SHA, self.sr1.model_keys.1.clone())] {
                 let now = sval(&c, k);
                 let bad = c.vals.iter().any(|v| v.0 == k && v.1 == Kv::Bad);
                 if !bad && now != old {
-                    c.errs.push((k.to_string(), format!("\"{k}\": {} (read at the start only: this run's model stays)", now.map_or("absent".to_string(), |s| format!("\"{s}\"")))));
+                    c.errs.push((k.to_string(), format!("\"{k}\": {} (\"{K_MODEL}\" and \"{K_SHA}\" change together: this run's model stays)", now.map_or("absent".to_string(), |s| format!("\"{s}\"")))));
                     if let Some(v) = c.vals.iter_mut().find(|v| v.0 == k) { v.1 = Kv::Bad; }
                 }
             }
@@ -308,45 +322,64 @@ impl PsLive {
         let was = self.sr1_state();
         // absent = default, a value = it, bad = the old value stays
         let (old_k, old_x) = (self.sr1.k.clone(), self.x90.arms[SR1].k.clone());
-        let (mut k, mut xk) = (Keys::defaults(), x90::XKeys::defaults(3));
+        // dip93: BOTH's part runs once one of its keys is there or live is asked for, until "sr1" is off again; then the common keys' defaults are its own
+        let off = matches!(c.mode, Kv::Absent | Kv::Val(M3::Off)) || (c.mode == Kv::Bad && self.sr1_mode() == M3::Off);
+        self.sr1.b.on = !off && (self.sr1.b.on || c.mode == Kv::Val(M3::Live) || b93::any_key(&c.vals));
+        let (mut k, mut xk) = (Keys::defaults(), if self.sr1.b.on { b93::xkeys() } else { x90::XKeys::defaults(3) });
         for (key, v) in &c.vals {
             let own = OWN.contains(&key.as_str());
             match v {
                 Kv::Val(j) if own => match key.as_str() { K_THR => k.thr = j.as_f64().unwrap(), K_LOG => k.log_thr = j.as_f64().unwrap(), K_PRE => k.preload = j.as_str().unwrap().trim().into(), _ => {} },
                 Kv::Val(j) => x90::xapply(&mut xk, &key[4..], j),
                 Kv::Bad if own => match key.as_str() { K_THR => k.thr = old_k.thr, K_LOG => k.log_thr = old_k.log_thr, K_PRE => k.preload = old_k.preload.clone(), _ => {} },
-                Kv::Bad => match &key[4..] {
-                    "cap" => xk.cap = old_x.cap, "limit" => xk.limit = old_x.limit, "size" => xk.size = old_x.size, "k" => xk.k = old_x.k, "max_windows" => xk.max_windows = old_x.max_windows,
-                    "cooldown" => xk.cooldown = old_x.cooldown, "exit_slots" => xk.exit_slots = old_x.exit_slots, "exit_ms" => xk.exit_ms = old_x.exit_ms, "botdepth" => xk.bd_run = old_x.bd_run,
-                    "rivalgate" => xk.rg_run = old_x.rg_run, "max_fills" => xk.max_fills = old_x.max_fills, "fee_cap" => xk.fee_cap = old_x.fee_cap, "loss_cap" => xk.loss_cap = old_x.loss_cap,
-                    "max_vsol" => xk.max_vsol = old_x.max_vsol, _ => xk.max_age = old_x.max_age,
-                },
+                Kv::Bad => x90::xkeep(&mut xk, &old_x, &key[4..]),
                 Kv::Absent => {}
             }
         }
         // (a refused sr1_log_thr whose old value is above the new sr1_thr: never above it)
         if k.log_thr > k.thr { k.log_thr = k.thr; }
+        // dip93: thresholds written with new model keys belong to that model: they wait for it
+        self.sr1.b.want_thr = self.sr1.b.want.is_some().then_some((k.thr, k.log_thr));
+        if self.sr1.b.want.is_some() { k.thr = old_k.thr; k.log_thr = old_k.log_thr; }
         self.sr1.k = k;
         self.x90.arms[SR1].k = xk;
-        let cur = self.x90.arms[SR1].mode;
-        let want = match c.mode { Kv::Absent => M3::Off, Kv::Val(M3::Live) => M3::Log, Kv::Val(m) => m, Kv::Bad => cur };
-        if c.mode == Kv::Val(M3::Live) {
-            // LIVE IS REFUSED IN THIS BUILD: the arm is / stays at log
+        self.b93_keys(&c.vals);
+        // dip93: LIVE (ps93_both.rs): held when the run's first read finds it, held after a budget, refused where it cannot be (the arm acts as log)
+        let x = &mut self.x90.arms[SR1];
+        let (was_mode, mut held_now) = (x.mode, false);
+        let mut want = match c.mode { Kv::Absent => M3::Off, Kv::Val(m) => m, Kv::Bad => x.mode };
+        match c.mode {
+            Kv::Val(M3::Live) => { if first { x.held = true; held_now = true; } if x.held || x.budget.is_some() { want = M3::Log; } }
+            Kv::Bad => {}
+            _ => { x.held = false; x.budget = None; }
+        }
+        if let Some((e, w)) = (c.mode == Kv::Val(M3::Live)).then(|| self.b93_live_no()).flatten() {
+            want = M3::Log;
             self.sr1.live_refused += 1;
-            self.sr1_out(false, serde_json::json!({"key": K_MODE, "err": LIVE_REFUSED, "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip90: \"{K_MODE}\" live REFUSED ({LIVE_REFUSED}): stays log"));
+            self.sr1_out(false, serde_json::json!({"key": K_MODE, "err": e, "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip93: \"{K_MODE}\" live REFUSED ({w}): stays log"));
         }
         self.x90.arms[SR1].mode = want;
-        self.x90.arms[SR1].held = false;
+        if held_now {
+            self.sr1_out(false, serde_json::json!({"key": K_MODE, "err": "held", "kept": "log", "path": path}),
+                format!("  PRESEND LIVE LEDGER MODES dip93: \"{K_MODE}\" is HELD (present at the first read): \"live\" stays at log until the key reads something else (write \"log\", then \"live\")"));
+        }
+        if was_mode == M3::Live && want != M3::Live { self.x90_end_live(SR1, "sr1_mode"); }
         if want == M3::Off {
             // off: the windows end, nothing runs; BOUNCER's core goes too when it ran only as SEER's ledger feeder
             if self.sr1.core.is_some() { self.sr1_end_all("stopped"); }
             self.sr1.core = None; self.sr1.pre_at = None; self.sr1.defer.clear(); self.sr1.tops.clear();
             if self.bn1.feeder { self.bn1.core = None; self.bn1.feeder = false; self.bn1.fed_from = 0; }
+            self.sr1.b.want = None; self.sr1.b.want_thr = None;
         } else {
             let p = self.sr1_params();
             if let Some(core) = self.sr1.core.as_mut() { core.p = p; }
             self.sr1_preload_check(true);
         }
+        self.b93_sync(path);
+        self.sr1_said(was, path);
+    }
+    /// the change record and line of what the keys (or, dip93, a new model file) moved
+    pub(super) fn sr1_said(&mut self, was: serde_json::Value, path: &str) {
         let now_s = self.sr1_state();
         if now_s != was {
             self.sr1.ctl_changes += 1;
@@ -361,7 +394,9 @@ impl PsLive {
         let (x, k) = (&self.x90.arms[SR1], &self.sr1.k);
         match x.mode {
             M3::Off => format!("{NAME} OFF: nothing"),
-            _ => format!("{NAME} LOG (a LOG-ONLY build: live is refused): the frozen model scores a followed token's state at the end of each traded slot with a holder able to drop the price >= 12% alone; score >= {} -> a would-window (cap {} slots, limit {:.0}% price drop; papered at {:.3} SOL), score >= {} -> the window live would arm (recorded) | nothing is sent | tables preload {}{}",
+            _ if self.sr1.b.on => format!("{NAME}'s two would-window tracks run beside it (score >= {} / >= {}; papered at {:.3} SOL); tables preload {}{} | {}", k.log_thr, k.thr, x.k.size as f64 / 1e9, k.preload,
+                if self.sr1.core.is_none() { " (loading)" } else { "" }, self.b93_meaning()),
+            _ => format!("{NAME} LOG (its live window is BOTH's: dip93): the frozen model scores a followed token's state at the end of each traded slot with a holder able to drop the price >= 12% alone; score >= {} -> a would-window (cap {} slots, limit {:.0}% price drop; papered at {:.3} SOL), score >= {} -> the window live would arm (recorded) | nothing is sent | tables preload {}{}",
                 k.log_thr, x.k.cap, x.k.limit * 100.0, x.k.size as f64 / 1e9, k.thr, k.preload, if self.sr1.core.is_none() { " (loading)" } else { "" }),
         }
     }
@@ -418,6 +453,7 @@ impl PsLive {
             self.rec(r);
             self.sr1.model_info = Some(info);
             self.sr1.model = l.model.clone().ok();
+            self.sr1.b.date = l.mdate;
         }
         let file_slot = l.hdr.as_ref().map_or(0, |h| h.slot);
         let (mut kept, mut created) = (0usize, false);
@@ -441,6 +477,9 @@ impl PsLive {
             }
             let mut core = *core;
             core.p = self.sr1_params();
+            // dip93: a model that was swapped in while this core was built; the decisions of every traded slot while BOTH runs
+            if let Some(m) = self.sr1.model.as_ref().filter(|m| m.sha256 != core.model.sha256) { core.model = m.clone(); }
+            if self.sr1.b.core.is_some() { core.decs = Some(Vec::new()); }
             self.sr1.core = Some(core);
             self.sr1.last_retire = 0;
         } else {
@@ -451,6 +490,7 @@ impl PsLive {
                 if let Some(c) = self.bn1.core.as_mut() { kept = adopt(&mut c.led, l.led, |e| e.slot >= own_from || e.slot > file_slot); }
             }
         }
+        self.b93_hold(true);
         let apply_ms = t0.elapsed().as_secs_f64() * 1e3;
         let cur = self.sh.cur_slot();
         let info = match &l.hdr {
@@ -512,6 +552,8 @@ impl PsLive {
         if !self.sr1.defer.is_empty() { self.sr1_defer_retry(launch_of, reactive_open); }
         let us = t0.elapsed().as_secs_f64() * 1e6;
         if slot_end { self.sr1.us_slot.add(us as f32); } else { self.sr1.us_tx.add(us as f32); }
+        // dip93 BOTH: LAST: this tx's new decisions, the looks of our slot and the next (one branch while the part does not run)
+        if self.sr1.b.core.is_some() { self.b93_exec(launch_of, reactive_open); }
     }
     fn sr1_defer_retry(&mut self, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let list = std::mem::take(&mut self.sr1.defer);
@@ -537,7 +579,8 @@ impl PsLive {
     fn sr1_try_open(&mut self, mint: Pk, tr: usize, st: &sr::State, waited: Option<Instant>, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) -> bool {
         let t = arbx::feeds::clock::now_ns();
         let mode = self.sr1_mode().s();
-        if let Err((why, keep, det)) = self.x90_gate(SR1, &mint, st.slot, st.vsol, false, launch_of, reactive_open) {
+        // (dip93: BOTH's own live window on the token does not stop these would-windows)
+        if let Err((why, keep, det)) = self.x90_gate_over(SR1, &mint, st.slot, st.vsol, false, launch_of, reactive_open) {
             let new = self.sr1.core.as_mut().is_some_and(|c| c.deny(&mint, tr, why, keep));
             if new {
                 *self.sr1.n[tr].skips.entry(why).or_default() += 1;
@@ -599,6 +642,7 @@ impl PsLive {
     }
     /// every window ends (the stop, the arm going off)
     pub(super) fn sr1_end_all(&mut self, why: &'static str) {
+        self.b93_end_all(why);
         let Some(core) = self.sr1.core.as_mut() else { return };
         if core.open_windows(sr::LOG) + core.open_windows(sr::LIVE) == 0 { return; }
         let mut outs = Vec::new();
@@ -607,6 +651,7 @@ impl PsLive {
     }
     /// a T2 / re-arm window armed on `mint`: SEER's would-windows on it end "superseded"
     pub(super) fn sr1_superseded(&mut self, mint: &Pk) {
+        self.b93_superseded(mint);
         let Some(core) = self.sr1.core.as_mut() else { return };
         if core.window(mint, sr::LOG).is_none() && core.window(mint, sr::LIVE).is_none() { return; }
         let mut outs = Vec::new();
@@ -620,6 +665,8 @@ impl PsLive {
         if !self.sr1.used { return; }
         self.sr1_preload_take();
         self.sr1_preload_check(false);
+        // dip93: a new model file, the model's age, BOTH's results and status
+        self.b93_tick();
         if self.sr1.core.is_some() {
             // the tokens the detector forgot leave the core; while BOUNCER's core runs only as the feeder: its tokens and the ledger's old events too
             let clock = self.sr1.core.as_ref().map_or(0, |c| c.clock);
@@ -677,7 +724,7 @@ impl PsLive {
         let waiting = |tr: usize| b.defer.iter().filter(|d| d.1 == tr).count();
         let mut feed = serde_json::Value::Null;
         if self.bn1.feeder { let (ft, fs) = (self.bn1.us_tx.pct(), self.bn1.us_slot.pct()); feed = serde_json::json!({"tx_p50": ft.0, "tx_p99": ft.1, "slot_end_p50": fs.0, "slot_end_p99": fs.1}); }
-        let j = serde_json::json!({"ev": "sr1_status", "name": NAME, "mode": x.mode.s(), "held": false, "budget": null, "live_refused": LIVE_REFUSED, "live_asked": b.live_refused, "note": note, "preload": b.pre_info,
+        let j = serde_json::json!({"ev": "sr1_status", "name": NAME, "mode": x.mode.s(), "held": x.held, "budget": x.budget, "live_refused": if self.sr1.b.used { None } else { Some(LIVE_REFUSED) }, "live_asked": b.live_refused, "note": note, "preload": b.pre_info,
             "preload_loads": b.pre_loads, "preload_errs": b.pre_errs, "preload_age_s": pre_age, "preload_age_slots": pre_slots, "model": b.model_info, "ledger": led, "core": self.sr1_core_json(),
             "windows": n.arms, "open": open(sr::LOG), "waiting": waiting(sr::LOG), "armed_after_waiting": n.waited, "not_armed": n.skips, "ends": n.ends,
             "paper": {"dumps": n.papers, "single": n.papers_single, "slide": n.papers - n.papers_single, "lag2": n.papers_lag2, "by_holder": n.papers_holder,
@@ -686,8 +733,8 @@ impl PsLive {
             "speed_us": {"tx_p50": tx.0, "tx_p99": tx.1, "slot_end_p50": sl.0, "slot_end_p99": sl.1}, "ledger_feed_us": feed, "keys": self.sr1_state(), "t": arbx::feeds::clock::now_ns()});
         let ev = self.sr1_evict_json();
         let evs = ev.as_ref().map_or(0, |e| ["ovf_tokens", "ovf_wal_tok", "ovf_rows"].iter().map(|k| e[*k].as_u64().unwrap_or(0)).sum::<u64>());
-        let line = format!("SR1 status: {} (live refused: a LOG-ONLY build){} | tables {} | tokens {} states {} candidates {} ON {} (at sr1_thr {}) | would-windows {} (open {}, waiting {}) at sr1_thr {} (open {}) | paper dumps {} (single {}, lag-2 {}) at sr1_thr {} (single {}){} | bounds hit {} | added work p50 / p99: {:.1} / {:.1} us per tx, {:.1} / {:.1} us per slot end",
-            x.mode.s().to_uppercase(), note.as_ref().map(|s| format!(" | {s}")).unwrap_or_default(),
+        let line = format!("SR1 status: {}{}{} | tables {} | tokens {} states {} candidates {} ON {} (at sr1_thr {}) | would-windows {} (open {}, waiting {}) at sr1_thr {} (open {}) | paper dumps {} (single {}, lag-2 {}) at sr1_thr {} (single {}){} | bounds hit {} | added work p50 / p99: {:.1} / {:.1} us per tx, {:.1} / {:.1} us per slot end",
+            x.mode.s().to_uppercase(), if self.sr1.b.used { " (its live window: BOTH)" } else { " (live refused: a LOG-ONLY build)" }, note.as_ref().map(|s| format!(" | {s}")).unwrap_or_default(),
             b.pre_info.as_ref().filter(|p| p["ok"] == true).map_or_else(|| "none".to_string(), |p| format!("day {} slot {} (loads {})", p["day"], p["slot"], b.pre_loads)),
             c.map_or(0, |c| c.tokens()), c.map_or(0, |c| c.n.states), c.map_or(0, |c| c.n.cands), c.map_or(0, |c| c.n.on[sr::LOG]), c.map_or(0, |c| c.n.on[sr::LIVE]),
             n.arms, open(sr::LOG), waiting(sr::LOG), nt.arms, open(sr::LIVE), n.papers, n.papers_single, n.papers_lag2, nt.papers, nt.papers_single,
@@ -711,11 +758,13 @@ impl PsLive {
         let x = &self.x90.arms[SR1];
         let n = &b.n[sr::LOG];
         let (tx, sl) = (b.us_tx.pct(), b.us_slot.pct());
-        Some(serde_json::json!({"name": NAME, "mode": x.mode.s(), "held": false, "budget": null, "live_refused": LIVE_REFUSED, "live_asked": b.live_refused, "note": self.sr1_note(), "keys": self.sr1_state(), "preload": b.pre_info,
+        let mut j = serde_json::json!({"name": NAME, "mode": x.mode.s(), "held": x.held, "budget": x.budget, "live_refused": if self.sr1.b.used { None } else { Some(LIVE_REFUSED) }, "live_asked": b.live_refused, "note": self.sr1_note(), "keys": self.sr1_state(), "preload": b.pre_info,
             "preload_loads": b.pre_loads, "preload_errs": b.pre_errs, "model": b.model_info, "core": self.sr1_core_json(), "windows": n.arms, "not_armed": n.skips, "ends": n.ends,
             "paper": {"dumps": n.papers, "single": n.papers_single, "slide": n.papers - n.papers_single, "lag2": n.papers_lag2, "by_holder": n.papers_holder}, "at_thr": self.sr1_track_json(sr::LIVE),
             "evictions": self.sr1_evict_json(), "live": x.live_json(), "feeder": self.bn1.feeder, "ctl_changes": b.ctl_changes, "ctl_errors": b.ctl_errors,
-            "speed_us": {"tx_p50": tx.0, "tx_p99": tx.1, "slot_end_p50": sl.0, "slot_end_p99": sl.1}}))
+            "speed_us": {"tx_p50": tx.0, "tx_p99": tx.1, "slot_end_p50": sl.0, "slot_end_p99": sl.1}});
+        if self.sr1.b.used { j["both"] = self.b93_json(); }
+        Some(j)
     }
 }
 
