@@ -98,6 +98,7 @@ pub mod recon;
 pub mod both;
 // dip94 THE SEND PLAN ("sp1"): the plan file's rules, the spread of the price steps over a slot's tries, a slot's cost (pure); the engine
 // part is ps94_sp1.rs
+pub mod jitotip;
 pub mod sendplan;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,

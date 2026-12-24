@@ -24,6 +24,7 @@
 //   "sp1_fee_cap"      SOL 0.001..10, absent 0.3: the EXTRA failed-try fees of planned tries over the run, both plans together (each failed
 //                      try's fee less what today's sending would have paid in its place; savings are counted apart and never raise the
 //                      cap). Reached: back to log, until the key reads something else, then live, AND the cap is above what was spent
+//   "tip_cap", "tip_ab", "tip_min_floors", "tip_lane_*"  dip96: the cells' Jito tips (ps96_tip.rs)
 //   "sp1_dump_pct"     1..90, absent 8.5; "sp1_near_slots" 0.001..1, absent 0.04: THE REPORT ONLY: which sells count as "the dump" (their price
 //                      drop in %) and how close behind it, in its own slot, a landing counts as "near" (parts of the slot: places in the block / the slot's places)
 //
@@ -48,6 +49,7 @@ use super::ps90_x as x90;
 use super::ps91_rec::{RecSh, W91};
 use super::ps92_rec1::Appr;
 use super::ps93_both::Appr as ApprB;
+use super::ps96_tip::{self as t96, T96, Tip96, TipK};
 use arbx::sendplan::{self as sp, ArmDef, Plan, LT};
 use std::collections::BTreeMap;
 
@@ -92,12 +94,14 @@ impl Ab {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys { pub mode: M3, /// (path, sha256) of plan A / B
-    pub plan: [(String, String); 2], pub ab: Ab, pub cap: u64, pub dump: f64, pub near: f64 }
-impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, plan: Default::default(), ab: Ab::Off, cap: CAP_DEF, dump: 8.5, near: 0.04 } } }
+    pub plan: [(String, String); 2], pub ab: Ab, pub cap: u64, pub dump: f64, pub near: f64, /// dip96
+    pub tip: TipK }
+impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, plan: Default::default(), ab: Ab::Off, cap: CAP_DEF, dump: 8.5, near: 0.04, tip: TipK::default() } } }
 #[derive(Debug, PartialEq)]
 pub struct Ctl { pub vals: Vec<(&'static str, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool }
 fn check(k: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
     match k {
+        k if t96::KEYS.contains(&k) => t96::check(k, x),
         K_MODE => x.as_str().and_then(M3::parse).map(|_| ()).ok_or_else(|| "off | log | live".into()),
         K_PLAN | K_PLANB => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|_| ()).ok_or_else(|| "a path".into()),
         K_SHA | K_SHAB => x.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).map(|_| ()).ok_or_else(|| "64 hex digits".into()),
@@ -112,12 +116,12 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
     let mut errs = Vec::new();
-    let vals = KEYS.iter().map(|k| (*k, match o.get(*k).filter(|x| !x.is_null()) {
+    let vals = KEYS.iter().chain(&t96::KEYS).map(|k| (*k, match o.get(*k).filter(|x| !x.is_null()) {
         None => Kv::Absent,
         Some(x) => match check(k, x) { Ok(()) => Kv::Val(x.clone()), Err(w) => { errs.push((k.to_string(), format!("\"{k}\": {x} ({w})"))); Kv::Bad } },
     })).collect();
-    for k in o.keys() { if (k.starts_with("sp1") || k.starts_with("send_plan")) && !KEYS.contains(&k.as_str()) { errs.push((k.clone(), format!("\"{k}\": unknown SEND PLAN key"))); } }
-    let any = !errs.is_empty() || o.keys().any(|k| KEYS.contains(&k.as_str()));
+    for k in o.keys() { if (k.starts_with("sp1") || k.starts_with("send_plan") || k.starts_with("tip_")) && !KEYS.contains(&k.as_str()) && !t96::KEYS.contains(&k.as_str()) { errs.push((k.clone(), format!("\"{k}\": unknown SEND PLAN key"))); } }
+    let any = !errs.is_empty() || o.keys().any(|k| KEYS.contains(&k.as_str()) || t96::KEYS.contains(&k.as_str()));
     Ok(Ctl { vals, errs, any })
 }
 
@@ -135,13 +139,15 @@ pub struct T94 { pub w: u64, pub n: u32, pub slot: u64, pub arm: u8, /// the slo
     pub i: u32, pub first: bool, /// the CU price signed / today's
     pub price: u64, pub price0: u64, /// today's failed fee this try stands for (lamports)
     pub share: u64, /// first of a covered slot: the slot's extra fee if every try of it lands and fails (lamports)
-    pub est: i64, pub why: &'static str }
+    pub est: i64, pub why: &'static str, /// dip96: its Jito tip, CU limit, floors (all zero: none of them)
+    pub x: T96 }
 impl T94 {
     pub fn json(&self) -> serde_json::Value {
         let mut j = serde_json::json!({"on": self.grp == G_PLAN, "grp": GRP[self.grp as usize], "plan": self.plan, "arm": arm_name(self.arm), "lt": LT[self.lt as usize], "i": self.i, "price": self.price, "price0": self.price0});
         if self.ab > 0 { j["ab"] = (if self.ab == 1 { "odd" } else { "even" }).into(); }
         if self.late { j["late"] = true.into(); }
         if !self.why.is_empty() { j["why"] = self.why.into(); }
+        self.x.put(&mut j);
         j
     }
 }
@@ -158,12 +164,15 @@ pub fn tag_of(p: &Plan, id: &str) -> &'static str {
 /// what is in force, as the sender reads it
 #[derive(Clone)]
 pub struct State { pub live: bool, pub ab: Ab, /// plan A, plan B (only with "ab"), each with its tag
-    pub plans: [Option<(Arc<Plan>, &'static str)>; 2] }
+    pub plans: [Option<(Arc<Plan>, &'static str)>; 2], /// dip96
+    pub tip: TipK }
 pub struct Sp1Sh { /// moved at every change (the sender re-reads `st` then; one load per pass otherwise)
     pub ver: AtomicU64, pub st: Mutex<Option<State>>, pub tx: crossbeam_channel::Sender<T94>, pub rx: crossbeam_channel::Receiver<T94>,
     /// a planned / control window's result (the realized task -> the main loop)
-    pub rz_tx: crossbeam_channel::Sender<(T94, i64)>, pub rz_rx: crossbeam_channel::Receiver<(T94, i64)> }
-impl Default for Sp1Sh { fn default() -> Sp1Sh { let (tx, rx) = crossbeam_channel::unbounded(); let (rz_tx, rz_rx) = crossbeam_channel::unbounded(); Sp1Sh { ver: AtomicU64::new(0), st: Mutex::new(None), tx, rx, rz_tx, rz_rx } } }
+    pub rz_tx: crossbeam_channel::Sender<(T94, i64)>, pub rz_rx: crossbeam_channel::Receiver<(T94, i64)>,
+    /// dip96: the lanes that get no Jito tip any more (ps62g's bits)
+    pub tip_off: AtomicU64 }
+impl Default for Sp1Sh { fn default() -> Sp1Sh { let (tx, rx) = crossbeam_channel::unbounded(); let (rz_tx, rz_rx) = crossbeam_channel::unbounded(); Sp1Sh { ver: AtomicU64::new(0), st: Mutex::new(None), tx, rx, rz_tx, rz_rx, tip_off: AtomicU64::new(0) } } }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's side
 /// who a window belongs to
@@ -184,11 +193,18 @@ struct Dec { arm: u8, lt: u8, /// the window's plan (0 A, 1 B), the plan's arm /
 struct SW { slot: u64, ver: u64, dec: Option<Dec>, reg: Reg, /// signed tries in the slot
     cnt: u32, /// the interval the clock's next time was set with (0: not by this part yet)
     iv: u64, /// the slots whose first try was noted: covered, not covered
-    in_slot: u64, out_slot: u64 }
+    in_slot: u64, out_slot: u64, /// dip96: our token account's address steps (once a window)
+    steps: Option<u32> }
 /// one try's part of the plan, from the pricing on
 #[derive(Clone, Copy)]
 pub struct Tp { /// the CU price to sign (None: today's)
-    pub price: Option<u64>, pub t: T94, p: u8, pa: u8, cell: u8, dear: bool, n0: f64, seed: usize, cu_limit: u32 }
+    pub price: Option<u64>, pub t: T94, p: u8, pa: u8, cell: u8, dear: bool, n0: f64, seed: usize, cu_limit: u32, /// dip96: the limit of the plan's tries (today's without "cu_limit")
+    cu_plan: u32 }
+
+#[cfg(test)]
+impl Tp { pub fn test(t: T94) -> Tp { Tp { price: Some(t.price), t, p: 0, pa: 0, cell: 1, dear: true, n0: 12.0, seed: 0, cu_limit: 110_000, cu_plan: 110_000 } } }
+#[cfg(test)]
+impl Sp1 { pub fn status_at_zero(&mut self) { self.status_at = None; } }
 
 /// the RECORD verdict "this slot passes stack A" on a T2 / RA window: (passes, the record is unknown)
 #[inline]
@@ -218,7 +234,8 @@ pub fn usable(l: &Lanes, i: usize, off: u64) -> bool { l.get(i).is_some_and(|x| 
 pub struct Snd94 { ver: u64, st: Option<State>, /// engine arm -> the plan's arm (255: none)
     pa: [Vec<u8>; 2], /// (the plan's arm, cell) -> its list in `Lanes`; both by plan
     lix: [Vec<[Option<usize>; 5]>; 2], w: FxHashMap<u64, SW>, /// the slot leader's type, read once per slot
-    lslot: u64, lt: Option<u8> }
+    lslot: u64, lt: Option<u8>, /// dip96: our wallet (the token account's address)
+    pub user: Pk }
 impl Snd94 {
     /// top of every pass: what is in force (one load while nothing changed). -> this part runs (log or live)
     #[inline]
@@ -316,6 +333,9 @@ impl Snd94 {
         w.pace.next = if now - w.pace.next >= iv { now + iv } else { w.pace.next + iv };
         true
     }
+    /// dip96: "tip_min_floors"
+    #[inline]
+    pub fn min_floors(&self) -> u8 { self.st.as_ref().map_or(sp::MIN_FLOORS as u8, |s| s.tip.floors) }
     /// the plan's lane list for this try (None: today's route)
     #[inline]
     pub fn lanes_of(&self, w: u64, slot: u64) -> Option<usize> {
@@ -340,20 +360,28 @@ impl Snd94 {
         let iv0 = w.pace.iv_at(now);
         let n0 = sl as f64 / iv0.max(1) as f64;
         let fee0 = psfeeab::fail_fee(cu_limit, price0);
-        let mut t = T94 { w: w.id, n: w.n, slot, arm: d.arm, lt: d.lt, grp, plan: tag, ab, late: false, i, first, price: price0, price0, share: fee0, est: 0, why: d.why };
-        let mut tp = Tp { price: None, t, p: d.p, pa: d.pa, cell: d.cell, dear: true, n0, seed: w.n as usize + w.id as usize, cu_limit };
+        let mut t = T94 { w: w.id, n: w.n, slot, arm: d.arm, lt: d.lt, grp, plan: tag, ab, late: false, i, first, price: price0, price0, share: fee0, est: 0, why: d.why, x: T96::default() };
+        let mut tp = Tp { price: None, t, p: d.p, pa: d.pa, cell: d.cell, dear: true, n0, seed: w.n as usize + w.id as usize, cu_limit, cu_plan: cu_limit };
         if d.would {
             let a = &plan.arms[d.pa as usize].1;
             let c = a.cells[d.cell as usize].as_ref()?;
             tp.dear = a.first_slots == 0 || now < w.st_ns.saturating_add(a.first_slots as u64 * sl);
-            t.late = !tp.dear && c.prices.len() > 1;
+            t.late = !tp.dear && (c.prices.len() > 1 || c.steps.len() > 1);
+            // dip96: the cell's CU limit + the token account's address steps; its tip (only a cell with one of the new fields)
+            let mut x = T96::default();
+            if c.new96() {
+                let n = if c.cu_limit.is_some() { *e.steps.get_or_insert_with(|| arbx::jitotip::ata_steps(&self.user, &w.mint)) } else { 0 };
+                x = t96::of_step(c, &st.tip, i, tp.dear, slot, n);
+                if x.cu > 0 { tp.cu_plan = x.cu; }
+            }
             if first {
                 let n = c.tries.unwrap_or(n0.round() as u32);
-                let fee: u64 = c.slot(n, tp.dear, price0).iter().map(|x| psfeeab::fail_fee(cu_limit, x.0) * x.1 as u64).sum();
+                let fee: u64 = c.slot(n, tp.dear, price0).iter().map(|x| psfeeab::fail_fee(tp.cu_plan, x.0) * x.1 as u64).sum();
                 t.est = fee as i64 - (fee0 as f64 * n0).round() as i64;
             }
             if d.on {
                 if let Some((_, p)) = c.price(i, tp.dear) { let p = p.min(sp::MAX_PRICE); tp.price = Some(p); t.price = p; }
+                t.x = x;
                 if let Some(n) = c.tries { t.share = sp::today_share(fee0, sp::interval(sl, n), iv0); }
             }
         }
@@ -369,13 +397,22 @@ impl Snd94 {
         let n = c.tries.unwrap_or(tp.n0.round() as u32);
         let ff = |p: u64| psfeeab::fail_fee(tp.cu_limit, p);
         let v = c.slot(n, tp.dear, tp.t.price0);
-        let fee: u64 = v.iter().map(|x| ff(x.0) * x.1 as u64).sum();
+        let fee: u64 = v.iter().map(|x| psfeeab::fail_fee(tp.cu_plan, x.0) * x.1 as u64).sum();
         let mut r = serde_json::json!({"ev": "sp1_slot", "w": tp.t.w, "n": tp.t.n, "kind": kind, "arm": arm_name(tp.t.arm), "mint": rec["mint"], "slot": tp.t.slot, "client": client, "lt": LT[tp.t.lt as usize],
             "mode": if st.live { "live" } else { "log" }, "on": tp.t.grp == G_PLAN, "grp": GRP[tp.t.grp as usize], "plan": tp.t.plan, "tries": n, "tries_today": (tp.n0 * 100.0).round() / 100.0,
             "prices": v.iter().map(|x| serde_json::json!([x.0, x.1])).collect::<Vec<_>>(), "price_today": tp.t.price0, "dear": tp.dear, "fee": fee, "fee_today": (ff(tp.t.price0) as f64 * tp.n0).round() as u64, "extra": tp.t.est,
             "t": arbx::feeds::clock::now_ns()});
         if c.lanes.is_some() { r["lanes"] = c.lane_mix(tp.seed, n).into_iter().map(|x| (x.0, x.1.into())).collect::<serde_json::Map<String, serde_json::Value>>().into(); }
         if tp.t.ab > 0 { r["ab"] = (if tp.t.ab == 1 { "odd" } else { "even" }).into(); }
+        // dip96: what the slot's tries carry beyond the price: [CU price, Jito tip, tries]; the most a fill pays; the CU limit; the floor cap
+        if !c.tips.is_empty() {
+            let cap = st.tip.cap.min(sp::MAX_TIP);
+            let s = c.slot_tips(n, tp.dear, tp.t.price0);
+            r["tips"] = s.iter().map(|x| serde_json::json!([x.0, x.1.min(cap), x.2])).collect::<Vec<_>>().into(); r["tip_max"] = s.iter().map(|x| x.1.min(cap)).max().into();
+            if st.tip.ab { r["tip_ab"] = "tries".into(); }
+        }
+        if c.cu_limit.is_some() { r["cu_limit"] = tp.cu_plan.into(); r["cu_today"] = tp.cu_limit.into(); }
+        if let Some(f) = c.floors { r["floors"] = f.into(); }
         let _ = out.send(Out::Rec(r));
     }
 }
@@ -397,8 +434,8 @@ type Loaded = (String, std::result::Result<(Plan, String), String>);
 /// one plan file: what was asked for, what is in force
 #[derive(Default)]
 pub struct PF { pub plan: Option<Arc<Plan>>, pub id: String, pub tag: &'static str, pub err: Option<String>, asked: Option<(String, String, Option<std::time::SystemTime>)>, pub(super) loading: bool, rx: Arc<Mutex<Option<Loaded>>> }
-/// a price step's key: (group, plan, leader type, CU price, late)
-pub type StepKey = (u8, &'static str, u8, u64, bool);
+/// a price step's key: (group, plan, leader type, CU price, late, dip96: the Jito tip carried)
+pub type StepKey = (u8, &'static str, u8, u64, bool, u64);
 #[derive(Default)]
 pub struct Sp1 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
@@ -417,6 +454,8 @@ pub struct Sp1 {
     /// by slot % SEEN: (the slot, the highest place seen in it, how many)
     seen: Vec<(u64, u32, u32)>,
     status_at: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64, pub loads: u64,
+    /// dip96
+    pub tip: Tip96,
 }
 /// M3 with a default (off)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -460,6 +499,7 @@ impl PsLive {
                 (K_SHA | K_SHAB, v) => { let i = (*key == K_SHAB) as usize; k.plan[i].1 = match v { Kv::Val(x) => x.as_str().unwrap().to_ascii_lowercase(), _ => old.plan[i].1.clone() } }
                 (K_AB, Kv::Val(x)) => k.ab = Ab::parse(x.as_str().unwrap()).unwrap(), (K_AB, Kv::Bad) => k.ab = old.ab,
                 (K_DUMP, Kv::Val(x)) => k.dump = x.as_f64().unwrap(), (K_DUMP, Kv::Bad) => k.dump = old.dump,
+                (t, Kv::Val(x)) if t96::KEYS.contains(&t) => k.tip.put(t, x), (t, Kv::Bad) if t96::KEYS.contains(&t) => k.tip.keep(t, &old.tip),
                 (K_NEAR, Kv::Val(x)) => k.near = x.as_f64().unwrap(), (K_NEAR, Kv::Bad) => k.near = old.near,
                 (_, Kv::Val(x)) => k.cap = (x.as_f64().unwrap() * 1e9).round() as u64, (_, Kv::Bad) => k.cap = old.cap,
             }
@@ -472,7 +512,7 @@ impl PsLive {
         }
         // THE FIRST-READ HOLD
         if first && k.mode == M3::Live { self.bh90.sp1.held = true; }
-        if k.mode != M3::Live { self.bh90.sp1.held = false; self.bh90.sp1.budget = false; }
+        if k.mode != M3::Live { self.bh90.sp1.held = false; self.bh90.sp1.budget = false; self.tip96_reset(); }
         let lack = |k: &Keys, i: usize| k.mode != M3::Off && (i == 0 || k.ab == Ab::Two) && (k.plan[i].0.is_empty() || k.plan[i].1.is_empty());
         for (i, (a, b)) in [(K_PLAN, K_SHA), (K_PLANB, K_SHAB)].into_iter().enumerate() {
             if !lack(&k, i) || (lack(&old, i) && old.plan[i] == k.plan[i]) { continue; }
@@ -491,7 +531,8 @@ impl PsLive {
     /// what is in force: the keys, less the hold, the budget and a missing plan; the sender's copy; the RECORD part it needs
     pub(super) fn sp1_effect(&mut self, path: &str) {
         let g = &self.bh90.sp1;
-        let sig = |s: &State| (s.live, s.ab, s.plans.each_ref().map(|p| p.as_ref().map(|p| p.1)));
+        // (the tip keys are part of what is in force only while a plan in force has a tip)
+        let sig = |s: &State| (s.live, s.ab, s.plans.each_ref().map(|p| p.as_ref().map(|p| p.1)), tips_in(s).then_some(s.tip));
         let was = self.sh.f47.sp1.st.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(sig);
         let mut m = g.k.mode;
         if m == M3::Live && (g.held || g.budget) { m = M3::Log; }
@@ -499,11 +540,14 @@ impl PsLive {
         let pl = |i: usize| g.f[i].plan.as_ref().map(|p| (p.clone(), g.f[i].tag));
         if g.f[0].plan.is_none() { m = M3::Off; }
         let (was_m, ab, cap) = (g.eff.0, g.k.ab, g.k.cap);
-        let st = (m != M3::Off).then(|| State { live: m == M3::Live, ab, plans: [pl(0), if ab == Ab::Two { pl(1) } else { None }] });
+        let st = (m != M3::Off).then(|| State { live: m == M3::Live, ab, plans: [pl(0), if ab == Ab::Two { pl(1) } else { None }], tip: g.k.tip });
         let now = st.as_ref().map(sig);
+        let has96 = st.as_ref().is_some_and(tips_in);
+        let tipk = g.k.tip;
         // (what the change line and record say)
         let plans: Vec<(&'static str, &'static str, serde_json::Value, String)> = st.iter().flat_map(|s| s.plans.iter().enumerate()).filter_map(|(i, p)| p.as_ref().map(|p| (["A", "B"][i], p.1, p.0.json(), p.0.desc()))).collect();
         self.bh90.sp1.eff = M3x(m);
+        self.bh90.sp1.tip.has |= has96;
         // the windows' registration, the list and the tap run before the first window needs a verdict
         self.rec91_need_w(need, path);
         if now == was { return; }
@@ -513,8 +557,10 @@ impl PsLive {
         let what = if plans.is_empty() { "no plan".to_string() } else { plans.iter().map(|p| format!("plan {} \"{}\": {}", p.0, p.1, p.3)).collect::<Vec<_>>().join(" | ") };
         let how = match (m, ab) { (M3::Off, _) => "OFF: every try as today".to_string(), (M3::Log, _) => "LOG: recorded, every try as today".to_string(), (M3::Live, Ab::Off) => "LIVE in every window".to_string(),
             (M3::Live, Ab::Two) if plans.len() == 2 => "LIVE: plan A in ODD windows, plan B in even ones".to_string(), (M3::Live, _) => "LIVE in ODD windows (even ones as today: the control)".to_string() };
-        let j = serde_json::json!({"dip94": {K_MODE: m.s(), K_AB: ab.s(), K_CAP: cap as f64 / 1e9, "plans": plans.iter().map(|p| serde_json::json!({"side": p.0, "tag": p.1, "plan": p.2})).collect::<Vec<_>>()},
+        let how = if has96 { format!("{how}; Jito tips at most {} lamports a try, paid by fills only{}", tipk.cap.min(sp::MAX_TIP), if tipk.ab { ", RANK TEST: every second try without" } else { "" }) } else { how };
+        let mut j = serde_json::json!({"dip94": {K_MODE: m.s(), K_AB: ab.s(), K_CAP: cap as f64 / 1e9, "plans": plans.iter().map(|p| serde_json::json!({"side": p.0, "tag": p.1, "plan": p.2})).collect::<Vec<_>>()},
             "was": {"dip94": {K_MODE: was_m.s(), "plans": was.map(|w| w.2.into_iter().flatten().collect::<Vec<_>>())}}, "path": path});
+        if has96 { j["dip94"]["tips"] = tipk.json(); }
         self.sp1_out(true, j, format!("  PRESEND LIVE LEDGER MODES dip94: {NAME} {how} | {what} | cap {:.3} SOL of extra failed-try fees (spent {:.4}) ({path})", cap as f64 / 1e9, self.bh90.sp1.extra as f64 / 1e9));
     }
 
@@ -581,6 +627,7 @@ impl PsLive {
             { let x = g.by.entry(by_key(&t)).or_default(); x.tries += 1; x.slots += t.first as u64; }
             { let x = g.steps.entry(step_key(&t)).or_default(); x.tries += 1; x.slots += t.first as u64; }
             if t.first { g.est[t.grp as usize] += t.est; }
+            g.tip.note(&t.x);
             if g.tries.insert((t.w, t.n), t).is_none() { g.tries_q.push_back((t.w, t.n)); }
             while g.tries_q.len() > KEEP_TRIES { if let Some(o) = g.tries_q.pop_front() { g.tries.remove(&o); } }
         }
@@ -620,11 +667,14 @@ impl PsLive {
                 g.steps.entry(step_key(&t)).or_default().fills += 1;
                 if g.done.insert(w, t).is_none() { g.done_q.push_back(w); }
                 while g.done_q.len() > KEEP_DONE { if let Some(o) = g.done_q.pop_front() { g.done.remove(&o); } }
+                // dip96: this fill paid its Jito tip
+                self.tip96_paid(t.x.tip);
             }
             // a try's landing (land_rec wrote where it landed): counted under its group and price step
             Some("presend_attempt_land") => {
-                if v["res"] == "unseen" || !v["sp1"].is_object() { return; }
+                if !v["sp1"].is_object() || (v["res"] == "unseen" && !self.bh90.sp1.tip.has) { return; }
                 let Some(t) = v["n"].as_u64().and_then(|n| self.sp1_try(w, n as u32)) else { return };
+                if self.bh90.sp1.tip.has { self.tip96_land(&t, v); if v["res"] == "unseen" { return; } }
                 let l = &v["sp1"]["land"];
                 let (dslot, near, ahead) = (l["slot"] == true, l["near"] == true, l["ahead"].is_number());
                 let g = &mut self.bh90.sp1;
@@ -692,22 +742,25 @@ impl PsLive {
     pub(super) fn sp1_json(&self) -> serde_json::Value {
         let g = &self.bh90.sp1;
         let s = |x: u64| x as f64 / 1e9;
-        serde_json::json!({"name": NAME, "mode": g.eff.0.s(), "asked": g.k.mode.s(), "held": g.held, "budget": g.budget, "ab": g.k.ab.s(), "fee_cap": s(g.k.cap), "extra": s(g.extra), "saved": s(g.saved), "dump_pct": g.k.dump, "near_slots": g.k.near,
+        let mut j = serde_json::json!({"name": NAME, "mode": g.eff.0.s(), "asked": g.k.mode.s(), "held": g.held, "budget": g.budget, "ab": g.k.ab.s(), "fee_cap": s(g.k.cap), "extra": s(g.extra), "saved": s(g.saved), "dump_pct": g.k.dump, "near_slots": g.k.near,
             "plans": g.f.iter().enumerate().filter(|(i, f)| f.plan.is_some() || f.err.is_some() || *i == 0).map(|(i, f)| serde_json::json!({"side": (["A", "B"][i]), "tag": f.tag, "sha256": f.id, "err": f.err, "plan": f.plan.as_ref().map(|p| p.json())})).collect::<Vec<_>>(),
             "groups": GRP.iter().enumerate().map(|(i, n)| (n.to_string(), self.sp1_grp(i as u8, None).json())).collect::<serde_json::Map<_, _>>(),
             "by_plan": self.sp1_tags().into_iter().map(|(i, p)| { let mut j = self.sp1_grp(i, Some(p)).json(); j["grp"] = GRP[i as usize].into(); j["plan"] = p.into(); j }).collect::<Vec<_>>(),
             "slot_extra_if_all_fail": {"plan": g.est[0] as f64 / 1e9, "today": g.est[1] as f64 / 1e9},
             "by": g.by.iter().map(|(k, v)| { let mut j = v.json(); j["grp"] = GRP[k.0 as usize].into(); j["plan"] = k.1.into(); j["arm"] = arm_name(k.2).into(); j["lt"] = LT[k.3 as usize].into(); j }).collect::<Vec<_>>(),
-            "steps": g.steps.iter().map(|(k, v)| { let mut j = v.json(); j["grp"] = GRP[k.0 as usize].into(); j["plan"] = k.1.into(); j["lt"] = LT[k.2 as usize].into(); j["price"] = k.3.into(); j["late"] = k.4.into(); j }).collect::<Vec<_>>(),
-            "loads": g.loads, "ctl": {"changes": g.ctl_changes, "errors": g.ctl_errors}})
+            "steps": g.steps.iter().map(|(k, v)| { let mut j = v.json(); j["grp"] = GRP[k.0 as usize].into(); j["plan"] = k.1.into(); j["lt"] = LT[k.2 as usize].into(); j["price"] = k.3.into(); j["late"] = k.4.into(); if k.5 > 0 { j["tip"] = k.5.into(); } j }).collect::<Vec<_>>(),
+            "loads": g.loads, "ctl": {"changes": g.ctl_changes, "errors": g.ctl_errors}});
+        if g.tip.has { j["tips"] = g.tip.json(&g.k.tip); }
+        j
     }
     fn sp1_status_rec(&mut self) {
         let mut j = self.sp1_json();
         let g = &self.bh90.sp1;
+        let tips = if g.tip.has { format!(" | {}", g.tip.text()) } else { String::new() };
         let part = |t: Tot| { format!("{} slot(s), {} tries, {} in a dump's slot ({} right behind it), {} fills, fees {:.4}, realized {:+.4}", t.slots, t.tries, t.dslot + t.ahead, t.near, t.fills, t.fee as f64 / 1e9, t.rz as f64 / 1e9) };
         let gr: Vec<String> = self.sp1_tags().into_iter().map(|(i, p)| format!("{} {}: {}", if i == G_PLAN { "PLAN" } else { "as TODAY, slots of" }, p, part(self.sp1_grp(i, Some(p))))).collect();
-        let st: Vec<String> = g.steps.iter().filter(|(k, _)| k.0 == G_PLAN).map(|(k, v)| format!("{} {}{}: {}/{}/{}/{}/{:.4}", LT[k.2 as usize], k.3, if k.4 { " late" } else { "" }, v.tries, v.dslot + v.ahead, v.near, v.fills, v.fee as f64 / 1e9)).collect();
-        let l = format!("SP1 status: {} {}{} | extra fees {:.4} of {:.3} SOL (saved {:.4}) | {} | not covered {} tries | the plan's steps (tries/in a dump's slot/right behind it/fills/fees): {}", g.eff.0.s().to_uppercase(),
+        let st: Vec<String> = g.steps.iter().filter(|(k, _)| k.0 == G_PLAN).map(|(k, v)| format!("{} {}{}{}: {}/{}/{}/{}/{:.4}", LT[k.2 as usize], k.3, if k.5 > 0 { format!(" + tip {}", k.5) } else { String::new() }, if k.4 { " late" } else { "" }, v.tries, v.dslot + v.ahead, v.near, v.fills, v.fee as f64 / 1e9)).collect();
+        let l = format!("SP1 status: {} {}{} | extra fees {:.4} of {:.3} SOL (saved {:.4}) | {} | not covered {} tries | the plan's steps (tries/in a dump's slot/right behind it/fills/fees): {}{tips}", g.eff.0.s().to_uppercase(),
             match g.k.ab { Ab::Off => "every window", Ab::Odd => "odd windows", Ab::Two => "plan A odd, plan B even" }, if g.held { " (HELD)" } else if g.budget { " (CAP REACHED)" } else { "" }, g.extra as f64 / 1e9, g.k.cap as f64 / 1e9, g.saved as f64 / 1e9,
             if gr.is_empty() { "no covered slot yet".to_string() } else { gr.join(" | ") }, self.sp1_grp(G_OUT, None).tries, if st.is_empty() { "none".to_string() } else { st.join(", ") });
         j["ev"] = "sp1_status".into();
@@ -718,7 +771,7 @@ impl PsLive {
     /// the filter state's part (None until a key of this part was used)
     pub(super) fn sp1_fs(&self) -> Option<serde_json::Value> {
         let g = &self.bh90.sp1;
-        g.used.then(|| serde_json::json!({K_MODE: g.eff.0.s(), K_AB: g.k.ab.s(), K_CAP: g.k.cap as f64 / 1e9, "sha256": g.f[0].id, "sha256_b": g.f[1].id}))
+        g.used.then(|| { let mut j = serde_json::json!({K_MODE: g.eff.0.s(), K_AB: g.k.ab.s(), K_CAP: g.k.cap as f64 / 1e9, "sha256": g.f[0].id, "sha256_b": g.f[1].id}); if g.tip.has { j["tips"] = g.k.tip.json(); } j })
     }
     pub(super) fn sp1_finish(&mut self) -> Option<serde_json::Value> {
         if !self.bh90.sp1.used { return None; }
@@ -730,7 +783,9 @@ impl PsLive {
     pub(super) fn sp1_needs_list(&self) -> bool { let g = &self.bh90.sp1; g.eff.0 == M3::Live && g.f.iter().enumerate().any(|(i, f)| (i == 0 || g.k.ab == Ab::Two) && f.plan.as_ref().is_some_and(|p| p.arm("ra").is_some_and(|a| a.pass))) }
 }
 fn by_key(t: &T94) -> (u8, &'static str, u8, u8) { (t.grp, t.plan, t.arm, t.lt) }
-fn step_key(t: &T94) -> StepKey { (t.grp, t.plan, t.lt, t.price, t.late) }
+fn step_key(t: &T94) -> StepKey { (t.grp, t.plan, t.lt, t.price, t.late, t.x.tip) }
+/// dip96: a plan in force has a Jito tip step
+fn tips_in(s: &State) -> bool { s.plans.iter().flatten().any(|p| p.0.arms.iter().any(|a| a.1.cells.iter().flatten().any(|c| c.tips.iter().any(|t| t.0 > 0)))) }
 /// the file's bytes against its sha256, then its rules
 pub fn plan_of(b: &[u8], sha: &str, lanes: &[String]) -> std::result::Result<(Plan, String), String> {
     let got = sp::sha256_hex(b);
@@ -742,4 +797,4 @@ pub fn realized(t: &T94, rec: &mut serde_json::Value, sh: &Sp1Sh, pnl: i64) { re
 
 #[cfg(test)]
 #[path = "dip94_sp1_tests.rs"]
-mod dip94_sp1_tests;
+pub mod dip94_sp1_tests;

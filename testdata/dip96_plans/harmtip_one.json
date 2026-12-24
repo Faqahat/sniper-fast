@@ -1,0 +1,8 @@
+{"name": "harmtip-one",
+ "note": "dip96: Harmonic leaders only: 14 tries at price 1,000, each with a Jito tip of 150,000 (paid only by a fill), at most 6 floors. With \"tip_ab\": \"tries\" every second try goes without: the rank test",
+ "arms": {
+  "t2": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": 150000, "floors": 6}},
+  "ra": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": 150000, "floors": 6}},
+  "rec1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": 150000, "floors": 6}},
+  "sr1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": 150000, "floors": 6}}
+ }}

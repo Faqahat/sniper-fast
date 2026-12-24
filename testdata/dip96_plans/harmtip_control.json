@@ -1,0 +1,8 @@
+{"name": "harmtip-ctl",
+ "note": "dip96: the fair control of harmtip.json: the same 14 Harmonic tries at price 1,000 with at most 6 floors, NO tip",
+ "arms": {
+  "t2": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "floors": 6}},
+  "ra": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "floors": 6}},
+  "rec1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "floors": 6}},
+  "sr1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "floors": 6}}
+ }}

@@ -1,0 +1,8 @@
+{"name": "harmtip",
+ "note": "dip96: Harmonic leaders only: 14 tries at price 1,000, Jito tips 20k x 3, 80k x 4, 200k x 4, 500k x 3 (paid only by a fill), at most 6 floors. Everything else as today. Its fair control: harmtip_control.json",
+ "arms": {
+  "t2": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": [{"lamports": 20000, "tries": 3}, {"lamports": 80000, "tries": 4}, {"lamports": 200000, "tries": 4}, {"lamports": 500000, "tries": 3}], "floors": 6}},
+  "ra": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": [{"lamports": 20000, "tries": 3}, {"lamports": 80000, "tries": 4}, {"lamports": 200000, "tries": 4}, {"lamports": 500000, "tries": 3}], "floors": 6}},
+  "rec1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": [{"lamports": 20000, "tries": 3}, {"lamports": 80000, "tries": 4}, {"lamports": 200000, "tries": 4}, {"lamports": 500000, "tries": 3}], "floors": 6}},
+  "sr1": {"harmonic": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": [{"lamports": 20000, "tries": 3}, {"lamports": 80000, "tries": 4}, {"lamports": 200000, "tries": 4}, {"lamports": 500000, "tries": 3}], "floors": 6}}
+ }}

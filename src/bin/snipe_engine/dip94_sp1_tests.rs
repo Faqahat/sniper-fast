@@ -16,23 +16,23 @@ use super::super::dip65_tests::{cut_key, golden_ra_lines, ra_digest, CTL_R124ISH
 use arbx::rectap::{Book, Kind, List, VHist, WinIn};
 type POut = pslive::Out;
 
-const S: u64 = 1_000_000_000;
-const SN: u64 = 400_000_000;
-const TODAY: [&str; 13] = ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "astralane-ps"];
-const LANES: [&str; 3] = ["astralane-ps", "flashblock-ps", "speedlanding-ps"];
-const TIER: &str = "1:50000:AgaveBam,HarmonicAgave,HarmonicFiredancer,Firedancer,Agave,FireBAM";
-const BH: [u8; 32] = [0x5A; 32];
+pub const S: u64 = 1_000_000_000;
+pub const SN: u64 = 400_000_000;
+pub const TODAY: [&str; 13] = ["flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps", "flashblock-ps", "astralane-ps"];
+pub const LANES: [&str; 3] = ["astralane-ps", "flashblock-ps", "speedlanding-ps"];
+pub const TIER: &str = "1:50000:AgaveBam,HarmonicAgave,HarmonicFiredancer,Firedancer,Agave,FireBAM";
+pub const BH: [u8; 32] = [0x5A; 32];
 const R1: Pk = [0xB1; 32];
 
-fn names() -> Vec<String> { LANES.iter().map(|s| s.to_string()).collect() }
-fn plan(j: &str) -> Plan { sp::parse(j.as_bytes(), &arms(), &names()).unwrap() }
-fn state(live: bool, ab: Ab, a: &Plan, b: Option<&Plan>) -> State {
+pub fn names() -> Vec<String> { LANES.iter().map(|s| s.to_string()).collect() }
+pub fn plan(j: &str) -> Plan { sp::parse(j.as_bytes(), &arms(), &names()).unwrap() }
+pub fn state(live: bool, ab: Ab, a: &Plan, b: Option<&Plan>) -> State {
     let t = |p: &Plan| (Arc::new(p.clone()), tag_of(p, &sp::sha256_hex(format!("{p:?}").as_bytes())));
-    State { live, ab, plans: [Some(t(a)), b.map(t)] }
+    State { live, ab, plans: [Some(t(a)), b.map(t)], tip: TipK::default() }
 }
-fn put(sh: &Shared, s: Option<State>) { *sh.f47.sp1.st.lock().unwrap() = s; sh.f47.sp1.ver.fetch_add(1, Ordering::Release); }
+pub fn put(sh: &Shared, s: Option<State>) { *sh.f47.sp1.st.lock().unwrap() = s; sh.f47.sp1.ver.fetch_add(1, Ordering::Release); }
 /// today's settings of r145 (fee tier 50k, 6 tries a slot, 12 in the first 6 slots), dry
-fn cfg_of(extra: &[&str]) -> Cfg {
+pub fn cfg_of(extra: &[&str]) -> Cfg {
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", &format!("default={}", TODAY.join("+")), "--presend-live-max-fills", "100",
         "--presend-live-fee-budget-sol", "0.1", "--presend-live-size-sol", "0.49", "--presend-live-cu-limit", "110000", "--presend-live-fee-tier", TIER, "--presend-live-k", "6", "--presend-live-front", "6:12",
         "--presend-live-max-per-sec", "130", "--presend-live-path-max-per-sec", "40", "--presend-live-reroute", "on"].iter().map(|s| s.to_string()).collect();
@@ -42,7 +42,7 @@ fn cfg_of(extra: &[&str]) -> Cfg {
     assert_eq!((c.cu_limit, c.cu_price, c.k), (110_000, 1_000, 6));
     c
 }
-const DENSE: &str = r#"{"name": "dense", "arms": {
+pub const DENSE: &str = r#"{"name": "dense", "arms": {
   "t2": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}], "lanes": ["flashblock-ps","speedlanding-ps","flashblock-ps","flashblock-ps","speedlanding-ps","flashblock-ps","flashblock-ps","speedlanding-ps","flashblock-ps","flashblock-ps","speedlanding-ps","flashblock-ps","flashblock-ps","astralane-ps"]},
          "harmonic": {"tries": 14, "prices": [{"cu_price": 50000, "n": 14}]}, "jito": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}]}},
   "ra": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}]}, "harmonic": {"tries": 14, "prices": [{"cu_price": 50000, "n": 14}]}, "jito": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}]}},
@@ -51,18 +51,18 @@ const DENSE: &str = r#"{"name": "dense", "arms": {
   "bn1": {"when": "all", "bam": {"tries": 14, "prices": [{"cu_price": 420000, "n": 14}]}}}}"#;
 
 /// the leader book of a test: every 1,000 slots another client, from slot `base`
-const CLIENTS: [&str; 7] = ["AgaveBam", "HarmonicFiredancer", "JitoLabs", "Firedancer", "Agave", "Rakurai", ""];
-fn at(base: u64, c: usize, k: u64) -> u64 { base + c as u64 * 100 + k }
-fn book(base: u64) { let v: Vec<&str> = CLIENTS.iter().flat_map(|c| std::iter::repeat_n(*c, 100)).collect(); lat::test_book(base, Some(&v)); }
+pub const CLIENTS: [&str; 7] = ["AgaveBam", "HarmonicFiredancer", "JitoLabs", "Firedancer", "Agave", "Rakurai", ""];
+pub fn at(base: u64, c: usize, k: u64) -> u64 { base + c as u64 * 100 + k }
+pub fn book(base: u64) { let v: Vec<&str> = CLIENTS.iter().flat_map(|c| std::iter::repeat_n(*c, 100)).collect(); lat::test_book(base, Some(&v)); }
 
 use arbx::both::{Cls, No};
 fn b_no(slot: u64, cls: Cls) -> No { No { slot, st: slot - 2, score: 0.9, r2: 0.01, r5: 0.02, str_: 0.04, cls, dec: slot - 2 } }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender thread
-struct Th { p: PsLive, orx: crossbeam_channel::Receiver<POut>, arx: crossbeam_channel::Receiver<Att>, th: Option<std::thread::JoinHandle<()>>, recs: Vec<serde_json::Value>, cfg: Cfg, book: Book, tips: FxHashMap<String, Vec<Pk>> }
+pub struct Th { pub p: PsLive, pub orx: crossbeam_channel::Receiver<POut>, pub arx: crossbeam_channel::Receiver<Att>, th: Option<std::thread::JoinHandle<()>>, pub recs: Vec<serde_json::Value>, pub cfg: Cfg, pub book: Book, pub tips: FxHashMap<String, Vec<Pk>> }
 impl Th {
     /// `lim`: the [[send]] limit a second of (flashblock-ps, speedlanding-ps, astralane-ps); None = no limit
-    async fn new(cfg: Cfg, lim: [Option<u32>; 3]) -> Th {
+    pub async fn new(cfg: Cfg, lim: [Option<u32>; 3]) -> Th {
         std::env::set_var("ARB_TEST_DIP94_KEY", "t94-not-a-key");
         let l = |i: usize| lim[i].map_or(String::new(), |x| format!("max_per_sec = {x}\n"));
         let pcs: Vec<arbx::config::SendPath> = [
@@ -90,9 +90,9 @@ impl Th {
         let bk = Book::new(Arc::new(List { m: [(arbx::rectap::head(&R1), 0.01)].into_iter().collect(), made: 1, to_slot: 1 }), &[]);
         Th { p, orx, arx, th, recs: Vec::new(), cfg, book: bk, tips }
     }
-    fn sh(&self) -> Arc<Shared> { self.p.sh.clone() }
+    pub fn sh(&self) -> Arc<Shared> { self.p.sh.clone() }
     /// a window of arm `arm` (0 T2, 1 RE-ARM, 2.. a state arm), registered as its own arm code registers it; `pass`: its slots pass stack A
-    fn win(&mut self, id: u64, arm: u8, slot: u64, pass: bool) -> SWin {
+    pub fn win(&mut self, id: u64, arm: u8, slot: u64, pass: bool) -> SWin {
         let now = arbx::fast::mono_ns();
         let mut w = gold::gold_win(id, arm > 0, None, 0);
         w.mint = [(id % 251) as u8 + 1; 32]; w.launch = snipe_build::launch_from_target(w.mint, [0xC1; 32]);
@@ -121,15 +121,15 @@ impl Th {
         }
         w
     }
-    fn rival(&mut self, m: &Pk, slot: u64) { self.book.add(slot, arbx::rectap::head(&R1), &[*m], 1, Kind::Early); self.sh().f47.rec.last_ns.store(arbx::fast::mono_ns(), Ordering::Relaxed); }
-    fn push(&self, w: SWin) { self.p.sh.wins.lock().unwrap().push(w); }
-    fn run(&mut self, ms: u64) { let t = Instant::now(); while t.elapsed() < Duration::from_millis(ms) { self.drain(); std::thread::sleep(Duration::from_millis(1)); } self.drain(); }
-    fn drain(&mut self) { for o in self.orx.try_iter() { if let POut::Rec(v) = o { self.recs.push(v); } } }
-    fn tries(&self, w: u64) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == "presend_attempt" && r["w"] == w).cloned().collect() }
-    fn in_slot(&self, w: u64, s: u64) -> Vec<serde_json::Value> { self.tries(w).into_iter().filter(|r| r["slot"] == s).collect() }
-    fn ev(&self, k: &str, w: u64) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k && r["w"] == w).cloned().collect() }
+    pub fn rival(&mut self, m: &Pk, slot: u64) { self.book.add(slot, arbx::rectap::head(&R1), &[*m], 1, Kind::Early); self.sh().f47.rec.last_ns.store(arbx::fast::mono_ns(), Ordering::Relaxed); }
+    pub fn push(&self, w: SWin) { self.p.sh.wins.lock().unwrap().push(w); }
+    pub fn run(&mut self, ms: u64) { let t = Instant::now(); while t.elapsed() < Duration::from_millis(ms) { self.drain(); std::thread::sleep(Duration::from_millis(1)); } self.drain(); }
+    pub fn drain(&mut self) { for o in self.orx.try_iter() { if let POut::Rec(v) = o { self.recs.push(v); } } }
+    pub fn tries(&self, w: u64) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == "presend_attempt" && r["w"] == w).cloned().collect() }
+    pub fn in_slot(&self, w: u64, s: u64) -> Vec<serde_json::Value> { self.tries(w).into_iter().filter(|r| r["slot"] == s).collect() }
+    pub fn ev(&self, k: &str, w: u64) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k && r["w"] == w).cloned().collect() }
     /// one window alone in `slot` until it made `n` tries; -> its first n records
-    fn alone(&mut self, id: u64, arm: u8, slot: u64, pass: bool, n: usize) -> Vec<serde_json::Value> {
+    pub fn alone(&mut self, id: u64, arm: u8, slot: u64, pass: bool, n: usize) -> Vec<serde_json::Value> {
         let w = self.win(id, arm, slot, pass);
         self.sh().slot.store(slot, Ordering::Relaxed);
         let w = SWin { st_ns: arbx::fast::mono_ns(), ..w };
@@ -143,14 +143,14 @@ impl Th {
         let mut v = self.tries(id); v.truncate(n); v
     }
     /// THE TRANSACTION this try must be, composed without the sender: `price` as the run's only price (no fee tier). -> its signature
-    fn want(&self, w: &SWin, r: &serde_json::Value, price: u64, tip: Pk) -> String {
+    pub fn want(&self, w: &SWin, r: &serde_json::Value, price: u64, tip: Pk) -> String {
         let mut c = self.cfg.clone();
         c.b43.tier = None; c.cu_price = price;
         let g = gold::mirror("x", &c, GuardEnc { disc: 15, op: 5, acct: false }, w, gold::Own::Run, r["client"].as_str().unwrap(), Some((tip, 1_000_000)), r["slot"].as_u64().unwrap(), r["min_out"].as_u64().unwrap(), None, &mut ps43_b::TierCtr::default(), &AtomicU64::new(0));
         assert_eq!((g["cu_limit"].as_u64(), g["cu_price"].as_u64(), g["deadline"].clone(), g["bytes"].clone()), (Some(110_000), Some(price), r["deadline"].clone(), r["bytes"].clone()));
         g["sig"].as_str().unwrap().to_string()
     }
-    fn end(mut self) {
+    pub fn end(mut self) {
         self.p.sh.wins.lock().unwrap().clear();
         self.p.sh.stop.store(true, Ordering::SeqCst);
         self.th.take().unwrap().join().unwrap();
@@ -158,7 +158,7 @@ impl Th {
         assert!(self.arx.try_iter().next().is_none(), "dry: nothing registered, nothing sent");
     }
 }
-fn prices(v: &[serde_json::Value]) -> Vec<u64> { v.iter().map(|r| r["cu_price"].as_u64().unwrap()).collect() }
+pub fn prices(v: &[serde_json::Value]) -> Vec<u64> { v.iter().map(|r| r["cu_price"].as_u64().unwrap()).collect() }
 
 /// what a try IS, without its times: the signature stands for every byte of the transaction
 fn what(r: &serde_json::Value) -> serde_json::Value {
@@ -561,9 +561,9 @@ fn dip94_sp1_clock() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop
-struct Ctx { p: PsLive, atx: crossbeam_channel::Sender<Att>, orx: crossbeam_channel::Receiver<POut>, recs: Vec<serde_json::Value>, lines: Vec<String>, seq: u64, dir: std::path::PathBuf }
+pub struct Ctx { pub p: PsLive, pub atx: crossbeam_channel::Sender<Att>, pub orx: crossbeam_channel::Receiver<POut>, pub recs: Vec<serde_json::Value>, pub lines: Vec<String>, pub seq: u64, pub dir: std::path::PathBuf }
 impl Ctx {
-    fn new(tag: &str, extra: &[&str]) -> Ctx {
+    pub fn new(tag: &str, extra: &[&str]) -> Ctx {
         let (p, atx, orx) = PsLive::for_test(cfg_of(extra), [0x5A; 32]);
         let dir = std::env::temp_dir().join(format!("dip94_{}_{tag}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -573,25 +573,25 @@ impl Ctx {
         c
     }
     /// writes a plan file; -> the keys for it
-    fn file(&self, name: &str, j: &str, b: bool) -> String {
+    pub fn file(&self, name: &str, j: &str, b: bool) -> String {
         let f = self.dir.join(name);
         std::fs::write(&f, j).unwrap();
         let k = if b { ("sp1_plan_b", "sp1_plan_b_sha256") } else { ("sp1_plan", "sp1_plan_sha256") };
         format!("\"{}\": \"{}\", \"{}\": \"{}\"", k.0, f.display(), k.1, sp::sha256_hex(j.as_bytes()))
     }
-    fn keys(&mut self, j: &str) {
+    pub fn keys(&mut self, j: &str) {
         self.p.sp1_apply(ctl_parse(format!("{{{j}}}").as_bytes()), "t");
         // the loader threads
         let t = Instant::now();
         while self.p.bh90.sp1.f.iter().any(|f| f.loading) { self.p.sp1_tick(); std::thread::sleep(Duration::from_millis(1)); assert!(t.elapsed() < Duration::from_secs(5)); }
         self.drain();
     }
-    fn drain(&mut self) { for o in self.orx.try_iter() { match o { POut::Rec(v) => self.recs.push(v), POut::Line(l) => self.lines.push(l) } } let _ = self.p.take_cmds(); }
-    fn ev(&self, k: &str) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k).cloned().collect() }
-    fn g(&self) -> &Sp1 { &self.p.bh90.sp1 }
-    fn st(&self) -> Option<(bool, Ab, Vec<&'static str>)> { self.p.sh.f47.sp1.st.lock().unwrap().as_ref().map(|s| (s.live, s.ab, s.plans.iter().flatten().map(|p| p.1).collect())) }
+    pub fn drain(&mut self) { for o in self.orx.try_iter() { match o { POut::Rec(v) => self.recs.push(v), POut::Line(l) => self.lines.push(l) } } let _ = self.p.take_cmds(); }
+    pub fn ev(&self, k: &str) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k).cloned().collect() }
+    pub fn g(&self) -> &Sp1 { &self.p.bh90.sp1 }
+    pub fn st(&self) -> Option<(bool, Ab, Vec<&'static str>)> { self.p.sh.f47.sp1.st.lock().unwrap().as_ref().map(|s| (s.live, s.ab, s.plans.iter().flatten().map(|p| p.1).collect())) }
     /// one registered try with its note, as the sender hands them over (note first). -> its signature
-    fn tri(&mut self, t: T94) -> [u8; 64] {
+    pub fn tri(&mut self, t: T94) -> [u8; 64] {
         self.seq += 1;
         let mut sg = [0u8; 64]; sg[..8].copy_from_slice(&self.seq.to_be_bytes()); sg[8] = 0x94; sg[9] = 0xA9;
         self.p.sh.f47.sp1.tx.send(t).unwrap();
@@ -603,7 +603,7 @@ impl Ctx {
         sg
     }
     /// the try lands failed in `slot` at `idx`
-    fn fails(&mut self, sig: [u8; 64], slot: u64, idx: u64) {
+    pub fn fails(&mut self, sig: [u8; 64], slot: u64, idx: u64) {
         let x = arbx::feeds::ExecInfo { index: idx, fee: 5_000, ok: false, trades: vec![], creates: vec![], mayhem: false };
         let a = arbx::feeds::Arrival { feed: 0, slot, t_rx: slot * 1_000_000 + idx, t_decoded: slot * 1_000_000 + idx, executed: Some(false), tx: arbx::tx::Tx { sig, keys: vec![[0x5A; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x)) };
         self.p.on_arrival(&a, slot);
@@ -611,7 +611,7 @@ impl Ctx {
     }
 }
 impl Drop for Ctx { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.dir); } }
-fn t94(w: u64, n: u32, slot: u64, grp: u8, plan: &'static str, price: u64, share: u64) -> T94 { T94 { w, n, slot, arm: 0, lt: 0, grp, plan, ab: 1, late: false, i: n - 1, first: n == 1, price, price0: 50_000, share, est: 0, why: "" } }
+pub fn t94(w: u64, n: u32, slot: u64, grp: u8, plan: &'static str, price: u64, share: u64) -> T94 { T94 { w, n, slot, arm: 0, lt: 0, grp, plan, ab: 1, late: false, i: n - 1, first: n == 1, price, price0: 50_000, share, est: 0, why: "", x: Default::default() } }
 
 #[test]
 fn dip94_sp1_ctl_parse() {
@@ -717,7 +717,7 @@ fn dip94_sp1_fees_cap_and_steps() {
     // a plan's try that is cheaper than what it replaces is a saving, counted apart
     let s = c.tri(t94(3, 1, 902, G_PLAN, tag, 1_000, 9_000)); c.fails(s, 903, 5);
     assert_eq!((c.g().extra, c.g().saved), (183_800, 3_890));
-    let k = |p: u64| c.g().steps.get(&(G_PLAN, tag, 0, p, false)).copied().unwrap();
+    let k = |p: u64| c.g().steps.get(&(G_PLAN, tag, 0, p, false, 0)).copied().unwrap();
     assert_eq!((k(420_000).tries, k(420_000).failed, k(420_000).fee, k(50_000).tries, k(50_000).fee, k(1_000).fee), (4, 4, 204_800, 10, 105_000, 5_110));
     // a try that never landed costs nothing
     let _ = c.tri(t94(3, 2, 902, G_PLAN, tag, 420_000, 9_000));
@@ -799,7 +799,7 @@ fn dip94_sp1_landings_by_step() {
         c.p.sp1_rec(&mut r);
     }
     let mut r = serde_json::json!({"ev": "presend_attempt_land", "w": 8, "n": 4, "res": "unseen", "sp1": {"on": true}}); c.p.sp1_rec(&mut r);
-    let k = |p: u64| { let t = c.g().steps[&(G_PLAN, tag, 0, p, false)]; (t.tries, t.landed, t.dslot, t.near, t.ahead) };
+    let k = |p: u64| { let t = c.g().steps[&(G_PLAN, tag, 0, p, false, 0)]; (t.tries, t.landed, t.dslot, t.near, t.ahead) };
     assert_eq!((k(420_000), k(50_000)), ((2, 2, 2, 1, 0), (2, 2, 0, 0, 1)));
     // THE FILL: its try's part on the fill, the exit and the realized record; the result under the same step
     let mut f = serde_json::json!({"ev": "presend_live_fill", "w": 8, "n": 2}); c.p.sp1_rec(&mut f);
@@ -810,7 +810,7 @@ fn dip94_sp1_landings_by_step() {
     let mut rz = serde_json::json!({"ev": "presend_live_realized"});
     realized(&d, &mut rz, &c.p.sh.f47.sp1, 31_000_000);
     c.p.sp1_rz();
-    let t = c.g().steps[&(G_PLAN, tag, 0, 420_000, false)];
+    let t = c.g().steps[&(G_PLAN, tag, 0, 420_000, false, 0)];
     assert_eq!((rz["sp1"].clone(), t.fills, t.rz_n, t.rz), (f["sp1"].clone(), 1, 1, 31_000_000));
     // the status record and its line (dipmon-go-94's test reads this record: the line "SAMPLE94" of the test's output)
     c.p.sp1_status_rec(); c.drain();

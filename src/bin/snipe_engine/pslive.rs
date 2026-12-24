@@ -482,6 +482,8 @@ pub mod ps93_both;
 /// for byte); src/sendplan.rs is the pure part
 #[path = "ps94_sp1.rs"]
 pub mod ps94_sp1;
+#[path = "ps96_tip.rs"]
+pub mod ps96_tip;
 /// dip94 "fd_sell_tip": a position's first sell with one lane's tip or none at a plain Firedancer leader (absent or off = nothing)
 #[path = "ps94_fdsell.rs"]
 pub mod ps94_fdsell;
@@ -1822,6 +1824,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut kq: Vec<ps82_kestrel::Job> = Vec::new();
     // dip94 SEND PLAN: the plan in force, its windows' slots, its lane lists (no "sp1" key: one load per pass, every try as before)
     let mut sp94 = ps94_sp1::Snd94::default();
+    sp94.user = sc.user;
     let mut l94: ps94_sp1::Lanes = Vec::new();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
@@ -2202,8 +2205,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let (cu_price, fa, over62) = ps62m::devx_fee(w.pd7.as_ref().is_some_and(|x| x.var == arbx::predl7m::DEVX), tier.is_some_and(|t| t.on), cu_price, fa);
             let over61 = over61 || over62;
             // dip94: the SEND PLAN's price for this try (None: not a window of its part, a slot it does not send: the price above)
-            let p94 = if act94 && probe.is_none() { sp94.sign(&w, slot, now, cu_price, cu_limit) } else { None };
+            let mut p94 = if act94 && probe.is_none() { sp94.sign(&w, slot, now, cu_price, cu_limit) } else { None };
             let (cu_price, fa) = ps94_sp1::price_of(p94.as_ref(), cu_price, fa);
+            // dip96: the plan cell's CU limit and the try's Jito tip (a cell without these fields: today's, none)
+            let (cu_limit, fa) = ps96_tip::limit_of(p94.as_ref(), cu_limit, fa);
+            let tip96 = ps96_tip::want(p94.as_mut(), bits94.get(ri).is_some_and(|b| b & sh.f47.sp1.tip_off.load(Ordering::Acquire) != 0));
+            let no96 = std::cell::Cell::new("");
             let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skp(&sh, probe, "no_blockhash"); continue };
             if bh_age > Duration::from_secs(20) { skp(&sh, probe, "blockhash_old"); continue; }
             // dip43 C2 (ps43_guard::try_ixs): the guard at index 2 = dip42's Lighthouse deadline (guard off / the A/B's Lighthouse arm: exactly the
@@ -2232,7 +2239,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             let alt79 = a79.as_ref().and_then(|t| t.alt(&w.launch.buyback_fee_recipient));
             let alts79: &[&build::Alt] = match &alt79 { Some(a) => std::slice::from_ref(a), None => &[] };
             // the tip account stays a static key whatever a table holds (block engines read the tip from the static keys only)
-            let keep79: &[Pk] = match (&alt79, &tip) { (Some(_), Some(t)) => std::slice::from_ref(&t.0), _ => &[] };
+            let keep96 = [tip.map_or([0; 32], |t| t.0), tip96.map_or([0; 32], |t| t.0)];
+            let keep79: &[Pk] = match (&alt79, &tip, &tip96) { (Some(_), Some(_), None) => &keep96[..1], (Some(_), None, Some(_)) => &keep96[1..], (Some(_), Some(_), Some(_)) => &keep96[..], _ => &[] };
             let gt = if let Some(l) = &lc71 {
                 // dip71: an LC try = OUR snipe-guard ASSERT (deadline + one 1-token floor per leader, max_viol n - 1) at index 2, no band
                 ps43_guard::try_ixs_k46(Some(&l.g), w.id, false, false, &l.h, t0, sc.user, deadline, bh, None, |d| guard_ix_enc(sc.guard, d), |gix| {
@@ -2241,13 +2249,16 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     (ixs, roles)
                 })
             } else {
+            // dip96: built through ps96_tip::build: a planned tip last of all, floors dropped for it; every other try: exactly one call, as before
+            ps96_tip::build(p94.as_mut(), cap79, tip96, sp94.min_floors(), &no96, |g| build::compile_v0(sc.user, &g.ixs, bh, alts79, keep79).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap79, tip96|
             ps43_guard::try_ixs_k79(cx68.as_ref().map(|c| &c.g).or(sc.cfg.g43.as_ref().filter(|_| w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && p1.is_none())), w.id, w.rearm, nofloors, cx68.as_ref().map_or(&w.g43, |c| &c.h), t0, sc.user, deadline, bh, band_live, cap79, cx68.as_ref().and_then(|c| c.ga), alts79, keep79, |d| guard_ix_enc(sc.guard, d), |gix| {
                 let (mut ixs, mut roles) = att_ixs_fee(sc.user, &w, min_sig, cu_limit, cu_price, gix, tip);
                 // dip52b: a PRE-DL7 window's holder check right after the guard (every other window: nothing, dip51b's bytes)
                 ps52_predl7::add_holder(w.pd7.as_ref(), w.n, &mut ixs, &mut roles);
                 speed16::add_ll(&mut ixs, speed16::loaded_limit());
+                ps96_tip::put(&mut ixs, sc.user, tip96, &no96);
                 (ixs, roles)
-            })
+            }))
             };
             // dip71: an LC try goes out only with EVERY leader floor (a try that cannot carry them all would buy without the leader check)
             if lc71.as_ref().is_some_and(|l| !gt.used || gt.nf != l.h.n as usize) { skp(&sh, probe, "lc_guard_size"); continue; }
@@ -2280,12 +2291,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip63: a base cell of an A/B carries its cell (None: every other try, dip62s's record)
             let sp63 = if act63 && probe.is_none() { s63.base_tag(w.id) } else { None };
             let mut a = Att { sp: sp63, w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline, lim, min_out: min_sig, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
-                sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv, rv7 };
+                sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1) + p94.as_ref().map_or(0, |t| t.t.x.tip), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv, rv7 };
             // registered BEFORE the write: the main loop knows the signature before its landing can arrive
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
             // dip94: a planned try's too; and the try's part of the plan BEFORE the try itself is registered (nothing with the plan off)
             if let Some(t) = &p94 { let _ = sh.f47.sp1.tx.send(t.t); }
-            if tier.is_some_and(|t| t.on) || over61 || p94.as_ref().is_some_and(|t| t.price.is_some()) { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
+            if tier.is_some_and(|t| t.on) || over61 || p94.as_ref().is_some_and(|t| t.price.is_some() || t.t.x.cu > 0) { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
             if !sc.cfg.dry {
                 let _ = atx.send(a.clone());
                 // dip43 B1 --presend-live-single-token on: the async send takes no second rate token (off: dip42's send_one)
