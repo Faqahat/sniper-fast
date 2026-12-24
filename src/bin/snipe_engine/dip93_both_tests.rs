@@ -303,8 +303,11 @@ fn dip93_golden_absent_off_log_and_held() {
     let with = |x: &str| format!("{}, {x}}}", CTL_R124ISH.trim_end().trim_end_matches('}'));
     let (d0, n0, arms0, fills0) = ra_digest(&golden_ra_lines(CTL_R124ISH).expect("testdata/presend_parity.json"));
     assert_eq!(d0, DIP63_GOLDEN_RA, "no key: dip92 byte for byte");
-    let all = r#""sr1_need": "both", "sr1_allow_single": true, "sr1_rec_w2": 2.0, "sr1_rec_min": 0.026, "sr1_rec_max_slots": 120, "sr1_rec_idle_slots": 150, "sr1_rec_max_vsol": 114.5, "sr1_land_slots": 3, "sr1_model_max_age_h": 36"#;
+    let all = r#""sr1_need": "both", "sr1_allow_single": true, "sr1_rec_w2": 2.0, "sr1_rec_min": 0.026, "sr1_rec_max_slots": 120, "sr1_rec_idle_slots": 150, "sr1_rec_max_vsol": 114.5, "sr1_land_slots": 3, "sr1_model_max_age_h": 36,
+        "sr1_kill_fills": 45, "sr1_kill_avg": -0.004, "sr1_kill_prev": [12.5, 0.21, 0.34, 0.052, 480]"#;
     assert_eq!(all.matches("\"sr1_").count(), KEYS.len(), "the golden names every key of the part");
+    let named = parse(&format!("{{{all}}}")).unwrap();
+    assert!(named.errs.is_empty() && KEYS.iter().all(|k| named.vals.iter().any(|(n, v)| n == k && matches!(v, Kv::Val(_)))), "... each with a valid value: {:?}", named.errs);
     let (d, n, ..) = ra_digest(&golden_ra_lines(&with(&format!(r#""sr1": "off", {all}"#))).unwrap());
     assert_eq!((d.as_str(), n), (DIP63_GOLDEN_RA, n0), "off with every key: nothing written");
     let base = format!(r#""sr1_preload": "{pre}", "rec_preload": "/nonexistent/rec_list.json""#);
