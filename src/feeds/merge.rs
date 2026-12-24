@@ -64,7 +64,7 @@ impl Hist {
 #[derive(Clone, Copy)]
 struct Ent { t: u64, slot: u64, idx: u32, first: u8, seen: u8, ok: bool, ev: u16, lines: u16 }
 
-/// a stream's latest message: its slot and time; whether its last success came without log lines
+/// a stream's latest COMPLETE copy: its slot and time; whether its last success came without log lines
 #[derive(Default, Clone, Copy)]
 struct Last { slot: u64, t: u64, bare: bool }
 
@@ -183,9 +183,10 @@ impl Book {
         let weak = !v.meta || (v.ok && bare) || (!v.ok && bare && !v.own && self.last[k].bare);
         let l = &mut self.last[k];
         if v.ok { l.bare = weak; }
-        let before = l.slot;
-        (l.slot, l.t) = (u.slot, t);
+        // (an incomplete copy says nothing about where the chain is either: a fast stream without log lines must not make the complete one "late")
         if weak { self.st[k].weak += 1; self.dropped += 1; return Take::Drop; }
+        let before = l.slot;
+        if !l.bare { (l.slot, l.t) = (u.slot, t); }
         good.store(t, Ordering::Relaxed);
         if v.no_inner { self.st[k].no_inner += 1; }
         // A LATER COPY: counted; it goes on only when it brings what the first one lacked

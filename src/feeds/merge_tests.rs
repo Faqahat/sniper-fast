@@ -113,6 +113,20 @@ fn incomplete_copies_never_count() {
     assert_eq!((v["streams"][1]["incomplete"].as_u64(), v["streams"][0]["no_inner"].as_u64()), (Some(5), Some(3)), "{v}");
 }
 
+/// a backup without log lines, 10 slots ahead of the main stream: not one of the main stream's copies is left out as late, and the main one alone
+/// says who is good; also when the backup tells of our own failed tries (they count)
+#[test]
+fn a_fast_stream_without_logs_hides_nothing() {
+    let mut r = Rig::new();
+    for n in 0..300u64 {
+        let mut u = buy(1_000 + n + 40, (n % 5) as u8, 1_010 + n / 4, n % 4); u.transaction.as_mut().unwrap().meta.as_mut().unwrap().log_messages.clear();
+        assert!(!r.go(B, &u, n * 54));
+        if n % 10 == 3 { assert!(r.go(B, &mk(9_000 + n, US, 1_010 + n / 4, 50, vec![], true), n * 54)); }
+        assert!(r.go(A, &buy(1_000 + n, (n % 5) as u8, 1_000 + n / 4, n % 4), n * 54 + 1), "{n}");
+    }
+    assert_eq!((r.m.good_ns(A), r.n("own_late")), (Some(T0 + (299 * 54 + 1) * MS), 0));
+}
+
 /// copies that differ: the first one's slot and index stay; events that only a later copy has are taken, once
 #[test]
 fn copies_that_differ() {
