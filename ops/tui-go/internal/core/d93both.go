@@ -133,7 +133,7 @@ func (D *D52Acc) secD93Both() *D43Section {
 		sha = sha[:12]
 	}
 	tr := mapOf(mo["trained"])
-	l = "  model " + sha + ", data to " + d90S(tr["age_h"]) + " h ago (by its " + d90S(tr["by"]) + ", at most " + d90S(mo["max_age_h"]) + " h)"
+	l = "  model " + sha + ", data to " + d90S(tr["age_h"]) + " h ago (dated by \"" + d90S(tr["by"]) + "\", at most " + d90S(mo["max_age_h"]) + " h)"
 	if tr == nil {
 		l = "  model " + sha + ": NO DATE (at most " + d90S(mo["max_age_h"]) + " h for live)"
 	}

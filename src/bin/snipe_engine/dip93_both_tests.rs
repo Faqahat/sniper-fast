@@ -471,6 +471,11 @@ fn dip93_live_window_fill_realized_and_budget() {
     c.keys(r#""sr1": "log""#); c.keys(r#""sr1": "live", "sr1_loss_cap": 1.0"#); assert_eq!(c.p.sr1_mode(), M3::Live);
     let fin = c.p.finish(1100, None);
     let b = &fin["dip90_seer"]["both"];
+    // (the monitor's test takes these records)
+    if let Ok(p) = std::env::var("DIP93_RECS_OUT") {
+        let mut v = c.recs.clone(); v.push(serde_json::json!({"ev": "run_end", "presend_live": fin}));
+        std::fs::write(p, v.iter().map(|r| r.to_string() + "\n").collect::<String>()).unwrap();
+    }
     assert_eq!((b["live"]["fills"].as_u64(), b["by"]["both"]["realized"].as_i64(), b["by"]["seer"]["fills"].as_u64(), fin["rearm"]["fills"].as_u64()), (Some(1), Some(-60_000_000), Some(0), Some(0)));
     drop(c);
     assert_eq!(ACCT.inflight.load(Ordering::SeqCst), inflight0);
@@ -704,4 +709,88 @@ async fn dip93_sender_thread() {
     th.join().unwrap();
     *BLOCKHASH_CACHE.lock().unwrap() = None;
     assert!(arx.try_iter().next().is_none(), "dry: nothing sent");
+}
+
+/// END TO END ON REAL DATA (offline, by hand): BOTH at log through on_arrival / on_exec over a real run's slots: the collector tape's executed
+/// pump txs and the listed rivals' tries by their block positions, SEER's tables = the run's own kit file, the frozen model. Its used slots and
+/// SEER's scores are compared with the research's own picks (cmp_both.py).
+/// DIP93_E2E = a directory with meta.txt: line 1 "<tables file> <model file> <sha256> <thr>", then one line per tape "<tape run> <lo> <hi> <list>".
+/// T2 is kept out by its age filter, RA is off: what the arm itself does
+#[test]
+#[ignore]
+fn dip93_both_e2e_replay() {
+    let Ok(dir) = std::env::var("DIP93_E2E") else { eprintln!("DIP93_E2E not set"); return };
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let meta: Vec<Vec<String>> = std::fs::read_to_string(format!("{dir}/meta.txt")).unwrap().lines().map(|l| l.split_whitespace().map(String::from).collect()).collect();
+    let mut c = Ctx::new("e2e", &["--presend-live-min-age-slots", "1000000"]);
+    c.p.sr1.t_fix = None;
+    // (the harness deletes its table file: a copy)
+    let _ = std::fs::remove_file(&c.pre);
+    std::fs::copy(&meta[0][0], &c.pre).unwrap();
+    let more = std::env::var("DIP93_E2E_KEYS").unwrap_or_default();
+    c.keys(&format!(r#""sr1": "log", "sr1_need": "both", "sr1_thr": {t}, "sr1_log_thr": {t}, "sr1_model": "{}", "sr1_model_sha256": "{}"{more}"#, meta[0][1], meta[0][2], t = meta[0][3]));
+    c.ticks(|p| p.sr1.core.is_some(), "SEER's core did not come up");
+    assert_eq!((c.p.sr1.model.as_ref().unwrap().sha256.as_str(), c.p.sr1.core.as_ref().unwrap().tables.loaded), (meta[0][2].as_str(), true));
+    let (big, rx) = crossbeam_channel::unbounded(); c.rtx = big; c.p.bh90.rec.rx = Some(rx);
+    c.p.sr1.b.t_decs = Some(Vec::new());
+    use std::io::Write as _;
+    let mut out = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/out93.jsonl")).unwrap());
+    let mut dec = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/decs.txt")).unwrap());
+    let mut us = Ring::default();
+    let mut la: FxHashMap<Pk, Launch> = FxHashMap::default();
+    let (t0, mut last, mut ntx, mut ntr) = (Instant::now(), 0u64, 0usize, 0usize);
+    let (mut n_t2, mut us_dec) = (0u64, Vec::<f32>::new());
+    for part in &meta[1..] {
+        let (run, lo, hi) = (part[0].clone(), part[1].parse::<u64>().unwrap(), part[2].parse::<u64>().unwrap());
+        let mut list = List::default();
+        for x in std::fs::read_to_string(&part[3]).unwrap().lines() { let mut f = x.split_whitespace(); list.m.insert(f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap()); }
+        let q = Mutex::new(arbx::tape90::files(arbx::tape90::TAPE, &run));
+        let agg: Mutex<(Vec<arbx::tape90::CTx>, Vec<arbx::tape91::Row>)> = Mutex::new((Vec::new(), Vec::new()));
+        std::thread::scope(|s| for _ in 0..4 { s.spawn(|| loop {
+            let Some(f) = q.lock().unwrap().pop() else { break };
+            let mut st1 = arbx::tape91::St { lo: u64::MAX, ..Default::default() };
+            let r = arbx::tape91::scan(&f, &list, &mut st1);
+            if st1.hi < lo || st1.lo > hi { continue; }
+            let (t, _, _) = arbx::tape90::decode_file(&f).unwrap();
+            let mut g = agg.lock().unwrap();
+            g.0.extend(t.into_iter().filter(|t| t.slot >= lo && t.slot <= hi)); g.1.extend(r.into_iter().filter(|t| t.slot >= lo && t.slot <= hi));
+        }); });
+        let (mut txs, mut tr) = agg.into_inner().unwrap();
+        txs.sort_by_key(|t| (t.slot, t.idx)); txs.dedup_by_key(|t| (t.slot, t.idx));
+        tr.sort_by_key(|t| (t.slot, t.idx)); tr.dedup_by_key(|t| (t.slot, t.idx));
+        list.made = arbx::feeds::clock::now_ns() / 1_000_000_000; list.to_slot = hi;
+        c.p.rec91_list_set(Ok(list));
+        let mut k = 0usize;
+        for t in &txs {
+            while k < tr.len() && (tr[k].slot, tr[k].idx) < (t.slot, t.idx) {
+                let r = &tr[k]; k += 1;
+                let _ = c.rtx.send(RecTx { slot: r.slot, idx: r.idx as u64, t_rx: arbx::feeds::clock::now_ns(), kind: r.kind, payer: r.payer, keys: r.mints.clone() });
+                if k % 256 == 0 { c.p.rec91_drain(); }
+            }
+            for cr in &t.creates { la.insert(cr.mint, snipe_build::launch_from_target(cr.mint, cr.creator)); }
+            let x = arbx::feeds::ExecInfo { index: t.idx as u64, fee: t.fee as u64, ok: true, mayhem: t.mayhem,
+                creates: t.creates.iter().map(|c| CreateEvent { mint: c.mint, bonding_curve: la[&c.mint].bonding_curve, user: c.user, creator: c.creator }).collect(),
+                trades: t.rows.iter().map(|r| TradeEvent { mint: r.mint, sol: r.sol, tok: r.tok, buy: r.buy, user: r.user, vsol: r.vsol, vtok: r.vtok, fbps: 95, cbps: 30 }).collect() };
+            let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&t.slot.to_be_bytes()); sig[8..16].copy_from_slice(&(t.idx as u64).to_be_bytes()); sig[16] = 0x93;
+            // (SEER's clock is the arrival's time: here the block's)
+            let a = arbx::feeds::Arrival { feed: 0, slot: t.slot, t_rx: t.bt as u64 * 1_000_000_000, t_decoded: 0, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![t.payer], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            let t1 = Instant::now();
+            c.p.on_arrival(&a, t.slot);
+            c.p.on_exec(&a, &x, t.slot, |m: &Pk| la.get(m).cloned(), &|_| false, None);
+            us.add(t1.elapsed().as_nanos() as f32 / 1e3);
+            last = last.max(t.slot);
+            c.drain();
+            for r in c.recs.drain(..) { let e = r["ev"].as_str().unwrap_or(""); if e == "sr1_both_window_end" || e == "sr1_both_skip" { writeln!(out, "{r}").unwrap(); } else if e == "presend_live_arm" { n_t2 += 1; } }
+            c.lines.clear(); c.cmds.clear();
+            if let Some(v) = c.p.sr1.b.t_decs.as_mut() { for d in v.drain(..) { writeln!(dec, "{} {} {}", b58(&d.mint), d.slot, d.score).unwrap(); } }
+        }
+        ntx += txs.len(); ntr += tr.len();
+        us_dec.push(t0.elapsed().as_secs_f32());
+    }
+    let fin = c.p.finish(last + 100, None);
+    c.drain();
+    for r in c.recs.drain(..) { if r["ev"] == "sr1_both_window_end" { writeln!(out, "{r}").unwrap(); } }
+    let (p50, p99) = us.pct(); let (a50, a99) = c.p.sr1.us_tx.pct(); let (s50, s99) = c.p.sr1.us_slot.pct(); let (b50, b99) = c.p.sr1.b.us_slot.pct();
+    eprintln!("dip93 e2e: {ntx} executed pump txs, {ntr} listed tries, last slot {last}, {us_dec:?} s; T2 / RA windows {n_t2}; the newest calls: on_arrival + on_exec p50 {p50:.1} p99 {p99:.1} us; SEER's own work per tx p50 {a50:.2} p99 {a99:.2} us, per slot end p50 {s50:.1} p99 {s99:.1} us, of it BOTH's looks p50 {b50:.1} p99 {b99:.1} us");
+    eprintln!("dip93 e2e run_end: {}", fin["dip90_seer"]["both"]);
 }

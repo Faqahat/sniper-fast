@@ -211,6 +211,9 @@ pub struct Bo {
     /// THE TESTS ONLY: decisions applied after SEER's own at the next slot end
     #[cfg(test)]
     pub t_say: Vec<sr::Dec>,
+    /// THE TESTS ONLY: every decision of SEER's core, kept for the replay's comparison
+    #[cfg(test)]
+    pub t_decs: Option<Vec<sr::Dec>>,
 }
 impl Bo { pub fn new() -> Bo { Bo { max_age_h: MAX_AGE_H, ..Bo::default() } } }
 pub const MAX_AGE_H: f64 = 36.0;
@@ -390,7 +393,8 @@ impl PsLive {
             if let Some(v) = self.sr1.core.as_mut().and_then(|x| x.decs.as_mut()) { std::mem::swap(v, &mut ds); }
             if let Some(core) = self.sr1.b.core.as_mut() { for d in &ds { core.decide(&d.mint, d.slot, d.score, sr::is_on(d.score, thr)); } }
             #[cfg(test)]
-            { let v = std::mem::take(&mut self.sr1.b.t_say); if let Some(core) = self.sr1.b.core.as_mut() { for d in &v { core.decide(&d.mint, d.slot, d.score, sr::is_on(d.score, thr)); } } }
+            { if let Some(v) = self.sr1.b.t_decs.as_mut() { v.extend(ds.iter().filter(|d| d.score >= 5e-5).cloned()); }
+              let v = std::mem::take(&mut self.sr1.b.t_say); if let Some(core) = self.sr1.b.core.as_mut() { for d in &v { core.decide(&d.mint, d.slot, d.score, sr::is_on(d.score, thr)); } } }
             ds.clear();
             self.sr1.b.dbuf = ds;
         }
@@ -580,7 +584,7 @@ impl PsLive {
             "core": c.map(|c| serde_json::json!({"tokens": c.tokens(), "decisions": c.n.decs, "on": c.n.decs_on, "looks": c.n.looks, "used": c.n.used, "windows": c.n.runs, "full": c.n.full, "cool": c.n.cool, "closed": c.n.closed, "slots": b.n.slots,
                 "no_curve": b.n.no_curve, "list_open_slots": b.n.open_loop, "retired": b.n.retired})),
             "windows": b.n.arms, "open": c.map_or(0, |c| c.open_runs()), "not_armed": b.n.skips, "ends": b.n.ends, "by": by, "over_rec1": b.n.over_rec1, "live": x.live_json(),
-            "sender_off": self.sh.f47.both.off.load(Ordering::Relaxed), "sender_late": self.sh.f47.both.late.load(Ordering::Relaxed), "speed_us": {"slot_end_p50": sl.0, "slot_end_p99": sl.1}})
+            "sender_off": self.sh.f47.both.off.load(Ordering::Relaxed), "sender_late": self.sh.f47.both.late.load(Ordering::Relaxed), "speed_us": {"slot_end_p50": r1(sl.0 as f64), "slot_end_p99": r1(sl.1 as f64)}})
     }
     fn b93_status_rec(&mut self) {
         let mut j = self.b93_json();
