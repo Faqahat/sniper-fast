@@ -39,21 +39,22 @@ fn f01_the_blockhash_is_judged_by_its_slot() {
     let mut w = World::new(set()); w.enter(); let n = w.now; let s = w.slot; w.bot.hash(0, hash(s), s, n); w.slots(100); for _ in 0..100 { w.slots(1); w.trade_norm(SOL / 1000); let n = w.now; w.bot.hash(0, hash(s), s, n); w.tick(); }
     let l = w.bot.lines(w.now)[0].clone(); println!("{l}"); assert!(l.contains("TOO OLD") && l.contains("200 slots old"));
 }
-/// FAULT 1, one step further: the first node keeps up, but its blockhashes are of blocks no leader knows. The second round is signed with the other's
+/// FAULT 1, one step further: the first node keeps up (or even claims a slot far ahead of the chain), but its blockhashes are of blocks no leader
+/// knows. The second round is signed with the other's
 #[test]
 fn f01_a_node_with_wrong_blockhashes() {
-    let mut w = open(set());
-    let (n, s) = (w.now, w.slot); w.bot.hash(0, [0xee; 32], s + 2, n); w.bot.hash(1, hash(s), s, n);
-    w.op_leaves(false); let his = w.slot; let mut out = None;
-    for _ in 0..20 {
-        w.slots(1); let (n, s) = (w.now, w.slot);
-        w.bot.hash(0, { let mut h = [0xee; 32]; h[0] = s as u8; h }, s + 2, n); w.bot.hash(1, hash(s), s, n);
-        w.tick();
-        for o in w.acts() { let h = arbx::tx::parse_wire(&o.raw).unwrap(); let _ = h; if o.raw.windows(8).any(|x| x == [0xee; 8]) { continue; } w.run(&o.raw); }
-        if out.is_none() && w.bot.pos[0].lp == 0 { out = Some(w.slot - his); }
+    for ahead in [2u64, 5_000] {
+        let mut w = open(set());
+        let feed = |w: &mut World| { let (n, s) = (w.now, w.slot); w.bot.hash(0, { let mut h = [0xee; 32]; h[0] = s as u8; h }, s + ahead, n); w.bot.hash(1, hash(s), s, n); };
+        feed(&mut w); w.op_leaves(false); let his = w.slot; let mut out = None;
+        for _ in 0..20 {
+            w.slots(1); feed(&mut w); w.tick();
+            for o in w.acts() { if o.raw.windows(8).any(|x| x == [0xee; 8]) { continue; } w.run(&o.raw); } // the leaders do not know it
+            if out.is_none() && w.bot.pos[0].lp == 0 { out = Some(w.slot - his); }
+        }
+        println!("F01 one node's blockhashes are wrong, {ahead} slots ahead: out {out:?} slots after he left");
+        assert!(out.is_some_and(|o| o <= 5)); assert_eq!(w.sim.tokens(&w.mine().coin), 0);
     }
-    println!("F01 one node's blockhashes are wrong: out {out:?} slots after he left");
-    assert!(out.is_some_and(|o| o <= 5)); assert_eq!(w.sim.tokens(&w.mine().coin), 0);
 }
 /// a block with one of our transactions that the chain drops: it runs, the stream brings it, and then nothing of it is true any more
 fn dropped(w: &mut World, raw: &[u8]) -> bool {

@@ -308,10 +308,13 @@ impl Wire {
 /// False: there was one
 pub fn guarded(bot: &mut Bot, what: &str, f: impl FnOnce(&mut Bot)) -> bool {
     if catch_unwind(AssertUnwindSafe(|| f(bot))).is_ok() { return true; }
-    bot.log.push(json!({"ev": "A FAULT IN THE PROGRAM", "in": what}));
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    if seldom(&LAST) { bot.log.push(json!({"ev": "A FAULT IN THE PROGRAM", "in": what})); }
     bot.halt(&format!("a fault in the program ({what})"));
     false
 }
+/// a word that may come fifty times a second is said once a second
+fn seldom(last: &AtomicU64) -> bool { let n = now_ns(); let o = last.load(Relaxed); n.saturating_sub(o) > 1_000_000_000 && last.compare_exchange(o, n, Relaxed, Relaxed).is_ok() }
 /// to the terminal; that nobody reads it, or that it is gone, is no reason to stop
 fn say(t: &str) { let _ = writeln!(std::io::stderr(), "{} {t}", watch::at()); }
 /// a question to the nodes at the start: asked again for a minute (`long`: until somebody answers), because a start is most urgent when things are broken
@@ -370,6 +373,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let key = {
         arbx::wallet::harden_process();
         let blob = std::fs::read_to_string(&l.wallet_keystore).with_context(|| format!("reading {}", l.wallet_keystore))?;
+        std::thread::sleep(Duration::from_millis(60)); // the words before the question first: they take their way through `Mouth`
         let pass = arbx::wallet::read_pass()?;
         arbx::wallet::keypair(&arbx::wallet::decrypt(&blob, pass.as_bytes())?)?
     };
@@ -383,7 +387,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let sig = Arc::new(AtomicBool::new(false));
     watch::signals(sig.clone())?;
     // a panic says where, and never shows an address with a key in it
-    std::panic::set_hook(Box::new(|i| say(&format!("A FAULT IN THE PROGRAM: {}", arbx::rpc::scrub(&i.to_string())))));
+    std::panic::set_hook(Box::new(|i| { static LAST: AtomicU64 = AtomicU64::new(0); if seldom(&LAST) { say(&format!("A FAULT IN THE PROGRAM: {}", arbx::rpc::scrub(&i.to_string()))); } }));
     let mut pen = Pen::new(&dir)?;
     let mut core = Core::new(Cfg { hindsight: false, a: lim.a as f64 / 1e9, ..k });
     let mut gr = Grads::open(&dir.join("grads.jsonl"), &mut core);
@@ -416,12 +420,13 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
         rt.spawn(async move { while !stop.load(Relaxed) { tokio::time::sleep(Duration::from_secs(20)).await; let r = n.rpc(); let _ = ptx.send((programs(&r).await.ok(), buybacks(&r).await)); } });
     }
     // the stop file is looked for beside the loop: a folder that does not answer must not hold anything up
+    let by_file = Arc::new(AtomicBool::new(false));
     {
-        let (sig, stop, p) = (sig.clone(), stop.clone(), stop_file.clone());
-        let r = std::thread::Builder::new().name("lpstop".into()).spawn(move || while !stop.load(Relaxed) { if p.exists() { sig.store(true, Relaxed); } std::thread::sleep(Duration::from_millis(500)); });
+        let (sig, by_file, stop, p) = (sig.clone(), by_file.clone(), stop.clone(), stop_file.clone());
+        let r = std::thread::Builder::new().name("lpstop".into()).spawn(move || while !stop.load(Relaxed) { if p.exists() { by_file.store(true, Relaxed); sig.store(true, Relaxed); } std::thread::sleep(Duration::from_millis(500)); });
         if let Err(e) = r { trouble.push(format!("the stop file cannot be watched: {e}")); }
     }
-    let by_file = |p: &Path| if p.exists() { "the stop file" } else { "stopped by the owner (signal)" };
+
     let x = patient("looking for open deposits on the chain", !ledger_open.is_empty(), || rt.block_on(word(&nodes, &me, &ledger_open, false)))?;
     let found = x.found;
     // the ledger must be writable before anything goes in. With a deposit open the program runs without it, and only leaves
@@ -545,7 +550,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
         if bot.dirty { bot.dirty = false; whole &= guarded(&mut bot, "the ledger", |bot| pen.ledger(bot.state())); }
         if last_stat.elapsed() > Duration::from_secs(2) {
             last_stat = Instant::now();
-            if sig.load(Relaxed) { bot.halt(by_file(&stop_file)); }
+            if sig.load(Relaxed) { bot.halt(if by_file.load(Relaxed) { "the stop file" } else { "stopped by the owner (signal)" }); }
             whole &= guarded(&mut bot, "the status", |bot| {
                 pen.grads(gr.fresh(&bot.core));
                 let now = now_ns();

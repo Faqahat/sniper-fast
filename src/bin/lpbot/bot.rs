@@ -165,8 +165,9 @@ impl Bot {
         self.bh = (b.h, now.saturating_sub(self.hash_age(&b, now) * SLOT_NS));
     }
     /// another node's blockhash that still lives: every second round of an exit is signed with it. A node can be wrong in a way its slots do not show
-    /// (blockhashes of a block no leader knows), and then the other one's must get us out
-    fn second(&self, now: u64) -> Option<[u8; 32]> { self.hashes.iter().filter(|x| x.slot > 0 && x.h != self.bh.0 && self.hash_age(x, now) < 100).max_by_key(|x| x.slot).map(|x| x.h) }
+    /// (blockhashes of a block no leader knows, a slot far ahead of the chain), and then the other one's must get us out. It lives when it is new to
+    /// us and not far behind the stream; the first node's own slot is not asked about it
+    fn second(&self, now: u64) -> Option<[u8; 32]> { self.hashes.iter().filter(|x| x.slot + 100 > self.core.top.max(100) && x.h != self.bh.0 && now.saturating_sub(x.first) < 100 * SLOT_NS).max_by_key(|x| x.slot).map(|x| x.h) }
     /// `f` with that one, when there is one and `odd`
     fn with_second<T>(&mut self, odd: bool, now: u64, f: impl FnOnce(&Self) -> T) -> T { let keep = self.bh.0; if let Some(h) = self.second(now).filter(|_| odd) { self.bh.0 = h; } let r = f(self); self.bh.0 = keep; r }
     /// PumpSwap's buy-back wallets as its configuration has them now. Other ones: every open deposit's accounts are read again for them
