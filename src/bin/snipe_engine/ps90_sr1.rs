@@ -324,7 +324,7 @@ impl PsLive {
         let (old_k, old_x) = (self.sr1.k.clone(), self.x90.arms[SR1].k.clone());
         // dip93: BOTH's part runs once one of its keys is there or live is asked for, until "sr1" is off again; then the common keys' defaults are its own
         let off = matches!(c.mode, Kv::Absent | Kv::Val(M3::Off)) || (c.mode == Kv::Bad && self.sr1_mode() == M3::Off);
-        self.sr1.b.on = !off && (self.sr1.b.on || c.mode == Kv::Val(M3::Live) || b93::any_key(&c.vals));
+        self.sr1.b.on = !off && (self.sr1.b.on || c.mode == Kv::Val(M3::Live) || b93::any_key(&c.vals) || self.fs98_asks());
         let (mut k, mut xk) = (Keys::defaults(), if self.sr1.b.on { b93::xkeys() } else { x90::XKeys::defaults(3) });
         for (key, v) in &c.vals {
             let own = OWN.contains(&key.as_str());
@@ -556,6 +556,8 @@ impl PsLive {
         if slot_end { self.sr1.us_slot.add(us as f32); } else { self.sr1.us_tx.add(us as f32); }
         // dip93 BOTH: LAST: this tx's new decisions, the looks of our slot and the next (one branch while the part does not run)
         if self.sr1.b.core.is_some() { self.b93_exec(launch_of, reactive_open); }
+        // dip98: the flags of the open T2 / RE-ARM windows, behind BOTH's looks (one branch without its keys)
+        if self.bh90.fs98.eff.0 != M3::Off { self.fs98_exec(); }
     }
     fn sr1_defer_retry(&mut self, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
         let list = std::mem::take(&mut self.sr1.defer);

@@ -365,6 +365,8 @@ pub(super) struct Ix63<'a> {
     pub lim: Option<(u64, f64, u64)>,
     pub ab46: u32, pub leak43: Option<&'static str>, pub bdv: Option<psbd::BdV>, pub rfv: Option<psrfleet47::RfV>, pub rgv: Option<psrival49::RgV>, pub rv7: Option<ps62i::Rv7>,
     pub lead61: bool, pub p61_i: u32,
+    /// dip98: the try's flags and size (None: no key of that part, another kind of window)
+    pub f98: Option<super::ps98_fsz::T98>,
 }
 
 /// a not-sent reason into the window kind's own counts (as the sender's skp: MH1 / BT their own, the rest Shared's)
@@ -567,6 +569,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         let mut a = Att { sp: Some(st.clone()), w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: x.client.to_string(), slot, deadline, lim, min_out,
             p_sign: w.vsol as f64 / w.vtok.max(1) as f64, sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa: None, bd: x.bdv, x46,
             rf: x.rfv, rg: x.rgv, rv7: x.rv7 };
+        // dip98 (as the base path's): the try's flags and size, before the try itself
+        if let Some(t) = &x.f98 { let _ = sh.f47.fs98.tx.send(*t); }
         if !sc.cfg.dry {
             let _ = atx.send(a.clone());
             a.wst = if sc.cfg.b43.single_token { ps43_b::send_one_prepaid(r, &raw, tag, &sc.handle, body, req) } else { send_one(r, &raw, tag, &sc.handle, body, req) };
@@ -611,6 +615,7 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if sh.f47.gate.on.load(Ordering::Relaxed) { super::ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
         // dip91 (as the base path's): the try's record verdict
         if sh.f47.rec.on.load(Ordering::Relaxed) { super::ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+        if let Some(t) = &x.f98 { rec["fsz"] = t.json(); }
         // dip93 (as the base path's): SEER's try: its slot's numbers
         if w.rearm && rec["kind"] == super::ps90_x::KINDS[super::ps90_x::SR1] { super::ps93_both::att_rec(&sh.f47.both, &mut rec, w.id, slot); }
         st.put(&mut rec);

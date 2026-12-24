@@ -575,6 +575,8 @@ impl PsLive {
         let fab = self.fab_assign(id);
         // dip91 (one branch with every rec key absent): the RECORD rules know the window before the sender can see it
         if self.bh90.rec.on { self.rec91_reg(id, true, mint, dump.tr.s, dump.tr.vsol, (pos.0, vsol), None, super::ps91_rec::ra_hist(r5.as_ref())); }
+        // dip98 (one branch without its keys): so does SIZE BY FLAGS
+        if self.bh90.fs98.used { self.fs98_reg(id, true, mint); }
         self.sh.wins.lock().unwrap().push(SWin { id, mint, launch, st_ns, stop_ns: u64::MAX, en_slot, vsol, vtok, fr, pos, pace: pl::Pace::with_front(st_ns, k, slot_ns, self.cfg.d51.front_for(true)), n: 0, done: false,
             spend, rearm: true, ob6, grd: grd_set(&self.det, self.cfg.ann, &mint, &self.user, dump.tr.s), fpg: fpg.clone(), fab, blk: self.bl_send_hit(&mint), bd: self.bd_snap(&mint), g43: self.g43_set(&mint), p46: None, rfl: self.rf47_snap(&mint), rg: Default::default(), pd7: None, mh1: None, bt: None, wf1: None });
         self.armed.insert(mint, id);

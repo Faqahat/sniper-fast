@@ -241,7 +241,7 @@ async fn dip63_profile_copies_all_distinct() {
     // the slot's three intents (the sender's pace would space them ~133 ms apart: nothing in the tx depends on when)
     for _ in 0..3 {
         let x = Ix63 { w: &w, slot: SLOT, now: arbx::fast::mono_ns(), t0: now, leader: "L", client: "AgaveBam", lim: None, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None,
-            lead61: false, p61_i: 0 };
+            lead61: false, p61_i: 0, f98: None };
         send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
     }
     *BLOCKHASH_CACHE.lock().unwrap() = None;
@@ -309,7 +309,7 @@ async fn dip63_lean_window_v3_tries_take_the_run_cu_limit() {
     for (st, slot) in [(LEAN_WAIT, SLOT), (LEAN_OFF, SLOT + 1), (LEAN_ON, SLOT + 2)] {
         cell.st.store(st, Ordering::Release);
         let x = Ix63 { w: &w, slot, now: arbx::fast::mono_ns(), t0: now, leader: "L", client: "AgaveBam", lim: None, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None,
-            lead61: false, p61_i: 0 };
+            lead61: false, p61_i: 0, f98: None };
         send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
         rx_recs(&orx, &mut recs);
     }

@@ -373,6 +373,8 @@ impl PsLive {
         if let Some(c) = self.bh90.rec.ctl.as_mut() { c.2 = Instant::now(); }
         if force || mt != mt0 {
             if let Some(c) = self.bh90.rec.ctl.as_mut() { c.1 = mt; }
+            // dip98: the size keys of the same edit first ("flag_size" live switches "rec_size_mult" off before it is read here)
+            self.fs98_ctl_now();
             let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}"), Err(e) => Err(e.to_string()) };
             self.rec91_apply(got, &path);
         }
@@ -440,7 +442,9 @@ impl PsLive {
         self.rec91_list_check();
     }
     /// what is in force now: the file's keys, less the first-read holds, the budget, what the run cannot do, and the list's state
-    fn rec91_effect(&mut self, path: &str) {
+    pub(super) fn rec91_effect(&mut self, path: &str) {
+        // dip98: "flag_size" asked live: no "rec_size_mult" (the two are never multiplied)
+        let no_mult = self.fs98_no_mult();
         let was = self.bh90.rec.eff.clone();
         let was_tap = self.bh90.rec.tap;
         let wh_can = self.cfg.wh_on() && self.cfg.wh_learn;
@@ -450,6 +454,7 @@ impl PsLive {
         for h in &g.held_keys { match *h { K_WHM => log(&mut e.wh_mode), K_GATE => log(&mut e.gate), K_NOB => log(&mut e.nob), K_REL => log(&mut e.rel), _ => e.mult = 1.0 } }
         if g.budget.is_some() { log(&mut e.rel); }
         if !wh_can { log(&mut e.wh_mode); }
+        if no_mult { e.mult = 1.0; }
         g.eff = e.clone();
         let on = e.on() || g.need_w;
         let tap = on || g.need;

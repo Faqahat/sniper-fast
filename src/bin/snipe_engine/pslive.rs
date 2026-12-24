@@ -490,6 +490,9 @@ pub mod ps94_fdsell;
 /// dip95 THE POOL ARM (pp1, P32): PumpSwap pools on its own feed and core threads ("pp1" absent or off = nothing); src/pool.rs is the pure part
 #[path = "ps95_pp1.rs"]
 pub mod ps95_pp1;
+/// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
+#[path = "ps98_fsz.rs"]
+pub mod ps98_fsz;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -1970,6 +1973,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // this slot, from what is known now (atomics the main loop keeps; no wait), and the try's spend ("rec_size_mult")
             let mut v91 = if sh.f47.rec.on.load(Ordering::Relaxed) && w.p46.is_none() { ps91_rec::judge(&sh, &w, slot, t0) } else { None };
             if let Some(j) = &v91 { w.spend = j.spend; }
+            // dip98 (one relaxed load without "flag_size"; None: not a T2 / RE-ARM window it knows): the flags of this slot, and with "live" the spend
+            // they give (never below the line above; atomics only)
+            let f98 = if sh.f47.fs98.on() && w.p46.is_none() { sh.f47.fs98.judge(w.id, w.n, slot, w.rearm, w.spend, ps98_fsz::room) } else { None };
+            if let Some(t) = &f98 { w.spend = t.used; }
             let w = w;
             // dip63 part 3: a live PF1 window's values (None for every other window: one relaxed load while PF1 has none)
             let p1 = sh.pf1.get(w.id).map(|p| m1t.map_or(p, |t| ps63_pf1::P1W { lo: p.lo, drop: t.drop }));
@@ -2134,7 +2141,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if sc.cfg.b43.skip_client(&client) { skp(&sh, probe, "skip_client"); continue; }
             // dip63: a profile window's intent: its copies (own lanes, prices, rate, shape); a probe (and every other window) goes on below
             if probe.is_none() && act63 && s63.is_prof(w.id) {
-                let x = pssend63::Ix63 { w: &w, slot, now, t0, leader: &leader, client: &client, lim: lim52.or(lim55).or(lim57).or(lim62).or(lim63), ab46, leak43, bdv, rfv, rgv, rv7, lead61, p61_i: p61.i(w.id) };
+                let x = pssend63::Ix63 { w: &w, slot, now, t0, leader: &leader, client: &client, lim: lim52.or(lim55).or(lim57).or(lim62).or(lim63), ab46, leak43, bdv, rfv, rgv, rv7, lead61, p61_i: p61.i(w.id), f98 };
                 pssend63::send_intent(&sh, &sc, &mut s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
                 continue;
             }
@@ -2302,6 +2309,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
             // dip94: a planned try's too; and the try's part of the plan BEFORE the try itself is registered (nothing with the plan off)
             if let Some(t) = &p94 { let _ = sh.f47.sp1.tx.send(t.t); }
+            // dip98: the try's flags and size likewise (nothing without its keys)
+            if let Some(t) = f98.as_ref().filter(|_| probe.is_none()) { let _ = sh.f47.fs98.tx.send(*t); }
             if tier.is_some_and(|t| t.on) || over61 || p94.as_ref().is_some_and(|t| t.price.is_some() || t.t.x.cu > 0) { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
             if !sc.cfg.dry {
                 let _ = atx.send(a.clone());
@@ -2389,6 +2398,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
             // dip91 (one relaxed load with every rec key absent; the try is already with its lane): its record verdict ("rec")
             if probe.is_none() && sh.f47.rec.on.load(Ordering::Relaxed) { ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+            // dip98: its flags and size (nothing without its keys)
+            if let Some(t) = f98.as_ref().filter(|_| probe.is_none()) { rec["fsz"] = t.json(); }
             // dip93: SEER's try: its slot's score and record numbers
             if x90.is_some() { ps93_both::att_rec(&sh.f47.both, &mut rec, w.id, slot); }
             // dip94 (the try is already with its lane): its part of the SEND PLAN ("sp1"), and once per covered slot what the plan sends there
@@ -3782,6 +3793,7 @@ impl PsLive {
         p.b93_start();
         p.sp1_start();
         p.fd94_start();
+        p.fs98_start();
         p.pp1_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
@@ -3841,6 +3853,8 @@ impl PsLive {
         if self.bh90.rec.on { self.rec91_rec(&mut v); }
         // dip94 (one branch without its keys): a fill / exit of a window the SEND PLAN's part knows says how its filling try was sent ("sp1")
         if self.bh90.sp1.used { self.sp1_rec(&mut v); }
+        // dip98 (one branch without its keys): a T2 / RA fill / exit says its try's flags and size; the fill's trades are followed from here
+        if self.bh90.fs98.used { self.fs98_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -3867,6 +3881,8 @@ impl PsLive {
         while let Ok(a) = self.arx.try_recv() {
             // dip94: the try's note was sent before the try (one branch without the SEND PLAN's keys)
             if self.bh90.sp1.used { self.sp1_drain(); }
+            // dip98: the same for its flags and size
+            if self.bh90.fs98.used { self.fs98_drain(); }
             // dip63: a lean window's setup tx (not a try: its own book; nothing while every arm is on base)
             if a.sp.as_ref().is_some_and(|s| s.setup) { self.setup_reg63(a); continue; }
             // dip46: a probe goes to its own book (none of the real tries' counts, quiet slots, accounting); a real try's A/B bypasses tag its window
@@ -3896,6 +3912,8 @@ impl PsLive {
             if self.x90.any && self.x90_att(a.w) { self.b93_att(a.w, a.slot); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(a.w) { rm.st.sent += 1; } }
             // dip91 "rec_size_mult": a T2 / re-arm try with a bigger spend (one branch with every rec key absent)
             if self.bh90.rec.on { self.rec91_att(&a); }
+            // dip98: a try enlarged by its flags likewise (one branch without its keys)
+            if self.bh90.fs98.used { self.fs98_att(&a); }
             // dip69: an SCH try's own count (nothing for any other window)
             self.sch69_att(&a);
             // dip71: an LC try's own count (nothing for any other window)
@@ -4092,6 +4110,8 @@ impl PsLive {
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }
         // dip94 (one branch without its keys): the fee under the try's group and price step; a planned try's extra into "sp1_fee_cap"
         if self.bh90.sp1.used { self.sp1_failed(att.w, att.n, fee); }
+        // dip98 (one branch without its keys): the fee under the try's flags
+        if self.bh90.fs98.used { self.fs98_failed(att.w, att.n, fee); }
         self.resolve(&att, &res);
         self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
         // dip24: the rolling 24 h budget (pauses the sender, never stops the stream)
@@ -4192,6 +4212,7 @@ impl PsLive {
         if self.armed.get(&w.mint) == Some(&id) { self.armed.remove(&w.mint); }
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
         if self.bh90.rec.on { self.rec91_end(id); }
+        if self.bh90.fs98.used { self.fs98_end(id); }
         // dip26: a re-arm window's end goes to the re-arm's own counters and its record says so (T2 windows: dip25's)
         let re = self.rm.as_mut().and_then(|rm| rm.end(id, why));
         // dip52: a PRE-DL7 window's end goes to its own counters too (None without the flag / for every other window)
@@ -4278,6 +4299,8 @@ impl PsLive {
         if self.bh90.rec.tap { self.rec91_exec(x, &launch_of, reactive_open); }
         // dip94 (one branch without the SEND PLAN's keys): this tx's place, for the places its slot has
         if self.bh90.sp1.used { self.sp1_seen(a.slot, x.index as u32); }
+        // dip98 (one branch without its keys): the same for its followed fills; those that are over get their records
+        if self.bh90.fs98.used { self.fs98_seen(a.slot, x.index as u32); }
         // dip69 SCH: its clock (the candidates due are judged at the end of their slot a - 1; nothing with it off)
         if self.sch69.on() { self.sch69_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip71 LEADCOPY: its clock (the would-windows' last slots, the finished windows' paper; nothing with it off)
@@ -4321,6 +4344,8 @@ impl PsLive {
         for (j, e) in x.trades.iter().enumerate() {
             let t = pl::Trade { mint: e.mint, s: a.slot, i: x.index as u32, j: j as i32, sig: a.tx.sig, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok,
                 fbps: e.fbps, cbps: e.cbps, t_rx: a.t_rx };
+            // dip98 (one branch without its keys): the last slots' trades, the followed fills' ones
+            if self.bh90.fs98.used { self.fs98_trade(&t); }
             // dip63 part 3: PF1's paper tapes and the creator's first sell (one branch while PF1 follows no token)
             self.pf1_trade(a.slot, x.index as u32, e);
             // dip75 E5F (log only; one branch while "e5f" is off): the mint's newest curve state; a shadow window's tape and verdicts
@@ -4870,6 +4895,8 @@ impl PsLive {
         let sw = match &rel91 { Some(r) => SWin { vsol: r.2 .0, vtok: r.2 .1, fr: r.2 .2, pos: r.2 .3, ..sw }, None => sw };
         // dip91 (one branch with every rec key absent): the RECORD rules know the window before the sender can see it
         if self.bh90.rec.on && wide.is_none() { self.rec91_reg(id, false, t.mint, t.s, t.vsol, (t.s, t.vsol), whg.map(|g| g.1.n), true); }
+        // dip98 (one branch without its keys): so does SIZE BY FLAGS
+        if self.bh90.fs98.used && wide.is_none() { self.fs98_reg(id, false, t.mint); }
         // dip49b: a failed dev-age lookup: one more at the trigger; its error text for the window's summary (nothing with the gate off)
         if wide.is_none() { if let Some(r) = self.rg49.as_mut() { r.trigger(&t.mint); if let Some(e) = r.err_of(&t.mint) { psrival49::Rg49::note_err(&self.sh.rg, id, e); } } }
         self.sh.wins.lock().unwrap().push(sw);
@@ -5739,6 +5766,8 @@ impl PsLive {
                 let r91 = if self.bh90.rec.on { self.rec91_done(w) } else { None };
                 // dip94 (only once a key of the SEND PLAN was there): how the filling try was sent
                 let r94 = if self.bh90.sp1.used { self.sp1_done(w) } else { None };
+                // dip98 (only once a key of SIZE BY FLAGS was there): the filling try's flags and size
+                let r98 = if self.bh90.fs98.used { self.fs98_done(w) } else { None };
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut bs = Vec::with_capacity(buys.len());
@@ -5758,6 +5787,7 @@ impl PsLive {
                     if let Some(d) = &g90 { d.put(&mut rec, &sh.f47.gate, pnl); }
                     if let Some(d) = &r91 { ps91_rec::realized(d, &mut rec, &sh.f47.rec, pnl); }
                     if let Some(d) = &r94 { ps94_sp1::realized(d, &mut rec, &sh.f47.sp1, pnl); }
+                    if let Some(d) = &r98 { ps98_fsz::realized(d, &mut rec, &sh.f47.fs98, pnl); }
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
@@ -5882,6 +5912,8 @@ impl PsLive {
         if self.bh90.ctl.is_some() { self.bh90_ctl_check(false); }
         // dip90 part 3 GATE TAP: its control keys / a drain without executed txs / its status (nothing without a control file and with the tap off)
         if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
+        // dip98 SIZE BY FLAGS: its keys / results / stops / status (nothing without a control file); before dip91's, whose size it replaces
+        if self.bh90.fs98.ctl.is_some() || self.bh90.fs98.used { self.fs98_tick(); }
         // dip91: the RECORD rules' keys / list / a drain / the release's budget / its status (nothing without a control file and with them off)
         if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
         // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
@@ -6680,6 +6712,7 @@ impl PsLive {
         if let Some(j) = self.sp1_finish() { fin["dip94_sp1"] = j; }
         if let Some(j) = self.fd94_finish() { fin["dip94_fd_sell"] = j; }
         if let Some(j) = self.pp1_finish() { fin["dip95_pool"] = j; }
+        if let Some(j) = self.fs98_finish() { fin["dip98_flag_size"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6950,6 +6983,7 @@ impl PsLive {
         p.b93_start();
         p.sp1_start();
         p.fd94_start();
+        p.fs98_start();
         p.pp1_start();
         p.sch69_start();
         p.lc71_start();

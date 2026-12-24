@@ -100,6 +100,7 @@ pub mod both;
 // part is ps94_sp1.rs
 pub mod jitotip;
 pub mod sendplan;
+pub mod flagsize;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)

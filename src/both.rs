@@ -101,6 +101,8 @@ impl Core {
     pub fn used(&self, m: &Pk) -> u32 { self.t.get(m).map_or(0, |t| t.used) }
     /// the token's record-on slots so far
     pub fn rec_slots(&self, m: &Pk) -> u32 { self.t.get(m).map_or(0, |t| t.n) }
+    /// dip98: the same, counted up to slot `l` (the next slot's look may have counted one more)
+    pub fn rec_slots_at(&self, m: &Pk, l: u64) -> u32 { self.t.get(m).map_or(0, |t| t.n.saturating_sub((t.rl > l) as u32)) }
 
     /// SEER decided on traded slot `s` of `m` (NaN: no score = OFF). The same slot again (a tx that came late): the newer word counts
     pub fn decide(&mut self, m: &Pk, s: u64, score: f64, on: bool) {

@@ -168,7 +168,7 @@ impl Drv {
         let mut global = send::TokenBucket::new(1_000.0, 250);
         let (mut body, mut req, mut warned) = (Vec::new(), Vec::new(), FxHashMap::default());
         let lim = self.p.sh.pf1.get(w.id).and_then(|p| att_limit(w, p.drop));
-        let x = s63m::Ix63 { w, slot, now: arbx::fast::mono_ns(), t0: 0, leader: "L", client: "AgaveBam", lim, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None, lead61: false, p61_i: 0 };
+        let x = s63m::Ix63 { w, slot, now: arbx::fast::mono_ns(), t0: 0, leader: "L", client: "AgaveBam", lim, ab46: 0, leak43: None, bdv: None, rfv: None, rgv: None, rv7: None, lead61: false, p61_i: 0, f98: None };
         s63m::send_intent(&self.p.sh, &self.sc, &mut self.s63, &mut global, &out, &atx, x, &mut body, &mut req, &mut warned);
     }
     fn setup(&mut self, w: &SWin, slot: u64) {

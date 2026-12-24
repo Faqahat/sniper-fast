@@ -230,7 +230,7 @@ pub struct Bo {
     pub p: Params, pub single: bool, pub max_age_h: f64, pub kill: Kill,
     pub core: Option<Core>,
     /// (SEER's clock, our slot clock) at the last look
-    clock: (u64, u64), toks: Vec<Pk>, dbuf: Vec<sr::Dec>, ends: Vec<(Pk, Run)>, last_retire: u64, last_status: Option<Instant>,
+    pub(super) clock: (u64, u64), toks: Vec<Pk>, dbuf: Vec<sr::Dec>, ends: Vec<(Pk, Run)>, last_retire: u64, last_status: Option<Instant>,
     /// run -> its live window; a live window's used slots; its class (its first slot's, then its filling try's)
     lw: FxHashMap<u64, u64>, ws: FxHashMap<u64, Vec<No>>, wq: VecDeque<u64>, wcls: FxHashMap<u64, Cls>, ld: BTreeMap<u64, Ld>,
     /// the model in use: its date; why live acts as log (None: nothing); what was said last
