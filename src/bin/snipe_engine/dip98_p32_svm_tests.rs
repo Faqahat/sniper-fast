@@ -481,3 +481,48 @@ fn dip98_p32_real_trades() {
     println!("{n:?}");
     assert!(n["24 Dec sell"] >= 3 && n["24 Dec buy_exact_quote_in"] >= 3, "{n:?}");
 }
+
+/// who our transactions pay the protocol's fee to: the built-in list's pick, as before, while the pool's trades pay someone on it; the one the
+/// newest trade paid when he is not on it (buys and sales); a v2 trade, which names nobody, changes nothing
+#[test]
+fn dip98_p32_pays_whom_the_chain_pays() {
+    let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    super::dip95_live_tests::globals();
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let c = ctl_parse(format!("{{\"pp1\": \"live\", {}}}", super::dip95_live_tests::LANES).as_bytes(), &Keys::default(), SOL).unwrap();
+    let sh = Arc::new(LSh::default());
+    sh.live.store(true, Ordering::SeqCst);
+    let mut l = Lv::new(c.k, pubk(ME), Arc::new(key(ME)), Arc::new(rpc::Rpc::new("http://127.0.0.1:9".into())), tx, sh, Wire::Test(super::dip95_live_tests::paths(), Vec::new()), true);
+    let (pool, mint, st) = ([0xAA; 32], [0xBB; 32], PoolSt { base: 206_900_000_000_000, quote: 85_000_000_000, vq: 17_560_000_000, lp: 20, proto: 5, cr: 100 });
+    let rc = gd::Recipients::default();
+    let (mine, other) = (rc.protocol[0xAA % rc.protocol.len()], [0x77u8; 32]);
+    let id = |fee_to: Pk| PoolId { pool, mint, coin_creator: [9; 32], base_prog: *arbx::pda::TOKEN_2022, fee_to };
+    let paid = |l: &Lv| -> (Pk, Pk) {
+        let Wire::Test(_, v) = &l.wire else { unreachable!() };
+        let w = arbx::tx::parse_wire(&v.last().unwrap().1).unwrap().0;
+        let x = w.ixs.iter().find(|x| w.keys[x.program as usize] == *gd::PUMPSWAP).unwrap();
+        (w.keys[x.accounts[9] as usize], w.keys[x.accounts[10] as usize])
+    };
+    let ata = |k: &Pk| arbx::pda::ata(k, &gd::WSOL, &arbx::pda::TOKEN_PROGRAM);
+    let mut slot = S0;
+    let mut buy = |l: &mut Lv, first: Pk, then: Pk| { slot += 1; l.on_msg(LIn::On { id: id(first), slot, st, cw: 1, new: true }, at(slot, 0)); l.on_msg(LIn::St { pool, st, coin_creator: [9; 32], fee_to: then }, at(slot, 0)); l.step(at(slot, 1), slot); paid(l) };
+    let zero = [0u8; 32];
+    assert_eq!(buy(&mut l, zero, zero), (mine, ata(&mine)), "none seen: the built-in pick");
+    assert_eq!(buy(&mut l, rc.protocol[1], rc.protocol[5]), (mine, ata(&mine)), "all of them on the list: the pick stays");
+    assert_eq!(buy(&mut l, rc.protocol[1], other), (other, ata(&other)), "the newest trade paid a new one");
+    assert_eq!(buy(&mut l, other, zero), (other, ata(&other)), "a v2 trade names none");
+    // the sale names him too
+    let sig: [u8; 64] = { let Wire::Test(_, v) = &l.wire else { unreachable!() }; v.last().unwrap().1[1..65].try_into().unwrap() };
+    let (e, _) = arbx::pool::synth::buy(&pool, &pubk(ME), 483_950_617, 0, &st);
+    l.on_msg(LIn::Own(Box::new(PTx { slot, idx: 5, t: at(slot, 2), sig, signer: pubk(ME), ok: true, err: None, err_ix: None, fee: 9_500, evs: vec![(0, e)], keys: vec![], tmints: vec![] })), at(slot, 2));
+    let real0 = ACCT.realized.load(Ordering::SeqCst);
+    l.sh.stop.store(true, Ordering::SeqCst); l.step(at(slot, 4), slot);
+    assert!({ let Wire::Test(_, v) = &l.wire else { unreachable!() }; is_sell(&v.last().unwrap().1) });
+    assert_eq!(paid(&l), (other, ata(&other)));
+    // back on the list: the pick again
+    let p = l.pools.get_mut(&pool).unwrap(); p.pays(&rc, rc.protocol[2]);
+    assert_eq!(p.rc(&rc), rc);
+    drop(l);
+    ACCT.realized.store(real0, Ordering::SeqCst);
+}
