@@ -184,6 +184,9 @@ pub struct W91 { pub id: u64, pub mint: Pk, pub wi: WinIn, /// curve SOL right a
     /// the slot judged last (its rec_slot record is written once), the tries
     last: AtomicU64, bd_last: AtomicU64, tries: Mutex<Vec<T91>> }
 impl W91 {
+    /// dip94's tests: a window as rec91_reg registers it
+    #[cfg(test)]
+    pub fn test(id: u64, mint: Pk, wi: WinIn, v0: u64, cells: Arc<Cells>, vh: VHist) -> Arc<W91> { Arc::new(W91 { id, mint, wi, v0, held: 0, cells, vh: Mutex::new(vh), last: AtomicU64::new(0), bd_last: AtomicU64::new(0), tries: Mutex::new(Vec::new()) }) }
     pub fn try_of(&self, n: u32) -> Option<T91> { self.tries.lock().unwrap_or_else(|e| e.into_inner()).iter().rev().find(|t| t.n == n).copied() }
 }
 
@@ -216,11 +219,13 @@ impl RecSh {
     #[inline]
     pub fn open(&self, now_ns: u64) -> bool { let l = self.last_ns.load(Ordering::Relaxed); !self.list_ok.load(Ordering::Relaxed) || l == 0 || now_ns.saturating_sub(l) > STALE_NS }
     pub fn rules(&self) -> Rules { Rules { ra_slots: self.slots.load(Ordering::Relaxed), nob_x: f(&self.nob_x), rel_min: f(&self.rel_min) } }
-    pub fn set(&self, k: &Keys, cap: u64) {
+    pub fn set(&self, k: &Keys, cap: u64) { self.set_on(k, cap, k.on()); }
+    /// dip94: `on` = a rule of this part, or the SEND PLAN, which needs the windows' registration and the slots' verdicts
+    pub fn set_on(&self, k: &Keys, cap: u64, on: bool) {
         self.slots.store(k.slots, Ordering::Relaxed); self.nob_x.store(k.nob_x.to_bits(), Ordering::Relaxed); self.rel_min.store(k.rel_min.to_bits(), Ordering::Relaxed);
         self.mult.store(k.mult.to_bits(), Ordering::Relaxed); self.mult_min.store(k.mult_min.to_bits(), Ordering::Relaxed); self.cap.store(cap, Ordering::Relaxed);
         self.gate.store(m3_u(k.gate), Ordering::Relaxed); self.nob.store(m3_u(k.nob), Ordering::Relaxed); self.rel.store(m3_u(k.rel), Ordering::Relaxed);
-        self.on.store(k.on(), Ordering::Release);
+        self.on.store(on, Ordering::Release);
     }
 }
 
@@ -336,6 +341,8 @@ pub struct Rec91 {
     pub used: bool, /// a rule of this part runs
     pub on: bool, /// the tap, the list and the book run (a rule, or dip92's RECON needs them)
     pub tap: bool, pub need: bool,
+    /// dip94: the SEND PLAN runs: the windows are registered and their slots judged too (as with every rule at "log")
+    pub need_w: bool,
     pub book: Option<Book>, pub rx: Option<crossbeam_channel::Receiver<RecTx>>,
     known: FxHashSet<u64>,
     pub list: Option<Arc<List>>, list_path: Option<String>, list_mt: Option<std::time::SystemTime>, list_at: Option<Instant>, pub(super) loading: bool, load_rx: Arc<Mutex<Option<Loaded>>>,
@@ -444,11 +451,11 @@ impl PsLive {
         if g.budget.is_some() { log(&mut e.rel); }
         if !wh_can { log(&mut e.wh_mode); }
         g.eff = e.clone();
-        let on = e.on();
+        let on = e.on() || g.need_w;
         let tap = on || g.need;
         g.tap = tap;
         g.on = on;
-        self.sh.f47.rec.set(&e, self.cfg.size_cap);
+        self.sh.f47.rec.set_on(&e, self.cfg.size_cap, on);
         if tap && !was_tap {
             let g = &mut self.bh90.rec;
             g.on_at = Some(Instant::now()); g.feed0 = feed_n(); g.status_at = Some(Instant::now());
@@ -488,6 +495,14 @@ impl PsLive {
             self.bh90.rec.used = true;
             self.rec91_ctl_check(true);
         }
+        self.rec91_effect(path);
+        self.rec91_list_check();
+    }
+    /// dip94: the SEND PLAN needs the windows' registration and the slots' verdicts (or no longer), on top of the tap, the list and the book
+    pub(super) fn rec91_need_w(&mut self, need: bool, path: &str) {
+        if self.bh90.rec.need_w == need { return; }
+        self.bh90.rec.need_w = need;
+        if need { self.bh90.rec.used = true; self.rec91_ctl_check(true); }
         self.rec91_effect(path);
         self.rec91_list_check();
     }
@@ -578,7 +593,7 @@ impl PsLive {
             if (old == "no list") == (b == "no list") { self.bh90.rec.fallback = bad; return; }
         } else if bad.is_none() && self.bh90.rec.fallback.is_none() { return; }
         let e = &self.bh90.rec.eff;
-        let live: Vec<&str> = [(K_GATE, e.gate == M3::Live), (K_REL, e.rel == M3::Live), (K_MULT, e.mult > 1.0), ("rec1", self.x90.arms[super::ps90_x::REC1].mode == M3::Live)].iter().filter(|x| x.1).map(|x| x.0).collect();
+        let live: Vec<&str> = [(K_GATE, e.gate == M3::Live), (K_REL, e.rel == M3::Live), (K_MULT, e.mult > 1.0), ("rec1", self.x90.arms[super::ps90_x::REC1].mode == M3::Live), (super::ps94_sp1::K_MODE, self.sp1_needs_list())].iter().filter(|x| x.1).map(|x| x.0).collect();
         let t = arbx::feeds::clock::now_ns();
         match &bad {
             Some(w) => {

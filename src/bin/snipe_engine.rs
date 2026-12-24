@@ -5544,6 +5544,21 @@ impl std::fmt::Debug for Sell73 {
     }
 }
 
+/// dip94 "fd_sell_tip" (pslive ps94_fdsell.rs; None everywhere else = dip92's sell byte for byte): THIS SEND carries the tip of one lane
+/// (`lanes`: the first of them that is in the send's fan) or of none (`lanes` empty). The other tipped lanes are left out of the send: they
+/// refuse a transaction that does not pay them. Untipped lanes (the sell path) stay. The first send of a sell loop only: a retry is dip92's
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fd94 { pub lanes: Vec<String> }
+/// a lane that wants a tip in the transaction
+fn tipped94(p: &send::Path) -> bool { p.tip_lamports_cfg() > 0 || p.kind.min_tip() > 0 }
+/// dip94 (pure): the fan of a one-tip / no-tip send -> (the fan, the lanes left out). None: it cannot be built (no lane without a tip for
+/// "none"; none of `lanes` in the fan now): the send stays dip92's
+pub fn fd94_fan(fan: &[Arc<send::Path>], f: &Fd94) -> Option<(Vec<Arc<send::Path>>, Vec<String>)> {
+    let keep = if f.lanes.is_empty() { None } else { Some(f.lanes.iter().find(|n| fan.iter().any(|p| p.name == **n && tipped94(p)))?) };
+    let (v, left): (Vec<_>, Vec<_>) = fan.iter().cloned().partition(|p| !tipped94(p) || Some(&p.name) == keep);
+    (!v.is_empty()).then(|| (v, left.into_iter().map(|p| p.name.clone()).collect()))
+}
+
 /// dip43 B3: a sell loop's "done" answer (pure: unit-tested): the context slot of a CONFIRMED read showing the account closed or holding at
 /// most `keep` tokens. keep 0 = Tok::zero_at (dip42)
 fn sell_done_at(t: Tok, keep: u64) -> Option<u64> {
@@ -5574,6 +5589,13 @@ async fn sell_until_zero_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Ar
 #[allow(clippy::too_many_arguments)]
 async fn sell_until_zero_t73(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, launch: &Launch, ata: &Pk, known: Option<u64>, guess: u64, land_slot: u64, opts: SellOpts,
                            x: Option<SellX>, low: Option<u64>, s73: Option<Arc<Sell73>>) -> SellOut {
+    sell_until_zero_t94(key, user, rpc, path, launch, ata, known, guess, land_slot, opts, x, low, s73, None).await
+}
+
+/// dip94: `sell_until_zero_t73` whose FIRST send carries one lane's tip or none (`fd` None: sell_until_zero_t73 byte for byte)
+#[allow(clippy::too_many_arguments)]
+async fn sell_until_zero_t94(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, launch: &Launch, ata: &Pk, known: Option<u64>, guess: u64, land_slot: u64, opts: SellOpts,
+                           x: Option<SellX>, low: Option<u64>, s73: Option<Arc<Sell73>>, fd: Option<Fd94>) -> SellOut {
     let mut cu = sell_cu_limit();
     // dip43 B4: an exit's own CU price (cheap timer sells, lot 2); None: the run's sell price
     // dip73: a sell profile's CU price first (None: as dip72)
@@ -5633,7 +5655,7 @@ async fn sell_until_zero_t73(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &
             else { vec![build::cu_limit_ix(cu), build::cu_price_ix(price), snipe_build::sell_ix(user, launch, qty.0, 0)] };
         out.attempts += 1;
         let watch = if qty.1 { Watch::SellAta(*ata, qty.0 + keep, need_slot) } else { Watch::None };
-        match send_sell_t73(key, user, rpc, path, fb, &ixs, wait, watch, low.filter(|_| out.attempts == 1), s73.as_deref()).await {
+        match send_sell_t94(key, user, rpc, path, fb, &ixs, wait, watch, low.filter(|_| out.attempts == 1), s73.as_deref(), fd.as_ref().filter(|_| out.attempts == 1)).await {
             Ok(l) => {
                 eprintln!("  SELL{}{} #{} qty={}{} cu_limit={cu} sig={} {} via={}{}", if opts.bg { "[bg]" } else { "" }, match x.map_or(0, |x| x.lot) { 0 => String::new(), l => format!("[lot {l}]") }, out.attempts, qty.0,
                     if !qty.1 { " (guess, no close)" } else if opts.keep_ata { " (pre-send: the token account kept open)" } else { "" }, l.sig,
@@ -5748,7 +5770,9 @@ pub fn sell_tip_check(low: u64, lanes: &[(String, arbx::config::SendKind, Option
 /// a built and signed sell, ready for the send paths
 struct SellTx { raw: Vec<u8>, sig: String, sig_bytes: [u8; 64], fan: Vec<Arc<send::Path>>, meta: lat::Meta, last_valid: u64, send_slot: u64,
     /// dip73: a sell profile's lanes left out of this send (its rate budget full now / the tx-size rule); empty without a profile
-    x_left: Vec<String> }
+    x_left: Vec<String>,
+    /// dip94: the tipped lanes a one-tip / no-tip send left out (None: every other send)
+    fd_left: Option<Vec<String>> }
 
 /// M4-1 (owner): the WHOLE pre-send work of a sell, with NO RPC (there is no Rpc argument): the blockhash from the cache
 /// (refreshed in the background every ~400 ms from both RPCs), build + sign, the fan-out (sell path [+ --sell-fanout] + fallback path).
@@ -5760,11 +5784,11 @@ fn sell_presend(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&
 fn sell_presend_t(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>) -> std::result::Result<SellTx, Option<anyhow::Error>> {
     sell_presend_fan_t(key, user, path, SELL_FANOUT.get().map(|v| &v[..]).unwrap_or(&[]), fb, ixs, max_age, low)
 }
-/// dip73: `sell_presend_t` with a sell profile (None: sell_presend_t exactly)
+/// dip73: `sell_presend_t` with a sell profile (None: sell_presend_t exactly); dip94: and with `fd` (None: dip73's)
 #[allow(clippy::too_many_arguments)]
-fn sell_presend_t73(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>, s73: Option<&Sell73>)
+fn sell_presend_t94(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>, s73: Option<&Sell73>, fd: Option<&Fd94>)
     -> std::result::Result<SellTx, Option<anyhow::Error>> {
-    sell_presend_fan_t73(key, user, path, SELL_FANOUT.get().map(|v| &v[..]).unwrap_or(&[]), fb, ixs, max_age, low, s73)
+    sell_presend_fan_t94(key, user, path, SELL_FANOUT.get().map(|v| &v[..]).unwrap_or(&[]), fb, ixs, max_age, low, s73, fd)
 }
 
 /// `sell_presend` with the --sell-fanout paths given (unit-tested): the sell path first, then each fan-out path once when its rate
@@ -5787,18 +5811,29 @@ fn sell_presend_fan_t(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout
 #[allow(clippy::too_many_arguments)]
 fn sell_presend_fan_t73(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout: &[Arc<send::Path>], fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>,
                         s73: Option<&Sell73>) -> std::result::Result<SellTx, Option<anyhow::Error>> {
+    sell_presend_fan_t94(key, user, path, fanout, fb, ixs, max_age, low, s73, None)
+}
+/// dip94: `sell_presend_fan_t73` with one lane's tip or none (`fd` None: sell_presend_fan_t73 exactly). The fan is built as before (the profile's
+/// lanes, their budgets), then the other tipped lanes leave it: the transaction has one tip transfer (or none), no CU limit raise
+#[allow(clippy::too_many_arguments)]
+fn sell_presend_fan_t94(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fanout: &[Arc<send::Path>], fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], max_age: Duration, low: Option<u64>,
+                        s73: Option<&Sell73>, fd: Option<&Fd94>) -> std::result::Result<SellTx, Option<anyhow::Error>> {
     let (bh, last_valid) = cached_blockhash(max_age).ok_or(None)?;
     let mut fan = vec![sp(path).clone()];
     for f in fanout { if !fan.iter().any(|x| x.name == f.name) && f.budget_free() { fan.push(f.clone()); } }
     if let Some(f) = fb { if !fan.iter().any(|x| x.name == f.name) { fan.push(f.clone()); } }
     let mut x_left: Vec<String> = Vec::new();
+    // dip94: the lanes a one-tip / no-tip send leaves out (None: every other send)
+    let mut fd_left: Option<Vec<String>> = None;
+    let mut fd_cut = |fan: &mut Vec<Arc<send::Path>>| if let Some((v, left)) = fd.and_then(|f| fd94_fan(fan, f)) { *fan = v; fd_left = Some(left); };
     let (raw, tips) = match s73 {
-        None => lat::build_tx_t(key, user, ixs, &mut fan, bh, low).map_err(Some)?,
+        None => { fd_cut(&mut fan); lat::build_tx_t(key, user, ixs, &mut fan, bh, low).map_err(Some)? }
         Some(s) => {
             let (fan_x, left, ovr) = sell73_fan(&fan, s);
             fan = fan_x; x_left = left;
+            fd_cut(&mut fan);
             let r = lat::build_tx_t73(key, user, ixs, &mut fan, bh, low, &ovr).map_err(Some)?;
-            for l in &s.lanes { if !fan.iter().any(|x| x.name == l.name) && !x_left.iter().any(|n| n == &l.name) { x_left.push(format!("{} (tx size)", l.name)); } }
+            for l in s.lanes.iter().filter(|l| fd_left.as_ref().is_none_or(|v| !v.contains(&l.name))) { if !fan.iter().any(|x| x.name == l.name) && !x_left.iter().any(|n| n == &l.name) { x_left.push(format!("{} (tx size)", l.name)); } }
             r
         }
     };
@@ -5807,7 +5842,7 @@ fn sell_presend_fan_t73(key: &SigningKey, user: Pk, path: &Arc<send::Path>, fano
     sig_bytes.copy_from_slice(&raw[1..65]);
     let send_slot = send::tpu::SLOT.load(Ordering::Relaxed); // the feed's slot (0 unknown): never an RPC here
     let meta = lat::Meta { route: "sell".into(), sig: sig.clone(), bytes: raw.len(), tips: tips.iter().map(|t| t.1).sum(), ..Default::default() };
-    Ok(SellTx { raw, sig, sig_bytes, fan, meta, last_valid, send_slot, x_left })
+    Ok(SellTx { raw, sig, sig_bytes, fan, meta, last_valid, send_slot, x_left, fd_left })
 }
 
 /// dip73 (pure but for the lanes' rate budgets: unit-tested): the run's sell fan + a sell profile's lanes -> (the fan, the profile lanes
@@ -5837,13 +5872,20 @@ async fn send_sell_t(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send
 #[allow(clippy::too_many_arguments)]
 async fn send_sell_t73(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], wait: Duration, watch: Watch, low: Option<u64>,
                        s73: Option<&Sell73>) -> Result<Landed> {
-    let pre = match sell_presend_t73(key, user, path, fb, ixs, Duration::from_secs(20), low, s73) {
+    send_sell_t94(key, user, rpc, path, fb, ixs, wait, watch, low, s73, None).await
+}
+/// dip94: `send_sell_t73` with one lane's tip or none (`fd` None: send_sell_t73 byte for byte). The SELL-FAN line then ends with
+/// " fd_sell_tip left_out=<lanes>"
+#[allow(clippy::too_many_arguments)]
+async fn send_sell_t94(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<send::Path>, fb: Option<&Arc<send::Path>>, ixs: &[build::Ix], wait: Duration, watch: Watch, low: Option<u64>,
+                       s73: Option<&Sell73>, fd: Option<&Fd94>) -> Result<Landed> {
+    let pre = match sell_presend_t94(key, user, path, fb, ixs, Duration::from_secs(20), low, s73, fd) {
         Ok(p) => p,
         Err(Some(e)) => return Err(e),
         // the cache is > 20 s old (refresher failing on both RPCs): one inline parallel refresh (300 ms), then <= 25 s
-        Err(None) => { sell_blockhash(rpc).await?; sell_presend_t73(key, user, path, fb, ixs, Duration::from_secs(25), low, s73).map_err(|e| e.unwrap_or_else(|| anyhow::anyhow!("no usable blockhash")))? }
+        Err(None) => { sell_blockhash(rpc).await?; sell_presend_t94(key, user, path, fb, ixs, Duration::from_secs(25), low, s73, fd).map_err(|e| e.unwrap_or_else(|| anyhow::anyhow!("no usable blockhash")))? }
     };
-    let SellTx { raw, sig, sig_bytes, fan, meta, last_valid, send_slot, x_left } = pre;
+    let SellTx { raw, sig, sig_bytes, fan, meta, last_valid, send_slot, x_left, fd_left } = pre;
     feed_watch(&sig_bytes, true);
     struct Unwatch([u8; 64]);
     impl Drop for Unwatch { fn drop(&mut self) { feed_watch(&self.0, false); } }
@@ -5876,9 +5918,9 @@ async fn send_sell_t73(key: &SigningKey, user: Pk, rpc: &rpc::Rpc, path: &Arc<se
     // --sell-fanout: the paths of this sell and the first to accept it (each path's own answer is its SEND-ACK line)
     let fanout = SELL_FANOUT.get().is_some() || s73.is_some();
     if fanout {
-        eprintln!("  SELL-FAN sig={} paths={} tips={} lamports first_accept={}{}{}", &sig[..16.min(sig.len())], fan.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("+"),
+        eprintln!("  SELL-FAN sig={} paths={} tips={} lamports first_accept={}{}{}{}", &sig[..16.min(sig.len())], fan.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("+"),
             tips_paid, first_ok.as_deref().unwrap_or("-"), if errs.is_empty() { String::new() } else { format!(" refused_before_it=[{}]", errs.join(" / ")) },
-            s73.map(|s| sell73_suffix(s, &fan, &x_left)).unwrap_or_default());
+            s73.map(|s| sell73_suffix(s, &fan, &x_left)).unwrap_or_default(), fd_left.map(|v| format!(" fd_sell_tip left_out={}", v.join("+"))).unwrap_or_default());
     }
     let mut l = poll_land(rpc, sig, sig_bytes, send_slot, wait, watch, last_valid).await;
     l.t_sent = Some(t_sent);

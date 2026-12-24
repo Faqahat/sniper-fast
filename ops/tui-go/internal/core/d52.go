@@ -579,6 +579,7 @@ type D52Acc struct {
 	d90      d90Arms           // dip90: the state arms (BOUNCER "bn1", SEER "sr1"): their own records and their kind's live records (nil: none)
 	d90g     *d90GateAcc       // dip90 part 3: the GATE TAP's status records (nil: none)
 	d91r     *d91RecAcc        // dip91: the RECORD rules' rec_* records (nil: none)
+	d94s     *d94Acc           // dip94: the send plan's sp1_* records, the Firedancer sells (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
@@ -731,6 +732,9 @@ func decodeLoose(line []byte, v any) bool {
 func (D *D52Acc) feed(ev, line []byte) {
 	if D != nil && D.d90Feed(ev, line) { // dip90 (d90arm.go): the state arms' bn1_* / sr1_* records (consumed); their kind's live records and the common paper's status (looked at)
 		return
+	}
+	if D != nil {
+		D.d94Look(ev, line) // dip94 (d94sp1.go): "fd_sell" on the exits + that sell's landing (looked at)
 	}
 	if D != nil && D.d63Feed(ev, line) { // dip63 (d63.go): send_profiles, pf1_*; the profile fields of tries / fills / realized (looked at)
 		return
@@ -1052,6 +1056,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d90End(o, line)
 	D.d90GateEnd(o, line) // dip90 part 3
 	D.d91End(o, line)     // dip91
+	D.d94End(o, line)     // dip94
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1635,6 +1640,8 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	}
 	add(D.secD90Gate()) // dip90 part 3
 	add(D.secD91Rec())  // dip91
+	add(D.secD94Sp1())  // dip94
+	add(D.secD94Fd())   // dip94
 	add(D.secLanes())
 	add(D.secControl(v, M))
 	return R

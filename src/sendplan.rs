@@ -1,0 +1,281 @@
+//! dip94 SEND PLAN, the pure part: what a plan file may say, how its price steps are spread over a slot's tries, what a slot costs.
+//! The engine side (keys, the file, the sender's hooks, the accounting) is src/bin/snipe_engine/ps94_sp1.rs.
+//!
+//! THE FILE (JSON; its sha256 is in the control key "sp1_plan_sha256"; an unknown name anywhere is refused):
+//!   {"name": "dense-1224", "note": "free text",
+//!    "arms": {"t2": {"when": "pass" | "all", "first_slots": 0,
+//!                    "bam":        {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}], "lanes": ["flashblock-ps", ...]},
+//!                    "harmonic": {..}, "jito": {..}, "firedancer": {..}, "default": {..}},
+//!             "ra": {..}, "rec1": {..}, "sr1": {..}, "bn1": {..}}}
+//! A leader type without a cell uses "default"; without a "default" too: today's sending there. In a cell every part is optional:
+//!   tries    1..=20 tries a slot (absent: today's own pace)
+//!   prices   the CU price steps, how many tries of the slot each (their sum = tries; absent: today's price)
+//!   lanes    the lanes in order (a lane may stand there more than once; absent: today's route of the leader type)
+//! "when": "pass" (the default) = only in slots that pass stack A; "first_slots": N > 0 = the dear steps only in the first N slots of a
+//! window, after that those tries go out at the cell's lowest price.
+
+use serde_json::Value;
+
+/// the leader types of a plan, in the order of `Arm::cells`
+pub const LT: [&str; 5] = ["bam", "harmonic", "jito", "firedancer", "default"];
+/// hard limits of the engine: whatever a file says
+pub const MAX_TRIES: u32 = 20;
+pub const MAX_PRICE: u64 = 500_000;
+pub const MAX_LANES: usize = 64;
+pub const MAX_FIRST: u32 = 1_000;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub tries: Option<u32>,
+    /// the price steps as written: (CU price in micro-lamports, tries); empty = today's price
+    pub prices: Vec<(u64, u32)>,
+    /// the step of the slot's try i (i mod its length): the steps spread evenly
+    pub pat: Vec<u8>,
+    /// the cheapest step
+    pub low: u8,
+    pub lanes: Option<Vec<String>>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct Arm { /// true: only in slots that pass stack A
+    pub pass: bool, pub first_slots: u32, pub cells: [Option<Cell>; 5] }
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan { pub name: String, pub arms: Vec<(String, Arm)> }
+
+/// an arm the engine knows: its name in the file, whether "when": "pass" means something for it
+#[derive(Clone, Copy, Debug)]
+pub struct ArmDef { pub name: &'static str, pub pass: bool }
+
+/// SPREAD THE STEPS over one slot's tries: at every try the step that is furthest behind its share goes next (ties: the first written).
+/// 10 + 4 -> the 4 stand at tries 1, 5, 8, 12 (counted from 0) of 14: gaps of 3 and 4, never a block, also from one slot to the next
+pub fn spread(n: &[u32]) -> Vec<u8> {
+    let t: u32 = n.iter().sum();
+    let mut done = vec![0u32; n.len()];
+    (1..=t).map(|i| {
+        // share due after try i, less what went out: n_j * i / t - done_j, compared as whole numbers
+        let mut best: Option<(i64, usize)> = None;
+        for (j, c) in n.iter().enumerate() {
+            if done[j] >= *c { continue; }
+            let d = *c as i64 * i as i64 - done[j] as i64 * t as i64;
+            if best.is_none_or(|b| d > b.0) { best = Some((d, j)); }
+        }
+        let j = best.map_or(0, |b| b.1);
+        done[j] += 1;
+        j as u8
+    }).collect()
+}
+
+impl Cell {
+    /// try `i` of a slot: (its step, its price); None = today's price. `dear` false: a step above the cell's lowest price goes out at the
+    /// lowest ("first_slots")
+    pub fn price(&self, i: u32, dear: bool) -> Option<(u8, u64)> {
+        if self.pat.is_empty() { return None; }
+        let mut s = self.pat[i as usize % self.pat.len()];
+        if !dear { s = self.low; }
+        Some((s, self.prices[s as usize].0))
+    }
+    /// the prices of a whole slot of `n` tries: (CU price, tries), in the order written
+    pub fn slot(&self, n: u32, dear: bool, today: u64) -> Vec<(u64, u32)> {
+        let mut v: Vec<(u64, u32)> = Vec::new();
+        for i in 0..n {
+            let p = self.price(i, dear).map_or(today, |x| x.1);
+            match v.iter_mut().find(|x| x.0 == p) { Some(x) => x.1 += 1, None => v.push((p, 1)) }
+        }
+        v.sort_unstable();
+        v
+    }
+    /// the lanes of a slot's `n` tries when none is full: (lane, tries)
+    pub fn lane_mix(&self, seed: usize, n: u32) -> Vec<(String, u32)> {
+        let Some(l) = &self.lanes else { return Vec::new() };
+        let mut v: Vec<(String, u32)> = Vec::new();
+        for i in 0..n as usize {
+            let x = &l[(seed + i) % l.len()];
+            match v.iter_mut().find(|y| y.0 == *x) { Some(y) => y.1 += 1, None => v.push((x.clone(), 1)) }
+        }
+        v
+    }
+}
+impl Arm {
+    /// the cell for a leader type (its own, else "default"); None: today's sending
+    pub fn cell(&self, lt: usize) -> Option<(usize, &Cell)> {
+        if let Some(c) = self.cells.get(lt).and_then(|c| c.as_ref()) { return Some((lt, c)); }
+        self.cells[4].as_ref().map(|c| (4, c))
+    }
+}
+impl Plan {
+    pub fn arm(&self, name: &str) -> Option<&Arm> { self.arms.iter().find(|a| a.0 == name).map(|a| &a.1) }
+    /// what it says, short (the change line and the status record)
+    pub fn json(&self) -> Value {
+        let mut a = serde_json::json!({});
+        for (n, x) in &self.arms {
+            let mut j = serde_json::json!({"when": if x.pass { "pass" } else { "all" }, "first_slots": x.first_slots});
+            for (i, c) in x.cells.iter().enumerate() {
+                let Some(c) = c else { continue };
+                j[LT[i]] = serde_json::json!({"tries": c.tries, "prices": c.prices.iter().map(|p| serde_json::json!([p.0, p.1])).collect::<Vec<_>>(), "lanes": c.lanes.as_ref().map(|l| {
+                    let mut m: Vec<(String, u32)> = Vec::new();
+                    for x in l { match m.iter_mut().find(|y| y.0 == *x) { Some(y) => y.1 += 1, None => m.push((x.clone(), 1)) } }
+                    m.iter().map(|x| format!("{}x{}", x.0, x.1)).collect::<Vec<_>>().join(" ") })});
+            }
+            a[n.as_str()] = j;
+        }
+        serde_json::json!({"name": self.name, "arms": a})
+    }
+    pub fn desc(&self) -> String {
+        let one = |c: &Cell| {
+            let p = if c.prices.is_empty() { "today's price".to_string() } else { c.prices.iter().map(|p| format!("{} x {}", p.1, p.0)).collect::<Vec<_>>().join(" + ") };
+            format!("{} tries ({p}{})", c.tries.map_or("today's".into(), |t| t.to_string()), if c.lanes.is_some() { ", own lanes" } else { "" })
+        };
+        self.arms.iter().map(|(n, a)| format!("{n} [{}{}] {}", if a.pass { "slots that pass" } else { "all slots" }, if a.first_slots > 0 { format!(", dear steps in the first {} slots", a.first_slots) } else { String::new() },
+            a.cells.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| format!("{}: {}", LT[i], one(c)))).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" | ")
+    }
+}
+
+fn only(o: &serde_json::Map<String, Value>, known: &[&str], at: &str) -> Result<(), String> {
+    for k in o.keys() { if !known.contains(&k.as_str()) { return Err(format!("{at}: unknown name \"{k}\" (known: {})", known.join(", "))); } }
+    Ok(())
+}
+fn int(x: &Value, lo: u64, hi: u64, at: &str) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("{at}: {x} (a whole number {lo}..{hi})")) }
+
+fn cell(v: &Value, at: &str, lanes: &[String]) -> Result<Cell, String> {
+    let o = v.as_object().ok_or_else(|| format!("{at}: not an object"))?;
+    only(o, &["tries", "prices", "lanes"], at)?;
+    let tries = match o.get("tries") { None => None, Some(x) => Some(int(x, 1, MAX_TRIES as u64, &format!("{at}.tries"))? as u32) };
+    let mut prices: Vec<(u64, u32)> = Vec::new();
+    if let Some(x) = o.get("prices") {
+        let a = x.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{at}.prices: a list of {{\"cu_price\": .., \"n\": ..}}"))?;
+        for (i, s) in a.iter().enumerate() {
+            let at = format!("{at}.prices[{i}]");
+            let s = s.as_object().ok_or_else(|| format!("{at}: not an object"))?;
+            only(s, &["cu_price", "n"], &at)?;
+            let p = int(s.get("cu_price").ok_or_else(|| format!("{at}: no \"cu_price\""))?, 0, MAX_PRICE, &format!("{at}.cu_price"))?;
+            let n = int(s.get("n").ok_or_else(|| format!("{at}: no \"n\""))?, 1, MAX_TRIES as u64, &format!("{at}.n"))? as u32;
+            if prices.iter().any(|x| x.0 == p) { return Err(format!("{at}: price {p} stands there twice")); }
+            prices.push((p, n));
+        }
+        let sum: u32 = prices.iter().map(|p| p.1).sum();
+        if sum > MAX_TRIES { return Err(format!("{at}.prices: {sum} tries (at most {MAX_TRIES} a slot)")); }
+        if let Some(t) = tries { if t != sum { return Err(format!("{at}: tries {t}, but the price steps name {sum}")); } }
+    }
+    let lanes = match o.get("lanes") {
+        None => None,
+        Some(x) => {
+            let a = x.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_LANES).ok_or_else(|| format!("{at}.lanes: a list of 1..{MAX_LANES} lane names"))?;
+            let mut v = Vec::new();
+            for l in a {
+                let l = l.as_str().ok_or_else(|| format!("{at}.lanes: {l} is not a name"))?;
+                if !lanes.iter().any(|x| x == l) { return Err(format!("{at}.lanes: \"{l}\" is not a lane of --presend-live-routes (its lanes: {})", lanes.join(", "))); }
+                v.push(l.to_string());
+            }
+            Some(v)
+        }
+    };
+    let pat = spread(&prices.iter().map(|p| p.1).collect::<Vec<_>>());
+    let low = prices.iter().enumerate().min_by_key(|x| x.1.0).map_or(0, |x| x.0 as u8);
+    Ok(Cell { tries, prices, pat, low, lanes })
+}
+
+/// the plan file's bytes. `arms`: the engine's arms; `lanes`: the lanes of the run's pre-send routes. Err: why it is refused
+pub fn parse(b: &[u8], arms: &[ArmDef], lanes: &[String]) -> Result<Plan, String> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    let o = v.as_object().ok_or("not an object")?;
+    only(o, &["name", "note", "arms"], "the plan")?;
+    let name = o.get("name").and_then(|x| x.as_str()).map(str::trim).filter(|s| !s.is_empty() && s.len() <= 40).ok_or("\"name\": a text of 1..40 characters")?.to_string();
+    let a = o.get("arms").and_then(|x| x.as_object()).filter(|a| !a.is_empty()).ok_or("\"arms\": an object with at least one arm")?;
+    let mut out = Vec::new();
+    for (n, x) in a {
+        let d = arms.iter().find(|d| d.name == n).ok_or_else(|| format!("arms: unknown arm \"{n}\" (known: {})", arms.iter().map(|d| d.name).collect::<Vec<_>>().join(", ")))?;
+        let x = x.as_object().ok_or_else(|| format!("{n}: not an object"))?;
+        let mut known = vec!["when", "first_slots"]; known.extend(LT);
+        only(x, &known, n)?;
+        let pass = match x.get("when") { None => true, Some(w) => match w.as_str() { Some("pass") => true, Some("all") => false, _ => return Err(format!("{n}.when: {w} (pass | all)")) } };
+        if pass && !d.pass { return Err(format!("{n}: \"when\": \"pass\" (also the default) has no meaning for this arm: stack A judges only {}; write \"when\": \"all\"", arms.iter().filter(|d| d.pass).map(|d| d.name).collect::<Vec<_>>().join(", "))); }
+        let first_slots = match x.get("first_slots") { None => 0, Some(v) => int(v, 0, MAX_FIRST as u64, &format!("{n}.first_slots"))? as u32 };
+        let mut cells: [Option<Cell>; 5] = Default::default();
+        for (i, t) in LT.iter().enumerate() { if let Some(c) = x.get(*t) { cells[i] = Some(cell(c, &format!("{n}.{t}"), lanes)?); } }
+        if cells.iter().all(|c| c.is_none()) { return Err(format!("{n}: no leader type ({})", LT.join(", "))); }
+        out.push((n.clone(), Arm { pass, first_slots, cells }));
+    }
+    Ok(Plan { name, arms: out })
+}
+
+/// sha256 of the file's bytes, as the control key carries it
+pub fn sha256_hex(b: &[u8]) -> String { use sha2::Digest; sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
+
+/// the interval between two tries of `n` a slot (the engine's Pace formula)
+pub fn interval(slot_ns: u64, n: u32) -> u64 { (slot_ns / (n as u64).clamp(1, 1000)).max(1) }
+
+/// what ONE planned try stands for in today's sending: today's fee per try x today's tries per planned try (`iv` / `iv0`: the plan's and
+/// today's interval), to the nearest lamport. The failed fee above it is the plan's extra
+pub fn today_share(fee0: u64, iv: u64, iv0: u64) -> u64 { let d = iv0.max(1) as u128; ((fee0 as u128 * iv as u128 + d / 2) / d).min(u64::MAX as u128) as u64 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const ARMS: [ArmDef; 3] = [ArmDef { name: "t2", pass: true }, ArmDef { name: "ra", pass: true }, ArmDef { name: "bn1", pass: false }];
+    fn lanes() -> Vec<String> { ["flashblock-ps", "speedlanding-ps", "astralane-ps"].iter().map(|s| s.to_string()).collect() }
+    fn p(j: &str) -> Result<Plan, String> { parse(j.as_bytes(), &ARMS, &lanes()) }
+
+    #[test]
+    fn sendplan_spread_is_even_and_exact() {
+        let v = spread(&[10, 4]);
+        assert_eq!(v, vec![0, 1, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 1, 0]);
+        assert_eq!((spread(&[14]), spread(&[]), spread(&[1, 1])), (vec![0u8; 14], vec![], vec![0, 1]));
+        // every mix up to 20 tries: the counts are exact, and between two dear tries of any two neighbouring slots the gap is n/m rounded
+        for n in 1..=20u32 { for m in 1..n {
+            let v = spread(&[n - m, m]);
+            assert_eq!((v.len(), v.iter().filter(|x| **x == 1).count()), (n as usize, m as usize));
+            let two: Vec<usize> = v.iter().chain(v.iter()).enumerate().filter(|x| *x.1 == 1).map(|x| x.0).collect();
+            for g in two.windows(2) { let d = (g[1] - g[0]) as f64; assert!(d >= (n as f64 / m as f64).floor() - 1.0 && d <= (n as f64 / m as f64).ceil() + 1.0, "{n} {m}: {two:?}"); }
+        } }
+        // three steps
+        let v = spread(&[6, 3, 1]);
+        assert_eq!((v.iter().filter(|x| **x == 0).count(), v.iter().filter(|x| **x == 1).count(), v.iter().filter(|x| **x == 2).count()), (6, 3, 1));
+    }
+
+    #[test]
+    fn sendplan_reads_the_recipe() {
+        let j = r#"{"name": "dense", "note": "x", "arms": {"t2": {"bam": {"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}], "lanes": ["flashblock-ps", "speedlanding-ps"]},
+            "jito": {"tries": 14, "prices": [{"cu_price": 1000, "n": 14}]}}, "ra": {"when": "all", "first_slots": 6, "default": {}}}}"#;
+        let x = p(j).unwrap();
+        let t = x.arm("t2").unwrap();
+        assert!(t.pass && t.first_slots == 0 && !x.arm("ra").unwrap().pass && x.arm("ra").unwrap().first_slots == 6 && x.arm("bn1").is_none());
+        let (i, c) = t.cell(0).unwrap();
+        assert_eq!((i, c.tries, c.slot(14, true, 7), c.slot(14, false, 7)), (0, Some(14), vec![(50_000, 10), (420_000, 4)], vec![(50_000, 14)]));
+        assert_eq!((c.price(0, true), c.price(1, true), c.price(1, false), c.price(15, true)), (Some((0, 50_000)), Some((1, 420_000)), Some((0, 50_000)), Some((1, 420_000))));
+        assert_eq!(c.lane_mix(3, 5), vec![("speedlanding-ps".into(), 3), ("flashblock-ps".into(), 2)]);
+        // harmonic, firedancer and the rest: no cell and no default: today's sending; ra: its empty default = today's sending, tagged
+        assert!(t.cell(1).is_none() && t.cell(3).is_none() && t.cell(4).is_none());
+        let (i, c) = x.arm("ra").unwrap().cell(2).unwrap();
+        assert_eq!((i, c.tries, c.price(3, true), c.lanes.is_none(), c.slot(12, true, 1000)), (4, None, None, true, vec![(1000, 12)]));
+        assert!(x.desc().contains("10 x 50000 + 4 x 420000") && x.json()["arms"]["t2"]["bam"]["lanes"] == "flashblock-psx1 speedlanding-psx1");
+    }
+
+    #[test]
+    fn sendplan_refuses() {
+        let bad = |j: &str, w: &str| { let e = p(j).unwrap_err(); assert!(e.contains(w), "{j} -> {e}"); };
+        let t2 = |c: &str| format!(r#"{{"name": "x", "arms": {{"t2": {{"bam": {c}}}}}}}"#);
+        bad("{", "bad JSON"); bad("[]", "not an object"); bad(r#"{"arms": {}}"#, "name"); bad(r#"{"name": "x", "arms": {}}"#, "arms"); bad(r#"{"name": "x", "arms": {"t2": {}}}"#, "no leader type");
+        bad(r#"{"name": "x", "arms": {"t3": {"bam": {}}}}"#, "unknown arm"); bad(r#"{"name": "x", "arms": {"t2": {"bam": {}}}, "mode": "live"}"#, "unknown name \"mode\"");
+        bad(r#"{"name": "x", "arms": {"t2": {"fd": {}}}}"#, "unknown name \"fd\""); bad(r#"{"name": "x", "arms": {"t2": {"when": "odd", "bam": {}}}}"#, "pass | all");
+        bad(r#"{"name": "x", "arms": {"bn1": {"bam": {}}}}"#, "has no meaning"); assert!(p(r#"{"name": "x", "arms": {"bn1": {"when": "all", "bam": {}}}}"#).is_ok());
+        bad(&t2(r#"{"tries": 21}"#), "1..20"); bad(&t2(r#"{"tries": 0}"#), "1..20"); bad(&t2(r#"{"tries": 2.5}"#), "whole number"); bad(&t2(r#"{"try": 2}"#), "unknown name");
+        bad(&t2(r#"{"prices": []}"#), "a list"); bad(&t2(r#"{"prices": [{"cu_price": 500001, "n": 1}]}"#), "0..500000"); bad(&t2(r#"{"prices": [{"cu_price": 5}]}"#), "no \"n\"");
+        bad(&t2(r#"{"tries": 14, "prices": [{"cu_price": 5, "n": 10}, {"cu_price": 6, "n": 3}]}"#), "name 13"); bad(&t2(r#"{"prices": [{"cu_price": 5, "n": 10}, {"cu_price": 5, "n": 3}]}"#), "twice");
+        bad(&t2(r#"{"prices": [{"cu_price": 5, "n": 15}, {"cu_price": 6, "n": 6}]}"#), "21 tries"); bad(&t2(r#"{"lanes": ["nozomi"]}"#), "not a lane"); bad(&t2(r#"{"lanes": []}"#), "1..64"); bad(&t2(r#"{"tries": null}"#), "whole number");
+        assert!(p(&t2(r#"{"tries": 20, "prices": [{"cu_price": 500000, "n": 20}]}"#)).is_ok());
+    }
+
+    #[test]
+    fn sendplan_money() {
+        // BAM, 110,000 CU: 50k = 10,500, 420k = 51,200; 14 planned tries in the place of 12 (6) of today's 50k ones
+        let f = |p: u64| 5_000 + (110_000 * p).div_ceil(1_000_000);
+        assert_eq!((f(50_000), f(420_000), f(1_000)), (10_500, 51_200, 5_110));
+        let slot = 233_000_000u64;
+        let (iv, i12, i6) = (interval(slot, 14), interval(slot, 12), interval(slot, 6));
+        let plan: u64 = [(50_000u64, 10u64), (420_000, 4)].iter().map(|(p, n)| f(*p) * n).sum();
+        let extra = |iv0: u64| plan as i64 - 14 * today_share(f(50_000), iv, iv0) as i64;
+        assert_eq!(plan, 309_800);
+        assert!((extra(i12) - (309_800 - 126_000)).abs() < 20 && (extra(i6) - (309_800 - 63_000)).abs() < 20, "{} {}", extra(i12), extra(i6));
+        assert_eq!(today_share(10_500, iv, iv), 10_500);
+        assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+}

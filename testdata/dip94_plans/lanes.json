@@ -1,0 +1,45 @@
+{
+ "name": "lanes",
+ "note": "CLOSER's lanes ALONE: today's tries and prices; Jito and Harmonic on speedlanding / astralane, BAM mostly flashblock",
+ "arms": {
+  "t2": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "lanes": ["flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps"]
+   },
+   "harmonic": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   },
+   "jito": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   }
+  },
+  "ra": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "lanes": ["flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps"]
+   },
+   "harmonic": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   },
+   "jito": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   }
+  },
+  "rec1": {
+   "when": "pass",
+   "first_slots": 0,
+   "bam": {
+    "lanes": ["flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "flashblock-ps", "speedlanding-ps"]
+   },
+   "harmonic": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   },
+   "jito": {
+    "lanes": ["speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "speedlanding-ps", "astralane-ps", "flashblock-ps"]
+   }
+  }
+ }
+}

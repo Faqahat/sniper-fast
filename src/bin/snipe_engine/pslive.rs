@@ -475,6 +475,13 @@ pub mod ps91_rec;
 /// dip92 RECON (rec1): the REC arm: any standard token while listed rivals try it ("rec1" absent or off = nothing); src/recon.rs is the pure part
 #[path = "ps92_rec1.rs"]
 pub mod ps92_rec1;
+/// dip94 THE SEND PLAN ("sp1"): prices, tries a slot and lanes per arm and leader type, from a plan file ("sp1" absent or off = dip92 byte
+/// for byte); src/sendplan.rs is the pure part
+#[path = "ps94_sp1.rs"]
+pub mod ps94_sp1;
+/// dip94 "fd_sell_tip": a position's first sell with one lane's tip or none at a plain Firedancer leader (absent or off = nothing)
+#[path = "ps94_fdsell.rs"]
+pub mod ps94_fdsell;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -1810,6 +1817,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut l1s = ps81_lc1::SendL1::default();
     // dip82 KESTREL: its own queue (worked after every other arm's due tries, LC1's included; idle while KESTREL has no window)
     let mut kq: Vec<ps82_kestrel::Job> = Vec::new();
+    // dip94 SEND PLAN: the plan in force, its windows' slots, its lane lists (no "sp1" key: one load per pass, every try as before)
+    let mut sp94 = ps94_sp1::Snd94::default();
+    let mut l94: ps94_sp1::Lanes = Vec::new();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -1823,6 +1833,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         // dip63: the snapshot in force; while any arm is off base, every window is resolved at its first sight (lean setups due after the lock)
         s63.sync(&sh);
         let act63 = s63.active();
+        let act94 = sp94.sync(&sh, &sc.routes, &names62g, sc.cfg.path_max_per_sec as u64, &mut l94);
         let mut setups63: Vec<SWin> = Vec::new();
         if act63 { s63.begin(); }
         // dip78 MC2: its due windows (sent after every other due try of the pass); its keys read once per pass when it has a window
@@ -1885,6 +1896,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 let is_due = if let Some(d) = sp_due { d } else { match w.bt.as_ref().map(|b| (b, b.sh.t61.gap_ns())) {
                     Some((b, gap)) if gap > 0 => match p61.due(w.id, b.s, slot, now, gap, b.sh.t61.k(b.kind as usize), ps57_bt::ref_open(b, slot, now)) {
                         ps61::Due::Yes => true, ps61::Due::No => false, ps61::Due::RefWait => { b.sh.skip("bt_ref_wait"); false } },
+                    // dip94: a T2 / RE-ARM / state-arm window with the SEND PLAN on (every slot the plan does not send: the pace itself)
+                    _ if act94 => sp94.due(&sh, w, slot, now),
                     _ => w.pace.due(now),
                 } };
                 if is_due { w.n += 1; due.push(w.clone()); }
@@ -2116,17 +2129,22 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             }
             let class = lat::class(&client);
             let rkey = if sc.routes.contains_key(class) { class } else { "default" };
-            let Some(rs) = sc.routes.get_mut(rkey) else { skp(&sh, probe, "no_route"); continue };
+            // dip94: a try the SEND PLAN sends on its own lanes (None: today's route; also when every lane of the plan's list is off)
+            let r94 = if act94 && probe.is_none() { sp94.lanes_of(w.id, slot).filter(|i| ps94_sp1::usable(&l94, *i, sh.f47.lanes_off.load(Ordering::Acquire))) } else { None };
+            let (rs, bits94) = match r94 {
+                Some(i) => { let x = &mut l94[i]; (&mut x.0, &x.1[..]) }
+                None => { let Some(rs) = sc.routes.get_mut(rkey) else { skp(&sh, probe, "no_route"); continue }; (rs, bits62g.get(rkey).map_or(&[][..], |v| v.as_slice())) }
+            };
             if rs.is_empty() { skp(&sh, probe, "no_route"); continue; }            // parse_routes refuses empty classes; never a modulo by zero
             // dip62g: the lanes switched off ("lanes_off") are left out of the pick: it runs over the route's lanes that are on, in route
             // order, with the same rotation; none off (the key never set: one relaxed load): exactly dip62f's pick over every lane
             let off62g = sh.f47.lanes_off.load(Ordering::Acquire);
-            let act62g = if off62g == 0 { None } else { ps62g::active(off62g, bits62g.get(rkey).map_or(&[][..], |v| v.as_slice())) };
+            let act62g = if off62g == 0 { None } else { ps62g::active(off62g, bits94) };
             if act62g.as_ref().is_some_and(|a| a.is_empty()) { skp(&sh, probe, "lanes_off"); continue; }      // refused by the key; never a modulo by zero
             let (rn, rk0) = ps62g::plan(&act62g, rs.len(), w.n as usize + w.id as usize);
             let at = |j: usize| ps62g::at(&act62g, j);
             let ri0 = at(rk0);
-            if act62g.is_some() && bits62g.get(rkey).is_some_and(|b| b[(w.n as usize + w.id as usize) % rs.len()] & off62g != 0) { sh.f47.lanes_moved.fetch_add(1, Ordering::Relaxed); }
+            if act62g.is_some() && bits94.get((w.n as usize + w.id as usize) % rs.len()).is_some_and(|b| b & off62g != 0) { sh.f47.lanes_moved.fetch_add(1, Ordering::Relaxed); }
             // dip43 B1: re-route OFF = exactly take_rate on the planned lane (dip42); ON: a lane-refused try takes the class's next lane with room
             let ri = if let Some(m) = &w.mh1 {
                 // dip55: an MH1 try takes a lane only where it may send AND room is left above the reserve (lane and global); then its own
@@ -2152,7 +2170,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
                     Ok(i) => { x.sh.tps.lock().unwrap().try_take(now); at(i) }
                     Err(why) => { skp(&sh, probe, why); continue; } }
-            } else { match ps43_b::pick_route(rn, rk0, sc.cfg.b43.reroute, |j| { let r = &mut rs[at(j)]; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
+            } else { match ps43_b::pick_route(rn, rk0, sc.cfg.b43.reroute || r94.is_some(), |j| { let r = &mut rs[at(j)]; take_rate(&mut global, &mut r.bucket, now, || r.path.fast_budget()) }) {
                 Ok((i, _)) => at(i), Err(why) => { skp(&sh, probe, why); continue; } } };
             let path0 = (ri != ri0).then(|| rs[ri0].path.name.clone());
             let r = &mut rs[ri];
@@ -2178,6 +2196,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip62p: a DEVX try's own CU price on a fee-tier leader ("devx_cu_price" not set: nothing, dip62o's bytes)
             let (cu_price, fa, over62) = ps62m::devx_fee(w.pd7.as_ref().is_some_and(|x| x.var == arbx::predl7m::DEVX), tier.is_some_and(|t| t.on), cu_price, fa);
             let over61 = over61 || over62;
+            // dip94: the SEND PLAN's price for this try (None: not a window of its part, a slot it does not send: the price above)
+            let p94 = if act94 && probe.is_none() { sp94.sign(&w, slot, now, cu_price, cu_limit) } else { None };
+            let (cu_price, fa) = ps94_sp1::price_of(p94.as_ref(), cu_price, fa);
             let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skp(&sh, probe, "no_blockhash"); continue };
             if bh_age > Duration::from_secs(20) { skp(&sh, probe, "blockhash_old"); continue; }
             // dip43 C2 (ps43_guard::try_ixs): the guard at index 2 = dip42's Lighthouse deadline (guard off / the A/B's Lighthouse arm: exactly the
@@ -2257,7 +2278,9 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1), wst: "dry", ob6: w.ob6, grd: w.grd, fa, bd: bdv, x46, rf: rfv, rg: rgv, rv7 };
             // registered BEFORE the write: the main loop knows the signature before its landing can arrive
             // dip43 B2: a tiered try's failed fee for the main loop's fallback (nothing with the tier off)
-            if tier.is_some_and(|t| t.on) || over61 { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
+            // dip94: a planned try's too; and the try's part of the plan BEFORE the try itself is registered (nothing with the plan off)
+            if let Some(t) = &p94 { let _ = sh.f47.sp1.tx.send(t.t); }
+            if tier.is_some_and(|t| t.on) || over61 || p94.as_ref().is_some_and(|t| t.price.is_some()) { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
             if !sc.cfg.dry {
                 let _ = atx.send(a.clone());
                 // dip43 B1 --presend-live-single-token on: the async send takes no second rate token (off: dip42's send_one)
@@ -2344,6 +2367,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
             // dip91 (one relaxed load with every rec key absent; the try is already with its lane): its record verdict ("rec")
             if probe.is_none() && sh.f47.rec.on.load(Ordering::Relaxed) { ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+            // dip94 (the try is already with its lane): its part of the SEND PLAN ("sp1"), and once per covered slot what the plan sends there
+            if let Some(t) = &p94 { sp94.note(&out, &mut rec, t, &client, if let Some(x) = x90 { ps90_x::KINDS[x.arm as usize] } else if w.rearm { "rearm" } else { "T2" }); }
             if let Some(p) = probe {
                 rec["ev"] = "presend_live_probe".into(); rec["filter"] = p.into(); rec["kind"] = (if w.rearm { "rearm" } else { "T2" }).into();
                 rec["would_limit"] = lim.into(); rec["would_min_out"] = min_out.into(); rec["min_out"] = psprobe46::PROBE_MIN_OUT.into();
@@ -3068,7 +3093,9 @@ pub enum Cmd {
         /// dip55: the LOW tip this round's first send carries (None: the lanes' own tips = dip54's sell)
         tip55: Option<u64>,
         /// dip73: the sell profile's added lanes / CU price for every send of this round (None: dip72's sell)
-        sx73: Option<Arc<Sell73>> },
+        sx73: Option<Arc<Sell73>>,
+        /// dip94: the first send carries one lane's tip or none (None: dip92's sell)
+        fd94: Option<Fd94> },
     /// a CONFIRMED read of our token account of `mint` from a node at slot >= `min_slot`; `n` = reads of it so far
     Read { mint: Pk, min_slot: u64, why: Why, n: u32 },
     /// dip63: a lean window's setup tx's RPC status poll (the answer: PsMsg::Setup63)
@@ -3726,6 +3753,8 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.sp1_start();
+        p.fd94_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
         p.lc71_start();
@@ -3782,6 +3811,8 @@ impl PsLive {
         if self.bh90.gate.on { self.gate90_rec(&mut v); }
         // dip91 (one branch with every rec key absent): a T2 / RA arm record gets the token's REC, a fill the filling try's verdict ("rec")
         if self.bh90.rec.on { self.rec91_rec(&mut v); }
+        // dip94 (one branch without its keys): a fill / exit of a window the SEND PLAN's part knows says how its filling try was sent ("sp1")
+        if self.bh90.sp1.used { self.sp1_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -3806,6 +3837,8 @@ impl PsLive {
     /// the attempts the sender registered
     fn drain_atts(&mut self) {
         while let Ok(a) = self.arx.try_recv() {
+            // dip94: the try's note was sent before the try (one branch without the SEND PLAN's keys)
+            if self.bh90.sp1.used { self.sp1_drain(); }
             // dip63: a lean window's setup tx (not a try: its own book; nothing while every arm is on base)
             if a.sp.as_ref().is_some_and(|s| s.setup) { self.setup_reg63(a); continue; }
             // dip46: a probe goes to its own book (none of the real tries' counts, quiet slots, accounting); a real try's A/B bypasses tag its window
@@ -4028,6 +4061,8 @@ impl PsLive {
         if self.x90.any && self.x90_failed(att.w, fee) {} else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
         // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }
+        // dip94 (one branch without its keys): the fee under the try's group and price step; a planned try's extra into "sp1_fee_cap"
+        if self.bh90.sp1.used { self.sp1_failed(att.w, att.n, fee); }
         self.resolve(&att, &res);
         self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
         // dip24: the rolling 24 h budget (pauses the sender, never stops the stream)
@@ -5211,6 +5246,8 @@ impl PsLive {
         if pfk { self.pf1_exit_note(pw, why); }
         // dip73: the position's sell profile, decided before its first sell round (nothing without a dip73 key)
         self.ps73_exit(pid, slot, &mut r);
+        // dip94 "fd_sell_tip": after the sell profile (nothing without a key of it)
+        self.fd94_exit(pid, slot, &mut r);
         // dip43 B3 / B4: lot 1 of a two-lot exit / a cheap timer sell (false with their flags off: dip42's sell_round)
         if mh { let x = self.mh1_sell_x(); self.sell_round_x(mint, x); } else if btk.is_some() { let x = self.bt_sell_x(); self.sell_round_x(mint, x); } else if wfk { let x = self.wf1l_sell_x(); self.sell_round_x(mint, x); } else if pfk { match self.mc68_sell_x(pw).or_else(|| self.mc3_sell_x(pw)) { Some(x) => self.sell_round_x(mint, Some(x)), None => self.sell_round(mint) } } else if !self.b43_exit(mint, why, slot, &mut r) { self.sell_round(mint); }
         // dip55: the decision for the sell landing stats; the record's "sell_tip" (nothing without the sell flags)
@@ -5241,7 +5278,7 @@ impl PsLive {
         // dip73: the position's sell profile (None without one: dip72's sell)
         let sx73 = self.ps73.sx(pid);
         let c = Cmd::Sell { mint: *mint, pid, round, launch, derived, known: (tokens > 0).then_some(tokens), guess: tokens, land_slot: land,
-            read_first: false, keep_ata: true, x43: x, tip55, sx73 };
+            read_first: false, keep_ata: true, x43: x, tip55, sx73, fd94: self.bh90.fd94.sx(pid, round) };
         self.exec(c);
     }
 
@@ -5601,7 +5638,7 @@ impl PsLive {
         if let Some(q) = self.q.as_mut() { q.push(c); return; }
         let (user, tasks) = (self.user, self.tasks.clone());
         match c {
-            Cmd::Sell { mint, pid, round, launch, derived, known, guess, land_slot, read_first, keep_ata, x43, tip55, sx73 } => {
+            Cmd::Sell { mint, pid, round, launch, derived, known, guess, land_slot, read_first, keep_ata, x43, tip55, sx73, fd94 } => {
                 let Some(path) = self.path.clone() else { self.line(format!("  PRESEND LIVE {}: NO SEND PATH: sell by hand (--sell-held {})", b58(&mint), b58(&mint))); return };
                 let (key, rpc, mtx) = (self.key.clone(), self.rpc.clone(), self.mtx.clone());
                 tasks.fetch_add(1, Ordering::SeqCst);
@@ -5611,7 +5648,7 @@ impl PsLive {
                     let mut o = SellOpts::main();
                     o.read_first = read_first;
                     o.keep_ata = keep_ata;
-                    let out = sell_until_zero_t73(&key, user, &rpc, &path, &launch, &ata, known, guess, land_slot, o, x43, tip55, sx73).await;
+                    let out = sell_until_zero_t94(&key, user, &rpc, &path, &launch, &ata, known, guess, land_slot, o, x43, tip55, sx73, fd94).await;
                     let _ = mtx.send(Msg::Ps(PsMsg::Sold(mint, pid, round, out)));
                     tasks.fetch_sub(1, Ordering::SeqCst);
                 });
@@ -5667,6 +5704,8 @@ impl PsLive {
                 let g90 = if self.bh90.gate.on { self.gate90_done(w) } else { None };
                 // dip91 (only while a rec rule runs): the filling try's record verdict
                 let r91 = if self.bh90.rec.on { self.rec91_done(w) } else { None };
+                // dip94 (only once a key of the SEND PLAN was there): how the filling try was sent
+                let r94 = if self.bh90.sp1.used { self.sp1_done(w) } else { None };
                 REALIZED_INFLIGHT.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut bs = Vec::with_capacity(buys.len());
@@ -5685,6 +5724,7 @@ impl PsLive {
                     // dip90 part 3 (only with the GATE TAP on): "gate" (and the filling RA try's "ra_gate"); an RA result into its band's totals
                     if let Some(d) = &g90 { d.put(&mut rec, &sh.f47.gate, pnl); }
                     if let Some(d) = &r91 { ps91_rec::realized(d, &mut rec, &sh.f47.rec, pnl); }
+                    if let Some(d) = &r94 { ps94_sp1::realized(d, &mut rec, &sh.f47.sp1, pnl); }
                     // dip38 PSM12-S1 (log only): the window's verdict
                     if let Some(j) = s1 { rec["s1"] = j; }
                     // dip41: a wide window's position
@@ -5813,12 +5853,15 @@ impl PsLive {
         if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
         // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
         if self.rec1.ctl.is_some() || self.rec1.used { self.rec1_tick(); }
+        // dip94 SEND PLAN: its keys / file / results / cap / status (nothing without a control file)
+        if self.bh90.sp1.ctl.is_some() || self.bh90.sp1.used { self.sp1_tick(); }
         // dip69 SCH: its control file / ledger / realized results / budgets / status (nothing without a control file)
         if self.sch69.ctl.is_some() { self.sch69_tick(); }
         // dip71 LEADCOPY: its control file / tables / guard check / realized results / budgets / status (nothing without a control file)
         if self.lc71.ctl.is_some() { self.lc71_tick(); }
         // dip73: the sell profile's keys (nothing without the control file)
         if self.ps73.ctl.is_some() { self.ps73_ctl_check(false); }
+        if self.bh90.fd94.ctl.is_some() { self.fd94_ctl_check(false); }
         if self.rss73.ctl.is_some() { self.rss73_ctl_check(false); }
         // dip75: "tbal_prune"'s key (nothing without the control file)
         if self.pr75.ctl.is_some() { self.pr75_ctl_check(false); }
@@ -6193,6 +6236,8 @@ impl PsLive {
         if self.rearm_w(a.w) { j["kind"] = "rearm".into(); }
         // dip52b: a PRE-DL7 try's landing says so
         else if self.pd7_w(a.w) { j["kind"] = self.pd7_kind(a.w).into(); }
+        // dip94 (one branch without its keys): how the try was sent
+        if self.bh90.sp1.used { if let Some(t) = self.sp1_try(a.w, a.n) { j["sp1"] = t.json(); } }
         // dip37: only with the fee A/B on
         if let Some(f) = &a.fa { f.put(&mut j, a.tip); }
         // dip43 C2: the guard's decoded abort {kind, idx, cnt, gap_bucket, ...} (a snipe-guard try that failed at the guard; nothing with it off)
@@ -6213,6 +6258,8 @@ impl PsLive {
         v.sort_by_key(|t| t.pos());
         v.dedup_by_key(|t| t.pos());
         let ours = (l.slot, idx);
+        // dip94: where it landed against the dump (one branch without the SEND PLAN's keys)
+        if l.idx.is_some() && j["sp1"].is_object() { if let Some(x) = self.sp1_land(&v, l.slot, idx) { j["sp1"]["land"] = x; } }
         // dip37: a landed try's slot, every trade of the mint in it (full addresses: the rivals' in-slot order); only with the A/B on
         if a.fa.is_some() && (l.res == "ok" || l.res == "6042") {
             j["slot_tr"] = psfeeab::slot_tr(&v, l.slot, idx).into();
@@ -6349,7 +6396,7 @@ impl PsLive {
         // dip26: the re-arm's part last ("" without it)
         let qs = self.quiet_status() + &self.v2_status() + &self.fee_status() + &self.rearm_status() + &self.ann_status() + &self.breaker_status() + &self.cr_status() + &self.wh_status() + &self.hl_status() + &self.bl_send_status() + &self.fp.as_ref().map(|f| f.status()).unwrap_or_default()
             + &self.fab.as_ref().map(|f| f.status()).unwrap_or_default() + &self.l38_status() + &self.s1_status() + &self.bd_status() + &self.wd_status()
-            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.mc3_status() + &self.bn1_status() + &self.sr1_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status() + &self.bb89_status();
+            + &self.f2_status() + &self.q1.as_ref().map(|q| q.status()).unwrap_or_default() + &self.fleet.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fu47.as_ref().map(|f| f.status()).unwrap_or_default() + &self.fl48_status() + &self.rg49_status() + &self.status43() + &self.b43_status() + &self.status46() + &self.pd7_status() + &self.g58_status() + &self.mh1_status() + &self.ss55_status() + &self.wf1_status() + &self.wf1l_status() + &self.bt_status() + &self.d61_status() + &self.rx62_status() + &self.lo62_status() + &self.cx62_status() + &self.rv62_status() + &self.v62_status() + &self.tm62_status() + &self.m62_status() + &self.hm1_status() + &self.q62_status() + &self.status63() + &self.rg65_status() + &self.cx68_status() + &self.mc68_status() + &self.mc3_status() + &self.bn1_status() + &self.sr1_status() + &self.sch69_status() + &self.lc71_status() + &self.ps73_status() + &self.fd94_status() + &self.rss73_status() + &self.pr75_status() + &self.tr75_status() + &self.e5f_status() + &self.mc2_status() + &self.cx2_status() + &self.alt79_status() + &self.lc1_status() + &self.kes_status() + &self.bb89_status();
         let (u50, u99) = self.st.us.pct();
         // dip90 part 3: the GATE TAP's part ("" with the tap off)
         let qs = qs + &self.gate90_status();
@@ -6595,6 +6642,8 @@ impl PsLive {
         if let Some(j) = self.gate90_finish() { fin["dip90_gate"] = j; }
         if let Some(j) = self.rec91_finish() { fin["dip91_rec"] = j; }
         if let Some(j) = self.rec1_finish() { fin["dip92_recon"] = j; }
+        if let Some(j) = self.sp1_finish() { fin["dip94_sp1"] = j; }
+        if let Some(j) = self.fd94_finish() { fin["dip94_fd_sell"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6862,6 +6911,8 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.sp1_start();
+        p.fd94_start();
         p.sch69_start();
         p.lc71_start();
         p.ps73_start();

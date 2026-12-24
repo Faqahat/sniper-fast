@@ -33,6 +33,10 @@ pub struct Bh90 {
     pub gate: super::ps90_gate::GateMain,
     /// dip91: the RECORD rules' main-loop state (ps91_rec.rs; reset by bh90_start, then set by rec91_start; nothing until a rec key is set)
     pub rec: super::ps91_rec::Rec91,
+    /// dip94: the SEND PLAN's main-loop state (ps94_sp1.rs; reset by bh90_start, then set by sp1_start; nothing until a key of it is there)
+    pub sp1: super::ps94_sp1::Sp1,
+    /// dip94 "fd_sell_tip"'s (ps94_fdsell.rs; reset and set likewise)
+    pub fd94: super::ps94_fdsell::FdSell,
 }
 
 /// the key's value: Ok(None) absent, Ok(Some(on)); Err: refused

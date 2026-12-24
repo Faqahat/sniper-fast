@@ -422,7 +422,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip91: the RECORD rules' sender <-> main loop part (ps91_rec.rs; idle with every rec key absent: one relaxed load per try)
     pub rec: super::ps91_rec::RecSh,
     /// dip92 RECON: the slots the main loop approved for its live windows (empty while it has none)
-    pub rec1: super::ps92_rec1::Rec1Sh }
+    pub rec1: super::ps92_rec1::Rec1Sh,
+    /// dip94: the SEND PLAN's sender <-> main loop part (ps94_sp1.rs; idle without its keys: one load per pass)
+    pub sp1: super::ps94_sp1::Sp1Sh }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -840,6 +842,8 @@ impl PsLive {
         if let Some(j) = self.gate90_fs() { put("dip90_gate", j); }
         if let Some(j) = self.rec91_fs() { put("dip91_rec", j); }
         if let Some(j) = self.rec1_fs() { put("dip92_recon", j); }
+        if let Some(j) = self.sp1_fs() { put("dip94_sp1", j); }
+        if let Some(j) = self.fd94_fs() { put("dip94_fd_sell", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }
         // dip71: the LEADCOPY keys, only once one was in the control file (else dip70's state, its hash unchanged)
