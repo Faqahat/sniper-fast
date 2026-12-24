@@ -116,14 +116,17 @@ fn main() -> anyhow::Result<()> {
 /// the pool state against the chain: the state after a trade = the next trade's own "before" (vaults and virtual quote, to the unit), and
 /// what the state says our own instruction would get = what the trader got
 #[derive(Default)]
-struct Exact { last: std::collections::HashMap<u32, arbx::gd::PoolSt>, n: u64, base: u64, quote: u64, vq: u64, buys: u64, buy_ok: u64, sells: u64, sell_ok: u64, worst: f64, vjump: u64 }
+struct Exact { last: std::collections::HashMap<u32, arbx::gd::PoolSt>, n: u64, base: u64, quote: u64, vq: u64, buys: u64, buy_ok: u64, sells: u64, sell_ok: u64, worst: f64, sum: u64, gap: u64 }
 impl Exact {
     fn trade(&mut self, p: u32, t: &Trade) {
         if let Some(l) = self.last.get(&p) {
             self.n += 1;
             if l.base == t.pool_base { self.base += 1; }
             if l.quote == t.pool_quote { self.quote += 1; }
-            if l.vq as i64 == t.virt { self.vq += 1; } else if (l.vq as i64 - t.virt).abs() > 1_000_000_000 { self.vjump += 1; }
+            if l.vq as i64 == t.virt { self.vq += 1; }
+            // what sets the price is real + virtual: the program itself moves ~1 % of some trades' size from one to the other
+            let d = (l.quote as i128 + l.vq as i128 - t.pool_quote as i128 - t.virt as i128).abs();
+            if d <= 2 { self.sum += 1; } else if l.base == t.pool_base { self.gap += 1; }
         }
         let b = t.before();
         if t.buy {
@@ -134,7 +137,7 @@ impl Exact {
     }
     fn print(&self) {
         let pc = |a: u64, b: u64| 100.0 * a as f64 / b.max(1) as f64;
-        println!("pool state: {} trades after another one: base {:.4} % quote {:.4} % virtual {:.4} % equal to the unit ({} virtual jumps > 1 SOL)", self.n, pc(self.base, self.n), pc(self.quote, self.n), pc(self.vq, self.n), self.vjump);
+        println!("pool state: {} trades after another one: base {:.4} % quote {:.4} % virtual {:.4} % equal to the unit; real + virtual (the price) within 2 lamports {:.4} %, off with the base intact {}", self.n, pc(self.base, self.n), pc(self.quote, self.n), pc(self.vq, self.n), pc(self.sum, self.n), self.gap);
         println!("pool maths: buys {} of {} ({:.3} %), sells {} of {} ({:.3} %) within 1e-6 of the trader's own fill", self.buy_ok, self.buys, pc(self.buy_ok, self.buys), self.sell_ok, self.sells, pc(self.sell_ok, self.sells));
     }
 }

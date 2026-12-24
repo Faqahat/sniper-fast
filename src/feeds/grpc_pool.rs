@@ -71,3 +71,37 @@ pub fn synth(slot: u64, idx: u64, signer: Pk, ok: bool, custom: Option<u32>, fee
     let msg = PbMessage { account_keys: keys, ..Default::default() };
     UpdateTx { transaction: Some(TxInfo { signature: vec![0u8; 64], is_vote: false, transaction: Some(PbTransaction { message: Some(msg), ..Default::default() }), meta: Some(meta), index: idx }), slot, bank_id: 0 }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const W: Pk = [7; 32];
+    const M: Pk = [0xBB; 32];
+    /// kept: a failed try (its error code), a tx that did nothing, the events in their order; out: votes; the token balances' mints
+    #[test]
+    fn dip95_pool_tx_keeps_every_try() {
+        let x = pool_tx(synth(9, 4, W, false, Some(6004), 5_900, &[M], &[]), 77).unwrap();
+        assert_eq!((x.slot, x.idx, x.t, x.signer, x.ok, x.err, x.err_ix, x.fee, x.evs.len()), (9, 4, 77, W, false, Some(6004), Some(3), 5_900, 0));
+        assert!(x.keys.contains(&M));
+        let x = pool_tx(synth(9, 5, W, true, None, 5_000, &[M], &[]), 0).unwrap();
+        assert!(x.ok && x.evs.is_empty(), "landed, did nothing: GD's reader drops it, this one does not");
+        assert!(super::super::gd_tx(synth(9, 5, W, true, None, 5_000, &[M], &[]), 0).is_none());
+        let (e1, e2) = (vec![1u8; 40], vec![2u8; 50]);
+        let x = pool_tx(synth(9, 6, W, true, None, 5_000, &[M], &[e1.clone(), e2.clone()]), 0).unwrap();
+        assert_eq!(x.evs, vec![(0, e1.clone()), (1, e2)]);
+        // a failed tx's events never count
+        assert!(pool_tx(synth(9, 6, W, false, None, 5_000, &[M], &[e1]), 0).unwrap().evs.is_empty());
+        let mut v = synth(9, 7, W, true, None, 5_000, &[M], &[]);
+        v.transaction.as_mut().unwrap().is_vote = true;
+        assert!(pool_tx(v, 0).is_none());
+        let mut v = synth(9, 7, W, true, None, 5_000, &[], &[]);
+        let bal = |m: &str| PbTokenBalance { mint: m.into(), ..Default::default() };
+        let m = v.transaction.as_mut().unwrap().meta.as_mut().unwrap();
+        m.pre_token_balances = vec![bal(super::WSOL), bal(&bs58::encode(M).into_string())]; m.post_token_balances = vec![bal(&bs58::encode(M).into_string()), bal("bad")];
+        // the signer's own loaded addresses are named accounts too
+        m.loaded_readonly_addresses = vec![vec![0xCC; 32]];
+        let x = pool_tx(v, 0).unwrap();
+        assert_eq!(x.tmints, vec![M]);
+        assert!(x.keys.contains(&[0xCC; 32]));
+    }
+}

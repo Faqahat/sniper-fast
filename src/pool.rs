@@ -435,3 +435,196 @@ impl Runs {
     }
     pub fn finish(&mut self) -> Vec<Run> { std::mem::take(&mut self.open) }
 }
+
+/// raw event bytes as PumpSwap emits them (the tests of this file, of the decoder and of the engine)
+#[doc(hidden)]
+pub mod synth {
+    use super::*;
+    pub const EV_LEN: usize = 456;
+    #[allow(clippy::too_many_arguments)]
+    pub fn trade(buy: bool, pool: &Pk, user: &Pk, base: u64, q: u64, user_base: u64, st: &gd::PoolSt) -> Vec<u8> {
+        let mut r = vec![0u8; EV_LEN];
+        r[..8].copy_from_slice(if buy { &gd::EV_BUY } else { &gd::EV_SELL });
+        let lp = (q as u128 * st.lp as u128).div_ceil(10_000) as u64;
+        let fee = (q as u128 * st.fee_bps() as u128).div_ceil(10_000) as u64;
+        let mut p = |k: usize, v: u64| r[8 + 8 * k..16 + 8 * k].copy_from_slice(&v.to_le_bytes());
+        p(1, base); p(3, user_base); p(5, st.base); p(6, st.quote); p(7, q); p(8, st.lp); p(9, lp); p(10, st.proto);
+        p(12, if buy { q + lp } else { q - lp }); p(13, if buy { q + fee } else { q - fee });
+        r[120..152].copy_from_slice(pool); r[152..184].copy_from_slice(user);
+        r[344..352].copy_from_slice(&st.cr.to_le_bytes());
+        r[EV_LEN - 57..EV_LEN - 41].copy_from_slice(&(st.vq as i128).to_le_bytes());
+        r
+    }
+    pub fn create(pool: &Pk, mint: &Pk, quote_mint: &Pk, base: u64, quote: u64) -> Vec<u8> {
+        let mut r = vec![0u8; 340];
+        r[..8].copy_from_slice(&gd::EV_CREATE_POOL);
+        r[50..82].copy_from_slice(mint); r[82..114].copy_from_slice(quote_mint);
+        r[8 + 108..8 + 116].copy_from_slice(&base.to_le_bytes()); r[8 + 116..8 + 124].copy_from_slice(&quote.to_le_bytes());
+        r[173..205].copy_from_slice(pool);
+        r
+    }
+    /// `q` SOL (lamports, into the curve) for tokens at `st`: the event and the pool after it
+    pub fn buy(pool: &Pk, user: &Pk, q: u64, user_base: u64, st: &gd::PoolSt) -> (Vec<u8>, gd::PoolSt) {
+        let y = st.quote as u128 + st.vq as u128;
+        let out = (st.base as u128 * q as u128 / (y + q as u128)) as u64;
+        let e = trade(true, pool, user, out, q, user_base, st);
+        let Some(Ev::Trade(t)) = event(&e) else { unreachable!() };
+        (e, t.after())
+    }
+    pub fn sell(pool: &Pk, user: &Pk, base: u64, user_base: u64, st: &gd::PoolSt) -> (Vec<u8>, gd::PoolSt) {
+        let y = st.quote as u128 + st.vq as u128;
+        let q = (y * base as u128 / (st.base as u128 + base as u128)) as u64;
+        let e = trade(false, pool, user, base, q, user_base, st);
+        let Some(Ev::Trade(t)) = event(&e) else { unreachable!() };
+        (e, t.after())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    pub const MODEL: &[u8] = include_bytes!("../testdata/dip95/pp1_model.json");
+    const P: Pk = [0xAA; 32];
+    const M: Pk = [0xBB; 32];
+    fn st0() -> gd::PoolSt { gd::PoolSt { base: 206_900_000_000_000, quote: 85_000_000_000, vq: 17_560_000_000, lp: 20, proto: 5, cr: 100 } }
+    fn w(k: u8) -> Pk { [k; 32] }
+    fn tx(slot: u64, idx: u32, who: Pk, ok: bool, evs: Vec<Vec<u8>>, keys: Vec<Pk>) -> PTx {
+        PTx { slot, idx, t: 0, sig: [0; 64], signer: who, ok, err: None, err_ix: None, fee: 5_000, evs: evs.into_iter().enumerate().map(|(j, e)| (j as u8, e)).collect(), keys, tmints: Vec::new() }
+    }
+    fn list(v: &[(Pk, f64, f64)], ex: &[Pk]) -> List {
+        List { main: v.iter().filter(|x| x.1 > 0.0).map(|x| (id(&x.0), x.1)).collect(), b: v.iter().filter(|x| x.2 > 0.0).map(|x| (id(&x.0), x.2)).collect(), experts: ex.iter().map(id).collect(), run: "t".into(), ..Default::default() }
+    }
+
+    /// THE FROZEN MODEL: 3 x 200 trees, its own 398 rows (scored by sklearn) bit for bit; any change of the file is refused
+    #[test]
+    fn pool_model_bit_identical_and_refusals() {
+        let m = Model::from_bytes(MODEL, None).unwrap();
+        assert_eq!((m.trees(), m.rows, m.name.as_str()), (600, 398, "P32"));
+        assert_eq!(m.thr.to_bits(), 0.0001913939564605544f64.to_bits());
+        assert!(Model::from_bytes(MODEL, Some(&m.sha256)).is_ok());
+        assert!(Model::from_bytes(MODEL, Some("00")).unwrap_err().contains("sha256"));
+        let mut j: serde_json::Value = serde_json::from_slice(MODEL).unwrap();
+        j["features"][3] = "x".into();
+        assert!(Model::from_bytes(j.to_string().as_bytes(), None).unwrap_err().contains("input 3"));
+        let mut j: serde_json::Value = serde_json::from_slice(MODEL).unwrap();
+        j["selftest"][7]["raw_bits"] = 1u64.into();
+        assert!(Model::from_bytes(j.to_string().as_bytes(), None).unwrap_err().contains("self test FAILED at row 7"));
+        let mut j: serde_json::Value = serde_json::from_slice(MODEL).unwrap();
+        j["selftest"] = serde_json::json!([]);
+        assert!(Model::from_bytes(j.to_string().as_bytes(), None).is_err(), "a file without its self test");
+    }
+    #[test]
+    fn pool_list_file_and_refusals() {
+        let ok = r#"{"pp1_list":1,"made":1,"run":"r","tape_end":1798000000,"tape_end_slot":5,"main":{"n":2,"w":[[5,0.25,4598175219545276416],[18446744073709551615,0.5,null]]},"b":{"n":1,"w":[[5,0.1]]},"experts":{"ids":[7]}}"#;
+        let l = List::from_bytes(ok.as_bytes()).unwrap();
+        assert_eq!((l.main[&5], l.main[&u64::MAX], l.b[&5], l.experts.contains(&7), l.tape_end, l.run.as_str()), (0.25, 0.5, 0.1, true, 1798000000, "r"));
+        for (a, b) in [("\"pp1_list\":1", "\"pp1_list\":2"), ("\"n\":2", "\"n\":3"), ("[5,0.1]", "[5,-0.1]"), ("[5,0.1]", "[\"x\",0.1]"), ("\"tape_end\":1798000000,", ""), ("\"ids\":[7]", "\"ids\":[\"7\"]"), ("18446744073709551615", "5")] {
+            assert!(ok.contains(a) && List::from_bytes(ok.replacen(a, b, 1).as_bytes()).is_err(), "{a} -> {b}");
+        }
+    }
+    /// which pools are followed, what is a try, once per (wallet, pool, slot), ours never
+    #[test]
+    fn pool_tries_and_pools() {
+        let m = Model::from_bytes(MODEL, None).unwrap();
+        let l = list(&[(w(1), 0.001, 0.002), (w(2), 0.0008, 0.0), (w(3), 0.0, 0.01), (w(9), 1.0, 1.0)], &[]);
+        let mut c = Core::new(Keys { ours: [id(&w(9))].into_iter().collect(), thr: Some(-1.0), ..Default::default() });
+        c.on_launch(&M); c.on_curve(&M, 40); c.on_curve(&[1; 32], 3);
+        let mk = |p: u8, mint: Pk, q: Pk, quote: u64| tx(100, if p == 4 { 200 } else { p as u32 }, w(50), true, vec![synth::create(&[p; 32], &mint, &q, 206_900_000_000_000, quote)], vec![mint]);
+        c.on_tx(mk(1, [0x77; 32], *gd::WSOL, 85_000_000_000), &l);       // its launch was not seen
+        c.on_tx(mk(2, M, *gd::WSOL, 50_000_000_000), &l);                // not MORE than 50 SOL
+        c.on_tx(mk(0xAA, M, *gd::WSOL, 85_000_000_000), &l);
+        c.on_tx(mk(4, M, *gd::WSOL, 90_000_000_000), &l);                // a second pool of the token
+        let mut out = Vec::new();
+        c.close_to(100, &l, Some(&m), &mut out);
+        assert_eq!((c.pools.len(), c.pools[0].pool, c.n.unlaunched, c.n.small, c.n.second), (1, P, 1, 1, 1));
+        // slot 101: wallet 1 three times (once counts), wallet 2 failed, ours, an unlisted one, and a tx that TRADES a known pool (no try)
+        let (e, _) = synth::buy(&P, &w(1), 1_000_000_000, 0, &st0());
+        for (i, (who, ok, evs)) in [(w(1), true, vec![]), (w(1), false, vec![]), (w(2), false, vec![]), (w(9), true, vec![]), (w(7), true, vec![]), (w(1), true, vec![e])].into_iter().enumerate() { c.on_tx(tx(101, i as u32, who, ok, evs, vec![P, M]), &l); }
+        // a token balance names it too
+        let mut t = tx(102, 0, w(3), false, vec![], vec![P]); t.tmints = vec![M]; c.on_tx(t, &l);
+        for s in 101..=109 { c.close_to(s, &l, Some(&m), &mut out); }
+        assert_eq!((c.n.listed, c.n.trades, c.ncurve(&M)), (4, 1, Some(40)));
+        let d: Vec<(u64, f64, f32, f32, f32)> = out.iter().map(|d| (d.slot, (d.sum5 * 1e7).round() / 1e7, d.x[5], d.x[13], d.x[0])).collect();
+        // wallets 1 + 2 at slot 101 (0.0018 > 0.0015): slots 103..107; wallet 3 only has a "b" value
+        assert_eq!(d.iter().map(|x| x.0).collect::<Vec<_>>(), vec![103, 104, 105, 106, 107]);
+        assert!(d.iter().all(|x| x.1 == 0.0018) && d[0].2 == 2.0 && d[1].2 == 0.0 && d[0].3 == 0.002 && d[1].3 == 0.012 && d[0].4 == 0.0018f64 as f32);
+        assert!(out.iter().all(|d| d.on) && out[0].x[16] == 40.0 && out[0].x[15] == 1.0, "curve trades, the age at the last significant event");
+        assert_eq!((out[0].x[14], out[4].x[14]), (0.0, 4.0), "slots since that event at the end of slot ca - 2");
+    }
+    /// a pool nobody traded: the state inputs are missing (NaN), dsl 9999
+    #[test]
+    fn pool_no_event_is_missing() {
+        let m = Model::from_bytes(MODEL, None).unwrap();
+        let l = list(&[(w(1), 0.002, 0.0)], &[]);
+        let mut c = Core::new(Keys { need_launch: false, ..Default::default() });
+        c.on_tx(tx(100, 0, w(1), true, vec![synth::create(&P, &M, &gd::WSOL, 206_900_000_000_000, 85_000_000_000)], vec![M]), &l);
+        let mut out = Vec::new();
+        c.close_to(101, &l, Some(&m), &mut out);
+        assert_eq!(out.len(), 2, "the pool's own creation names the token: a try of its signer, as the study counts it");
+        assert!(out[0].x[15..].iter().all(|v| v.is_nan()) && out[0].x[14] == 9999.0);
+        // no model: the slots close, nothing is decided
+        let mut c = Core::new(Keys { need_launch: false, ..Default::default() });
+        c.on_tx(tx(100, 0, w(1), true, vec![synth::create(&P, &M, &gd::WSOL, 206_900_000_000_000, 85_000_000_000)], vec![M]), &l);
+        out.clear(); c.close_to(103, &l, None, &mut out);
+        assert!(out.is_empty() && c.closed == 103 && c.pools.len() == 1);
+    }
+    /// the order inside a slot is the block's, whatever order the stream has; a late tx is applied and counted; the state after a trade
+    #[test]
+    fn pool_order_late_and_state() {
+        let m = Model::from_bytes(MODEL, None).unwrap();
+        let l = list(&[(w(1), 0.01, 0.0)], &[w(5)]);
+        let run = |rev: bool, late: bool| {
+            let mut c = Core::new(Keys { need_launch: false, thr: Some(-1.0), ..Default::default() });
+            c.keep_trades = true;
+            let (e1, s1) = synth::buy(&P, &w(5), 3_000_000_000, 0, &st0());
+            let (e2, s2) = synth::sell(&P, &w(6), 1_000_000_000_000, 5_000_000_000_000, &s1);
+            let (e3, s3) = synth::buy(&P, &w(6), 500_000_000, 4_000_000_000_000, &s2);
+            let mut v = vec![tx(100, 0, w(50), true, vec![synth::create(&P, &M, &gd::WSOL, st0().base, st0().quote)], vec![M]), tx(100, 5, w(5), true, vec![e1], vec![]), tx(100, 9, w(6), true, vec![e2, e3], vec![]), tx(100, 11, w(1), false, vec![], vec![M])];
+            if rev { v.reverse(); }
+            let last = if late { Some(v.remove(if rev { 1 } else { 2 })) } else { None };
+            for x in v { c.on_tx(x, &l); }
+            let mut out = Vec::new();
+            c.close_to(100, &l, Some(&m), &mut out);
+            if let Some(x) = last { c.on_tx(x, &l); }
+            c.close_to(101, &l, Some(&m), &mut out);
+            (c, out, s3)
+        };
+        let ((a, da, s3), (b, db, _)) = (run(false, false), run(true, false));
+        assert_eq!(a.pools[0].st, Some(s3)); assert_eq!(b.pools[0].st, Some(s3));
+        assert_eq!((a.n.breaks, b.n.breaks, a.n.late_tx, a.out_trades.len()), (0, 0, 0, 3));
+        assert!(da.len() == 2 && da.iter().zip(&db).all(|(x, y)| x.x.iter().zip(&y.x).all(|(a, b)| a.to_bits() == b.to_bits())));
+        // the expert's bag over the pool's base after the last event; the top bags; the last event's side
+        let k = |n: &str| FEATURES.iter().rposition(|f| *f == n).unwrap();
+        assert!(da[0].x[k("xhold")] > 0.0 && da[0].x[k("side")] == 1.0 && da[0].x[k("ds_prev")] == 0.0 && da[0].x[k("dd_max")] <= 0.0);
+        let (c, _, _) = run(false, true);
+        assert_eq!((c.n.late_tx, c.n.late_trades, c.pools[0].st, c.n.breaks), (1, 2, Some(s3), 0));
+    }
+    #[test]
+    fn pool_runs_and_the_split() {
+        let d = |pool: u32, slot: u64, on: bool| Dec { pool, slot, sum5: 0.01, x: [0.0; NF], score: slot as f64, on };
+        let mut r = Runs::default();
+        let mut done = Vec::new();
+        for s in 10..=30u64 { let v: Vec<Dec> = [(1u32, (10..=22).contains(&s)), (2, s == 12 || s == 14)].iter().map(|(p, on)| d(*p, s, *on)).collect(); done.extend(r.slot(s, &v, 6)); }
+        done.extend(r.finish());
+        let mut v: Vec<(u32, u64, u64, u32)> = done.iter().map(|r| (r.pool, r.lo, r.hi, r.part)).collect();
+        v.sort();
+        assert_eq!(v, vec![(1, 10, 15, 0), (1, 16, 21, 1), (1, 22, 22, 2), (2, 12, 12, 0), (2, 14, 14, 0)]);
+        assert_eq!(done.iter().find(|r| r.lo == 16).unwrap().best, 21.0);
+    }
+    /// the event's own numbers: an exact-in buy (whole debit first) takes the curve's input; a foreign virtual quote is refused
+    #[test]
+    fn pool_event_fields() {
+        let (mut e, s) = synth::buy(&P, &w(5), 2_000_000_000, 7, &st0());
+        let Some(Ev::Trade(t)) = event(&e) else { panic!() };
+        assert_eq!((t.buy, t.pool, t.user, t.q, t.user_base, t.pool_quote, t.virt, t.lp_bps, t.cr_bps), (true, P, w(5), 2_000_000_000, 7, st0().quote, 17_560_000_000, 20, 100));
+        assert_eq!((s.quote, s.vq), (st0().quote + 2_000_000_000 + 4_000_000, st0().vq));
+        // buy_exact_quote_in: v7 = the debit, v13 = the curve's input
+        let (a, b): ([u8; 8], [u8; 8]) = (e[64..72].try_into().unwrap(), e[112..120].try_into().unwrap());
+        e[64..72].copy_from_slice(&b); e[112..120].copy_from_slice(&a);
+        let Some(Ev::Trade(t2)) = event(&e) else { panic!() };
+        assert_eq!((t2.q, t2.after()), (t.q, t.after()));
+        let n = e.len(); e[n - 45] = 0x7f;
+        assert_eq!(event(&e), Some(Ev::Bad));
+        assert_eq!(event(&e[..300]), None);
+    }
+}

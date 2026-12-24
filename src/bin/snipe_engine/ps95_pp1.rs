@@ -408,9 +408,12 @@ pub struct Pp1 {
     /// tests: the stream's side of the queue (no feed thread then)
     pub feed_tx: Option<crossbeam_channel::Sender<(PTx, Option<i64>)>>, pub no_threads: bool,
     pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring,
+    /// tests: the queues' other ends, read by nobody (threads that hang)
+    #[cfg(test)]
+    pub parked: Option<(crossbeam_channel::Receiver<(PTx, Option<i64>)>, crossbeam_channel::Receiver<CIn>)>,
 }
 impl Default for Pp1 {
-    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default() } }
+    fn default() -> Pp1 { Pp1 { ctl: None, used: false, first_done: false, mode: M3::Off, held: false, k: Keys::default(), tap: None, sh: Arc::new(FeedSh::default()), core_h: None, dead: false, feed_tx: None, no_threads: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), #[cfg(test)] parked: None } }
 }
 
 impl PsLive {
@@ -492,7 +495,8 @@ impl PsLive {
         let (ctx, crx) = crossbeam_channel::bounded::<CIn>(Q_TAP);
         let ker = Ker::new(self.pp1.k.clone(), self.user, self.out.clone(), sh.clone());
         self.pp1.sh = sh.clone(); self.pp1.dead = false;
-        if self.pp1.no_threads { self.pp1.tap = Some(ctx); self.pp1.feed_tx = Some(ftx); return; }
+        #[cfg(test)]
+        if self.pp1.no_threads { self.pp1.tap = Some(ctx); self.pp1.feed_tx = Some(ftx); self.pp1.parked = Some((frx, crx)); return; }
         let clock = self.sh.clone();
         match std::thread::Builder::new().name("pp1-core".into()).spawn(move || core_thread(ker, frx, crx, clock)) {
             Ok(h) => { self.pp1.core_h = Some(h); self.pp1.tap = Some(ctx); }
