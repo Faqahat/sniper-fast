@@ -493,6 +493,11 @@ pub mod ps95_pp1;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
+/// dip100 A SECOND BOT-DEPTH LIST with its own threshold: may release a try the first list holds ("botdepth2" absent or off = nothing)
+#[path = "ps100_gl.rs"]
+pub mod ps100_gl;
+/// dip100's flags (here: check_flags reads every "--flag" literal of this file's source)
+const D100FLAGS: [&str; 3] = ["--presend-live-botdepth2", "--presend-live-botdepth2-list", "--presend-live-botdepth2-max-age-h"];
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -786,6 +791,8 @@ pub struct Cfg {
     pub bd_list: Option<String>,
     pub bd_live: bool,
     pub bd_state: Option<String>,
+    /// dip100: the second bot-depth list (None = its flags are absent; ps100_gl.rs)
+    pub bd2: Option<ps100_gl::Bd2>,
     /// dip41 the whale FAST-DUMP LEDGER (--presend-live-dumper-ledger on|off, default off; psdl.rs) and its state file
     /// (--presend-live-dumper-state PATH); the WIDE-DUMPER tier with it: --presend-live-wide-dumper N:SCORE (default 3:0.8),
     /// --presend-live-wide-dumper-mode log|live (default log: records only), --presend-live-wide-size-sol X (default the T2 size); the control
@@ -927,7 +934,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).chain(D62MFLAGS.iter()).chain(D62NFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(D100FLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).chain(D62MFLAGS.iter()).chain(D62NFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -1037,7 +1044,7 @@ impl Cfg {
             s1_live: match arg("--presend-live-s1") { Some(s) if !s.starts_with("--") => pslog36::mode_parse(&s).map_err(|e| anyhow::anyhow!("--presend-live-s1 {e}"))?, _ => 0 },
             s1_parts: match arg("--presend-live-s1-parts") { Some(s) if !s.starts_with("--") => pss1::parts_parse(&s)?, _ => pss1::P_ALL },
             // dip39 BOT DEPTH (off unless its flag; log mode by default)
-            bd: None,
+            bd: None, bd2: None,
             bd_list: arg("--presend-live-botdepth-list").filter(|p| !p.starts_with("--")),
             bd_live: match arg("--presend-live-botdepth-mode") { Some(s) if !s.starts_with("--") => psbd::mode_parse(&s)?, _ => false },
             bd_state: arg("--presend-live-botdepth-state").filter(|p| !p.starts_with("--")),
@@ -1197,6 +1204,9 @@ impl Cfg {
             if c.bd.is_none() { if let Some(f) = ["--presend-live-botdepth-list", "--presend-live-botdepth-mode"].iter().find(|f| has(f)) { bail!("{f} needs --presend-live-botdepth MIN:SLOTS"); } }
             if c.bd.is_some() && c.bd_list.is_none() { bail!("--presend-live-botdepth needs --presend-live-botdepth-list FILE (the listed bot wallets)"); }
         }
+        // dip100: the second list (needs the first list's gate and the control file that switches it)
+        for f in D100FLAGS { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
+        c.bd2 = ps100_gl::Bd2::from_flags(arg(D100FLAGS[0]), arg(D100FLAGS[1]), arg(D100FLAGS[2]), matches!(c.bd, Some(psbd::Gate::List { .. })), c.ledger_ctl.is_some())?;
         // dip38 PSM12-S1: every value given; the live gate and the parts need the log; the log needs the whale ledger (its history)
         for f in S1FLAGS { if has(f) && arg(f).is_none_or(|v| v.starts_with("--")) { bail!("{f} needs a value"); } }
         if c.s1_live != 0 && !c.s1_log { bail!("--presend-live-s1 needs --presend-live-s1-log on (the verdict it acts on)"); }
@@ -1458,6 +1468,8 @@ impl Cfg {
                 "state": self.bd_state, "mode": psbd::mode_str(self.bd_live)}); }
             None => {}
         }
+        // dip100: only with its flags
+        if let Some(b) = &self.bd2 { j["botdepth2"] = b.json(); }
         // dip41: only when on (off: dip39's record)
         if self.dl_on {
             j["widedumper"] = serde_json::json!({"ledger": true, "state": self.dl_state, "n": self.wd.n, "score": self.wd.score, "win": self.wd.win, "frac": self.wd.frac,
@@ -2083,7 +2095,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     .map(|g| if x90.is_some_and(|x| !x.bd_run) { psbd::peek(g, w.bd.as_ref(), slot) } else { psbd::check(&sh.bd, g, w.bd.as_ref(), slot, w.rearm) });
                 // dip91 "rec_release": live: a slot bot depth would hold is sent anyway when listed rivals are trying and it passes the rules (None / log
                 // / off: the gate exactly as before; log: counted)
+                let mut v100: Option<ps100_gl::V2> = None;
                 if bdv.is_some_and(|v| v.withhold()) && v91.as_mut().is_some_and(|j| j.release_bd(&sh.f47.rec)) { sh.bd.withheld[w.rearm as usize].fetch_sub(1, Ordering::Relaxed); }
+                // dip100 "botdepth2" (one relaxed load per held try without its key): live: a T2 / RE-ARM try the first list holds goes on when enough
+                // wallets of the second list traded the token and it passes the three rules; log: written down, held as before
+                else if bdv.is_some_and(|v| v.withhold()) && sh.f47.gl.on() && x90.is_none() && probe.is_none()
+                    && { v100 = ps100_gl::judge(&sh, &sc.cfg, &w, v91.as_ref(), bdv.map_or(0, |v| v.n), slot, now, &out); v100.is_some_and(|v| v.release()) } { sh.bd.withheld[w.rearm as usize].fetch_sub(1, Ordering::Relaxed); }
                 else if let Some(v) = bdv.filter(|v| v.ok && v.block && !x90.is_some_and(|x| !x.bd_run)) {
                     let first = psbd::rec_due(&mut bd_last, w.id, slot);
                     if first == Some(true) { let c = if v.live { &sh.bd.wins_held } else { &sh.bd.wins_would }; c.fetch_add(1, Ordering::Relaxed); }
@@ -2099,6 +2116,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                                 Some(psbd::Gate::Org(o)) => { r["src"] = "organic".into(); r["dipb"] = v.n.into(); r["qt"] = v.q.into(); r["dmin"] = o.dmin.into(); r["qmin"] = o.qmin.into(); }
                                 None => {} }
                             if let Some(j) = &v91 { r["rec"] = j.bd_json(); }
+                            if let Some(v) = &v100 { r["bd2"] = v.json(); }
                             let _ = out.send(Out::Rec(r));
                         }
                         s46.ab_rec(&out, &sh.p46, psprobe46::AB_BD, &w, slot, false);
@@ -2398,6 +2416,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
             // dip91 (one relaxed load with every rec key absent; the try is already with its lane): its record verdict ("rec")
             if probe.is_none() && sh.f47.rec.on.load(Ordering::Relaxed) { ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+            // dip100 (one relaxed load without its key): a try the second list released says so ("botdepth2")
+            if probe.is_none() && sh.f47.gl.on() { ps100_gl::att_rec(&sh.f47.gl, &mut rec, w.id, w.n); }
             // dip98: its flags and size (nothing without its keys)
             if let Some(t) = f98.as_ref().filter(|_| probe.is_none()) { rec["fsz"] = t.json(); }
             // dip93: SEER's try: its slot's score and record numbers
@@ -3796,6 +3816,7 @@ impl PsLive {
         p.sp1_start();
         p.fd94_start();
         p.fs98_start();
+        p.gl100_start();
         p.pp1_start();
         p.sch69_start();
         // dip71 LEADCOPY: its first read of the control file (nothing without a "leadcopy" / lc_* key in it; a "live" there is HELD)
@@ -3857,6 +3878,8 @@ impl PsLive {
         if self.bh90.sp1.used { self.sp1_rec(&mut v); }
         // dip98 (one branch without its keys): a T2 / RA fill / exit says its try's flags and size; the fill's trades are followed from here
         if self.bh90.fs98.used { self.fs98_rec(&mut v); }
+        // dip100 (one branch without its key): a fill of a try the second list released says so
+        if self.bh90.gl.used { self.gl100_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -4215,6 +4238,7 @@ impl PsLive {
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
         if self.bh90.rec.on { self.rec91_end(id); }
         if self.bh90.fs98.used { self.fs98_end(id); }
+        if self.bh90.gl.used { self.gl100_end(id); }
         // dip26: a re-arm window's end goes to the re-arm's own counters and its record says so (T2 windows: dip25's)
         let re = self.rm.as_mut().and_then(|rm| rm.end(id, why));
         // dip52: a PRE-DL7 window's end goes to its own counters too (None without the flag / for every other window)
@@ -4422,6 +4446,8 @@ impl PsLive {
             }
             // dip39 BOT DEPTH: a listed wallet's trade into the book and the armed window's copy, before any trigger of it (nothing with it off)
             if self.bd.is_some() { self.bd_trade(&e.mint, &e.user, e.buy, e.sol, e.tok, a.slot, a.t_rx); }
+            // dip100: the second list's likewise (one branch without its key)
+            if self.bh90.gl.feed { self.gl100_trade(&e.mint, &e.user, a.slot); }
             // dip41 the dumper ledger: every trade (before the detector: a trigger's lookup sees the buys resolved by its slot; nothing with it off)
             if self.wd.is_some() { self.wd_trade(e, a.slot, a.t_rx); }
             // dip42 (log-only; nothing with them off): a family wallet's trade into FAM2's book (before any record of this trade); every
@@ -4899,6 +4925,8 @@ impl PsLive {
         if self.bh90.rec.on && wide.is_none() { self.rec91_reg(id, false, t.mint, t.s, t.vsol, (t.s, t.vsol), whg.map(|g| g.1.n), true); }
         // dip98 (one branch without its keys): so does SIZE BY FLAGS
         if self.bh90.fs98.used && wide.is_none() { self.fs98_reg(id, false, t.mint); }
+        // dip100: so does the second bot-depth list
+        if self.bh90.gl.used && wide.is_none() { self.gl100_reg(id, t.mint); }
         // dip49b: a failed dev-age lookup: one more at the trigger; its error text for the window's summary (nothing with the gate off)
         if wide.is_none() { if let Some(r) = self.rg49.as_mut() { r.trigger(&t.mint); if let Some(e) = r.err_of(&t.mint) { psrival49::Rg49::note_err(&self.sh.rg, id, e); } } }
         self.sh.wins.lock().unwrap().push(sw);
@@ -5924,6 +5952,8 @@ impl PsLive {
         if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
         // dip98 SIZE BY FLAGS: its keys / results / stops / status (nothing without a control file); before dip91's, whose size it replaces
         if self.bh90.fs98.ctl.is_some() || self.bh90.fs98.used { self.fs98_tick(); }
+        // dip100: its key / its list / its book (nothing without a control file)
+        if self.bh90.gl.ctl.is_some() || self.bh90.gl.used { self.gl100_tick(slot_now); }
         // dip91: the RECORD rules' keys / list / a drain / the release's budget / its status (nothing without a control file and with them off)
         if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
         // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
@@ -6477,6 +6507,8 @@ impl PsLive {
         let (u50, u99) = self.st.us.pct();
         // dip90 part 3: the GATE TAP's part ("" with the tap off)
         let qs = qs + &self.gate90_status();
+        // dip100: the second bot-depth list's ("" without its key)
+        let qs = qs + &self.gl100_status();
         let (b50, b99) = self.sh.build_us.lock().unwrap().pct();
         let mut lands: Vec<_> = self.st.landed.iter().collect(); lands.sort();
         let pp = |m: &FxHashMap<String, Cnt>| { let mut v: Vec<String> = m.iter().map(|(k, c)| format!("{k} {}/{}/{}/{}/{}/{}/{}", c[0], c[1], c[2], c[3], c[4], c[5], c[6])).collect(); v.sort(); v.join(", ") };
@@ -6723,6 +6755,7 @@ impl PsLive {
         if let Some(j) = self.fd94_finish() { fin["dip94_fd_sell"] = j; }
         if let Some(j) = self.pp1_finish() { fin["dip95_pool"] = j; }
         if let Some(j) = self.fs98_finish() { fin["dip98_flag_size"] = j; }
+        if let Some(j) = self.gl100_finish() { fin["dip100_botdepth2"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -6994,6 +7027,7 @@ impl PsLive {
         p.sp1_start();
         p.fd94_start();
         p.fs98_start();
+        p.gl100_start();
         p.pp1_start();
         p.sch69_start();
         p.lc71_start();

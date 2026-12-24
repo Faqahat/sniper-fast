@@ -615,6 +615,8 @@ pub(super) fn send_intent(sh: &Shared, sc: &SCfg, s63: &mut Snd63, global: &mut 
         if sh.f47.gate.on.load(Ordering::Relaxed) { super::ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
         // dip91 (as the base path's): the try's record verdict
         if sh.f47.rec.on.load(Ordering::Relaxed) { super::ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+        // dip100 (as the base path's)
+        if sh.f47.gl.on() { super::ps100_gl::att_rec(&sh.f47.gl, &mut rec, w.id, w.n); }
         if let Some(t) = &x.f98 { rec["fsz"] = t.json(); }
         // dip93 (as the base path's): SEER's try: its slot's numbers
         if w.rearm && rec["kind"] == super::ps90_x::KINDS[super::ps90_x::SR1] { super::ps93_both::att_rec(&sh.f47.both, &mut rec, w.id, slot); }

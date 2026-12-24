@@ -104,6 +104,15 @@ pub fn check(sh: &ShRf, snap: &FlSnap, slot: u64, now: u64) -> Option<RfV> {
     Some(v)
 }
 
+/// dip100: would the rule stop a RE-ARM try at `slot` now (no counter)
+#[inline]
+pub fn stops(sh: &ShRf, snap: &FlSnap, slot: u64, now: u64) -> bool {
+    let sp = sh.spec.load(Ordering::Relaxed);
+    if sp == 0 || !sh.live.load(Ordering::Relaxed) { return false; }
+    let last = sh.last.load(Ordering::Relaxed);
+    snap.count(slot, sp & 0xFFFF_FFFF) < (sp >> 32) as u32 && last != 0 && now.saturating_sub(last) <= STALE_NS && !sh.blind.load(Ordering::Relaxed)
+}
+
 /// the sender's gate: RE-ARM windows' real tries only (a T2 / wide window, a probe: None, nothing read, nothing counted)
 #[inline]
 pub fn gate(sh: &ShRf, rearm: bool, probe: bool, snap: &FlSnap, slot: u64, now: u64) -> Option<RfV> {

@@ -27,7 +27,7 @@ thread_local! {
 pub(super) const DIP25_GOLDEN: &str = "380c2a18cd138f0aec33c86c976abe548849e2e731bf00dd1959a2b4f873c1c4";
 
 /// the parity tapes' executed txs in chain order and their launches (the loader of pslive's own tests, duplicated: those stay as they are)
-fn gtapes(n: usize) -> Option<(Vec<(u64, u64, [u8; 64], arbx::feeds::ExecInfo)>, HashMap<Pk, Launch>)> {
+pub(super) fn gtapes(n: usize) -> Option<(Vec<(u64, u64, [u8; 64], arbx::feeds::ExecInfo)>, HashMap<Pk, Launch>)> {
     let root = env!("CARGO_MANIFEST_DIR");
     let par: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{root}/testdata/presend_parity.json")).ok()?).ok()?;
     let pk = |s: &str| -> Pk { bs58::decode(s).into_vec().unwrap().try_into().unwrap() };

@@ -428,7 +428,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip93: SEER's approved slots with their numbers, the state arms' ended windows (ps93_both.rs)
     pub both: super::ps93_both::BothSh,
     /// dip98 SIZE BY FLAGS: the open windows' flags per slot, the sizes (ps98_fsz.rs; one load per due try without its keys)
-    pub fs98: super::ps98_fsz::Fs98Sh }
+    pub fs98: super::ps98_fsz::Fs98Sh,
+    /// dip100 A SECOND BOT-DEPTH LIST: the open windows' counts (ps100_gl.rs; one load per held try without its key)
+    pub gl: super::ps100_gl::GlSh }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -848,6 +850,7 @@ impl PsLive {
         if let Some(j) = self.rec1_fs() { put("dip92_recon", j); }
         if let Some(j) = self.sp1_fs() { put("dip94_sp1", j); }
         if let Some(j) = self.fs98_fs() { put("dip98_flag_size", j); }
+        if let Some(j) = self.gl100_fs() { put("dip100_botdepth2", j); }
         if let Some(j) = self.fd94_fs() { put("dip94_fd_sell", j); }
         if let Some(j) = self.pp1_fs() { put("dip95_pool", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
