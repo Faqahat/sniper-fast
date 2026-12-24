@@ -14,6 +14,39 @@ type d93Acc struct {
 	arms, skips, ends  int64
 	swaps              int64
 	lastSwap           map[string]any
+	dayN, dayT         int64 // BOTH slots and time (ns) between status records at most d93Gap apart: the count per day
+}
+
+// the count of BOTH slots per 24 h that the daily job's studies saw (its SUMMARY.md, 24 Dec 2026): outside d93DayLo..d93DayHi the feed or
+// the files are wrong. Only shown, nothing is switched by it. Said from an hour on; a warning from six hours on (the hours of a day differ)
+const (
+	d93DayLo, d93DayHi   = 1000, 5000
+	d93UsualLo, d93UsuHi = 1500, 3500
+	d93Gap               = int64(180e9)
+	d93Hour              = int64(3600e9)
+)
+
+func d93Slots(st map[string]any) int64 {
+	n, _ := d90I(mapOf(mapOf(st["by"])["both"]), "slots")
+	return n
+}
+
+// d93Day: the count per day and whether it is outside the range ("" = less than an hour seen)
+func (A *d93Acc) d93Day() (bool, string) {
+	if A.dayT < d93Hour {
+		return false, ""
+	}
+	h := float64(A.dayT) / float64(d93Hour)
+	n := float64(A.dayN) * 24 / h
+	out := n < d93DayLo || n > d93DayHi
+	l := "  BOTH slots per 24 h: " + IC(int64(n+0.5)) + " (over " + F(h, 1) + " h; usual " + IC(d93UsualLo) + " to " + IC(d93UsuHi) + ")"
+	switch {
+	case out && h >= 6:
+		l += ": OUTSIDE " + IC(d93DayLo) + " to " + IC(d93DayHi) + ", check the feed, the model file and the list"
+	case out:
+		l += ": outside " + IC(d93DayLo) + " to " + IC(d93DayHi) + ", too early to judge (6 h)"
+	}
+	return out && h >= 6, l
 }
 
 var (
@@ -39,6 +72,9 @@ func (D *D52Acc) d93Feed(ev, line []byte) bool {
 		case "status":
 			if o := d90Decode(line); o != nil {
 				t, _ := numOf(o["t"])
+				if dt, dn := int64(t)-A.stT, d93Slots(o)-d93Slots(A.st); A.st != nil && dt > 0 && dt <= d93Gap && dn >= 0 {
+					A.dayN, A.dayT = A.dayN+dn, A.dayT+dt
+				}
 				A.st, A.nSt, A.stT = o, A.nSt+1, int64(t)
 			}
 		case "arm":
@@ -160,6 +196,9 @@ func (D *D52Acc) secD93Both() *D43Section {
 		}
 		add(false, l)
 	}
+	if w, l := A.d93Day(); l != "" {
+		add(w, l)
+	}
 	na, en := d90Sorted(mapOf(S["not_armed"])), d90Sorted(mapOf(S["ends"]))
 	l = "  not used " + IC(d90Sum(na))
 	if len(na) > 0 {
@@ -197,6 +236,9 @@ func (D *D52Acc) secD93Both() *D43Section {
 	s.JSON.Set("mode", mode).Set("hold", optStr(hold)).Set("model", d90J(mo)).Set("by", d90J(by)).Set("windows", d90Opt(S, "windows")).Set("not_armed", d90J(S["not_armed"])).Set("ends", d90J(S["ends"])).
 		Set("core", d90J(co)).Set("live", d90J(S["live"])).Set("paper_arm", d90J(A.pa)).Set("records", (&JObj{}).Set("arms", A.arms).Set("skips", A.skips).Set("ends", A.ends).Set("swaps", A.swaps)).
 		Set("last_swap", d90J(A.lastSwap)).Set("model_state", d90J(A.state)).Set("source", src)
+	if A.dayT > 0 {
+		s.JSON.Set("slots_day", (&JObj{}).Set("slots", A.dayN).Set("hours", float64(A.dayT)/float64(d93Hour)))
+	}
 	return s
 }
 
