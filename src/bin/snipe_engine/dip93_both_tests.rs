@@ -756,6 +756,8 @@ async fn dip93_sender_thread() {
 /// SEER's scores are compared with the research's own picks (cmp_both.py).
 /// DIP93_E2E = a directory with meta.txt: line 1 "<tables file> <model file> <sha256> <thr>", then one line per tape "<tape run> <lo> <hi> <list>".
 /// T2 is kept out by its age filter, RA is off: what the arm itself does
+/// DIP93_E2E_PAPER = a paper model file: the common paper on the arm's own would-windows with the tape's trades (its rows: papers.jsonl, the kill
+/// mark: printed); DIP93_E2E_OURS = our wallets on that tape, comma separated
 #[test]
 #[ignore]
 fn dip93_both_e2e_replay() {
@@ -778,6 +780,10 @@ fn dip93_both_e2e_replay() {
     let mut dec = std::io::BufWriter::new(std::fs::File::create(format!("{dir}/decs.txt")).unwrap());
     let mut us = Ring::default();
     let mut la: FxHashMap<Pk, Launch> = FxHashMap::default();
+    let mut pap = std::env::var("DIP93_E2E_PAPER").ok().map(|f| {
+        let ours = std::env::var("DIP93_E2E_OURS").unwrap_or_default().split(',').filter(|x| !x.is_empty()).map(String::from).collect();
+        (arbx::paper_online::Online::new(arbx::paper_online::OnlineCfg { ours, synth_clock: true, ..Default::default() }), arbx::paper_model::Model::load(&f).unwrap(), std::io::BufWriter::new(std::fs::File::create(format!("{dir}/papers.jsonl")).unwrap()), 0u64)
+    });
     let (t0, mut last, mut ntx, mut ntr) = (Instant::now(), 0u64, 0usize, 0usize);
     let (mut n_t2, mut us_dec) = (0u64, Vec::<f32>::new());
     for part in &meta[1..] {
@@ -820,6 +826,12 @@ fn dip93_both_e2e_replay() {
             us.add(t1.elapsed().as_nanos() as f32 / 1e3);
             last = last.max(t.slot);
             c.drain();
+            if let Some((o, m, f, at)) = pap.as_mut() {
+                let v: Vec<arbx::paper_online::FeedTrade> = x.trades.iter().map(|t| arbx::paper_online::FeedTrade { mint: b58(&t.mint), user: b58(&t.user), buy: t.buy, sol: t.sol, tok: t.tok, vs: t.vsol, vt: t.vtok }).collect();
+                o.on_trades(a.slot, x.index, 0, &v);
+                for r in &c.recs { if r["ev"] == "sr1_both_window_end" { o.on_rec(r); } }
+                if a.slot >= *at + 64 { *at = a.slot; o.on_slot(a.slot); for s in o.poll(m, false) { writeln!(f, "{}", s.rec).unwrap(); } }
+            }
             for r in c.recs.drain(..) { let e = r["ev"].as_str().unwrap_or(""); if e == "sr1_both_window_end" || e == "sr1_both_skip" { writeln!(out, "{r}").unwrap(); } else if e == "presend_live_arm" { n_t2 += 1; } }
             c.lines.clear(); c.cmds.clear();
             if let Some(v) = c.p.sr1.b.t_decs.as_mut() { for d in v.drain(..) { writeln!(dec, "{} {} {}", b58(&d.mint), d.slot, d.score).unwrap(); } }
@@ -829,7 +841,12 @@ fn dip93_both_e2e_replay() {
     }
     let fin = c.p.finish(last + 100, None);
     c.drain();
-    for r in c.recs.drain(..) { if r["ev"] == "sr1_both_window_end" { writeln!(out, "{r}").unwrap(); } }
+    for r in c.recs.drain(..) { if r["ev"] == "sr1_both_window_end" { writeln!(out, "{r}").unwrap(); if let Some(x) = pap.as_mut() { x.0.on_rec(&r); } } }
+    if let Some((mut o, m, mut f, _)) = pap {
+        for s in o.poll(&m, true) { writeln!(f, "{}", s.rec).unwrap(); }
+        let (arms, parts, _) = o.status(&m);
+        eprintln!("dip93 e2e paper ({}): {} | {}", m.version, arms.iter().find(|a| a["kind"] == "both").cloned().unwrap_or_default(), parts.join(" | "));
+    }
     let (p50, p99) = us.pct(); let (a50, a99) = c.p.sr1.us_tx.pct(); let (s50, s99) = c.p.sr1.us_slot.pct(); let (b50, b99) = c.p.sr1.b.us_slot.pct();
     eprintln!("dip93 e2e: {ntx} executed pump txs, {ntr} listed tries, last slot {last}, {us_dec:?} s; T2 / RA windows {n_t2}; the newest calls: on_arrival + on_exec p50 {p50:.1} p99 {p99:.1} us; SEER's own work per tx p50 {a50:.2} p99 {a99:.2} us, per slot end p50 {s50:.1} p99 {s99:.1} us, of it BOTH's looks p50 {b50:.1} p99 {b99:.1} us");
     eprintln!("dip93 e2e run_end: {}", fin["dip90_seer"]["both"]);
