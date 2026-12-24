@@ -1,13 +1,15 @@
 package core
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 )
 
 // a price step / a group as the engine writes it (ps94_sp1.rs Tot::json; dip94_sp1_landings_by_step prints one: "SAMPLE94")
 func t94(tries, dslot, near, ahead, fills string, fee, rz string, more string) string {
-	return `{"ahead":` + ahead + `,"dump_slot":` + dslot + `,"extra":0.0,"failed":3,"fee":` + fee + `,"fills":` + fills + `,"landed":3,"near":` + near + `,"realized":` + rz + `,"realized_n":1,"saved":0.0,"slots":40,"tries":` + tries + more + `}`
+	at := func(x string) int { n, _ := strconv.Atoi(x); return n }
+	return `{"ahead":` + ahead + `,"dump_tries":` + strconv.Itoa(at(ahead)+at(dslot)) + `,"dump_slot":` + dslot + `,"extra":0.0,"failed":3,"fee":` + fee + `,"fills":` + fills + `,"landed":3,"near":` + near + `,"realized":` + rz + `,"realized_n":1,"saved":0.0,"slots":40,"tries":` + tries + more + `}`
 }
 func st94(mode, ab string, budget string, tries string) string {
 	return `{"ev":"sp1_status","name":"SEND PLAN","mode":"` + mode + `","asked":"live","held":false,"budget":` + budget + `,"ab":"` + ab + `","fee_cap":0.3,"extra":0.0421,"saved":0.0007,"dump_pct":8.5,"near_slots":0.04,` +
@@ -26,9 +28,9 @@ func TestD94SendPlanBlock(t *testing.T) {
 	txt, sec, _, _ := d90Text(t, recs, "d94sp1")
 	for _, w := range []string{
 		"LIVE", "odd windows plan A, even plan B", "extra try fees 0.0421 of 0.3, saved 0.0007", "plan A: dense14@e0fd85af", "plan B: tries14@a5690384",
-		"PLAN dense14@e0fd85af      slots 40, tries 640, in the dump's slot 50 (near 25), fills 4", "PLAN tries14@a5690384", "not covered by the plan    slots 40, tries 5,000",
-		"near = close behind a sell of 8.5 % or more, within 0.04 slot",
-		"bam        420,000       PLAN dense14@e0fd85af      tries 183, dump slot 20 (10.9 %), near 12 (6.6 %), ahead 2, fills 3, fees 0.0094",
+		"PLAN dense14@e0fd85af      slots 40, tries 640, in a dump's slot 56 (right behind it 25), fills 4", "PLAN tries14@a5690384", "not covered by the plan    slots 40, tries 5,000",
+		"a dump = a sell of 8.5 % or more; right behind = within 0.04 slot of it, % of the tries in its slot",
+		"bam        420,000       PLAN dense14@e0fd85af      tries 183, in a dump's slot 22, right behind it 12 (54.5 %), fills 3, fees 0.0094",
 		"bam        50,000 late", "source: the last sp1_status of 2 status records",
 	} {
 		if !strings.Contains(txt, w) {
@@ -97,12 +99,12 @@ func TestD94FdSellBlock(t *testing.T) {
 
 // a status record as the ENGINE printed it (dip94_sp1_landings_by_step, the line "SAMPLE94"): every key this block reads is there
 func TestD94EngineRecord(t *testing.T) {
-	const rec = `{"ab":"off","asked":"log","budget":false,"by":[{"ahead":1,"arm":"t2","dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":4,"lt":"bam","near":1,"plan":"dense@c159eaf6","realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4}],"by_plan":[{"ahead":1,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":4,"near":1,"plan":"dense@c159eaf6","realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4}],"ctl":{"changes":1,"errors":0},"dump_pct":8.5,"ev":"sp1_status","extra":0.0,"fee_cap":0.3,"groups":{"out":{"ahead":0,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"landed":0,"near":0,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":0},"plan":{"ahead":1,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"landed":4,"near":1,"realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4},"today":{"ahead":0,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"landed":0,"near":0,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":0}},"held":false,"loads":1,"mode":"log","name":"SEND PLAN","near_slots":0.04,"plans":[{"err":null,"plan":{"arms":{"bn1":{"bam":{"lanes":null,"prices":[[420000,14]],"tries":14},"first_slots":0,"when":"all"},"ra":{"bam":{"lanes":null,"prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"harmonic":{"lanes":null,"prices":[[50000,14]],"tries":14},"jito":{"lanes":null,"prices":[[1000,14]],"tries":14},"when":"pass"},"rec1":{"bam":{"lanes":null,"prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"when":"pass"},"t2":{"bam":{"lanes":"flashblock-psx9 speedlanding-psx4 astralane-psx1","prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"harmonic":{"lanes":null,"prices":[[50000,14]],"tries":14},"jito":{"lanes":null,"prices":[[1000,14]],"tries":14},"when":"pass"}},"name":"dense"},"sha256":"c159eaf68b4f37a845ac4c54e2944c07dfffa960354c4e41a58316e6d8f3d795","side":"A","tag":"dense@c159eaf6"}],"saved":0.0,"slot_extra_if_all_fail":{"plan":0.0,"today":0.0},"steps":[{"ahead":1,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"grp":"plan","landed":2,"late":false,"lt":"bam","near":0,"plan":"dense@c159eaf6","price":50000,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":2},{"ahead":0,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":2,"late":false,"lt":"bam","near":1,"plan":"dense@c159eaf6","price":420000,"realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":2}],"t":1798100000000000000}`
+	const rec = `{"ab":"off","asked":"log","budget":false,"by":[{"ahead":1,"arm":"t2","dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":4,"lt":"bam","near":1,"plan":"dense@c159eaf6","realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4}],"by_plan":[{"ahead":1,"dump_tries":3,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":4,"near":1,"plan":"dense@c159eaf6","realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4}],"ctl":{"changes":1,"errors":0},"dump_pct":8.5,"ev":"sp1_status","extra":0.0,"fee_cap":0.3,"groups":{"out":{"ahead":0,"dump_tries":0,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"landed":0,"near":0,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":0},"plan":{"ahead":1,"dump_tries":3,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"landed":4,"near":1,"realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":4},"today":{"ahead":0,"dump_tries":0,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"landed":0,"near":0,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":0}},"held":false,"loads":1,"mode":"log","name":"SEND PLAN","near_slots":0.04,"plans":[{"err":null,"plan":{"arms":{"bn1":{"bam":{"lanes":null,"prices":[[420000,14]],"tries":14},"first_slots":0,"when":"all"},"ra":{"bam":{"lanes":null,"prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"harmonic":{"lanes":null,"prices":[[50000,14]],"tries":14},"jito":{"lanes":null,"prices":[[1000,14]],"tries":14},"when":"pass"},"rec1":{"bam":{"lanes":null,"prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"when":"pass"},"t2":{"bam":{"lanes":"flashblock-psx9 speedlanding-psx4 astralane-psx1","prices":[[50000,10],[420000,4]],"tries":14},"first_slots":0,"harmonic":{"lanes":null,"prices":[[50000,14]],"tries":14},"jito":{"lanes":null,"prices":[[1000,14]],"tries":14},"when":"pass"}},"name":"dense"},"sha256":"c159eaf68b4f37a845ac4c54e2944c07dfffa960354c4e41a58316e6d8f3d795","side":"A","tag":"dense@c159eaf6"}],"saved":0.0,"slot_extra_if_all_fail":{"plan":0.0,"today":0.0},"steps":[{"ahead":1,"dump_tries":1,"dump_slot":0,"extra":0.0,"failed":0,"fee":0.0,"fills":0,"grp":"plan","landed":2,"late":false,"lt":"bam","near":0,"plan":"dense@c159eaf6","price":50000,"realized":0.0,"realized_n":0,"saved":0.0,"slots":0,"tries":2},{"ahead":0,"dump_tries":2,"dump_slot":2,"extra":0.0,"failed":0,"fee":0.0,"fills":1,"grp":"plan","landed":2,"late":false,"lt":"bam","near":1,"plan":"dense@c159eaf6","price":420000,"realized":0.031,"realized_n":1,"saved":0.0,"slots":1,"tries":2}],"t":1798100000000000000}`
 	txt, _, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, rec}, "d94sp1")
 	if strings.Contains(txt, "?") {
 		t.Errorf("a key the engine does not write:\n%s", txt)
 	}
-	for _, w := range []string{"PLAN dense@", "bam        420,000", "tries 2, dump slot 2 (100.0 %), near 1 (50.0 %), ahead 0, fills 1", "tries 2, dump slot 0 (0.0 %), near 0 (0.0 %), ahead 1, fills 0"} {
+	for _, w := range []string{"PLAN dense@", "bam        420,000", "tries 2, in a dump's slot 2, right behind it 1 (50.0 %), fills 1", "tries 2, in a dump's slot 1, right behind it 0 (0.0 %), fills 0"} {
 		if !strings.Contains(txt, w) {
 			t.Errorf("lacks %q:\n%s", w, txt)
 		}

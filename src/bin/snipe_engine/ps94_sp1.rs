@@ -25,7 +25,7 @@
 //                      try's fee less what today's sending would have paid in its place; savings are counted apart and never raise the
 //                      cap). Reached: back to log, until the key reads something else, then live, AND the cap is above what was spent
 //   "sp1_dump_pct"     1..90, absent 8.5; "sp1_near_slots" 0.001..1, absent 0.04: THE REPORT ONLY: which sells count as "the dump" (their price
-//                      drop in %) and how close behind it a landing counts as "near" (parts of a slot on the block-position clock)
+//                      drop in %) and how close behind it, in its own slot, a landing counts as "near" (parts of the slot: places in the block / the slot's places)
 //
 // HARD LIMITS whatever the file says: CU price <= 500,000 micro-lamports, tries <= 20 a slot and window (sendplan.rs, and once more here).
 // LANES: only lanes of --presend-live-routes; the plan's lanes use the same connections and the same [[send]] budgets as today's tries; a try
@@ -33,7 +33,7 @@
 // for them too (all of a list off: today's route).
 //
 // RECORDS (only while a key is there): presend_attempt / presend_attempt_land / presend_live_fill / _exit / _realized + "sp1" {on, grp, plan, ab, lt,
-// i, price, price0, late, why}; presend_attempt_land's also "land" {sell_drop, behind | ahead, slot, near}; sp1_slot: once per window and slot the plan
+// i, price, price0, late, why}; presend_attempt_land's also "land" {sell_drop, behind | ahead, places, slot, near}; sp1_slot: once per window and slot the plan
 // covers (what the plan sends or would send, what today's sending costs there, the extra if every try lands and fails); sp1_status + the
 // "SP1 status:" line each minute; sp1_plan (a file read), sp1_budget; run_end "dip94_sp1"; the filter state part "dip94_sp1".
 //   grp: "plan" = sent by the plan; "today" = a slot the plan covers that was sent as today (even windows / log mode): the control of the
@@ -66,6 +66,8 @@ const STATUS_EVERY: Duration = Duration::from_secs(60);
 /// tries kept for their landings, windows' fills kept for their exits / realized results
 const KEEP_TRIES: usize = 65_536;
 const KEEP_DONE: usize = 4_096;
+/// slots whose places are kept (a landing is looked up a few seconds later)
+const SEEN: usize = 128;
 pub const CAP_DEF: u64 = 300_000_000;
 
 /// the plan's arms: t2, ra, then the state arms (ps90_x::KINDS). "pass" exists for the arms whose slots a record rule picks
@@ -363,14 +365,14 @@ impl Snd94 {
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Tot { pub slots: u64, pub tries: u64, /// seen on chain (filled or failed); behind a dump in the dump's own slot, of those (and
-    /// up to the slot after) at most "sp1_near_slots" behind it, in its slot but AHEAD of it
+pub struct Tot { pub slots: u64, pub tries: u64, /// seen on chain (filled or failed); behind a dump in the dump's own slot, of those
+    /// at most "sp1_near_slots" behind it; in its slot but AHEAD of it (dslot + ahead = "dump_tries": tries in a slot that had a dump)
     pub landed: u64, pub dslot: u64, pub near: u64, pub ahead: u64, pub failed: u64, pub fee: u64, /// the plan's extra / saved fees (failed planned tries)
     pub extra: u64, pub saved: u64, pub fills: u64, pub rz_n: u64, pub rz: i64 }
 impl Tot {
     fn json(&self) -> serde_json::Value {
         let s = |x: u64| x as f64 / 1e9;
-        serde_json::json!({"slots": self.slots, "tries": self.tries, "landed": self.landed, "dump_slot": self.dslot, "near": self.near, "ahead": self.ahead, "failed": self.failed, "fee": s(self.fee), "extra": s(self.extra), "saved": s(self.saved), "fills": self.fills, "realized_n": self.rz_n, "realized": self.rz as f64 / 1e9})
+        serde_json::json!({"slots": self.slots, "tries": self.tries, "landed": self.landed, "dump_tries": self.dslot + self.ahead, "dump_slot": self.dslot, "near": self.near, "ahead": self.ahead, "failed": self.failed, "fee": s(self.fee), "extra": s(self.extra), "saved": s(self.saved), "fills": self.fills, "realized_n": self.rz_n, "realized": self.rz as f64 / 1e9})
     }
     fn add(&mut self, o: &Tot) { self.slots += o.slots; self.tries += o.tries; self.landed += o.landed; self.dslot += o.dslot; self.near += o.near; self.ahead += o.ahead; self.failed += o.failed; self.fee += o.fee; self.extra += o.extra; self.saved += o.saved; self.fills += o.fills; self.rz_n += o.rz_n; self.rz += o.rz; }
 }
@@ -395,6 +397,8 @@ pub struct Sp1 {
     pub by: BTreeMap<(u8, &'static str, u8, u8), Tot>, pub steps: BTreeMap<StepKey, Tot>,
     /// lamports: extra failed fees against today's sending, savings; covered slots' extra if every try lands and fails, by group
     pub extra: u64, pub saved: u64, pub est: [i64; 3],
+    /// by slot % SEEN: (the slot, the highest place seen in it, how many)
+    seen: Vec<(u64, u32, u32)>,
     status_at: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64, pub loads: u64,
 }
 /// M3 with a default (off)
@@ -613,21 +617,38 @@ impl PsLive {
             _ => {}
         }
     }
+    /// an executed transaction's place in its block (on_exec; one branch without this part's keys): how many places the slot has is taken from the
+    /// places seen: the highest x (n + 1) / n
+    #[inline]
+    pub(super) fn sp1_seen(&mut self, slot: u64, idx: u32) {
+        let g = &mut self.bh90.sp1;
+        if g.seen.is_empty() { g.seen = vec![(0, 0, 0); SEEN]; }
+        let x = &mut g.seen[slot as usize % SEEN];
+        if x.0 != slot { *x = (slot, 0, 0); }
+        x.1 = x.1.max(idx); x.2 += 1;
+    }
+    fn sp1_places(&self, slot: u64) -> f64 {
+        let g = &self.bh90.sp1;
+        match g.seen.get(slot as usize % SEEN) { Some(&(s, m, n)) if s == slot && n > 0 => (m as f64 + 1.0) * (n as f64 + 1.0) / n as f64, _ => 0.0 }
+    }
     /// WHERE A TRY LANDED against the dump: the nearest sell of the token by others with a price drop of "sp1_dump_pct" or more. "behind" / "ahead":
-    /// parts of a slot on the block-position clock; "slot": it stands behind that sell in the SAME slot. None: no such sell within a slot
+    /// parts of the slot = places in the block between them / the slot's places (DENSE's clock; the engine's own clock of 400 places a slot
+    /// would press everything behind place 400 together). "slot": behind that sell in the SAME slot. None: no such sell in this slot or the one before
     pub(super) fn sp1_land(&self, v: &[&pl::Trade], slot: u64, idx: u32) -> Option<serde_json::Value> {
         let k = &self.bh90.sp1.k;
-        let ours = arbx::dip_model::arrival(slot, idx.min(10_000));
-        let big = |t: &&&pl::Trade| !t.buy && t.user != self.user && t.s.abs_diff(slot) <= 1 && (1.0 - t.p() / t.p_pre()) * 100.0 >= k.dump;
+        let big = |t: &&&pl::Trade| !t.buy && t.user != self.user && (t.s == slot || t.s + 1 == slot) && (1.0 - t.p() / t.p_pre()) * 100.0 >= k.dump;
         let r4 = |x: f64| (x * 1e4).round() / 1e4;
         let drop = |t: &pl::Trade| r4((1.0 - t.p() / t.p_pre()) * 100.0);
-        // (the nearest behind which it stands; a try just behind a sell of the slot before counts as near, not as in its slot)
+        let part = |t: &pl::Trade| idx.abs_diff(t.i) as f64 / self.sp1_places(slot).max(idx.max(t.i) as f64 + 1.0);
+        // (the nearest behind which it stands; "near" in the sell's OWN slot only, as DENSE counted: near / (behind + ahead in a dump's slot) is
+        // its "share of tries right behind the sell": 420k v 50k expected about 11 v 5 %)
         if let Some(t) = v.iter().filter(big).filter(|t| (t.s, t.i) < (slot, idx)).max_by_key(|t| t.pos()) {
-            let b = (ours - t.a()) / pl::SMS;
-            return Some(serde_json::json!({"sell_drop": drop(t), "behind": r4(b), "slot": t.s == slot, "near": b <= k.near}));
+            if t.s == slot { let b = part(t); return Some(serde_json::json!({"sell_drop": drop(t), "behind": r4(b), "places": idx - t.i, "slot": true, "near": b <= k.near})); }
+            // a dump later in its own slot counts before one in the slot before
+            if !v.iter().filter(big).any(|t| t.s == slot && t.i > idx) { return Some(serde_json::json!({"sell_drop": drop(t), "slot": false, "near": false})); }
         }
         let t = v.iter().filter(big).filter(|t| t.s == slot && t.i > idx).min_by_key(|t| t.pos())?;
-        Some(serde_json::json!({"sell_drop": drop(t), "ahead": r4((t.a() - ours) / pl::SMS)}))
+        Some(serde_json::json!({"sell_drop": drop(t), "ahead": r4(part(t)), "places": t.i - idx}))
     }
     pub(super) fn sp1_done(&self, w: u64) -> Option<T94> { self.bh90.sp1.done.get(&w).copied() }
 
@@ -666,10 +687,10 @@ impl PsLive {
     fn sp1_status_rec(&mut self) {
         let mut j = self.sp1_json();
         let g = &self.bh90.sp1;
-        let part = |t: Tot| { format!("{} slot(s), {} tries, {} in the dump's slot ({} near), {} fills, fees {:.4}, realized {:+.4}", t.slots, t.tries, t.dslot, t.near, t.fills, t.fee as f64 / 1e9, t.rz as f64 / 1e9) };
+        let part = |t: Tot| { format!("{} slot(s), {} tries, {} in a dump's slot ({} right behind it), {} fills, fees {:.4}, realized {:+.4}", t.slots, t.tries, t.dslot + t.ahead, t.near, t.fills, t.fee as f64 / 1e9, t.rz as f64 / 1e9) };
         let gr: Vec<String> = self.sp1_tags().into_iter().map(|(i, p)| format!("{} {}: {}", if i == G_PLAN { "PLAN" } else { "as TODAY, slots of" }, p, part(self.sp1_grp(i, Some(p))))).collect();
-        let st: Vec<String> = g.steps.iter().filter(|(k, _)| k.0 == G_PLAN).map(|(k, v)| format!("{} {}{}: {}/{}/{}/{}/{:.4}", LT[k.2 as usize], k.3, if k.4 { " late" } else { "" }, v.tries, v.dslot, v.near, v.fills, v.fee as f64 / 1e9)).collect();
-        let l = format!("SP1 status: {} {}{} | extra fees {:.4} of {:.3} SOL (saved {:.4}) | {} | not covered {} tries | the plan's steps (tries/dump slot/near/fills/fees): {}", g.eff.0.s().to_uppercase(),
+        let st: Vec<String> = g.steps.iter().filter(|(k, _)| k.0 == G_PLAN).map(|(k, v)| format!("{} {}{}: {}/{}/{}/{}/{:.4}", LT[k.2 as usize], k.3, if k.4 { " late" } else { "" }, v.tries, v.dslot + v.ahead, v.near, v.fills, v.fee as f64 / 1e9)).collect();
+        let l = format!("SP1 status: {} {}{} | extra fees {:.4} of {:.3} SOL (saved {:.4}) | {} | not covered {} tries | the plan's steps (tries/in a dump's slot/right behind it/fills/fees): {}", g.eff.0.s().to_uppercase(),
             match g.k.ab { Ab::Off => "every window", Ab::Odd => "odd windows", Ab::Two => "plan A odd, plan B even" }, if g.held { " (HELD)" } else if g.budget { " (CAP REACHED)" } else { "" }, g.extra as f64 / 1e9, g.k.cap as f64 / 1e9, g.saved as f64 / 1e9,
             if gr.is_empty() { "no covered slot yet".to_string() } else { gr.join(" | ") }, self.sp1_grp(G_OUT, None).tries, if st.is_empty() { "none".to_string() } else { st.join(", ") });
         j["ev"] = "sp1_status".into();

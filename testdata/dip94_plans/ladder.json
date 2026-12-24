@@ -1,6 +1,6 @@
 {
  "name": "ladder",
- "note": "the ladder ALONE: today's tries and lanes, on BAM every 14 tries 10 at 50k and 4 at 420k",
+ "note": "the ladder ALONE: today's tries and lanes, on BAM of every 14 tries 10 at 50k and 4 at 420k; T2 and RE-ARM only",
  "arms": {
   "t2": {
    "when": "pass",
@@ -10,13 +10,6 @@
    }
   },
   "ra": {
-   "when": "pass",
-   "first_slots": 0,
-   "bam": {
-    "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}]
-   }
-  },
-  "rec1": {
    "when": "pass",
    "first_slots": 0,
    "bam": {

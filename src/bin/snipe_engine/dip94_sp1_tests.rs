@@ -702,6 +702,9 @@ fn dip94_sp1_landings_by_step() {
     let (small, ours, buy) = (tr(1000, 104, false, 8, 0.03), tr(1000, 105, false, 0x5A, 0.2), tr(1000, 101, true, 9, 0.0));
     assert!((1.0 - big.p() / big.p_pre() - 0.12).abs() < 0.002);
     let v = [&big, &buy, &small, &ours];
+    // the slot has 400 places: the highest of 19 seen is 379
+    for i in 1..=19u32 { c.p.sp1_seen(1000, i * 20 - 1); }
+    for i in 1..=19u32 { c.p.sp1_seen(1003, i * 50 - 1); }
     let at = |s: u64, i: u32| c.p.sp1_land(&v, s, i);
     let j = at(1000, 108).unwrap();
     assert_eq!((j["behind"].as_f64(), j["slot"].as_bool(), j["near"].as_bool()), (Some(0.02), Some(true), Some(true)), "8 places of 400 = 0.02 slot: {j}");
@@ -709,8 +712,18 @@ fn dip94_sp1_landings_by_step() {
     assert_eq!((j["behind"].as_f64(), j["slot"].as_bool(), j["near"].as_bool()), (Some(0.2), Some(true), Some(false)));
     assert_eq!(at(1000, 90).unwrap()["ahead"].as_f64(), Some(0.025));
     let j = at(1001, 0).unwrap();
-    assert_eq!((j["behind"].as_f64(), j["slot"].as_bool(), j["near"].as_bool()), (Some(0.75), Some(false), Some(false)));
+    assert_eq!((j["behind"].is_null(), j["slot"].as_bool(), j["near"].as_bool()), (true, Some(false), Some(false)), "in the slot after: {j}");
     assert!(at(1002, 0).is_none() && at(999, 390).is_none());
+    // right behind a sell at the end of the slot BEFORE: behind it, but neither in its slot nor "near" (DENSE's measure is the same slot)
+    let end = tr(1000, 1199, false, 7, 0.12);
+    let j = c.p.sp1_land(&[&end], 1001, 0).unwrap();
+    assert_eq!((j["slot"].as_bool(), j["near"].as_bool()), (Some(false), Some(false)), "{j}");
+    // a dump later in the try's OWN slot counts before one in the slot before
+    assert!(c.p.sp1_land(&[&end, &tr(1001, 50, false, 7, 0.12)], 1001, 10).unwrap()["ahead"].is_number());
+    // a slot of 1,000 places: 20 places behind = 0.02, 60 = 0.06 (a clock of 400 places a slot would call both near)
+    let s7 = tr(1003, 700, false, 7, 0.12);
+    let (a, b) = (c.p.sp1_land(&[&s7], 1003, 720).unwrap(), c.p.sp1_land(&[&s7], 1003, 760).unwrap());
+    assert_eq!((a["behind"].as_f64(), a["near"].as_bool(), b["behind"].as_f64(), b["near"].as_bool(), b["places"].as_u64()), (Some(0.02), Some(true), Some(0.06), Some(false), Some(60)));
     // through the record: counted under its price step
     for (n, p, l) in [(1u32, 420_000u64, at(1000, 108)), (2, 420_000, at(1000, 180)), (3, 50_000, at(1000, 90)), (4, 50_000, None)] {
         c.p.sh.f47.sp1.tx.send(t94(8, n, 999, G_PLAN, tag, p, 9_000)).unwrap(); c.p.sp1_drain();
@@ -735,7 +748,7 @@ fn dip94_sp1_landings_by_step() {
     // the status record and its line (dipmon-go-94's test reads this record: the line "SAMPLE94" of the test's output)
     c.p.sp1_status_rec(); c.drain();
     let s = c.ev("sp1_status").pop().unwrap();
-    assert!(s["steps"].as_array().unwrap().iter().any(|x| x["price"] == 420_000 && x["dump_slot"] == 2 && x["near"] == 1 && x["fills"] == 1 && x["lt"] == "bam" && x["plan"] == tag), "{s}");
+    assert!(s["steps"].as_array().unwrap().iter().any(|x| x["price"] == 420_000 && x["dump_tries"] == 2 && x["dump_slot"] == 2 && x["near"] == 1 && x["fills"] == 1 && x["lt"] == "bam" && x["plan"] == tag), "{s}");
     assert!(c.lines.last().unwrap().contains("bam 420000: 2/2/1/1/"), "{:?}", c.lines.last());
     eprintln!("SAMPLE94 {s}");
 }
@@ -855,17 +868,20 @@ fn dip94_sp1_speed() {
 fn dip94_sp1_plan_files() {
     let ln: Vec<String> = ["flashblock-ps", "speedlanding-ps", "astralane-ps"].iter().map(|s| s.to_string()).collect();
     let rd = |n: &str| -> Plan { let b = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/dip94_plans/").to_string() + n + ".json").unwrap(); sp::parse(&b, &arms(), &ln).unwrap() };
-    let step = |p: &Plan, a: &str, lt: u8| -> Vec<(u64, u32)> { p.arm(a).unwrap().cell(lt).map(|c| c.1.prices.clone()).unwrap_or_default() };
-    let good = |p: &Plan, lt: u8| { let l = p.arm("ra").unwrap().cell(lt).unwrap().1.lanes.clone().unwrap(); (l.iter().filter(|x| x.as_str() != "flashblock-ps").count(), l.len()) };
+    let step = |p: &Plan, a: &str, lt: usize| -> Vec<(u64, u32)> { p.arm(a).and_then(|x| x.cell(lt)).map(|c| c.1.prices.clone()).unwrap_or_default() };
+    let good = |p: &Plan, lt: usize| { let l = p.arm("ra").unwrap().cell(lt).unwrap().1.lanes.clone().unwrap(); (l.iter().filter(|x| x.as_str() != "flashblock-ps").count(), l.len()) };
     let (d, t, l, n) = (rd("dense14"), rd("tries14"), rd("ladder"), rd("lanes"));
     for p in [&d, &t, &l, &n] {
-        assert_eq!(p.arms.iter().map(|a| (a.0.as_str(), a.1.pass, a.1.first_slots)).collect::<Vec<_>>(), vec![("t2", true, 0), ("ra", true, 0), ("rec1", true, 0)]);
+        let want = [("ra", true, 0), ("rec1", true, 0), ("t2", true, 0)]; // (the file's names in the order of the alphabet)
+        assert_eq!(p.arms.iter().map(|a| (a.0.as_str(), a.1.pass, a.1.first_slots)).collect::<Vec<_>>(), if p.name == "ladder" { vec![want[0], want[2]] } else { want.to_vec() });
+        // RECON's slots never get a dear try (REDTEAM T4: the ladder loses there)
+        assert!((0..5).flat_map(|c| step(p, "rec1", c)).all(|s| s.0 <= 50_000), "{}", p.name);
         assert!(p.arm("ra").unwrap().cell(3).is_none() && p.arm("ra").unwrap().cell(4).is_none(), "Firedancer and the rest: as today");
     }
     assert_eq!((d.name.as_str(), step(&d, "ra", 0), step(&d, "t2", 1), step(&d, "rec1", 2), good(&d, 0), good(&d, 2)), ("dense14", vec![(50_000, 10), (420_000, 4)], vec![(50_000, 14)], vec![(1_000, 14)], (5, 14), (5, 14)));
     // two plans that differ ONLY in the BAM ladder: the price test
     assert_eq!((step(&t, "ra", 0), step(&t, "ra", 1), step(&t, "ra", 2), good(&t, 0)), (vec![(50_000, 14)], vec![(50_000, 14)], vec![(1_000, 14)], (5, 14)));
-    let c = |p: &Plan, lt: u8| p.arm("ra").unwrap().cell(lt).unwrap().1.clone();
+    let c = |p: &Plan, lt: usize| p.arm("ra").unwrap().cell(lt).unwrap().1.clone();
     assert_eq!((c(&d, 1), c(&d, 2), c(&d, 0).lanes, c(&d, 0).tries), (c(&t, 1), c(&t, 2), c(&t, 0).lanes, c(&t, 0).tries));
     assert_eq!((c(&l, 0).tries, c(&l, 0).lanes, step(&l, "ra", 0), l.arm("ra").unwrap().cell(1).is_none()), (None, None, vec![(50_000, 10), (420_000, 4)], true));
     assert_eq!((c(&n, 1).tries, step(&n, "ra", 1), good(&n, 1), good(&n, 2), good(&n, 0)), (None, vec![], (12, 13), (12, 13), (1, 12)));

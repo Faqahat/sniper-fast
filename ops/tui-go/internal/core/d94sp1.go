@@ -1,8 +1,8 @@
 // dip94: THE SEND PLAN block (the engine's ps94_sp1.rs) and the FIREDANCER SELL block (ps94_fdsell.rs).
 //
 // SEND PLAN: a file gives, per arm and leader type, the tries per slot, the price steps and the lanes. Plan slots stand beside the slots sent as
-// today (the even windows of "odd", or plan B's windows of "ab"). Per price step: tries, tries landing in the slot of the dump, of those near behind
-// it, fills, fees. Records: sp1_status (each minute) and run_end's "dip94_sp1" (the same body); sp1_slot is counted; sp1_plan / sp1_budget are loud.
+// today (the even windows of "odd", or plan B's windows of "ab"). Per price step: tries, tries that landed in a slot with a dump, of those right behind
+// it (DENSE's measure: 420k v 50k), fills, fees. Records: sp1_status (each minute) and run_end's "dip94_sp1" (the same body); sp1_slot is counted; sp1_plan / sp1_budget are loud.
 // FIREDANCER SELL: "fd_sell" on presend_live_exit, joined with that sell's landing (presend_live_sell_land "dec"."slots", round 1).
 // A journal without any of them = no block, no JSON key: dipmon-go-92's output.
 package core
@@ -156,7 +156,7 @@ func (D *D52Acc) d94End(o map[string]any, line []byte) {
 // one group's numbers in a line
 func d94Part(x map[string]any) string {
 	net := d91F(x, "realized") - d91F(x, "fee")
-	return "slots " + d90IC(x, "slots") + ", tries " + d90IC(x, "tries") + ", in the dump's slot " + d90IC(x, "dump_slot") + " (near " + d90IC(x, "near") + "), fills " + d90IC(x, "fills") +
+	return "slots " + d90IC(x, "slots") + ", tries " + d90IC(x, "tries") + ", in a dump's slot " + d90IC(x, "dump_tries") + " (right behind it " + d90IC(x, "near") + "), fills " + d90IC(x, "fills") +
 		" " + G.Sep + " realized " + solU(d91F(x, "realized"), 4) + " - try fees " + fixed4(d91F(x, "fee")) + " = " + solU(net, 4)
 }
 
@@ -230,7 +230,7 @@ func (D *D52Acc) secD94Sp1() *D43Section {
 	}
 	st, _ := S["steps"].([]any)
 	if len(st) > 0 {
-		s.Lines = append(s.Lines, "  by leader and price step"+sep+"near = close behind a sell of "+d90S(S["dump_pct"])+" % or more, within "+d90S(S["near_slots"])+" slot")
+		s.Lines = append(s.Lines, "  by leader and price step"+sep+"a dump = a sell of "+d90S(S["dump_pct"])+" % or more; right behind = within "+d90S(S["near_slots"])+" slot of it, % of the tries in its slot")
 	}
 	for _, p := range st {
 		m := mapOf(p)
@@ -244,9 +244,8 @@ func (D *D52Acc) secD94Sp1() *D43Section {
 		if l, _ := m["late"].(bool); l {
 			price += " late"
 		}
-		tr := d91F(m, "tries")
-		s.Lines = append(s.Lines, "   "+PadRight(d90S(m["lt"]), 10)+" "+PadRight(price, 13)+" "+PadRight(name(m), 26)+" tries "+d90IC(m, "tries")+", dump slot "+d90IC(m, "dump_slot")+" ("+d94Pct(d91F(m, "dump_slot"), tr)+"), near "+d90IC(m, "near")+
-			" ("+d94Pct(d91F(m, "near"), tr)+"), ahead "+d90IC(m, "ahead")+", fills "+d90IC(m, "fills")+", fees "+fixed4(d91F(m, "fee"))+", realized "+solU(d91F(m, "realized"), 4))
+		s.Lines = append(s.Lines, "   "+PadRight(d90S(m["lt"]), 10)+" "+PadRight(price, 13)+" "+PadRight(name(m), 26)+" tries "+d90IC(m, "tries")+", in a dump's slot "+d90IC(m, "dump_tries")+", right behind it "+d90IC(m, "near")+
+			" ("+d94Pct(d91F(m, "near"), d91F(m, "dump_tries"))+"), fills "+d90IC(m, "fills")+", fees "+fixed4(d91F(m, "fee"))+", realized "+solU(d91F(m, "realized"), 4))
 	}
 	if e := mapOf(S["slot_extra_if_all_fail"]); e != nil && d90S(S["mode"]) == "log" {
 		s.Lines = append(s.Lines, "  the covered slots' try fees if every try failed: plan "+fixed4(d91F(e, "plan"))+", today "+fixed4(d91F(e, "today")))

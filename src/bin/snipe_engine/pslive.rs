@@ -4247,6 +4247,8 @@ impl PsLive {
         if self.rm.is_some() { self.rearm_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip91 (one branch with every rec key absent): this tx's creates (known tokens); a new slot: the windows the RECORD release holds
         if self.bh90.rec.tap { self.rec91_exec(x, &launch_of, reactive_open); }
+        // dip94 (one branch without the SEND PLAN's keys): this tx's place, for the places its slot has
+        if self.bh90.sp1.used { self.sp1_seen(a.slot, x.index as u32); }
         // dip69 SCH: its clock (the candidates due are judged at the end of their slot a - 1; nothing with it off)
         if self.sch69.on() { self.sch69_slot(a.slot, a.t_rx, &launch_of, reactive_open); }
         // dip71 LEADCOPY: its clock (the would-windows' last slots, the finished windows' paper; nothing with it off)
