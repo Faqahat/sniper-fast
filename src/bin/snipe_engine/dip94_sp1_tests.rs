@@ -434,6 +434,35 @@ async fn dip94_sp1_lanes_caps_and_first_slots() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the clock, without a thread
+/// A RECON window reaches the sender a few us BEFORE its approvals are registered (ps92_rec1): a pass in that gap must not decide for the
+/// window's whole life
+#[test]
+fn dip94_sp1_late_approvals() {
+    let _g = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const Z: u64 = 760_000;
+    book(Z);
+    let (p, _a, _o) = PsLive::for_test(cfg_of(&[]), [0x5A; 32]);
+    let sh = p.sh.clone();
+    put(&sh, Some(state(true, Ab::Off, &plan(r#"{"name": "c", "arms": {"rec1": {"bam": {"tries": 14}}}}"#), None)));
+    let (mut s, mut lanes) = (Snd94::default(), Lanes::new());
+    assert!(s.sync(&sh, &FxHashMap::default(), &[], 40, &mut lanes));
+    let id = 9_401u64;
+    x90::put(id, x90::XW { arm: x90::REC1 as u8, drop: 0.12, bd_run: false, rg_run: false });
+    let w = gold::gold_win(id, true, None, 0);
+    let mut see = |slot: u64| s.decide(&sh, &w, slot, 1).map(|d| (d.would, d.on, d.why));
+    assert_eq!(see(Z), Some((false, false, "no_pass")), "not registered yet: as today");
+    let ap = Arc::new(Appr::default());
+    sh.f47.rec1.wins.write().unwrap().insert(id, ap.clone());
+    assert_eq!(see(Z), Some((false, false, "no_pass")), "registered, no slot approved");
+    ap.approve(Z);
+    assert_eq!(see(Z), Some((true, true, "")), "the same slot, approved");
+    assert_eq!(see(Z + 1), Some((false, false, "no_pass")), "the next slot is its own question");
+    ap.approve(Z + 1);
+    assert_eq!(see(Z + 1), Some((true, true, "")));
+    x90::del(id);
+}
+
 /// EVERY DUE TIME: a window the plan does not send = Pace::due to the nanosecond; a plan with today's number = the same times; 14 a slot = 14;
 /// a slot that never ends: 20 tries, not one more
 #[test]

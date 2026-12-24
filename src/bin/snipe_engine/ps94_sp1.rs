@@ -253,6 +253,8 @@ impl Snd94 {
             if matches!(e.reg, Reg::None) { e.reg = Self::reg_of(sh, w); }
         }
         if let Some(d) = e.dec.filter(|d| d.would) { return Some(d); }
+        // (a RECON window reaches the sender a few us before its approvals are registered, ps92_rec1: asked again until they are there)
+        if matches!(&e.reg, Reg::X(a, None) if *a as usize == x90::REC1) { e.reg = Self::reg_of(sh, w); }
         let arm = match &e.reg { Reg::None => return None, Reg::Rec(x) => x.wi.ra as u8, Reg::X(a, _) => 2 + a };
         let lt = self.lt.unwrap_or(4);
         // (an even window of "ab" without a plan B: plan A's, sent as today: never by a plan that is not there)
