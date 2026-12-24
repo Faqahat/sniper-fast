@@ -639,6 +639,74 @@ pub fn gate_tap_note(slot: u64, idx: u64, tx: &Tx, err: Option<&[u8]>, cu: Optio
     }
 }
 
+/// dip91 THE RECORD TAP (off until the engine's rec keys turned it on; src/rectap.rs is the pure core): an executed tx whose fee payer is
+/// on the daily LIST (src/rectap.rs `List`: the rivals with a good record) and which is a TRY by the tape's rule (`rectap::counted`: a
+/// success in which no named instruction ran, a failed tx in which none ran, a failed pump buy; any error, any programs, any number of
+/// signers) -> its slot, block index, kind, payer and every account it names (static, loaded, and the mints of its token balances: the
+/// tape finds a token in those too); the engine matches its followed tokens. Bounded: a full channel drops (counted), the feed never waits.
+/// THE COST ON THE FEED THREAD: off = one relaxed load per executed tx; on = a success WITH pump events (the only kind that triggers or
+/// fills) is not looked at; every other tx pays one hash lookup of its payer, and only a listed payer's tx is read further.
+/// Unlike the gate tap it does not judge the SHAPE: only who pays and whether it was a try.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RecTx { pub slot: u64, pub idx: u64, pub t_rx: u64, pub kind: crate::rectap::Kind, pub payer: u64, pub keys: Vec<Pk> }
+pub static REC_TAP_ON: AtomicBool = AtomicBool::new(false);
+static REC_TAP: std::sync::OnceLock<(crossbeam_channel::Sender<RecTx>, crossbeam_channel::Receiver<RecTx>)> = std::sync::OnceLock::new();
+/// the listed payers (wallet heads)
+static REC_WALLETS: std::sync::RwLock<Option<Arc<rustc_hash::FxHashSet<u64>>>> = std::sync::RwLock::new(None);
+/// executed txs looked at while the tap was on / txs of a listed payer / tries handed to the engine / dropped on a full channel / listed
+/// payers' txs that came without their log lines (not counted: whether an instruction ran is not known)
+pub static REC_TAP_SEEN: AtomicU64 = AtomicU64::new(0);
+pub static REC_TAP_LISTED: AtomicU64 = AtomicU64::new(0);
+pub static REC_TAP_SENT: AtomicU64 = AtomicU64::new(0);
+pub static REC_TAP_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub static REC_TAP_NOLOGS: AtomicU64 = AtomicU64::new(0);
+pub const REC_TAP_CAP: usize = 65_536;
+fn rec_chan() -> &'static (crossbeam_channel::Sender<RecTx>, crossbeam_channel::Receiver<RecTx>) { REC_TAP.get_or_init(|| crossbeam_channel::bounded(REC_TAP_CAP)) }
+/// the engine's end of the tap (the same channel for every caller)
+pub fn rec_tap_rx() -> crossbeam_channel::Receiver<RecTx> { rec_chan().1.clone() }
+/// the tap on with this list (None: off)
+pub fn rec_tap_set(wallets: Option<Arc<rustc_hash::FxHashSet<u64>>>) {
+    let on = wallets.is_some();
+    if on { rec_chan(); }
+    *REC_WALLETS.write().unwrap_or_else(|e| e.into_inner()) = wallets;
+    REC_TAP_ON.store(on, Ordering::Release);
+}
+#[inline]
+pub fn rec_tap_on() -> bool { REC_TAP_ON.load(Ordering::Relaxed) }
+/// THE CHECK (pure): `payer` = the tx's first account key; `keys` / `loaded` its account keys; `tb` the mints of its token balances;
+/// `logs` = its log lines
+#[allow(clippy::too_many_arguments)]
+pub fn rec_tap_check<'a>(slot: u64, idx: u64, t_rx: u64, ok: bool, logs: &[String], keys: &[Vec<u8>], loaded: (&[Vec<u8>], &[Vec<u8>]), tb: impl Iterator<Item = &'a str>) -> Option<RecTx> {
+    let kind = crate::rectap::counted(ok, crate::rectap::names(logs))?;
+    let to = |k: &Vec<u8>| -> Option<Pk> { k.as_slice().try_into().ok() };
+    let payer = crate::rectap::head(&keys.first().and_then(to)?);
+    let mut v: Vec<Pk> = Vec::with_capacity(keys.len() + loaded.0.len() + loaded.1.len() + 2);
+    v.extend(keys.iter().chain(loaded.0.iter()).chain(loaded.1.iter()).filter_map(to));
+    let mut last = "";
+    for m in tb {
+        // (the balances of one tx name one or two mints over and over)
+        if m == last { continue; }
+        last = m;
+        if let Some(k) = bs58::decode(m).into_vec().ok().and_then(|b| <Pk>::try_from(b.as_slice()).ok()) { if !v.contains(&k) { v.push(k); } }
+    }
+    Some(RecTx { slot, idx, t_rx, kind, payer, keys: v })
+}
+/// the feed's side (called for an executed tx that is not a success with pump events, while the tap is on)
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub fn rec_tap_note<'a>(slot: u64, idx: u64, t_rx: u64, ok: bool, no_logs: bool, logs: &[String], keys: &[Vec<u8>], loaded: (&[Vec<u8>], &[Vec<u8>]), tb: impl Iterator<Item = &'a str>) {
+    REC_TAP_SEEN.fetch_add(1, Ordering::Relaxed);
+    let Some(h) = keys.first().and_then(|k| k.get(..8)).map(|b| u64::from_le_bytes(b.try_into().unwrap())) else { return };
+    if !REC_WALLETS.read().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|w| w.contains(&h)) { return; }
+    REC_TAP_LISTED.fetch_add(1, Ordering::Relaxed);
+    if no_logs { REC_TAP_NOLOGS.fetch_add(1, Ordering::Relaxed); return; }
+    let Some(x) = rec_tap_check(slot, idx, t_rx, ok, logs, keys, loaded, tb) else { return };
+    match rec_chan().0.try_send(x) {
+        Ok(()) => { REC_TAP_SENT.fetch_add(1, Ordering::Relaxed); }
+        Err(_) => { REC_TAP_DROPPED.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
 /// dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on; then one `try_send` per matching executed tx, never a
 /// wait): what the HOLDER MODEL arm's own thread (src/hm1.rs) needs of an executed tx and the main loop's records do not carry.
 ///   a SUCCESSFUL tx with pump trade / create events: its events, fee payer, CU price, every token account whose balance changed
@@ -1532,6 +1600,52 @@ mod tests {
     /// dip90 part 3 THE GATE TAP, the feed's side: the shape is read from the decoded tx + the meta's pieces (signers, the ComputeBudget
     /// values, the top-level AND inner programs, the error bytes, CU used, the log lines); a gate try carries its payer and ALL its
     /// account keys (static, then the loaded ones); every other tx is None; the channel is bounded and counts its drops
+    #[test]
+    fn dip91_rec_tap_feed_side() {
+        use crate::rectap::{head, Kind};
+        let (payer, mint, mint2, curve, other): (Pk, Pk, Pk, Pk, Pk) = ([0x31u8; 32], [0x71u8; 32], [0x74u8; 32], [0x72u8; 32], [0x32u8; 32]);
+        let v = |k: &Pk| k.to_vec();
+        let keys = vec![v(&payer), v(&curve), v(&mint)];
+        let b58 = |k: &Pk| bs58::encode(k).into_string();
+        let lg = |x: &[&str]| -> Vec<String> { x.iter().map(|n| format!("Program log: Instruction: {n}")).collect() };
+        let none: (&[Vec<u8>], &[Vec<u8>]) = (&[], &[]);
+        let chk = |ok: bool, logs: &[String]| rec_tap_check(900, 17, 5, ok, logs, &keys, none, std::iter::empty()).map(|r| r.kind);
+        // the tape's three kinds; a failed sell, a success that did something: not tries
+        assert_eq!((chk(true, &[]), chk(false, &[]), chk(false, &lg(&["CreateIdempotent", "Buy"])), chk(false, &lg(&["Sell"])), chk(true, &lg(&["Buy"]))), (Some(Kind::Noop), Some(Kind::Early), Some(Kind::Buy), None, None));
+        // the token named only by an address-table account, or only by a token balance (once each, never doubled)
+        let (m1, m2) = (b58(&mint), b58(&mint2));
+        let r = rec_tap_check(900, 17, 5, false, &[], &keys[..2], (&[v(&mint)], &[]), [m2.as_str(), m2.as_str(), m1.as_str(), "not a key"].into_iter()).unwrap();
+        assert_eq!((r.slot, r.idx, r.t_rx, r.kind, r.payer, r.keys), (900, 17, 5, Kind::Early, head(&payer), vec![payer, curve, mint, mint2]));
+        // the tap: off by default; on: only a LISTED payer's tries go to the channel
+        assert!(!rec_tap_on(), "off until the engine's keys turn it on");
+        rec_tap_set(Some(Arc::new([head(&payer)].into_iter().collect())));
+        assert!(rec_tap_on());
+        let rx = rec_tap_rx();
+        let c = || (REC_TAP_SEEN.load(Ordering::Relaxed), REC_TAP_LISTED.load(Ordering::Relaxed), REC_TAP_SENT.load(Ordering::Relaxed), REC_TAP_NOLOGS.load(Ordering::Relaxed));
+        let c0 = c();
+        rec_tap_note(900, 17, 5, false, false, &lg(&["Buy"]), &keys, none, std::iter::empty());
+        rec_tap_note(900, 18, 5, false, false, &lg(&["Buy"]), &[v(&other), v(&mint)], none, std::iter::empty());
+        rec_tap_note(900, 19, 5, false, false, &lg(&["Sell"]), &keys, none, std::iter::empty());
+        rec_tap_note(900, 20, 5, false, true, &[], &keys, none, std::iter::empty());
+        let c1 = c();
+        assert_eq!((c1.0 - c0.0, c1.1 - c0.1, c1.2 - c0.2, c1.3 - c0.3), (4, 3, 1, 1));
+        let x = rx.try_recv().expect("the try is in the channel");
+        assert_eq!((x.idx, x.kind, x.payer), (17, Kind::Buy, head(&payer)));
+        assert!(rx.try_recv().is_err());
+        rec_tap_set(None);
+        assert!(!rec_tap_on());
+        // the cost per tx of an unlisted payer / of a listed one (MEASURED here, printed with --nocapture)
+        rec_tap_set(Some(Arc::new((0..1_100u64).map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15)).chain([head(&payer)]).collect())));
+        let (un, li) = (vec![v(&other), v(&mint)], keys.clone());
+        let t0 = std::time::Instant::now();
+        for i in 0..200_000u64 { rec_tap_note(1, i, 5, false, false, &[], &un, none, std::iter::empty()); }
+        let a = t0.elapsed().as_nanos() as f64 / 200_000.0;
+        let t0 = std::time::Instant::now();
+        for i in 0..20_000u64 { rec_tap_note(1, i, 5, false, false, &[], &li, none, std::iter::empty()); let _ = rx.try_recv(); }
+        eprintln!("dip91 rec tap, feed thread: an unlisted payer's tx {a:.0} ns, a listed payer's try {:.0} ns (3 keys; incl. the channel)", t0.elapsed().as_nanos() as f64 / 20_000.0);
+        rec_tap_set(None);
+    }
+
     #[test]
     fn dip90_gate_tap_feed_side() {
         use crate::gatetap::{Kind, Rule};

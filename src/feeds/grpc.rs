@@ -521,6 +521,15 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
                 m.inner_instructions.iter().flat_map(|g| g.instructions.iter().map(|i| i.program_id_index)));
         }
     }
+    // dip91 THE RECORD TAP (off until the engine's rec keys turned it on: one relaxed load): a listed rival's failed / do-nothing try -> the
+    // engine's record book (src/feeds/mod.rs rec_tap_note; a bounded try_send, never a wait). A SUCCESS with pump events (the only kind that
+    // triggers or fills) is never looked at; a failed tx with events (a buy that ran and was undone) is
+    if crate::feeds::rec_tap_on() && !(ok && exec.is_some()) {
+        if let (Some(m), Some(msg)) = (meta.as_ref(), pb.message.as_ref()) {
+            crate::feeds::rec_tap_note(u.slot, info.index, t, ok, m.log_messages_none, &m.log_messages, &msg.account_keys, (&lw, &lr),
+                m.pre_token_balances.iter().chain(&m.post_token_balances).map(|b| b.mint.as_str()));
+        }
+    }
     if let Some(meta) = meta.filter(|_| recent.first(&info.signature, u.slot)) {
         let sig: Option<[u8; 64]> = info.signature.as_slice().try_into().ok();
         // FT-000 (S1-5): in full only when it touches a watched account; of the rest (72% of FT-000's exec.jsonl bytes:
