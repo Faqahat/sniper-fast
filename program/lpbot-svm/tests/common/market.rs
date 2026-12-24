@@ -9,6 +9,8 @@ use arbx::tx::Pk;
 use ed25519_dalek::SigningKey;
 use solana_account::Account;
 
+thread_local! { /** another coin than the usual one, for the test in this thread */ pub static COIN: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) }; }
+
 pub const SOL: u64 = 1_000_000_000;
 /// coins in the normal pool (raw), one bag (12.9 % of that), and what the operator's own wallet holds of the 1,000 M there are
 pub const NB: u64 = 3_430_453_000_000;
@@ -25,7 +27,7 @@ impl Market {
         let mut sim = Sim::new();
         let (me_k, op, tr) = (key(1), key(2), key(3));
         let (me, opk, trk) = (pkof(&me_k), pkof(&op), pkof(&tr));
-        let coin = pkof(&key(4));
+        let coin = COIN.get().map_or(pkof(&key(4)), |n| { let mut s = [9u8; 32]; s[..4].copy_from_slice(&n.to_le_bytes()); pkof(&SigningKey::from_bytes(&s)) });
         let slot = 485_000_000;
         sim.slot(slot, 1_797_000_000);
         for (k, l) in [(me, wallet), (opk, 100_000 * SOL), (trk, 1_000_000 * SOL)] { sim.fund(&k, l); }

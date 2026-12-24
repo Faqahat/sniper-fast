@@ -4,6 +4,7 @@
 mod common;
 #[path = "common/market.rs"] mod market;
 #[path = "../../../src/bin/lpbot/bot.rs"] mod bot;
+#[path = "../../../src/bin/lpbot/desk.rs"] mod desk;
 #[path = "../../../src/bin/lpbot/ev.rs"] mod ev;
 #[path = "../../../src/bin/lpbot/eyes.rs"] mod eyes;
 #[path = "../../../src/bin/lpbot/facts.rs"] mod facts;
@@ -12,6 +13,7 @@ mod common;
 #[path = "../../../src/bin/lpbot/ix.rs"] mod ix;
 #[path = "../../../src/bin/lpbot/live.rs"] mod live;
 #[path = "../../../src/bin/lpbot/node.rs"] mod node;
+#[path = "../../../src/bin/lpbot/pen.rs"] mod pen;
 #[path = "../../../src/bin/lpbot/plan.rs"] mod plan;
 #[path = "../../../src/bin/lpbot/record.rs"] mod record;
 #[path = "../../../src/bin/lpbot/rule.rs"] mod rule;
@@ -36,7 +38,11 @@ const MS: u64 = 1_000_000;
 /// rent of PumpSwap's own counter for a wallet (its first trade ever makes it, it stays): once a wallet, not in the bot's book
 const COUNTER: u64 = 682_375;
 const SLOT_NS: u64 = 216 * MS;
-struct World { sim: Sim, bot: Bot, coin: Pk, side: ix::Pool, norm: ix::Pool, me: Pk, slot: u64, idx: u32, now: u64, n: u32, bytes: Vec<(&'static str, usize, u64)>, seed: u64, hold: bool, s0: u64, held: Vec<bot::Out>, hist: Vec<serde_json::Value> }
+struct World { sim: Sim, bot: Bot, coin: Pk, side: ix::Pool, norm: ix::Pool, me: Pk, slot: u64, idx: u32, now: u64, n: u32, bytes: Vec<(&'static str, usize, u64)>, seed: u64, hold: bool, s0: u64, held: Vec<bot::Out>, hist: Vec<serde_json::Value>,
+    /// the node's word "confirmed" for our own transactions: after how many slots it comes (None: never), and those still on their way
+    confirm: Option<u64>, words: Vec<(u64, [u8; 64], u64)> }
+/// the whole file runs a second time with CONFIRM=3: the node's word then comes three slots late in every test
+fn late_words() -> Option<u64> { std::env::var("CONFIRM").ok().map_or(Some(0), |x| x.parse().ok()) }
 /// `old`: 0 a coin that graduated today (as always); 1 the graduation seen, but older than a day; 2 never seen; 3 like 2 with the key off
 struct Set { lim: Lim, lanes: usize, side_sol: u64, norm_sol: u64, wallet: u64, old: u8 }
 impl Default for Set { fn default() -> Set { Set { lim: Lim { a: SOL, total: SOL, loss_cap: SOL, ..Lim::default() }, lanes: 1, side_sol: 1_031, norm_sol: 8_421, wallet: 3 * SOL, old: 0 } } }
@@ -51,7 +57,7 @@ impl World {
         let mut bot = Bot::new(me_k, s.lim, lanes, core);
         bot.balance = Some(s.wallet);
         bot.programs = Some(Vec::new());
-        let mut w = World { sim, bot, coin, side: side.clone(), norm: norm.clone(), me, slot, idx: 0, now: 1_797_000_000 * SOL, n: 0, bytes: Vec::new(), seed: 7, hold: false, s0: 0, held: Vec::new(), hist: Vec::new() };
+        let mut w = World { sim, bot, coin, side: side.clone(), norm: norm.clone(), me, slot, idx: 0, now: 1_797_000_000 * SOL, n: 0, bytes: Vec::new(), seed: 7, hold: false, s0: 0, held: Vec::new(), hist: Vec::new(), confirm: late_words(), words: Vec::new() };
         w.bot.bh = ([9; 32], w.now); w.bot.last_msg = w.now;
         // the graduation long before, then the opening, as events
         let mk = |pool: Pk, creator: Pk, base: Pk, quote: Pk, b: u64, q: u64, index: u16| gd::CreatePool { index, creator, base_mint: base, quote_mint: quote, base: b, quote: q, pool, coin_creator: opk, tail: vec![0; 8] };
@@ -80,15 +86,20 @@ impl World {
         let evs = r.evs.iter().filter_map(|e| ev::event(e)).collect();
         let sig = raw[1..65].try_into().unwrap();
         self.feed(evs, t.keys[0], r.err.is_none(), r.fee, sig, t.keys.clone());
+        if t.keys[0] == self.me && r.err.is_none() { if let Some(n) = self.confirm { self.words.push((self.slot + n, sig, self.slot)); self.hear(); } }
         r
     }
+    /// the node's words that are due
+    fn hear(&mut self) { let (s, n) = (self.slot, self.now); let (due, rest) = std::mem::take(&mut self.words).into_iter().partition::<Vec<_>, _>(|w| w.0 <= s); self.words = rest; for w in due { self.bot.confirmed(&w.1, w.2, n); } }
     fn sign(&mut self, who: &SigningKey, ixs: &[Ix]) -> Vec<u8> { self.n += 1; let mut v = vec![build::cu_limit_ix(400_000 + self.n)]; v.extend(ixs.iter().cloned()); build::sign(&build::compile_v0(pkof(who), &v, [9; 32], &[], &[]).unwrap(), who) }
     fn by(&mut self, who: u8, ixs: Vec<Ix>) -> Res { let k = key(who); let raw = self.sign(&k, &ixs); let r = self.run(&raw); assert!(r.err.is_none(), "{:?} {:?}", r.err, r.logs); r }
-    fn trade_norm(&mut self, sol: u64) { let i = buy_v2(&self.norm, pkof(&key(3)), ix::buyback(0), sol); self.by(3, vec![i]); }
+    /// a buy-back wallet the program takes: the usual one, or, when PumpSwap's configuration names others now, the one of them with open accounts
+    fn bb(&self, i: usize) -> Pk { let c = self.sim.get(&arbx::gd::GLOBAL_CONFIG).unwrap().data; let k = |i: usize| -> Pk { c[643 + 32 * i..675 + 32 * i].try_into().unwrap() }; if k(i) == ix::buyback(i) { k(i) } else { k(3) } }
+    fn trade_norm(&mut self, sol: u64) { let i = buy_v2(&self.norm, pkof(&key(3)), self.bb(0), sol); self.by(3, vec![i]); }
     /// a stranger's swap in the side pool: SOL for coins, or coins worth as much back
     fn swap(&mut self, sol: u64, back: bool) -> Res {
         let u = pkof(&key(3));
-        let i = if back { let s = self.chain(); let c = (sol as u128 * s.eff() as u128 / s.base as u128) as u64; buy_v2(&self.side, u, ix::buyback(2), c) } else { ix::sell_v2(&self.side, u, ix::buyback(2), sol, 1) };
+        let i = if back { let s = self.chain(); let c = (sol as u128 * s.eff() as u128 / s.base as u128) as u64; buy_v2(&self.side, u, self.bb(2), c) } else { ix::sell_v2(&self.side, u, self.bb(2), sol, 1) };
         self.by(3, vec![i])
     }
     /// the side pool's price is above the normal pool's: the next stranger brings coins
@@ -102,7 +113,7 @@ impl World {
         facts::state(&p, &a(&self.side.base_vault), &a(&self.side.quote_vault), (25, 5, 0)).unwrap()
     }
     fn next_slot(&mut self) { self.slots(1); }
-    fn slots(&mut self, n: u64) { self.slot += n; self.now += n * SLOT_NS; self.idx = 0; self.sim.slot(self.slot, (self.now / SOL) as i64); self.bot.bh = ([(self.slot % 250) as u8 + 1; 32], self.now); }
+    fn slots(&mut self, n: u64) { self.slot += n; self.now += n * SLOT_NS; self.idx = 0; self.sim.slot(self.slot, (self.now / SOL) as i64); self.bot.bh = ([(self.slot % 250) as u8 + 1; 32], self.now); self.hear(); }
     fn acts(&mut self) -> Vec<bot::Out> {
         let mut v = Vec::new();
         for a in std::mem::take(&mut self.bot.acts) { match a {
@@ -111,7 +122,15 @@ impl World {
         } }
         v
     }
-    fn facts(&self, pool: &Pk, coin: &Pk) -> bot::Facts { let a: Vec<facts::Acc> = facts::keys(pool, coin).iter().map(|k| self.sim.get(k).map(|a| (a.owner.to_bytes(), a.data))).collect(); facts::judge(pool, coin, &a) }
+    /// as the driver reads them (live.rs `read_facts`)
+    fn facts(&self, pool: &Pk, coin: &Pk) -> bot::Facts {
+        let mut bb = self.bot.bb;
+        loop {
+            let a: Vec<facts::Acc> = facts::keys_of(pool, coin, &bb).iter().map(|k| self.sim.get(k).map(|a| (a.owner.to_bytes(), a.data))).collect();
+            let f = facts::judge_of(pool, coin, &a, 0, &bb);
+            match f.bb { Some(l) if l != bb => bb = l, _ => return f }
+        }
+    }
     /// everything the bot wants to send lands in this order; what it answers with too
     fn land(&mut self) -> Vec<(&'static str, Option<String>, u64)> {
         let mut out = Vec::new();
@@ -205,6 +224,7 @@ fn whole_life_to_the_lamport() {
     w.next_slot(); w.tick();
     let r = w.land();
     assert_eq!(r.iter().map(|x| (x.0, x.1.clone())).collect::<Vec<_>>(), [("sell rest", None)]);
+    if let Some(n) = w.confirm.filter(|n| *n > 0) { assert_eq!(w.bot.pos[0].phase, Phase::Selling); w.slots(n); } // over only when the node confirms it
     assert_eq!(w.bot.pos[0].phase, Phase::Done);
     w.slots(220); w.tick();
     let r = w.land();
@@ -624,15 +644,18 @@ fn restart_with_unsold_coins() {
     assert_eq!(w.sim.tokens(&w.mine().coin), 0);
     println!("coins left over from before the restart are sold; the whole deposit {:+.5} SOL", gain(&w));
 }
-/// THE PROGRAM IS REPLACED while a deposit is open: nothing new goes in, the open one is left as always
+/// THE PROGRAM IS REPLACED: nothing new goes in, and an open deposit is left at once (fault 7 of the review; until then it stayed in)
 #[test]
-fn a_new_program_version_stops_entries_not_exits() {
+fn a_new_program_version_stops_entries_and_ends_the_open_ones() {
     let head = |slot: u64| -> facts::Acc { let mut d = vec![3, 0, 0, 0]; d.extend(slot.to_le_bytes()); d.resize(45, 0); Some(([2; 32], d)) };
     let ok = [head(facts::TESTED[0].2), head(facts::TESTED[1].2)];
     assert!(facts::programs(&ok).is_empty());
     let new = facts::programs(&[head(facts::TESTED[0].2 + 9), head(facts::TESTED[1].2)]);
     assert!(new.len() == 1 && new[0].contains("was replaced"), "{new:?}");
     assert_eq!(facts::programs(&[None, None]).len(), 2);
+    // a node that hangs months behind shows an older version: no entry, but nothing was replaced and nobody runs
+    let older = facts::programs(&[head(facts::TESTED[0].2 - 9), head(facts::TESTED[1].2)]);
+    assert!(older.len() == 1 && !older[0].contains(facts::REPLACED), "{older:?}");
     let mut w = World::new(Set::default());
     w.bot.programs = Some(new.clone());
     w.to_decision(); assert!(w.acts().is_empty());
@@ -642,9 +665,11 @@ fn a_new_program_version_stops_entries_not_exits() {
     w.to_decision(); assert!(w.acts().is_empty() && w.bot.pos.is_empty());
     let mut w = World::new(Set::default());
     w.enter();
+    w.bot.programs = Some(older); w.slots(3); w.swap(SOL, false); w.tick(); assert!(w.land().is_empty());
+    w.bot.programs = Some(vec!["the deploy slot of PumpSwap cannot be read".into()]); w.slots(3); w.swap(SOL, false); w.tick(); assert!(w.land().is_empty());
     w.bot.programs = Some(new);
-    w.slots(3); w.swap(SOL, false); w.tick(); assert!(w.land().is_empty());
-    w.op_leaves(false);
+    w.slots(1); w.tick();
+    assert!(w.journal("leaving")[0]["why"].as_str().unwrap().contains("was replaced") && w.journal("leaving")[0]["urgent"] == true);
     let r = w.land(); assert!(r[0].0 == "out" && r[0].1.is_none(), "{r:?}");
     finish(&mut w);
 }

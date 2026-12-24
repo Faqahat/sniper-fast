@@ -2,13 +2,13 @@
 use crate::eyes::{Cfg, Core, Last, Now};
 use crate::feed::{self, Once, Sh};
 use crate::{pkt, rule};
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use arbx::tx::{b58, Pk};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 /// lpbot.toml
@@ -25,12 +25,43 @@ pub struct File {
     pub live: Option<toml::Value>,
 }
 pub fn load(p: &str) -> Result<File> {
-    let f: File = toml::from_str(&std::fs::read_to_string(p).with_context(|| format!("reading {p}"))?).with_context(|| p.to_string())?;
-    if let Some(e) = &f.env_file { dotenvy::from_path(e).with_context(|| format!("env_file {e}"))?; }
+    let text = std::fs::read_to_string(p).with_context(|| format!("reading {p}"))?;
+    let f: File = toml::from_str(&text).map_err(|e| anyhow!("{p}, line {}: {}", e.span().map_or(0, |s| 1 + text[..s.start.min(text.len())].matches('\n').count()), covered(e.message())))?;
+    if let Some(e) = &f.env_file { env(e)?; }
     if !f.feeds.iter().any(|x| x.enabled) { bail!("{p}: no [[feed]]"); }
     Ok(f)
 }
-pub fn now_ns() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) }
+/// the [live] section
+pub fn section(f: &File) -> Result<crate::live::Live> { f.live.clone().context("no [live] section in the config")?.try_into().map_err(|e: toml::de::Error| anyhow!("[live]: {}", covered(e.message()))) }
+/// an error text without what the file itself said there: a value of a config may be a key that was written into the wrong place
+pub fn covered(m: &str) -> String {
+    let mut m = match (m.find('"'), m.rfind('"')) { (Some(a), Some(b)) => format!("{}\"...\"{}", &m[..a], &m[(b + 1).max(a + 1)..]), _ => m.to_string() };
+    // "unknown variant `...`", "unknown field `...`": a name of ours that is only misspelt may be seen
+    for k in ["unknown variant `", "unknown field `", "duplicate key `"] { if let Some(a) = m.find(k).map(|a| a + k.len()) { let b = m[a..].find('`').map_or(m.len(), |b| a + b); if m[a..b].len() > 24 || !m[a..b].chars().all(|c| c == '_' || c.is_ascii_lowercase()) { m.replace_range(a..b, "..."); } } }
+    m
+}
+/// NAME=value lines into the environment (a name that is set already keeps its value). A line that cannot be read is named by its number, never
+/// shown: what stands in it is a key
+fn env(p: &str) -> Result<()> {
+    let text = std::fs::read_to_string(p).with_context(|| format!("env_file {p}"))?;
+    let text = text.trim_start_matches('\u{feff}');
+    for x in dotenvy::from_read_iter(text.as_bytes()) {
+        match x {
+            Ok((k, v)) => if std::env::var_os(&k).is_none() { std::env::set_var(k, v); },
+            Err(dotenvy::Error::LineParse(l, _)) => { let first = l.lines().next().unwrap_or("").trim().to_string(); let n = text.lines().position(|x| x.trim() == first).map_or("a line".into(), |i| format!("line {}", i + 1)); bail!("env_file {p}: {n} is not NAME=value (it is not shown here, it may hold a key)") }
+            Err(_) => bail!("env_file {p} cannot be read"),
+        }
+    }
+    Ok(())
+}
+/// the machine's clock: only for what a person reads and for dates in files. It can be set back or forward at any moment
+pub fn wall_ns() -> u64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64) }
+/// THE CLOCK FOR EVERY WAIT: it starts at the machine's time and then only counts what has passed
+pub fn now_ns() -> u64 { static T: LazyLock<(u64, Instant)> = LazyLock::new(|| (wall_ns(), Instant::now())); T.0 + T.1.elapsed().as_nanos() as u64 }
+/// a moment that somebody else took from the machine's clock a moment ago (the stream's reader, the senders), on ours
+pub fn from_wall(t: u64) -> u64 { if t == 0 { 0 } else { now_ns().saturating_sub(wall_ns().saturating_sub(t)) } }
+/// the time of day in Pakistan, for people
+pub fn at() -> String { pkt(wall_ns() / 1_000_000_000) }
 
 /// reads a coin's normal pool (its address follows from the coin) when no trade of it was seen, and its biggest holdings (the operator's bags). A thread of its own; at most one question a second
 pub struct Look { ask: crossbeam_channel::Sender<(Pk, bool)>, back: crossbeam_channel::Receiver<Ans>, asked: rustc_hash::FxHashSet<(Pk, bool)>, pub programs: Option<Vec<String>> }
@@ -38,20 +69,21 @@ pub enum Ans { Programs(Vec<String>), Normal(Pk, Last), NoNormal(Pk), Bag(Pk, Op
 impl Look {
     pub fn start(url: &str, stop: Arc<AtomicBool>) -> Result<Look> {
         let rpc = arbx::rpc::Rpc::new(arbx::config::expand(url).context("rpc_url names a variable that is not set")?);
-        Self::with(rpc, stop)
+        Self::with(move || rpc.clone(), stop)
     }
-    pub fn with(rpc: arbx::rpc::Rpc, stop: Arc<AtomicBool>) -> Result<Look> {
+    /// `rpc`: the node to ask now
+    pub fn with(rpc: impl Fn() -> arbx::rpc::Rpc + Send + 'static, stop: Arc<AtomicBool>) -> Result<Look> {
         let ((ask, q), (tx, back)) = (crossbeam_channel::bounded::<(Pk, bool)>(1_000), crossbeam_channel::unbounded());
         std::thread::Builder::new().name("lplook".into()).spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
             // the programs' versions, at the start and every ten minutes
             let mut seen: Option<Instant> = None;
             while !stop.load(Relaxed) {
-                if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) { seen = Some(Instant::now()); if let Ok(v) = rt.block_on(crate::live::programs(&rpc)) { let _ = tx.send(Ans::Programs(v)); } }
+                if seen.is_none_or(|t| t.elapsed() > Duration::from_secs(600)) { seen = Some(Instant::now()); if let Ok(v) = rt.block_on(crate::live::programs(&rpc())) { let _ = tx.send(Ans::Programs(v)); } }
                 let Ok((coin, bag)) = q.recv_timeout(Duration::from_millis(500)) else { continue };
                 for _ in 0..3 {
                     if bag {
-                        if let Ok(v) = rt.block_on(rpc.call("getTokenLargestAccounts", json!([b58(&coin), {"commitment": "confirmed"}]))) {
+                        if let Ok(v) = rt.block_on(rpc().call("getTokenLargestAccounts", json!([b58(&coin), {"commitment": "confirmed"}]))) {
                             let have: Vec<u64> = v["value"].as_array().into_iter().flatten().filter_map(|a| a["amount"].as_str()?.parse().ok()).collect();
                             let _ = tx.send(Ans::Bag(coin, crate::guard::bag_of(&have)));
                             break;
@@ -60,7 +92,7 @@ impl Look {
                         continue;
                     }
                     let n = crate::ix::Pool::normal(coin);
-                    if let Ok((slot, a)) = rt.block_on(rpc.accounts(&[n.pool, n.base_vault, n.quote_vault])) {
+                    if let Ok((slot, a)) = rt.block_on(rpc().accounts(&[n.pool, n.base_vault, n.quote_vault])) {
                         let a: Vec<crate::facts::Acc> = a.into_iter().map(|a| a.map(|a| (a.owner, a.data))).collect();
                         if a.len() == 3 && a[0].is_none() { let _ = tx.send(Ans::NoNormal(coin)); }
                         if let (3, Some(p)) = (a.len(), crate::facts::pool(&a[0])) { if let Some(l) = crate::facts::state(&p, &a[1], &a[2], (20, 5, 5)) { let _ = tx.send(Ans::Normal(coin, Last { slot, base: l.base, quote: l.quote, virt: l.virt, lp: l.lp, proto: l.proto, cr: l.cr, ..Default::default() })); } }
@@ -88,11 +120,11 @@ impl Look {
 }
 
 /// the graduations seen in the last day, kept over a restart: without its graduation a coin is an OLD COIN and never entered
-pub struct Grads { path: PathBuf, f: std::fs::File, have: rustc_hash::FxHashSet<Pk> }
+pub struct Grads { path: PathBuf, have: rustc_hash::FxHashSet<Pk> }
 impl Grads {
-    pub fn open(p: &Path, core: &mut Core) -> Result<Grads> {
+    pub fn open(p: &Path, core: &mut Core) -> Grads {
         let mut have = rustc_hash::FxHashSet::default();
-        let day_ago = now_ns() / 1_000_000_000 - 90_000;
+        let day_ago = (wall_ns() / 1_000_000_000).saturating_sub(90_000);
         if let Ok(s) = std::fs::read_to_string(p) {
             for l in s.lines() {
                 let Ok(v) = serde_json::from_str::<Value>(l) else { continue };
@@ -103,19 +135,26 @@ impl Grads {
                     if t >= day_ago { core.grads.entry(c).or_insert((pool, s)); have.insert(c); } }
             }
         }
-        Ok(Grads { path: p.to_path_buf(), f: std::fs::OpenOptions::new().create(true).append(true).open(p)?, have })
+        Grads { path: p.to_path_buf(), have }
+    }
+    /// the lines that are not in the file yet
+    pub fn fresh(&mut self, core: &Core) -> String {
+        let mut o = String::new();
+        if core.grads.len() == self.have.len() { return o; }
+        let t = wall_ns() / 1_000_000_000;
+        for (c, (p, s)) in &core.grads { if self.have.insert(*c) { o += &format!("{}\n", json!({"coin": b58(c), "pool": b58(p), "slot": s, "t": t})); } }
+        o
     }
     pub fn save(&mut self, core: &Core) -> Result<()> {
-        if core.grads.len() == self.have.len() { return Ok(()); }
-        for (c, (p, s)) in &core.grads { if self.have.insert(*c) { writeln!(self.f, "{}", json!({"coin": b58(c), "pool": b58(p), "slot": s, "t": now_ns() / 1_000_000_000}))?; } }
-        let _ = &self.path;
+        let v = self.fresh(core);
+        if !v.is_empty() { std::fs::OpenOptions::new().create(true).append(true).open(&self.path)?.write_all(v.as_bytes())?; }
         Ok(())
     }
 }
 
 pub fn status(core: &Core, sh: &[Arc<Sh>], started: u64, silent: bool, extra: &[String]) -> String {
     let now = now_ns();
-    let mut o = vec![format!("LPBOT {} {} (up {} min){}", if extra.is_empty() { "WATCH" } else { "LIVE, REAL MONEY" }, pkt(now / 1_000_000_000), (now - started) / 60_000_000_000, if silent { "  FEED SILENT" } else { "" })];
+    let mut o = vec![format!("LPBOT {} {} (up {} min){}", if extra.is_empty() { "WATCH" } else { "LIVE, REAL MONEY" }, at(), now.saturating_sub(started) / 60_000_000_000, if silent { "  FEED SILENT" } else { "" })];
     for s in sh {
         let last = s.last_rx.load(Relaxed);
         o.push(format!("feed {:12} last {} ms ago, {} txs, {} connections, {} dropped{}", s.name, if last == 0 { "-".into() } else { ((now.saturating_sub(last)) / 1_000_000).to_string() }, s.rx.load(Relaxed), s.conns.load(Relaxed), s.dropped.load(Relaxed),
@@ -139,38 +178,48 @@ pub fn live(cfgp: &str, dir: &str, k: Cfg, secs: u64) -> Result<()> {
     std::fs::create_dir_all(&dir)?;
     let mut j = std::io::BufWriter::new(std::fs::OpenOptions::new().create(true).append(true).open(dir.join("journal.jsonl"))?);
     let mut core = Core::new(Cfg { hindsight: false, ..k.clone() });
-    let mut gr = Grads::open(&dir.join("grads.jsonl"), &mut core)?;
+    let mut gr = Grads::open(&dir.join("grads.jsonl"), &mut core);
     let stop = Arc::new(AtomicBool::new(false));
     signals(stop.clone())?;
     let (tx, rx) = crossbeam_channel::bounded(200_000);
     let mut look = match &f.rpc_url { Some(u) => Some(Look::start(u, stop.clone())?), None => None };
     let sh = feed::start(&f.feeds, None, stop.clone(), tx);
     let (t0, started) = (Instant::now(), now_ns());
-    writeln!(j, "{}", json!({"ev": "start", "at": pkt(started / 1_000_000_000), "mode": "watch", "rule": {"wait": k.wait, "fee_min": k.fee_min, "ref_min": k.ref_min, "open_min": k.open_min, "a": k.a}, "graduations_known": core.grads.len()}))?;
+    writeln!(j, "{}", json!({"ev": "start", "at": at(), "mode": "watch", "rule": {"wait": k.wait, "fee_min": k.fee_min, "ref_min": k.ref_min, "open_min": k.open_min, "a": k.a}, "graduations_known": core.grads.len()}))?;
     let (mut once, mut last_msg, mut silent, mut last_stat) = (Once::default(), Instant::now(), false, Instant::now() - Duration::from_secs(60));
     while !stop.load(Relaxed) && (secs == 0 || t0.elapsed().as_secs() < secs) {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(m) => {
                 last_msg = Instant::now();
-                if silent { silent = false; writeln!(j, "{}", json!({"ev": "feed back", "at": pkt(now_ns() / 1_000_000_000)}))?; }
+                if silent { silent = false; writeln!(j, "{}", json!({"ev": "feed back", "at": at()}))?; }
                 if once.first(&m.tx.sig) { let top = core.top; core.on_tx(m.tx); if core.top > top { core.close_to(core.top.saturating_sub(2)); } }
             }
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
             Err(_) => break,
         }
         for n in std::mem::take(&mut core.now) { if let Now::OperatorOut { pool, slot, share, one_tx, t, .. } = n { writeln!(j, "{}", json!({"ev": "operator out, seen", "at": pkt(t / 1_000_000_000), "pool": b58(&pool), "slot": slot, "share": share, "one_tx": one_tx, "us_after_feed": (now_ns().saturating_sub(t)) / 1000}))?; } }
-        if !silent && last_msg.elapsed() > Duration::from_secs(3) { silent = true; writeln!(j, "{}", json!({"ev": "feed silent", "at": pkt(now_ns() / 1_000_000_000)}))?; j.flush()?; }
+        if !silent && last_msg.elapsed() > Duration::from_secs(3) { silent = true; writeln!(j, "{}", json!({"ev": "feed silent", "at": at()}))?; j.flush()?; }
         if let Some(l) = &mut look { l.turn(&mut core); }
-        if !core.out.is_empty() { let at = pkt(now_ns() / 1_000_000_000); for mut v in std::mem::take(&mut core.out) { v["at"] = json!(at); writeln!(j, "{v}")?; } j.flush()?; }
+        if !core.out.is_empty() { let at = at(); for mut v in std::mem::take(&mut core.out) { v["at"] = json!(at); writeln!(j, "{v}")?; } j.flush()?; }
         if last_stat.elapsed() > Duration::from_secs(10) { last_stat = Instant::now(); gr.save(&core)?; j.flush()?; let no: Vec<String> = look.as_ref().and_then(|l| l.programs.clone()).unwrap_or_default().into_iter().map(|n| format!("NOTE: {n}")).collect(); write_file(&dir.join("status.txt"), &status(&core, &sh, started, silent, &no))?; }
     }
     stop.store(true, Relaxed);
     core.finish();
     for v in std::mem::take(&mut core.out) { writeln!(j, "{v}")?; }
     gr.save(&core)?;
-    writeln!(j, "{}", json!({"ev": "stop", "at": pkt(now_ns() / 1_000_000_000), "counts": format!("{:?}", core.n)}))?;
+    writeln!(j, "{}", json!({"ev": "stop", "at": at(), "counts": format!("{:?}", core.n)}))?;
     j.flush()?;
     write_file(&dir.join("status.txt"), &status(&core, &sh, started, silent, &["stopped".into()]))
 }
-/// SIGINT / SIGTERM: a clean stop (LIVE: leave everything, then end); the second one ends the program on the spot, whatever is open
-pub fn signals(stop: Arc<AtomicBool>) -> Result<()> { for s in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] { signal_hook::flag::register_conditional_shutdown(s, 1, stop.clone())?; signal_hook::flag::register(s, stop.clone())?; } Ok(()) }
+/// SIGINT / SIGTERM: a clean stop (LIVE: leave everything, then end); the second one ends the program on the spot, whatever is open. SIGHUP (the
+/// window was closed, the connection to the server is gone) is a clean stop too, and comes more than once: it never ends the program by itself,
+/// and one Ctrl-C after it does not either
+pub fn signals(stop: Arc<AtomicBool>) -> Result<()> {
+    use signal_hook::{consts::{SIGHUP, SIGINT, SIGTERM}, flag};
+    let asked = Arc::new(AtomicBool::new(false));
+    for s in [SIGINT, SIGTERM] { flag::register_conditional_shutdown(s, 1, asked.clone())?; flag::register(s, asked.clone())?; flag::register(s, stop.clone())?; }
+    flag::register(SIGHUP, stop)?;
+    // a file that may not grow any more is an error of that write, not the end
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN); }
+    Ok(())
+}

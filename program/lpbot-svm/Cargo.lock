@@ -2160,6 +2160,7 @@ dependencies = [
  "ed25519-dalek",
  "h2",
  "http",
+ "libc",
  "litesvm",
  "prost",
  "rustc-hash",

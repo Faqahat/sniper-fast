@@ -37,8 +37,11 @@ pub fn pool_pda(index: u16, creator: &Pk, base: &Pk, quote: &Pk) -> Pk { find_pr
 pub struct Mine { pub user: Pk, pub wsol: Pk, pub coin: Pk, pub lp: Pk, pub uva: Pk }
 impl Mine { pub fn new(user: Pk, coin: Pk, side: &Pool) -> Mine { Mine { user, wsol: ata(&user, &WSOL, &TOKEN_PROGRAM), coin: ata(&user, &coin, &TOKEN_2022), lp: ata(&user, &side.lp_mint, &TOKEN_2022), uva: gd::uva(&user) } } }
 
-/// the buy-back wallet whose account for the quote mint a trade names (any of the eight; the account must exist)
+/// the buy-back wallets PumpSwap takes in a trade (any of the eight; its account for the quote mint must exist): the ones of December 2026. The list
+/// stands in PumpSwap's configuration account and can be changed there without a new program: the bot goes by the account (`facts::buybacks`,
+/// `Bot::bb`), this list is only for the time before the first reading
 pub fn buyback(i: usize) -> Pk { pk(gd::BUYBACK_RECIPIENTS[i % 8]) }
+pub fn buybacks() -> [Pk; 8] { std::array::from_fn(buyback) }
 
 fn data(d: [u8; 8], v: &[u64]) -> Vec<u8> { let mut o = d.to_vec(); for x in v { o.extend(x.to_le_bytes()); } o }
 fn of(p: &Pool, user: &Pk, mint: &Pk, prog: &Pk) -> Pk { let _ = p; ata(user, mint, prog) }

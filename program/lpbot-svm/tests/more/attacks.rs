@@ -416,7 +416,7 @@ fn the_watchers_list_of_graduations_is_checked() {
     std::fs::write(&f, [(coin, own), (coin2, gd::canonical_pool(&coin2))].iter().map(|(c, p)| format!("{}\n", json!({"coin": arbx::tx::b58(c), "pool": arbx::tx::b58(p), "slot": 1000, "t": t}))).collect::<String>()).unwrap();
     for (on, n) in [(false, 2), (true, 1)] {
         let mut c = eyes::Core::new(eyes::Cfg { hindsight: false, allow_old: on, ..Default::default() });
-        crate::watch::Grads::open(&f, &mut c).unwrap();
+        crate::watch::Grads::open(&f, &mut c);
         assert_eq!((c.grads.len(), c.grads.contains_key(&coin)), (n, !on));
     }
 }
@@ -586,9 +586,9 @@ fn the_stream_dies_with_a_deposit_open() {
         w.now += 1_100 * MS;
         let q = w.bot.unseen(w.now); assert!(!q.is_empty());
         let rpc = arbx::rpc::Rpc::new(serve(history(&w)));
-        let l: Vec<_> = wait(node::landed(&rpc, &q)).unwrap();
-        assert_eq!(l.iter().filter(|x| x.2).count(), 1);
-        let (s, slot, _) = *l.iter().find(|x| x.2).unwrap();
+        let l: Vec<_> = wait(node::landed(&rpc, &q, false)).unwrap();
+        assert_eq!(l.iter().filter(|x| x.ok).count(), 1);
+        let (s, slot) = l.iter().find(|x| x.ok && x.sure).map(|x| (x.sig, x.slot)).unwrap();
         let n = w.now; w.bot.landed_hint(&s, slot, true, n);
         w.now += 500 * MS; w.tick(); assert!(w.acts().is_empty(), "nothing is sent again while the amounts are on their way");
         let (m, _) = wait(node::transaction(&rpc, &s)).unwrap().unwrap();
@@ -601,7 +601,7 @@ fn the_stream_dies_with_a_deposit_open() {
             w.now += 1_100 * MS;
             let q = w.bot.unseen(w.now); if q.is_empty() { if w.bot.open_count() == 0 { break; } continue; }
             let rpc = arbx::rpc::Rpc::new(serve(history(&w)));
-            for (s, slot, ok) in wait(node::landed(&rpc, &q)).unwrap() { if ok { let n = w.now; w.bot.landed_hint(&s, slot, true, n); let (m, _) = wait(node::transaction(&rpc, &s)).unwrap().unwrap(); w.bot.on_node(m, n); } }
+            for (s, slot, ok) in wait(node::landed(&rpc, &q, false)).unwrap().iter().map(|l| (l.sig, l.slot, l.ok)) { if ok { let n = w.now; w.bot.landed_hint(&s, slot, true, n); let (m, _) = wait(node::transaction(&rpc, &s)).unwrap().unwrap(); w.bot.on_node(m, n); } }
             if w.bot.open_count() == 0 { break; }
         }
         assert_eq!(w.bot.open_count(), 0, "{:?}", w.logs().last());
@@ -791,3 +791,8 @@ fn he_left_while_we_were_down_and_others_stayed() {
         finish(&mut w); println!("he left while we were down: {:+.5} SOL | {:?}", gain(&w), w.bot.trip);
     }
 }
+/// the reviewer's own tests, as he wrote them but for the places marked LPBOT2
+#[path = "review.rs"] mod review;
+/// the review's 14 faults: those that show with the old program's own interface too (they fail on it), then those of the new parts
+#[path = "faults.rs"] mod faults;
+#[path = "proofs.rs"] mod proofs;

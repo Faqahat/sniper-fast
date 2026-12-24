@@ -48,6 +48,8 @@ pub struct Story {
     pub out_slot: u64, pub out_lane: String, pub out_tag: String, pub out_wave: u32, pub sold_slot: u64, pub by_node: bool,
     /// lamports of this deposit that are in the program's own sum already
     pub booked: i64,
+    /// the program saw this deposit's whole way itself: `booked` is its result. Not: a transaction was missed, and only the wallet's own can tell
+    pub summed: bool,
     /// the stream was silent or behind during the exit: the replay has no picture of these slots
     pub blind: bool,
     pub rep: Option<Rep>, pub rep_parts: Option<(f64, f64)>, pub rep_sol: Option<f64>,
@@ -75,7 +77,7 @@ impl Story {
             "operator_out_slot": if self.his_slot > 0 { json!(self.his_slot) } else { Value::Null }, "left_while_we_were_down": self.down, "cause_slot": self.cause_slot,
             "first_exit_sent_ms_after_seen": ms.map(|m| (m * 1000.0).round() / 1000.0), "our_exit_slot": self.out_slot, "slots_late": self.late(), "slots_after_cause": self.out_slot.checked_sub(self.cause_slot).filter(|_| self.cause_slot > 0),
             "coins_sold_slot": self.sold_slot, "lanes": self.lanes, "landed_lane": self.out_lane, "landed_kind": self.out_tag, "landed_wave": self.out_wave, "confirmed_by_node": self.by_node, "waves": self.waves, "copies": self.copies,
-            "wallet_sol": w, "book_sol": b, "fees_sol": self.fees as f64 / 1e9, "tips_sol": self.tips as f64 / 1e9, "transactions_landed": self.landed, "transactions_failed": self.failed,
+            "wallet_sol": w, "book_sol": b, "result_known": self.wallet.is_some() || self.summed, "fees_sol": self.fees as f64 / 1e9, "tips_sol": self.tips as f64 / 1e9, "transactions_landed": self.landed, "transactions_failed": self.failed,
             "replay_sol": self.rep_sol, "replay_known": self.rep_sol.is_some(), "difference_sol": d, "difference_pct": d.map(|d| 100.0 * d / a), "closed_at": self.closed_at})
     }
 }
@@ -139,6 +141,8 @@ pub fn report(dir: &Path) -> Result<String> {
         o.push(format!("   All our transactions cost {:.4} SOL in fees and {:.4} SOL in tips (it is in the results).", v.iter().filter_map(|x| f(x, "fees_sol")).sum::<f64>(), v.iter().filter_map(|x| f(x, "tips_sol")).sum::<f64>()));
         let est = v.iter().filter(|x| x["wallet_sol"].is_null()).count();
         if est > 0 { o.push(format!("   {est} of these results are the program's own sum: the wallet could not be asked.")); }
+        let lost = v.iter().filter(|x| x["result_known"] == false).count();
+        if lost > 0 { o.push(format!("   {lost} result(s) NOBODY KNOWS: counted as a loss of the whole deposit until the wallet's transactions can be read.")); bad.push("a result is not known"); }
         let worst = v.iter().filter_map(|x| f(x, "wallet_sol").or_else(|| f(x, "book_sol")).map(|g| (100.0 * g / f(x, "sol").unwrap_or(1.0), x))).min_by(|a, b| a.0.total_cmp(&b.0));
         if let Some((p, x)) = worst { o.push(format!("   Worst deposit: {p:+.1} % (number {}, {}).", x["deposit"], x["why"].as_str().unwrap_or("?"))); if p < -n("max_drop_pct") { bad.push("a deposit lost more than the limit"); } }
         o.push(format!("   Counted against the loss limit: {:+.4} of -{:.2} SOL.", led["realized"].as_f64().unwrap_or(0.0) / 1e9, n("loss_cap_sol")));

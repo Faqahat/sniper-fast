@@ -7,7 +7,8 @@
 //   lpbot watch --feed lpbot.toml --out DIR [--secs N]                       the live feed: journal.jsonl + status.txt in DIR
 //       more: --allow-old-coins: older coins are entered like any other (default: only on paper)
 //   lpbot live --config lpbot.toml --out DIR --start-live --max-sol SOL [--new-test]   REAL MONEY: only the owner starts this (START.md)
-//   lpbot check --config lpbot.toml      everything that can be checked before a start: limits, senders, node, wallet, stream. No key, sends nothing
+//   lpbot check --config lpbot.toml [--out DIR]   everything that can be checked before a start, and whether a deposit is open. No key, sends nothing
+//   lpbot send-back --config lpbot.toml --to ADDRESS   after the test: everything in the wallet but the fee, to one address of the owner's
 //   lpbot lanes --config lpbot.toml      the senders, how many copies go out, what a failed and a landed exit cost
 //   lpbot report DIR                     the test's pass marks in plain words
 //   lpbot pool --config lpbot.toml POOL  what the chain says about one side pool
@@ -24,6 +25,7 @@ mod guard;
 mod ix;
 mod live;
 mod node;
+mod pen;
 mod plan;
 mod record;
 mod rule;
@@ -101,6 +103,7 @@ fn main() -> Result<()> {
         Some("lanes") => desk::lanes(&a),
         Some("check") => desk::check(&a),
         Some("pool") => desk::pool(&a),
-        _ => bail!("lpbot watch | live | check | lanes | report | pool | extract (BUILD.md; the head of src/bin/lpbot/main.rs)"),
+        Some("send-back") => desk::send_back(&a),
+        _ => bail!("lpbot watch | live | check | lanes | report | pool | send-back | extract (BUILD.md; the head of src/bin/lpbot/main.rs)"),
     }
 }

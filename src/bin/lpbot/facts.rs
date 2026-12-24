@@ -11,11 +11,15 @@ use arbx::tx::Pk;
 /// code = no new deposit until the tests ran again with it. An open deposit is left all the same
 pub const TESTED: [(&str, &str, u64); 2] = [("PumpSwap", "6naEzKeUuFh1Jeeu51NXQgr5qkXgXtc9WKNct4xynVJc", 477_469_907), ("PumpSwap's fee program", "75Uu23mqWBb8LM8vDppqC1mQAnCcBuLXhVaDezVMQLRw", 471_854_409)];
 pub fn program_keys() -> Vec<Pk> { TESTED.iter().map(|t| arbx::tx::pk(t.1)).collect() }
+/// how `programs` says that a program is another one now: an open deposit leaves too (what the new code does with it nobody has tested)
+pub const REPLACED: &str = "was replaced at slot";
 /// the first bytes of those accounts -> what speaks against a new deposit
 pub fn programs(a: &[Acc]) -> Vec<String> {
     TESTED.iter().enumerate().filter_map(|(i, (name, _, slot))| match a.get(i).and_then(|a| a.as_ref()).filter(|(_, d)| d.len() >= 12 && d[0] == 3).map(|(_, d)| u64_at(d, 4)) {
         Some(s) if s == *slot => None,
-        Some(s) => Some(format!("{name} was replaced at slot {s}: this version was tested with the one of slot {slot}")),
+        // an older one than the tested: this node hangs far behind, nobody has replaced anything
+        Some(s) if s < *slot => Some(format!("{name} on this node is the one of slot {s}, older than the tested one of slot {slot}")),
+        Some(s) => Some(format!("{name} {REPLACED} {s}: this version was tested with the one of slot {slot}")),
         None => Some(format!("the deploy slot of {name} cannot be read")),
     }).collect()
 }
@@ -28,15 +32,26 @@ fn u64_at(d: &[u8], o: usize) -> u64 { d.get(o..o + 8).map_or(0, |x| u64::from_l
 /// the keys to read for a new side pool, in the order `judge` wants them: 0 the coin, 1 the side pool, 2 the normal pool, 3 PumpSwap's
 /// configuration, 4..12 and 12..20 the buy-back accounts for the coin and for SOL, 20..22 the side pool's two vaults, 22..24 the normal pool's,
 /// 24 and 25 the two provider-token mints
-pub fn keys(pool: &Pk, coin: &Pk) -> Vec<Pk> {
+#[allow(dead_code)]
+pub fn keys(pool: &Pk, coin: &Pk) -> Vec<Pk> { keys_of(pool, coin, &ix::buybacks()) }
+/// the same with the buy-back wallets of the day
+pub fn keys_of(pool: &Pk, coin: &Pk, bb: &[Pk; 8]) -> Vec<Pk> {
     let (side, normal) = (Pool::side(*pool, *coin), Pool::normal(*coin));
     let mut v = vec![*coin, *pool, normal.pool, *gd::GLOBAL_CONFIG];
-    v.extend((0..8).map(|i| ata(&ix::buyback(i), coin, &TOKEN_2022)));
-    v.extend((0..8).map(|i| ata(&ix::buyback(i), &WSOL, &TOKEN_PROGRAM)));
+    v.extend(bb.iter().map(|b| ata(b, coin, &TOKEN_2022)));
+    v.extend(bb.iter().map(|b| ata(b, &WSOL, &TOKEN_PROGRAM)));
     v.extend([side.base_vault, side.quote_vault, normal.base_vault, normal.quote_vault, side.lp_mint, normal.lp_mint]);
     v
 }
 pub const N_KEYS: usize = 26;
+/// THE EIGHT BUY-BACK WALLETS from PumpSwap's configuration account (byte 643, behind the seven reserved fee wallets and the cashback switch). A sale
+/// that names another wallet fails (error 6053). None: this is not the account, or it is shorter than it was
+pub fn buybacks(config: &Acc) -> Option<[Pk; 8]> {
+    let (owner, d) = config.as_ref()?;
+    if *owner != *PUMPSWAP || d.len() < 643 + 256 || d[..8] != [149, 8, 156, 202, 160, 252, 176, 217] { return None; }
+    let v: [Pk; 8] = std::array::from_fn(|i| key(d, 643 + 32 * i));
+    v.iter().any(|k| *k != [0; 32]).then_some(v)
+}
 /// THE NORMAL POOL MUST HOLD THIS MUCH SOL ON THE CHAIN (rule B's own number, `Cfg::ref_min`)
 pub const NORMAL_MIN: f64 = 2000.0;
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +107,10 @@ fn normal(c: &Pk, a: &[Acc], no: &mut Vec<String>) -> Option<St> {
 #[cfg(test)]
 #[allow(dead_code)]
 pub fn judge(pk: &Pk, c: &Pk, a: &[Acc]) -> Facts { judge_at(pk, c, a, 0) }
-pub fn judge_at(pk: &Pk, c: &Pk, a: &[Acc], slot: u64) -> Facts {
+#[allow(dead_code)]
+pub fn judge_at(pk: &Pk, c: &Pk, a: &[Acc], slot: u64) -> Facts { judge_of(pk, c, a, slot, &ix::buybacks()) }
+/// `bb`: the buy-back wallets `a` was asked for with
+pub fn judge_of(pk: &Pk, c: &Pk, a: &[Acc], slot: u64, bb: &[Pk; 8]) -> Facts {
     if a.len() != N_KEYS { return Facts { no: vec!["accounts missing in the answer".into()], ..Default::default() }; }
     let mut no = coin(&a[0]);
     let want = Pool::side(*pk, *c);
@@ -108,9 +126,12 @@ pub fn judge_at(pk: &Pk, c: &Pk, a: &[Acc], slot: u64) -> Facts {
     // disable flags: create pool, deposit, withdraw, buy, sell
     match &a[3] { Some((_, d)) if d.len() > 56 => if d[56] & 0b11110 != 0 { no.push(format!("PumpSwap has switched off a part of itself (flags {:#07b})", d[56])); }, _ => no.push("PumpSwap's configuration cannot be read".into()) }
     let have = |r: std::ops::Range<usize>| r.clone().find(|i| a[*i].is_some()).map(|i| i - r.start);
+    // other wallets than the ones asked for: the bot takes the new list and asks again
+    let list = buybacks(&a[3]);
+    if list.is_some_and(|l| l != *bb) { no.push("PumpSwap's buy-back wallets were changed: the accounts must be read again".into()); return Facts { no, bb: list, bb_side: None, bb_norm: None, side, norm }; }
     let bb_norm = have(12..20);
     if bb_norm.is_none() { no.push("no buy-back account for SOL found".into()); }
-    Facts { no, bb_side: have(4..12), bb_norm, side, norm }
+    Facts { no, bb: list, bb_side: have(4..12), bb_norm, side, norm }
 }
 /// a pool's state from its account and its two vaults
 pub fn state(p: &PoolAcc, base_vault: &Acc, quote_vault: &Acc, fees: (u64, u64, u64)) -> Option<St> {

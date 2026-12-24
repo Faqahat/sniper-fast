@@ -71,8 +71,21 @@ pub struct Op {
     pub base: u64, pub quote: u64, pub virt: i64, pub vol: f64,
     /// the pool's first journal line, kept back for an operator of short rounds; after the decision only the last state is kept (live)
     pub held: Option<Value>, pub thin: bool, pub sup_at: (u64, u32),
+    /// the provider tokens taken out so far: as the transactions arrived, and in block order
+    pub out_now: Outs, pub out: Outs,
     /// slots from the coin's graduation to this pool's opening (None: the graduation was not seen)
     pub age: Option<u64>,
+}
+/// WHAT HAS LEFT A POOL of the money it was opened with. A stranger who takes out what he had put in himself (we too) does not count; everything the
+/// operator's own wallet takes out does
+#[derive(Clone, Debug, Default)]
+pub struct Outs { pub sum: u64, put: FxHashMap<Pk, u64> }
+impl Outs {
+    fn lp(&mut self, l: &ev::Lp, creator: &Pk) {
+        if l.user == *creator { if !l.deposit { self.sum += l.lp; } return; }
+        let p = self.put.entry(l.user).or_default();
+        if l.deposit { *p += l.lp; } else { let own = (*p).min(l.lp); *p -= own; self.sum += l.lp - own; }
+    }
 }
 /// a coin's rounds that ended before their decision
 #[derive(Clone, Copy, Debug, Default)]
@@ -106,6 +119,9 @@ pub struct Core {
 }
 /// about five seconds: PumpSwap is in every block, so nothing at all for that long is our stream, not the market
 pub const HOLE: u64 = 25;
+/// HE LEAVES IN PARTS: he has left as soon as all withdrawals together pass this share of the most provider tokens the pool ever had. On the 19
+/// tapes the first withdrawal of 584 operators took 99.9 % and none had taken out anything before; strangers together at most 0.2 %
+pub const PARTS: f64 = 0.10;
 fn k8(k: &Pk) -> String { b58(k) }
 fn r(x: f64, d: i32) -> f64 { let m = 10f64.powi(d); (x * m).round() / m }
 
@@ -143,13 +159,16 @@ impl Core {
         self.top = self.top.max(tx.slot);
         if !self.k.hindsight { self.arrive(&tx); }
         for e in &tx.evs {
-            if let E::Lp(l) = e { if !l.deposit { if let Some(o) = self.op(&l.pool) {
-                // more than half of all provider tokens in one go, or the sum of his withdrawals has halved the supply
-                if o.gone.is_none() && (l.lp as f64 > 0.5 * l.supply as f64 || ((l.supply - l.lp.min(l.supply)) as f64) < 0.5 * o.sup_top as f64) {
+            if let E::Lp(l) = e { if let Some(i) = self.by_pool.get(&l.pool).copied() {
+                let by = self.ops[i].creator;
+                self.ops[i].out_now.lp(l, &by);
+                let o = &self.ops[i];
+                // more than half of all provider tokens in one go, or the withdrawals together pass `PARTS`
+                if o.gone.is_none() && !l.deposit && (l.lp as f64 > 0.5 * l.supply as f64 || o.out_now.sum as f64 > PARTS * o.sup_top as f64) {
                     let one = self.sells_normal(&tx, o);
                     self.now.push(Now::OperatorOut { pool: l.pool, slot: tx.slot, idx: tx.idx, share: l.lp as f64 / l.supply.max(1) as f64, one_tx: one, t: tx.t });
                 }
-            } } }
+            } }
         }
         if tx.slot <= self.closed { self.n.late += 1; self.apply(tx); return; }
         self.buf.entry(tx.slot).or_default().push(tx);
@@ -267,7 +286,7 @@ impl Core {
         // an operator with many short rounds (2,400 a day seen) gets a line only for the rounds that live to their decision
         let held = if !self.k.hindsight && self.rounds.get(&coin).is_some_and(|x| x.n >= 5) { Some(line) } else { self.out.push(line); None };
         self.ops.push(Op { pool: c.pool, coin, creator: c.creator, s0: tx.slot, open, norm, path, sup: liq, sup_top: liq, users: FxHashSet::default(), kind, why_kind: why,
-            entered: false, gone: None, paper: None, last_trade: tx.slot, ended: false, deposits: 0, withdrawals: 0, base: c.base, quote: c.quote, virt: 0, vol: 0.0, held, thin: false, sup_at: (tx.slot, tx.idx), age: gap });
+            entered: false, gone: None, paper: None, last_trade: tx.slot, ended: false, deposits: 0, withdrawals: 0, base: c.base, quote: c.quote, virt: 0, vol: 0.0, held, thin: false, sup_at: (tx.slot, tx.idx), out_now: Outs::default(), out: Outs::default(), age: gap });
         self.by_pool.insert(c.pool, i);
         self.watch.push(i);
         self.timer(tx.slot + self.k.wait, Tm::Decide, i);
@@ -286,11 +305,12 @@ impl Core {
         let g = o.g();
         if (tx.slot, tx.idx) >= o.sup_at { o.sup = s(l.supply, l.lp); o.sup_at = (tx.slot, tx.idx); }
         o.sup_top = o.sup_top.max(o.sup);
+        let by = o.creator; o.out.lp(l, &by);
         if newer { (o.base, o.quote) = (s(l.pool_base, l.base), s(l.pool_quote, l.quote)); }
         let big = !l.deposit && l.lp as f64 > 0.5 * l.supply as f64;
         if big { o.path.wd.push(tx.slot); }
         if o.held.is_none() { self.out.push(json!({"ev": if l.deposit { "deposit" } else { "withdrawal" }, "slot": tx.slot, "idx": tx.idx, "bt": tx.bt, "sig": bs58::encode(tx.sig).into_string(), "pool": k8(&l.pool), "by": k8(&l.user), "operator": l.user == o.creator, "share": r(l.lp as f64 / l.supply.max(1) as f64, 6), "sol": r(l.base as f64 / 1e9, 6), "one_tx_sale": one})); }
-        if o.gone.is_none() && !l.deposit && (big || (o.sup as f64) < 0.5 * o.sup_top as f64) {
+        if o.gone.is_none() && !l.deposit && (big || o.out.sum as f64 > PARTS * o.sup_top as f64) {
             // the normal pool's price before this slot: a dump that came first in the same slot still counts as a fall
             let p_before = self.refs.get(&o.coin).and_then(|h| rule::reference(h, tx.slot as i64 - 1)).map_or(nl.price(), |x| x.0);
             o.gone = Some(Gone { slot: tx.slot, idx: tx.idx, sig: tx.sig, share: l.lp as f64 / l.supply.max(1) as f64, one_tx: one, dump_gap: None, p_before, pool_p, g, last_trade: o.last_trade });
@@ -307,7 +327,7 @@ impl Core {
         let i = self.ops.len();
         let open = s.base as f64 / 1e9;
         self.ops.push(Op { pool, coin, creator, s0: slot, open, norm, path: Path { s0: slot, open, ..Default::default() }, sup: s.sup, sup_top: s.sup, users: FxHashSet::default(), kind: Kind::Old, why_kind: "found at the start".into(),
-            entered: false, gone: None, paper: None, last_trade: slot, ended: false, deposits: 0, withdrawals: 0, base: s.base, quote: s.quote, virt: s.virt, vol: 0.0, held: None, thin: !self.k.hindsight, sup_at: (slot, 0), age: None });
+            entered: false, gone: None, paper: None, last_trade: slot, ended: false, deposits: 0, withdrawals: 0, base: s.base, quote: s.quote, virt: s.virt, vol: 0.0, held: None, thin: !self.k.hindsight, sup_at: (slot, 0), out_now: Outs::default(), out: Outs::default(), age: None });
         self.by_pool.insert(pool, i);
         self.near.insert(pool, Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() });
         self.near_sup.insert(pool, s.sup);
