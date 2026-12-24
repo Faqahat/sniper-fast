@@ -383,6 +383,7 @@ type Sess struct {
 	PSWins     int64
 	PSNReal    int64
 	PSRealized int64
+	PP1Net     int64 // dip95: the part of PSRealized that the POOL arm's "run_net" brought
 	PSRent     int64
 	PSFeeCnt   int64
 	PSFeeN     int64
@@ -788,6 +789,9 @@ func (M *Model) feedOne(line, ev []byte) {
 		return
 	case "lc1_try": // dip81: a landed catch try's fee is in the run's failed-try fees (RUN P&L)
 		M.jLC1Try(line)
+		return
+	case "pp1_land", "pp1_position": // dip95: a live POOL tx: its result is in the RUN P&L
+		M.jPP1(line, ev)
 		return
 	case "pick":
 		M.jcur().Picks++

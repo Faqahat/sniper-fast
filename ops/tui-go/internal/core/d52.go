@@ -581,6 +581,7 @@ type D52Acc struct {
 	d91r     *d91RecAcc        // dip91: the RECORD rules' rec_* records (nil: none)
 	d93      *d93Acc           // dip93: BOTH's sr1_both_* records (nil: none)
 	d94s     *d94Acc           // dip94: the send plan's sp1_* records, the Firedancer sells (nil: none)
+	d95p     *d95PoolAcc       // dip95: the POOL arm's pp1_* records (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
 	d80      *d80Acc           // dip80: the reactive twin test's rtwin_* records (nil: none)
@@ -1059,6 +1060,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d90GateEnd(o, line) // dip90 part 3
 	D.d91End(o, line)     // dip91
 	D.d94End(o, line)     // dip94
+	D.d95End(o, line)     // dip95
 }
 
 // ------------------------------------------------------------------------------------------------- report
@@ -1645,6 +1647,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD91Rec())  // dip91
 	add(D.secD94Sp1())  // dip94
 	add(D.secD94Fd())   // dip94
+	add(D.secD95Pool()) // dip95
 	add(D.secLanes())
 	add(D.secControl(v, M))
 	return R

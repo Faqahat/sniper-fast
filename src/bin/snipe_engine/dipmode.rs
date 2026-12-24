@@ -644,6 +644,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         Some(c) => {
             // dip67 GRAD-DUMP: the executed feed whose endpoint GD's own PumpSwap stream borrows (used only once "gd" leaves off)
             if let Some(f) = probe.feeds.iter().find(|f| f.enabled && f.kind == config::FeedKind::YellowstoneTx) { let _ = pslive::gd67::GD_FEED.set(f.clone()); }
+            // dip95: the pool arm's own stream borrows one of them (used only once "pp1" leaves off)
+            let _ = pslive::ps95_pp1::PP1_FEEDS.set(probe.feeds.iter().filter(|f| f.enabled && f.kind == config::FeedKind::YellowstoneTx).cloned().collect());
             let mut p = pslive::PsLive::start(c, key_arc.clone(), user, rpc, path, &log, mtx.clone(), allow_holder, &cohort)?; p.fleet_feeds(&feed_names); Some(p)
         }
         None => None,

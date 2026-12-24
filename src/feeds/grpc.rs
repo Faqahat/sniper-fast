@@ -761,6 +761,10 @@ pub async fn gd_once(url: &str, token: Option<&str>, header: Option<&str>, inclu
     }).await
 }
 
+/// dip95: the pool arm's own PumpSwap stream (its decoder and subscription; a child module: it shares this file's connection code)
+#[path = "grpc_pool.rs"]
+pub mod pool;
+
 /// What the state stream subscribes to besides the accounts (WP-03 items 6, 7)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StateSubs {

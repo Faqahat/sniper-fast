@@ -235,6 +235,8 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return D.d91Feed(string(ev), line)
 	case "sp1_slot", "sp1_status", "sp1_plan", "sp1_budget", "sp1_tip_lane": // dip94 (d94sp1.go), dip96: consumed
 		return D.d94Feed(string(ev), line)
+	case "pp1_status", "pp1_arm", "pp1_window_end", "pp1_pool", "pp1_file", "pp1_feed", "pp1_try", "pp1_land", "pp1_fill", "pp1_exit", "pp1_position", "pp1_budget": // dip95 (d95pool.go): consumed
+		return D.d95Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {
 			A.newStart = true
@@ -265,6 +267,7 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 			A.refKey, A.refErr, A.refT = r.Key, r.Err, int64(r.T)
 		}
 	case "paper_status":
+		D.d95Paper(line)
 		// the paper's row never makes a block by itself: only an arm that has a record of its own is looked up
 		var o map[string]any
 		for k, A := range D.d90 {
