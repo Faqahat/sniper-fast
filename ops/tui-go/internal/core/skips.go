@@ -222,7 +222,7 @@ func (S *SkipAcc) feed(ev, line []byte) {
 var skipNames = map[string]string{
 	"quiet": "QUIET", "create_slot": "create-slot", "young_age": "age-1", "lone_whale": "10-sec (lone whale)",
 	"breaker": "circuit breaker", "cr_loss": "creator loss", "cr_unfollowed": "creator unfollowed", "quiet3_a": "QUIET3-A",
-	"blocklist": "blocklist", "rearm_blocklist": "blocklist", "wh_loss": "whale loss", "rearm_wh_loss": "whale loss",
+	"blocklist": "blocklist", "rearm_blocklist": "blocklist", "wh_loss": "whale loss", "wh_new": "new whale", "rearm_wh_loss": "whale loss",
 	"holder_loss": "holder loss", "rearm_holder_loss": "holder loss", "m2_unseen": "M2 unseen", "rearm_m2_unseen": "M2 unseen",
 	"mint_ledger": "mint ledger", "fanout_live": "fan-out", "grp_t2": "group at signing", "rearm_cap": "re-arm cap",
 	"fresh_holders": "fresh holders", "rearm_fresh_holders": "fresh holders", "rearm_r5": "re-arm R5", "pause_window": "pause window",

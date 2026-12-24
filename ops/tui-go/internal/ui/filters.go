@@ -81,6 +81,8 @@ func fltShort(key, name string) string {
 		return "blocklist"
 	case "wh_loss":
 		return map[bool]string{true: "whale T2 log", false: "whale T2"}[strings.HasSuffix(name, "[log]")]
+	case "wh_new":
+		return "new whale"
 	case "rearm_wh_loss":
 		return map[bool]string{true: "whale RA log", false: "whale RA"}[strings.HasSuffix(name, "[log]")]
 	case "holder_loss":
@@ -291,6 +293,7 @@ var fltWhats = map[string]string{
 	"young_age": "token only 1 slot old", "lone_whale": "lone whale, token older than 10 s", "breaker": "pause after 2 losses in 30 min",
 	"cr_loss": "creator cost us twice before", "cr_unfollowed": "creator's tokens get no followers", "quiet3_a": "dead token + new whale",
 	"fpnb_live": "no follower bot expected (model)", "fpnb": "no follower bot expected (model)", "blocklist": "a listed attacker wallet holds",
+	"wh_new":  "a whale we have < N positions with (dip91)",
 	"wh_loss": "this whale cost us before", "rearm_wh_loss": "this dumper cost us before", "holder_loss": "a holder who cost us before is in",
 	"skip2_live": "per-try loss model", "skip2": "per-try loss model", "m2_unseen": "no scored dump before the trigger",
 	"grp_t2": "fast-selling holders in at arm", "grp": "fast-selling holders in at our landing", "mint_ledger": "we already lost on this token",
@@ -384,6 +387,7 @@ var fltVerdicts = map[string]fltVerdict{
 	// dip89 BUNDLEBAIT (the bait-dump filters of the re-arm arm)
 	"rearm_bundlebait":   {vgLive, "LIVE new", "bait-dump launch run (dip89)"},
 	"rearm_bundlebait_b": {vgLive, "LIVE new", "create-slot seller (dip89)"},
+	"wh_new":             {vgLive, "LIVE new", "new whale (dip91)"},
 }
 
 // fltVerdictOf: the row's verdict; a filter the study did not judge (the deeper limit) keeps its type's group, "—".

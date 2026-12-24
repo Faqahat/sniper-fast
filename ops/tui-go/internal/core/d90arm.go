@@ -217,6 +217,8 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 	case "gate_tap_status": // dip90 part 3 (d90gate.go): consumed
 		D.d90GateFeed(line)
 		return true
+	case "rec_slot", "rec_held", "rec_status", "rec_list", "rec_list_state", "rec_budget": // dip91 (d91rec.go): consumed
+		return D.d91Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {
 			A.newStart = true
