@@ -1,6 +1,7 @@
 package core
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -64,5 +65,45 @@ func TestD93Both(t *testing.T) {
 	v, _ := d52View(M)
 	if d52Sec(M.D52.Report(v, M), "d93both") != nil {
 		t.Error("a block without a record of the part")
+	}
+}
+
+// the count of BOTH slots per day: from minute records only, silent below an hour, the range said, a warning only from six hours on
+func TestD93Day(t *testing.T) {
+	rec := func(min int64, slots int) string {
+		return fmt.Sprintf(`{"ev":"sr1_both_status","t":%d,"mode":"log","need":"both","by":{"both":{"slots":%d}}}`, 1798100000000000000+min*60000000000, slots)
+	}
+	run := func(from int64, n, start int, per float64) (o []string) {
+		for i := 0; i <= n; i++ {
+			o = append(o, rec(from+int64(i), start+int(per*float64(i))))
+		}
+		return
+	}
+	line := func(recs []string) (string, int) {
+		txt, sec, _, _ := d90Text(t, recs, "d93both")
+		for _, l := range strings.Split(txt, "\n") {
+			if strings.Contains(l, "BOTH slots per 24 h") {
+				return l, len(sec.Tones)
+			}
+		}
+		return "", len(sec.Tones)
+	}
+	if l, n := line(run(0, 59, 0, 2)); l != "" || n != 0 {
+		t.Errorf("under an hour: %q %d", l, n)
+	}
+	if l, n := line(run(0, 420, 0, 2)); !strings.Contains(l, "24 h: 2,880 (over 7.0 h; usual 1,500 to 3,500)") || strings.Contains(l, "side") || n != 0 {
+		t.Errorf("in the range: %q %d", l, n)
+	}
+	if l, n := line(run(0, 120, 0, 5)); !strings.Contains(l, "24 h: 7,200 (over 2.0 h") || !strings.Contains(l, "too early to judge") || n != 0 {
+		t.Errorf("high but early: %q %d", l, n)
+	}
+	for _, per := range []float64{0, 0.5, 4} {
+		if l, n := line(run(0, 420, 0, per)); !strings.Contains(l, "OUTSIDE 1,000 to 5,000, check the feed") || n != 1 {
+			t.Errorf("%v a minute: %q %d", per, l, n)
+		}
+	}
+	// off for ten hours in between, and a restarted count: neither is counted
+	if l, n := line(append(run(0, 240, 0, 2), run(840, 240, 480, 2)...)); !strings.Contains(l, "24 h: 2,880 (over 8.0 h") || n != 0 {
+		t.Errorf("with a gap: %q %d", l, n)
 	}
 }
