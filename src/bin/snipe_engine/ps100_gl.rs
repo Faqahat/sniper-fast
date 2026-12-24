@@ -132,13 +132,53 @@ impl GlSh {
         w
     }
     /// the distinct listed wallets of window `id` at `slot` (at most 16; None: not a window of this part)
-    pub fn count(&self, id: u64, slot: u64) -> Option<u32> { let _ = (id, slot); None }
-    pub fn note(&self, id: u64, n: u32, slot: u64, cnt: u32) { let _ = (id, n, slot, cnt); }
+    pub fn count(&self, id: u64, slot: u64) -> Option<u32> { self.get(id).map(|w| self.count_w(&w, slot)) }
+    #[inline]
+    fn count_w(&self, w: &GW, slot: u64) -> u32 { w.cp.lock().unwrap_or_else(|e| e.into_inner()).count(slot, self.slots.load(Ordering::Relaxed)) }
+    /// try `n` of window `id` is released
+    pub fn note(&self, id: u64, n: u32, slot: u64, cnt: u32) { if let Some(w) = self.get(id) { Self::note_w(&w, n, slot, cnt); } }
+    fn note_w(w: &GW, n: u32, slot: u64, cnt: u32) { let mut t = w.tries.lock().unwrap_or_else(|e| e.into_inner()); if t.len() >= 4096 { t.drain(..2048); } t.push((n, slot, cnt)); }
+    fn try_json(&self, t: &(u32, u64, u32)) -> serde_json::Value { serde_json::json!({"n": t.2, "min": self.min.load(Ordering::Relaxed), "slot": t.1}) }
 }
-/// ONE TRY THE FIRST LIST HOLDS (None: the part does not know the window)
-pub fn judge(_sh: &Shared, _cfg: &Cfg, _w: &SWin, _j: Option<&ps91_rec::Judged>, _old: u32, _slot: u64, _now: u64, _out: &crossbeam_channel::Sender<Out>) -> Option<V2> { None }
+/// the three rules of 24 Dec on one held try, whatever their keys' modes in the run ("": it passes all)
+fn rules(j: Option<&ps91_rec::Judged>) -> &'static str {
+    let Some(j) = j else { return "no_rec" };
+    let (wi, v) = (&j.w.wi, &j.v);
+    if v.open { "rec_open" } else if j.w.held > 0 { "rec_held" }
+    else if !wi.wh_ok { "new_whale" } else if !wi.hist_ok { "no_history" }
+    else if v.gate { "no_rival" } else if v.nob { "no_bounce" } else { "" }
+}
+/// ONE TRY THE FIRST LIST HOLDS (None: the part does not know the window: the first list alone decides)
+pub fn judge(sh: &Shared, cfg: &Cfg, w: &SWin, j: Option<&ps91_rec::Judged>, old: u32, slot: u64, now: u64, out: &crossbeam_channel::Sender<Out>) -> Option<V2> {
+    let g = &sh.f47.gl;
+    let x = g.get(w.id)?;
+    let live = g.mode.load(Ordering::Relaxed) == 2;
+    let n = g.count_w(&x, slot);
+    let mut why = if !g.ok() { "no_list" } else if n < g.min.load(Ordering::Relaxed) { "few" } else { rules(j) };
+    // a later gate would stop it: it stays this gate's (the later gates' own counters are not touched)
+    if why.is_empty() {
+        if w.rearm && psrfleet47::stops(&sh.rf, &w.rfl, slot, now) { why = "rearm_fleet"; }
+        else if psrival49::peek(&sh.rg, &w.rg, slot, now).is_some_and(|v| v.withhold()) { why = "rival_gate"; }
+        else if cfg.b43.skip_client(&lat::leader_of(slot).unwrap_or_default().1) { why = "skip_client"; }
+    }
+    let v = V2 { n, why, live };
+    let k = w.rearm as usize;
+    if x.last.swap(slot, Ordering::Relaxed) != slot { g.by[k][WHY.iter().position(|y| *y == why).unwrap_or(0)].fetch_add(1, Ordering::Relaxed); }
+    if why.is_empty() {
+        g.tries[k].fetch_add(1, Ordering::Relaxed);
+        if live { GlSh::note_w(&x, w.n, slot, n); }
+        if x.rel.swap(slot, Ordering::Relaxed) != slot {
+            (if live { &g.released } else { &g.would })[k].fetch_add(1, Ordering::Relaxed);
+            let mut r = serde_json::json!({"ev": "botdepth2_slot", "w": w.id, "kind": if w.rearm { "rearm" } else { "T2" }, "mint": b58(&w.mint), "slot": slot, "try": w.n, "n": n, "min": g.min.load(Ordering::Relaxed), "old": old,
+                "released": live, "t": arbx::feeds::clock::now_ns()});
+            if let Some(j) = j { r["rec"] = j.bd_json(); }
+            let _ = out.send(Out::Rec(r));
+        }
+    }
+    Some(v)
+}
 /// the presend_attempt record of a released try
-pub fn att_rec(_g: &GlSh, _rec: &mut serde_json::Value, _w: u64, _n: u32) {}
+pub fn att_rec(g: &GlSh, rec: &mut serde_json::Value, w: u64, n: u32) { if let Some(t) = g.get(w).and_then(|x| x.try_of(n)) { rec["botdepth2"] = g.try_json(&t); } }
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -155,19 +195,212 @@ pub struct Gl {
     pub fills: u64, pub ctl_changes: u64, pub ctl_errors: u64, reads: u64, read_errs: u64,
 }
 impl PsLive {
-    pub(super) fn gl100_start(&mut self) {}
-    pub(super) fn gl100_apply(&mut self, _got: std::result::Result<Ctl, String>, _path: &str) {}
+    pub(super) fn gl100_start(&mut self) {
+        self.bh90.gl = Gl { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() };
+        self.gl100_ctl_check(true);
+    }
+    fn gl100_ctl_check(&mut self, force: bool) {
+        let Some((path, mt0, at)) = self.bh90.gl.ctl.clone() else { return };
+        if !(force || at.elapsed() >= CTL_EVERY) { return; }
+        let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        if let Some(c) = self.bh90.gl.ctl.as_mut() { c.2 = Instant::now(); }
+        if !force && mt == mt0 { return; }
+        if let Some(c) = self.bh90.gl.ctl.as_mut() { c.1 = mt; }
+        let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}"), Err(e) => Err(e.to_string()) };
+        self.gl100_apply(got, &path);
+    }
+    fn gl100_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) {
+        r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); r["dip100"] = true.into(); r["t"] = arbx::feeds::clock::now_ns().into();
+        self.rec(r);
+        self.line(format!("  PRESEND LIVE LEDGER MODES dip100: {l}"));
+    }
+    /// apply the parsed key (the tests call it directly)
+    pub(super) fn gl100_apply(&mut self, got: std::result::Result<Ctl, String>, path: &str) {
+        let Ok(c) = got else { return }; // (a file that is no JSON object: the first reader says so; everything stays)
+        let first = !std::mem::replace(&mut self.bh90.gl.first_done, true);
+        let old = self.bh90.gl.k.0;
+        let k = match c.mode { Kv::Absent => M3::Off, Kv::Bad => old, Kv::Val(m) => m };
+        if k != M3::Off || !c.errs.is_empty() { self.bh90.gl.used = true; }
+        if !self.bh90.gl.used { return; }
+        for (key, e) in &c.errs {
+            self.bh90.gl.ctl_errors += 1;
+            self.gl100_out(false, serde_json::json!({"key": key, "err": e, "path": path}), format!("\"{key}\" REFUSED ({e}): \"{K_MODE}\" stays {}", old.s()));
+        }
+        self.bh90.gl.k = M3x(k);
+        if k != M3::Off && self.cfg.bd2.is_none() {
+            if k != old { self.bh90.gl.ctl_errors += 1; self.gl100_out(false, serde_json::json!({"key": K_MODE, "err": "needs --presend-live-botdepth2 MIN:SLOTS and its list at the start", "path": path}), format!("\"{K_MODE}\": \"{}\" IGNORED (the run was started without --presend-live-botdepth2 and its list)", k.s())); }
+            return;
+        }
+        // THE FIRST-READ HOLD
+        if k != M3::Live { self.bh90.gl.held = false; }
+        if first && k == M3::Live {
+            self.bh90.gl.held = true;
+            self.gl100_out(false, serde_json::json!({"key": K_MODE, "err": "held", "kept": "log", "path": path}), format!("\"{K_MODE}\" is HELD (live at the first read): it stays at log until the key reads something else (write \"log\", then \"live\")"));
+        }
+        let eff = if self.bh90.gl.held { M3::Log } else { k };
+        let was = std::mem::replace(&mut self.bh90.gl.eff, M3x(eff)).0;
+        if was == eff { return; }
+        let Some(b) = self.cfg.bd2.clone() else { return };
+        if eff == M3::Off || was == M3::Off {
+            // nothing is kept over an off
+            let sh = &self.sh.f47.gl;
+            sh.ok_set(false);
+            sh.wins.write().unwrap_or_else(|e| e.into_inner()).clear();
+            let g = &mut self.bh90.gl;
+            (g.list, g.list_mt, g.checked, g.loading, g.list_err, g.bad, g.said, g.feed) = (None, None, None, false, None, None, None, false);
+            g.load_rx = Default::default(); g.book = Book::default(); g.open.clear(); g.known.clear(); g.known_q.clear(); g.ended.clear();
+        }
+        self.sh.f47.gl.set(eff, b.min, b.slots);
+        self.bh90.gl.ctl_changes += 1;
+        let l = match eff { M3::Off => format!("{NAME} OFF: the first list alone decides"),
+            M3::Log => format!("{NAME} LOG: a held try with >= {} wallets of {} in {} slots is written down, never sent", b.min, b.path, b.slots),
+            M3::Live => format!("*** {NAME} LIVE: a try the first list holds is SENT when >= {} wallets of {} traded the token in {} slots and it passes the three rules (known whale / history, rival, bounce); no budget of its own ***", b.min, b.path, b.slots) };
+        self.gl100_out(true, serde_json::json!({K_MODE: eff.s(), "was": was.s(), "min": b.min, "slots": b.slots, "list": b.path, "max_age_h": b.max_age_h, "path": path}), l);
+        self.gl100_list_check();
+    }
     pub(super) fn gl100_n(&self) -> usize { self.bh90.gl.list.as_ref().map_or(0, |l| l.set.len()) }
-    pub(super) fn gl100_list_set(&mut self, _r: Loaded) {}
-    pub(super) fn gl100_age(&mut self) {}
-    pub(super) fn gl100_tick(&mut self, _slot_now: u64) {}
-    pub(super) fn gl100_trade(&mut self, _mint: &Pk, _user: &Pk, _slot: u64) {}
-    pub(super) fn gl100_reg(&mut self, _id: u64, _mint: Pk) {}
-    pub(super) fn gl100_end(&mut self, _id: u64) {}
-    pub(super) fn gl100_rec(&mut self, _v: &mut serde_json::Value) {}
-    pub(super) fn gl100_fs(&self) -> Option<serde_json::Value> { None }
-    pub(super) fn gl100_status(&self) -> String { String::new() }
-    pub(super) fn gl100_finish(&mut self) -> Option<serde_json::Value> { None }
+
+    // ---- the list ----
+    /// every 10 s: a changed file is read in a thread; the age of the one in force
+    fn gl100_list_check(&mut self) {
+        if self.bh90.gl.eff.0 == M3::Off || self.bh90.gl.checked.is_some_and(|t| t.elapsed() < CTL_EVERY) { return; }
+        self.bh90.gl.checked = Some(Instant::now());
+        let Some(path) = self.cfg.bd2.as_ref().map(|b| b.path.clone()) else { return };
+        let user = self.user;
+        let g = &mut self.bh90.gl;
+        if !g.loading {
+            let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+            if g.list_mt != Some(mt) {
+                g.list_mt = Some(mt); g.loading = true;
+                let slot = g.load_rx.clone();
+                let run = move || {
+                    let r = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| list_parse(&b, &user, arbx::feeds::clock::now_ns() / 1_000_000_000));
+                    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+                };
+                if std::thread::Builder::new().name("bd2-list".into()).spawn(run).is_err() { *g.load_rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err("no loader thread".into())); }
+            }
+        }
+        self.gl100_age();
+    }
+    fn gl100_list_take(&mut self) {
+        if !self.bh90.gl.loading { return; }
+        let r = self.bh90.gl.load_rx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(r) = r { self.bh90.gl.loading = false; self.gl100_list_set(r); }
+    }
+    fn gl100_age_h(&self, l: &L2) -> f64 {
+        let us = match arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) { 0 => SLOT_US0, x => x };
+        l.age_h(arbx::feeds::clock::now_ns() / 1_000_000_000, self.sh.cur_slot(), us)
+    }
+    /// a list, or why it is refused (the one in force stays)
+    pub(super) fn gl100_list_set(&mut self, r: Loaded) {
+        let Some(b) = self.cfg.bd2.clone().filter(|_| self.bh90.gl.eff.0 != M3::Off) else { return };
+        let r = r.and_then(|l| { let a = self.gl100_age_h(&l); if a > b.max_age_h { Err(format!("the list is {a:.1} h old (max {} h)", b.max_age_h)) } else { Ok((l, a)) } });
+        let t = arbx::feeds::clock::now_ns();
+        match r {
+            Ok((l, age)) => {
+                let was = self.gl100_n();
+                let same = self.bh90.gl.list.as_ref().map(|o| o.set.intersection(&l.set).count());
+                self.bh90.gl.book.keep_only(&l.set);
+                self.rec(serde_json::json!({"ev": "botdepth2_list", "ok": true, "path": b.path, "n": l.set.len(), "was": was, "same": same, "made": l.made, "to_slot": l.to_slot, "age_h": (age * 100.0).round() / 100.0, "max_age_h": b.max_age_h, "t": t}));
+                self.line(format!("  {NAME} list loaded: {} wallets, {age:.1} h old ({})", l.set.len(), b.path));
+                let g = &mut self.bh90.gl;
+                g.reads += 1; g.list = Some(l); g.list_err = None; g.feed = true;
+                for w in &g.open { *w.cp.lock().unwrap_or_else(|e| e.into_inner()) = g.book.snap(&w.mint); }
+            }
+            Err(e) => {
+                let n = self.bh90.gl.list.as_ref().map(|l| l.set.len());
+                self.rec(serde_json::json!({"ev": "botdepth2_list", "ok": false, "path": b.path, "err": e, "in_use": n, "t": t}));
+                self.line(format!("  {NAME} list REFUSED ({e}): {}", if n.is_some() { "the last good one stays" } else { "no list: the first list alone decides" }));
+                self.bh90.gl.read_errs += 1; self.bh90.gl.list_err = Some(e);
+            }
+        }
+        self.gl100_age();
+    }
+    /// may the list be used now (said aloud at each change)
+    pub(super) fn gl100_age(&mut self) {
+        let Some(max) = self.cfg.bd2.as_ref().map(|b| b.max_age_h).filter(|_| self.bh90.gl.eff.0 != M3::Off) else { return };
+        let bad = match &self.bh90.gl.list {
+            None => if self.bh90.gl.loading { return } else { Some(self.bh90.gl.list_err.clone().unwrap_or_else(|| "no list".into())) },
+            Some(l) => { let a = self.gl100_age_h(l); (a > max).then(|| format!("the list is {a:.1} h old (max {max} h)")) }
+        };
+        let ok = bad.is_none();
+        self.sh.f47.gl.ok_set(ok);
+        self.bh90.gl.bad = bad.clone();
+        if self.bh90.gl.said == Some(ok) { return; }
+        let first = self.bh90.gl.said.replace(ok).is_none();
+        if first && ok { return; }
+        let live = self.bh90.gl.eff.0 == M3::Live;
+        self.rec(serde_json::json!({"ev": "botdepth2_state", "ok": ok, "why": bad, "live": live, "t": arbx::feeds::clock::now_ns()}));
+        match &bad {
+            Some(w) => {
+                self.line(format!("  {NAME} list NOT USABLE ({w}): nothing is released, the first list alone decides"));
+                if live { self.alert(arbx::alerts::Level::Warning, "dip_bd2_list", "list", "⏸️", "Second bot list not usable: held tries stay held", arbx::alerts::format::Body::new().kv("why", w.clone())); }
+            }
+            None => self.line(format!("  {NAME} list usable again")),
+        }
+    }
+
+    // ---- the windows ----
+    /// a trade of the executed feed (before any trigger of it)
+    pub(super) fn gl100_trade(&mut self, mint: &Pk, user: &Pk, slot: u64) {
+        let g = &mut self.bh90.gl;
+        if !g.list.as_ref().is_some_and(|l| l.set.contains(user)) { return; }
+        g.book.add(*mint, *user, slot);
+        for w in g.open.iter().filter(|w| w.mint == *mint) { *w.cp.lock().unwrap_or_else(|e| e.into_inner()) = g.book.snap(mint); }
+    }
+    /// a T2 / RE-ARM window, before the sender can see it
+    pub(super) fn gl100_reg(&mut self, id: u64, mint: Pk) {
+        if self.bh90.gl.eff.0 == M3::Off { return; }
+        let g = &mut self.bh90.gl;
+        let w = self.sh.f47.gl.reg(id, mint, g.book.snap(&mint));
+        g.open.push(w.clone());
+        g.known.insert(id, w); g.known_q.push_back(id);
+        while g.known_q.len() > KEEP { if let Some(o) = g.known_q.pop_front() { g.known.remove(&o); } }
+    }
+    pub(super) fn gl100_end(&mut self, id: u64) { let g = &mut self.bh90.gl; if g.open.iter().any(|w| w.id == id) { g.open.retain(|w| w.id != id); g.ended.push_back((id, Instant::now())); } }
+    /// a fill of a released try says so
+    pub(super) fn gl100_rec(&mut self, v: &mut serde_json::Value) {
+        if v["ev"] != "presend_live_fill" { return; }
+        let Some(t) = v["w"].as_u64().and_then(|w| self.bh90.gl.known.get(&w)).and_then(|x| v["n"].as_u64().and_then(|n| x.try_of(n as u32))) else { return };
+        v["botdepth2"] = self.sh.f47.gl.try_json(&t);
+        self.bh90.gl.fills += 1;
+    }
+    pub(super) fn gl100_tick(&mut self, slot_now: u64) {
+        if self.bh90.gl.ctl.is_some() { self.gl100_ctl_check(false); }
+        let Some(b) = self.cfg.bd2.as_ref().map(|b| b.slots).filter(|_| self.bh90.gl.eff.0 != M3::Off) else { return };
+        self.gl100_list_take();
+        self.gl100_list_check();
+        let g = &mut self.bh90.gl;
+        if slot_now >= g.pruned + 25 { g.pruned = slot_now; g.book.prune(slot_now, b); }
+        if g.ended.front().is_some_and(|e| e.1.elapsed() >= END_KEEP) {
+            let mut m = self.sh.f47.gl.wins.write().unwrap_or_else(|e| e.into_inner());
+            while let Some((id, _)) = g.ended.front().filter(|e| e.1.elapsed() >= END_KEEP).copied() { m.remove(&id); g.ended.pop_front(); }
+        }
+    }
+
+    // ---- what it says ----
+    /// the filter state's part (None until the key was used)
+    pub(super) fn gl100_fs(&self) -> Option<serde_json::Value> { self.bh90.gl.used.then(|| serde_json::json!({"mode": self.bh90.gl.eff.0.s(), "min": self.cfg.bd2.as_ref().map(|b| b.min), "slots": self.cfg.bd2.as_ref().map(|b| b.slots), "list_ok": self.sh.f47.gl.ok()})) }
+    /// the status line's part ("" with the key off)
+    pub(super) fn gl100_status(&self) -> String {
+        let (Some(b), true) = (&self.cfg.bd2, self.bh90.gl.eff.0 != M3::Off) else { return String::new() };
+        let (g, s) = (&self.bh90.gl, &self.sh.f47.gl);
+        let l = |a: &[AtomicU64; 2]| format!("{}/{}", a[0].load(Ordering::Relaxed), a[1].load(Ordering::Relaxed));
+        let held = |k: usize| s.by[k].iter().map(|x| x.load(Ordering::Relaxed)).sum::<u64>();
+        let list = match (&g.list, &g.bad) { (_, Some(w)) => format!("NOT USABLE: {w}"), (Some(x), _) => format!("{} wallets, {:.1} h old", x.set.len(), self.gl100_age_h(x)), _ => "loading".into() };
+        format!(" | {NAME} {}{} >= {} in {} slots ({list}): held slots T2/re-arm {}/{}, would release {}, released {}, their tries {}, fills {}", g.eff.0.s().to_uppercase(), if g.held { " [live HELD]" } else { "" }, b.min, b.slots,
+            held(0), held(1), l(&s.would), l(&s.released), l(&s.tries), g.fills)
+    }
+    /// run_end's part (None until the key was used)
+    pub(super) fn gl100_finish(&mut self) -> Option<serde_json::Value> {
+        let g = &self.bh90.gl;
+        if !g.used { return None; }
+        let s = &self.sh.f47.gl;
+        let a = |x: &[AtomicU64; 2]| serde_json::json!({"t2": x[0].load(Ordering::Relaxed), "rearm": x[1].load(Ordering::Relaxed)});
+        let by = |k: usize| -> serde_json::Map<String, serde_json::Value> { WHY.iter().zip(&s.by[k]).filter(|(_, n)| n.load(Ordering::Relaxed) > 0).map(|(w, n)| ((if w.is_empty() { "pass" } else { w }).to_string(), n.load(Ordering::Relaxed).into())).collect() };
+        Some(serde_json::json!({"mode": g.eff.0.s(), "asked": g.k.0.s(), "held": g.held, "cfg": self.cfg.bd2.as_ref().map(|b| b.json()), "list": {"ok": s.ok(), "n": self.gl100_n(), "made": g.list.as_ref().map(|l| l.made), "err": g.list_err, "reads": g.reads, "refused": g.read_errs},
+            "held_slots": {"t2": by(0), "rearm": by(1)}, "would": a(&s.would), "released": a(&s.released), "tries": a(&s.tries), "fills": g.fills, "ctl": {"changes": g.ctl_changes, "errors": g.ctl_errors}}))
+    }
 }
 
 #[cfg(test)]

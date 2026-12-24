@@ -181,6 +181,16 @@ fn passes(l1: &str, extra: &[&str], ctl_json: &str) -> Vec<(u8, Vec<String>)> {
         (*tag, lines.into_iter().map(|l| norm_wall(&l.replace(&ctl, "<ctl>").replace(l1, "<l1>"))).collect())
     }).collect()
 }
+/// a run says which start flags it had: the run-end record's "cfg" has this part's block, once a pass; nothing else may name it
+fn cfg_cut(l2: &str, ps: Vec<(u8, Vec<String>)>) -> Vec<(u8, Vec<String>)> {
+    let block = format!("\"botdepth2\":{},", Bd2 { min: 8, slots: 100, max_age_h: 48.0, path: l2.into() }.json());
+    ps.into_iter().map(|(t, ls)| {
+        let mut n = 0;
+        let ls = ls.into_iter().map(|l| if l.starts_with("F ") { n += l.matches(&block).count(); l.replace(&block, "") } else { l }).collect();
+        assert_eq!(n, 1, "the flags' block, once");
+        (t, ls)
+    }).collect()
+}
 #[test]
 fn dip100_golden_absent_off_log_and_held() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -197,11 +207,12 @@ fn dip100_golden_absent_off_log_and_held() {
     let fl = ["--presend-live-botdepth2", "8:100", "--presend-live-botdepth2-list", l2.as_str()];
     let base = ra_digest(&passes(&l1, &[], CTL_R124ISH));
     assert!(base.2 > 0 && base.3 > 0, "{base:?}");
-    assert_eq!(ra_digest(&passes(&l1, &fl, CTL_R124ISH)), base, "the flags, no key: the same bytes as without them");
-    assert_eq!(ra_digest(&passes(&l1, &fl, &with(r#""botdepth2": "off""#))), base, "the flags, the key off: the same bytes");
+    assert_eq!(ra_digest(&passes(&l1, &[], CTL_R124ISH)), base, "two passes of the same run are the same bytes");
+    assert_eq!(ra_digest(&cfg_cut(&l2, passes(&l1, &fl, CTL_R124ISH))), base, "the flags, no key: the same bytes as without them");
+    assert_eq!(ra_digest(&cfg_cut(&l2, passes(&l1, &fl, &with(r#""botdepth2": "off""#)))), base, "the flags, the key off: the same bytes");
     for k in ["log", "live"] {
         let mut n = 0;
-        let ps: Vec<(u8, Vec<String>)> = passes(&l1, &fl, &with(&format!(r#""botdepth2": "{k}""#))).into_iter().map(|(t, ls)| (t, ls.into_iter().filter_map(|l| {
+        let ps: Vec<(u8, Vec<String>)> = cfg_cut(&l2, passes(&l1, &fl, &with(&format!(r#""botdepth2": "{k}""#)))).into_iter().map(|(t, ls)| (t, ls.into_iter().filter_map(|l| {
             if let Some(j) = l.strip_prefix("R ") {
                 let v: serde_json::Value = serde_json::from_str(j).unwrap();
                 if v["ev"].as_str().unwrap_or("").starts_with("botdepth2") || v.get("dip100").is_some() { n += 1; return None; }
