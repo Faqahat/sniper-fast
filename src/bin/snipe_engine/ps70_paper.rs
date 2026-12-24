@@ -55,7 +55,9 @@ pub fn wanted(ev: &str) -> bool {
         // dip90 SEER: its would-window (score >= sr1_log_thr), written at its end as BOUNCER's (the paper arm "sr1")
         | "sr1_window_end"
         // dip92 RECON: its would-window (a run of ON slots), written at its end as BOUNCER's (the paper arm "rec1")
-        | "rec1_window_end")
+        | "rec1_window_end"
+        // dip93 BOTH: its would-window (a run of slots where the model and the record rule agree), written at its end (the paper arm "both")
+        | "sr1_both_window_end")
         || (ev.starts_with("presend_live_") && (ev.ends_with("_arm") || ev.ends_with("_result")) && ["predl7", "pd7v4", "pd7v6", "devx", "split", "hm1"].iter().any(|k| ev.contains(k)))
 }
 
@@ -312,6 +314,13 @@ fn paper_thread(rx: crossbeam_channel::Receiver<PIn>, out: crossbeam_channel::Se
             rec(d);
             line(format!("PAPER DRIFT: {txt}{tail}"));
             if on { alerts.lock().unwrap_or_else(|e| e.into_inner()).push((k.clone(), title, txt)); }
+        }
+        // dip93: a kill mark's verdict: said once
+        for (k, name, d, txt) in o.kill_news() {
+            let dead = d["verdict"] == "dead";
+            line(format!("*** {name} KILL MARK: {txt}{} ***", if dead { ": THE ARM DOES NOT PAY ON PAPER" } else { "" }));
+            rec(serde_json::json!({"ev": "paper_kill", "arm": k, "name": name, "verdict": d["verdict"], "kill": d, "t": arbx::feeds::clock::now_ns()}));
+            alerts.lock().unwrap_or_else(|e| e.into_inner()).push((format!("{k}_kill"), format!("{name}: the kill mark of its paper: {}", if dead { "DEAD" } else { "passed" }), txt));
         }
         let j = serde_json::json!({"ev": if final_ { "paper_final" } else { "paper_status" }, "model": model.version, "sha": model.sha12, "queue": 0, "dropped": DROPPED.load(Ordering::Relaxed),
             "windows": n_win, "pairs": n_pair, "cpu_ms": busy.as_millis() as u64, "trades": o.n_trades, "records": o.n_recs, "arms": arms, "t": arbx::feeds::clock::now_ns()});

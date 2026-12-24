@@ -475,6 +475,9 @@ pub mod ps91_rec;
 /// dip92 RECON (rec1): the REC arm: any standard token while listed rivals try it ("rec1" absent or off = nothing); src/recon.rs is the pure part
 #[path = "ps92_rec1.rs"]
 pub mod ps92_rec1;
+/// dip93 BOTH (keys sr1_*): SEER's live window, only where the rivals' record rule agrees; src/both.rs is the pure part
+#[path = "ps93_both.rs"]
+pub mod ps93_both;
 /// dip94 THE SEND PLAN ("sp1"): prices, tries a slot and lanes per arm and leader type, from a plan file ("sp1" absent or off = dip92 byte
 /// for byte); src/sendplan.rs is the pure part
 #[path = "ps94_sp1.rs"]
@@ -1973,6 +1976,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             // dip92 RECON: its live window sends only in the slots the main loop approved, and never once it has ended (one load for a re-arm
             // window while RECON has had none, nothing for the rest)
             if w.rearm && !ps92_rec1::send_ok(&sh.f47.rec1, w.id, slot, x90.is_some_and(|x| x.arm as usize == ps90_x::REC1)) { sh.skip(ps92_rec1::SK_OFF); continue; }
+            // dip93: a try of ANY state arm's window that has ended is never sent; SEER's live window sends only in its approved slots
+            if w.rearm { if let Some(k) = ps93_both::send_no(&sh.f47.both, w.id, slot, x90) { sh.skip(k); continue; } }
             let skp = |sh: &Shared, probe: Option<&'static str>, why: &'static str| if p1.is_some() { sh.pf1.skip(why) } else { match (&w.mh1, &w.bt, &w.wf1) { (Some(m), _, _) => m.sh.skip(why), (_, Some(b), _) => b.sh.skip(why), (_, _, Some(x)) => x.sh.skip(why), _ => skp(sh, probe, why) } };
             // dip46: Some(filter) = this try is a PROBE (an arm-time probe window's, or a real window's try a live filter withheld below):
             // built as the real try, signed with min_out u64::MAX (never a fill); `ab46` = the A/B'd filters this real try bypasses
@@ -2367,6 +2372,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             if probe.is_none() && sh.f47.gate.on.load(Ordering::Relaxed) { ps90_gate::att_rec(&sh.f47.gate, &mut rec, w.id, w.n, &w.mint, slot, t2); }
             // dip91 (one relaxed load with every rec key absent; the try is already with its lane): its record verdict ("rec")
             if probe.is_none() && sh.f47.rec.on.load(Ordering::Relaxed) { ps91_rec::att_rec(&sh.f47.rec, &mut rec, w.id, w.n); }
+            // dip93: SEER's try: its slot's score and record numbers
+            if x90.is_some() { ps93_both::att_rec(&sh.f47.both, &mut rec, w.id, slot); }
             // dip94 (the try is already with its lane): its part of the SEND PLAN ("sp1"), and once per covered slot what the plan sends there
             if let Some(t) = &p94 { sp94.note(&out, &mut rec, t, &client, if let Some(x) = x90 { ps90_x::KINDS[x.arm as usize] } else if w.rearm { "rearm" } else { "T2" }); }
             if let Some(p) = probe {
@@ -3753,6 +3760,7 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.b93_start();
         p.sp1_start();
         p.fd94_start();
         p.sch69_start();
@@ -3865,7 +3873,7 @@ impl PsLive {
             if let (Some(fs), Some(f)) = (self.fab.as_mut(), a.fa.as_ref()) { fs.cell(f).att += 1; }
             // dip26: the re-arm's own count (nothing without it)
             // dip90: a state arm's try goes to its arm's own count (never the re-arm's)
-            if self.x90.any && self.x90_att(a.w) {} else if let Some(rm) = self.rm.as_mut() { if rm.is_win(a.w) { rm.st.sent += 1; } }
+            if self.x90.any && self.x90_att(a.w) { self.b93_att(a.w, a.slot); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(a.w) { rm.st.sent += 1; } }
             // dip91 "rec_size_mult": a T2 / re-arm try with a bigger spend (one branch with every rec key absent)
             if self.bh90.rec.on { self.rec91_att(&a); }
             // dip69: an SCH try's own count (nothing for any other window)
@@ -4058,7 +4066,7 @@ impl PsLive {
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fail += 1; c.fail_fee += fee; }
         // dip26: the re-arm's share of the failed-attempt fees (the 24 h budget below is shared)
         // dip90: a state arm's failed try: its arm's own count and budget (never the re-arm's)
-        if self.x90.any && self.x90_failed(att.w, fee) {} else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
+        if self.x90.any && self.x90_failed(att.w, fee) { self.b93_failed(att.w, att.slot, fee, (a.slot, idx.map(|i| i as u64))); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
         // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }
         // dip94 (one branch without its keys): the fee under the try's group and price step; a planned try's extra into "sp1_fee_cap"
@@ -4224,7 +4232,7 @@ impl PsLive {
         self.acct_disarm43(&mut r, id);
         self.rec(r);
         // dip90: the arm's would-window ends with its live window
-        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } }
+        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } else { self.sr1_live_ended(&mint, id, why); } }
     }
 
     /// an executed tx with pump events (after the reactive bot's decisions and sends of it): creates, triggers, the windows'
@@ -4971,7 +4979,7 @@ impl PsLive {
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fills += 1; c.fill_fee += fee; c.tips += att.tip; }
         // dip37 holder ledger: the holders at our landing join the window's keys (nothing with it off)
         // dip90: a state arm's fill (BOUNCER / SEER): its arm's own count; it does not teach the holder ledger
-        let xfill = if self.x90.any { self.x90_fill(att.w) } else { None };
+        let xfill = if self.x90.any { self.b93_fill(att.w, att.slot, &t.mint, (t.s, Some(t.i as u64))); self.x90_fill(att.w) } else { None };
         if self.cfg.hl_on() && !own && xfill.is_none() { let wh = self.wins.get(&att.w).map_or(self.user, |w| w.whale); self.hl_fill(att.w, &t.mint, &wh); }
         // dip26: a re-arm window's fill (its size; its records and lines say so; the re-arm's own count)
         let (rearm, spend) = (self.rearm_w(att.w), self.w_spend(att.w));
@@ -5112,7 +5120,7 @@ impl PsLive {
         // dip63: every fill's tx_behind / trigger; a profile try's fields
         self.fill63(&mut rec, &att, t);
         // dip90 part 4 ("behind_tag": on; every arm): what our buy landed behind (one big sell or a run of small ones; log only)
-        if self.bh90.on || (self.bh90.force && self.x90_arm_of(att.w) == Some(ps90_x::REC1)) { self.bh90_fill(&mut rec, t); }
+        if self.bh90.on || (self.bh90.force && self.x90_arm_of(att.w).is_some_and(|a| a != ps90_x::BN1)) { self.bh90_fill(&mut rec, t); }
         self.rec(rec);
         let sig = bs58::encode(&t.sig).into_string();
         let buy = Buy { sig: sig.clone(), w: att.w, slot: t.s, idx: t.i as u64, t_rx: t.t_rx, tokens: t.tok, sol_in: t.sol, fee, tip: att.tip, cost, round: 0, via: "feed" };
@@ -6913,6 +6921,7 @@ impl PsLive {
         p.gate90_start();
         p.rec91_start();
         p.rec1_start();
+        p.b93_start();
         p.sp1_start();
         p.fd94_start();
         p.sch69_start();

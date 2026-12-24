@@ -579,6 +579,7 @@ type D52Acc struct {
 	d90      d90Arms           // dip90: the state arms (BOUNCER "bn1", SEER "sr1"): their own records and their kind's live records (nil: none)
 	d90g     *d90GateAcc       // dip90 part 3: the GATE TAP's status records (nil: none)
 	d91r     *d91RecAcc        // dip91: the RECORD rules' rec_* records (nil: none)
+	d93      *d93Acc           // dip93: BOTH's sr1_both_* records (nil: none)
 	d94s     *d94Acc           // dip94: the send plan's sp1_* records, the Firedancer sells (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
 	d79      *d79Acc           // dip79: CROWDEXIT2's fields / records, the buy table's records and A/B marks (nil: none)
@@ -1054,6 +1055,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d82End(o)    // dip82 KESTREL
 	// dip90 BOUNCER / SEER (the line too: their part is decoded with its numbers as written)
 	D.d90End(o, line)
+	D.d93End()
 	D.d90GateEnd(o, line) // dip90 part 3
 	D.d91End(o, line)     // dip91
 	D.d94End(o, line)     // dip94
@@ -1594,7 +1596,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	if NoV4 || D == nil {
 		return nil
 	}
-	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63() || D.d69 != nil || D.d90 != nil || D.d90g != nil || D.d91r != nil}
+	R := &D52Report{Any52: len(v.Kinds) > 0 || len(D.paperOrd) > 0 || D.mh1 != nil || D.mh1L != nil || D.sell != nil || D.wf1 != nil || D.bt != nil || D.dl != nil || D.do != nil || D.any63() || D.d69 != nil || D.d90 != nil || D.d90g != nil || D.d91r != nil || D.d93 != nil}
 	for k, c := range D.ctl {
 		_ = k
 		if n, ok := dipKeyRe(c.Src); ok && n >= 52 {
@@ -1639,6 +1641,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 		add(D.secD90(&d90Specs[i]))
 	}
 	add(D.secD90Gate()) // dip90 part 3
+	add(D.secD93Both()) // dip93
 	add(D.secD91Rec())  // dip91
 	add(D.secD94Sp1())  // dip94
 	add(D.secD94Fd())   // dip94

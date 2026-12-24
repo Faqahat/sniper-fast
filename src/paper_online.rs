@@ -174,6 +174,41 @@ pub struct Settled { pub kind: String, pub mode: &'static str, pub w: Option<u64
 /// a live window waiting for its outcome
 struct Pend { key: (String, u64), p: PaperOut, at_slot: u64, has_c: bool, arm: String }
 
+/// dip93: THE KILL MARK of a log arm (REDTEAM, 24 Dec: "dead if the first 60 paper fills average <= +10 thousandths of a SOL, cautious"): the
+/// value per paper fill over the arm's would-windows, each window's fills weighted by their probability, WITHOUT the failed tries' bill
+/// and before the arm's caps; "cautious" = our SOL replaces the first buys behind us, "plain" = the others trade unchanged. The verdict
+/// is taken once, on the first `n` fills. The numbers (n, mark, what earlier runs counted) come with the arm's records ("kill")
+#[derive(Clone, Debug, Default)]
+pub struct Kill { pub n: f64, pub mark: f64, /// what this run started from (earlier runs' `carry`)
+    pub prev: [f64; 5], /// this run: fills, sums over them (SOL): cautious, plain, cautious squared; the windows' slots
+    pub sum: [f64; 5], /// at the verdict: (fills, cautious average, plain average); told
+    pub at: Option<(f64, f64, f64)>, pub told: bool }
+impl Kill {
+    pub fn total(&self) -> [f64; 5] { std::array::from_fn(|i| self.prev[i] + self.sum[i]) }
+    /// a window: its fill probability, (plain, cautious, cautious squared) of a fill in lamports, its slots
+    pub fn add(&mut self, f: f64, v: Option<(f64, f64, f64)>, slots: u64) {
+        self.sum[4] += slots as f64;
+        if let (Some((p, c, c2)), true) = (v, f > 0.0) { for (i, x) in [1.0, c / 1e9, p / 1e9, c2 / 1e18].into_iter().enumerate() { self.sum[i] += f * x; } }
+        self.judge();
+    }
+    pub fn judge(&mut self) { let t = self.total(); if self.at.is_none() && self.n > 0.0 && t[0] >= self.n { self.at = Some((t[0], t[1] / t[0], t[2] / t[0])); } }
+    pub fn verdict(&self) -> &'static str { match self.at { None => "wait", Some(a) if a.1 <= self.mark => "dead", Some(_) => "passed" } }
+    pub fn json(&self) -> serde_json::Value {
+        let t = self.total();
+        let r = |x: f64, k: f64| (x * k).round() / k;
+        let av = |i: usize| (t[0] > 0.0).then(|| r(t[i] / t[0], 1e6));
+        let sd = (t[0] > 0.0).then(|| r((t[3] / t[0] - (t[1] / t[0]).powi(2)).max(0.0).sqrt(), 1e6));
+        serde_json::json!({"n": self.n, "mark": self.mark, "fills": r(t[0], 1e3), "caut": av(1), "plain": av(2), "sd": sd, "slots": t[4], "per_1000": (t[4] > 0.0).then(|| r(t[0] / t[4] * 1e3, 10.0)), "verdict": self.verdict(),
+            "at": self.at.map(|a| serde_json::json!({"fills": r(a.0, 1e3), "caut": r(a.1, 1e6), "plain": r(a.2, 1e6)})), "carry": t.iter().map(|x| r(*x, 1e9)).collect::<Vec<_>>()})
+    }
+    pub fn txt(&self) -> String {
+        let t = self.total();
+        if t[0] <= 0.0 { return format!("kill mark: no paper fill yet (of {:.0})", self.n); }
+        let a = match self.at { Some(a) => format!("{} at {:.0} fills ({:+.1} against {:+.1})", if self.verdict() == "dead" { "DEAD" } else { "passed" }, a.0, a.1 * 1e3, self.mark * 1e3), None => format!("{:.1} of {:.0} fills, dead at <= {:+.1}", t[0], self.n, self.mark * 1e3) };
+        format!("per paper fill, thousandths of a SOL: cautious {:+.1} plain {:+.1} | kill mark: {a}", t[1] / t[0] * 1e3, t[2] / t[0] * 1e3)
+    }
+}
+
 /// per arm: the run's numbers (the common status shape)
 #[derive(Clone, Debug, Default)]
 pub struct ArmStat {
@@ -185,6 +220,8 @@ pub struct ArmStat {
     pub cap_fills: f64, pub cap_bill: f64, pub cap_net: f64, pub cap_pos: Vec<(u64, f64)>, pub cap_wins: Vec<u64>,
     /// dip70a: the arm's OWN log paper as its records say (MC1: mc1_paper dumps / expected fills / gross SOL; a cross-check, never summed in)
     pub own_n: u64, pub own_fills: f64, pub own_gross: f64,
+    /// dip93: the arm's kill mark (arm "both"; None: it has none)
+    pub kill: Option<Kill>,
 }
 
 #[derive(Default)]
@@ -575,6 +612,21 @@ impl Online {
                 let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
                 push(self, "rec1", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "rec1_window_end", u(v, "k"), u(v, "size"), false, None);
             }
+            // dip93 BOTH: a run of slots where SEER and the record rule agree (ps93_both.rs), RECON's record shape; its own arm "both" (whose live
+            // tries are the "kind": "sr1" records: paper_win::kind_of)
+            "sr1_both_window_end" => {
+                if v.get("w").is_some_and(|x| !x.is_null()) { return; }
+                let (Some(lo), Some(hi)) = (u(v, "lo"), u(v, "hi")) else { return };
+                // its kill mark's numbers: [fills, the mark in SOL], earlier runs' sums
+                if let Some(k) = v.get("kill").filter(|k| k.is_object()) {
+                    let st = self.stat("both");
+                    let x = st.kill.get_or_insert_with(Kill::default);
+                    x.n = f(k, "n").unwrap_or(0.0); x.mark = f(k, "mark").unwrap_or(0.0);
+                    x.prev = std::array::from_fn(|i| k["prev"].get(i).and_then(|y| y.as_f64()).unwrap_or(0.0));
+                    x.judge();
+                }
+                push(self, "both", lo, hi, Lim::Drop(f(v, "drop").unwrap_or(0.12)), DryGuard::None, "sr1_both_window_end", u(v, "k"), u(v, "size"), false, None);
+            }
             // dip71 LEADCOPY (log): its would-window on T2's path [lo, hi] (a later precursor's first buy extends it; presend_lc_window_end has the
             // final end: the leader's buy + lc_after, or the last slot), lc_k tries per slot, the limit (1 + lc_max_up) x the latest price (the
             // record's "drop" = -lc_max_up), deadline + 1, lc_size; every try the leader-floor guard. A live window: its own tries (dip70)
@@ -951,9 +1003,12 @@ impl Online {
             if matches!(d.guard, DryGuard::Wf1 { .. }) && wl.is_none() { return false; }
             gd.valid(tape, sp, paper::pos(s, i, 0))
         };
+        // dip93: the arm with a kill mark: also a fill's cautious value
+        wi.caut = self.stats.get(&d.kind).is_some_and(|s| s.kill.is_some());
         let mut p = paper::paper_window(Some(tape), &wi, model, if g.is_some() || matches!(d.guard, DryGuard::Wf1 { .. } | DryGuard::Leaders { .. }) { Some(&valid) } else { None });
         // the arm's live caps / one-position rule (expected value)
         let caps = a.caps;
+        let f_raw = p.f;
         let exit_slots = a.exit.sell_shift().max(0) as u64 + 1;
         // dip70a MC1: no try while its position is open nor mc1_cooldown slots after its fill
         let exit_slots = if d.kind == "mc1" || d.kind == "mc3" { exit_slots.max(self.mc_keys(&d.kind).cool) } else { exit_slots };
@@ -984,6 +1039,7 @@ impl Online {
         st.cap_fills += p.f; st.cap_bill += p.bill; st.cap_net += p.e_net;
         if p.f > 0.0 { st.cap_pos.push((d.hi + exit_slots, p.f.min(1.0))); }
         st.windows += 1; st.log_windows += 1; st.would_fills += p.f; st.paper += p.e_net; st.var += p.var;
+        if let Some(k) = st.kill.as_mut() { k.add(f_raw, p.caut, d.hi.saturating_sub(d.lo) + 1); }
         if st.mode != "live" { st.mode = "log"; }
         let mut r = window_json(a, model, &p, &cxs.iter().map(|c| (c.s, c.i)).collect::<Vec<_>>(), wi.tries.len(), 0, "dry_sender", weight, why);
         for (k, v) in rec.as_object().unwrap() { r[k] = v.clone(); }
@@ -997,6 +1053,8 @@ impl Online {
         if let Some(o) = own { r["arm_paper"] = if d.kind == "gdp" { serde_json::json!({"triggers": o.0, "pre_fills": o.1, "pre_x100_sol": o.2}) } else { serde_json::json!({"dumps": o.0, "fills": o.1, "gross_sol": o.2}) }; }
         if let Lim::Price(p) = d.lim { if d.kind == "gdp" { r["limit"] = p.into(); } }
         if let Some(k) = d.key.as_ref().filter(|_| d.kind == "mc1" || d.kind == "mc3") { r["cw"] = k.0.into(); }
+        // dip93: a fill's value without the failed tries' bill: the others unchanged / our SOL in place of the first buys behind it
+        if let Some((pl, ca, _)) = p.caut { r["per_fill"] = serde_json::json!({"f": f_raw, "plain": pl.round(), "caut": ca.round()}); }
         // dip73: a skipped re-arm window's shadow says why it was skipped and how it was sampled
         if let Some((why, sample)) = &d.shadow { r["src"] = d.src.into(); r["skip"] = why.clone().into(); r["sample"] = (*sample).into(); }
         Settled { kind: d.kind.clone(), mode: "log", w: None, mint: d.mint.clone(), out: Some(p), rec: r, weight }
@@ -1096,6 +1154,7 @@ impl Online {
                 "bar": b.as_ref().map(bar_json), "drift": st.drift, "exit": a.exit.json()}));
             // dip70a: the arm's own log paper (MC1's mc1_paper: before costs, its measured offsets; a cross-check, not in paper_sol)
             if st.own_n > 0 { if let Some(x) = arms.last_mut() { x["arm_paper"] = serde_json::json!({"dumps": st.own_n, "fills": st.own_fills, "gross_sol": st.own_gross}); } }
+            if let (Some(k), Some(x)) = (st.kill.as_ref(), arms.last_mut()) { x["kill"] = k.json(); }
             parts.push(if live {
                 format!("{} {} live {:+.3} paper {:+.3} ±{:.3}{} fills {}/{:.1} [{}]", a.name, st.mode.to_uppercase(), st.live / 1e9, paper_sol, sigma,
                     b.as_ref().map(|x| format!(" z {:+.1}", x.z)).unwrap_or_default(), st.fills, st.paper_fills, trust)
@@ -1103,8 +1162,16 @@ impl Online {
                 format!("{} {} paper {:+.3} ±{:.3} would-fills {:.1} of {} windows{} [{}]", a.name, st.mode.to_uppercase(), paper_sol, sigma, st.would_fills + st.paper_fills, st.windows,
                     if st.capped > 0 { format!(" ({} capped)", st.capped) } else { String::new() }, trust)
             });
+            if let (Some(k), Some(x)) = (st.kill.as_ref(), parts.last_mut()) { x.push_str(&format!(" ({})", k.txt())); }
         }
         (arms, parts, drift_ch)
+    }
+    /// dip93: the kill marks whose verdict fell since the last call: (kind, name, its numbers, its words)
+    pub fn kill_news(&mut self) -> Vec<(String, &'static str, serde_json::Value, String)> {
+        let ks: Vec<String> = self.stats.iter().filter(|(_, s)| s.kill.as_ref().is_some_and(|k| k.at.is_some() && !k.told)).map(|(k, _)| k.clone()).collect();
+        let mut out = Vec::new();
+        for k in ks { let n = self.arm(&k).name; if let Some(x) = self.stats.get_mut(&k).and_then(|s| s.kill.as_mut()) { x.told = true; out.push((k, n, x.json(), x.txt())); } }
+        out
     }
 }
 
@@ -1583,5 +1650,67 @@ mod tests {
         let s = o.settle_dry(&d, &a, &m);
         assert_eq!(s.weight, 0.0);
         assert_eq!(s.rec["caps"]["why"], "max_fills");
+    }
+
+    /// dip93: the kill mark: fills weighted by their probability, one verdict on the first n fills, earlier runs' sums
+    #[test]
+    fn dip93_kill_mark() {
+        let mut k = Kill { n: 3.0, mark: 0.010, ..Kill::default() };
+        assert!(k.verdict() == "wait" && k.json()["caut"].is_null() && k.txt().contains("no paper fill yet"));
+        let v = |p: f64, c: f64| Some((p * 1e6, c * 1e6, c * c * 1e12));
+        k.add(1.0, v(40.0, 30.0), 3); k.add(0.5, v(20.0, 10.0), 2); k.add(0.0, None, 1);
+        let j = k.json();
+        assert_eq!((j["fills"].as_f64(), j["slots"].as_f64(), j["verdict"].as_str()), (Some(1.5), Some(6.0), Some("wait")));
+        assert!((j["caut"].as_f64().unwrap() - 0.023333).abs() < 1e-6 && (j["plain"].as_f64().unwrap() - 0.033333).abs() < 1e-6 && j["per_1000"] == 250.0, "{j}");
+        assert!((j["sd"].as_f64().unwrap() - 0.009428).abs() < 1e-6, "{j}");
+        // the third fill decides; what comes later moves the averages, not the verdict
+        k.add(1.5, v(0.0, -4.0), 1);
+        let j = k.json();
+        assert!(j["verdict"] == "dead" && (j["at"]["caut"].as_f64().unwrap() - 0.009667).abs() < 1e-6 && k.txt().contains("DEAD at 3 fills"), "{j} {}", k.txt());
+        k.add(3.0, v(90.0, 80.0), 1);
+        assert!(k.verdict() == "dead" && k.json()["caut"].as_f64().unwrap() > 0.04);
+        // the next run goes on from "carry"
+        let c: Vec<f64> = k.json()["carry"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        let mut n = Kill { n: 10.0, mark: 0.010, prev: std::array::from_fn(|i| c[i]), ..Kill::default() };
+        n.add(1.0, v(10.0, 5.0), 1);
+        assert!(n.verdict() == "wait" && n.json()["fills"] == 7.0 && n.json()["slots"] == 9.0);
+        n.add(4.0, v(50.0, 40.0), 1);
+        assert_eq!(n.verdict(), "passed");
+    }
+    /// dip93: BOTH's would-window through the paper: a sell in it, buys behind: the row says the plain and the cautious value of a fill, RECON's on
+    /// the very same window is unchanged and says neither; the status row carries the kill mark
+    #[test]
+    fn dip93_both_window_says_its_cautious_value() {
+        let mut o = Online::new(OnlineCfg { synth_clock: true, ..Default::default() });
+        let (mut vs, mut vt) = (40_000_000_000u64, 804_750_143_250_000u64);
+        let put = |o: &mut Online, s: u64, i: u64, buy: bool, x: u64, vs: &mut u64, vt: &mut u64| {
+            let (a, b) = (*vs as u128, *vt as u128);
+            let (sol, tok) = if buy { let t = b - (a * b) / (a + x as u128); (x, t as u64) } else { ((a * x as u128 / (b + x as u128)) as u64, x) };
+            if buy { *vs += sol; *vt -= tok; } else { *vs -= sol; *vt += tok; }
+            o.on_trades(s, i, 0, &[tr("M", buy, sol, tok, "X", *vs, *vt)]);
+        };
+        for s in 100..105 { put(&mut o, s, 100, true, 1_000_000, &mut vs, &mut vt); }
+        let q = vt / 10;
+        put(&mut o, 105, 300, false, q, &mut vs, &mut vt); // 17 % down
+        for i in 0..5 { put(&mut o, 105, 320 + 10 * i, true, 400_000_000, &mut vs, &mut vt); }
+        for s in 106..135 { put(&mut o, s, 100, true, 1_000_000, &mut vs, &mut vt); }
+        let both = serde_json::json!({"ev": "sr1_both_window_end", "mint": "M", "cw": 1, "w": null, "lo": 103, "hi": 106, "k": 60, "size": 490_000_000u64, "drop": 0.12, "kill": {"n": 0.5, "mark": 0.010, "prev": [0.0, 0.0, 0.0, 0.0, 0.0]}});
+        let mut rec = both.clone(); rec["ev"] = "rec1_window_end".into();
+        o.on_rec(&rec); o.on_rec(&both);
+        let m = tmodel();
+        let set = o.poll(&m, true);
+        let get = |a: &str| set.iter().find(|x| x.rec["arm"] == a).unwrap_or_else(|| panic!("{a}: {:?}", set.iter().map(|x| x.rec.clone()).collect::<Vec<_>>())).rec.clone();
+        let (b, r) = (get("both"), get("rec1"));
+        assert_eq!((b["f"].as_f64(), b["e_net"].as_f64(), b["cond_net"].as_f64()), (r["f"].as_f64(), r["e_net"].as_f64(), r["cond_net"].as_f64()), "the paper itself is the same");
+        assert!(r.get("per_fill").is_none() && b["f"] == 1.0, "{b}");
+        let (pl, ca) = (b["per_fill"]["plain"].as_f64().unwrap(), b["per_fill"]["caut"].as_f64().unwrap());
+        assert!(pl > ca && pl - b["cond_net"].as_f64().unwrap() >= 0.0, "2 SOL of buys behind us, 0.48 of them ours in the cautious one; without the failed tries' bill: {b}");
+        let (arms, parts, _) = o.status(&m);
+        let row = |a: &str| arms.iter().find(|x| x["kind"] == a).unwrap().clone();
+        let k = row("both")["kill"].clone();
+        assert!((k["caut"].as_f64().unwrap() - ca / 1e9).abs() < 1e-6 && k["slots"] == 4.0 && k["verdict"] == if ca / 1e9 <= 0.010 { "dead" } else { "passed" } && row("rec1").get("kill").is_none(), "{k}");
+        assert!(parts.iter().any(|p| p.contains("BOTH") && p.contains("kill mark")), "{parts:?}");
+        let n = o.kill_news();
+        assert!(n.len() == 1 && n[0].0 == "both" && n[0].1 == "BOTH" && o.kill_news().is_empty(), "said once");
     }
 }
