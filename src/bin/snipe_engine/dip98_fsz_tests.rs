@@ -634,6 +634,8 @@ fn dip98_flags_e2e_replay() {
         c.p.rec91_list_set(Ok(list));
         // (the model's date is watched against the real clock, a list and its stream likewise)
         c.p.sr1.b.date = Some((t93::now_s(), "made")); c.p.b93_hold(true);
+        // (reading a piece of the tape takes a minute of real time: the records count as silent until the next event)
+        c.tries(&[0xEE; 32], 1, [0xB1; 32], arbx::rectap::Kind::Noop); c.p.rec91_drain(); c.p.fs98_state();
         // (the highest place the engine sees in our fills' slots: against the block's own number of places)
         { let mut hi: BTreeMap<u64, u32> = BTreeMap::new(); for t in &txs { if want.get(&t.slot).is_some_and(|v| v.iter().any(|w| w.1)) { let x = hi.entry(t.slot).or_default(); *x = (*x).max(t.idx as u32 + 1); } } for (s, x) in hi { writeln!(out, "0 {s} ln {x}").unwrap(); } }
         let mut k = 0usize;
