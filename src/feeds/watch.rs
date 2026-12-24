@@ -7,6 +7,9 @@
 //!   backup_silent   the main stream is fine, a backup is not there (a stream that never delivered counts from GRACE_MS after the start)
 //! A company = the last two labels of the feed's host (constant-k.com, erpc.global); a raw UDP feed is a company of its own. An executed stream
 //! that delivers only incomplete copies (merge.rs) counts as silent.
+//! The chain itself pauses now and then (14 Dec: 15 pauses of 1.5 to 2 s in a day, every stream silent at once). "Still delivers" therefore means a
+//! message more than NEWER_MS after the silent one's last; and while NOTHING delivers, exec_none is written down at once but told only
+//! after ALL_DEAD_MS (then it is our own line, or a long halt).
 //! ALERTS: one per episode at its start and one at its end; the same kind again within AGAIN_MS waits, and is sent if it still lasts then. A
 //! company whose silence IS the main executed stream's is told once (backup_only / exec_none names it); the records have both.
 use crate::config::{Feed, FeedKind};
@@ -14,6 +17,8 @@ use crate::config::{Feed, FeedKind};
 pub const SILENT_MS: u64 = 1_500;
 pub const GRACE_MS: u64 = 10_000;
 pub const AGAIN_MS: u64 = 60_000;
+pub const NEWER_MS: u64 = 500;
+pub const ALL_DEAD_MS: u64 = 5_000;
 const MS: u64 = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,6 +96,8 @@ impl Watch {
         let exec = if main_ok { Some(self.main) } else { (0..self.f.len()).find(|&i| self.f[i].exec && ok[i]) };
         let co_ok: Vec<bool> = (0..self.companies.len()).map(|c| (0..self.f.len()).any(|i| self.f[i].company == c && ok[i])).collect();
         let any_ok = ok.iter().any(|x| *x);
+        // somebody (of `f`) delivers, and has gone on after `t`
+        let goes_on = |f: &dyn Fn(usize) -> bool, t: u64| (0..self.f.len()).any(|i| f(i) && ok[i] && at[i] > t + NEWER_MS * MS);
         let names = |f: &dyn Fn(usize) -> bool| (0..self.f.len()).filter(|&i| f(i)).map(|i| self.f[i].name.clone()).collect::<Vec<_>>();
         let (silent, alive) = (names(&|i| !ok[i]), names(&|i| ok[i]));
         let exec_name = exec.map(|i| self.f[i].name.clone());
@@ -119,18 +126,18 @@ impl Watch {
         };
         // no executed stream at all goes first: it ends "the backup alone"
         let ex_all = |i: usize| self.f[i].exec;
-        one(&mut self.none, Kind::ExecNone, &self.f[self.main].name, exec.is_none(), newest(&ex_all), true);
-        let only = !main_ok && exec.is_some();
+        one(&mut self.none, Kind::ExecNone, &self.f[self.main].name, exec.is_none(), newest(&ex_all), any_ok || now > newest(&|_| true) + ALL_DEAD_MS * MS);
+        let only = !main_ok && exec.is_some() && (self.only.open || goes_on(&ex_all, at[self.main]));
         one(&mut self.only, Kind::BackupOnly, &self.f[self.main].name, only, at[self.main], true);
         for c in 0..self.companies.len() {
             // silent only counts against somebody who delivers; an open episode ends with the company's own next message
-            let on = !co_ok[c] && (any_ok || self.co[c].open);
+            let on = !co_ok[c] && (self.co[c].open || goes_on(&|i| self.f[i].company != c, newest(&|i| self.f[i].company == c)));
             let same = c == main_co && !main_ok;
             one(&mut self.co[c], Kind::Company, &self.companies[c], on, newest(&|i| self.f[i].company == c), !same);
         }
         for i in 0..self.f.len() {
             if !self.f[i].exec || i == self.main { continue; }
-            let on = !ok[i] && main_ok;
+            let on = !ok[i] && main_ok && (self.bk[i].open || goes_on(&|j| j == self.main, at[i]));
             let told = self.co[self.f[i].company].open;
             one(&mut self.bk[i], Kind::BackupSilent, &self.f[i].name, on, at[i], !told);
         }
@@ -218,7 +225,16 @@ mod tests {
         // the backup's whole company dies: told once, by the company
         assert_eq!(ev(&go(300_000, [1, 1, 3, 1_600, 1_700])), [(true, "company_silent", "erpc.global".into(), true), (true, "backup_silent", "erpc-grpc-ams".into(), false)]);
         assert_eq!(ev(&go(302_000, [1, 1, 3, 1, 1])), [(false, "company_silent", "erpc.global".into(), true), (false, "backup_silent", "erpc-grpc-ams".into(), false)]);
-        // everything silent (our own line): blind, but no company is blamed
-        assert_eq!(ev(&go(400_000, [2_000; 5])), [(true, "exec_none", "kaldera-tx".into(), true)]);
+        // everything silent: the chain pauses, or our own line is dead: no company is blamed, not even while the last streams go silent one after the
+        // other (every one of these ages is of the same last moment); written down at once, told after 5 s
+        assert!(go(400_000, [1_600, 1_600, 1_502, 1_499, 1_498]).is_empty());
+        assert_eq!(ev(&go(400_020, [1_620, 1_620, 1_522, 1_519, 1_518])), [(true, "exec_none", "kaldera-tx".into(), false)]);
+        assert!(go(403_000, [4_600, 4_600, 4_502, 4_499, 4_498]).is_empty());
+        let e = go(403_600, [5_200, 5_200, 5_102, 5_099, 5_098]);
+        assert_eq!((ev(&e), e[0].late), (vec![(true, "exec_none", "kaldera-tx".into(), true)], true));
+        assert_eq!(ev(&go(404_000, [1, 1, 3, 1, 5])), [(false, "exec_none", "kaldera-tx".into(), true)]);
+        // ... a short pause: nobody is told, neither at its start nor at its end
+        assert_eq!(ev(&go(500_000, [2_000; 5])), [(true, "exec_none", "kaldera-tx".into(), false)]);
+        assert_eq!(ev(&go(500_300, [1, 1, 3, 1, 5])), [(false, "exec_none", "kaldera-tx".into(), false)]);
     }
 }
