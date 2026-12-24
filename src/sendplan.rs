@@ -11,6 +11,15 @@
 //!   tries    1..=20 tries a slot (absent: today's own pace)
 //!   prices   the CU price steps, how many tries of the slot each (their sum = tries; absent: today's price)
 //!   lanes    the lanes in order (a lane may stand there more than once; absent: today's route of the leader type)
+//! dip96, all absent = dip94 (evidence: LANDING2, 24 Dec 2026: Harmonic orders by (priority fee + Jito tip) / CU limit, also for tries that fail
+//! and so never pay the tip; BAM: no effect):
+//!   jito_tip       ONE transfer to a Jito tip account next to the lane's own tip: lamports for every try, or steps in their order
+//!                  [{"lamports": 20000, "tries": 3}, ..] (their sum = tries; 0 = no tip). Only in "harmonic", elsewhere refused unless
+//!                  "allow_elsewhere": true. Price steps and tip steps are walked side by side in the order written: the first tip goes on the first
+//!                  prices; a STEP is then (CU price, tip, tries), and every step is spread over the slot by itself
+//!   cu_limit       the CU limit of the cell's tries, 60,000..200,000 (below 90,000 refused: the normal try creates two accounts). The engine adds
+//!                  1,500 for each step of our token account's address search
+//!   floors         the most holder floors the cell's tries carry, 6..16 (absent: as many as today): so two halves of a test carry the same
 //! "when": "pass" (the default) = only in slots that pass stack A; "first_slots": N > 0 = the dear steps only in the first N slots of a
 //! window, after that those tries go out at the cell's lowest price.
 
@@ -23,6 +32,17 @@ pub const MAX_TRIES: u32 = 20;
 pub const MAX_PRICE: u64 = 500_000;
 pub const MAX_LANES: usize = 64;
 pub const MAX_FIRST: u32 = 1_000;
+/// dip96: a Jito tip a try, whatever a file or a key says; the smallest one Jito takes; the CU limit's range, the normal try's least
+pub const MAX_TIP: u64 = 1_000_000;
+pub const MIN_TIP: u64 = 1_000;
+pub const CU_RANGE: (u64, u64) = (60_000, 200_000);
+pub const CU_NORMAL: u64 = 90_000;
+/// what a fill was seen to use at most (the engine's own record): a limit below it is said aloud
+pub const CU_SEEN: u32 = 103_600;
+/// a tip never leaves a try with fewer floors than this
+pub const MIN_FLOORS: u64 = 6;
+/// the leader type a tip works on
+pub const HARMONIC: usize = 1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Cell {
@@ -34,6 +54,11 @@ pub struct Cell {
     /// the cheapest step
     pub low: u8,
     pub lanes: Option<Vec<String>>,
+    /// dip96: the tip steps as written (lamports, tries); one step with 0 tries = every try. Empty: no "jito_tip"
+    pub tips: Vec<(u64, u32)>,
+    /// dip96: with "jito_tip": what the pattern's steps are: (CU price or today's, tip, tries). Empty without it (the steps are the prices)
+    pub steps: Vec<(Option<u64>, u64, u32)>,
+    pub cu_limit: Option<u32>, pub floors: Option<u8>, pub allow_elsewhere: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arm { /// true: only in slots that pass stack A
@@ -64,14 +89,73 @@ pub fn spread(n: &[u32]) -> Vec<u8> {
     }).collect()
 }
 
+/// dip96: SPREAD EACH STEP OVER THE SLOT BY ITSELF (counted round: the pattern starts again in the leader's next slot): the arrangement with the
+/// widest smallest gap, each step's gap against its own ideal. Few steps only; many: `spread`
+pub fn spread_own(n: &[u32]) -> Vec<u8> {
+    let t: usize = n.iter().sum::<u32>() as usize;
+    if n.len() < 2 || n.len() > 6 || t > MAX_TRIES as usize { return spread(n); }
+    let mut best: Option<((f64, usize), Vec<u8>)> = None;
+    for c in 0..4u32.pow(n.len() as u32 - 1) {
+        // the first step starts at 0, every other a quarter of its own distance later or not
+        let ph = |j: usize| if j == 0 { 0 } else { (c >> (2 * (j as u32 - 1))) & 3 };
+        let mut ev: Vec<(u64, u8, u32)> = Vec::with_capacity(t);
+        for (j, m) in n.iter().enumerate() { for k in 0..*m { ev.push(((4 * k + ph(j)) as u64 * 1_000_000 / *m as u64, j as u8, k)); } }
+        ev.sort_unstable();
+        let v: Vec<u8> = ev.iter().map(|e| e.1).collect();
+        let g: Vec<usize> = (0..n.len()).map(|j| min_gap(&v, j as u8)).collect();
+        let s = (g.iter().zip(n).map(|(g, m)| *g as f64 * *m as f64 / t as f64).fold(f64::MAX, f64::min), g.iter().zip(n).map(|(g, m)| g * *m as usize).sum());
+        if best.as_ref().is_none_or(|b| s > b.0) { best = Some((s, v)); }
+    }
+    best.map_or_else(|| spread(n), |b| b.1)
+}
+/// the smallest distance in tries between two tries of step `j`, over the end of the pattern too (a step with one try: the pattern's length)
+pub fn min_gap(v: &[u8], j: u8) -> usize {
+    let p: Vec<usize> = v.iter().enumerate().filter(|x| *x.1 == j).map(|x| x.0).collect();
+    (0..p.len()).map(|k| (p[(k + 1) % p.len()] + v.len() - p[k] - 1) % v.len() + 1).min().unwrap_or(v.len())
+}
+/// dip96: price steps and tip steps side by side in the order written -> the steps (price, tip, tries). `prices` empty: today's price
+pub fn merge(prices: &[(u64, u32)], tips: &[(u64, u32)]) -> Vec<(Option<u64>, u64, u32)> {
+    match (prices, tips) {
+        ([], t) => t.iter().map(|t| (None, t.0, t.1.max(1))).collect(),
+        (p, [(l, 0)]) => p.iter().map(|p| (Some(p.0), *l, p.1)).collect(),
+        (p, t) => {
+            let (mut v, mut i, mut j) = (Vec::new(), 0, 0);
+            let (mut a, mut b) = (p[0].1, t.first().map_or(0, |t| t.1));
+            while i < p.len() && j < t.len() {
+                let m = a.min(b);
+                v.push((Some(p[i].0), t[j].0, m));
+                a -= m; b -= m;
+                if a == 0 { i += 1; a = p.get(i).map_or(0, |x| x.1); }
+                if b == 0 { j += 1; b = t.get(j).map_or(0, |x| x.1); }
+            }
+            v
+        }
+    }
+}
+
 impl Cell {
+    /// dip96: does the cell use any of its fields
+    pub fn new96(&self) -> bool { !self.tips.is_empty() || self.cu_limit.is_some() || self.floors.is_some() }
+    /// try `i` of a slot: its step (None: the cell names no step), its price (None: today's), its Jito tip
+    pub fn step(&self, i: u32, dear: bool) -> Option<(u8, Option<u64>, u64)> {
+        if self.pat.is_empty() { return None; }
+        let s = if dear { self.pat[i as usize % self.pat.len()] } else { self.low };
+        Some(match self.steps.get(s as usize) { Some(x) => (s, x.0, x.1), None => (s, Some(self.prices[s as usize].0), 0) })
+    }
+    /// dip96: the steps of a whole slot of `n` tries: (CU price, tip, tries), cheapest first
+    pub fn slot_tips(&self, n: u32, dear: bool, today: u64) -> Vec<(u64, u64, u32)> {
+        let mut v: Vec<(u64, u64, u32)> = Vec::new();
+        for i in 0..n {
+            let (p, t) = self.step(i, dear).map_or((today, 0), |x| (x.1.unwrap_or(today), x.2));
+            match v.iter_mut().find(|x| (x.0, x.1) == (p, t)) { Some(x) => x.2 += 1, None => v.push((p, t, 1)) }
+        }
+        v.sort_unstable();
+        v
+    }
     /// try `i` of a slot: (its step, its price); None = today's price. `dear` false: a step above the cell's lowest price goes out at the
     /// lowest ("first_slots")
     pub fn price(&self, i: u32, dear: bool) -> Option<(u8, u64)> {
-        if self.pat.is_empty() { return None; }
-        let mut s = self.pat[i as usize % self.pat.len()];
-        if !dear { s = self.low; }
-        Some((s, self.prices[s as usize].0))
+        self.step(i, dear).and_then(|(s, p, _)| p.map(|p| (s, p)))
     }
     /// the prices of a whole slot of `n` tries: (CU price, tries), in the order written
     pub fn slot(&self, n: u32, dear: bool, today: u64) -> Vec<(u64, u32)> {
@@ -114,6 +198,9 @@ impl Plan {
                     let mut m: Vec<(String, u32)> = Vec::new();
                     for x in l { match m.iter_mut().find(|y| y.0 == *x) { Some(y) => y.1 += 1, None => m.push((x.clone(), 1)) } }
                     m.iter().map(|x| format!("{}x{}", x.0, x.1)).collect::<Vec<_>>().join(" ") })});
+                if !c.tips.is_empty() { j[LT[i]]["jito_tip"] = c.tips.iter().map(|t| serde_json::json!([t.0, t.1])).collect::<Vec<_>>().into(); }
+                if let Some(l) = c.cu_limit { j[LT[i]]["cu_limit"] = l.into(); }
+                if let Some(f) = c.floors { j[LT[i]]["floors"] = f.into(); }
             }
             a[n.as_str()] = j;
         }
@@ -122,7 +209,10 @@ impl Plan {
     pub fn desc(&self) -> String {
         let one = |c: &Cell| {
             let p = if c.prices.is_empty() { "today's price".to_string() } else { c.prices.iter().map(|p| format!("{} x {}", p.1, p.0)).collect::<Vec<_>>().join(" + ") };
-            format!("{} tries ({p}{})", c.tries.map_or("today's".into(), |t| t.to_string()), if c.lanes.is_some() { ", own lanes" } else { "" })
+            let t = match &c.tips[..] { [] => String::new(), [(l, 0)] => format!(", Jito tip {l} on every try"), t => format!(", Jito tip {}", t.iter().map(|t| format!("{} x {}", t.1, t.0)).collect::<Vec<_>>().join(" + ")) };
+            let l = c.cu_limit.map_or(String::new(), |l| format!(", CU limit {l}{}", if l < CU_SEEN { format!(" (BELOW the most a fill was seen to use, {CU_SEEN}: some fills will fail)") } else { String::new() }));
+            let f = c.floors.map_or(String::new(), |f| format!(", at most {f} floors"));
+            format!("{} tries ({p}{}{t}{l}{f})", c.tries.map_or("today's".into(), |t| t.to_string()), if c.lanes.is_some() { ", own lanes" } else { "" })
         };
         self.arms.iter().map(|(n, a)| format!("{n} [{}{}] {}", if a.pass { "slots that pass" } else { "all slots" }, if a.first_slots > 0 { format!(", dear steps in the first {} slots", a.first_slots) } else { String::new() },
             a.cells.iter().enumerate().filter_map(|(i, c)| c.as_ref().map(|c| format!("{}: {}", LT[i], one(c)))).collect::<Vec<_>>().join(", "))).collect::<Vec<_>>().join(" | ")
@@ -135,9 +225,9 @@ fn only(o: &serde_json::Map<String, Value>, known: &[&str], at: &str) -> Result<
 }
 fn int(x: &Value, lo: u64, hi: u64, at: &str) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("{at}: {x} (a whole number {lo}..{hi})")) }
 
-fn cell(v: &Value, at: &str, lanes: &[String]) -> Result<Cell, String> {
+fn cell(v: &Value, at: &str, lt: usize, lanes: &[String]) -> Result<Cell, String> {
     let o = v.as_object().ok_or_else(|| format!("{at}: not an object"))?;
-    only(o, &["tries", "prices", "lanes"], at)?;
+    only(o, &["tries", "prices", "lanes", "jito_tip", "cu_limit", "floors", "allow_elsewhere"], at)?;
     let tries = match o.get("tries") { None => None, Some(x) => Some(int(x, 1, MAX_TRIES as u64, &format!("{at}.tries"))? as u32) };
     let mut prices: Vec<(u64, u32)> = Vec::new();
     if let Some(x) = o.get("prices") {
@@ -168,9 +258,48 @@ fn cell(v: &Value, at: &str, lanes: &[String]) -> Result<Cell, String> {
             Some(v)
         }
     };
-    let pat = spread(&prices.iter().map(|p| p.1).collect::<Vec<_>>());
-    let low = prices.iter().enumerate().min_by_key(|x| x.1.0).map_or(0, |x| x.0 as u8);
-    Ok(Cell { tries, prices, pat, low, lanes })
+    // dip96
+    let allow_elsewhere = match o.get("allow_elsewhere") { None => false, Some(x) => x.as_bool().ok_or_else(|| format!("{at}.allow_elsewhere: {x} (true | false)"))? };
+    let mut tips: Vec<(u64, u32)> = Vec::new();
+    if let Some(x) = o.get("jito_tip") {
+        if lt != HARMONIC && !allow_elsewhere { return Err(format!("{at}.jito_tip: a tip moves a failing try only on Harmonic leaders (BAM: no effect, the others: not tested); write \"allow_elsewhere\": true to do it all the same")); }
+        let lam = |v: &Value, at: &str| int(v, 0, MAX_TIP, at).and_then(|t| if t == 0 || t >= MIN_TIP { Ok(t) } else { Err(format!("{at}: {t} (0 = none, else at least {MIN_TIP} lamports)")) });
+        if x.is_number() { tips.push((lam(x, &format!("{at}.jito_tip"))?, 0)); }
+        else {
+            let a = x.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{at}.jito_tip: lamports, or a list of {{\"lamports\": .., \"tries\": ..}}"))?;
+            for (i, s) in a.iter().enumerate() {
+                let at = format!("{at}.jito_tip[{i}]");
+                let s = s.as_object().ok_or_else(|| format!("{at}: not an object"))?;
+                only(s, &["lamports", "tries"], &at)?;
+                let l = lam(s.get("lamports").ok_or_else(|| format!("{at}: no \"lamports\""))?, &format!("{at}.lamports"))?;
+                let n = int(s.get("tries").ok_or_else(|| format!("{at}: no \"tries\""))?, 1, MAX_TRIES as u64, &format!("{at}.tries"))? as u32;
+                if tips.iter().any(|x| x.0 == l) { return Err(format!("{at}: {l} lamports stand there twice")); }
+                tips.push((l, n));
+            }
+            let sum: u32 = tips.iter().map(|t| t.1).sum();
+            if sum > MAX_TRIES { return Err(format!("{at}.jito_tip: {sum} tries (at most {MAX_TRIES} a slot)")); }
+            let want = tries.or_else(|| if prices.is_empty() { None } else { Some(prices.iter().map(|p| p.1).sum()) });
+            if let Some(t) = want { if t != sum { return Err(format!("{at}: {t} tries, but the tip steps name {sum}")); } }
+        }
+    }
+    let cu_limit = match o.get("cu_limit") {
+        None => None,
+        Some(x) => {
+            let l = int(x, CU_RANGE.0, CU_RANGE.1, &format!("{at}.cu_limit"))?;
+            if l < CU_NORMAL { return Err(format!("{at}.cu_limit: {l}: below {CU_NORMAL} the normal try (it creates two accounts) runs out of compute")); }
+            Some(l as u32)
+        }
+    };
+    let floors = match o.get("floors") { None => None, Some(x) => Some(int(x, MIN_FLOORS, 16, &format!("{at}.floors"))? as u8) };
+    if tips.is_empty() {
+        let pat = spread(&prices.iter().map(|p| p.1).collect::<Vec<_>>());
+        let low = prices.iter().enumerate().min_by_key(|x| x.1.0).map_or(0, |x| x.0 as u8);
+        return Ok(Cell { tries, prices, pat, low, lanes, tips, steps: Vec::new(), cu_limit, floors, allow_elsewhere });
+    }
+    let steps = merge(&prices, &tips);
+    let pat = spread_own(&steps.iter().map(|s| s.2).collect::<Vec<_>>());
+    let low = steps.iter().enumerate().min_by_key(|x| (x.1.0, x.1.1)).map_or(0, |x| x.0 as u8);
+    Ok(Cell { tries, prices, pat, low, lanes, tips, steps, cu_limit, floors, allow_elsewhere })
 }
 
 /// the plan file's bytes. `arms`: the engine's arms; `lanes`: the lanes of the run's pre-send routes. Err: why it is refused
@@ -190,7 +319,7 @@ pub fn parse(b: &[u8], arms: &[ArmDef], lanes: &[String]) -> Result<Plan, String
         if pass && !d.pass { return Err(format!("{n}: \"when\": \"pass\" (also the default) has no meaning for this arm: stack A judges only {}; write \"when\": \"all\"", arms.iter().filter(|d| d.pass).map(|d| d.name).collect::<Vec<_>>().join(", "))); }
         let first_slots = match x.get("first_slots") { None => 0, Some(v) => int(v, 0, MAX_FIRST as u64, &format!("{n}.first_slots"))? as u32 };
         let mut cells: [Option<Cell>; 5] = Default::default();
-        for (i, t) in LT.iter().enumerate() { if let Some(c) = x.get(*t) { cells[i] = Some(cell(c, &format!("{n}.{t}"), lanes)?); } }
+        for (i, t) in LT.iter().enumerate() { if let Some(c) = x.get(*t) { cells[i] = Some(cell(c, &format!("{n}.{t}"), i, lanes)?); } }
         if cells.iter().all(|c| c.is_none()) { return Err(format!("{n}: no leader type ({})", LT.join(", "))); }
         out.push((n.clone(), Arm { pass, first_slots, cells }));
     }
@@ -262,6 +391,58 @@ mod tests {
         bad(&t2(r#"{"tries": 14, "prices": [{"cu_price": 5, "n": 10}, {"cu_price": 6, "n": 3}]}"#), "name 13"); bad(&t2(r#"{"prices": [{"cu_price": 5, "n": 10}, {"cu_price": 5, "n": 3}]}"#), "twice");
         bad(&t2(r#"{"prices": [{"cu_price": 5, "n": 15}, {"cu_price": 6, "n": 6}]}"#), "21 tries"); bad(&t2(r#"{"lanes": ["nozomi"]}"#), "not a lane"); bad(&t2(r#"{"lanes": []}"#), "1..64"); bad(&t2(r#"{"tries": null}"#), "whole number");
         assert!(p(&t2(r#"{"tries": 20, "prices": [{"cu_price": 500000, "n": 20}]}"#)).is_ok());
+    }
+
+    #[test]
+    fn sendplan96_tips_steps_and_spread() {
+        let h = |c: &str| p(&format!(r#"{{"name": "x", "arms": {{"t2": {{"harmonic": {c}}}}}}}"#)).map(|x| x.arm("t2").unwrap().cells[HARMONIC].clone().unwrap());
+        // the ladder of LANDING2: 14 tries at 1,000; every step by itself at least 3 tries (>= 46 ms of a 216 ms slot) apart, also into the next slot
+        let c = h(r#"{"tries": 14, "prices": [{"cu_price": 1000, "n": 14}], "jito_tip": [{"lamports": 20000, "tries": 3}, {"lamports": 80000, "tries": 4}, {"lamports": 200000, "tries": 4}, {"lamports": 500000, "tries": 3}]}"#).unwrap();
+        assert_eq!(c.steps, vec![(Some(1000), 20_000, 3), (Some(1000), 80_000, 4), (Some(1000), 200_000, 4), (Some(1000), 500_000, 3)]);
+        assert_eq!((c.slot(14, true, 7), c.slot_tips(14, true, 7)), (vec![(1000, 14)], vec![(1000, 20_000, 3), (1000, 80_000, 4), (1000, 200_000, 4), (1000, 500_000, 3)]));
+        for j in 0..4u8 { assert!(min_gap(&c.pat, j) >= 3, "step {j}: {:?}", c.pat); }
+        assert!((0..14).all(|i| c.price(i, true) == Some((c.pat[i as usize], 1000))) && c.step(3, false) == Some((0, Some(1000), 20_000)));
+        // one value on every try, today's price and pace
+        let c = h(r#"{"jito_tip": 150000}"#).unwrap();
+        assert_eq!((c.tries, c.price(5, true), c.step(5, true), c.slot(12, true, 50_000), c.slot_tips(12, true, 50_000), c.new96()), (None, None, Some((0, None, 150_000)), vec![(50_000, 12)], vec![(50_000, 150_000, 12)], true));
+        // price steps and tip steps side by side, in the order written
+        let c = h(r#"{"tries": 14, "prices": [{"cu_price": 1000, "n": 10}, {"cu_price": 50000, "n": 4}], "jito_tip": [{"lamports": 20000, "tries": 5}, {"lamports": 80000, "tries": 9}]}"#).unwrap();
+        assert_eq!(c.steps, vec![(Some(1000), 20_000, 5), (Some(1000), 80_000, 5), (Some(50_000), 80_000, 4)]);
+        assert_eq!((c.pat.len(), c.slot(14, true, 7)), (14, vec![(1000, 10), (50_000, 4)]));
+        let c = h(r#"{"prices": [{"cu_price": 5, "n": 3}, {"cu_price": 9, "n": 1}], "jito_tip": 1000, "cu_limit": 92000, "floors": 6}"#).unwrap();
+        assert_eq!((c.steps.clone(), c.cu_limit, c.floors), (vec![(Some(5), 1000, 3), (Some(9), 1000, 1)], Some(92_000), Some(6)));
+        // 0 = no tip on that step; without "jito_tip" the pattern is dip94's
+        assert_eq!(h(r#"{"tries": 2, "jito_tip": [{"lamports": 0, "tries": 1}, {"lamports": 5000, "tries": 1}]}"#).unwrap().slot_tips(2, true, 7), vec![(7, 0, 1), (7, 5000, 1)]);
+        let c = h(r#"{"tries": 14, "prices": [{"cu_price": 50000, "n": 10}, {"cu_price": 420000, "n": 4}], "floors": 6}"#).unwrap();
+        assert_eq!((c.pat.clone(), c.steps.is_empty(), c.price(1, true), c.step(1, true)), (spread(&[10, 4]), true, Some((1, 420_000)), Some((1, Some(420_000), 0))));
+        // every mix of up to 5 steps: the counts stay exact, no step's smallest gap is under half its ideal
+        for a in 1..6u32 { for b in 0..6u32 { for d in 0..5u32 { for e in 0..4u32 {
+            let n: Vec<u32> = [a, b, d, e].into_iter().filter(|x| *x > 0).collect();
+            let v = spread_own(&n);
+            let t: u32 = n.iter().sum();
+            assert_eq!(v.len(), t as usize);
+            for (j, m) in n.iter().enumerate() { assert_eq!(v.iter().filter(|x| **x == j as u8).count(), *m as usize); assert!(min_gap(&v, j as u8) as f64 >= (t as f64 / *m as f64 / 2.0).floor(), "{n:?} {v:?}"); }
+        } } } }
+        let x = p(r#"{"name": "x", "arms": {"t2": {"harmonic": {"tries": 14, "jito_tip": 150000, "cu_limit": 92000, "floors": 6}}}}"#).unwrap();
+        assert!(x.desc().contains("Jito tip 150000 on every try") && x.desc().contains("BELOW the most a fill was seen to use") && x.desc().contains("at most 6 floors"), "{}", x.desc());
+        assert_eq!((&x.json()["arms"]["t2"]["harmonic"]["jito_tip"], &x.json()["arms"]["t2"]["harmonic"]["cu_limit"]), (&serde_json::json!([[150000, 0]]), &serde_json::json!(92000)));
+    }
+
+    #[test]
+    fn sendplan96_refuses() {
+        let e = |t: &str, c: &str| p(&format!(r#"{{"name": "x", "arms": {{"t2": {{"{t}": {c}}}}}}}"#)).unwrap_err();
+        for t in ["bam", "jito", "firedancer", "default"] {
+            assert!(e(t, r#"{"jito_tip": 150000}"#).contains("only on Harmonic"));
+            assert!(p(&format!(r#"{{"name": "x", "arms": {{"t2": {{"{t}": {{"jito_tip": 150000, "allow_elsewhere": true}}}}}}}}"#)).is_ok());
+        }
+        for (c, w) in [(r#"{"jito_tip": 1000001}"#, "0..1000000"), (r#"{"jito_tip": 999}"#, "at least 1000"), (r#"{"jito_tip": -1}"#, "whole number"), (r#"{"jito_tip": 1.5}"#, "whole number"), (r#"{"jito_tip": "150000"}"#, "lamports, or a list"), (r#"{"jito_tip": []}"#, "lamports, or a list"),
+            (r#"{"jito_tip": [{"lamports": 5000}]}"#, "no \"tries\""), (r#"{"jito_tip": [{"tries": 5}]}"#, "no \"lamports\""), (r#"{"jito_tip": [{"lamports": 5000, "n": 5}]}"#, "unknown name"),
+            (r#"{"jito_tip": [{"lamports": 5000, "tries": 5}, {"lamports": 5000, "tries": 2}]}"#, "twice"), (r#"{"tries": 14, "jito_tip": [{"lamports": 5000, "tries": 13}]}"#, "name 13"),
+            (r#"{"prices": [{"cu_price": 5, "n": 4}], "jito_tip": [{"lamports": 5000, "tries": 5}]}"#, "name 5"), (r#"{"jito_tip": [{"lamports": 5000, "tries": 15}, {"lamports": 6000, "tries": 6}]}"#, "21 tries"),
+            (r#"{"cu_limit": 59999}"#, "60000..200000"), (r#"{"cu_limit": 200001}"#, "60000..200000"), (r#"{"cu_limit": 89999}"#, "below 90000"), (r#"{"floors": 5}"#, "6..16"), (r#"{"floors": 17}"#, "6..16"), (r#"{"allow_elsewhere": 1}"#, "true | false"), (r#"{"jito_tips": 5}"#, "unknown name")] {
+            let g = e("harmonic", c); assert!(g.contains(w), "{c} -> {g}");
+        }
+        assert!(p(r#"{"name": "x", "arms": {"t2": {"bam": {"cu_limit": 90000, "floors": 16}, "harmonic": {"jito_tip": 1000000, "cu_limit": 200000}}}}"#).is_ok());
     }
 
     #[test]
