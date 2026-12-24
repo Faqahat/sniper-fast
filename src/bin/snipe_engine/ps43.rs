@@ -950,6 +950,42 @@ pub fn stall_round(w: &mut st::Watch, p: Option<&mut PsLive>, log: &DipLog, now_
     }
 }
 
+/// dip99: one round of the streams' watch (feeds/watch.rs; only with two or more executed streams): the records (dip43's
+/// presend_live_feed_stall with kinds of its own), the lines, the alerts
+pub fn feed_round99(w: &mut arbx::feeds::watch::Watch, f: &arbx::feeds::Feeds, p: Option<&PsLive>, log: &DipLog, now_ns: u64) {
+    use arbx::feeds::watch::Kind;
+    let evs = w.check(now_ns, &|i| f.merge.as_ref().and_then(|m| m.good_ns(i as u16)).unwrap_or_else(|| f.counters[i].last_msg_ns.load(Ordering::Relaxed)));
+    if evs.is_empty() { return; }
+    let (armed, open, inflight) = p.map_or((0, 0, 0), |p| p.inflight43());
+    for e in evs {
+        let on = e.exec.clone().unwrap_or_else(|| "NONE".into());
+        if !e.late {
+            eprintln!("FEED-STALL{} kind={} who={} {} silent={} delivering={} executed_by={on} armed={armed} open={open} tries_in_flight={inflight}", if e.start { "" } else { " END" }, e.kind.s(), e.who,
+                if e.start { format!("silent_ms={}", e.silent_ms) } else { format!("dur_ms={}", e.dur_ms) }, e.silent.join(","), e.alive.join(","));
+            let mut r = serde_json::json!({"ev": "presend_live_feed_stall", "phase": if e.start { "start" } else { "end" }, "kind": e.kind.s(), "who": e.who, "silent": e.silent, "delivering": e.alive, "executed_by": e.exec,
+                "armed": armed, "open": open, "tries_in_flight": inflight, "t": now_ns});
+            if e.start { r["silent_ms"] = e.silent_ms.into(); } else { r["dur_ms"] = e.dur_ms.into(); }
+            log.w(r);
+        }
+        if !e.alert { continue; }
+        use arbx::alerts::{format::Body, Level};
+        let b = Body::new().kv("silent", if e.silent.is_empty() { "-".into() } else { e.silent.join(", ") }).kv("still delivering", if e.alive.is_empty() { "-".into() } else { e.alive.join(", ") }).kv("executed trades from", on)
+            .kv(if e.start { "silent for" } else { "it lasted" }, format!("{:.1} s", (if e.start { e.silent_ms } else { e.dur_ms }) as f64 / 1e3)).kv("open positions", open.to_string()).kv("tries in flight", inflight.to_string());
+        let (level, title) = match (e.start, e.kind) {
+            (true, Kind::BackupOnly) => (Level::Critical, format!("FEEDS: {} is silent, the engine runs on the BACKUP alone", e.who)),
+            (true, Kind::ExecNone) => (Level::Critical, "FEEDS: no executed stream delivers: the engine is BLIND".to_string()),
+            (true, Kind::Company) => (Level::Warning, format!("FEEDS: every stream of {} is silent", e.who)),
+            (true, Kind::BackupSilent) => (Level::Warning, format!("FEEDS: the backup {} is not there, the main stream is fine", e.who)),
+            (false, Kind::BackupOnly) if e.exec.is_none() => continue,
+            (false, Kind::BackupOnly) => (Level::Info, format!("FEEDS: {} delivers again", e.who)),
+            (false, Kind::ExecNone) => (Level::Info, "FEEDS: executed trades are back".to_string()),
+            (false, Kind::Company) => (Level::Info, format!("FEEDS: {} delivers again", e.who)),
+            (false, Kind::BackupSilent) => (Level::Info, format!("FEEDS: the backup {} delivers again", e.who)),
+        };
+        tg::raise(level, "dip_feed_stall", &format!("{}:{}:{}", e.kind.s(), e.who, e.start), if e.start { "🚨" } else { "✅" }, &title, b, false);
+    }
+}
+
 // ---- dip43c: the book's arm snapshot from getTokenLargestAccounts + getMultipleAccounts (the primary rpc) ---------------------------------
 /// a largest-accounts read at an arm (--presend-live-tbal-src largest; answer: PsMsg::Largest)
 #[derive(Clone, Debug)]

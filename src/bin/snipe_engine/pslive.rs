@@ -3455,6 +3455,8 @@ pub struct PsLive {
     pub(crate) pp1: ps95_pp1::Pp1,
     /// dip90 part 4: the "behind" tag (nothing until "behind_tag" is on)
     pub(crate) bh90: ps90_bh::Bh90,
+    /// dip99: the signatures booked as fills in this run (a second copy of one is never booked again)
+    fills99: rustc_hash::FxHashSet<[u8; 64]>,
     /// dip69 SCH (nothing until "sch" leaves off)
     pub(crate) sch69: ps69_sch::Sch69,
     /// dip71 LEADCOPY (nothing until "leadcopy" leaves off)
@@ -3718,7 +3720,7 @@ impl PsLive {
             q: None, pid: 0, atas: FxHashMap::default(), quiet: FxHashMap::default(), ends: FxHashMap::default(), retry: Vec::new(), reading: FxHashMap::default(),
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
-            d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
+            d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), fills99: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
             pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
@@ -4987,6 +4989,13 @@ impl PsLive {
 
     /// one of our attempts filled (its buy TradeEvent)
     fn fill(&mut self, t: &pl::Trade, fee: u64, reactive_on_mint: bool) {
+        // dip99: a signature is booked ONCE, whatever the feeds do (r124, 5 Dec: the same landing booked twice = a sale of 2x the tokens). A
+        // second copy leaves a line and a record, nothing else. Two different signatures that both fill go on as ever (merged below)
+        if self.fills99.contains(&t.sig) {
+            self.line(format!("  PRESEND LIVE FILL AGAIN {}: the same transaction delivered a second time (slot {}): booked once already", b58(&t.mint), t.s));
+            self.rec(serde_json::json!({"ev": "presend_live_fill_again", "mint": b58(&t.mint), "sig": bs58::encode(&t.sig).into_string(), "slot": t.s, "idx": t.i, "t": t.t_rx}));
+            return;
+        }
         let w_fp = self.atts.get(&t.sig).map(|(a, _)| a.w);
         self.fill_inner(t, fee, reactive_on_mint);
         // dip38 (log-only): the anti-bait stage "fill" (the holders at our landing; the detector has not taken our buy yet)
@@ -5003,10 +5012,11 @@ impl PsLive {
 
     fn fill_inner(&mut self, t: &pl::Trade, fee: u64, reactive_on_mint: bool) {
         // dip43 A2: a fill a status read opened already (the feed was blind): its buy gets the feed's values, never a second open
-        if self.fill_dedupe43(t, fee) { return; }
+        if self.fill_dedupe43(t, fee) { self.fills99.insert(t.sig); return; }
         let Some((att, done)) = self.atts.get_mut(&t.sig) else { return };
         let first = !*done;
         *done = true;
+        self.fills99.insert(t.sig);
         let att = att.clone();
         if first { self.resolve(&att, "ok"); }
         self.lands.push(Land { att: att.clone(), res: "ok".into(), err: String::new(), fee, slot: t.s, idx: Some(t.i as u64), t_rx: t.t_rx, at: Instant::now() });
@@ -6926,7 +6936,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), fills99: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }
@@ -7218,6 +7228,10 @@ mod dip65_tests;
 #[cfg(test)]
 #[path = "dip97_all_log_tests.rs"]
 mod dip97_all_log_tests;
+// dip99 (12-24): a second executed stream (feeds/merge.rs): every transaction once, whichever stream brings it first
+#[cfg(test)]
+#[path = "dip99_feed_tests.rs"]
+mod dip99_feed_tests;
 // dip89 (12-22): BUNDLEBAIT (rule A the launch run, rule B the create-slot seller): the keys, the holds, the live skips and their
 // records, the earlier filters' skip records, the golden (absent / off = dip88), the parity with the study on real windows
 #[cfg(test)]

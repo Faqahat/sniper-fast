@@ -652,9 +652,10 @@ where Req: prost::Message + Clone + Default + Send + 'static, Resp: prost::Messa
 
 /// Connect once and stream a feed's items into `out` until the stream ends or errors. The caller reconnects. `c`: the
 /// feed's counters (provider lag); `roles`: the watched accounts (exec.jsonl `watched`, `pools`); `recent`: the
-/// transaction stream's (signature, slot) pairs already written to exec.jsonl, kept across reconnects
+/// transaction stream's (signature, slot) pairs already written to exec.jsonl, kept across reconnects. dip99 `merge`: with several executed
+/// streams their common gate and this feed's index (merge.rs): a transaction goes through `tx_stream_item` once, whichever stream is first
 pub async fn feed_once(f: &Feed, sink: &(dyn Fn(Item) -> bool + Send + Sync), rec: &crate::rec::Rec, c: &FeedCounters,
-    roles: Option<&Arc<crate::rec::accounts::Roles>>, recent: &mut crate::rec::exec::Recent) -> Result<()> {
+    roles: Option<&Arc<crate::rec::accounts::Roles>>, recent: &mut crate::rec::exec::Recent, merge: Option<(&crate::feeds::merge::ExecMerge, u16)>) -> Result<()> {
     let url = f.url.as_deref().context("grpc feed needs url")?;
     let token = f.token()?;
     let mut grpc = tonic::client::Grpc::new(channel(url).await?).max_decoding_message_size(256 * 1024 * 1024);
@@ -708,7 +709,8 @@ pub async fn feed_once(f: &Feed, sink: &(dyn Fn(Item) -> bool + Send + Sync), re
                     let t = now_ns();
                     note_lag(c, m.created_at.as_ref(), t);
                     let Some(u) = m.transaction else { return true };
-                    match tx_stream_item(u, t, rec, roles, recent) { Some(it) => send(it), None => true }
+                    let mut pass = |u: UpdateTx| match tx_stream_item(u, t, rec, roles, recent) { Some(it) => send(it), None => true };
+                    match merge { None => pass(u), Some((m, id)) => m.take(id, u, t, c, pass) }
                 }).await
         }
         _ => bail!("{}: not a grpc feed", f.name),

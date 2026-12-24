@@ -7,8 +7,10 @@ pub mod entries;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod grpc;
+pub mod merge;
 pub mod shred;
 pub mod udp;
+pub mod watch;
 
 use crate::config::{Feed, FeedKind};
 use crate::rec::{self, Rec, Record};
@@ -795,6 +797,8 @@ fn kind_name(k: &FeedKind) -> String { serde_json::to_value(k).ok().and_then(|v|
 pub struct Feeds {
     pub names: Vec<String>,
     pub counters: Vec<Arc<FeedCounters>>,
+    /// dip99: the gate of several executed streams (None: `start`, or fewer than two of them)
+    pub merge: Option<Arc<merge::ExecMerge>>,
 }
 
 /// What `forward` records besides the events, for the state stream (WP-03): every account update to accounts.bin
@@ -811,7 +815,21 @@ pub struct Fwd {
 /// runtime (gRPC feeds); raw feeds run on their own threads. `rec`: the recorder (poh, slots-feed, exec, entries
 /// archives; raw feeds' sockets are followed for kernel drops). `roles`: the watched accounts (exec.jsonl v2 `watched`)
 pub fn start(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event>, stop: Arc<AtomicBool>, rt: &tokio::runtime::Handle, rec: &Rec,
-    roles: Option<Arc<crate::rec::accounts::Roles>>) -> anyhow::Result<Feeds> {
+    roles: Option<Arc<crate::rec::accounts::Roles>>) -> anyhow::Result<Feeds> { start_with(feeds, interest, out, stop, rt, rec, roles, None) }
+
+/// dip99: `start` for an engine that must see every executed transaction ONCE: with two or more enabled yellowstone-tx feeds each
+/// transaction goes on from the stream that brings it first (merge.rs); with one it is `start`. `own`: our wallet
+#[allow(clippy::too_many_arguments)]
+pub fn start_merged(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event>, stop: Arc<AtomicBool>, rt: &tokio::runtime::Handle, rec: &Rec,
+    roles: Option<Arc<crate::rec::accounts::Roles>>, own: Pk) -> anyhow::Result<Feeds> {
+    let ex: Vec<(u16, String)> = feeds.iter().filter(|f| f.enabled).enumerate().filter(|(_, f)| f.kind == FeedKind::YellowstoneTx).map(|(i, f)| (i as u16, f.name.clone())).collect();
+    if ex.len() > merge::MAX_STREAMS { anyhow::bail!("{} executed streams: at most {}", ex.len(), merge::MAX_STREAMS); }
+    start_with(feeds, interest, out, stop, rt, rec, roles, merge::ExecMerge::new(ex, own).map(Arc::new))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn start_with(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event>, stop: Arc<AtomicBool>, rt: &tokio::runtime::Handle, rec: &Rec,
+    roles: Option<Arc<crate::rec::accounts::Roles>>, merge: Option<Arc<merge::ExecMerge>>) -> anyhow::Result<Feeds> {
     let mut names = Vec::new();
     let mut counters = Vec::new();
     for f in feeds.iter().filter(|f| f.enabled) {
@@ -867,6 +885,7 @@ pub fn start(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event
             })?;
         } else {
             let (f, interest, out, stop, c, rec, roles) = (f.clone(), interest.clone(), out.clone(), stop.clone(), c.clone(), rec.clone(), roles.clone());
+            let merge = merge.clone();
             rt.spawn(async move {
                 let mut backoff = 500u64;
                 let fwd = Fwd::default();
@@ -877,7 +896,7 @@ pub fn start(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event
                     let got = AtomicBool::new(false);
                     let sink = |it: grpc::Item| -> bool { got.store(true, Ordering::Relaxed); forward(id, &interest, &out, &c, Some(&clock), &rec, &fwd, it) };
                     let started = now_ns();
-                    let res = grpc::feed_once(&f, &sink, &rec, &c, roles.as_ref(), &mut recent).await;
+                    let res = grpc::feed_once(&f, &sink, &rec, &c, roles.as_ref(), &mut recent, merge.as_deref().map(|m| (m, id))).await;
                     c.connected.store(false, Ordering::Relaxed);
                     if stop.load(Ordering::Relaxed) { break; }
                     c.reconnects.fetch_add(1, Ordering::Relaxed);
@@ -894,7 +913,7 @@ pub fn start(feeds: &[Feed], interest: Arc<Interest>, out: UnboundedSender<Event
             });
         }
     }
-    Ok(Feeds { names, counters })
+    Ok(Feeds { names, counters, merge })
 }
 
 /// gRPC item -> engine events (entries are walked here, in the feed task, not in the engine). The entries feeds' PoH

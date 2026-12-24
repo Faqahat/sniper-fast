@@ -518,7 +518,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     // the feeds have their OWN stop: a signal stops new buys, but the exits of open positions need the feed's prices and
     // slots, so the feeds run until the loop below has closed every position
     let feed_stop = Arc::new(AtomicBool::new(false));
-    let _feeds = arbx::feeds::start(&probe.feeds, interest, tx, feed_stop.clone(), &handle, &arbx::rec::Rec::off(), None).context("starting the feeds")?;
+    let _feeds = arbx::feeds::start_merged(&probe.feeds, interest, tx, feed_stop.clone(), &handle, &arbx::rec::Rec::off(), None, user).context("starting the feeds")?;
     set_slot_clock(rpc).await;
     if let Some(n) = &near { eprintln!("DIP near-leader gate: {} leaders (--dip-near-leaders)", n.len()); }
     if !probe_paths.is_empty() {
@@ -677,6 +677,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     // dip43 A1 FEED-STALL WATCHDOG (ON by default as a line + record; its pre-send pause / dead-man only with their flags: pslive::ps43*)
     let mut stall43 = pslive::ps43_stall::Watch::new(pslive.as_ref().map_or_else(Default::default, |p| p.cfg.c43.stall));
     let mut stall43_at = 0u64;
+    let mut watch99 = arbx::feeds::watch::Watch::new(&probe.feeds, arbx::feeds::clock::now_ns());
+    if let Some(w) = &watch99 { eprintln!("{}", w.desc()); }
     if pslive.is_none() { eprintln!("DIP43 A1 {}", stall43.cfg.desc()); }
     // dip43 A12 REACT-WATCH (LOG ONLY; off unless --react-watch FILE): its own thread; the loop does one lookup per arrival
     let react43 = match arg("--react-watch").filter(|v| !v.starts_with("--")) { Some(p) => Some(pslive::ps43_react::ReactTap::start(p, feed_names.clone(), log.clone())?), None => None };
@@ -721,7 +723,10 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
         // positions + feed, whichever first. dip34 exact exit: the feed wait ends when the earliest pre-send time-ms exit is due (it
         // was always the 500 ms quiet timeout, so the exit waited for the next feed trade)
         // dip43 A1/A2: the watchdog's round (every 20 ms at most; a line / record only at an episode's start / end)
-        { let n = arbx::fast::mono_ns(); if n >= stall43_at + 20_000_000 { stall43_at = n; pslive::ps43::stall_round(&mut stall43, pslive.as_mut(), &log, n); } }
+        { let n = arbx::fast::mono_ns(); if n >= stall43_at + 20_000_000 { stall43_at = n; pslive::ps43::stall_round(&mut stall43, pslive.as_mut(), &log, n);
+            // dip99: which streams still deliver (only with two or more executed streams)
+            if let Some(w) = watch99.as_mut() { pslive::ps43::feed_round99(w, &_feeds, pslive.as_ref(), &log, arbx::feeds::clock::now_ns()); }
+        } }
         // dip62r: the control file's regular keys (every ~10 s on its mtime; nothing without the file), the live regular positions' realized
         // results (their budget), the buy templates of a new live size (built here, never at a fire)
         if reg.ctl.is_some() {
@@ -852,7 +857,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 // dip62r: the regular key's part ("" until a regular key was in the control file)
                 // dip62s: the LR1 part ("" until an LR1 key was in the control file)
                 // dip63: the send profiles' part ("" until a send key / a profile file with profiles)
-                format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()) + &lwr3.line() + &rtwin.line(), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
+                format!("{}{}{}{}", paper.as_ref().map(|p| p.line()).unwrap_or_default(), reg.line(), lr1.line(), sendc.line()) + &lwr3.line() + &rtwin.line() + &_feeds.merge.as_ref().map(|m| m.line()).unwrap_or_default(), lock_line(), obs.as_ref().map(|o| o.feeder.line()).unwrap_or_default());
             let cutoff = Duration::from_secs_f64(max_age_s + 300.0);
             toks.retain(|m, t| t.t_created.elapsed() < cutoff || open.contains_key(m));
             if m2.is_some() { m2toks.retain(|m, _| toks.contains_key(m)); }
@@ -861,6 +866,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             // dip14
             if let Some(sf) = shred.as_ref() { eprintln!("  DIP SHRED{}", sf.line()); }
             if clock2 && own_idx.len() > 20_000 { own_idx.clear(); }
+            // dip99: the executed streams' race of the last minute (only with two or more of them)
+            if let Some(m) = &_feeds.merge { log.w(m.record(arbx::feeds::clock::now_ns())); }
             if feed_lag { log.w(feed_lag_rec(&mut lag_all, &mut lag_by, &mut q_exec, &feed_names, &_feeds)); }
         }
         let arbx::feeds::Event::Tx(a) = ev else { continue };
