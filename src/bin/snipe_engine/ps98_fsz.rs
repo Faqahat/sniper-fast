@@ -65,6 +65,8 @@ const KEEP_WINS: usize = 2048;
 /// a followed fill's trades at most; a fill without a sale on the feed is given up after that many slots
 const E1_TRADES: usize = 2048;
 const E1_GIVE_UP: u64 = 150;
+/// the slots whose highest place is kept: a followed fill's whole time
+const LN: usize = 256;
 /// the last 4 slots' trades of all tokens, at most
 const RECENT: usize = 4096;
 
@@ -283,7 +285,7 @@ pub struct Fs98 {
     pub alt: [[Sum; 5]; 2], pub e1: [Sum; 2], pub e1_no: BTreeMap<&'static str, u64>,
     full: u64, late: u64, status_at: Option<Instant>, on_at: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64,
     /// the main loop's work per slot, the followed fills' tasks (microseconds)
-    pub us: Ring, us_task: Ring,
+    pub us: Ring, us_task: Ring, us_over: Ring,
 }
 use std::collections::BTreeMap;
 /// M3 with a default
@@ -380,6 +382,7 @@ impl PsLive {
         if mode != M3::Off && was == M3::Off { self.bh90.fs98.on_at = Some(Instant::now()); self.bh90.fs98.status_at = Some(Instant::now()); self.bh90.fs98.said = None; }
         // BOTH's part must run (SEER's keys are read again: this part's mode is one of the reasons to run it)
         if mode != M3::Off && self.sr1.core.is_some() && self.sr1.b.core.is_none() || mode != M3::Off && self.sr1_mode() != M3::Off && !self.sr1.b.on { self.sr1_ctl_check(true); }
+        // (when this one goes off BOTH's part runs on until "sr1" is off: dip93's own rule)
         self.fs98_state();
         if !changed && was == mode { return; }
         self.bh90.fs98.ctl_changes += 1;
@@ -398,7 +401,7 @@ impl PsLive {
         let how = match g.eff.0 { M3::Off => "OFF: every try at today's size".to_string(), M3::Log => "LOG: every try at today's size, its flags written down".to_string(), M3::Live => "LIVE".to_string() };
         let top = if cap < k.max { format!(" (the run's per-buy cap {:.3} is lower)", sol(cap)) } else { String::new() };
         format!("{NAME} {how}{}{} | both flags {:.3} SOL, one flag {}, at most {:.3}{top}, arms {}; back to log at {:.3} SOL lost or {} enlarged fills | E1 exit {}", if g.held { " [live HELD]" } else { "" }, g.budget.map(|b| format!(" [{b} reached: held at log]")).unwrap_or_default(),
-            sol(k.both), k.one.map_or(format!("today's size ({:.3} written down)", sol(k.one_log)), |x| format!("{:.3} SOL", sol(x))), sol(k.max), arms_json(k.arms), sol(k.loss), k.fills, k.e1.s().to_uppercase())
+            sol(k.both), k.one.map_or(format!("today's size ({:.3} written down)", sol(k.one_log)), |x| format!("{:.3} SOL", sol(x))), sol(k.max), arms_json(k.arms), sol(k.loss), k.fills, format!("{}{}", k.e1.s().to_uppercase(), if k.e1 != M3::Off && g.eff.0 == M3::Off { format!(" (no flags without \"{K_MODE}\": only the buyers beside us are counted)") } else { String::new() }))
     }
     /// are the flags known (said aloud when that changes)
     fn fs98_state(&mut self) {
@@ -558,8 +561,8 @@ impl PsLive {
     #[inline]
     pub(super) fn fs98_seen(&mut self, slot: u64, idx: u32) {
         let g = &mut self.bh90.fs98;
-        if g.ln.is_empty() { g.ln = vec![(0, 0); 64]; }
-        let x = &mut g.ln[slot as usize % 64];
+        if g.ln.is_empty() { g.ln = vec![(0, 0); LN]; }
+        let x = &mut g.ln[slot as usize % LN];
         if x.0 != slot { *x = (slot, 0); }
         x.1 = x.1.max(idx + 1);
         if !g.fol.is_empty() && slot > g.fol_clock { g.fol_clock = slot; self.fs98_due(slot); }
@@ -582,14 +585,16 @@ impl PsLive {
             let due = match sale { Some(s) => slot > s + after, None => slot > f.at.0 + E1_GIVE_UP };
             if !due { i += 1; continue; }
             let f = self.bh90.fs98.fol.remove(i);
+            let t0 = Instant::now();
             self.fs98_after(f);
+            self.bh90.fs98.us_over.add(t0.elapsed().as_nanos() as f32 / 1e3);
         }
     }
     /// the fill is over: its path, then the replays on a task (never on this loop)
     fn fs98_after(&mut self, f: Follow) {
         let g = &self.bh90.fs98;
         let e1 = g.k.e1 != M3::Off;
-        let ln = |s: u64| g.ln.get(s as usize % 64).filter(|x| x.0 == s).map(|x| x.1);
+        let ln = |s: u64| g.ln.get(s as usize % LN).filter(|x| x.0 == s).map(|x| x.1);
         let k = AfterK { n: g.k.e1_n, before: g.k.e1_b, after: g.k.e1_a, hold: g.k.e1_h, stop: g.k.e1_s };
         let alt = if f.t.big() { f.t.base } else if f.t.want > f.t.base { f.t.want } else { f.t.one_at };
         match path_of(&f, &self.user, &ln, &k) {
@@ -622,7 +627,7 @@ impl PsLive {
     pub(super) fn fs98_json(&self) -> serde_json::Value {
         let g = &self.bh90.fs98;
         let mut j = serde_json::json!({"mode": g.eff.0.s(), "asked": g.k.json(), "held": g.held, "budget": g.budget, "state": STATE[if g.eff.0 == M3::Off { S_OFF } else { g.state } as usize], "cap": sol(self.cfg.size_cap),
-            "big": {"fills": g.big_n, "pnl": g.big_pnl}, "windows": g.open.len(), "no_room": g.full, "errors": g.ctl_errors, "changes": g.ctl_changes, "us_slot": g.us.pct(), "us_task": g.us_task.pct()});
+            "big": {"fills": g.big_n, "pnl": g.big_pnl}, "windows": g.open.len(), "no_room": g.full, "errors": g.ctl_errors, "changes": g.ctl_changes, "us_slot": g.us.pct(), "us_task": g.us_task.pct(), "us_over": g.us_over.pct()});
         for (a, nm) in ["t2", "ra"].iter().enumerate() {
             let mut o = serde_json::json!({});
             for (c, cn) in CLS.iter().enumerate() { for (b, bn) in ["base", "big"].iter().enumerate() { if g.by[a][c][b] != Tot::default() { o[*cn][*bn] = g.by[a][c][b].json(); } } if g.alt[a][c].n > 0 { o[*cn]["alt"] = g.alt[a][c].json(); } }

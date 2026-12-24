@@ -124,6 +124,45 @@ fn dip98_hold_changes_and_no_model() {
     c.ticks(|p| p.sr1.core.is_some(), "SEER's core did not come up");
     assert!(c.p.sr1.b.core.is_some(), "BOTH runs for the flags");
 }
+/// ONE CONTROL FILE, read by SEER's part, the RECORD rules and this one: whatever changes in one edit works in any order
+#[test]
+fn dip98_one_control_file() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch(USER);
+    let pre = t93::pre_file("d98file");
+    let base = format!(r#""sr1": "log", "sr1_preload": "{pre}", "rec_preload": "/nonexistent/rec_list.json", "ra_rec_gate": "log""#);
+    let mult = r#", "rec_size_mult": 1.5"#;
+    let ctl = super::super::dip65_tests::ctl_file("t98", &format!("{{{base}}}"));
+    let mut a: Vec<&str> = RE_ON.to_vec(); a.extend(["--presend-live-wh-loss", "2:0.207", "--presend-live-wh-loss-mode", "sum", "--presend-live-ledger-control", ctl.as_str()]);
+    let mut c = Ctx::new("d98file2", &a);
+    // a new content: read by the parts' ticks in the given order
+    let mut at = std::time::SystemTime::now();
+    let mut edit = |c: &mut Ctx, j: &str, order: u8| {
+        std::fs::write(&ctl, format!("{{{base}{j}}}")).unwrap();
+        at += Duration::from_secs(5); std::fs::File::options().write(true).open(&ctl).unwrap().set_modified(at).unwrap();
+        let back = Instant::now().checked_sub(Duration::from_secs(60)).unwrap();
+        c.p.bh90.rec.ctl.as_mut().unwrap().2 = back; c.p.bh90.fs98.ctl.as_mut().unwrap().2 = back; c.p.sr1.ctl.as_mut().unwrap().2 = back;
+        for i in 0..3 { match (order + i) % 3 { 0 => c.p.fs98_tick(), 1 => c.p.rec91_ctl_check(false), _ => c.p.sr1_tick(0) } }
+        c.drain();
+    };
+    // (dip91 holds a multiplier it finds at the first read, so the first file has none)
+    edit(&mut c, "", 0);
+    let mut edit = |c: &mut Ctx, j: &str, order: u8| edit(c, &format!("{mult}{j}"), order);
+    for order in 0..3u8 {
+        edit(&mut c, "", order);
+        assert_eq!((c.p.bh90.fs98.eff.0, c.p.bh90.rec.eff.mult, c.p.sr1.b.on), (M3::Off, 1.5, order > 0), "order {order}: nothing of BOTH's part without a key of it; once on it stays until \"sr1\" is off (dip93)");
+        edit(&mut c, r#", "flag_size": "log""#, order);
+        assert_eq!((c.p.bh90.fs98.eff.0, c.p.bh90.rec.eff.mult, c.p.sr1.b.on), (M3::Log, 1.5, true), "order {order}: BOTH's part runs for the flags");
+        edit(&mut c, r#", "flag_size": "live""#, order);
+        assert_eq!((c.p.bh90.fs98.eff.0, c.p.bh90.rec.eff.mult, c.p.sr1.b.on), (M3::Live, 1.0, true), "order {order}: never both sizes");
+        // the two swapped in ONE edit: never a moment with both
+        let n = c.lines.len();
+        edit(&mut c, r#", "flag_size": "nonsense", "flag_sizes": 1"#, order);
+        assert_eq!((c.p.bh90.fs98.eff.0, c.p.bh90.rec.eff.mult), (M3::Live, 1.0));
+        assert_eq!(c.lines[n..].iter().filter(|l| l.contains("REFUSED") && l.contains("dip98")).count(), 2, "{:?}", &c.lines[n..]);
+    }
+    let _ = std::fs::remove_file(&ctl); let _ = std::fs::remove_file(&pre);
+}
 trait Last { fn last_state(&self) -> String; }
 impl Last for Ctx { fn last_state(&self) -> String { self.ev("flag_size_state").last().map_or(String::new(), |r| r["state"].as_str().unwrap().to_string()) } }
 
@@ -249,11 +288,13 @@ fn dip98_two_sizes_one_fill_and_the_caps() {
     // the balance holds today's size only: the try is not lost
     assert_eq!(due(&mut c, w, 1015, false).1.map(|a| (a.want, a.used, a.why)), Some((750_000_000, 300_000_000, "balance")));
     // the big one fills
+    let open0 = ACCT.open.load(Ordering::SeqCst);
     let e = c.fill(&mut t, big, 1016, 9, 740_000_000);
     let p = &c.p.pos[&t.mint];
     assert_eq!((p.spend, p.w, p.tokens, p.buys.len()), (750_000_000, w, e.tok, 1));
     let b = &p.buys[0];
     assert_eq!(b.cost, 750_000_000 + b.fee + b.tip + T22_ATA_RENT, "the position's cost is the spend really used");
+    assert_eq!(ACCT.open.load(Ordering::SeqCst) - open0, b.cost, "what the kill switch counts as open");
     let f = c.ev("presend_live_fill").pop().unwrap();
     assert_eq!((f["spend"].as_u64(), f["fsz"]["cls"].as_str(), f["fsz"]["used"].as_u64(), f["fsz"]["base"].as_u64(), f["fsz"]["slot"].as_u64()), (Some(750_000_000), Some("both"), Some(750_000_000), Some(300_000_000), Some(1015)));
     // the small one of the same window lands behind it: its token-account create fails, nothing is bought (one fill a window)
@@ -593,6 +634,8 @@ fn dip98_flags_e2e_replay() {
         c.p.rec91_list_set(Ok(list));
         // (the model's date is watched against the real clock, a list and its stream likewise)
         c.p.sr1.b.date = Some((t93::now_s(), "made")); c.p.b93_hold(true);
+        // (the highest place the engine sees in our fills' slots: against the block's own number of places)
+        { let mut hi: BTreeMap<u64, u32> = BTreeMap::new(); for t in &txs { if want.get(&t.slot).is_some_and(|v| v.iter().any(|w| w.1)) { let x = hi.entry(t.slot).or_default(); *x = (*x).max(t.idx as u32 + 1); } } for (s, x) in hi { writeln!(out, "0 {s} ln {x}").unwrap(); } }
         let mut k = 0usize;
         for t in &txs {
             while k < tr.len() && (tr[k].slot, tr[k].idx) < (t.slot, t.idx) {
