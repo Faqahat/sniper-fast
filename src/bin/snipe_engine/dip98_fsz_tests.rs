@@ -170,6 +170,8 @@ fn dip98_golden_absent_off_log_and_held() {
         }).collect())).collect();
         let (d, n, arms, fills) = ra_digest(&ps);
         eprintln!("dip98 golden, {}: {n} lines after the cut ({own} own records / lines out, {e1} of them e1_exit; {fsz} \"fsz\" fields; {arms} re-arm arms, {fills} re-arm fills), sha256 {d}", &keys[..50.min(keys.len())]);
+        // (for a look: DIP98_DUMP=<dir> writes both sides)
+        if let Ok(dir) = std::env::var("DIP98_DUMP") { for (n, v) in [("base", golden_ra_lines(CTL_R124ISH).unwrap()), ("got", ps.clone())] { std::fs::write(format!("{dir}/{n}.txt"), v.iter().map(|(t, l)| format!("== {t}\n{}\n", l.join("\n"))).collect::<String>()).unwrap(); } }
         assert!(own >= 2 && (arms, fills) == (arms0, fills0));
         assert_eq!(d, DIP63_GOLDEN_RA, "{keys} must not change any other record");
     }
@@ -189,7 +191,7 @@ fn dip98_flags_of_a_windows_slots() {
     let f = c.p.sh.f47.fs98.get(w, 1015).unwrap();
     assert_eq!((f.cls, f.score, f.st), (Cls::Both, 0.01, 1013));
     assert!((f.str_ - 0.051).abs() < 1e-6, "{f:?}");
-    assert_eq!((cls(&c, w, 1016), cls(&c, w, 1017), cls(&c, w, 1014)), (Some("s2"), None, None), "the next slot is known a slot ahead; its REC2 (1014) is empty");
+    assert_eq!((cls(&c, w, 1016), cls(&c, w, 1017), cls(&c, w, 1014)), (Some("s2"), None, Some("none")), "the next slot is known a slot ahead; its REC2 (1014) is empty");
     let (_, a) = due(&mut c, w, 1015, true);
     let a = a.unwrap();
     assert_eq!((a.f.cls, a.base, a.want, a.used, a.why, a.ra), (Cls::Both, 300_000_000, 750_000_000, 300_000_000, "log", true));
@@ -347,6 +349,8 @@ fn dip98_e1_and_the_other_size_after_a_fill() {
         for i in 0..2u8 { let e = t.buy([0x40 + i; 32], S / 10); c.tx(ls, 1 + i as u64, vec![e], vec![]); }
         let v0 = t.v;
         let f = c.fill(&mut t, sg, ls, 4, 290_000_000);
+        // (its take-profit / stop far enough away: the timer sells)
+        let pid = c.p.pos[&t.mint].pid; c.p.f47.px.insert(pid, (0, 0.5, 0.5));
         let part = |i: u64| i as f64 / 10.0;
         for i in 2..n_beside { let e = t.buy([0x40 + i; 32], S / 5); trs.push((part(3 + i as u64) - part(4), true, e.sol, e.tok, i - 2)); c.tx(ls, 3 + i as u64, vec![e], vec![]); }
         // the slot's last place, and the next slot's (9 places too)

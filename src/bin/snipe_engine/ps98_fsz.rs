@@ -142,7 +142,8 @@ pub struct Fl { pub cls: Cls, /// SEER's score (NaN: none / not a candidate), it
     pub score: f64, pub st: u64, pub str_: f64 }
 const NS: usize = 8;
 #[derive(Debug, Default)]
-struct Cell { s: AtomicU64, v: [AtomicU64; 4] }
+struct Cell { /// how often it was written (odd: a write is under way)
+    q: AtomicU64, s: AtomicU64, v: [AtomicU64; 4] }
 #[derive(Debug, Default)]
 struct Slab { id: AtomicU64, c: [Cell; NS] }
 /// windows at once (their ended ones stay END_KEEP)
@@ -197,21 +198,24 @@ impl Fs98Sh {
         let v = [f.cls as u64, f.score.to_bits(), f.st, f.str_.to_bits()];
         // (unchanged numbers are not written again: the sender never meets a half-written cell for nothing)
         if c.s.load(Ordering::Relaxed) == slot && c.v.iter().zip(v).all(|(a, b)| a.load(Ordering::Relaxed) == b) { return; }
-        c.s.store(0, Ordering::SeqCst);
-        for (a, b) in c.v.iter().zip(v) { a.store(b, Ordering::SeqCst); }
+        c.q.fetch_add(1, Ordering::SeqCst);
         c.s.store(slot, Ordering::SeqCst);
+        for (a, b) in c.v.iter().zip(v) { a.store(b, Ordering::SeqCst); }
+        c.q.fetch_add(1, Ordering::SeqCst);
     }
     pub fn get(&self, id: u64, slot: u64) -> Option<Fl> {
         let x = self.find(id)?;
         let c = &x.c[(slot % NS as u64) as usize];
         // (the main loop may be writing this very cell: a few nanoseconds)
         for _ in 0..64 {
+            let q = c.q.load(Ordering::SeqCst);
+            if q % 2 == 1 { std::hint::spin_loop(); continue; }
             let s = c.s.load(Ordering::SeqCst);
-            if s == 0 { std::hint::spin_loop(); continue; }
-            if s != slot { return None; }
             let g = |i: usize| c.v[i].load(Ordering::SeqCst);
             let f = (g(0), f64::from_bits(g(1)), g(2), f64::from_bits(g(3)));
-            if c.s.load(Ordering::SeqCst) == slot && x.id.load(Ordering::SeqCst) == id { return Cls::from_u(f.0).map(|cls| Fl { cls, score: f.1, st: f.2, str_: f.3 }); }
+            if c.q.load(Ordering::SeqCst) != q { continue; }
+            if s != slot || x.id.load(Ordering::SeqCst) != id { return None; }
+            return Cls::from_u(f.0).map(|cls| Fl { cls, score: f.1, st: f.2, str_: f.3 });
         }
         None
     }
