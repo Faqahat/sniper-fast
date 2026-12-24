@@ -366,3 +366,46 @@ async fn four_streams_by_config() {
     assert!(crate::feeds::start_merged(&one, interest(), tx.clone(), stop.clone(), &tokio::runtime::Handle::current(), &crate::rec::Rec::off(), None, US).unwrap().merge.is_none());
     assert!(crate::feeds::start(&feeds, interest(), tx, stop, &tokio::runtime::Handle::current(), &crate::rec::Rec::off(), None).unwrap().merge.is_none());
 }
+
+/// REAL ARRIVALS (run by hand: DIP99_RACE = race_join.py's file): three real streams read side by side for five minutes on 24 Dec, each transaction with its
+/// real signature, slot, index and events, in the order and at the times it really came: every one goes on once, none is left out, and what the engine
+/// gets of each token is in the chain's order. Then the same with holes, and with one stream dead for 69 s
+#[test]
+#[ignore]
+fn real_arrivals() {
+    let txt = std::fs::read_to_string(std::env::var("DIP99_RACE").unwrap()).unwrap();
+    let mut tx: std::collections::HashMap<&str, (UpdateTx, u64, u64, Vec<Pk>)> = Default::default();
+    let mut arr: Vec<(&str, u64, &str)> = Vec::new();
+    let b58 = |s: &str| bs58::decode(s).into_vec().unwrap();
+    for l in txt.lines() { let p: Vec<&str> = l.split('\t').collect(); if p[0] == "T" {
+        let (slot, idx) = (p[3].parse().unwrap(), p[4].parse().unwrap());
+        let mut logs = vec![inv()]; logs.extend(p[7].split(',').filter(|x| !x.is_empty()).map(|x| format!("Program data: {x}")));
+        let mut u = mk(0, b58(p[6]).try_into().unwrap(), slot, idx, logs, p[5] == "0"); u.transaction.as_mut().unwrap().signature = b58(p[2]);
+        let m = if p[5] == "1" { events(&u).1 } else { Vec::new() }; tx.insert(p[1], (u, slot, idx, m));
+    } else { arr.push((p[1], p[2].parse().unwrap(), p[3])); } }
+    let id = |f: &str| ["ams", "fra", "ny"].iter().position(|x| *x == f).unwrap() as u16;
+    let t0 = arr[0].1;
+    let dead = (t0 + 60_000 * MS)..(t0 + 129_000 * MS);
+    for (what, feeds) in [("ams + fra", 2usize), ("ams + fra + ny", 3), ("ams + fra, 1 of 200 missing in each", 2), ("ams + fra, ams dead for 69 s", 2)] {
+        let m = ExecMerge::new((0..feeds as u16).map(|i| (i, ["ams", "fra", "ny"][i as usize].to_string())).collect(), US).unwrap();
+        let c = FeedCounters::default();
+        let mut got: Vec<&str> = Vec::new(); let mut last: std::collections::HashMap<Pk, (u64, u64, u16)> = Default::default(); let (mut back, mut back_own) = (0u64, 0u64);
+        let mut want: std::collections::HashSet<&str> = Default::default(); let mut cost = Vec::new();
+        for (n, (f, t, h)) in arr.iter().enumerate() {
+            let f = id(f); if f as usize >= feeds { continue; }
+            if what.contains("missing") && (n as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32 & 0xFFFF_FFFF < (1u64 << 32) / 200 { continue; }
+            if what.contains("dead") && f == 0 && dead.contains(t) { continue; }
+            want.insert(h);
+            let (u, slot, idx, mints) = &tx[h];
+            let u = u.clone(); let mut hit = false;
+            let q = std::time::Instant::now(); m.take(f, u, *t, &c, |u| { hit = true; std::mem::forget(u); true }); cost.push(q.elapsed().as_nanos() as u64);
+            if hit { got.push(h); for k in mints { let e = last.entry(*k).or_insert((0, 0, f)); if (*slot, *idx) < (e.0, e.1) { if e.2 == f { back_own += 1 } else { back += 1; println!("dip99 real arrivals: behind, copy {n}, {:.3} s after the start: slot {slot} idx {idx} of stream {f}, the newest {e:?}", (*t - t0) as f64 / 1e9); } } else { *e = (*slot, *idx, f); } } }
+        }
+        let uniq: std::collections::HashSet<&str> = got.iter().copied().collect();
+        cost.sort_unstable();
+        println!("dip99 real arrivals, {what}: {} transactions, {} passed, {} twice, {} left out; a token's trade behind a later one: {back} from the other stream, {back_own} in the stream's own order; a copy costs p50 {:.1} p99 {:.1} us", want.len(), got.len(),
+            got.len() - uniq.len(), want.len() - uniq.len(), cost[cost.len() / 2] as f64 / 1e3, cost[cost.len() * 99 / 100] as f64 / 1e3);
+        println!("dip99 real arrivals {}", m.record(0));
+        assert_eq!((got.len() - uniq.len(), back), (0, 0));
+    }
+}
