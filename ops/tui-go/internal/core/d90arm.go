@@ -233,7 +233,7 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return true
 	case "rec_slot", "rec_held", "rec_status", "rec_list", "rec_list_state", "rec_budget": // dip91 (d91rec.go): consumed
 		return D.d91Feed(string(ev), line)
-	case "sp1_slot", "sp1_status", "sp1_plan", "sp1_budget": // dip94 (d94sp1.go): consumed
+	case "sp1_slot", "sp1_status", "sp1_plan", "sp1_budget", "sp1_tip_lane": // dip94 (d94sp1.go), dip96: consumed
 		return D.d94Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {

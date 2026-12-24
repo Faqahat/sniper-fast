@@ -444,6 +444,7 @@ fn dip96_tip_money() {
     c.p.bh90.sp1.status_at_zero(); c.p.sp1_tick(); c.drain();
     assert!(c.lines.iter().any(|l| l.starts_with("SP1 status:") && l.contains("Jito tips: paid 0.001000 SOL by 2 fill(s), 16 tries carried one") && l.contains("harmonic 1000 + tip 500000: 16/")), "{:?}", c.lines.last());
     assert_eq!(c.p.sp1_fs().unwrap()["tips"]["tip_cap"], 500_000);
+    if let Ok(f) = std::env::var("DIP96_STATUS") { std::fs::write(f, c.ev("sp1_status").iter().map(|x| x.to_string() + "\n").collect::<String>()).unwrap(); } // for the monitor's test
 }
 
 /// THE ADDED WORK on one try before its signature: a plan with a tip against the same plan without, the real run's size (8 -> 6 floors)

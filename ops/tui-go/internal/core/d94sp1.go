@@ -24,10 +24,11 @@ type d94Acc struct {
 	budget  string
 	planErr map[string]string // side -> why it is not usable
 	// the Firedancer sells: arm ("one" / "none" = sent so, "log" = would have been, "base" = the A/B's other half) -> its landings
-	fd    map[string]*d94Fd
-	fdPid map[int64]string
-	fdEnd map[string]any
-	fdAll int
+	fd      map[string]*d94Fd
+	fdPid   map[int64]string
+	fdEnd   map[string]any
+	fdAll   int
+	tipLane map[string]string // dip96: lane -> why it gets no tip any more
 }
 
 func (D *D52Acc) d94() *d94Acc {
@@ -57,6 +58,8 @@ func (D *D52Acc) d94Feed(ev string, line []byte) bool {
 				A.planErr[side] = d90S(o["err"])
 			}
 		}
+	case "sp1_tip_lane": // dip96
+		D.d96Feed(line)
 	case "sp1_budget":
 		if o := d90Decode(line); o != nil {
 			D.d94().budget = d90S(o["extra"]) + " >= " + d90S(o["cap"])
@@ -232,6 +235,7 @@ func (D *D52Acc) secD94Sp1() *D43Section {
 	if len(st) > 0 {
 		s.Lines = append(s.Lines, "  by leader and price step"+sep+"a dump = a sell of "+d90S(S["dump_pct"])+" % or more; right behind = within "+d90S(S["near_slots"])+" slot of it, % of the tries in its slot")
 	}
+	sw := d96StepW(st) // dip96
 	for _, p := range st {
 		m := mapOf(p)
 		if m == nil {
@@ -240,12 +244,20 @@ func (D *D52Acc) secD94Sp1() *D43Section {
 		if d90S(m["grp"]) == "out" {
 			continue
 		}
-		price := d90IC(m, "price")
+		price := d90IC(m, "price") + d96Price(m)
 		if l, _ := m["late"].(bool); l {
 			price += " late"
 		}
-		s.Lines = append(s.Lines, "   "+PadRight(d90S(m["lt"]), 10)+" "+PadRight(price, 13)+" "+PadRight(name(m), 26)+" tries "+d90IC(m, "tries")+", in a dump's slot "+d90IC(m, "dump_tries")+", right behind it "+d90IC(m, "near")+
+		s.Lines = append(s.Lines, "   "+PadRight(d90S(m["lt"]), 10)+" "+PadRight(price, sw)+" "+PadRight(name(m), 26)+" tries "+d90IC(m, "tries")+", in a dump's slot "+d90IC(m, "dump_tries")+", right behind it "+d90IC(m, "near")+
 			" ("+d94Pct(d91F(m, "near"), d91F(m, "dump_tries"))+"), fills "+d90IC(m, "fills")+", fees "+fixed4(d91F(m, "fee"))+", realized "+solU(d91F(m, "realized"), 4))
+	}
+	tl, tw := A.d96Lines(S) // dip96
+	for i, l := range tl {
+		if tw[i] {
+			warn(l)
+		} else {
+			s.Lines = append(s.Lines, l)
+		}
 	}
 	if e := mapOf(S["slot_extra_if_all_fail"]); e != nil && d90S(S["mode"]) == "log" {
 		s.Lines = append(s.Lines, "  the covered slots' try fees if every try failed: plan "+fixed4(d91F(e, "plan"))+", today "+fixed4(d91F(e, "today")))
