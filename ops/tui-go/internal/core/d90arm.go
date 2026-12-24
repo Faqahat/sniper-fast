@@ -41,6 +41,8 @@ type d90Spec struct {
 	// the arm's own keys beside the shared ones (suffix -> its words in CONTROL STATE); the keys whose value is a file path
 	Own   map[string]string
 	Paths []string
+	// dip92 RECON: the arm has no ledger, no preload and no _paper record of its own (its list and tap: the RECORD RULES block)
+	NoLedger bool
 }
 
 var d90Specs = []d90Spec{
@@ -55,6 +57,13 @@ var d90Specs = []d90Spec{
 		EndKeys: []string{"dip90_seer", "dip90_sr1"},
 		Own:     map[string]string{"thr": "threshold", "log_thr": "log threshold", "preload": "tables preload", "model": "model file", "model_sha256": "model sha256"},
 		Paths:   []string{"preload", "model", "state"}},
+	// dip92 RECON (ps92_rec1.rs): the same records (rec1_arm / _skip / _window_end / _status / _budget; it has no ledger, preload or
+	// _paper record of its own: its list and tap are dip91's, the RECORD RULES block)
+	{Kind: "rec1", Tick: "RC1", Name: "RECON", Sec: "d92rec1",
+		Rule:     "dip92 record arm: any standard token, only in slots with REC(s-6..s-2) > rec1_min5 and REC(s-2) > rec1_min2 (rivals with a good recent record are trying it); PAPER = the common paper, never part of the run total",
+		EndKeys:  []string{"dip92_recon", "dip92_rec1"},
+		Own:      map[string]string{"min5": "REC(s-6..s-2) above", "min2": "REC(s-2) above", "max_slots": "slots per token"},
+		NoLedger: true},
 }
 
 // d90KeyNames: the keys every state arm has (ps90_x.rs XSUF), their words in CONTROL STATE.
@@ -715,6 +724,7 @@ func (D *D52Acc) secD90(sp *d90Spec) *D43Section {
 	}
 	led := mapOf(S["ledger"])
 	switch {
+	case sp.NoLedger && src != "records":
 	case led != nil:
 		l += sep + "ledger: wallets " + d90IC(led, "wallets") + ", events " + d90IC(led, "events") + ", GOOD wallets " + d90IC(led, "good")
 		if _, ok := led["pending"]; ok {
@@ -733,6 +743,7 @@ func (D *D52Acc) secD90(sp *d90Spec) *D43Section {
 		pl = mapOf(S["preload"])
 	}
 	switch {
+	case sp.NoLedger:
 	case pl == nil:
 		if mode != "off" {
 			l += sep + "preload not read yet"
@@ -760,7 +771,16 @@ func (D *D52Acc) secD90(sp *d90Spec) *D43Section {
 	core := mapOf(S["core"])
 	na := d90Sorted(mapOf(S["not_armed"]))
 	l = "  windows opened " + d90IC(S, "windows") + " (open " + d90IC(S, "open") + ", waiting " + d90IC(S, "waiting") + ", armed after waiting " + d90IC(S, "armed_after_waiting") + ")"
-	if core != nil {
+	if sp.NoLedger {
+		l = "  windows (runs of ON slots) " + d90IC(S, "windows") + " (open " + d90IC(S, "open") + ")"
+		if core != nil {
+			l += sep + "ON slots " + d90IC(core, "on") + ", used " + d90IC(core, "used") + " on " + d90IC(core, "tokens") + " tokens, over the slot cap " + d90IC(core, "full") +
+				sep + "slots without a usable list / tap " + d90IC(core, "list_open_slots")
+			if n, _ := d90I(core, "list_open_slots"); n > 0 && n*20 > func() int64 { x, _ := d90I(core, "slots"); return x }() {
+				s.Tones[len(s.Lines)] = "warn"
+			}
+		}
+	} else if core != nil {
 		l += sep + "tokens " + d90IC(core, "tokens") + ", dumps seen " + d90IC(core, "events") + ", states " + d90IC(core, "states") + " (ON " + d90IC(core, "on") + "), candidates " +
 			d90IC(core, "cands")
 	}
@@ -778,7 +798,7 @@ func (D *D52Acc) secD90(sp *d90Spec) *D43Section {
 	if len(en) > 0 {
 		l += ": " + d90SortedS(en, nil)
 	}
-	if A.ended > 0 {
+	if A.ended > 0 && !sp.NoLedger {
 		l += sep + "ended windows with a dump >= the limit: " + IC(A.endedDump) + " of " + IC(A.ended) + " (" + d68PctF(float64(A.endedDump), float64(A.ended)) + ")"
 	}
 	s.Lines = append(s.Lines, l)
@@ -796,7 +816,9 @@ func (D *D52Acc) secD90(sp *d90Spec) *D43Section {
 		}
 		l += sep + "by PKT day: " + strings.Join(ds, " | ")
 	}
-	s.Lines = append(s.Lines, l)
+	if !sp.NoLedger {
+		s.Lines = append(s.Lines, l)
+	}
 	var paJ any
 	switch pa := A.pa; {
 	case pa == nil:
