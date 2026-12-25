@@ -1,0 +1,330 @@
+{
+ "name": "beat1-free",
+ "note": "26 Dec, famcheck/plan stage 1 fallback: as beat1 WITHOUT the BAM cell (BAM as today). Harmonic 13 tries with Jito tips 0..2.5 M, Jito 13 tries, both at price 1,000: no dearer failed tries than today. NOT approved for live",
+ "arms": {
+  "t2": {
+   "harmonic": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "jito_tip": [
+     {
+      "lamports": 0,
+      "tries": 1
+     },
+     {
+      "lamports": 20000,
+      "tries": 2
+     },
+     {
+      "lamports": 110000,
+      "tries": 2
+     },
+     {
+      "lamports": 250000,
+      "tries": 2
+     },
+     {
+      "lamports": 500000,
+      "tries": 2
+     },
+     {
+      "lamports": 1000000,
+      "tries": 2
+     },
+     {
+      "lamports": 2500000,
+      "tries": 2
+     }
+    ],
+    "floors": 6,
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "ra": {
+   "harmonic": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "jito_tip": [
+     {
+      "lamports": 0,
+      "tries": 1
+     },
+     {
+      "lamports": 20000,
+      "tries": 2
+     },
+     {
+      "lamports": 110000,
+      "tries": 2
+     },
+     {
+      "lamports": 250000,
+      "tries": 2
+     },
+     {
+      "lamports": 500000,
+      "tries": 2
+     },
+     {
+      "lamports": 1000000,
+      "tries": 2
+     },
+     {
+      "lamports": 2500000,
+      "tries": 2
+     }
+    ],
+    "floors": 6,
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "sr1": {
+   "harmonic": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "jito_tip": [
+     {
+      "lamports": 0,
+      "tries": 1
+     },
+     {
+      "lamports": 20000,
+      "tries": 2
+     },
+     {
+      "lamports": 110000,
+      "tries": 2
+     },
+     {
+      "lamports": 250000,
+      "tries": 2
+     },
+     {
+      "lamports": 500000,
+      "tries": 2
+     },
+     {
+      "lamports": 1000000,
+      "tries": 2
+     },
+     {
+      "lamports": 2500000,
+      "tries": 2
+     }
+    ],
+    "floors": 6,
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "rec1": {
+   "harmonic": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "jito_tip": [
+     {
+      "lamports": 0,
+      "tries": 1
+     },
+     {
+      "lamports": 20000,
+      "tries": 2
+     },
+     {
+      "lamports": 110000,
+      "tries": 2
+     },
+     {
+      "lamports": 250000,
+      "tries": 2
+     },
+     {
+      "lamports": 500000,
+      "tries": 2
+     },
+     {
+      "lamports": 1000000,
+      "tries": 2
+     },
+     {
+      "lamports": 2500000,
+      "tries": 2
+     }
+    ],
+    "floors": 6,
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 13,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 13
+     }
+    ],
+    "lanes": [
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "flashblock-ps"
+    ]
+   }
+  }
+ }
+}

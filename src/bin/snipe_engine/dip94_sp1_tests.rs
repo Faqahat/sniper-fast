@@ -955,3 +955,7 @@ fn dip94_sp1_plan_files() {
     assert_eq!((c(&l, 0).tries, c(&l, 0).lanes, step(&l, "ra", 0), l.arm("ra").unwrap().cell(1).is_none()), (None, None, vec![(50_000, 10), (420_000, 4)], true));
     assert_eq!((c(&n, 1).tries, step(&n, "ra", 1), good(&n, 1), good(&n, 2), good(&n, 0)), (None, vec![], (12, 13), (12, 13), (1, 12)));
 }
+
+// dip104: the stage-1 plan files of sniper-famcheck-1226 through this code (a child module: it builds the sender thread with all of r148's route classes)
+#[path = "dip104_plantest_tests.rs"]
+mod dip104_plantest_tests;
