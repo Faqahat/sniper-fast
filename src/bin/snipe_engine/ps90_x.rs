@@ -42,9 +42,12 @@ pub const BN1: usize = 0;
 pub const SR1: usize = 1;
 /// dip92 RECON (ps92_rec1.rs)
 pub const REC1: usize = 2;
-pub const KINDS: [&str; 3] = ["bn1", "sr1", "rec1"];
-pub const NAMES: [&str; 3] = ["BOUNCER", "SEER", "RECON"];
-pub const TAGS: [&str; 3] = [" [bn1]", " [sr1]", " [rec1]"];
+/// dip102 SELLER (ps101_sl1live.rs): its window waits with the others' on the re-arm path (position, exit, records, counts), its TRIES are its own
+/// sender function's: no line of the shared one runs for it
+pub const SL1: usize = 3;
+pub const KINDS: [&str; 4] = ["bn1", "sr1", "rec1", "sl1"];
+pub const NAMES: [&str; 4] = ["BOUNCER", "SEER", "RECON", "SELLER"];
+pub const TAGS: [&str; 4] = [" [bn1]", " [sr1]", " [rec1]", " [sl1]"];
 /// ended live windows kept (a late fill, the position's records)
 const KEEP_ENDED: usize = 4096;
 
@@ -81,6 +84,9 @@ impl XKeys {
     }
     /// dip92 RECON's own defaults (`cap` = how long its live window stays with the sender behind its last ON slot)
     pub fn rec1() -> XKeys { XKeys { size: 490_000_000, rg_run: false, max_fills: 80, fee_cap: 600_000_000, loss_cap: 500_000_000, ..XKeys::defaults(3) } }
+    /// dip102 SELLER's (set from its own "sl1_*" keys): one window, no gate of the others, its slot timer is only the last resort behind its own exit;
+    /// no exit by the clock on the wall (`exit_ms`: longer than its 25 slots)
+    pub fn sl1() -> XKeys { XKeys { limit: 0.08, k: Some(8), max_windows: 1, cooldown: 0, exit_slots: Some(26), exit_ms: Some(60_000), rg_run: false, max_fills: 60, fee_cap: 300_000_000, loss_cap: 500_000_000, ..XKeys::defaults(1) } }
     pub fn put(&self, pre: &str, j: &mut serde_json::Value) {
         let k = |s: &str| format!("{pre}_{s}");
         j[k("cap")] = self.cap.into(); j[k("limit")] = self.limit.into(); j[k("size")] = (self.size as f64 / 1e9).into(); j[k("k")] = self.k.into(); j[k("max_windows")] = self.max_windows.into();
@@ -157,11 +163,11 @@ impl XArm {
     }
 }
 pub struct X90 {
-    pub arms: [XArm; 3],
+    pub arms: [XArm; 4],
     /// a live state-arm window was armed in this run (the hooks' gate)
     pub any: bool,
 }
-impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }], any: false } } }
+impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }], any: false } } }
 
 /// what keeps a window from arming: (the reason, the state keeps waiting = one of the deferral rules, a detail for the record)
 pub type NoArm = (&'static str, bool, Option<&'static str>);
@@ -172,7 +178,7 @@ impl PsLive {
     #[inline]
     pub(super) fn x90_arm_of(&self, w: u64) -> Option<usize> {
         if !self.x90.any { return None; }
-        (0..3).find(|a| self.x90.arms[*a].live.contains_key(&w))
+        (0..KINDS.len()).find(|a| self.x90.arms[*a].live.contains_key(&w))
     }
     /// the tail of a FILL / EXIT / CLOSED / REALIZED line of a re-arm-path window
     #[inline]
@@ -202,10 +208,15 @@ impl PsLive {
         if self.rearm_halted() { return Err(("stopped", false, None)); }
         if self.paused47_peek() { return Err(("pause_window", false, None)); }
         if breaker_paused(&self.sh) { return Err(("breaker", false, None)); }
+        // dip102: SELLER's window never stands in another state arm's way: it gives the coin up (only where that arm goes live now)
+        if live && a != SL1 { if let Some(&id) = self.armed.get(mint) { if self.x90_arm_of(id) == Some(SL1) { self.disarm(id, "superseded"); } } }
         // one window per token in the engine
-        if let Some(&id) = self.armed.get(mint) { return Err(("overlap_armed", false, Some(self.x90_kind_name(id)))); }
+        // (dip102: a gate that only logs passes over SELLER's: it would have given the coin up)
+        if let Some(&id) = self.armed.get(mint) { if live || self.x90_arm_of(id) != Some(SL1) { return Err(("overlap_armed", false, Some(self.x90_kind_name(id)))); } }
         // the RA deferral rules (never two fills on a token): the state keeps waiting
         if let Some(b) = self.rearm_block(mint) {
+            // dip102: held by a SELLER position: SELLER gives the coin up (its key "sl1_yield")
+            if live && a != SL1 { self.sl1_lv_wanted(mint); }
             return Err((match b { "ata_open" => "blocked_ata_open", "inflight" => "blocked_inflight", _ => "blocked_position" }, true, Some(b)));
         }
         if reactive_open(mint) { return Err(("blocked_reactive", true, None)); }
@@ -288,6 +299,8 @@ impl PsLive {
         let a = self.x90_arm_of(id)?;
         // dip93: the sender refuses this window by name from here on (before the registry forgets it: ps93_both.rs)
         self.sh.f47.both.ended_put(id);
+        // dip102: SELLER's own sender function too: its tries stop here
+        if a == SL1 { self.sh.f47.sl1.close(id); }
         del(id);
         let x = &mut self.x90.arms[a];
         let l = x.live.get_mut(&id)?;
@@ -321,6 +334,7 @@ impl PsLive {
         let Some(a) = self.x90_arm_of(w) else { return false };
         let n = &mut self.x90.arms[a].n;
         n.lands += 1; n.failed += 1; n.fee_failed += fee;
+        if a == SL1 { self.sl1_lv_failed(fee); }
         self.x90_budget(a);
         true
     }
@@ -332,6 +346,7 @@ impl PsLive {
         let l = x.live.get(&w)?;
         let mut j = l.tag.clone();
         j["cw"] = l.cw.into(); j["arm_slot"] = l.arm_slot.into(); j["name"] = NAMES[a].into();
+        if a == SL1 { self.sl1_lv_fill(w); }
         Some((a, j))
     }
     pub(super) fn x90_exit_note(&mut self, w: u64, why: &'static str) { if let Some(a) = self.x90_arm_of(w) { *self.x90.arms[a].n.exits.entry(why).or_default() += 1; } }
@@ -360,18 +375,20 @@ impl PsLive {
     /// tick: the realized results; -> true when one arrived
     pub(super) fn x90_drain(&mut self, a: usize) -> bool {
         let mut any = false;
-        while let Ok((w, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; if a == SR1 { self.b93_realized(w, pnl); } }
+        while let Ok((w, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; if a == SR1 { self.b93_realized(w, pnl); } if a == SL1 { self.sl1_lv_result(w, pnl); } }
         if any { self.x90_budget(a); }
         any
     }
     /// THE BUDGETS (live only): fills / failed-try fees / realized loss of the run -> back to LOG, held
     pub(super) fn x90_budget(&mut self, a: usize) {
+        // dip102: SELLER's caps hold across a restart of the engine: its own count (ps101_sl1live.rs)
+        if a == SL1 { return self.sl1_lv_caps(); }
         let x = &self.x90.arms[a];
         if x.mode != M3::Live { return; }
         let (n, k, kd) = (&x.n, &x.k, KINDS[a]);
-        let hit: Option<(&'static str, String)> = if n.fills >= k.max_fills { Some((["bn1_max_fills", "sr1_max_fills", "rec1_max_fills"][a], format!("{} fills >= {}", n.fills, k.max_fills))) }
-            else if n.fee_failed >= k.fee_cap { Some((["bn1_fee_cap", "sr1_fee_cap", "rec1_fee_cap"][a], format!("failed-try fees {:.4} >= {:.4} SOL", n.fee_failed as f64 / 1e9, k.fee_cap as f64 / 1e9))) }
-            else if -n.realized >= k.loss_cap as i64 { Some((["bn1_loss_cap", "sr1_loss_cap", "rec1_loss_cap"][a], format!("realized {:+.4} SOL <= -{:.4}", n.realized as f64 / 1e9, k.loss_cap as f64 / 1e9))) }
+        let hit: Option<(&'static str, String)> = if n.fills >= k.max_fills { Some((["bn1_max_fills", "sr1_max_fills", "rec1_max_fills", "sl1_max_fills"][a], format!("{} fills >= {}", n.fills, k.max_fills))) }
+            else if n.fee_failed >= k.fee_cap { Some((["bn1_fee_cap", "sr1_fee_cap", "rec1_fee_cap", "sl1_fee_cap"][a], format!("failed-try fees {:.4} >= {:.4} SOL", n.fee_failed as f64 / 1e9, k.fee_cap as f64 / 1e9))) }
+            else if -n.realized >= k.loss_cap as i64 { Some((["bn1_loss_cap", "sr1_loss_cap", "rec1_loss_cap", "sl1_loss_cap"][a], format!("realized {:+.4} SOL <= -{:.4}", n.realized as f64 / 1e9, k.loss_cap as f64 / 1e9))) }
             else { None };
         let Some((why, what)) = hit else { return };
         let fills = n.fills;
@@ -383,6 +400,6 @@ impl PsLive {
         self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip90": {kd: "log"}, "was": {"dip90": {kd: "live"}}, "budget": why, "t": t}));
         self.line(format!("  {} BUDGET REACHED ({why}: {what}): back to LOG (open positions still exit); write \"{kd}\": \"log\", then \"live\" to resume", NAMES[a]));
         self.alert(arbx::alerts::Level::Warning, "dip_x90_budget", why, "⏸️", &format!("{} back to LOG: a budget was reached", NAMES[a]), arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what));
-        self.x90_end_live(a, ["bn1_budget", "sr1_budget", "rec1_budget"][a]);
+        self.x90_end_live(a, ["bn1_budget", "sr1_budget", "rec1_budget", "sl1_budget"][a]);
     }
 }

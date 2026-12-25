@@ -1,7 +1,8 @@
 // =====================================================================================================================
 // dip100 SELLER ("sl1", 25 Dec 2026): buys right behind the sale of a named large holder. Two frozen models say, at the end of slot s-2, which
 // holder of a young coin sells in slot s and what a buy behind him is worth; where BOTH arm the same coin and slot the tries of slot s would wait
-// on chain (our guard) until his bag is down. THIS STAGE SCORES AND LOGS ONLY: it signs nothing and sends nothing ("live" is refused).
+// on chain (our guard) until his bag is down. This file scores and logs: it signs nothing and sends nothing. THE SENDING PART is ps101_sl1live.rs
+// (dip102; "live" is refused there in every run that sends: it runs in a dry run and in the tests only).
 // The pure core (all of it runs in the tape tool too, src/bin/sl1_replay.rs): src/seller.rs (agent YOUNG's 143 inputs, wallets' records),
 // src/seller_n89.rs (agent N89's 43 inputs, records, clock), src/seller_both.rs (the agreement, the paper), src/seller_paper.rs, src/seller_model.rs.
 // Design and evidence: ~/sniper-handoff/dip100 (DESIGN.md, BUILD_SELLER.md).
@@ -16,13 +17,17 @@
 // FAIL CLOSED  nothing is scored without YOUNG's model and start file (both by their check sums, the file not older than sl1_max_age_h at the start);
 // without N89's nothing agrees, so nothing counts. A coin whose create this run did not see is never scored. No real balance of the holder = no try.
 //
-// KEYS (the ledger control file; no "sl1" key = the engine without it, byte for byte): "sl1" off | log | live (REFUSED in this build) ·
+// KEYS (the ledger control file; no "sl1" key = the engine without it, byte for byte): "sl1" off | log | live (REFUSED in a run that sends) ·
 // sl1_model /root/dip/sl1_young.sl1m · sl1_state /root/dip/sl1_young.sl1s · sl1_model2 /root/dip/sl1_n89.sl1m · sl1_state2 /root/dip/sl1_n89.sl1n
 // (both models' sha256 are fixed in the code) · sl1_max_age_h 24 · sl1_save (a path prefix: the wallets' records are written there every
 // sl1_save_min 30 minutes and at the end; absent = never) · sl1_rule both | young · sl1_thr 0.000189 · sl1_thr2 0.000156 (SOL a coin-slot) ·
 // sl1_size 0.25 · sl1_limit 0.08 (price under the end of s-2) · sl1_b_share 0.501 (B = this part of his balance) · sl1_k 8 (tries a slot) ·
 // sl1_try_fee 0.0000105 (SOL a failed try) · sl1_cost 0.0021 (SOL a round trip) · sl1_place 40 · sl1_max_open 2 · sl1_grace_ms 10 · sl1_grace2_ms 25 ·
 // sl1_ours [more wallets of ours] · sl1_log_one true (false: no records for a coin-slot only one model arms)
+// of the sending part (they do nothing at off and at log): sl1_start_ms 160 (the first try of slot s leaves this long after our clock entered s-1) ·
+// sl1_gap_ms 0 (0: a slot / sl1_k) · sl1_quiet 2 · sl1_cap 25 · sl1_max_fills 60 · sl1_fee_cap 0.30 · sl1_loss_cap 0.50 · sl1_cu_price 0 (0: the run's) ·
+// sl1_ra_look skip | try (a coin-slot in which RA looks at the coin) · sl1_yield ra | own (sold at once when RA or BOTH waits for the coin) ·
+// sl1_inflight wait | free (BOTH waits for a SELLER try that is still out, at most to the end of its slot, or does not)
 // RECORDS: sl1_file (a file loaded / refused / written), sl1_arm (a coin-slot a model arms), sl1_would_fill (26 slots later: a buy there would have
 // filled, by the study's rule and by the chain's), sl1_status + "SL1 status:" each minute; the field "sl1" on T2 / RA / BOTH arm records; run_end
 // "dip100_seller"; the filter state part "dip100_seller".
@@ -35,6 +40,7 @@ use arbx::seller::{self as sl, Core, Named, T1};
 use arbx::seller_both::{self as sb, Arm, Both, Would};
 use arbx::seller_model::{Model, SHA256, SHA256_N89};
 use arbx::{seller_n89 as sn, seller_paper as sp, seller_pre};
+use super::ps101_sl1live::{LKeys, Lv, LKEYS};
 use std::collections::BTreeMap;
 
 pub const K_MODE: &str = "sl1";
@@ -55,22 +61,25 @@ const SLOT_H: f64 = 0.216 / 3600.0;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys {
     pub model: String, pub state: String, pub model2: String, pub state2: String, pub age_h: f64, pub save: Option<String>, pub save_min: u64, pub grace_ms: u64, pub grace2_ms: u64, pub ours: Vec<Pk>, pub log_one: bool,
-    pub b: sb::Keys,
+    pub b: sb::Keys, /// dip102: the sending part's
+    pub l: LKeys,
 }
 impl Default for Keys {
     fn default() -> Keys {
         Keys { model: "/root/dip/sl1_young.sl1m".into(), state: "/root/dip/sl1_young.sl1s".into(), model2: "/root/dip/sl1_n89.sl1m".into(), state2: "/root/dip/sl1_n89.sl1n".into(), age_h: 24.0, save: None, save_min: 30,
-            grace_ms: 10, grace2_ms: 25, ours: Vec::new(), log_one: true, b: sb::Keys::default() }
+            grace_ms: 10, grace2_ms: 25, ours: Vec::new(), log_one: true, b: sb::Keys::default(), l: LKeys::default() }
     }
 }
 impl Keys {
     /// every key's value in force
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         let b = &self.b;
-        vec![("sl1_model", self.model.clone().into()), ("sl1_state", self.state.clone().into()), ("sl1_model2", self.model2.clone().into()), ("sl1_state2", self.state2.clone().into()), ("sl1_max_age_h", self.age_h.into()), ("sl1_save", self.save.clone().into()),
+        let mut v: Vec<(&'static str, serde_json::Value)> = vec![("sl1_model", self.model.clone().into()), ("sl1_state", self.state.clone().into()), ("sl1_model2", self.model2.clone().into()), ("sl1_state2", self.state2.clone().into()), ("sl1_max_age_h", self.age_h.into()), ("sl1_save", self.save.clone().into()),
             ("sl1_save_min", self.save_min.into()), ("sl1_rule", if b.both { "both" } else { "young" }.into()), ("sl1_thr", b.thr_y.into()), ("sl1_thr2", b.thr_n.into()), ("sl1_size", b.size.into()), ("sl1_limit", b.drop.into()), ("sl1_b_share", b.b_share.into()),
             ("sl1_k", b.tries.into()), ("sl1_try_fee", b.try_fee.into()), ("sl1_cost", b.cost.into()), ("sl1_place", b.place.into()), ("sl1_max_open", b.max_open.into()), ("sl1_grace_ms", self.grace_ms.into()), ("sl1_grace2_ms", self.grace2_ms.into()),
-            ("sl1_ours", serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())), (KEY_ONE, self.log_one.into())]
+            ("sl1_ours", serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())), (KEY_ONE, self.log_one.into())];
+        v.extend(self.l.state());
+        v
     }
 }
 fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}")) }
@@ -105,7 +114,7 @@ fn set_key(k: &mut Keys, key: &str, x: &serde_json::Value, cap: u64) -> Result<(
             k.ours = x.as_array().filter(|a| a.len() <= 32).ok_or(W)?.iter().map(|s| s.as_str().and_then(|s| bs58::decode(s.trim()).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok()).ok_or_else(|| W.to_string())).collect::<Result<_, _>>()?
         }
         KEY_ONE => k.log_one = x.as_bool().ok_or("true | false")?,
-        _ => return Err("unknown sl1 key".into()),
+        _ => return k.l.set(key, x),
     }
     Ok(())
 }
@@ -120,14 +129,14 @@ pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, Str
     let mut k = Keys::default();
     if k.b.size * 1e9 > cap as f64 { k.b.size = cap as f64 / 1e9; }
     let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS.into_iter().chain([KEY_ONE]) {
+    for key in KEYS.into_iter().chain([KEY_ONE]).chain(LKEYS) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x, cap) {
             errs.push((key.to_string(), format!("\"{key}\": {x} ({w})")));
             if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v, cap); }
         }
     }
-    for key in o.keys() { if key.starts_with("sl1") && key != K_MODE && key != KEY_ONE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl1 key"))); } }
+    for key in o.keys() { if key.starts_with("sl1") && key != K_MODE && key != KEY_ONE && !KEYS.contains(&key.as_str()) && !LKEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl1 key"))); } }
     let any = o.keys().any(|k| k.starts_with("sl1"));
     Ok(Ctl { mode, k, errs, any })
 }
@@ -142,9 +151,15 @@ pub enum SIn { Tx(STx), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_j
 /// a coin's newest scores, for the T2 / RA / BOTH arm records
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sc { pub slot: u32, pub y: f64, pub n: f64, pub ya: bool, pub na: bool, pub hy: Option<Pk>, pub hn: Option<Pk>, pub bag: f64 }
+/// dip102: a coin-slot both models arm, for the sending part (only while it asked for them: `Sh::want`)
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick { pub mint: Pk, pub slot: u64, pub holder: Pk, pub acct: Pk, pub bal: u64, /// the curve's SOL at the end of s-2 (lamports)
+    pub v: f64, pub ev: (f64, f64), /// when slot s-1 began on our clock
+    pub t_slot: u64 }
 #[derive(Default)]
 pub struct Sh { pub tap_drop: AtomicU64, pub tab: Mutex<FxHashMap<Pk, Vec<Sc>>>, /// the last slot closed
-    pub closed: AtomicU64 }
+    pub closed: AtomicU64, /// dip102: the sending part wants the picks; they wait here for the main loop
+    pub want: AtomicBool, pub picks: Mutex<Vec<Pick>>, pub n_picks: std::sync::atomic::AtomicUsize }
 
 #[derive(Clone, Debug, Default)]
 pub struct Cnt { pub tx: u64, pub trades: u64, pub creates: u64, pub tries: u64, pub tries_twice: u64, pub tries_other: u64, pub tries_many: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub early_tries: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64 }
@@ -156,14 +171,15 @@ fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
 pub struct Ker {
     pub b: Option<Both>, pub k: Keys, user: Pk, out: crossbeam_channel::Sender<Out>, pub sh: Arc<Sh>, files_at: u64, errs: BTreeMap<&'static str, String>, state_slot: (u32, u32), y_sum: Option<(usize, usize)>, n_sum: Option<(usize, usize)>,
     /// the newest slot a trade / a try has shown, when each slot was first shown
-    seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, closed: u32, pub clock: u32, drops: u64,
+    seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, closed: u32, pub clock: u32, drops: u64, /// when our clock came to its slot
+    t_clock: u64,
     /// coins whose create this run saw (first 8 bytes), the txs already counted per slot
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>,
     pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, arms: Vec<Arm>, done: Vec<Would>,
 }
 impl Ker {
     pub fn new(k: Keys, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh>) -> Ker {
-        let mut s = Ker { b: None, k, user, out, sh, files_at: 0, errs: BTreeMap::new(), state_slot: (0, 0), y_sum: None, n_sum: None, seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, born: FxHashMap::default(),
+        let mut s = Ker { b: None, k, user, out, sh, files_at: 0, errs: BTreeMap::new(), state_slot: (0, 0), y_sum: None, n_sum: None, seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0, born: FxHashMap::default(),
             txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(), last_status: 0, last_save: 0,
             arms: Vec::new(), done: Vec::new() };
         s.ours = s.own().iter().map(sl::id8).collect();
@@ -272,7 +288,8 @@ impl Ker {
 
     /// the clock: every slot that is over is scored
     pub fn tick(&mut self, now: u64, clock: u64) {
-        self.clock = self.clock.max(clock.min(u32::MAX as u64) as u32);
+        let c = clock.min(u32::MAX as u64) as u32;
+        if c > self.clock { self.clock = c; self.t_clock = now; }
         self.files(now);
         if self.closed != 0 {
             loop {
@@ -297,6 +314,7 @@ impl Ker {
         let Some(b) = self.b.as_mut() else { return };
         let t0 = Instant::now();
         b.close(t, self.clock, &mut self.arms, &mut self.done);
+        if self.sh.want.load(Ordering::Acquire) { self.picks(t, now); }
         // the newest scores for the main loop's records: it only ever try_locks
         {
             let mut g = self.sh.tab.lock().unwrap_or_else(|e| e.into_inner());
@@ -314,6 +332,22 @@ impl Ker {
         for a in arms.iter().filter(|a| a.agree() || (self.k.log_one && (a.ya || a.na))) { let j = self.arm_json(a); self.rec(j, now); }
         for w in done.iter().filter(|w| (w.arm.agree() || self.k.log_one) && (w.chain.f > 0.0 || w.study.f > 0.0)) { let j = self.would_json(w); self.rec(j, now); }
         self.arms = arms; self.done = done;
+    }
+    /// dip102: the coin-slots of landing slot t + 2 to the main loop (both models, in time, his balance known, the coin's stream whole)
+    fn picks(&mut self, t: u32, now: u64) {
+        // slot t + 1 began when our clock came to it, or when its first tx was seen if that was earlier
+        let c = if self.clock == t + 1 { self.t_clock } else { now };
+        let t_slot = self.t_seen.get(&(t + 1)).map_or(c, |x| c.min(*x));
+        let v: Vec<Pick> = self.arms.iter().filter(|a| a.agree() && !a.late).filter_map(|a| {
+            let (y, r) = (a.y.as_ref().filter(|y| !y.broken)?, a.real.filter(|r| r.1 > 0)?);
+            Some(Pick { mint: a.mint, slot: a.slot as u64, holder: y.holder_pk, acct: r.0, bal: r.1, v: y.v as f64, ev: (a.y_ev(), a.n_ev()), t_slot })
+        }).collect();
+        if v.is_empty() { return; }
+        let mut g = self.sh.picks.lock().unwrap_or_else(|e| e.into_inner());
+        // (a main loop that stands still: what is older than this slot is of no use any more)
+        g.retain(|p| p.slot + 1 > t as u64);
+        g.extend(v);
+        self.sh.n_picks.store(g.len(), Ordering::Release);
     }
     fn arm_json(&self, a: &Arm) -> serde_json::Value {
         let m = |x: &Option<Named>| x.as_ref().map(|x| serde_json::json!({"holder": b58(&x.holder_pk), "ev": r9(x.pv.p * x.pv.v), "p": r4(x.pv.p), "v": r9(x.pv.v), "bag": x.bag, "drop": r4(x.xd)}));
@@ -390,7 +424,8 @@ fn core_thread(mut k: Ker, q: crossbeam_channel::Receiver<SIn>, tries: crossbeam
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Sl1 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
-    pub used: bool, pub mode: M3, live_said: bool, pub k: Keys,
+    pub used: bool, pub mode: M3, pub k: Keys, /// dip102: the sending part
+    pub lv: Lv,
     /// the arm's queue: Some = it runs (on_exec's one branch)
     pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh>, h: Option<std::thread::JoinHandle<()>>, dead: bool, set_due: bool, pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring, pub rec_busy: u64,
     pub no_threads: bool,
@@ -398,7 +433,7 @@ pub struct Sl1 {
     pub parked: Option<(Ker, crossbeam_channel::Receiver<SIn>)>,
 }
 impl Default for Sl1 {
-    fn default() -> Sl1 { Sl1 { ctl: None, used: false, mode: M3::Off, live_said: false, k: Keys::default(), tap: None, sh: Arc::new(Sh::default()), h: None, dead: false, set_due: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), rec_busy: 0, no_threads: cfg!(test),
+    fn default() -> Sl1 { Sl1 { ctl: None, used: false, mode: M3::Off, k: Keys::default(), lv: Lv::default(), tap: None, sh: Arc::new(Sh::default()), h: None, dead: false, set_due: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), rec_busy: 0, no_threads: cfg!(test),
         #[cfg(test)]
         parked: None } }
 }
@@ -439,26 +474,23 @@ impl PsLive {
             self.sl1_out(false, serde_json::json!({"key": k, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip100: \"{k}\" REFUSED ({e}): the old value stays"));
         }
         let was = self.sl1_state();
-        let mut want = match c.mode { Kv::Absent => M3::Off, Kv::Val(m) => m, Kv::Bad => self.sl1.mode };
-        if want == M3::Live {
-            want = M3::Log;
-            // said once for as long as the file says "live", never silently ignored
-            if !std::mem::replace(&mut self.sl1.live_said, true) {
-                self.sl1_out(false, serde_json::json!({"key": K_MODE, "err": "this build scores and logs only: it has no sending part", "kept": "log", "path": path}),
-                    format!("  PRESEND LIVE LEDGER MODES dip100: \"{K_MODE}\" \"live\" REFUSED (this build scores and logs only: it has no sending part): log"));
-            }
-        } else { self.sl1.live_said = false; }
-        self.sl1.mode = want;
         let ch = self.sl1.k != c.k;
         self.sl1.k = c.k;
+        // dip102: "live" is the sending part's word (refused in every run that sends)
+        let (want, no) = self.sl1_lv_want(match c.mode { Kv::Absent => M3::Off, Kv::Val(m) => m, Kv::Bad => self.sl1.mode });
+        // said once for as long as the file says "live" and the reason is the same, never silently ignored
+        if let Some(e) = no { self.sl1_out(false, serde_json::json!({"key": K_MODE, "err": e, "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip100: \"{K_MODE}\" \"live\" REFUSED ({e}): log")); }
+        self.sl1.mode = want;
         if want == M3::Off { self.sl1_thread_stop(); } else if self.sl1.tap.is_none() { self.sl1_thread_start(); } else if ch { self.sl1.set_due = true; self.sl1_set(); }
+        // dip102: one branch until it is live once
+        if self.sl1.lv.run || want == M3::Live { self.sl1_lv_sync(); }
         let now_s = self.sl1_state();
         if now_s != was {
             self.sl1.ctl_changes += 1;
             let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
             for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
             let b = self.sl1.k.b;
-            let m = match self.sl1.mode { M3::Off => "SELLER OFF: nothing".to_string(), _ => format!("SELLER LOG: scores the largest holders of young coins for slot s at the end of s-2, counts coin-slots {}; would buy {} SOL behind his sale (his balance <= {:.1}%, price {:.0}% lower), {} tries a slot | paper only, nothing is sent",
+            let m = match self.sl1.mode { M3::Off => "SELLER OFF: nothing".to_string(), M3::Live => self.sl1_lv_meaning(), _ => format!("SELLER LOG: scores the largest holders of young coins for slot s at the end of s-2, counts coin-slots {}; would buy {} SOL behind his sale (his balance <= {:.1}%, price {:.0}% lower), {} tries a slot | paper only, nothing is sent",
                 if b.both { "both models arm" } else { "YOUNG's model arms" }, b.size, b.b_share * 100.0, b.drop * 100.0, b.tries) };
             self.sl1_out(true, serde_json::json!({"dip100": ch, "was": {"dip100": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip100: {} ({path}) | {m}", txt.join(", ")));
         }
@@ -518,9 +550,12 @@ impl PsLive {
     pub(super) fn sl1_tick(&mut self) {
         self.sl1_ctl_check(false);
         self.sl1_set();
+        if self.sl1.lv.run { self.sl1_lv_tick(); }
         if !self.sl1.dead && self.sl1.h.as_ref().is_some_and(|h| h.is_finished()) {
             self.sl1.dead = true; self.sl1.tap = None; self.sl1.h = None;
             arbx::feeds::try_tap_set(false);
+            // dip102: no picks any more; what is open ends
+            if self.sl1.lv.run { self.x90_end_live(super::ps90_x::SL1, "thread died"); }
             self.rec(serde_json::json!({"ev": "sl1_file", "ok": false, "what": "thread died", "t": now_ns()}));
             self.line("  SL1: its thread DIED: the SELLER arm is off for this run (nothing else is touched)".into());
         }
@@ -539,6 +574,7 @@ impl PsLive {
         arbx::feeds::try_tap_set(false);
         let p = self.sl1.us_tap.pct();
         j["mode"] = self.sl1.mode.s().into(); j["dead"] = self.sl1.dead.into(); j["ctl_changes"] = self.sl1.ctl_changes.into(); j["ctl_errors"] = self.sl1.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["rec_busy"] = self.sl1.rec_busy.into(); j["keys"] = self.sl1_state();
+        if self.sl1.lv.run { j["live"] = self.sl1_lv_json(); }
         Some(j)
     }
 }

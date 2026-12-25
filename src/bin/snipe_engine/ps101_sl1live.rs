@@ -1,0 +1,524 @@
+// =====================================================================================================================
+// dip102 SELLER ("sl1"), THE SENDING PART: the tries of a coin-slot both models arm, the position's exit, the caps. "sl1": "live" IS REFUSED in every
+// run that sends (`RELEASED` below): this build makes SELLER tries in a dry run and in the tests only.
+// The scores, the pick and the log: ps100_sl1.rs. The pure pieces (caps file, quiet exit, a coin-slot's tries): src/seller_live.rs.
+//
+// A PICK (both models, the same coin, landing slot s; decided on the arm's own thread at the end of s-2, our clock is in s-1) reaches the main loop at
+// the END of on_exec, behind every decision of T2 / RA / BOTH on that tx (`sl1_lv_exec`). There it becomes tries, or a skip with its reason:
+//   ONE COIN AT A TIME   a window, a position or a try on another coin that can still land: nothing
+//   T2 / RA / BOTH FIRST any window on the coin, a position on it, our token account of it still open: nothing (the state arms' own gate, x90_gate). RA
+//                        looks at the coin in slot s (its own list of dumps: exact) or waits for it: nothing ("sl1_ra_look": skip). One of them
+//                        arms: SELLER's window ends at that moment ("superseded") and the sender sends nothing more of it. T2 and RA never wait for its
+//                        tries; BOTH waits for one that is still out, to the end of that slot at most ("sl1_inflight": "free": it does not either)
+//   HIS BALANCE          B = sl1_b_share of what his token account really held at the end of s-2; not known, several accounts, 0 = no try. His sale
+//                        already seen (his balance now <= B) = no try
+//   THE LISTS, THE CAPS  he or a holder on the blocklist; the pause window, the breaker, the kill switch; the caps below
+// A TRY (`send_try`, this file's own function: the shared sender function runs no line for it) = guard, buy account, buy, as every try; THE GUARD IS OURS
+// with three conditions only: the last valid slot = s, HIS token account holds at most B. Before it is signed the built transaction is compared with
+// that guard byte for byte: another one, or none = not sent ("sl1_no_check"). The limit is fixed: sl1_limit under the price at the end of s-2.
+// WHEN     try i of slot s leaves sl1_start_ms + i x sl1_gap_ms behind the moment our clock entered s-1; none after s is over; none once his sale was seen.
+// LANES    the run's routes, or the send plan's (arm "sl1"); only with room above the reserve in the lane's and the global bucket: never the token T2 /
+//          RA / BOTH would take next. One try is built a pass, after every other arm's
+// THE EXIT sold when sl1_quiet (2) whole slots passed without a buy of somebody else behind ours, sl1_cap (25) slots after our buy at the latest. No take
+//          profit, no stop loss, no ms timer. Sent through the engine's own sell (`exit`): the sell path is not touched.
+//          "sl1_yield": "ra" (the default): also sold as soon as RA waits for the coin or BOTH asks for it
+// THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached = back to log. They are
+//          kept in <journal>.sl1caps: a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+// RECORDS  presend_live_arm (kind "sl1"), sl1_slot (each coin-slot given to the sender), sl1_skip, presend_attempt / _fill / _exit / _realized of kind
+//          "sl1", sl1_budget, sl1_live_status each minute; run_end dip100_seller.live
+// =====================================================================================================================
+use super::ps100_sl1::{K_MODE, Pick};
+use super::ps55_mh1::M3;
+use super::ps90_x::{self as x90, XKeys, SL1};
+use super::*;
+use arbx::feeds::clock::now_ns;
+use arbx::seller_live::{CapKeys, Caps, Quiet, Shot, Shots};
+use std::collections::BTreeMap;
+use std::sync::atomic::AtomicUsize;
+use std::sync::RwLock;
+
+/// THE LOCK: false = "sl1": "live" is refused in a run that sends. Only the owner's word changes it
+pub const RELEASED: bool = false;
+
+// ---------------------------------------------------------------------------------------------------------------- the keys
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LKeys { pub start_ms: u64, /// 0: a slot / the tries
+    pub gap_ms: u64, pub quiet: u64, pub cap: u64, pub fills: u64, pub fees: u64, pub loss: u64, /// 0: the run's
+    pub cu_price: u64, /// a coin-slot in which RA looks at the coin: false = no try
+    pub ra_try: bool, /// true: sold as soon as RA waits for the coin
+    pub yield_ra: bool, /// true: RA / BOTH do not wait for a SELLER window's tries that are still out
+    pub free: bool }
+impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false } } }
+pub const LKEYS: [&str; 11] = ["sl1_start_ms", "sl1_gap_ms", "sl1_quiet", "sl1_cap", "sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_cu_price", "sl1_ra_look", "sl1_yield", "sl1_inflight"];
+impl LKeys {
+    pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
+        LKEYS.into_iter().zip([self.start_ms.into(), self.gap_ms.into(), self.quiet.into(), self.cap.into(), self.fills.into(), (self.fees as f64 / 1e9).into(), (self.loss as f64 / 1e9).into(), self.cu_price.into(),
+            if self.ra_try { "try" } else { "skip" }.into(), if self.yield_ra { "ra" } else { "own" }.into(), if self.free { "free" } else { "wait" }.into()]).collect()
+    }
+    /// one key (Err: refused, unchanged)
+    pub fn set(&mut self, key: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
+        let i = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}"));
+        let f = |lo: f64, hi: f64| x.as_f64().filter(|v| *v >= lo && *v <= hi).map(|v| (v * 1e9).round() as u64).ok_or_else(|| format!("a number {lo}..{hi}"));
+        match key {
+            "sl1_start_ms" => self.start_ms = i(0, 400)?, "sl1_gap_ms" => self.gap_ms = i(0, 200)?, "sl1_quiet" => self.quiet = i(1, 25)?, "sl1_cap" => self.cap = i(1, 60)?,
+            "sl1_max_fills" => self.fills = i(1, 60)?, "sl1_fee_cap" => self.fees = f(0.001, 0.30)?, "sl1_loss_cap" => self.loss = f(0.001, 0.50)?, "sl1_cu_price" => self.cu_price = i(0, 500_000)?,
+            "sl1_ra_look" => self.ra_try = match x.as_str() { Some("skip") => false, Some("try") => true, _ => return Err("skip | try".into()) },
+            "sl1_yield" => self.yield_ra = match x.as_str() { Some("own") => false, Some("ra") => true, _ => return Err("own | ra".into()) },
+            "sl1_inflight" => self.free = match x.as_str() { Some("wait") => false, Some("free") => true, _ => return Err("wait | free".into()) },
+            _ => return Err("unknown sl1 key".into()),
+        }
+        Ok(())
+    }
+    pub fn caps(&self) -> CapKeys { CapKeys { fills: self.fills, fees: self.fees, loss: self.loss } }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the sender's side
+/// a live window as the sender reads it: its coin-slots, the guard's program and allowlist
+pub struct Wn { pub shots: Shots, pub g: ps43_guard::G43, /// the last slot a try that went to a lane is good for (0: none did)
+    pub out: AtomicU64 }
+/// main loop <-> sender (in Sh47; one relaxed load per window per pass while SELLER has had no window)
+#[derive(Default)]
+pub struct ShS { wins: RwLock<FxHashMap<u64, Arc<Wn>>>, n: AtomicUsize, pub cu_price: AtomicU64, pub sent: AtomicU64, pub dry: AtomicU64, pub skips: Mutex<BTreeMap<&'static str, u64>> }
+/// ended windows kept closed (a window the sender still holds in its hands must be found here, and closed)
+const KEEP: usize = 64;
+impl ShS {
+    #[inline]
+    pub fn get(&self, id: u64) -> Option<Arc<Wn>> { if self.n.load(Ordering::Acquire) == 0 { return None; } self.wins.read().unwrap_or_else(|e| e.into_inner()).get(&id).cloned() }
+    /// BEFORE the window goes to the sender's list
+    pub fn put(&self, id: u64, w: Arc<Wn>) {
+        let mut g = self.wins.write().unwrap_or_else(|e| e.into_inner());
+        while g.len() >= KEEP { let o = *g.keys().min().unwrap(); g[&o].shots.close(); g.remove(&o); }
+        g.insert(id, w);
+        self.n.store(g.len(), Ordering::Release);
+    }
+    pub fn close(&self, id: u64) { if let Some(w) = self.wins.read().unwrap_or_else(|e| e.into_inner()).get(&id) { w.shots.close(); } }
+    pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap_or_else(|e| e.into_inner()).entry(why).or_default() += 1; }
+}
+/// a due try in SELLER's own queue
+pub struct Job { pub(super) w: SWin, pub x: Arc<Wn>, pub s: Shot }
+
+/// a try takes a lane only with room ABOVE the reserve (half the burst) in its lane's and the global bucket (KESTREL's rule)
+pub fn rate_ok(global: &send::TokenBucket, lane: &send::TokenBucket, now: u64) -> std::result::Result<(), &'static str> {
+    if !lane.peek_n(now, 1 + ps55_mh1::reserve(lane.burst())) { return Err("sl1_reserve_lane"); }
+    if !global.peek_n(now, 1 + ps55_mh1::reserve(global.burst())) { return Err("sl1_reserve_global"); }
+    Ok(())
+}
+/// the guard of a run: our program, the last valid slot and one balance condition; no floors
+pub fn guard(program: Pk, allowlist: Option<Pk>) -> ps43_guard::G43 {
+    ps43_guard::G43 { mode: ps43_guard::Mode::Deadline, program, n: 1, theta: 1.0, max_leavers: 0, min_pct: 0.0, ab: false, allowlist, max_age_ms: 600_000, curve_deep: None, floor_rearm: true }
+}
+/// THE HOLDER CHECK IS IN THE BUILT INSTRUCTIONS: the guard's place holds exactly our guard with this slot, his token account and B
+pub fn has_check(ixs: &[build::Ix], roles: &pl::Roles, g: &ps43_guard::G43, user: Pk, s: &Shot) -> bool {
+    if s.b == 0 || s.acct == [0u8; 32] { return false; }
+    let want = g.ix(user, s.slot, &ps43_guard::HSet::default(), 0, Some((s.acct, s.b)));
+    let m = |v: &[build::Meta]| v.iter().map(|a| (a.key, a.signer, a.writable)).collect::<Vec<_>>();
+    roles.guard.and_then(|i| ixs.get(i as usize)).is_some_and(|x| x.program == want.program && x.data == want.data && m(&x.accounts) == m(&want.accounts) && x.accounts.iter().any(|a| a.key == s.acct))
+        && roles.buy.is_some_and(|b| roles.guard.is_some_and(|g| g < b))
+}
+
+/// THE TRY'S INSTRUCTIONS: the guard (last valid slot = the coin-slot's, his token account holds at most B), the token account, the buy with the fixed
+/// smallest amount of tokens, the lane's tip; with a send plan its CU limit and tip. `cu`: (limit, price, the lane's tip)
+#[allow(clippy::too_many_arguments)]
+fn try_tx(user: Pk, enc: GuardEnc, w: &SWin, g: &ps43_guard::G43, s: &Shot, bh: [u8; 32], cu: (u32, u64, Option<(Pk, u64)>), p94: Option<&mut ps94_sp1::Tp>, tip96: Option<(Pk, u64)>, floors: u8) -> ps43_guard::GTry {
+    let (no96, memo96) = (std::cell::Cell::new(""), ps96_tip::Memo::default());
+    let now = arbx::fast::mono_ns();
+    ps96_tip::build(p94, usize::MAX, tip96, floors, &no96, |g| build::compile_v0(user, &g.ixs, bh, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap, tip96|
+        ps43_guard::try_ixs_k79(Some(g), w.id, true, false, &ps43_guard::HSet::default(), now, user, s.slot, bh, Some((s.acct, s.b)), cap, None, &[], &[], |d| guard_ix_enc(enc, d), |gix| {
+            let (mut ixs, roles) = ps96_tip::body(&memo96, tip96.is_some(), gix, |gix| {
+                let (mut ixs, roles) = att_ixs_fee(user, w, s.min_out, cu.0, cu.1, gix, cu.2);
+                speed16::add_ll(&mut ixs, speed16::loaded_limit());
+                (ixs, roles)
+            });
+            ps96_tip::put(&mut ixs, user, tip96, &no96);
+            (ixs, roles)
+        }))
+}
+
+/// SELLER's due tries of the pass, after every other arm's: ONE is built, the rest wait for the next pass (0.5 ms)
+#[allow(clippy::too_many_arguments)]
+pub(super) fn send_pass(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, q: &mut Vec<Job>, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
+                        bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) {
+    let mut plan = plan;
+    while !q.is_empty() {
+        let j = q.remove(0);
+        if send_try(sh, sc, global, out, atx, &j, plan.as_mut().map(|p| (&mut *p.0, &mut *p.1)), bits62g, body, req, warned) { break; }
+    }
+}
+
+/// ONE SELLER TRY. -> true once one was built (signed). Every reason not to send comes before a lane's token is taken or is counted by its name
+#[allow(clippy::too_many_arguments)]
+fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, j: &Job, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
+            bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) -> bool {
+    let (w, s, own) = (&j.w, &j.s, &sh.f47.sl1);
+    let t0 = arbx::fast::mono_ns();
+    let skip = |why: &'static str| own.skip(why);
+    let slot = sh.cur_slot();
+    if slot > s.slot { skip("sl1_slot_over"); return false; }
+    // the window ended, his sale was seen: asked again right here (it left the sender's list a moment ago). FIRST the mark, then the question: a main
+    // loop that closes the window and then reads the mark misses no try that can still land (`sl1_hi`)
+    j.x.out.fetch_max(s.slot, Ordering::SeqCst);
+    if let Some(why) = j.x.shots.alive(s.slot) { skip(why); return false; }
+    // the run's own gate, as every arm's try: the stop, a position open anywhere, the fee budget, the breaker, the feed, the balance
+    if let Some(why) = send_gate(sh, sc.cfg.one_position, w.spend) { skip(why); return false; }
+    if w.blk.is_some() && sh.bl_send_live.load(Ordering::Relaxed) { skip("blocklist_withheld"); return false; }
+    // the leader of the slot the try is FOR (it leaves in that slot or in the one before)
+    let (leader, client) = lat::leader_of(s.slot).unwrap_or_default();
+    if sc.cfg.b43.skip_client(&client) { skip("skip_client"); return false; }
+    let class = lat::class(&client);
+    let rkey = if sc.routes.contains_key(class) { class } else { "default" };
+    let off = sh.f47.lanes_off.load(Ordering::Acquire);
+    // the send plan's lanes for the arm "sl1", else the run's route
+    let (mut plan, lanes) = match plan { Some((a, b)) => (Some(a), Some(b)), None => (None, None) };
+    let r94 = plan.as_ref().zip(lanes.as_ref()).and_then(|(p, l)| p.lanes_of(w.id, s.slot).filter(|i| ps94_sp1::usable(l, *i, off)));
+    let (rs, bits) = match (r94, lanes) {
+        (Some(i), Some(l)) => { let x = &mut l[i]; (&mut x.0, &x.1[..]) }
+        _ => { let Some(rs) = sc.routes.get_mut(rkey) else { skip("no_route"); return false }; (rs, bits62g.get(rkey).map_or(&[][..], |v| v.as_slice())) }
+    };
+    if rs.is_empty() { skip("no_route"); return false; }
+    let act = if off == 0 { None } else { ps62g::active(off, bits) };
+    if act.as_ref().is_some_and(|a| a.is_empty()) { skip("lanes_off"); return false; }
+    let Some((bh, bh_age)) = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, t, _)| (h, t.elapsed())) else { skip("no_blockhash"); return false };
+    if bh_age > Duration::from_secs(20) { skip("blockhash_old"); return false; }
+    let (rn, rk0) = ps62g::plan(&act, rs.len(), w.n as usize + w.id as usize);
+    let at = |k: usize| ps62g::at(&act, k);
+    let ri0 = at(rk0);
+    let ri = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) { Ok(k) => at(k), Err(why) => { skip(why); return false; } };
+    let path0 = (ri != ri0).then(|| rs[ri0].path.name.clone());
+    let r = &mut rs[ri];
+    // the run's CU price with its fee tier (or sl1_cu_price), limit and tip; then the plan's
+    let (run_limit, run_price, tip, _) = psfeeab::att_fee(&sc.cfg, None, &client, r.path.tip(0));
+    let run_price = ps43_b::tier_price(&sc.cfg.b43, s.sent, &client, run_price).0;
+    let cu_price = match own.cu_price.load(Ordering::Relaxed) { 0 => run_price, p => p };
+    let mut p94 = plan.as_mut().and_then(|p| p.sign(w, s.slot, t0, cu_price, run_limit));
+    let (cu_price, _) = ps94_sp1::price_of(p94.as_ref(), cu_price, None);
+    let (cu_limit, _) = ps96_tip::limit_of(p94.as_ref(), run_limit, None);
+    let tip96 = ps96_tip::want(p94.as_mut(), bits.get(ri).is_some_and(|b| b & sh.f47.sp1.tip_off.load(Ordering::Acquire) != 0));
+    let gt = try_tx(sc.user, sc.guard, w, &j.x.g, s, bh, (cu_limit, cu_price, tip), p94.as_mut(), tip96, plan.as_ref().map_or(0, |p| p.min_floors()));
+    let (ixs, roles) = (&gt.ixs, gt.roles);
+    // NOTHING LEAVES WITHOUT THE CHECK ON HIS BALANCE
+    if !gt.used || !has_check(ixs, &roles, &j.x.g, sc.user, s) { skip("sl1_no_check"); warn_once(out, warned, "sl1_check", "the built transaction does not carry the holder check"); return true; }
+    let raw = match build::compile_v0(sc.user, ixs, bh, &[], &[]) { Ok(m) => build::sign(&m, &sc.key), Err(e) => { skip("build_error"); warn_once(out, warned, "sl1_build", &e); return true; } };
+    if raw.len() > 1232 { skip("too_big"); warn_once(out, warned, "sl1_size", &format!("{} bytes", raw.len())); return true; }
+    let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
+    if let Err(e) = r.path.check(&raw) { skip("path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); return true; }
+    // its guard failure (he has not sold: the everyday result) is told from the others at its landing
+    ps43_guard::sg_l_note(&sig);
+    #[cfg(test)]
+    ps82_kestrel::test_raw::note(w.id, slot, &raw);
+    let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
+    let tag = pl::PS_TAG | seq;
+    let t_send = now_ns();
+    let t1 = arbx::fast::mono_ns();
+    let x46 = psprobe46::X46 { probe: None, ab: 0, spend: w.spend, fr: w.fr, sv: w.vsol, st: w.vtok, min: s.min_out };
+    let mut a = Att { sp: None, w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline: s.slot, lim: s.lim, min_out: s.min_out, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
+        sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1) + p94.as_ref().map_or(0, |t| t.t.x.tip), wst: "dry", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46, rf: None, rg: None, rv7: None };
+    if let Some(t) = &p94 { let _ = sh.f47.sp1.tx.send(t.t); }
+    // a failed try's fee on its own CU values (the main loop's fallback when the feed gave none)
+    if cu_price != sc.cfg.cu_price || cu_limit != sc.cfg.cu_limit { ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu_limit, cu_price)); }
+    if !sc.cfg.dry {
+        // registered BEFORE the write: the main loop knows the signature before its landing can arrive
+        let _ = atx.send(a.clone());
+        a.wst = if sc.cfg.b43.single_token { ps43_b::send_one_prepaid(r, &raw, tag, &sc.handle, body, req) } else { send_one(r, &raw, tag, &sc.handle, body, req) };
+        own.sent.fetch_add(1, Ordering::Relaxed);
+    } else { own.dry.fetch_add(1, Ordering::Relaxed); }
+    let t2 = arbx::fast::mono_ns();
+    let mut rec = serde_json::json!({"ev": "presend_attempt", "w": a.w, "n": a.n, "mint": b58(&a.mint), "sig": bs58::encode(&a.sig).into_string(), "tag": seq, "path": a.path, "client": a.client,
+        "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": s.slot, "en_slot": w.en_slot, "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": s.lim, "min_out": s.min_out, "spend": w.spend,
+        "tip": a.tip, "cu": cu_limit, "cu_price": cu_price, "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t0) as f64 / 1e3,
+        "write_us": (t2 - t1) as f64 / 1e3, "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len(), "kind": "sl1",
+        "sl1": {"for": s.slot, "try": s.sent, "of": s.n, "acct": b58(&s.acct), "b": s.b, "late_ms": t0.saturating_sub(s.t0 + (s.sent.max(1) - 1) as u64 * s.gap) as f64 / 1e6}});
+    if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
+    if let (Some(t), Some(p)) = (&p94, plan.as_ref()) { p.note(out, &mut rec, t, &client, "sl1"); }
+    let _ = out.send(Out::Rec(rec));
+    true
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the main loop's side
+/// a coin's last seen curve: SOL, tokens, the fee rate, the place of the trade
+#[derive(Clone, Copy)]
+struct Cv { v: u64, t: u64, fr: f64, pos: (u64, u32, i32) }
+/// the open window: the coin, and who is watched for which slot (the last four)
+struct Wm { id: u64, mint: Pk, sh: Arc<Wn>, who: VecDeque<(u64, Pk, Pk, u64)> }
+#[derive(Clone, Debug, Default)]
+pub struct Cnt { pub picks: u64, pub slots: u64, pub skips: BTreeMap<&'static str, u64>, pub sales: u64, pub yields: u64, pub cap_errs: u64 }
+#[derive(Default)]
+pub struct Lv {
+    /// the arm trades (dry: builds) now; it has been live in this run (its hooks run on: positions, results)
+    pub on: bool, pub run: bool, pub first_done: bool, pub held: bool, pub said: Option<String>,
+    pub caps: Option<Caps>, pub caps_path: Option<String>, wtx: Option<crossbeam_channel::Sender<Caps>>, werr: Arc<Mutex<Option<String>>>,
+    cur: FxHashMap<Pk, Cv>, win: Option<Wm>, /// the last window's coin and the slot its last try is good for
+    last: Option<(Pk, u64)>, /// position -> its coin, its exit
+    q: BTreeMap<u64, (Pk, Quiet)>, /// a coin BOTH asked for while we hold it
+    wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt,
+    /// THE TESTS ONLY: live as in a released build
+    #[cfg(test)]
+    pub t_live: bool,
+}
+
+impl PsLive {
+    /// why "sl1": "live" cannot be in this run (None: it can). The caps file is opened here
+    pub(super) fn sl1_lv_no(&mut self) -> Option<String> {
+        #[cfg(test)]
+        let ok = RELEASED || self.sl1.lv.t_live;
+        #[cfg(not(test))]
+        let ok = RELEASED;
+        if !ok && !self.cfg.dry { return Some("this build makes SELLER tries in a dry run only: its live is not released".into()); }
+        if !self.cfg.rearm.on { return Some("live needs --presend-live-rearm on (its window and position are on that path)".into()); }
+        if self.d43.book.is_none() { return Some("live needs --presend-live-tbal on (the holders' real balances)".into()); }
+        if !self.cfg.one_position { return Some("live needs the one-position rule (--presend-live-one-position on)".into()); }
+        if !self.sl1.k.b.both { return Some("live needs \"sl1_rule\": \"both\" (YOUNG alone is not the tested arm)".into()); }
+        if !self.cfg.dry && !self.cx68.is_live() { return Some("live needs CROWDEXIT live first (its start checks our guard program for this wallet)".into()); }
+        if self.sl1.lv.caps.is_none() {
+            let Some(p) = self.sl1.lv.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.sl1caps"))) else { return Some("live needs --dip-log (its caps file is kept beside it)".into()) };
+            match Caps::start(&p) { Ok(c) => { self.sl1_lv_say_caps(&c, &p); self.sl1.lv.caps = Some(c); self.sl1.lv.caps_path = Some(p); } Err(e) => return Some(format!("its caps file: {e}")) }
+        }
+        let k = self.sl1.k.l.caps();
+        let hit = self.sl1.lv.caps.as_ref().and_then(|c| c.hit(&k));
+        // (a cap set under what is spent already stops it like one that is reached: held until the file says "log" once)
+        if hit.is_some() { self.sl1.lv.held = true; }
+        hit.map(|(_, what)| format!("a cap of the run is reached: {what}"))
+    }
+    fn sl1_lv_say_caps(&mut self, c: &Caps, p: &str) {
+        self.rec(serde_json::json!({"ev": "sl1_caps", "path": p, "start": c.starts, "fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "t": now_ns()}));
+        self.line(format!("  SELLER caps of this run (engine start {}): {} fills, {:.4} SOL fees, {:+.4} SOL realized{} | {p}", c.starts, c.fills, c.fees as f64 / 1e9, c.realized as f64 / 1e9,
+            if c.orphan > 0 { format!(", {:.3} SOL in positions an earlier engine left open (count as lost)", c.orphan as f64 / 1e9) } else { String::new() }));
+    }
+    /// the mode the keys ask for, with everything that holds it back -> (the mode that runs, a refusal to say)
+    pub(super) fn sl1_lv_want(&mut self, want: M3) -> (M3, Option<String>) {
+        let first = !std::mem::replace(&mut self.sl1.lv.first_done, true);
+        if want != M3::Live { self.sl1.lv.held = false; self.sl1.lv.said = None; return (want, None); }
+        // the refusal of a run that cannot send it at all comes first: it says the whole truth
+        let no = self.sl1_lv_no().or_else(|| {
+            if first { self.sl1.lv.held = true; }
+            self.sl1.lv.held.then(|| "a live at the first read, or after a cap, is HELD: write \"log\", then \"live\"".to_string())
+        });
+        match no {
+            None => { self.sl1.lv.said = None; (M3::Live, None) }
+            Some(e) => { let new = self.sl1.lv.said.as_ref() != Some(&e); self.sl1.lv.said = Some(e.clone()); (M3::Log, new.then_some(e)) }
+        }
+    }
+    /// the mode and the keys are set: the arm's place among the state arms, the thread's picks, the sender's price
+    pub(super) fn sl1_lv_sync(&mut self) {
+        let live = self.sl1.mode == M3::Live;
+        let (k, l) = (self.sl1.k.b, self.sl1.k.l);
+        let x = &mut self.x90.arms[SL1];
+        x.k = XKeys { size: (k.size * 1e9).round() as u64, limit: k.drop, k: Some(k.tries as u64), exit_slots: Some(l.cap + 1), max_fills: l.fills, fee_cap: l.fees, loss_cap: l.loss, ..XKeys::sl1() };
+        x.mode = self.sl1.mode;
+        if live { x.budget = None; }
+        self.sh.f47.sl1.cu_price.store(l.cu_price, Ordering::Relaxed);
+        let was = std::mem::replace(&mut self.sl1.lv.on, live);
+        if live { self.sl1.lv.run = true; }
+        self.sl1.sh.want.store(live, Ordering::Release);
+        if live && !was { self.sl1_lv_writer(); }
+        if was && !live { self.x90_end_live(SL1, "mode"); }
+    }
+    pub(super) fn sl1_lv_meaning(&self) -> String {
+        let (k, l, x) = (&self.sl1.k.b, &self.sl1.k.l, &self.x90.arms[SL1]);
+        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, l.quiet, l.cap, l.fills, l.fees as f64 / 1e9, l.loss as f64 / 1e9)
+    }
+
+    // ---- the caps ----
+    /// the caps file is written by its own small thread (the tests: at once)
+    fn sl1_lv_writer(&mut self) {
+        if self.sl1.lv.wtx.is_some() || self.sl1.no_threads { return; }
+        let Some(p) = self.sl1.lv.caps_path.clone() else { return };
+        let (tx, rx) = crossbeam_channel::unbounded::<Caps>();
+        let err = self.sl1.lv.werr.clone();
+        let run = move || while let Ok(mut c) = rx.recv() { while let Ok(n) = rx.try_recv() { c = n; } if let Err(e) = c.save(&p) { *err.lock().unwrap_or_else(|e| e.into_inner()) = Some(e); } };
+        match std::thread::Builder::new().name("sl1-caps".into()).spawn(run) { Ok(_) => self.sl1.lv.wtx = Some(tx), Err(e) => *self.sl1.lv.werr.lock().unwrap() = Some(format!("no thread: {e}")) }
+    }
+    fn sl1_lv_save(&mut self) {
+        let Some(c) = self.sl1.lv.caps.clone() else { return };
+        let bad = match (&self.sl1.lv.wtx, &self.sl1.lv.caps_path) {
+            (Some(t), _) => t.send(c).err().map(|_| "its thread is gone".to_string()),
+            (None, Some(p)) => c.save(p).err(),
+            _ => Some("no path".into()),
+        };
+        if let Some(e) = bad { *self.sl1.lv.werr.lock().unwrap_or_else(|e| e.into_inner()) = Some(e); }
+    }
+    pub(super) fn sl1_lv_failed(&mut self, fee: u64) { if let Some(c) = self.sl1.lv.caps.as_mut() { c.failed(fee); self.sl1_lv_save(); } }
+    pub(super) fn sl1_lv_fill(&mut self, w: u64) {
+        let Some((m, s)) = self.x90.arms[SL1].live.get(&w).map(|l| (l.mint, l.spend)) else { return };
+        if let Some(c) = self.sl1.lv.caps.as_mut() { c.fill(&m, s); self.sl1_lv_save(); }
+    }
+    pub(super) fn sl1_lv_result(&mut self, w: u64, pnl: i64) {
+        let Some(m) = self.x90.arms[SL1].live.get(&w).map(|l| l.mint) else { return };
+        if self.sl1.lv.caps.as_mut().is_some_and(|c| c.result(&m, pnl)) { self.sl1_lv_save(); }
+    }
+    /// a cap reached, or the caps cannot be written: back to log, held
+    pub(super) fn sl1_lv_caps(&mut self) {
+        if self.x90.arms[SL1].mode != M3::Live { return; }
+        let k = self.sl1.k.l.caps();
+        let e = self.sl1.lv.werr.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let hit = match e { Some(e) => { self.sl1.lv.n.cap_errs += 1; Some(("sl1_caps_file", format!("its caps cannot be written: {e}"))) } None => self.sl1.lv.caps.as_ref().and_then(|c| c.hit(&k)) };
+        let Some((why, what)) = hit else { return };
+        let was = self.sl1.mode;
+        self.sl1.mode = M3::Log; self.sl1.lv.held = true;
+        self.sl1_lv_sync();
+        self.x90.arms[SL1].budget = Some(why);
+        self.rec(serde_json::json!({"ev": "sl1_budget", "name": x90::NAMES[SL1], "why": why, "what": what, "fills": self.sl1.lv.caps.as_ref().map(|c| c.fills), "t": now_ns()}));
+        self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip100": {K_MODE: "log"}, "was": {"dip100": {K_MODE: was.s()}}, "budget": why, "t": now_ns()}));
+        self.line(format!("  SELLER CAP REACHED ({why}: {what}): back to LOG (an open position still exits)"));
+        self.alert(arbx::alerts::Level::Warning, "dip_x90_budget", why, "⏸️", "SELLER back to LOG: a cap was reached", arbx::alerts::format::Body::new().kv("cap", why.to_string()).kv("what", what));
+    }
+
+    // ---- the picks ----
+    /// RA looks at the coin in slot `s` or before (a dump on its list is due), or waits to arm on it
+    pub(super) fn sl1_lv_ra(&self, m: &Pk, s: u64) -> bool {
+        self.rm.as_ref().is_some_and(|r| r.cands.iter().any(|c| c.mint == *m && c.dump.tr.s + psrearm::RE_WAIT <= s) || r.defer.iter().any(|d| d.mint == *m))
+    }
+    /// BOTH found our position on a coin it wants (its own rule is unchanged: it waits)
+    pub(super) fn sl1_lv_wanted(&mut self, m: &Pk) { if self.sl1.lv.q.values().any(|x| x.0 == *m) { self.sl1.lv.wanted = Some(*m); } }
+    fn sl1_lv_try(&mut self, p: &Pick, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) -> std::result::Result<(), (&'static str, Option<&'static str>)> {
+        let no = |w: &'static str| Err((w, None));
+        let (k, l, x) = (self.sl1.k.b, self.sl1.k.l, self.x90.arms[SL1].k.clone());
+        // ---- the time: the first try's moment on this machine's clock, a slot / the tries apart
+        let cs = self.sh.cur_slot();
+        if cs >= p.slot { return no("late"); }
+        let slot_ns = match arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) { 0 => 400_000_000, us => us * 1_000 };
+        let gap = if l.gap_ms > 0 { l.gap_ms * 1_000_000 } else { slot_ns / k.tries.max(1) as u64 };
+        let t0 = arbx::fast::mono_ns().saturating_sub(now_ns().saturating_sub(p.t_slot)) + l.start_ms * 1_000_000;
+        // ---- one coin at a time
+        if self.sl1.lv.win.as_ref().is_some_and(|w| w.mint != p.mint) { return no("other_coin"); }
+        if !self.sl1.lv.q.is_empty() || self.sh.pause_pos.load(Ordering::Relaxed) || !self.pos.is_empty() { return no("position_open"); }
+        if self.sl1.lv.last.is_some_and(|(m, d)| m != p.mint && d + 1 >= p.slot) { return no("other_coin_in_flight"); }
+        if !self.sl1.lv.caps.as_ref().is_some_and(|c| c.room(&l.caps(), x.size)) { return no("caps"); }
+        // ---- T2 / RA / BOTH first
+        if !l.ra_try && self.sl1_lv_ra(&p.mint, p.slot) { return no("ra_looks"); }
+        // ---- his balance: known then and now, in one account, not sold yet
+        let b = (p.bal as f64 * k.b_share).floor() as u64;
+        if b == 0 || b >= p.bal { return no("no_balance"); }
+        match self.d43.book.as_ref().and_then(|q| q.one_account(&p.mint, &p.holder)) { Some((a, _)) if a != p.acct => return no("account_moved"), Some((_, q)) if q <= b => return no("sale_seen"), Some(_) => {} None => return no("no_balance") }
+        if self.bl.is_some() { if let Some((_, role, _, _)) = self.bl_hit(&p.mint, &p.holder, "holder", None) { return Err(("blocklist", Some(role))); } }
+        // ---- the fixed limit: from the price at the end of s-2, on this coin's curve
+        let Some(c) = self.sl1.lv.cur.get(&p.mint).copied() else { return no("no_curve") };
+        if !(p.v > 0.0) || p.v >= psrearm::RE_UNTRADE as f64 { return no("untradeable"); }
+        let vt = (c.v as f64 * c.t as f64 / p.v) as u64;
+        let Some((min_out, lim, lim_v)) = pl::limit_min_out(p.v as u64, vt, x.size, c.fr, k.drop) else { return no("untradeable") };
+        let shot = Shot { slot: p.slot, min_out, acct: p.acct, b, lim, t0, gap, n: k.tries, sent: 0, stop: None };
+        let j = serde_json::json!({"slot": p.slot, "holder": b58(&p.holder), "acct": b58(&p.acct), "real": p.bal, "b": b, "ev": [p.ev.0, p.ev.1], "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k.tries, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
+            "ms_left": t0 as f64 / 1e6 - arbx::fast::mono_ns() as f64 / 1e6});
+        // ---- the window is there: one more coin-slot; else it opens
+        let id = if let Some(w) = self.sl1.lv.win.as_mut() {
+            if !w.sh.shots.put(shot) { return no("window_over"); }
+            w.who.push_back((p.slot, p.holder, p.acct, b));
+            while w.who.len() > 4 { w.who.pop_front(); }
+            let id = w.id;
+            self.x90_extend(SL1, id, p.slot);
+            id
+        } else {
+            let launch = self.x90_gate(SL1, &p.mint, cs, c.v, true, launch_of, reactive_open).map_err(|e| (e.0, e.2))?;
+            let id = self.wid + 1;
+            let w = Arc::new(Wn { shots: Shots::default(), g: guard(self.cx68.program, self.cx68.allowlist), out: AtomicU64::new(0) });
+            if !w.shots.put(shot) { return no("no_balance"); }
+            // the sender's part first: it never sees a SELLER window without it
+            self.sh.f47.sl1.put(id, w.clone());
+            self.sl1.lv.win = Some(Wm { id, mint: p.mint, sh: w, who: VecDeque::from([(p.slot, p.holder, p.acct, b)]) });
+            let cw = self.sl1.lv.n.slots;
+            if self.x90_arm_live(SL1, p.mint, launch, cw, p.holder, p.slot - 2, p.slot, (c.v, c.t, c.fr, c.pos), None, j.clone(), serde_json::json!({"seller": j.clone()})) != Some(id) { self.sh.f47.sl1.close(id); self.sl1.lv.win = None; return no("not_armed"); }
+            self.bl_send_refresh(&p.mint, None);
+            id
+        };
+        let mut r = j;
+        r["ev"] = "sl1_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into();
+        self.rec(r);
+        self.sl1.lv.n.slots += 1;
+        Ok(())
+    }
+    /// disarm(): the last slot a try of this window can still land in: its tries carry their own coin-slot as the last valid one, so RA / BOTH do not wait
+    /// for more than what really is out (None: not a SELLER window; Some(0): no try went out)
+    pub(super) fn sl1_hi(&self, id: u64) -> Option<u64> {
+        if !self.sl1.lv.run { return None; }
+        let w = self.sh.f47.sl1.get(id)?;
+        w.shots.close();
+        Some(w.out.load(Ordering::SeqCst))
+    }
+    /// "sl1_inflight": "free": a SELLER window that ends keeps nobody waiting for its tries (as T2 / RA taking a state arm's coin over: the second fill of a
+    /// coin fails on chain, our token account exists). "wait" (the default): the engine's rule for every ended window
+    pub(super) fn sl1_free(&self, id: u64) -> bool { self.sl1.lv.run && self.sl1.k.l.free && self.sh.f47.sl1.get(id).is_some() }
+    /// SELLER's window ended (disarm)
+    pub(super) fn sl1_live_ended(&mut self, mint: &Pk, id: u64, _why: &'static str) {
+        if let Some(w) = self.sl1.lv.win.take_if(|w| w.id == id) { let d = w.sh.shots.last().map_or(0, |s| s.slot); self.sl1.lv.last = Some((*mint, d)); }
+    }
+    /// ONE EXECUTED TX, the very END of on_exec: the curves, his sale, the buys behind our position, the exits, the picks
+    pub(super) fn sl1_lv_exec(&mut self, slot: u64, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
+        for (i, e) in x.trades.iter().enumerate().filter(|(_, e)| e.vsol > 0) {
+            let l = &mut self.sl1.lv;
+            l.cur.insert(e.mint, Cv { v: e.vsol, t: e.vtok, fr: arbx::presend::fee_rate(e.fbps, e.cbps), pos: (slot, x.index as u32, i as i32) });
+            if e.user == self.user { continue; }
+            if e.buy { for q in l.q.values_mut().filter(|q| q.0 == e.mint) { q.1.buy(slot); } continue; }
+            // HIS SALE: his account is at or under B now (or we do not know it any more): nothing more for this slot and the next
+            if let Some(w) = l.win.as_ref().filter(|w| w.mint == e.mint) {
+                let mut n = 0;
+                for (_, h, acct, b) in w.who.iter().filter(|q| q.1 == e.user) {
+                    if self.d43.book.as_ref().and_then(|k| k.one_account(&e.mint, h)).is_none_or(|(a, q)| a != *acct || q <= *b) { n += w.sh.shots.sale(acct, slot); }
+                }
+                if n > 0 { l.n.sales += 1; }
+            }
+        }
+        if self.sl1.lv.cur.len() > 60_000 { self.sl1.lv.cur.retain(|_, c| c.pos.0 + 40_000 > slot); }
+        self.sl1_lv_pos(slot);
+        if self.sl1.sh.n_picks.load(Ordering::Acquire) > 0 {
+            let mut v: Vec<Pick> = std::mem::take(&mut *self.sl1.sh.picks.lock().unwrap_or_else(|e| e.into_inner()));
+            self.sl1.sh.n_picks.store(0, Ordering::Release);
+            if !self.sl1.lv.on { return; }
+            // more than one coin in the same slot (1 slot in 150): YOUNG's best first
+            v.sort_by(|a, b| b.slot.cmp(&a.slot).then(b.ev.0.total_cmp(&a.ev.0)));
+            for p in v {
+                self.sl1.lv.n.picks += 1;
+                if let Err((why, det)) = self.sl1_lv_try(&p, launch_of, reactive_open) {
+                    *self.sl1.lv.n.skips.entry(why).or_default() += 1;
+                    self.rec(serde_json::json!({"ev": "sl1_skip", "why": why, "by": det, "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder), "clock": self.sh.cur_slot(), "t": now_ns()}));
+                }
+            }
+        }
+    }
+    /// SELLER's positions: a new one gets its exit (and no price exit), a due one is sold
+    fn sl1_lv_pos(&mut self, slot: u64) {
+        if self.pos.is_empty() && self.sl1.lv.q.is_empty() { self.sl1.lv.clock = self.sl1.lv.clock.max(slot); return; }
+        let (q, c) = (self.sl1.k.l.quiet, self.sl1.k.l.cap);
+        let new: Vec<(u64, Pk, u64)> = self.pos.values().filter(|p| p.exit.is_none() && !self.sl1.lv.q.contains_key(&p.pid) && self.x90_arm_of(p.w) == Some(SL1)).map(|p| (p.pid, p.mint, p.land.0)).collect();
+        for (pid, m, land) in new {
+            self.sl1.lv.q.insert(pid, (m, Quiet::new(land, q, c)));
+        }
+        let pos = &self.pos;
+        self.sl1.lv.q.retain(|pid, x| pos.get(&x.0).is_some_and(|p| p.pid == *pid && p.exit.is_none()));
+        let next = slot > self.sl1.lv.clock;
+        self.sl1.lv.clock = self.sl1.lv.clock.max(slot);
+        let y = self.sl1.k.l.yield_ra;
+        if !next && !y { return; }
+        let due: Vec<(Pk, &'static str)> = self.sl1.lv.q.values().filter_map(|(m, x)| {
+            let ra = y && (self.sl1.lv.wanted == Some(*m) || self.rm.as_ref().is_some_and(|r| r.defer.iter().any(|d| d.mint == *m)));
+            if ra { Some((*m, "sl1-yield")) } else if next { x.due(slot).map(|w| (*m, w)) } else { None }
+        }).collect();
+        self.sl1.lv.wanted = None;
+        for (m, why) in due { if why == "sl1-yield" { self.sl1.lv.n.yields += 1; } self.exit(&m, why, slot, f64::NAN, now_ns()); }
+    }
+    pub(super) fn sl1_lv_json(&self) -> serde_json::Value {
+        let (l, s, o) = (&self.sl1.lv, &self.sh.f47.sl1, Ordering::Relaxed);
+        serde_json::json!({"on": l.on, "dry": self.cfg.dry, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields, "built_dry": s.dry.load(o), "sent": s.sent.load(o),
+            "not_sent": *s.skips.lock().unwrap_or_else(|e| e.into_inner()), "arm": self.x90.arms[SL1].live_json(), "budget": self.x90.arms[SL1].budget,
+            "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))})
+    }
+    /// tick (only once it was live): the results, the caps, its status each minute
+    pub(super) fn sl1_lv_tick(&mut self) {
+        self.x90_drain(SL1);
+        self.sl1_lv_caps();
+        if self.sl1.lv.status_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+            let first = self.sl1.lv.status_at.replace(Instant::now()).is_none();
+            if !first {
+                let mut j = self.sl1_lv_json();
+                j["ev"] = "sl1_live_status".into(); j["t"] = now_ns().into();
+                let c = self.sl1.lv.caps.clone().unwrap_or_default();
+                self.line(format!("SL1 LIVE status: {}{} | picks {} -> coin-slots {} | tries {} | fills {} fees {:.4} realized {:+.4} SOL", self.sl1.mode.s(), if self.cfg.dry { " (dry)" } else { "" }, self.sl1.lv.n.picks, self.sl1.lv.n.slots,
+                    self.sh.f47.sl1.sent.load(Ordering::Relaxed) + self.sh.f47.sl1.dry.load(Ordering::Relaxed), c.fills, c.fees as f64 / 1e9, c.realized as f64 / 1e9));
+                self.rec(j);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "dip102_sl1live_tests.rs"]
+mod dip102_sl1live_tests;

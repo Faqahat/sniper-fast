@@ -428,7 +428,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip93: SEER's approved slots with their numbers, the state arms' ended windows (ps93_both.rs)
     pub both: super::ps93_both::BothSh,
     /// dip98 SIZE BY FLAGS: the open windows' flags per slot, the sizes (ps98_fsz.rs; one load per due try without its keys)
-    pub fs98: super::ps98_fsz::Fs98Sh }
+    pub fs98: super::ps98_fsz::Fs98Sh,
+    /// dip102 SELLER: its live window's coin-slots (ps101_sl1live.rs; empty while it has none: one relaxed load per window per pass)
+    pub sl1: super::ps101_sl1live::ShS }
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {

@@ -333,6 +333,12 @@ impl Snd94 {
         w.pace.next = if now - w.pace.next >= iv { now + iv } else { w.pace.next + iv };
         true
     }
+    /// dip102 SELLER (its own sender function's): the decision for the slot its tries are FOR (`lanes_of` / `sign` with that slot after it).
+    /// -> the plan's tries a slot (None: SELLER's own number)
+    pub fn look(&mut self, sh: &Shared, w: &SWin, slot: u64, now: u64) -> Option<u32> {
+        let d = self.decide(sh, w, slot, now).filter(|d| d.on)?;
+        self.st.as_ref()?.plans[d.p as usize].as_ref()?.0.arms[d.pa as usize].1.cells[d.cell as usize].as_ref()?.tries.map(|n| n.min(sp::MAX_TRIES))
+    }
     /// dip96: "tip_min_floors"
     #[inline]
     pub fn min_floors(&self) -> u8 { self.st.as_ref().map_or(sp::MIN_FLOORS as u8, |s| s.tip.floors) }

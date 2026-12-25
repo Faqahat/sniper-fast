@@ -42,16 +42,16 @@ fn dip100_sl1_keys() {
     let d = Keys::default();
     assert_eq!((d.b.size, d.b.drop, d.b.b_share, d.b.tries, d.b.place, d.b.max_open, d.b.both, d.log_one, d.save.is_none()), (0.25, 0.08, 0.501, 8, 40, 2, true, true, true));
     assert_eq!((d.b.thr_y, d.b.thr_n, d.age_h, d.grace_ms, d.grace2_ms), (1.89e-4, 1.56e-4, 24.0, 10, 25));
-    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain([KEY_ONE]).collect::<Vec<_>>(), "every key has its value in the state");
+    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain([KEY_ONE]).chain(LKEYS).collect::<Vec<_>>(), "every key has its value in the state");
     let c = parse(r#"{"sl1": "log", "sl1_model": " /a ", "sl1_state": "/b", "sl1_model2": "/c", "sl1_state2": "/d", "sl1_max_age_h": 12, "sl1_save": "/e", "sl1_save_min": 5, "sl1_rule": "young", "sl1_thr": 0.0002, "sl1_thr2": 0.0001,
         "sl1_size": 0.49, "sl1_limit": 0.1, "sl1_b_share": 0.6, "sl1_k": 20, "sl1_try_fee": 0.00002, "sl1_cost": 0.003, "sl1_place": 12, "sl1_max_open": 4, "sl1_grace_ms": 0, "sl1_grace2_ms": 9, "sl1_ours": ["8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA"], "sl1_log_one": false}"#).unwrap();
     assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Log), "{:?}", c.errs);
     let (k, d) = (c.k.state(), Keys::default().state());
-    assert!(k.iter().zip(&d).all(|(a, b)| a.1 != b.1), "every key took its value: {k:?}");
+    assert!(k.iter().zip(&d).take(KEYS.len() + 1).all(|(a, b)| a.1 != b.1), "every key took its value: {k:?}"); // (the sending part's: dip102_keys)
     // refused: the value in force stays, the rest is taken; a misspelled key is refused aloud
     let cur = c.k.clone();
     for (j, key) in [(r#""sl1": "on""#, "sl1"), (r#""sl1_size": 1.5"#, "sl1_size"), (r#""sl1_k": 0"#, "sl1_k"), (r#""sl1_limit": -1"#, "sl1_limit"), (r#""sl1_rule": "n89""#, "sl1_rule"), (r#""sl1_ours": ["x"]"#, "sl1_ours"), (r#""sl1_b_share": 1.2"#, "sl1_b_share"),
-        (r#""sl1_save": 3"#, "sl1_save"), (r#""sl1_log_one": 1"#, "sl1_log_one"), (r#""sl1_fee_cap": 0.1"#, "sl1_fee_cap"), (r#""sl1-size": 0.1"#, "sl1-size")] {
+        (r#""sl1_save": 3"#, "sl1_save"), (r#""sl1_log_one": 1"#, "sl1_log_one"), (r#""sl1_fee_cp": 0.1"#, "sl1_fee_cp"), (r#""sl1-size": 0.1"#, "sl1-size")] {
         let c = ctl_parse(format!("{{{j}, \"sl1_place\": 7}}").as_bytes(), &cur, S).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == key && c.k.b.place == 7, "{j}: {:?}", c.errs);
         if key == KEY_ONE || KEYS.contains(&key) { let v = |k: &Keys| k.state().into_iter().find(|x| x.0 == key).unwrap().1; assert_eq!(v(&c.k), v(&cur), "{key} keeps the value in force"); }

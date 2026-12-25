@@ -493,6 +493,9 @@ pub mod ps95_pp1;
 /// dip100 SELLER (sl1): buys behind a named holder's sale; scores and logs only, on its own thread ("sl1" absent or off = nothing)
 #[path = "ps100_sl1.rs"]
 pub mod ps100_sl1;
+/// dip102 SELLER, the sending part ("sl1": "live" is refused in every run that sends): its windows, tries, exit and caps
+#[path = "ps101_sl1live.rs"]
+pub mod ps101_sl1live;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
@@ -1831,6 +1834,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut l1s = ps81_lc1::SendL1::default();
     // dip82 KESTREL: its own queue (worked after every other arm's due tries, LC1's included; idle while KESTREL has no window)
     let mut kq: Vec<ps82_kestrel::Job> = Vec::new();
+    // dip102 SELLER: its due tries
+    let mut slq: Vec<ps101_sl1live::Job> = Vec::new();
     // dip94 SEND PLAN: the plan in force, its windows' slots, its lane lists (no "sp1" key: one load per pass, every try as before)
     let mut sp94 = ps94_sp1::Snd94::default();
     sp94.user = sc.user;
@@ -1893,6 +1898,11 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if let Some(k) = sh.kes.get(w.id) {
                     if now < w.st_ns || now >= w.stop_ns || slot > k.hi { continue; }
                     if let Some(i) = sh.kes.due(w.id, now) { w.n += 1; kq.push(ps82_kestrel::Job { w: w.clone(), k, i }); }
+                    continue;
+                }
+                // dip102 SELLER: its own due rule (a coin-slot's tries), its own sender function, never any other path (one relaxed load while it has no window)
+                if let Some(x) = sh.f47.sl1.get(w.id) {
+                    if let Some(s) = x.shots.take_n(slot, now, |s| if act94 { sp94.look(&sh, w, s, now) } else { None }) { w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s }); }
                     continue;
                 }
                 if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
@@ -2422,6 +2432,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         if sh.lc1.n_wins() > 0 { l1s.gc(&sh.lc1); sh.lc1.note_n("lc1_late_offset", l1s.take_late()); }
         // dip82 KESTREL: its queue LAST of all (after LC1's), one try per pass
         if !kq.is_empty() { ps82_kestrel::send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut kq, &bits62g, &mut body, &mut req, &mut warned); }
+        // dip102 SELLER: the very last, one try per pass
+        if !slq.is_empty() { ps101_sl1live::send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut slq, if act94 { Some((&mut sp94, &mut l94)) } else { None }, &bits62g, &mut body, &mut req, &mut warned); }
         // idle: 5 ms steps; armed: 0.5 ms (the pace's resolution)
         std::thread::sleep(if any { Duration::from_micros(500) } else { Duration::from_millis(5) });
     }
@@ -4210,7 +4222,8 @@ impl PsLive {
 
     fn disarm(&mut self, id: u64, why: &'static str) {
         // dip57: a BT window's tries carry their own armed slot as the deadline: none can land after its last armed slot
-        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id));
+        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id)).or_else(|| self.sl1_hi(id));
+        let free = self.sl1_free(id);
         let Some(w) = self.wins.get_mut(&id) else { return };
         if w.disarmed.is_some() { return; }
         w.disarmed = Some(why);
@@ -4218,7 +4231,8 @@ impl PsLive {
         // sender's slot now + the deadline slots (the sender reads its slot before it takes the windows)
         w.quiet = self.sh.cur_slot() + self.cfg.deadline_slots;
         if let Some(h) = bt_hi { w.quiet = w.quiet.min(h.max(w.last_deadline)); }
-        let q = self.quiet.entry(w.mint).or_default(); *q = (*q).max(w.quiet);
+        // (dip102: not a SELLER window's with "sl1_inflight": "free")
+        if !free { let q = self.quiet.entry(w.mint).or_default(); *q = (*q).max(w.quiet); }
         if self.armed.get(&w.mint) == Some(&id) { self.armed.remove(&w.mint); }
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
         if self.bh90.rec.on { self.rec91_end(id); }
@@ -4284,7 +4298,7 @@ impl PsLive {
         self.acct_disarm43(&mut r, id);
         self.rec(r);
         // dip90: the arm's would-window ends with its live window
-        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } else { self.sr1_live_ended(&mint, id, why); } }
+        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } else if a == ps90_x::SL1 { self.sl1_live_ended(&mint, id, why); } else { self.sr1_live_ended(&mint, id, why); } }
     }
 
     /// an executed tx with pump events (after the reactive bot's decisions and sends of it): creates, triggers, the windows'
@@ -4575,6 +4589,8 @@ impl PsLive {
         if self.pp1.tap.is_some() { self.pp1_exec(x); }
         // dip100 SELLER (one branch until "sl1" is on): this tx's creates and trades to its own thread (a try_send, never a wait)
         if self.sl1.tap.is_some() { self.sl1_exec(a.slot, x); }
+        // dip102: its sending part (one branch until "sl1" was live once: a dry run or a test): his sale, its position's exit, the picks
+        if self.sl1.lv.run { self.sl1_lv_exec(a.slot, x, &launch_of, reactive_open); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
         if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);
