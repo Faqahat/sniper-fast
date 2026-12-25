@@ -86,6 +86,8 @@ pub mod seer_pre;
 pub mod seer_run;
 pub mod seller;
 pub mod seller_model;
+pub mod seller_n89;
+pub mod seller_paper;
 pub mod seller_pre;
 pub mod seller_tape;
 // dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on

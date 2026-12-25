@@ -21,9 +21,9 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 pub const KC: f64 = 30e9 * 1.073e15;
 const SPEND: f64 = 0.49e9;
-const NQ: usize = 13;
+pub(crate) const NQ: usize = 13;
 /// our landing places behind the sale: >= 0 the same slot, that many txs behind; < 0 the next slot, at that index
-const QQ: [i32; NQ] = [3, 7, 12, 18, 26, 40, 60, 85, 130, 220, 350, -60, -200];
+pub(crate) const QQ: [i32; NQ] = [3, 7, 12, 18, 26, 40, 60, 85, 130, 220, 350, -60, -200];
 /// how often each (by the sale's fee: <= 80k, <= 400k, more), as measured; scaled to 1 in `h4()`
 const H4: [[f64; NQ]; 3] = [[0.021, 0.083, 0.08, 0.107, 0.11, 0.126, 0.078, 0.043, 0.063, 0.086, 0.05, 0.099, 0.055],
     [0.02, 0.06, 0.074, 0.108, 0.148, 0.151, 0.075, 0.05, 0.061, 0.058, 0.046, 0.093, 0.056], [0.023, 0.048, 0.05, 0.087, 0.145, 0.17, 0.107, 0.069, 0.044, 0.056, 0.047, 0.081, 0.073]];
@@ -57,6 +57,9 @@ pub fn input_names() -> Vec<&'static str> {
     const U: [&str; NH] = ["u_rank", "u_sh", "u_xd", "u_mu", "u_held", "u_ns", "u_mh", "u_hr", "u_mm", "u_mr", "u_nd", "u_b1", "u_b10", "u_pnl", "u_bun", "u_cre", "u_lb", "u_sold", "u_nu", "u_r1", "u_r10", "u_rn", "u_fr", "u_nbuyc", "u_fol"];
     C.iter().chain(&H).chain(&D).chain(&U).copied().collect()
 }
+
+#[path = "seller_golden.rs"]
+pub mod golden;
 
 // ---------------------------------------------------------------------------------------------------------------- the wallets' records
 /// what a wallet did on young coins (the C++'s WS without the tries; `nfr` there is always `nsold`)
@@ -133,13 +136,31 @@ impl Wallets {
 struct Hd { g: u32, fs: u32, lb: u32, bun: bool, cre: bool, sold: bool, tok: f64, btok: f64, cost: f64, real: f64 }
 /// one trade tx of a coin: the curve after it, what it moved
 #[derive(Clone, Copy, Debug)]
-struct Tx { s: u32, i: u32, g: u32, fee: u32, own: bool, va: f64, ds: f64, dt: f64 }
+pub struct Tx { pub s: u32, pub i: u32, pub g: u32, pub fee: u32, pub own: bool, pub va: f64, pub ds: f64, pub dt: f64 }
 /// one tx on one coin as the feed gives it (`user`, `vsol`, `vtok`: its LAST trade event on the coin; `pre`: vsol before its first one)
 #[derive(Clone, Copy, Debug)]
 pub struct Row { pub slot: u32, pub idx: u32, pub mint: Pk, pub user: Pk, pub fee: u32, pub vsol: u64, pub vtok: u64, pub pre: f64, pub std: bool }
 /// the curve invariant of one trade event
 #[inline]
 pub fn std_curve(vsol: u64, vtok: u64) -> bool { (vsol as f64 * vtok as f64 / KC - 1.0).abs() <= 1e-6 }
+/// one trade event as the feed decodes it
+#[derive(Clone, Copy, Debug)]
+pub struct T1 { pub mint: Pk, pub user: Pk, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64, pub buy: bool }
+/// one tx's trade events -> one `Row` for each coin in it: wallet and curve of its LAST event there, `pre` from its first one, standard only
+/// if every event is
+pub fn rows_of(slot: u32, idx: u32, fee: u32, ev: impl Iterator<Item = T1>, out: &mut impl FnMut(Row)) {
+    // (almost every tx has one event)
+    let mut m: [Option<Row>; 8] = [None; 8];
+    for e in ev {
+        let std = std_curve(e.vsol, e.vtok);
+        let Some(z) = m.iter().position(|r| r.is_none_or(|r| r.mint == e.mint)) else { continue };
+        match &mut m[z] {
+            Some(r) => { r.user = e.user; r.vsol = e.vsol; r.vtok = e.vtok; r.std &= std; }
+            None => { let pre = if e.buy { e.vsol as f64 - e.sol as f64 } else { e.vsol as f64 + e.sol as f64 }; m[z] = Some(Row { slot, idx, mint: e.mint, user: e.user, fee, vsol: e.vsol, vtok: e.vtok, pre, std }); }
+        }
+    }
+    for r in m.into_iter().flatten() { out(r); }
+}
 
 struct Coin {
     mint: Pk, cs: u32, act: bool, creg: u32, v: f64, lt: u32, pk: f64, pks: u32,
@@ -149,7 +170,7 @@ struct Coin {
     keys: Vec<Pk>, /// a trade is missing in memory
     broken: bool,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Pend { ty: u8, c: u32, g: u32, v: f64 }
 /// a holder named at the end of slot s - 2: what buying behind his sale in slot s paid is worked out 30 slots later
 #[derive(Clone, Copy)]
@@ -198,6 +219,8 @@ pub struct Core {
     pub need_create: bool,
     coins: Vec<Option<Box<Coin>>>, free: Vec<u32>, by: FxHashMap<Pk, u32>, done: FxHashSet<u64>, born: FxHashMap<Pk, Born>, born_q: std::collections::VecDeque<(u32, Pk)>,
     act: Vec<u32>, ring: Vec<Vec<Pend>>, ring6: Vec<Vec<Pend6>>, over: Vec<Vec<u32>>, buf: Vec<Row>,
+    /// outcomes worked out before the state was written (the golden files only): due slot, wallet, (chance filled, after 1 slot, after 10), no-buy exit
+    known6: Vec<(u32, u32, [f32; 3], f64)>,
     /// the last closed slot (0: none yet)
     pub clock: u32,
     /// the study's end-of-tape rule: no rows for landing slots after this (the tape tool sets it)
@@ -211,16 +234,27 @@ fn na(c: bool, x: f64) -> f64 { if c { x } else { f64::NAN } }
 #[inline]
 fn div(a: f32, b: f32) -> f64 { (a / b) as f64 }
 #[inline]
+pub(crate) fn addf64(a: &mut f64, x: f64) { *a += x; }
+#[inline]
 fn addf(a: &mut f32, x: f64) { *a = (*a as f64 + x) as f32; }
 
 impl Core {
     pub fn new(model: Option<Model>, w: Wallets, own: &[Pk], need_create: bool) -> Core {
         let mut c = Core { model, w, own: own.iter().map(id8).collect(), own_g: Vec::new(), h4: h4(), need_create, coins: Vec::new(), free: Vec::new(), by: FxHashMap::default(), done: FxHashSet::default(), born: FxHashMap::default(),
-            born_q: Default::default(), act: Vec::new(), ring: vec![Vec::new(); RINGN], ring6: vec![Vec::new(); 64], over: vec![Vec::new(); RINGN], buf: Vec::new(), clock: 0, last_slot: u32::MAX, n: Cnt::default(), keep_x: None };
+            born_q: Default::default(), act: Vec::new(), ring: vec![Vec::new(); RINGN], ring6: vec![Vec::new(); 64], over: vec![Vec::new(); RINGN], buf: Vec::new(), known6: Vec::new(), clock: 0, last_slot: u32::MAX, n: Cnt::default(), keep_x: None };
         for k in c.own.clone() { let g = c.w.id(k); c.own_g.push(g); }
         c
     }
     pub fn live_coins(&self) -> usize { self.act.len() }
+    /// what a try behind the holder `holder` in landing slot `s` would have paid (src/seller_paper.rs); asked once slot s + 26 is closed. None: the
+    /// coin left the memory
+    pub fn paper(&self, mint: &Pk, q: &crate::seller_paper::Ask) -> Option<crate::seller_paper::Paper> {
+        let co = self.coins[*self.by.get(mint)? as usize].as_ref()?;
+        Some(crate::seller_paper::eval(&co.a, q, &self.h4))
+    }
+    /// the number of a wallet, a holder's bag now
+    pub fn wallet(&self, k: u64) -> Option<u32> { self.w.find(k) }
+    pub fn bag(&self, mint: &Pk, g: u32) -> Option<(f64, f64)> { let co = self.coins[*self.by.get(mint)? as usize].as_ref()?; Some((co.h[*co.hx.get(&g)? as usize].tok, co.v)) }
     pub fn mem_coins(&self) -> usize { self.by.len() }
     /// forget every coin and every open outcome (a hole in the stream, a new tape); the wallets' records stay
     pub fn forget(&mut self) {
@@ -367,6 +401,10 @@ impl Core {
     }
     /// what is known by the end of slot t
     fn known(&mut self, t: u32) {
+        if !self.known6.is_empty() {
+            for (_, g, a, v) in self.known6.iter().filter(|x| x.0 == t) { let w = self.w.mt(*g); w.nu += 1.0; w.usf += a[0]; w.us1 += a[1]; w.us10 += a[2]; addf(&mut w.usn, *v); }
+            self.known6.retain(|x| x.0 > t);
+        }
         let k6 = t as usize & 63;
         if !self.ring6[k6].is_empty() {
             let mut r = std::mem::take(&mut self.ring6[k6]);

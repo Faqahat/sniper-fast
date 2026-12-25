@@ -2,6 +2,7 @@
 """dip100 SELLER (sl1): agent YOUNG's frozen model (two scikit-learn boosted-tree models, 143 inputs) -> the flat file the engine reads
 (src/seller_model.rs), and rows with scikit-learn's own answers to check the Rust walker with.
   export_model.py model PICKLE OUT.bin
+  export_model.py n89   PICKLE OUT.bin      (agent N89's frozen.pkl: tree_M49)
   export_model.py rows  PICKLE OUT.rows N [UX_RUN.f32 ...]     (N random + damaged rows from the study's own input tables, 156 inputs a row)
 The pickle is only read. FILE: b"SL1M\\x01\\0\\0\\0", u32 length of the JSON head, the head {name, source_sha256, train, names, models: [{kind,
 base, trees}]}, then per model per tree: u32 nodes, and per node: f64 threshold (leaf: its value), u16 input, u16 left, u16 right, u16 flags (1 leaf, 2 a
@@ -34,6 +35,26 @@ def model(src, dst):
     h = json.dumps(head).encode()
     b = bytearray(b'SL1M\x01\0\0\0' + struct.pack('<I', len(h)) + h)
     for _, x in parts:
+        for n in trees(x):
+            b += struct.pack('<I', len(n))
+            for r in n:
+                leaf = bool(r['is_leaf'])
+                b += struct.pack('<dHHHH', float(r['value'] if leaf else r['num_threshold']), 0 if leaf else int(r['feature_idx']), 0 if leaf else int(r['left']),
+                                 0 if leaf else int(r['right']), int(leaf) | (2 if r['missing_go_to_left'] else 0))
+    open(dst, 'wb').write(b)
+    print(dst, len(b), 'bytes, sha256', hashlib.sha256(b).hexdigest(), 'from', sha)
+
+N89_V = ('bag pdrop since lastbuy nsell pnl hold0 cost v age b1 b3 b10 b30 b100 s1 s3 s10 s30 s100 n1 n3 n10 n30 n100 rmax r10 r30 r100 big v0 '
+         'recn recv recf try_t2 wal_t2 try_t3 wal_t3 try_t10 wal_t10').split()
+def n89(src, dst):
+    m, sha = load(src)
+    parts = [('sigmoid', m['H'], 1.), ('identity', m['V']['tree_M49'], 1000.)]; names = N89_V + ['hk', 'nh', 'nr']
+    assert [x.n_features_in_ for _, x, _ in parts] == [len(names), len(N89_V)] and list(m['H'].classes_) == [False, True]
+    head = dict(name='N89_tree_M49', source_sha256=sha, train=['run_20261209_2300', 'run_20261221_0400', 12], names=names,
+                models=[dict(kind=k, base=float(np.asarray(x._baseline_prediction).ravel()[0]), trees=len(x._predictors), div=d) for k, x, d in parts])
+    h = json.dumps(head).encode()
+    b = bytearray(b'SL1M\x01\0\0\0' + struct.pack('<I', len(h)) + h)
+    for _, x, _ in parts:
         for n in trees(x):
             b += struct.pack('<I', len(n))
             for r in n:
@@ -84,4 +105,5 @@ def rows(src, dst, n, tables):
 
 if __name__ == '__main__':
     if sys.argv[1] == 'model': model(sys.argv[2], sys.argv[3])
+    elif sys.argv[1] == 'n89': n89(sys.argv[2], sys.argv[3])
     else: rows(sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5:])

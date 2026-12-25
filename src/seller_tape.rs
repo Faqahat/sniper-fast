@@ -4,6 +4,9 @@
 use crate::seller::{std_curve, Row};
 use crate::tx::Pk;
 
+/// our wallets (the study's list: never named, their trades never count as others')
+pub const OWN: [&str; 4] = ["G27GWaRgSQ8z2VbHDyPxCNaoM4zdXCnJGEC9vV9vc1Pn", "8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA", "EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x", "EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR"];
+
 pub struct RunLine { pub run: String, pub prefix: String, pub lau: String, pub next: u32 }
 pub fn runs(path: &str) -> anyhow::Result<Vec<RunLine>> {
     Ok(std::fs::read_to_string(path)?.lines().filter_map(|l| { let p: Vec<&str> = l.split_whitespace().collect(); (p.len() == 5).then(|| RunLine { run: p[0].into(), prefix: p[1].into(), lau: p[3].into(), next: p[4].parse().unwrap_or(0) }) }).collect())
@@ -44,7 +47,8 @@ pub fn load(r: &RunLine, whole_bad: bool) -> anyhow::Result<Tape> {
     }
     drop(t);
     rows.sort_by_key(|r| (r.0, r.1, r.2));
-    let lb = std::fs::read(&r.lau)?;
+    // (no launch list: agent N89's scorer does not need one)
+    let lb = if r.lau.is_empty() { vec![0u8; 10] } else { std::fs::read(&r.lau)? };
     let o = 10 + u16::from_le_bytes([lb[8], lb[9]]) as usize;
     let launches = lb[o..].chunks_exact(32).map(|b| (u8_(b, 0), u8_(b, 8), u4(b, 16), b[22] != 0)).collect();
     let (s0, mut s1) = (rows.first().map_or(0, |r| r.0), rows.last().map_or(0, |r| r.0));

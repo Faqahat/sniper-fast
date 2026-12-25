@@ -1,10 +1,12 @@
 // dip100 SELLER (sl1): the offline tool. The engine's own core (src/seller.rs) over the study's tapes. Reads files, sends nothing, no RPC.
 //   model MODEL.sl1m ROWS.bin                     the walker against scikit-learn's own answers
+//   golden MODEL [DIR]                            agent YOUNG's golden files: every input, every score
 //   run RUNS.txt [--from RUN] [--to RUN] [--in STATE] [--out STATE] [--model M] [--check DIR (UM_ / UX_ tables)] [--live] [--dump DIR]
 //        the tapes in order; --out: the wallets' records after the last one; --check: inputs and scores of every row of the study's tables against
 //        ours; --live: a coin that leaves the standard curve is dropped only from that trade on, and only the create's mark counts;
+//        --paper DIR: DIR/L_<run>.bin (the study's picks) -> DIR/R_<run>.bin (what each would have paid)
 //        --dump: the best holder of every coin-slot with a score over 63,000 lamports
-use arbx::seller::{self as sl, Core, Named};
+use arbx::seller::{golden, self as sl, Core, Named};
 use arbx::seller_model::{Model, NF, SHA256};
 use arbx::{seller_pre, seller_tape};
 use rustc_hash::FxHashMap;
@@ -17,11 +19,13 @@ fn main() -> anyhow::Result<()> {
     match a.first().map(|s| s.as_str()) {
         Some("model") => model(&a[1], &a[2]),
         Some("run") => run(&a[1..]),
-        _ => anyhow::bail!("model MODEL ROWS | run RUNS ..."),
+        Some("n89") => n89(&a[1..]),
+        Some("golden") => golden(&a[1], a.get(2).map_or(golden::DIR, |s| s.as_str())),
+        _ => anyhow::bail!("model MODEL ROWS | golden MODEL [DIR] | n89 RUNS ... | run RUNS ..."),
     }
 }
 fn model(m: &str, r: &str) -> anyhow::Result<()> {
-    let m = Model::load(m, Some(SHA256)).map_err(anyhow::Error::msg)?;
+    let m = Model::load(m, Some(SHA256), &sl::input_names()).map_err(anyhow::Error::msg)?;
     let b = std::fs::read(r)?;
     let u = |o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()) as usize;
     let (n, k) = (u(4), u(8));
@@ -30,13 +34,162 @@ fn model(m: &str, r: &str) -> anyhow::Result<()> {
     let y: Vec<f64> = b[12 + n * k * 4..].chunks_exact(8).map(|c| f64::from_le_bytes(c.try_into().unwrap())).collect();
     let (mut mp, mut mv, mut exact, mut ms) = (0f64, 0f64, 0usize, 0f64);
     let t0 = Instant::now();
-    let pv: Vec<_> = x.chunks_exact(NF).map(|r| m.eval(r.try_into().unwrap())).collect();
+    let pv: Vec<_> = x.chunks_exact(NF).map(|r| m.eval(r)).collect();
     let el = t0.elapsed();
     for (i, p) in pv.iter().enumerate() {
         let (a, c) = (y[i * 2], y[i * 2 + 1]);
         mp = mp.max((p.p - a).abs()); mv = mv.max((p.v - c).abs()); ms = ms.max((p.p * p.v - a * c).abs()); if p.p == a && p.v == c { exact += 1; }
     }
     println!("walker: {n} rows, bit-equal {exact}, largest difference p {mp:e} v {mv:e} score {ms:e}; {:.2} us a row ({} trees)", el.as_secs_f64() * 1e6 / n as f64, m.trees());
+    Ok(())
+}
+
+/// YOUNG's golden files: his state, his stream, every input and score of his rows
+fn golden(m: &str, d: &str) -> anyhow::Result<()> {
+    let m = Model::load(m, Some(SHA256), &sl::input_names()).map_err(anyhow::Error::msg)?;
+    let t0 = Instant::now();
+    let mut c = golden::core(d, Some(m))?;
+    let (e, (a, b)) = (golden::events(d)?, golden::slice(d)?);
+    println!("golden {d}: slots {}..{b}, {} events, {} wallets, {} coins at the start, read in {:.1} s", a + 1, e.len(), c.w.len(), c.mem_coins(), t0.elapsed().as_secs_f64());
+    c.keep_x = Some(Vec::new());
+    let (mut out, mut i, mut us) = (Vec::new(), 0, Vec::new());
+    for t in a + 1..=b { let t1 = Instant::now(); golden::feed(&mut c, &e, &mut i, t); c.close(t, &mut out); us.push(t1.elapsed().as_nanos() as f64 / 1e3); }
+    let r = golden::compare(d, &out, c.keep_x.as_ref().unwrap())?;
+    us.sort_by(|a, b| a.total_cmp(b));
+    let q = |p: f64| us[((us.len() - 1) as f64 * p) as usize];
+    println!("rows {} golden {} missing {} extra {} | other holder {} other bag {} | all 143 inputs bit-equal {} , an input off by > 1e-4 (relative) {} , worst {:e} | score equal {} , off by > 1e-5 {} , worst {:e} | armed in the golden rows {} , armed only in one {}",
+        r.rows, r.golden, r.missing, r.extra, r.other_holder, r.other_bag, r.same, r.off, r.worst_input, r.score_same, r.score_off, r.worst_score, r.arm, r.arm_other);
+    println!("slot us p50 {:.1} p99 {:.1} max {:.1} | {:?}", q(0.5), q(0.99), q(1.0), c.n);
+    anyhow::ensure!(r.rows == r.golden && r.missing + r.extra + r.other_holder + r.off + r.score_off == 0, "NOT EQUAL");
+    println!("GOLDEN OK");
+    Ok(())
+}
+
+/// agent N89's scorer over the tapes. RUNS: run, trades' prefix, tries file (.npy), his candidate rows (sl1_n89_rows.py; "-": none), first slot of the next
+/// tape. --quiet Q: the live rule for events still open (else: the coin's last slot on the tape, as the study); --no-tries; --dump DIR: every row
+fn n89(a: &[String]) -> anyhow::Result<()> {
+    use arbx::seller::Scorer;
+    use arbx::seller_n89 as n;
+    let runs: Vec<Vec<String>> = std::fs::read_to_string(&a[0])?.lines().map(|l| l.split_whitespace().map(String::from).collect()).collect();
+    let model = arg(a, "--model").map(|m| Model::load(&m, Some(arbx::seller_model::SHA256_N89), &n::input_names())).transpose().map_err(anyhow::Error::msg)?;
+    let (from, to) = (arg(a, "--from"), arg(a, "--to"));
+    let quiet: Option<u32> = arg(a, "--quiet").map(|q| q.parse()).transpose()?;
+    let shown: u64 = arg(a, "--show").map_or(Ok(0), |q| q.parse())?;
+    let no_tries = a.iter().any(|x| x == "--no-tries");
+    let own: Vec<_> = arbx::seller_tape::OWN.iter().map(|w| arbx::tx::pk(w)).collect();
+    let w = match arg(a, "--in") { Some(p) => { let t0 = Instant::now(); let (w, h) = n::load(&p).map_err(anyhow::Error::msg)?; println!("state {p}: {} wallets, slot {}, read in {:.0} ms, {} MB in memory", w.len(), h.slot, t0.elapsed().as_secs_f64() * 1e3, w.bytes() >> 20); w } None => Default::default() };
+    let mut c = n::N89::new(model, w, &own);
+    if let Some(q) = quiet { c.quiet = n::Quiet::Slots(q); } else { c.idle = u32::MAX; }
+    let mut last = 0u32;
+    for r in runs.iter().skip_while(|r| from.as_ref().is_some_and(|f| *f != r[0])) {
+        let t0 = Instant::now();
+        let t = seller_tape::load(&seller_tape::RunLine { run: r[0].clone(), prefix: r[1].clone(), lau: String::new(), next: r[4].parse()? }, true)?;
+        let g = std::fs::read(&r[2])?;
+        let go = 10 + u16::from_le_bytes([g[8], g[9]]) as usize;
+        // (slot, tries, .., coin, signer sit at the same places in both kinds of file; the older ones have 16 bytes more)
+        let gz = if String::from_utf8_lossy(&g[..go]).contains("'prog'") { 40 } else { 24 };
+        let u8_ = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+        let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+        c.new_tape();
+        let mut lastm: FxHashMap<u64, u32> = FxHashMap::default();
+        for x in &t.rows { lastm.insert(sl::id8(&x.mint), x.slot); }
+        if quiet.is_none() { c.quiet = n::Quiet::Known(lastm.clone()); }
+        // (the study counts the minutes that two tapes share twice; here the older tape ends where the newer one begins)
+        let end: u32 = r[4].parse()?;
+        let want: Vec<[u8; 196]> = if r[3] == "-" { vec![] } else { std::fs::read(&r[3])?.chunks_exact(196).map(|b| -> [u8; 196] { b.try_into().unwrap() }).filter(|b| end == 0 || u4(b, 16) < end).collect() };
+        let ix: FxHashMap<(u64, u64, u32), usize> = want.iter().enumerate().map(|(i, b)| ((u8_(b, 0), u8_(b, 8), u4(b, 16)), i)).collect();
+        c.keep_x = (!want.is_empty()).then(Vec::new);
+        let golden = arg(a, "--golden").map(|d| -> anyhow::Result<_> { Ok((serde_json::from_slice::<serde_json::Value>(&std::fs::read(format!("{d}/golden_state.json"))?)?, std::fs::read(format!("{d}/golden_rows.bin"))?)) }).transpose()?;
+        let grows: FxHashMap<(u64, u64, u32), &[u8]> = golden.iter().flat_map(|g| g.1.chunks_exact(220)).map(|b| ((u8_(b, 0), u8_(b, 8), u4(b, 16)), b)).collect();
+        let (mut gn, mut geq, mut gpv, mut garm, mut garmw, mut gextra, mut gea) = (0, 0, 0, 0, 0, 0, 0);
+        const G0: u32 = 485_563_421;
+        const G1: u32 = 485_568_964;
+        if golden.is_some() { c.keep_x = Some(Vec::new()); }
+        let mut dump = match arg(a, "--dump") { Some(d) => Some(std::io::BufWriter::new(std::fs::File::create(format!("{d}/N_{}.bin", r[0]))?)), None => None };
+        let (mut i, mut gi, mut out, mut us) = (0usize, 0usize, Vec::new(), Vec::new());
+        let gr: Vec<&[u8]> = g[go..].chunks_exact(gz).collect();
+        while gi < gr.len() && u4(gr[gi], 0) < t.s0.saturating_sub(12) { gi += 1; }
+        let (mut hit, mut same, mut off, mut armed_same, mut armed_want, mut armed_other, mut extra, mut worst) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64, Vec::new(), [0f64; n::NF]);
+        let mut nd = [0u64; n::NF];
+        for s in t.s0..=t.s1 {
+            let t1 = Instant::now();
+            while !no_tries && gi < gr.len() && u4(gr[gi], 0) <= s { let b = gr[gi]; c.tries_n(u4(b, 0), u8_(b, 8), u8_(b, 16), u16::from_le_bytes([b[4], b[5]]) as u32); gi += 1; }
+            while i < t.rows.len() && t.rows[i].slot <= s { c.trade(&t.rows[i]); i += 1; }
+            out.clear();
+            if let Some(k) = c.keep_x.as_mut() { k.clear(); }
+            c.close(s, &mut out);
+            us.push(t1.elapsed().as_nanos() as f64 / 1e3);
+            if let Some((st, _)) = golden.as_ref().filter(|_| s == G0 - 61) {
+                let (mut miss, mut n) = (0, 0);
+                for (k, w) in st.as_object().unwrap() {
+                    let f = |x: &serde_json::Value| x.as_f64().unwrap();
+                    let i = |x: &serde_json::Value| x.as_i64().unwrap().max(0) as u32;
+                    let sums = std::array::from_fn(|i| f(&w["s"][i]));
+                    let wait = w["later"].as_array().unwrap().iter().map(|l| n::Sold { slot: i(&l[0]), p: f(&l[1]) as f32, f: f(&l[2]) as f32 }).collect();
+                    let ev: Vec<_> = w["ring"].as_array().unwrap().iter().map(|r| (i(&r[0]) == 1, i(&r[1]), i(&r[2]), i(&r[3]) == 2, i(&r[4]), i(&r[5]) == 17)).collect();
+                    miss += c.put(k.parse()?, s, sums, i(&w["n"]), wait, &ev); n += 1;
+                }
+                println!("GOLDEN state of {n} wallets put in at the end of slot {s} ({miss} of their open events not found here)");
+            }
+            for (z, x) in out.iter().enumerate() {
+                let ev = x.pv.p * x.pv.v;
+                if golden.is_some() && x.slot > G0 + 1 && x.slot <= G1 + 2 {
+                    match grows.get(&(sl::id8(&x.mint), x.holder, x.slot)) {
+                        None => { gextra += 1; gea += (ev > n::THR) as u32; }
+                        Some(b) => {
+                            gn += 1;
+                            let k = &c.keep_x.as_ref().unwrap()[z];
+                            let bad: Vec<_> = (0..n::NF).filter(|f| { let q = f32::from_le_bytes(b[24 + f * 4..28 + f * 4].try_into().unwrap()); q.to_bits() != k[*f].to_bits() && !(q.is_nan() && k[*f].is_nan()) && q != k[*f] }).collect();
+                            let q = |o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+                            geq += bad.is_empty() as u32; gpv += ((q(196) - x.pv.p).abs() < 1e-9 && (q(204) - x.pv.v).abs() < 1e-9) as u32;
+                            let y = u4(b, 212) == 1;
+                            garmw += y as u32; garm += (y == (ev > n::THR)) as u32;
+                            if !bad.is_empty() && gn - geq <= 10 { println!("   GOLDEN row off: slot {} k {} {:?}", x.slot, x.rank, bad.iter().map(|f| (n::input_names()[*f], k[*f], f32::from_le_bytes(b[24 + f * 4..28 + f * 4].try_into().unwrap()))).collect::<Vec<_>>()); }
+                        }
+                    }
+                }
+                if let Some(d) = dump.as_mut() { for v in [sl::id8(&x.mint), x.holder] { d.write_all(&v.to_le_bytes())?; } d.write_all(&x.slot.to_le_bytes())?; d.write_all(&(x.rank as u32).to_le_bytes())?; d.write_all(&x.pv.p.to_le_bytes())?; d.write_all(&x.pv.v.to_le_bytes())?; }
+                if want.is_empty() { continue; }
+                let Some(&j) = ix.get(&(sl::id8(&x.mint), x.holder, x.slot)) else { extra.push((sl::id8(&x.mint), x.holder, x.slot, ev > n::THR)); continue };
+                hit += 1;
+                let k = &c.keep_x.as_ref().unwrap()[z];
+                let (mut eq, mut bad) = (true, false);
+                for (f, v) in k.iter().enumerate() {
+                    let q = f32::from_le_bytes(want[j][24 + f * 4..28 + f * 4].try_into().unwrap());
+                    if q.to_bits() == v.to_bits() || (q.is_nan() && v.is_nan()) || q == *v { continue; }
+                    eq = false; nd[f] += 1;
+                    let e = if q.is_nan() || v.is_nan() { f64::INFINITY } else { (q as f64 - *v as f64).abs() / (q.abs() as f64).max(1e-9) };
+                    worst[f] = worst[f].max(e);
+                    if e > 1e-4 { bad = true; }
+                }
+                same += eq as u64; off += bad as u64;
+                if bad && off <= shown { println!("      ROW coin {:016x} holder {:016x} slot {} k {} | here {:?} | study {:?}", sl::id8(&x.mint), x.holder, x.slot, x.rank, &k[31..], (31..n::NF).map(|f| f32::from_le_bytes(want[j][24 + f * 4..28 + f * 4].try_into().unwrap())).collect::<Vec<_>>()); }
+                if let Some(m) = &c.model {
+                    let q: [f32; n::NF] = std::array::from_fn(|f| f32::from_le_bytes(want[j][24 + f * 4..28 + f * 4].try_into().unwrap()));
+                    let y = m.eval(&q);
+                    let (y, z) = (y.p * y.v > n::THR, ev > n::THR);
+                    armed_want += y as u64; armed_same += (y && z) as u64; armed_other += (y != z) as u64;
+                }
+            }
+        }
+        us.sort_by(|a, b| a.total_cmp(b));
+        let q = |p: f64| us[((us.len() - 1) as f64 * p) as usize];
+        println!("{} rows {} | {:?} | wallets {} | {:.1}s | slot us p50 {:.1} p99 {:.1} p99.9 {:.1} max {:.1} | {} MB", r[0], t.rows.len(), c.n, c.w.len(), t0.elapsed().as_secs_f64(), q(0.5), q(0.99), q(0.999), q(1.0), c.w.bytes() >> 20);
+        if golden.is_some() { println!("GOLDEN rows {} found {gn}, all 43 inputs equal {geq}, P and V equal (1e-9) {gpv}, armed the same {garm} (armed in the export {garmw}); more rows here {gextra} (armed {gea})", grows.len()); }
+        if !want.is_empty() {
+            // rows the study does not have: it stops at his next trade (a live engine learns it 2 slots later), and 2 slots after the coin's last trade
+            let tr: rustc_hash::FxHashSet<(u64, u64, u32)> = t.rows.iter().map(|x| (sl::id8(&x.mint), sl::id8(&x.user), x.slot)).collect();
+            let e1 = extra.iter().filter(|e| tr.contains(&(e.0, e.1, e.2 - 1))).count();
+            let e2 = extra.iter().filter(|e| !tr.contains(&(e.0, e.1, e.2 - 1)) && e.2 > lastm[&e.0] + 2).count();
+            println!("   CHECK study rows {} found {hit} (all 43 inputs equal: {same}) | an input off by > 1e-4: {off} | armed in the study {armed_want} also here {armed_same} armed only in one {armed_other} | more rows here {}: his trade one slot before {e1}, coin silent for good {e2}, unexplained {} ; armed of them {}",
+                want.len(), extra.len(), extra.len() - e1 - e2, extra.iter().filter(|e| e.3).count());
+            let nm = n::input_names();
+            for f in 0..n::NF { if nd[f] > 0 { println!("      {:8} differs in {} rows, worst {:.2e}", nm[f], nd[f], worst[f]); } }
+        }
+        last = t.s1;
+        if to.as_ref().is_some_and(|x| *x == r[0]) { break; }
+    }
+    if let Some(p) = arg(a, "--out") { c.new_tape(); let t0 = Instant::now(); let (n_, b) = c.save(&p, last, 0, serde_json::json!({"tape": to}))?; println!("written {p}: {n_} wallets, {b} bytes, {:.0} ms", t0.elapsed().as_secs_f64() * 1e3); }
     Ok(())
 }
 
@@ -64,7 +217,7 @@ fn run(a: &[String]) -> anyhow::Result<()> {
     let rl = seller_tape::runs(&a[0])?;
     let (from, to) = (arg(a, "--from").unwrap_or_default(), arg(a, "--to").unwrap_or("~".into()));
     let live = a.iter().any(|x| x == "--live");
-    let model = match arg(a, "--model") { Some(p) => Some(Model::load(&p, None).map_err(anyhow::Error::msg)?), None => None };
+    let model = match arg(a, "--model") { Some(p) => Some(Model::load(&p, None, &sl::input_names()).map_err(anyhow::Error::msg)?), None => None };
     let (w, from_slot, mut tapes) = match arg(a, "--in") {
         Some(p) => { let t0 = Instant::now(); let (w, h) = seller_pre::load(&p, 1 << 20).map_err(anyhow::Error::msg)?; println!("state {p}: {} wallets, slot {}, read in {:.0} ms, {:.0} MB in memory", h.n, h.slot, t0.elapsed().as_secs_f64() * 1e3, w.bytes() as f64 / 1e6); (w, h.slot, h.j["tapes"].as_array().cloned().unwrap_or_default()) }
         None => (sl::Wallets::new(1 << 20), 0, Vec::new()),
@@ -89,6 +242,11 @@ fn run(a: &[String]) -> anyhow::Result<()> {
         c.keep_x = want.as_ref().map(|_| Vec::new());
         let mut ck = Chk { bad: vec![0; NF], worst: vec![0.0; NF], ..Default::default() };
         let mut seen = 0u64;
+        // --paper LIST DIR: the study's picks of this tape (mint, holder: 8 bytes; slot u32, pad u32) valued by src/seller_paper.rs, study rule and chain rule
+        let mut asks: FxHashMap<u32, Vec<(usize, u64, u64, arbx::seller_paper::Ask, arbx::tx::Pk)>> = FxHashMap::default();
+        let mut want_p: FxHashMap<u32, Vec<(usize, u64, u64)>> = FxHashMap::default();
+        let mut pres: Vec<[f64; 16]> = Vec::new();
+        if let Some(d) = arg(a, "--paper") { if let Ok(b) = std::fs::read(format!("{d}/L_{}.bin", r.run)) { for (i, x) in b.chunks_exact(24).enumerate() { let u = |o: usize| u64::from_le_bytes(x[o..o + 8].try_into().unwrap()); want_p.entry(u(16) as u32).or_default().push((i, u(0), u(8))); pres.push([f64::NAN; 16]); } } }
         let mut dump = match arg(a, "--dump") { Some(d) => Some(std::io::BufWriter::new(std::fs::File::create(format!("{d}/P_{}.bin", r.run))?)), None => None };
         let (mut us, mut out): (Vec<f32>, Vec<Named>) = (Vec::new(), Vec::new());
         let (n0, t0) = (c.n.clone(), Instant::now());
@@ -100,6 +258,21 @@ fn run(a: &[String]) -> anyhow::Result<()> {
             out.clear();
             if let Some(k) = c.keep_x.as_mut() { k.clear(); }
             c.close(s, &mut out);
+            if !pres.is_empty() {
+                for (i, m, h) in want_p.remove(&(s + 2)).unwrap_or_default() {
+                    let mk = t.keys[by[&m]];
+                    let Some(g) = c.wallet(h) else { continue };
+                    let Some((bag, v)) = c.bag(&mk, g) else { continue };
+                    asks.entry(s + 28).or_default().push((i, m, h, arbx::seller_paper::Ask { s: s + 2, g, bag, b_max: bag * 0.5, v_ref: v, drop: 0.08, size: 0.49e9, place: 40, cost: 0.0021, fresh_only: true }, mk));
+                }
+                for (i, _, _, mut q, mk) in asks.remove(&s).unwrap_or_default() {
+                    for k in 0..2 {
+                        q.fresh_only = k == 0;
+                        let Some(p) = c.paper(&mk, &q) else { continue };
+                        pres[i][k * 8..k * 8 + 8].copy_from_slice(&[p.f, p.pnl, p.cautious, p.at.map_or(0.0, |f| f.pnl), p.at.is_some() as u8 as f64, p.trig.map_or(-1.0, |t| t.0 as f64), p.early as u8 as f64, p.sold]);
+                    }
+                }
+            }
             us.push(t1.elapsed().as_secs_f32() * 1e6);
             for o in &out { if o.ev() > 1.89e-4 { over += 1; } }
             if let Some(d) = dump.as_mut() {
@@ -145,6 +318,7 @@ fn run(a: &[String]) -> anyhow::Result<()> {
                 }
             }
         }
+        if !pres.is_empty() { std::fs::write(format!("{}/R_{}.bin", arg(a, "--paper").unwrap(), r.run), pres.iter().flatten().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>())?; }
         let el = t0.elapsed().as_secs_f64();
         last = t.s1;
         tapes.push(r.run.clone().into());
@@ -171,4 +345,4 @@ fn run(a: &[String]) -> anyhow::Result<()> {
 }
 fn hexs(p: &arbx::tx::Pk) -> String { bs58::encode(p).into_string() }
 /// the study's list of our wallets
-const OWN: [&str; 4] = ["G27GWaRgSQ8z2VbHDyPxCNaoM4zdXCnJGEC9vV9vc1Pn", "8dhWiET8JZY57gnUNcpfdQJGHHRxvtKteTP2LJR2VCEA", "EPykqBmDben82cergeTnyhu78ernNeoJ3nhFFRnQYK4x", "EgxfYgEbruk94yjiWrMa9ex8fS3jeQFLwkrkHg3BtdtR"];
+use arbx::seller_tape::OWN;
