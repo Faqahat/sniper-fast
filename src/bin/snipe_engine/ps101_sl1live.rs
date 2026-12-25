@@ -423,7 +423,7 @@ impl PsLive {
             id
         };
         let mut r = j;
-        r["ev"] = "sl1_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into();
+        r["ev"] = "sl1_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into(); r["size"] = (x.size as f64 / 1e9).into();
         self.rec(r);
         self.sl1.lv.n.slots += 1;
         Ok(())

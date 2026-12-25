@@ -13,13 +13,16 @@ use super::*;
 use std::io::Write as _;
 
 pub const LEAD_MS: u64 = 50;
+/// slots from the sale to the moment the engine knows our token account closed (measured on 265 closes of r141 .. r146: middle 11, 90 % 12): a dry engine
+/// neither reads nor closes it, so its coin would stay blocked for good
+pub const CLOSE_SLOTS: u64 = 11;
 type Oq = crossbeam_channel::Receiver<Out>;
 #[derive(Clone)]
-struct Cs { w: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
+struct Cs { w: u64, spend: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
     tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str> }
 struct Pos { w: u64, spend: u64, tok: u64, vin: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
 #[derive(Default)]
-pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
+pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, close: Vec<(u64, Pk)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
 
 fn pk(v: &serde_json::Value) -> Pk { v.as_str().and_then(pk_b58).unwrap_or_default() }
 impl Sim {
@@ -30,7 +33,7 @@ impl Sim {
             Out::Rec(v) => {
                 *n += 1;
                 match v["ev"].as_str() {
-                    Some("sl1_slot") => self.cs.push(Cs { w: v["w"].as_u64().unwrap_or(0), mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None }),
+                    Some("sl1_slot") => self.cs.push(Cs { w: v["w"].as_u64().unwrap_or(0), spend: (v["size"].as_f64().unwrap_or(0.25) * 1e9).round() as u64, mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None }),
                     Some("presend_attempt") => {
                         *self.n_tries.entry(v["kind"].as_str().unwrap_or("t2").to_string()).or_default() += 1;
                         if v["kind"] == "sl1" { if let Some(c) = self.cs.iter_mut().find(|c| Some(c.w) == v["w"].as_u64() && Some(c.slot) == v["sl1"]["for"].as_u64()) {
@@ -47,7 +50,7 @@ impl Sim {
         Ok(())
     }
     fn can(&self, c: &Cs, bal: &FxHashMap<(Pk, Pk), u64>) -> bool {
-        bal.get(&(c.mint, c.holder)).copied().unwrap_or(0) <= c.b && self.cv.get(&c.mint).is_some_and(|q| pl::buy_out(q.0, q.1, 250_000_000, 0.0125) >= c.min_out)
+        bal.get(&(c.mint, c.holder)).copied().unwrap_or(0) <= c.b && self.cv.get(&c.mint).is_some_and(|q| pl::buy_out(q.0, q.1, c.spend, 0.0125) >= c.min_out)
     }
     /// before the tape's tx `idx` of slot `s` (u32::MAX: the slot is over): our buys and sells whose place came
     #[allow(clippy::too_many_arguments)]
@@ -65,6 +68,12 @@ impl Sim {
             self.fills.push(serde_json::json!({"mint": b58(&m), "w": q.w, "slot": q.slot, "place": q.place, "tokens": q.tok, "exit_slot": at, "exit_place": place, "held": at - q.slot, "why": q.why, "net": net as f64 / 1e9}));
             p.on_msg(PsMsg::Sold(m, pid, round, crate::SellOut { sold_at: Some(at), sigs: vec![("sim".into(), true, 0)], last: None, attempts: 1, last_qty: (q.tok, true), first_send_us: None }), &|_| false);
             if let Some(t) = p.x90_rz(q.w) { let _ = t.send((q.w, net)); }
+            self.close.push((at + CLOSE_SLOTS, m));
+        }
+        // (as the engine: not while a window is armed or a position is open on it)
+        let due: Vec<(u64, Pk)> = self.close.extract_if(.., |c| c.0 <= s && !p.armed.contains_key(&c.1) && !p.pos.contains_key(&c.1)).collect();
+        for (_, m) in due {
+            if p.atas.remove(&m).is_some() { p.rec(serde_json::json!({"ev": "presend_live_ata", "mint": b58(&m), "state": "closed_by_us", "sig": "sim", "slot": s, "sim": true})); }
         }
         let now = now_ns();
         for i in 0..self.cs.len() {
@@ -77,9 +86,9 @@ impl Sim {
             if p.pos.values().any(|_| true) { self.cs[i].over = Some("a position is open"); continue; }
             self.cs[i].over = Some("filled");
             let (v, t) = self.cv[&c.mint];
-            let (tok, vin) = (pl::buy_out(v, t, 250_000_000, 0.0125), 246_913_580u64);
+            let (tok, vin) = (pl::buy_out(v, t, c.spend, 0.0125), (c.spend as f64 / 1.0125).round() as u64);
             let place = i0 + self.place;
-            self.pos.insert(c.mint, Pos { w: c.w, spend: 250_000_000, tok, vin, place, slot: s, sell_at: None, why: String::new() });
+            self.pos.insert(c.mint, Pos { w: c.w, spend: c.spend, tok, vin, place, slot: s, sell_at: None, why: String::new() });
             self.seq += 1;
             let _ = atx.send(Att { sp: None, w: c.w, n: self.seq, mint: c.mint, sig, tag: pl::PS_TAG | (0x5133 << 32) | self.seq as u64, path: "sim".into(), client: String::new(), slot: s, deadline: s, lim: 1.0, min_out: c.min_out, p_sign: 1.0, sign_pos: (s, 0, 0), t_send: now,
                 roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 0, wst: "sim", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None });

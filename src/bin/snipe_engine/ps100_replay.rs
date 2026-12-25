@@ -9,6 +9,8 @@
 // comparison with the daily tool on, (3) memory and time of the arm inside the engine.
 // dip102: --sl1-replay-live = SELLER's sending part too, in a DRY run (the real sender thread builds and signs, nothing is sent; ps101_sim.rs works out
 // from the tape what the chain would have done); --sl1-replay-place N (40) = our place behind the tx that opens a coin-slot.
+// dip103: --sl1-replay-epoch NS = the clock (unix ns) at the first slot: SEER's inputs hold the hour of the day (0, the default: slot x 216 ms, as before).
+// With the record tap on (a "rec_*" / "sr1" key with its list) the listed rivals' tries of the tape go into it as well, by their kind: BOTH decides.
 // A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
 // =====================================================================================================================
 use super::*;
@@ -31,12 +33,22 @@ fn usage() -> serde_json::Value {
     serde_json::json!({"cpu_s": m, "rss_mb": mb("VmRSS:"), "rss_max_mb": mb("VmHWM:")})
 }
 
+/// this thread: CPU ns so far, times it was taken off the CPU against its will, page faults (a slow tx: our code, or the machine?)
+fn thread_cost() -> (u64, i64, i64) {
+    unsafe {
+        let mut t: libc::timespec = std::mem::zeroed(); libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t);
+        let mut r: libc::rusage = std::mem::zeroed(); libc::getrusage(libc::RUSAGE_THREAD, &mut r);
+        (t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64, r.ru_nivcsw, r.ru_minflt + r.ru_majflt)
+    }
+}
+
 pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let arg = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
     let need = |k: &str| arg(k).ok_or_else(|| anyhow::anyhow!("{k} is missing (src/bin/snipe_engine/ps100_replay.rs has the usage)"));
     for k in ["--live-send", "--fast-send", "--env-file"] { if argv.iter().any(|x| x == k) { anyhow::bail!("{k}: the replay never sends and reads no env file"); } }
     let (pre, ctl, outp) = (need("--sl1-replay")?, need("--sl1-replay-ctl")?, need("--sl1-replay-out")?);
     let (from, n): (u32, u32) = (need("--sl1-replay-from")?.parse()?, need("--sl1-replay-slots")?.parse()?);
+    let epoch: u64 = arg("--sl1-replay-epoch").map_or(Ok(0), |x| x.parse())?;
     let slot_ms: f64 = arg("--sl1-replay-slot-ms").map_or(Ok(216.0), |x| x.parse())?;
     // ---- the tape's rows of these slots
     let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
@@ -70,11 +82,13 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     }
     // ---- the others' tries: (payer, coin) as often as the tape counted them
     let mut tries: Vec<Vec<(u64, u64)>> = (0..n).map(|_| Vec::new()).collect();
+    // (payer, coin, kinds: 1 do-nothing, 2 failed before any instruction, 4 a failed buy), once a slot: for the record tap
+    let mut rtries: Vec<Vec<(u64, u64, u8)>> = (0..n).map(|_| Vec::new()).collect();
     {
         let g = std::fs::read(need("--sl1-replay-tries")?)?;
         let o = 10 + u16::from_le_bytes([g[8], g[9]]) as usize;
         let z = if String::from_utf8_lossy(&g[..o]).contains("'prog'") { 40 } else { 24 };
-        for b in g[o..].chunks_exact(z) { let s = u4(b, 0); if s >= from && s < from + n { for _ in 0..u16::from_le_bytes([b[4], b[5]]) { tries[(s - from) as usize].push((u8_(b, 16), u8_(b, 8))); } } }
+        for b in g[o..].chunks_exact(z) { let s = u4(b, 0); if s >= from && s < from + n { if epoch > 0 { rtries[(s - from) as usize].push((u8_(b, 16), u8_(b, 8), b[6])); } for _ in 0..u16::from_le_bytes([b[4], b[5]]) { tries[(s - from) as usize].push((u8_(b, 16), u8_(b, 8))); } } }
     }
     let (n_ev, n_try): (usize, usize) = (slots.iter().map(|v| v.len()).sum(), tries.iter().map(|v| v.len()).sum());
     eprintln!("sl1 replay: slots {from}..{} of {pre}: {n_ev} txs, {} creates, {n_try} tries of others, {slot_ms} ms a slot", from + n - 1, launches.len());
@@ -113,10 +127,12 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let launch = |m: &Pk| -> Option<Launch> { Some(snipe_build::launch_from_target(*m, *m)) };
     let mut bal: FxHashMap<(Pk, Pk), u64> = FxHashMap::default();
     let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
+    let (mut cpu, mut slow): (Vec<f32>, Vec<serde_json::Value>) = (Vec::with_capacity(n_ev), vec![]);
     writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_start", "tape": pre, "from": from, "slots": n, "slot_ms": slot_ms, "t": now_ns(), "use": usage()}))?;
     for i in 0..n as usize {
         let s = from as u64 + i as u64;
         let (v, tr) = (std::mem::take(&mut slots[i]), std::mem::take(&mut tries[i]));
+        let (rt, mut zr) = (std::mem::take(&mut rtries[i]), 0usize);
         let top = v.last().map_or(1_500, |e| e.idx + 1).max(1_500) as f64;
         // the slot's events by their place in the block; the tries spread evenly over it
         let mut z = 0usize;
@@ -129,6 +145,14 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
                 let (w, m) = tr[z]; z += 1;
                 let k = |h: u64| { let mut k = vec![0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k };
                 if arbx::feeds::try_tap_on() { arbx::feeds::try_tap_note(s, 100_000 + z as u64, true, false, &[], &[k(w), k(m)], (&[], &[]), std::iter::empty()); }
+            }
+            while zr < rt.len() && zr as f64 / rt.len() as f64 <= part {
+                let (w, m, kinds) = rt[zr]; zr += 1;
+                if !arbx::feeds::rec_tap_on() { continue; }
+                let mut k = vec![0u8; 32]; k[..8].copy_from_slice(&w.to_le_bytes());
+                for (bit, ok, log) in [(1u8, true, ""), (2, false, ""), (4, false, "Program log: Instruction: Buy")] {
+                    if kinds & bit != 0 { arbx::feeds::rec_tap_note(s, 100_000 + zr as u64, now_ns(), ok, false, &if log.is_empty() { vec![] } else { vec![log.to_string()] }, &[k.clone(), full(m).to_vec()], (&[], &[]), std::iter::empty()); }
+                }
             }
             let Some(e) = e else { break };
             wait(&mut p, part);
@@ -143,13 +167,18 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
                 tb.push(arbx::feeds::TokBal { mint: t.mint, owner: t.user, acct, amount: *b });
             }
             arbx::feeds::tbal_note(&sig, tb);
-            let t = s * 216_000_000 + e.idx as u64 * 100_000;
+            let t = if epoch > 0 { epoch + i as u64 * 216_000_000 } else { s * 216_000_000 } + e.idx as u64 * 100_000;
             let idx = e.idx;
             let x = arbx::feeds::ExecInfo { index: e.idx as u64, fee: e.fee as u64, ok: true, trades: e.t, creates: e.c, mayhem: e.mayhem };
             let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![[0xC1; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            let c1 = thread_cost();
             let t1 = Instant::now();
             p.on_exec(&a, &x, s, launch, &|_| false, None);
-            us.push(t1.elapsed().as_nanos() as f32 / 1e3);
+            let u = t1.elapsed().as_nanos() as f32 / 1e3;
+            let c2 = thread_cost();
+            us.push(u); cpu.push((c2.0 - c1.0) as f32 / 1e3);
+            // the slow ones by name: wall us, CPU us (a little of the clock itself in it), taken off the CPU, page faults
+            if u > 200.0 { slow.push(serde_json::json!({"slot": s, "idx": idx, "us": u, "cpu_us": (c2.0 - c1.0) as f32 / 1e3, "off_cpu": c2.1 - c1.1, "faults": c2.2 - c1.2, "trades": x.trades.len(), "creates": x.creates.len(), "mint": x.trades.first().map(|t| b58(&t.mint))})); }
             if let Some(m) = sm.as_mut() { m.after(s, idx, &x.trades, &bal); m.cmds(&mut p, s, idx); }
         }
         if let Some(m) = sm.as_mut() { m.before(&mut p, &atx, s, u32::MAX, &bal, &launch); m.end_slot(&mut p, s); }
@@ -174,9 +203,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     keep(&mut out, &mut sm)?;
     if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), m.fills.len(), j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); writeln!(out, "{j}")?; }
     let z = us.len().max(1);
-    us.sort_by(|a, b| a.total_cmp(b));
+    us.sort_by(|a, b| a.total_cmp(b)); cpu.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
-    writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_end", "fin": fin, "use": u, "on_exec_us": [q(0.5), q(0.99), q(0.999), q(1.0)], "txs": n_ev, "tries": n_try, "wall_s": t0.elapsed().as_secs_f64(), "t": now_ns()}))?;
+    let qc = |p: f64| cpu.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
+    writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_end", "fin": fin, "use": u, "on_exec_us": [q(0.5), q(0.99), q(0.999), q(1.0)], "on_exec_cpu_us": [qc(0.5), qc(0.99), qc(0.999), qc(1.0)], "slow": slow, "txs": n_ev, "tries": n_try, "wall_s": t0.elapsed().as_secs_f64(), "t": now_ns()}))?;
     out.flush()?;
     eprintln!("sl1 replay: {n_rec} records -> {outp} in {:.0} s; on_exec us p50 {:.1} p99 {:.1}; {u}", t0.elapsed().as_secs_f64(), q(0.5), q(0.99));
     Ok(())
