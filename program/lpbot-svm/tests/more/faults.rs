@@ -95,6 +95,29 @@ fn f08_an_unknown_result_is_a_whole_loss() {
     let p = w.side.pool; w.bot.settled(p, None);
     assert_eq!((w.bot.realized, w.bot.trip.clone()), (sum, None)); assert!(sum > -10_000_000);
 }
+/// FOUND WHILE TESTING FAULT 14. The nodes show our deposit only some time after the start. What went into it is not known then; its way out must
+/// not be booked as a gain of 0.49 (the limit of 0.6 would let 1.1 go), and when nobody can read the wallet it counts as lost
+#[test]
+fn f14_found_late_is_not_a_gain() {
+    for known in [true, false] {
+        let mut w = open(set());
+        let saved = if known { w.bot.state() } else { Value::Null };
+        let mut b = Bot::new(key(1), w.bot.lim.clone(), w.bot.lanes.clone(), eyes::Core::new(eyes::Cfg { hindsight: false, a: 0.5, ..Default::default() }));
+        b.bh = ([33; 32], w.now); b.last_msg = w.now; b.balance = Some(w.wallet()); b.programs = Some(vec![]);
+        live::resume(&mut b, &saved);
+        live::take_over(&mut b, vec![], &saved, w.now); w.bot = b; assert_eq!(w.bot.open_count(), 0);
+        w.slots(100); let m = w.mine();
+        let found = wait(live::recover(&arbx::rpc::Rpc::new(chain_node(&w, &[m.lp, m.coin], &[])), &w.me, &[])).unwrap(); assert_eq!(found.len(), 1);
+        let n = w.now; live::take_over(&mut w.bot, found, &Value::Null, n); assert_eq!((w.bot.open_count(), w.bot.used), (1, 1));
+        w.op_leaves(false); w.land(); finish(&mut w);
+        println!("F14 found late, in the ledger {known}: {:+.4} SOL booked before the wallet is read", gain(&w));
+        assert_eq!(w.bot.open_count(), 0); assert!(w.bot.realized <= 0, "{} is no gain", w.bot.realized);
+        for _ in 0..3 { w.slots(110); w.tick(); w.land(); }
+        let n = w.now; assert_eq!(w.bot.to_settle(n).len(), 1);
+        let p = w.side.pool; w.bot.settled(p, None);
+        assert_eq!(w.bot.realized, -(HALF as i64)); assert!(w.bot.trip.is_some());
+    }
+}
 /// FAULT 9. The machine's clock is set back by a minute while an exit is under way whose first copies are lost
 #[test]
 fn f09_the_clock_is_set_back() {

@@ -231,6 +231,32 @@ fn f14_nobody_calls_the_wallet_empty_by_guess() {
     // the only one hangs
     let x = ask(vec![end("a", node(&empty, &[], false))]); assert!(x.found.is_empty() && x.doubt.is_some());
 }
+/// found late, and the ledger knows it: its numbers are used, so the sum is right at once, and an operator who took a part out meanwhile is noticed
+#[test]
+fn f14_found_late_with_the_ledgers_numbers() {
+    for part in [0u64, 20] {
+        let mut w = open(set()); let saved = w.bot.state(); let me = w.wallet() as i64;
+        let mut b = Bot::new(key(1), w.bot.lim.clone(), w.bot.lanes.clone(), eyes::Core::new(eyes::Cfg { hindsight: false, a: 0.5, ..Default::default() }));
+        b.bh = ([33; 32], w.now); b.last_msg = w.now; b.balance = Some(w.wallet()); b.programs = Some(vec![]);
+        live::resume(&mut b, &saved); live::take_over(&mut b, vec![], &saved, w.now); w.bot = b;
+        if part > 0 { let (o, s) = (pkof(&key(2)), w.side.clone()); let lp = w.sim.tokens(&ata(&o, &s.lp_mint, &TOKEN_2022)); w.by(2, vec![ix::withdraw(&s, o, lp / 100 * part, 0, 0)]); w.bot.acts.clear(); }
+        w.slots(100); let (m, n) = (w.mine(), w.now);
+        let found = wait(live::recover(&arbx::rpc::Rpc::new(chain_node(&w, &[m.lp, m.coin], &[])), &w.me, &[])).unwrap();
+        live::found_late(&mut w.bot, found, &saved, n);
+        assert_eq!((w.bot.used, w.bot.unsettled.len(), w.bot.stop.is_some()), (1, 0, part > 0)); let p = &w.bot.pos[0]; assert!(!p.story.dark && p.flow == saved["open"][0]["flow"].as_i64().unwrap());
+        assert_eq!(p.phase, if part > 0 { Phase::Leaving } else { Phase::Open });
+        if part == 0 { w.op_leaves(false); } w.land(); finish(&mut w);
+        let all = w.bot.realized; println!("F14 found late, {part} % gone meanwhile: {all} lamports booked, the wallet {:+}", w.wallet() as i64 - me);
+        assert!(all < 0 && all > -10_000_000);
+    }
+}
+/// FAULT 14, one step further: our own ledger names a deposit and the nodes do not show it: that is a doubt too, also when they agree
+#[test]
+fn f14_the_ledger_is_a_witness() {
+    let w = open(set()); let (m, empty) = (w.mine(), World::new(set())); let k = live::known(&w.bot.state()); assert_eq!(k.len(), 1);
+    let ask = |w: &World, own: &[Pk]| wait(live::recover(&arbx::rpc::Rpc::new(chain_node(w, own, &[])), &w.me, &k)).unwrap();
+    assert!(!live::lost_sight(&k, &ask(&w, &[m.lp, m.coin])) && live::lost_sight(&k, &ask(&empty, &[])) && !live::lost_sight(&[], &[]));
+}
 /// FAULT 14, one step further: at the end the program may only believe a node that goes on
 #[test]
 fn f14_a_node_that_stands_still_is_no_proof() {

@@ -192,6 +192,8 @@ impl Empty {
         match self.first.iter().find(|x| x.0 == node) { None => self.first.push((node, slot)), Some(x) if slot >= x.1 + 10 => self.at = Some(Instant::now()), _ => {} }
     }
 }
+/// the ledger names a deposit that the chain does not show: sold in the meantime, or the nodes hang
+pub fn lost_sight(ledger: &[(Pk, Pk)], found: &[Found]) -> bool { ledger.iter().any(|k| !found.iter().any(|f| f.side.pool == k.0)) }
 /// what the wallet holds now, for `Bot::reconcile`: every pool with provider tokens of ours, and the open deposits
 pub async fn look_now(rpc: &Rpc, me: &Pk, open: &[(Pk, Pk, Pk)]) -> Result<(u64, Vec<(Pk, u64, u64)>)> {
     let (slot, have) = holdings(rpc, me).await?;
@@ -215,19 +217,21 @@ pub fn take_over(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
         if let Some((k, l)) = f.norm { bot.core.last.entry(k).or_insert(l); }
         let old = saved["open"].as_array().into_iter().flatten().find(|o| o["pool"].as_str() == Some(&b58(&f.side.pool)));
         if let Some(l) = f.facts.bb { bot.set_bb(l); }
-        let (flow, high) = (old.and_then(|o| o["flow"].as_i64()).unwrap_or(0), old.and_then(|o| o["high"].as_f64()).unwrap_or(0.0));
+        let (paid, high) = (old.and_then(|o| o["flow"].as_i64()), old.and_then(|o| o["high"].as_f64()).unwrap_or(0.0));
         if let Some(b) = old.and_then(|o| o["bag"].as_u64()) { bot.core.bags.insert(f.coin, b); }
         // the most provider tokens the pool had while we watched: he may have taken out a part of his while we were down
         let sup = old.and_then(|o| o["sup"].as_u64()).unwrap_or(0).max(f.st.sup);
         let part = sup.saturating_sub(f.st.sup) as f64 > crate::eyes::PARTS * sup as f64;
         let alone = f.lp > 0 && (f.left || part || f.lp as f64 > 0.3 * f.st.sup as f64);
-        bot.log.push(json!({"ev": "deposit found at the start", "pool": b58(&f.side.pool), "coin": b58(&f.coin), "lp": f.lp, "coins": f.coins, "our_share": f.lp as f64 / f.st.sup.max(1) as f64, "flow": flow}));
+        bot.log.push(json!({"ev": "deposit found at the start", "pool": b58(&f.side.pool), "coin": b58(&f.coin), "lp": f.lp, "coins": f.coins, "our_share": f.lp as f64 / f.st.sup.max(1) as f64, "flow": paid}));
         let mut x: Story = old.and_then(|o| serde_json::from_value(o["story"].clone()).ok()).unwrap_or_default();
         if let Some(k) = bot.unsettled.iter().position(|y| y.pool == b58(&f.side.pool)) { x = bot.unsettled.remove(k); } // it landed after all
         if let Some(k) = bot.pos.iter().position(|p| p.side.pool == f.side.pool && p.phase == Phase::Done) { x = bot.pos.remove(k).story; }
         let known = x.a > 0;
         if !known { x = Story { n: bot.begun + 1, pool: b58(&f.side.pool), coin: b58(&f.coin), kind: "?".into(), a: bot.lim.a, in_slot: f.slot, ..Default::default() }; bot.begun += 1; bot.used += 1; }
         if alone && x.his_slot == 0 { x.down = true; }
+        // nobody knows what went in: never a gain by mistake
+        let flow = paid.unwrap_or_else(|| { x.dark = true; -(x.a as i64) });
         let (pool, now_sup) = (f.side.pool, f.st.sup);
         bot.adopt(high, f.coin, f.side, f.creator, f.st, f.lp, f.coins, flow, f.slot, f.facts, x);
         if let Some(o) = bot.core.ops.iter_mut().find(|o| o.pool == pool && o.gone.is_none()) { (o.sup_top, o.out.sum, o.out_now.sum) = (sup, sup - now_sup, sup - now_sup); }
@@ -240,6 +244,11 @@ pub fn take_over(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
     if fresh { bot.unsettled.extend(gone); }
 }
 
+/// a deposit the nodes did not show at the start and show now: the ledger's own numbers of it, when it was not touched since
+pub fn found_late(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
+    let v: Vec<Value> = saved["open"].as_array().into_iter().flatten().filter(|o| found.iter().any(|f| o["pool"].as_str() == Some(&b58(&f.side.pool))) && bot.unsettled.iter().any(|x| o["pool"].as_str() == Some(&x.pool))).cloned().collect();
+    take_over(bot, found, &json!({"open": v}), now)
+}
 /// what the test's folder says before anything is opened: the ledger (None: a new test) and why nothing new may go in
 pub struct Folder { pub saved: Value, pub leave_only: Option<String> }
 pub fn folder(dir: &Path, wallet: &str, new_test: bool, stop_file: &Path) -> Result<Folder> {
@@ -374,10 +383,13 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let nodes = nodes(&l)?;
     for i in 0..nodes.len() { if rt.block_on(nodes.foreign(i)) == Some(true) { bail!("{} is not a node of Solana's main network", nodes.names[i]); } }
     let ledger_open = known(&saved);
+    // may a deposit be open that nobody shows us? Said once, it holds until a node that goes on has shown the wallet empty (`Empty`)
+    let mut unsure = false;
     // stopped, and nothing of ours lies anywhere: there is nothing to do, and the key stays closed. But only when ALL nodes are sure of it
     if let Some(w) = &leave_only {
         let x = patient("looking for open deposits on the chain", !ledger_open.is_empty(), || rt.block_on(word(&nodes, &me, &ledger_open, true)))?;
         if x.found.is_empty() && x.doubt.is_none() && ledger_open.is_empty() { bail!("nothing is started: {w}. No deposit is open: {} say so. Read `lpbot report {}`; to go on, remove {}", if nodes.len() > 1 { "both nodes" } else { "the only node" }, dir.display(), if dir.join(STOPPED).exists() { dir.join(STOPPED) } else { stop_file }.display()); }
+        unsure = x.doubt.is_some();
         println!("{w}. {}: this start only leaves what it finds, nothing new goes in", match (&x.doubt, x.found.len()) { (_, n) if n > 0 => format!("{n} deposit(s) are still open"), (Some(d), _) => format!("IT IS NOT KNOWN WHETHER A DEPOSIT IS OPEN ({d})"), _ => format!("the ledger still names {} deposit(s) that the chain does not show any more", ledger_open.len()) });
     }
     // the same loader as the engine: the keystore file, the passphrase from the terminal, the key only in this process
@@ -439,6 +451,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     }
 
     let x = patient("looking for open deposits on the chain", !ledger_open.is_empty(), || rt.block_on(word(&nodes, &me, &ledger_open, false)))?;
+    unsure |= x.doubt.is_some() || lost_sight(&ledger_open, &x.found);
     let found = x.found;
     // the ledger must be writable before anything goes in. With a deposit open the program runs without it, and only leaves
     let anything = !found.is_empty() || !ledger_open.is_empty();
@@ -473,7 +486,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let (mut once, mut last_stat, mut last_tick, mut halted, mut idle, mut written) = (Once::default(), Instant::now() - Duration::from_secs(60), Instant::now(), None::<Instant>, None::<Instant>, dir.join(STOPPED).exists());
     // `whole`: no fault of our own so far. `clean`: the wallet was seen without any deposit of ours, after everything we know of. `gifts`: pools
     // whose provider tokens somebody sent us. `told`: the last loud word about the disk
-    let (mut whole, mut clean, mut gifts, mut told, mut doubt) = (true, Empty::default(), rustc_hash::FxHashSet::<Pk>::default(), None::<Instant>, x.doubt.is_some() && leave_only.is_some());
+    let (mut whole, mut clean, mut gifts, mut told, mut doubt) = (true, Empty::default(), rustc_hash::FxHashSet::<Pk>::default(), None::<Instant>, unsure);
     loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => whole &= guarded(&mut bot, "a message", |bot| if once.first(&m.tx.sig) { bot.on_msg(m, now_ns()) } else if m.tx.signer == me { bot.again(m, now_ns()) }),
@@ -526,22 +539,22 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 for x in bot.to_settle(now_ns()) { ask_wallet(&rt, &nodes, me, x, bot, ntx.clone(), 0); }
                 // a result nobody knows stays asked for
                 if last_owed.elapsed() > Duration::from_secs(120) { last_owed = Instant::now(); for x in bot.unsettled.clone() { ask_wallet(&rt, &nodes, me, x, bot, ntx.clone(), 0); } }
-                // THE WALLET ON THE CHAIN against our own picture; every three seconds while an exit waits for its proof, the stream says nothing, or
-                // the program wants to end
+                // THE WALLET ON THE CHAIN against our own picture; every three seconds while an exit waits for its proof, the stream says nothing,
+                // nobody is sure of what is open, or the program wants to end
                 let blind = now_ns().saturating_sub(bot.last_msg) > lim.silent_ns && bot.open_count() > 0;
                 let proof = bot.pos.iter().any(|p| !p.proofs.is_empty() || !p.undone.is_empty() && p.phase != Phase::Done);
                 let ending = bot.stop.is_some() && bot.open_count() == 0;
-                if last_look.elapsed() > Duration::from_secs(if blind || proof || ending { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
+                if last_look.elapsed() > Duration::from_secs(if blind || proof || ending || doubt { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
                     last_look = Instant::now();
                     let open: Vec<_> = bot.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.coin, p.side.lp_mint)).collect();
-                    // at the end every node by itself (see `Empty`), before that the best one with the other behind it
-                    let who: Vec<(Option<usize>, Rpc)> = if ending { (0..nodes.len()).map(|i| (Some(i), nodes.one(i))).collect() } else { vec![(None, nodes.rpc())] };
+                    // at the end and in doubt every node by itself (see `Empty`), otherwise the best one with the other behind it
+                    let who: Vec<(Option<usize>, Rpc)> = if ending || doubt { (0..nodes.len()).map(|i| (Some(i), nodes.one(i))).collect() } else { vec![(None, nodes.rpc())] };
                     let free = Arc::new(Free(looking.clone()));
                     for (i, r) in who { let (ltx, free, open) = (ltx.clone(), free.clone(), open.clone()); rt.spawn(async move { let _free = free; if let Ok((s, h)) = look_now(&r, &me, &open).await { let _ = ltx.send((i, s, h)); } }); }
                 }
                 while let Ok((node, slot, held)) = lrx.try_recv() {
                     if slot + STALE < bot.top() { bot.log.push(json!({"ev": "the wallet from a node that hangs: not used", "slot": slot, "behind": bot.top() - slot})); continue; }
-                    if let Some(i) = node { let none = held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0)); if !none || slot > bot.last_own { clean.look(i, slot, none); } }
+                    if let Some(i) = node { let none = held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0)); if !none || slot > bot.last_own { clean.look(i, slot, none); } if clean.at.is_some() { doubt = false; } }
                     let held: Vec<_> = held.into_iter().filter(|h| !gifts.contains(&h.0)).collect();
                     let un = bot.reconcile(&held, slot, now_ns());
                     // whose they are says the node that showed them, and never one of an older slot: that one would call our own deposit a gift
@@ -550,7 +563,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 while let Ok((un, f)) = rrx.try_recv() {
                     for p in un { if !f.iter().any(|x| x.side.pool == p) && gifts.insert(p) { bot.log.push(json!({"ev": "somebody's provider tokens in our wallet: not ours, left alone", "pool": b58(&p)})); } }
                     let f: Vec<Found> = f.into_iter().filter(|f| !bot.pos.iter().any(|p| p.side.pool == f.side.pool && p.phase != Phase::Done)).collect();
-                    if !f.is_empty() { take_over(bot, f, &Value::Null, now_ns()); }
+                    if !f.is_empty() { found_late(bot, f, &saved, now_ns()); }
                 }
             });
             whole &= guarded(&mut bot, "the clock", |bot| bot.tick(now_ns()));

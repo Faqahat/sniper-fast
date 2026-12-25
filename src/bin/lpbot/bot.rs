@@ -460,7 +460,7 @@ impl Bot {
         if let Some(w) = coins_left { v["coins_left"] = json!(p.coins); v["coins_left_worth"] = json!(w); }
         self.realized += p.flow;
         p.story.booked += p.flow;
-        p.story.summed = true;
+        p.story.summed = !p.story.dark;
         if p.story.why.is_empty() { p.story.why = p.why.clone(); }
         p.story.closed_at = crate::pkt(now / 1_000_000_000);
         // no sale at all: the replay's coins are worth nothing either
@@ -532,7 +532,7 @@ impl Bot {
         let paper: i64 = open.iter().map(|p| self.worth(p).unwrap_or(0).min(0)).sum();
         if self.realized <= -(l.loss_cap as i64) { no.push("the run's loss limit".into()); }
         else if self.realized + paper <= -(l.loss_cap as i64) { no.push("the run's loss limit, with what the open deposits have lost".into()); }
-        if self.pos.iter().any(|p| p.phase == Phase::Done && p.story.blind && p.story.wallet.is_none() && p.settle < 2) { no.push("the result of the last deposit is not known yet".into()); }
+        if self.pos.iter().any(|p| p.phase == Phase::Done && (p.story.blind || p.story.dark) && p.story.wallet.is_none() && p.settle < 2) { no.push("the result of the last deposit is not known yet".into()); }
         if self.unsettled.iter().any(|x| !x.summed) { no.push("the result of an earlier deposit is not known yet".into()); }
         if open.iter().any(|p| p.story.his_slot > 0 && p.lp > 0 && self.top() > p.story.his_slot + l.max_exit_slots.min(1 << 40)) { no.push("an exit is late".into()); }
         match self.balance { None => no.push("the wallet's balance is not known".into()), Some(b) if b + if counted { l.a } else { 0 } < l.a + l.keep => no.push(format!("the wallet holds {:.4} SOL", b as f64 / 1e9)), _ => {} }

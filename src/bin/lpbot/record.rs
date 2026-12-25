@@ -50,6 +50,9 @@ pub struct Story {
     pub booked: i64,
     /// the program saw this deposit's whole way itself: `booked` is its result. Not: a transaction was missed, and only the wallet's own can tell
     pub summed: bool,
+    /// what went in was not seen and is in no ledger: the whole stake is counted as gone in, and only the wallet's own numbers can say better
+    #[serde(default)]
+    pub dark: bool,
     /// the stream was silent or behind during the exit: the replay has no picture of these slots
     pub blind: bool,
     pub rep: Option<Rep>, pub rep_parts: Option<(f64, f64)>, pub rep_sol: Option<f64>,
