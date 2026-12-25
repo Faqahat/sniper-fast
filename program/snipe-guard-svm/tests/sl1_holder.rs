@@ -5,7 +5,7 @@
 //!   HIS TOKENS MOVED to another account WITHOUT A SALE -> LET THROUGH: this check cannot tell it from a sale. So is an account that never existed. The try's own
 //!   price limit has to stop those: it is not tested here
 use litesvm::LiteSVM;
-use snipe_guard::client::decode;
+use snipe_guard::client::{decode, Guard};
 use snipe_guard::logic::*;
 use solana_account::Account;
 use solana_address::Address;
@@ -62,6 +62,9 @@ impl Env {
         let ro = |k: Address| AccountMeta { pubkey: k, is_signer: false, is_writable: false };
         let mut acc = vec![AccountMeta { pubkey: w, is_signer: true, is_writable: false }, ro(HIS)];
         if w != EPY { acc.push(ro(self.list)); }
+        // the engine's own encoder writes the same bytes and accounts, with his account in the curve's place
+        let g = Guard { deadline: Some(LAST), curve: Some((HIS.to_bytes(), 0, b)), ..Default::default() };
+        assert_eq!((g.data(), g.accounts(w.to_bytes(), Some(self.list.to_bytes()))), (d.clone(), acc.iter().map(|m| (m.pubkey.to_bytes(), m.is_signer, m.is_writable)).collect::<Vec<_>>()));
         let mut c = vec![2u8]; c.extend(50_000u32.to_le_bytes());
         let mut tx = Transaction::new_unsigned(Message::new(&[Instruction { program_id: CB, accounts: vec![], data: c }, Instruction { program_id: GUARD, accounts: acc, data: d }], Some(&w)));
         tx.message.recent_blockhash = self.svm.latest_blockhash();
