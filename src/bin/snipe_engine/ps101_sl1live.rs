@@ -372,10 +372,12 @@ impl PsLive {
         if self.sl1.lv.read.len() >= 64 { self.sl1.lv.read.pop_front(); }
         self.sl1.lv.read.push_back(w);
     }
-    /// tokens on a coin with no window named: SELLER's window on it, when that one sent tries and no other window came behind it (0: not ours)
+    /// tokens on a coin with no window named: SELLER's window on it, when that one sent tries and no other window came behind it (0: not ours). The other one may be
+    /// forgotten already (pslive.rs tick() drops a settled window): then it took SELLER's window over ("superseded"), or a try of its could land behind SELLER's last
+    /// slot (`quiet`: the coin's last slot a try could land in; SELLER's own never go past `en_slot`; kept while our token account is open)
     pub(super) fn sl1_lv_whose(&self, m: &Pk) -> u64 {
-        let w = self.x90.arms[SL1].live.iter().filter(|(_, l)| l.mint == *m && l.sent > 0).map(|x| *x.0).max().unwrap_or(0);
-        if self.wins.values().any(|x| x.mint == *m && x.id > w) { 0 } else { w }
+        let Some((w, l)) = self.x90.arms[SL1].live.iter().filter(|(_, l)| l.mint == *m && l.sent > 0).max_by_key(|x| *x.0) else { return 0 };
+        if l.ended == Some("superseded") || self.quiet.get(m).is_some_and(|q| *q > l.en_slot) || self.wins.values().any(|x| x.mint == *m && x.id > *w) { 0 } else { *w }
     }
     pub(super) fn sl1_lv_result(&mut self, w: u64, pnl: i64) {
         let Some(m) = self.x90.arms[SL1].live.get(&w).map(|l| l.mint) else { return };

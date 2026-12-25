@@ -673,6 +673,37 @@ fn dip103_a_fill_only_a_read_found() {
     let e = t2.buy_tok(X, pct(6.0)); c.tx(1013, 905, vec![e], vec![]); assert!(c.p.armed[&t2.mint] != w2); assert_eq!(c.p.sl1_lv_whose(&t2.mint), 0, "T2's window came behind it");
     for f in ["rdl", "rdd"] { let _ = std::fs::remove_file(caps_file(f)); }
 }
+/// tokens the read before our account's close finds on a coin another arm had AFTER SELLER, that window already forgotten: not SELLER's, nothing in its caps
+/// (the review of 25 Dec, second round). By how the other window came: it took SELLER's over, or it came when SELLER's had run out
+#[test]
+fn dip103_leftovers_of_another_arm_are_not_sellers() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    for over in [true, false] {
+        let tag = format!("lo{over}"); let mut c = live(&tag, "");
+        let mut z = c.token(90, 1000, &[]);
+        let mut t = coin(&mut c, 1, 1000, 5.0, &[(G, 3.0)]);
+        give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]); let w = c.p.armed[&t.mint]; c.attempt(w, t.mint, 1003);
+        let at = if over { 1003 } else { c.clock(&mut z, 1004, 1009); 1010 };
+        let e = t.buy_tok(X, pct(6.0)); c.tx(at, 905, vec![e], vec![]);
+        let wt = c.p.armed[&t.mint]; assert!(wt > w && c.p.x90_arm_of(wt).is_none());
+        assert_eq!((why(&c, w).as_str(), c.p.sl1_lv_whose(&t.mint)), (if over { "superseded" } else { "lapsed" }, 0), "the other window is still known");
+        // it buys, sells, and is forgotten; the account waits for its close
+        let sig = c.attempt(wt, t.mint, at); c.fill(&mut t, sig, at + 1, 9, 390_000_000); assert_eq!(c.p.pos[&t.mint].w, wt);
+        if c.p.pos[&t.mint].exit.is_none() { c.p.exit(&t.mint, "test", at + 2, f64::NAN, 0); }
+        let (pid, n) = { let p = &c.p.pos[&t.mint]; (p.pid, p.tokens) };
+        c.p.on_msg(PsMsg::Sold(t.mint, pid, 1, super::super::ps93_both::dip93_both_tests::sold(Some(at + 3), &["S1"], n)), &|_| false); c.drain();
+        c.clock(&mut z, at + 3, at + 12); for s in at + 3..at + 13 { c.p.tick(s, None); } c.drain();
+        assert!(!c.p.wins.contains_key(&wt) && !c.p.pos.contains_key(&t.mint) && c.p.atas.contains_key(&t.mint), "the everyday order: T2's window is forgotten before the read");
+        assert_eq!(c.p.sl1_lv_whose(&t.mint), 0, "over {over}: quiet {:?}", c.p.quiet.get(&t.mint));
+        // (took it over in SELLER's own last slot and nothing of the other's could land later: only "superseded" says it)
+        if over { let q = c.p.quiet.insert(t.mint, 1004); assert_eq!(c.p.sl1_lv_whose(&t.mint), 0); c.p.quiet.insert(t.mint, q.unwrap()); }
+        c.p.atas.insert(t.mint, Ata { st: AtaSt::Busy, not_before: None, min_slot: at + 12, reads: 1, closes: 0 });
+        c.p.on_msg(PsMsg::Read(t.mint, Why::Close, at + 12, 1, crate::Tok::Amount(pct(0.9), at + 30)), &|_| false); c.drain();
+        let p = &c.p.pos[&t.mint]; let k = c.p.sl1.lv.caps.as_ref().unwrap();
+        assert_eq!((p.w, p.spend, k.fills, k.open.len()), (0, c.p.cfg.spend, 0, 0), "over {over}: no fill of SELLER's");
+        let _ = std::fs::remove_file(caps_file(&tag));
+    }
+}
 /// 5. T2 / RA's history filter (FP-NOBOT's and SKIP-2's worker) never sees a window or a skip of a state arm; a T2 window it does
 #[test]
 fn dip103_the_history_filter_stays_the_others() {

@@ -49,7 +49,8 @@ impl Sim {
                 }
                 writeln!(out, "{v}")?
             }
-            Out::Line(l) => writeln!(lg, "{l}")?,
+            // (at once: a script that changes the control file in the moment a window or a position is open reads these)
+            Out::Line(l) => { writeln!(lg, "{l}")?; lg.flush()?; }
         } }
         Ok(())
     }
