@@ -70,23 +70,33 @@ fn golden(m: &str, d: &str) -> anyhow::Result<()> {
 
 /// THE ENGINE'S OWN BOOK (src/seller_both.rs) over one or more tapes: both models, the live rules (a coin must be seen born, dropped at its first trade off
 /// the curve, the live clock rule for events still open), the paper of the arm.
+/// THE DAILY FORWARD TEST (a finished tape extract or one that is still growing; the state files are read, never changed):
+///   both - - --tr PREFIX --gt TRIES.npy --launches launches.jsonl --model-y F --model-n F --in-y F --in-n F --picks OUT.tsv --out PREFIX [--size SOL] [--cut SLOTS]
+///   PREFIX.tr.bin / .keys.bin = the extract; slots the start files already have are skipped; --cut: the newest slots left out (a growing tape: 60);
+///   OUT.tsv: every agreed coin-slot with its paper under the chain rule; --out: both start files after the tape (PREFIX.sl1s / .sl1n)
 ///   both RUNS_YOUNG RUNS_N89 --model-y F --model-n F --run RUN [--to RUN] [--in-y F] [--in-n F] [--start SLOT] [--stop SLOT] [--save SLOT:PREFIX ..] [--dump FILE] [--size SOL] [--drop X] [--study]
 /// --start: the engine starts there: nothing before it is seen; --save: writes both start files at the end of that slot (PREFIX.sl1s / .sl1n) without
 /// touching the run; --study: the study's rules (coins known by their first trade, off-curve coins left out as a whole). Dump rows: 27 x 8 bytes
 fn both(a: &[String]) -> anyhow::Result<()> {
     use arbx::{seller_both as b, seller_n89 as n};
     let study = a.iter().any(|x| x == "--study");
-    let ry = seller_tape::runs(&a[0])?;
-    let rn: FxHashMap<String, String> = std::fs::read_to_string(&a[1])?.lines().map(|l| { let p: Vec<&str> = l.split_whitespace().collect(); (p[0].to_string(), p[2].to_string()) }).collect();
-    let from = arg(a, "--run").unwrap_or_default();
+    let one = arg(a, "--tr");
+    let (ry, rn): (Vec<seller_tape::RunLine>, FxHashMap<String, String>) = match &one {
+        Some(p) => (vec![seller_tape::RunLine { run: "tape".into(), prefix: p.clone(), lau: arg(a, "--launches").unwrap_or_default(), next: 0 }], [("tape".to_string(), arg(a, "--gt").unwrap_or_default())].into_iter().collect()),
+        None => (seller_tape::runs(&a[0])?, std::fs::read_to_string(&a[1])?.lines().map(|l| { let p: Vec<&str> = l.split_whitespace().collect(); (p[0].to_string(), p[2].to_string()) }).collect()),
+    };
+    let from = if one.is_some() { "tape".into() } else { arg(a, "--run").unwrap_or_default() };
     let to = arg(a, "--to").unwrap_or(from.clone());
-    let (start, stop): (u32, u32) = (arg(a, "--start").map_or(Ok(0), |x| x.parse())?, arg(a, "--stop").map_or(Ok(u32::MAX), |x| x.parse())?);
+    let cut: u32 = arg(a, "--cut").map_or(Ok(0), |x| x.parse())?;
+    let mut picks = arg(a, "--picks").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
+    if let Some(f) = picks.as_mut() { writeln!(f, "slot\tmint\tholder\tsame_holder\tage\tyoung_ev\tn89_ev\tbag\tvsol\tsold_before\tsold\tearly\twhy_not_counted\tfee\tfilled\tplain\tcautious\texit_slot\tchance\tchance_plain\tchance_cautious\tstudy_filled\tstudy_plain")?; }
+    let (mut start, stop): (u32, u32) = (arg(a, "--start").map_or(Ok(0), |x| x.parse())?, arg(a, "--stop").map_or(Ok(u32::MAX), |x| x.parse())?);
     let saves: Vec<(u32, String)> = a.iter().enumerate().filter(|x| x.1 == "--save").map(|(i, _)| { let (s, p) = a[i + 1].split_once(':').unwrap(); (s.parse().unwrap(), p.to_string()) }).collect();
     let own: Vec<_> = OWN.iter().map(|w| arbx::tx::pk(w)).collect();
     let my = Model::load(&arg(a, "--model-y").unwrap(), Some(SHA256), &sl::input_names()).map_err(anyhow::Error::msg)?;
     let mn = Model::load(&arg(a, "--model-n").unwrap(), Some(arbx::seller_model::SHA256_N89), &n::input_names()).map_err(anyhow::Error::msg)?;
-    let wy = match arg(a, "--in-y") { Some(p) => { let (w, h) = seller_pre::load(&p, 1 << 20).map_err(anyhow::Error::msg)?; println!("YOUNG state {p}: {} wallets, slot {}", h.n, h.slot); w } None => sl::Wallets::new(1 << 20) };
-    let wn = match arg(a, "--in-n") { Some(p) => { let (w, h) = n::load(&p).map_err(anyhow::Error::msg)?; println!("N89 state {p}: {} wallets, slot {}", w.len(), h.slot); w } None => Default::default() };
+    let wy = match arg(a, "--in-y") { Some(p) => { let (w, h) = seller_pre::load(&p, 1 << 20).map_err(anyhow::Error::msg)?; println!("YOUNG state {p}: {} wallets, slot {}", h.n, h.slot); if one.is_some() { start = start.max(h.slot + 1); } w } None => sl::Wallets::new(1 << 20) };
+    let wn = match arg(a, "--in-n") { Some(p) => { let (w, h) = n::load(&p).map_err(anyhow::Error::msg)?; println!("N89 state {p}: {} wallets, slot {}", w.len(), h.slot); if one.is_some() { start = start.max(h.slot + 1); } w } None => Default::default() };
     let mut k = b::Keys::default();
     if let Some(x) = arg(a, "--size") { k.size = x.parse()?; }
     if let Some(x) = arg(a, "--drop") { k.drop = x.parse()?; }
@@ -110,7 +120,8 @@ fn both(a: &[String]) -> anyhow::Result<()> {
         let (mut li, mut gi, mut i) = (la.partition_point(|l| l.2 < start), gr.partition_point(|b| u4(b, 0) < s0), t.rows.partition_point(|x| x.slot < s0));
         let (mut us, mut out, mut done) = (Vec::new(), Vec::new(), Vec::new());
         let (m0, n0, t0) = (c.money.clone(), c.cnt.clone(), Instant::now());
-        for s in s0..=t.s1.min(stop) {
+        let s1 = t.s1.min(stop).saturating_sub(cut);
+        for s in s0..=s1 {
             let t1 = Instant::now();
             while li < la.len() && la[li].2 <= s { let l = la[li]; li += 1; if let Some(&i) = by.get(&l.0) { let mut u = [0u8; 32]; u[..8].copy_from_slice(&l.1.to_le_bytes()); c.create(&t.keys[i], l.2, &u, l.3); } }
             while gi < gr.len() && u4(gr[gi], 0) <= s { let b = gr[gi]; for _ in 0..u16::from_le_bytes([b[4], b[5]]) { c.try_(u4(b, 0), u8_(b, 8), u8_(b, 16)); } gi += 1; }
@@ -121,6 +132,13 @@ fn both(a: &[String]) -> anyhow::Result<()> {
                 let (a1, _) = seller_pre::save(&format!("{p}.sl1s"), &c.y.w, s, 0, serde_json::json!({}))?;
                 let (a2, _) = c.n.as_ref().unwrap().save(&format!("{p}.sl1n"), s, 0, serde_json::json!({}))?;
                 println!("saved {p} at the end of slot {s}: {a1} / {a2} wallets");
+            }
+            if let Some(f) = picks.as_mut() {
+                for w in done.iter().filter(|w| w.arm.agree()) {
+                    let (y, c, f1) = (w.arm.y.as_ref().unwrap(), &w.chain, w.chain.at.unwrap_or_default());
+                    writeln!(f, "{}\t{}\t{}\t{}\t{}\t{:.3e}\t{:.3e}\t{:.0}\t{:.0}\t{:.4}\t{:.4}\t{}\t{}\t{:.7}\t{}\t{:.6}\t{:.6}\t{}\t{:.4}\t{:.6}\t{:.6}\t{}\t{:.6}", w.arm.slot, bs58::encode(w.arm.mint).into_string(), bs58::encode(y.holder_pk).into_string(), w.arm.same() as u8, y.age,
+                        w.arm.y_ev(), w.arm.n_ev(), y.bag, y.v, c.sold1, c.sold, c.early as u8, w.out.unwrap_or("-"), w.fee, c.at.is_some() as u8, f1.pnl, f1.cautious, f1.exit, c.f, c.pnl, c.cautious, w.study.at.is_some() as u8, w.study.at.map_or(0.0, |x| x.pnl))?;
+                }
             }
             if let Some(d) = dump.as_mut() {
                 let mut put = |a: &b::Arm, w: Option<&b::Would>| -> std::io::Result<()> {
@@ -136,14 +154,18 @@ fn both(a: &[String]) -> anyhow::Result<()> {
                 for w in &done { put(&w.arm, Some(w))?; }
             }
         }
-        last = t.s1;
+        last = s1;
         let (m, n) = (&c.money, &c.cnt);
         println!("{} slots {} | coin-slots scored {} YOUNG arms {} N89 arms {} both {} (same holder {}) | paper: tried {} fills {} (early {}) fees {:.3} plain {:+.3} cautious {:+.3} net {:+.3} / {:+.3} ; study rule fills {} {:+.3} / {:+.3} ; lost {} | {:.1}s slot us {}", r.run, us.len(),
             n.coin_slots - n0.coin_slots, n.y - n0.y, n.n - n0.n, n.agree - n0.agree, n.same - n0.same, m.slots - m0.slots, m.fills - m0.fills, m.early - m0.early, m.fees - m0.fees, m.plain - m0.plain, m.cautious - m0.cautious,
             m.plain - m0.plain - m.fees + m0.fees, m.cautious - m0.cautious - m.fees + m0.fees, m.study_fills - m0.study_fills, m.study_plain - m0.study_plain, m.study_cautious - m0.study_cautious, m.lost - m0.lost, t0.elapsed().as_secs_f64(), pct(&mut us));
         println!("   YOUNG {:?}\n   N89 {:?}", c.y.n, c.n.as_ref().unwrap().n);
     }
-    let _ = last;
+    if let Some(p) = arg(a, "--out") {
+        let (a1, _) = seller_pre::save(&format!("{p}.sl1s"), &c.y.w, last, 0, serde_json::json!({"by": "sl1_replay"}))?;
+        let (a2, _) = c.n.as_ref().unwrap().save(&format!("{p}.sl1n"), last, 0, serde_json::json!({"by": "sl1_replay"}))?;
+        println!("start files {p}.sl1s / .sl1n: up to slot {last}, {a1} / {a2} wallets");
+    }
     Ok(())
 }
 

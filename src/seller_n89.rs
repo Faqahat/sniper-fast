@@ -524,3 +524,61 @@ pub fn from_bytes(b: &[u8]) -> Result<(Wals, Head), String> {
     if o != body.len() { return Err("bytes left over".into()); }
     Ok((w, Head { slot, made_t: j["made_t"].as_u64().unwrap_or(0), n, j }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const M: Pk = [0x31; 32];
+    fn w(k: u8) -> Pk { [k; 32] }
+    fn row(v: &mut f64, slot: u32, idx: u32, user: Pk, dv: f64) -> Row { let pre = *v; *v += dv; Row { slot, idx, mint: M, user, fee: 5_000, vsol: *v as u64, vtok: (KC / *v) as u64, pre, std: true } }
+    /// a wallet buys, sells 5 slots later with a drop: his event, its end, the sale's value, the clock entry; the file carries it over
+    #[test]
+    fn sl1_n89_event_clock_record_and_file() {
+        let mut n = N89::new(None, Wals::default(), &[w(9)]);
+        let (mut v, mut out) = (30e9, vec![]);
+        for s in 100..=140u32 {
+            let mut r = vec![];
+            if s == 100 { r.push(row(&mut v, s, 1, w(1), 2e9)); }
+            if s == 102 { r.push(row(&mut v, s, 1, w(2), 6e9)); }
+            if s == 107 { r.push(row(&mut v, s, 3, w(2), -6e9)); r.push(row(&mut v, s, 60, w(3), 4e9)); }
+            if s == 109 { r.push(row(&mut v, s, 3, w(9), 9e9)); }
+            if s == 130 { r.push(row(&mut v, s, 1, w(2), 6e9)); }
+            for x in &r { Scorer::trade(&mut n, x); }
+            n.close(s, &mut out);
+        }
+        let g = n.w.id(id8(&w(2)));
+        let x = n.w.w[g as usize].clone();
+        assert_eq!(n.n.events, 3, "wallet 2's first buy, wallet 3's, wallet 2's second buy; the first tx of a coin gives no bag, a sale that empties the bag no event, ours (9) never");
+        assert_eq!(n.n.sales, 1);
+        // the second event (slot 130) saw the sale of slot 107 (older than 12 slots): it is in the sums now, no longer waiting
+        assert!(x.n == 1 && x.wait.is_empty() && x.sf > 0.9 && x.sf == x.sf2, "{x:?}");
+        assert_eq!(x.ring[1].len(), 2);
+        assert_eq!(x.ring[1][0], DONE | SALE | 5, "bought in 102, sold in 107");
+        assert!(x.ring[1][1] & DONE == 0, "still open");
+        let p = std::env::temp_dir().join(format!("sl1_n89_{}.sl1n", std::process::id())).display().to_string();
+        assert_eq!(n.save(&p, 140, 7, serde_json::json!({"x": 1})).unwrap().0, 2);
+        let (q, h) = load(&p).unwrap();
+        assert_eq!((h.slot, h.made_t, h.n, h.j["x"].as_u64()), (140, 7, 2, Some(1)));
+        let y = q.iter().find(|y| y.0 == id8(&w(2))).unwrap().1.clone();
+        // the open one is written as "nothing more until the coin's newest trade" (slot 130: 0 slots)
+        assert_eq!(y, Wal { ring: [vec![], vec![DONE | SALE | 5, DONE]], ..x });
+        // a damaged file is refused
+        let mut b = std::fs::read(&p).unwrap();
+        let l = b.len(); b[l / 2] ^= 1;
+        assert!(from_bytes(&b).err().unwrap().contains("damaged"));
+        assert!(from_bytes(&b[..10]).is_err());
+        let _ = std::fs::remove_file(&p);
+    }
+    #[test]
+    fn sl1_n89_tries_window() {
+        let mut n = N89::new(None, Wals::default(), &[w(9)]);
+        let m = id8(&M);
+        n.tries_n(100, m, 1, 3); n.try_(100, m, 2); n.try_(99, m, 1); n.try_(93, m, 5); n.try_(91, m, 5); n.try_(100, m, id8(&w(9)));
+        // slot 100 (s-2), slot 99, slots 92..100: ours never count, a wallet counts once a slot
+        assert_eq!(n.tries_at(m, 100), [4.0, 2.0, 1.0, 1.0, 6.0, 4.0]);
+        assert_eq!(n.tries_at(7, 100), [0.0; 6]);
+        // a late one still finds its slot; one that is 16 slots old never overwrites a newer
+        n.try_(99, m, 7); n.try_(84, m, 7);
+        assert_eq!(n.tries_at(m, 100), [4.0, 2.0, 2.0, 2.0, 7.0, 5.0]);
+    }
+}

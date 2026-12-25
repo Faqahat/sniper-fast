@@ -1676,7 +1676,7 @@ mod tests {
         let chk = |ok: bool, l: &[String]| try_tap_check(9, 7, ok, l, &keys, none, std::iter::empty()).is_some();
         assert!(chk(true, &[]) && chk(false, &[]) && chk(false, &lg(&["BuyExactSolIn"])));
         assert!(!chk(true, &lg(&["Buy"])) && !chk(false, &lg(&["Sell"])) && !chk(true, &lg(&["Transfer"])));
-        let (m1, m2) = (b58(&[3u8; 32]), b58(&[8u8; 32]));
+        let (m1, m2) = (bs58::encode([3u8; 32]).into_string(), bs58::encode([8u8; 32]).into_string());
         let w = "So11111111111111111111111111111111111111112";
         let r = try_tap_check(9, 7, false, &[], &keys, (&[k(4)], &[k(5)]), [w, m1.as_str(), m1.as_str(), m2.as_str(), w, "bad key"].into_iter()).unwrap();
         assert_eq!(r, TryTx { slot: 9, idx: 7, payer: h(1), keys: vec![h(1), h(2), h(3), h(4), h(5), h(8)] });

@@ -135,7 +135,8 @@ pub fn compare(d: &str, named: &[Named], x: &[[f32; NF]]) -> std::io::Result<Cmp
         let Some(i) = by.remove(&(n.mint, n.slot, n.rank)) else { r.extra += 1; continue };
         let (q, b) = (&g[i], &gx[i]);
         if q.holder != n.holder { r.other_holder += 1; }
-        if q.bag != n.bag { r.other_bag += 1; }
+        // (the golden file writes the bag with 7 digits)
+        if (q.bag - n.bag).abs() > n.bag * 1e-6 { r.other_bag += 1; }
         let mut w = 0f64;
         for (p, q) in a.iter().zip(b) {
             if p == q || (p.is_nan() && q.is_nan()) { continue; }
@@ -153,4 +154,26 @@ pub fn compare(d: &str, named: &[Named], x: &[[f32; NF]]) -> std::io::Result<Cmp
     }
     r.missing = by.len();
     Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// agent YOUNG's golden slice (20 busy minutes of 24 Dec): every input and score bit for bit. The files are not in the repo: without them it says so
+    #[test]
+    fn sl1_young_golden_slice() {
+        let (m, d) = (std::env::var("SL1_MODEL_Y").unwrap_or("/home/it/sniper-data/dip100-seller/young_norec.sl1m".into()), DIR);
+        if !std::path::Path::new(&m).exists() || !std::path::Path::new(d).exists() { eprintln!("SKIPPED: no golden files here ({m}, {d})"); return; }
+        let model = Model::load(&m, Some(crate::seller_model::SHA256), &input_names()).unwrap();
+        let (t0, t1) = slice(d).unwrap();
+        let (mut c, e) = (core(d, Some(model)).unwrap(), events(d).unwrap());
+        c.keep_x = Some(Vec::new());
+        let (mut i, mut out) = (0, Vec::new());
+        while i < e.len() && e[i].slot <= t0 { i += 1; }
+        for s in t0 + 1..=t1 { feed(&mut c, &e, &mut i, s); c.close(s, &mut out); }
+        let x = c.keep_x.take().unwrap();
+        let r = compare(d, &out, &x).unwrap();
+        eprintln!("{r:?}");
+        assert!(r.golden == 41_631 && r.same == r.golden && r.score_same == r.golden && r.missing + r.extra + r.other_holder + r.other_bag + r.arm_other == 0 && r.arm == 610, "{r:?}");
+    }
 }

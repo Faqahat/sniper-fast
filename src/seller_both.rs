@@ -160,3 +160,155 @@ impl Both {
         Some(Would { b_max: q.b_max, size: k.size, study, chain, out, fee, plain, cautious, arm: a })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::seller::{id8, Wallets, KC};
+    use crate::seller_n89::{Wal, Wals};
+    const H: Pk = [0x11; 32];
+    fn w(k: u8) -> Pk { [k; 32] }
+    /// both models without trees: every score is 0 and every scored holder is armed (thresholds under 0)
+    fn both(k: Keys) -> Both {
+        let mut ws = Wals::default();
+        let g = ws.id(id8(&H));
+        ws.w[g as usize] = Wal { sv: 0.1, sf: 8.0, sv2: 0.05, sf2: 4.0, n: 9, ..Default::default() };
+        let mut y = Core::new(None, Wallets::new(1 << 10), &[], true);
+        y.keep_x = Some(Vec::new()); // (else a core without a model scores nobody)
+        Both::new(y, Some(N89::new(None, ws, &[])), Keys { thr_y: -1.0, thr_n: -1.0, ..k })
+    }
+    struct Coin { m: Pk, v: f64 }
+    impl Coin {
+        fn row(&mut self, slot: u32, idx: u32, user: Pk, dv: f64) -> Row {
+            let pre = self.v;
+            self.v += dv;
+            Row { slot, idx, mint: self.m, user, fee: 5_000, vsol: self.v as u64, vtok: (KC / self.v) as u64, pre, std: true }
+        }
+        /// he sells this part of `bag`
+        fn sale(&mut self, slot: u32, idx: u32, user: Pk, tok: f64) -> Row { let d = KC / (KC / self.v + tok) - self.v; self.row(slot, idx, user, d.round()) }
+    }
+    /// a coin born in slot 100, H holds 8 SOL of it from slot 103 on; he sells `part` of his bag in slot `at`
+    fn play(b: &mut Both, m: u8, part: f64, at: u32, real: Option<f64>) -> (Vec<Arm>, Vec<Would>) {
+        let mut c = Coin { m: w(m), v: 30e9 };
+        let (mut arms, mut would, mut out, mut done) = (vec![], vec![], vec![], vec![]);
+        let mut bag = 0.0;
+        for s in 100..=160u32 {
+            let mut r = Vec::new();
+            if s == 100 { b.create(&c.m, s, &w(0xC0), false); r.push(c.row(s, 1, w(0xC0), 1e9)); }
+            if s == 101 { r.push(c.row(s, 1, w(0xC1), 4e9)); r.push(c.row(s, 9, w(0xC2), 3e9)); }
+            if s == 103 { let t = KC / c.v; r.push(c.row(s, 4, H, 8e9)); bag = t - KC / c.v; if let Some(x) = real { b.real_note(s, &c.m, &H, Some((w(0xAA), (bag * x) as u64))); } }
+            if s == at { r.push(c.sale(s, 5, H, bag * part)); r.push(c.row(s, 90, w(0xC3), 5e9)); }
+            if s > 103 && s < at && s % 3 == 0 { r.push(c.row(s, 7, w(0xD0 + (s % 5) as u8), 2e8)); }
+            for x in &r { b.trade(x); }
+            b.close(s, 0, &mut out, &mut done);
+            arms.extend(out.iter().filter(|a| a.y.as_ref().is_some_and(|y| y.holder == id8(&H))).cloned()); would.extend(done.iter().filter(|x| x.arm.y.as_ref().is_some_and(|y| y.holder == id8(&H))).cloned());
+        }
+        (arms, would)
+    }
+    #[test]
+    fn sl1_agreement_and_paper_by_both_rules() {
+        let mut b = both(Keys::default());
+        let (a, x) = play(&mut b, 0x71, 1.0, 112, None);
+        let at = |x: &[Would], s: u32| x.iter().find(|w| w.arm.slot == s).cloned().unwrap();
+        // named from the end of the slot of his buy on; N89 watches 2 slots after it at the earliest, and both mean H
+        assert!(a.iter().any(|q| q.slot == 105 && q.agree() && q.same()), "{:?}", a.iter().map(|q| (q.slot, q.ya, q.na)).collect::<Vec<_>>());
+        // his sale in slot 112: the tries of slot 112 fill by both rules, behind the sale, at the price left by it (the limit is met at place 40)
+        let q = at(&x, 112);
+        assert!(!q.chain.early && q.study.f > 0.0 && (q.study.f, q.study.at) == (q.chain.f, q.chain.at) && q.chain.trig.unwrap().0 == 5, "{q:?}");
+        let f = q.chain.at.unwrap();
+        assert!(f.pnl > 0.0 && f.exit == 115, "a 5 SOL buy behind us: {f:?}");
+        // the tries of slot 113 (sent before the sale of slot 112 was known here) pass the check on chain as well: only the chain rule sees it. The
+        // 5 SOL bought at place 90 brought the price back over the limit though: nothing fills
+        let q = at(&x, 113);
+        assert!(q.study.trig.is_none() && q.study.f == 0.0 && q.chain.sold1 > 0.99, "{q:?}");
+        // the paper money: one position; every other agreed slot paid its tries
+        let m = &b.money;
+        assert_eq!((m.fills, m.early, m.study_fills), (1, 0, 1));
+        assert!(m.slots > 1 && (m.fees - m.slots as f64 * 6.0 * 10_500e-9).abs() < 1e-12 && (m.plain - f.pnl).abs() < 1e-12);
+        assert_eq!(b.waiting(), b.waiting().min(26));
+    }
+    #[test]
+    fn sl1_an_early_sale_passes_the_check_on_chain_only() {
+        // he sells in slot 112 and nobody buys it back: the tries of slot 113 fill at once (`early`), which the study did not count
+        let mut b = both(Keys::default());
+        let mut c = Coin { m: w(0x72), v: 30e9 };
+        let (mut out, mut done, mut all) = (vec![], vec![], vec![]);
+        let mut bag = 0.0;
+        for s in 100..=160u32 {
+            let mut r = Vec::new();
+            if s == 100 { b.create(&c.m, s, &w(0xC0), false); r.push(c.row(s, 1, w(0xC0), 5e9)); }
+            if s == 103 { let t = KC / c.v; r.push(c.row(s, 4, H, 8e9)); bag = t - KC / c.v; }
+            if s == 112 { r.push(c.sale(s, 5, H, bag * 0.9)); }
+            if s == 114 { r.push(c.row(s, 5, w(0xC5), 3e9)); }
+            for x in &r { b.trade(x); }
+            b.close(s, 0, &mut out, &mut done);
+            all.extend(done.iter().filter(|x| x.arm.y.as_ref().is_some_and(|y| y.holder == id8(&H))).cloned());
+        }
+        let q = all.iter().find(|w| w.arm.slot == 113).unwrap();
+        assert!(q.chain.early && q.chain.f > 0.99 && q.chain.at.is_some() && q.study.f == 0.0, "{q:?}");
+        // slot 112 filled first (the sale itself), so slot 113 is `held` in the paper money
+        assert_eq!((q.out, b.money.fills, b.money.early), (Some("held"), 1, 0));
+    }
+    #[test]
+    fn sl1_the_real_balance_decides_b() {
+        // half of an odd bag sold: B = 0.5 refuses it when one unit too much stays, B = 0.501 takes it
+        for (share, ok) in [(0.5, false), (0.501, true)] {
+            let mut b = both(Keys { b_share: share, ..Default::default() });
+            let (_, x) = play(&mut b, 0x73, 0.4999, 112, None);
+            assert_eq!(x.iter().find(|w| w.arm.slot == 112).unwrap().chain.trig.is_some(), ok, "B = {share}");
+        }
+        // balances followed: his account holds half of what the study books on him (one tx bought for two wallets): B follows the account
+        let mut b = both(Keys::default());
+        b.real = Some(Real::default());
+        let (a, x) = play(&mut b, 0x74, 1.0, 112, Some(0.5));
+        let q = a.iter().find(|q| q.slot == 112).unwrap();
+        let (acct, n) = q.real.unwrap();
+        assert!(acct == w(0xAA) && (n as f64 / q.y.as_ref().unwrap().bag - 0.5).abs() < 1e-6);
+        assert!((x.iter().find(|w| w.arm.slot == 112).unwrap().b_max - (n as f64 * 0.501).floor()).abs() < 1.0);
+        assert!(b.cnt.bal_diff > 0);
+        // not known: armed and logged, never counted
+        let mut b = both(Keys::default());
+        b.real = Some(Real::default());
+        let (_, x) = play(&mut b, 0x75, 1.0, 112, None);
+        assert!(x.iter().any(|w| w.arm.agree()) && x.iter().filter(|w| w.arm.agree()).all(|w| w.out == Some("no_balance")), "{:?}", x.iter().map(|w| (w.arm.slot, w.out)).collect::<Vec<_>>());
+        assert!((b.money.slots, b.money.fills, b.money.fees) == (0, 0, 0.0) && b.cnt.no_balance > 0, "{:?}", b.money);
+    }
+    #[test]
+    fn sl1_late_one_model_and_max_open() {
+        let mut b = both(Keys::default());
+        b.k.thr_n = 1.0;
+        let (a, x) = play(&mut b, 0x76, 1.0, 112, None);
+        assert!(a.iter().all(|q| q.ya && !q.na && !q.agree()) && x.iter().all(|w| w.out == Some("one_model")) && b.money.slots == 0);
+        let mut b = both(Keys { both: false, thr_n: 1.0, ..Default::default() });
+        b.k.thr_n = 1.0;
+        play(&mut b, 0x77, 1.0, 112, None);
+        assert_eq!(b.money.fills, 1, "sl1_rule young: YOUNG alone counts");
+        // our clock is already in the landing slot: late, not counted
+        let mut b = both(Keys { both: false, ..Default::default() });
+        let mut c = Coin { m: w(0x78), v: 30e9 };
+        let (mut out, mut done, mut n) = (vec![], vec![], 0);
+        for s in 100..=140u32 {
+            if s == 100 { b.create(&c.m, s, &w(0xC0), false); let r = c.row(s, 1, H, 5e9); b.trade(&r); let r = c.row(s, 2, w(0xC1), 5e9); b.trade(&r); }
+            b.close(s, s + 2, &mut out, &mut done);
+            n += done.iter().filter(|w| w.out == Some("late")).count();
+        }
+        assert!(n > 0 && b.cnt.late > 0 && b.money.slots == 0);
+        // three coins fall in the same slot with 2 allowed: the third is left out
+        let mut b = both(Keys { both: false, ..Default::default() });
+        let mut cs: Vec<Coin> = (0..3).map(|i| Coin { m: w(0x80 + i), v: 30e9 }).collect();
+        let mut bag = 0.0;
+        let mut open = 0;
+        for s in 100..=160u32 {
+            for c in cs.iter_mut() {
+                let mut r = Vec::new();
+                if s == 100 { b.create(&c.m, s, &w(0xC0), false); r.push(c.row(s, 1, w(0xC0), 5e9)); }
+                if s == 103 { let t = KC / c.v; r.push(c.row(s, 4, H, 8e9)); bag = t - KC / c.v; }
+                if s == 112 { r.push(c.sale(s, 5, H, bag)); }
+                for x in &r { b.trade(x); }
+            }
+            b.close(s, 0, &mut out, &mut done);
+            open += done.iter().filter(|w| w.arm.slot == 112 && w.out == Some("max_open")).count();
+        }
+        assert_eq!((b.money.fills, open), (2, 1));
+    }
+}
