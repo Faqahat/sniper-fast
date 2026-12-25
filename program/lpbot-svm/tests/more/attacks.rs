@@ -706,7 +706,9 @@ fn killed_right_after_the_entry_was_sent() {
             let x = w.bot.unsettled[0].clone();
             let r = wait(node::settle(&arbx::rpc::Rpc::new(serve(history(&w))), w.me, &x, &Default::default())).unwrap();
             w.bot.settled(r.pool, Some(r));
-            assert_eq!((w.bot.used, w.bot.unsettled.len(), w.bot.records.len()), (0, 0, 0), "it never happened");
+            assert_eq!((w.bot.used, w.bot.unsettled.len(), w.bot.records.len()), (1, 0, 0), "the history alone does not give it back");
+            for _ in 0..3 { w.slots(210); let (s, n) = (w.slot, w.now); w.bot.reconcile(&[], s, n); }
+            assert_eq!(w.bot.used, 0, "it never happened: the wallet has shown it twice");
         }
     }
 }
@@ -796,3 +798,6 @@ fn he_left_while_we_were_down_and_others_stayed() {
 /// the review's 14 faults: those that show with the old program's own interface too (they fail on it), then those of the new parts
 #[path = "faults.rs"] mod faults;
 #[path = "proofs.rs"] mod proofs;
+#[path = "review2.rs"] mod review2;
+#[path = "second.rs"] mod second;
+#[path = "book.rs"] mod book;

@@ -72,9 +72,11 @@ impl World {
         w
     }
     fn rnd(&mut self, n: u64) -> u64 { self.seed = self.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (self.seed >> 33) % n }
-    fn feed(&mut self, evs: Vec<E>, signer: Pk, ok: bool, fee: u64, sig: [u8; 64], keys: Vec<Pk>) {
+    fn feed(&mut self, evs: Vec<E>, signer: Pk, ok: bool, fee: u64, sig: [u8; 64], keys: Vec<Pk>) { self.feed_err(evs, signer, ok, fee, sig, keys, None) }
+    /// `err`: the program's error number of one that failed
+    fn feed_err(&mut self, evs: Vec<E>, signer: Pk, ok: bool, fee: u64, sig: [u8; 64], keys: Vec<Pk>, err: Option<u32>) {
         let (slot, idx, now) = (self.slot, self.idx, self.now);
-        self.bot.on_msg(Msg { tx: Tx { slot, idx, sig, signer, bt: now / SOL, t: now, evs }, keys, ok, fee }, now);
+        self.bot.on_msg(Msg { tx: Tx { slot, idx, sig, signer, bt: now / SOL, t: now, evs }, keys, ok, fee, err }, now);
     }
     /// one signed transaction into the program, its events to the bot. The bot's answer is run right away unless `hold`
     fn run(&mut self, raw: &[u8]) -> Res {
@@ -85,7 +87,8 @@ impl World {
         if t.keys[0] == self.me { let b1 = self.wallet(); self.hist.push(attacks::as_node(raw, &r, self.slot, b0, b1)); }
         let evs = r.evs.iter().filter_map(|e| ev::event(e)).collect();
         let sig = raw[1..65].try_into().unwrap();
-        self.feed(evs, t.keys[0], r.err.is_none(), r.fee, sig, t.keys.clone());
+        let err = r.err.as_ref().and_then(|e| e.split("Custom(").nth(1)?.split(')').next()?.parse().ok());
+        self.feed_err(evs, t.keys[0], r.err.is_none(), r.fee, sig, t.keys.clone(), err);
         if t.keys[0] == self.me && r.err.is_none() { if let Some(n) = self.confirm { self.words.push((self.slot + n, sig, self.slot)); self.hear(); } }
         r
     }
@@ -580,7 +583,7 @@ fn time_to_the_exit() {
         let k = key(2); let raw = w.sign(&k, &[i]);
         let r = w.sim.run(&raw);
         let evs: Vec<E> = r.evs.iter().filter_map(|e| ev::event(e)).collect();
-        let m = Msg { tx: Tx { slot: w.slot, idx: 500, sig: [5; 64], signer: o, bt: 0, t: w.now, evs }, keys: vec![], ok: true, fee: 0 };
+        let m = Msg { tx: Tx { slot: w.slot, idx: 500, sig: [5; 64], signer: o, bt: 0, t: w.now, evs }, keys: vec![], ok: true, fee: 0, err: None };
         let t = std::time::Instant::now();
         w.bot.on_msg(m, w.now);
         let d = t.elapsed();

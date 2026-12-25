@@ -4,7 +4,7 @@ use super::*;
 use super::faults::{chain_node, restart};
 use crate::bot::{PROOF_NS, SLOT_NS as SN};
 
-fn open(set: Set) -> World { let mut w = World::new(set); w.enter(); w.slots(3); w.swap(SOL, false); w.tick(); w.land(); w }
+pub fn open(set: Set) -> World { let mut w = World::new(set); w.enter(); w.slots(3); w.swap(SOL, false); w.tick(); w.land(); w }
 fn hash(n: u64) -> [u8; 32] { let mut h = [1u8; 32]; h[..8].copy_from_slice(&n.to_le_bytes()); h }
 
 /// FAULT 1. Two nodes, asked once a second. Whose blockhash do we sign with, how old is it, and when do we leave?
@@ -57,7 +57,7 @@ fn f01_a_node_with_wrong_blockhashes() {
     }
 }
 /// a block with one of our transactions that the chain drops: it runs, the stream brings it, and then nothing of it is true any more
-fn dropped(w: &mut World, raw: &[u8]) -> bool {
+pub fn dropped(w: &mut World, raw: &[u8]) -> bool {
     let keys = arbx::tx::parse_wire(raw).unwrap().0.keys;
     let before: Vec<(Pk, Option<Account>)> = keys.iter().filter(|k| ![*gd::PUMPSWAP, *TOKEN_PROGRAM, *TOKEN_2022].contains(k)).map(|k| (*k, w.sim.get(k))).collect();
     let c = w.confirm.take();
@@ -132,7 +132,7 @@ fn f04_the_exit_lands_in_another_block() {
     let mut w = open(set()); w.confirm = None;
     w.op_leaves(false); w.slots(1); let v = w.acts(); let out = v.iter().find(|o| o.tag == "out").unwrap().clone();
     let r = w.sim.run(&out.raw); let evs: Vec<E> = r.evs.iter().filter_map(|e| ev::event(e)).collect();
-    let me = w.me; let msg = |slot: u64, now: u64| Msg { tx: Tx { slot, idx: 9, sig: out.sig, signer: me, bt: 1, t: now, evs: evs.clone() }, keys: vec![], ok: true, fee: r.fee };
+    let me = w.me; let msg = |slot: u64, now: u64| Msg { tx: Tx { slot, idx: 9, sig: out.sig, signer: me, bt: 1, t: now, evs: evs.clone() }, keys: vec![], ok: true, err: None, fee: r.fee };
     let (s, n) = (w.slot, w.now); w.bot.on_msg(msg(s, n), n);
     let at = w.bot.pos[0].proofs[0].at;
     w.slots(1); let n = w.now; w.bot.again(msg(s, n), n); assert_eq!(w.bot.pos[0].proofs[0].at, at, "the second stream's copy of the same block");
@@ -278,7 +278,7 @@ fn f06_the_wallets_are_read_from_the_configuration() {
 #[test]
 fn f12_no_secret_in_an_error() {
     let d = dir("env"); let secret = "THIS-IS-THE-SECRET-9f3a";
-    let toml = |env: &str| format!("env_file = \"{env}\"\n[[feed]]\nname = \"a\"\nkind = \"yellowstone-tx\"\nurl = \"http://x\"\n");
+    let toml = |env: &str| format!("env_file = \"{env}\"\n[[feed]]\nname = \"a\"\nkind = \"yellowstone-tx\"\nurl = \"http://127.0.0.1:1\"\n");
     for (i, (text, line)) in [(format!("A_KEY_12=ok\n{secret} x y\n"), 2), (format!("\n\nMY KEY = {secret}\n"), 3), (format!("KEY12=\"{secret}\n"), 1)].iter().enumerate() {
         let e = d.join(format!("e{i}.env")); std::fs::write(&e, text).unwrap(); let t = d.join(format!("t{i}.toml")); std::fs::write(&t, toml(e.to_str().unwrap())).unwrap();
         let r = format!("{:#}", watch::load(t.to_str().unwrap()).err().unwrap());

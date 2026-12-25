@@ -98,7 +98,7 @@ pub fn report(dir: &Path) -> Result<String> {
     let n = |k: &str| lim[k].as_f64().unwrap_or(0.0);
     let (max_late, used) = (n("max_exit_slots"), led["deposits"].as_u64().unwrap_or(0));
     o.push(format!("LPBOT TEST in {}", dir.display()));
-    o.push(format!("Deposits: {used} of {:.0} used. {} closed, {} still open.", n("max_deposits"), v.len(), led["open"].as_array().map_or(0, |a| a.len())));
+    o.push(format!("Deposits: {used} of {:.0} used. {} closed, {} open (as the ledger in this folder has it; `lpbot check` asks the nodes).", n("max_deposits"), v.len(), led["open"].as_array().map_or(0, |a| a.len())));
     if v.is_empty() { o.push("No deposit is closed yet: nothing to judge.".into()); }
     let mut bad = Vec::new();
     // 1 the exits

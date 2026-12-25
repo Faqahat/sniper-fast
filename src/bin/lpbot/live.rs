@@ -88,8 +88,12 @@ pub fn nodes(l: &Live) -> Result<Nodes> {
     Ok(Nodes::new(v))
 }
 pub fn rpc(l: &Live) -> Result<Rpc> { Ok(nodes(l)?.rpc()) }
-/// the head of the two program accounts (45 bytes each): what speaks against new deposits
-pub async fn programs(rpc: &Rpc) -> Result<Vec<String>> { let (_, a) = rpc.accounts_slice(&facts::program_keys(), 0, 45).await?; Ok(facts::programs(&a.into_iter().map(acc).collect::<Vec<_>>())) }
+/// the head of the two program accounts and of PumpSwap's configuration (its switches): what speaks against new deposits
+pub async fn programs(rpc: &Rpc) -> Result<Vec<String>> {
+    let mut k = facts::program_keys(); k.push(*arbx::gd::GLOBAL_CONFIG);
+    let a: Vec<Acc> = rpc.accounts_slice(&k, 0, 57).await?.1.into_iter().map(acc).collect();
+    Ok(facts::programs(&a).into_iter().chain(a.last().and_then(facts::switches)).collect())
+}
 fn acc(a: Option<arbx::rpc::Account>) -> Acc { a.map(|a| (a.owner, a.data)) }
 /// PumpSwap's buy-back wallets as its configuration names them now
 pub async fn buybacks(rpc: &Rpc) -> Option<[Pk; 8]> { facts::buybacks(&rpc.accounts(&[*arbx::gd::GLOBAL_CONFIG]).await.ok()?.1.into_iter().next().map(acc)?) }
@@ -217,7 +221,11 @@ pub fn take_over(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
         if let Some((k, l)) = f.norm { bot.core.last.entry(k).or_insert(l); }
         let old = saved["open"].as_array().into_iter().flatten().find(|o| o["pool"].as_str() == Some(&b58(&f.side.pool)));
         if let Some(l) = f.facts.bb { bot.set_bb(l); }
-        let (paid, high) = (old.and_then(|o| o["flow"].as_i64()), old.and_then(|o| o["high"].as_f64()).unwrap_or(0.0));
+        // the money side, as the ledger had it when the deposit looked as it does now: before the exits that nobody had confirmed yet, or behind one
+        // of them (`since`). Provider tokens or coins that never were in the ledger: something happened that nobody wrote down
+        let paid = old.and_then(|o| std::iter::once(json!([o["lp"], o["coins"], o["flow"]])).chain(o["since"].as_array().into_iter().flatten().cloned())
+            .find(|x| x[0].as_u64() == Some(f.lp) && (f.lp > 0 || x[1].as_u64() == Some(f.coins))).and_then(|x| x[2].as_i64()));
+        let high = old.and_then(|o| o["high"].as_f64()).unwrap_or(0.0);
         if let Some(b) = old.and_then(|o| o["bag"].as_u64()) { bot.core.bags.insert(f.coin, b); }
         // the most provider tokens the pool had while we watched: he may have taken out a part of his while we were down
         let sup = old.and_then(|o| o["sup"].as_u64()).unwrap_or(0).max(f.st.sup);
@@ -228,7 +236,10 @@ pub fn take_over(bot: &mut Bot, found: Vec<Found>, saved: &Value, now: u64) {
         if let Some(k) = bot.unsettled.iter().position(|y| y.pool == b58(&f.side.pool)) { x = bot.unsettled.remove(k); } // it landed after all
         if let Some(k) = bot.pos.iter().position(|p| p.side.pool == f.side.pool && p.phase == Phase::Done) { x = bot.pos.remove(k).story; }
         let known = x.a > 0;
-        if !known { x = Story { n: bot.begun + 1, pool: b58(&f.side.pool), coin: b58(&f.coin), kind: "?".into(), a: bot.lim.a, in_slot: f.slot, ..Default::default() }; bot.begun += 1; bot.used += 1; }
+        // it counts, once: also one that was taken for a deposit that never landed
+        if bot.found_again(&f.side.pool).map_or(!known, |counted| !counted) { bot.used += 1; }
+        if !known { x = Story { n: bot.begun + 1, pool: b58(&f.side.pool), coin: b58(&f.coin), kind: "?".into(), a: bot.lim.a, ..Default::default() }; bot.begun += 1; }
+        if x.in_slot == 0 { x.in_slot = f.slot; }
         if alone && x.his_slot == 0 { x.down = true; }
         // nobody knows what went in: never a gain by mistake
         let flow = paid.unwrap_or_else(|| { x.dark = true; -(x.a as i64) });
@@ -254,7 +265,7 @@ pub struct Folder { pub saved: Value, pub leave_only: Option<String> }
 pub fn folder(dir: &Path, wallet: &str, new_test: bool, stop_file: &Path) -> Result<Folder> {
     let p = dir.join("ledger.json");
     let saved = match std::fs::read_to_string(&p) {
-        Ok(s) => Some(serde_json::from_str::<Value>(&s).with_context(|| format!("{} cannot be read: it holds the count of deposits and the losses so far. Do not delete it. IF A DEPOSIT MAY BE OPEN: make the stop file {} and START NOW with a new folder (--out ANOTHER_FOLDER --new-test). That start finds the deposit on the chain and only leaves it", p.display(), stop_file.display()))?),
+        Ok(s) => Some(serde_json::from_str::<Value>(&s).with_context(|| format!("{} cannot be read: it holds the count of deposits and the losses so far. Do not delete it. IF A DEPOSIT MAY BE OPEN: make the stop file {} and START NOW with a new folder (--out ANOTHER_FOLDER --new-test). That start finds the deposit on the chain and only leaves it. Then `lpbot sell-coins`: coins that were out of a pool and not sold yet are only found by that", p.display(), stop_file.display()))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(e).with_context(|| p.display().to_string()),
     };
@@ -316,10 +327,9 @@ impl Wire {
     fn gate(&mut self, bot: &mut Bot, on_disk: u64) {
         for (id, t, v) in std::mem::take(&mut self.wait) {
             if bot.stop.is_none() && id <= on_disk { bot.ledger_first = false; self.fire(bot, v); }
-            else if bot.stop.is_some() || t.elapsed() > Duration::from_secs(1) {
-                bot.log.push(json!({"ev": "no entry: it had to wait for the ledger", "pool": b58(&v[0].pool), "ms": t.elapsed().as_millis() as u64}));
-                bot.halt("the disk did not take the ledger within a second");
-            } else { self.wait.push((id, t, v)); }
+            // this try is over; the next one is signed anew, at the price of then. (A disk that fails, or says nothing for 5 seconds, ends the entries: `News::Bad`)
+            else if bot.stop.is_some() || t.elapsed() > Duration::from_secs(1) { bot.log.push(json!({"ev": "no entry: it had to wait for the ledger", "pool": b58(&v[0].pool), "ms": t.elapsed().as_millis() as u64})); }
+            else { self.wait.push((id, t, v)); }
         }
     }
 }
@@ -388,7 +398,10 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     // stopped, and nothing of ours lies anywhere: there is nothing to do, and the key stays closed. But only when ALL nodes are sure of it
     if let Some(w) = &leave_only {
         let x = patient("looking for open deposits on the chain", !ledger_open.is_empty(), || rt.block_on(word(&nodes, &me, &ledger_open, true)))?;
-        if x.found.is_empty() && x.doubt.is_none() && ledger_open.is_empty() { bail!("nothing is started: {w}. No deposit is open: {} say so. Read `lpbot report {}`; to go on, remove {}", if nodes.len() > 1 { "both nodes" } else { "the only node" }, dir.display(), if dir.join(STOPPED).exists() { dir.join(STOPPED) } else { stop_file }.display()); }
+        if x.found.is_empty() && x.doubt.is_none() && ledger_open.is_empty() {
+            let coins: String = match rt.block_on(crate::desk::rests(&nodes.rpc(), &me, &[])) { Ok(v) => v.iter().map(crate::desk::rest_words).filter(|r| r.0).map(|r| format!("BUT {}. ", r.1)).collect(), Err(_) => "Whether unsold coins lie in the wallet could not be read: run `lpbot check`. ".into() };
+            bail!("nothing is started: {w}. No deposit is open: {} say so. {coins}Read `lpbot report {}`; to go on, remove {}", if nodes.len() > 1 { "both nodes" } else { "the only node" }, dir.display(), if dir.join(STOPPED).exists() { dir.join(STOPPED) } else { stop_file }.display());
+        }
         unsure = x.doubt.is_some();
         println!("{w}. {}: this start only leaves what it finds, nothing new goes in", match (&x.doubt, x.found.len()) { (_, n) if n > 0 => format!("{n} deposit(s) are still open"), (Some(d), _) => format!("IT IS NOT KNOWN WHETHER A DEPOSIT IS OPEN ({d})"), _ => format!("the ledger still names {} deposit(s) that the chain does not show any more", ledger_open.len()) });
     }
@@ -426,10 +439,10 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
         let (n, htx, stop) = (nodes.clone(), htx.clone(), stop.clone());
         rt.spawn(async move { while !stop.load(Relaxed) { if let Ok(Ok((h, s))) = tokio::time::timeout(Duration::from_secs(2), blockhash(&n.one(i))).await { n.saw(i, s); let _ = htx.send((i, h, s)); } tokio::time::sleep(Duration::from_millis(1000)).await; } });
     }
-    let bal = Arc::new(AtomicU64::new(u64::MAX));
+    let (btx, brx) = crossbeam_channel::unbounded::<(u64, u64)>();
     {
-        let (n, bal, stop, w) = (nodes.clone(), bal.clone(), stop.clone(), b58(&me));
-        rt.spawn(async move { while !stop.load(Relaxed) { if let Ok(r) = n.rpc().call("getBalance", json!([w, {"commitment": "processed"}])).await { if let Some(b) = r["value"].as_u64() { bal.store(b, Relaxed); } } tokio::time::sleep(Duration::from_secs(5)).await; } });
+        let (n, stop, w) = (nodes.clone(), stop.clone(), b58(&me));
+        rt.spawn(async move { while !stop.load(Relaxed) { if let Ok(r) = n.rpc().call("getBalance", json!([w, {"commitment": "processed"}])).await { if let Some(b) = r["value"].as_u64() { let _ = btx.send((b, r["context"]["slot"].as_u64().unwrap_or(0))); } } tokio::time::sleep(Duration::from_secs(5)).await; } });
     }
     let (ftx, frx) = crossbeam_channel::unbounded::<(Pk, Facts)>();
     // the version of PumpSwap and its fee program, and its buy-back wallets: now, and every 20 seconds
@@ -487,7 +500,8 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     // `whole`: no fault of our own so far. `clean`: the wallet was seen without any deposit of ours, after everything we know of. `gifts`: pools
     // whose provider tokens somebody sent us. `told`: the last loud word about the disk
     let (mut whole, mut clean, mut gifts, mut told, mut doubt) = (true, Empty::default(), rustc_hash::FxHashSet::<Pk>::default(), None::<Instant>, unsure);
-    loop {
+    // `shown`: a node has shown the empty wallet at the end
+    let shown = loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => whole &= guarded(&mut bot, "a message", |bot| if once.first(&m.tx.sig) { bot.on_msg(m, now_ns()) } else if m.tx.signer == me { bot.again(m, now_ns()) }),
             Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
@@ -508,10 +522,9 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 while let Ok((i, h, s)) = hrx.try_recv() { bot.hash(i, h, s, now_ns()); }
                 // the sender that goes straight to the block leader looks up the leader of THIS slot (in the engine somebody else sets it)
                 let top = bot.top(); if top > 0 { send::tpu::SLOT.store(top, Relaxed); }
-                let b = bal.swap(u64::MAX, Relaxed);
-                if b != u64::MAX { bot.balance = Some(b); if bot.balance0.is_none() { bot.balance0 = Some(b); } }
+                while let Ok((b, s)) = brx.try_recv() { bot.balance_at(b, s); }
                 while let Ok((p, f)) = frx.try_recv() { bot.took(p, f, now_ns()); }
-                while let Ok((v, b)) = prx.try_recv() { if let Some(v) = v { if bot.programs.as_ref() != Some(&v) { bot.log.push(json!({"ev": "programs", "no": v})); bot.programs = Some(v); } } if let Some(b) = b { bot.set_bb(b); } }
+                while let Ok((v, b)) = prx.try_recv() { if let Some(v) = v { bot.set_programs(v); } if let Some(b) = b { bot.set_bb(b); } }
                 while let Ok(c) = srx.try_recv() {
                     let s: Option<[u8; 64]> = c.sig.as_ref().and_then(|s| bs58::decode(s).into_vec().ok()?.try_into().ok());
                     if let Some(s) = s.filter(|_| c.t_sent > 0) { bot.sent_at(&s, watch::from_wall(c.t_sent)); }
@@ -595,16 +608,17 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 // and only when nothing spoke for a deposit it does not know of
                 let empty = clean.at.is_some_and(|c| c > i);
                 if empty { doubt = false; }
-                // the records wait for the wallet's own transactions, but not for ever: what is missing is asked again at the next start
-                if (empty || (!doubt && i.elapsed() > Duration::from_secs(60))) && (!bot.settling() || i.elapsed() > Duration::from_secs(25)) && bot.records.is_empty() {
-                    if !empty { say("no node could show the wallet at the end: run `lpbot check` and see whether a deposit is open"); }
-                    break;
+                // the records wait for the wallet's own transactions, and the end for the last look at book and wallet, but not for ever: what is missing
+                // is asked again at the next start
+                if (empty || (!doubt && i.elapsed() > Duration::from_secs(60))) && ((!bot.settling() && bot.compared()) || i.elapsed() > Duration::from_secs(25)) && bot.records.is_empty() {
+                    if !empty { say("no node could show the wallet at the end: IT IS NOT KNOWN whether a deposit is open. Run `lpbot check`"); }
+                    break empty;
                 }
             }
             // it never walks away from an open deposit by itself; it says so once a minute
             if t.elapsed() > Duration::from_secs(60) && (bot.open_count() > 0 || doubt) { halted = Some(Instant::now()); say(&if bot.open_count() > 0 { format!("still {} deposit(s) open, still trying to leave", bot.open_count()) } else { "it is still not known whether a deposit is open: a node hangs or does not answer. Still looking".into() }); }
         }
-    }
+    };
     stop.store(true, Relaxed);
     guarded(&mut bot, "sending", |bot| flush(bot, &mut wire, &mut pen, on_disk));
     pen.line(&json!({"ev": "end", "at": watch::at(), "why": bot.stop, "realized": bot.realized as f64 / 1e9, "deposits_used": bot.used}));
@@ -612,7 +626,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let left = pen.close();
     println!("LPBOT ended: {} | the test so far: {} of {} deposits, {:+.6} SOL", bot.stop.clone().unwrap_or_default(), bot.used, lim.max_deposits, bot.realized as f64 / 1e9);
     if let Ok(r) = crate::record::report(&dir) { println!("\n{r}"); }
-    if !left.is_empty() { println!("\nTHE LAST NUMBERS OF THIS TEST ARE NOT ON THE DISK. No deposit is open. Keep the text below: without it the next start in {} counts from old numbers, and may not know that it was stopped.\n{}", dir.display(), left.join("\n")); bail!("the files in {} could not be written", dir.display()); }
+    if !left.is_empty() { println!("\nTHE LAST NUMBERS OF THIS TEST ARE NOT ON THE DISK. {}. Keep the text below: without it the next start in {} counts from old numbers, and may not know that it was stopped.\n{}", if shown { "No deposit is open: a node has just shown it" } else { "IT IS NOT KNOWN whether a deposit is open: run `lpbot check`" }, dir.display(), left.join("\n")); bail!("the files in {} could not be written", dir.display()); }
     Ok(())
 }
 /// the newest blockhash and the node's slot behind it
@@ -637,10 +651,16 @@ fn ask_wallet(rt: &tokio::runtime::Runtime, nodes: &Nodes, me: Pk, x: Story, bot
     let (n, tries) = (nodes.clone(), if bot.stop.is_some() { 4 } else { 12 });
     rt.spawn(async move {
         tokio::time::sleep(Duration::from_secs(wait)).await;
-        let mut why = String::new();
+        let (mut why, mut none) = (String::new(), Vec::new());
         for i in 0..tries {
             if i > 0 { tokio::time::sleep(Duration::from_secs(if tries > 4 { 10 } else { 3 })).await; }
-            match node::settle(&n.one((n.best() + i) % n.len()), me, &x, &other).await { Ok(r) => { let _ = out.send(Node::Wallet(pool, Some(r))); return; } Err(e) => why = format!("{e:#}") }
+            let k = (n.best() + i) % n.len();
+            match node::settle(&n.one(k), me, &x, &other).await {
+                // "nothing of it ever landed": a node whose history lags says that too, so every node must
+                Ok(r) if r.in_slot == 0 && { if !none.contains(&k) { none.push(k); } none.len() < n.len() } => why = format!("only {} says that nothing of it landed", n.names[k]),
+                Ok(r) => { let _ = out.send(Node::Wallet(pool, Some(r))); return; }
+                Err(e) => why = format!("{e:#}"),
+            }
         }
         say(&format!("deposit {}: the wallet's transactions could not be read: {}", x.n, arbx::rpc::scrub(&why)));
         let _ = out.send(Node::Wallet(pool, None));

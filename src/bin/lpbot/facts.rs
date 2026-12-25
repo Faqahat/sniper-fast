@@ -24,6 +24,11 @@ pub fn programs(a: &[Acc]) -> Vec<String> {
     }).collect()
 }
 
+/// PumpSwap's own switches (create a pool, deposit, withdraw, buy, sell): one that is off
+fn switched_off(config: &[u8]) -> Option<String> { config.get(56).filter(|f| **f & 0b11110 != 0).map(|f| format!("PumpSwap has switched off a part of itself (flags {f:#07b})")) }
+/// the same from the first bytes of its configuration account
+pub fn switches(a: &Acc) -> Option<String> { a.as_ref().and_then(|(_, d)| switched_off(d)) }
+
 /// an account as read: owner and data (None: it does not exist)
 pub type Acc = Option<(Pk, Vec<u8>)>;
 fn key(d: &[u8], o: usize) -> Pk { d.get(o..o + 32).and_then(|x| x.try_into().ok()).unwrap_or([0; 32]) }
@@ -124,7 +129,7 @@ pub fn judge_of(pk: &Pk, c: &Pk, a: &[Acc], slot: u64, bb: &[Pk; 8]) -> Facts {
     } }
     let norm = normal(c, a, &mut no).map(|s| Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() });
     // disable flags: create pool, deposit, withdraw, buy, sell
-    match &a[3] { Some((_, d)) if d.len() > 56 => if d[56] & 0b11110 != 0 { no.push(format!("PumpSwap has switched off a part of itself (flags {:#07b})", d[56])); }, _ => no.push("PumpSwap's configuration cannot be read".into()) }
+    match &a[3] { Some((_, d)) if d.len() > 56 => no.extend(switched_off(d)), _ => no.push("PumpSwap's configuration cannot be read".into()) }
     let have = |r: std::ops::Range<usize>| r.clone().find(|i| a[*i].is_some()).map(|i| i - r.start);
     // other wallets than the ones asked for: the bot takes the new list and asks again
     let list = buybacks(&a[3]);

@@ -13,7 +13,7 @@ use std::time::Duration;
 pub struct Sh { pub name: String, pub conns: AtomicU64, pub rx: AtomicU64, pub last_rx: AtomicU64, pub dropped: AtomicU64, pub last_err: Mutex<String>, pub lag_us: AtomicU64 }
 /// a landed transaction with PumpSwap events; the accounts it names (the buy-back account of a side pool is read from them)
 #[derive(Clone, Debug)]
-pub struct Msg { pub tx: Tx, pub keys: Vec<arbx::tx::Pk>, pub ok: bool, pub fee: u64 }
+pub struct Msg { pub tx: Tx, pub keys: Vec<arbx::tx::Pk>, pub ok: bool, pub fee: u64, /** the program's error number of one that failed */ pub err: Option<u32> }
 
 /// the engine's decoded update -> ours (None: failed and not our own, or none of the events we read)
 pub fn of(x: PTx, me: Option<arbx::tx::Pk>) -> Option<Msg> {
@@ -21,7 +21,7 @@ pub fn of(x: PTx, me: Option<arbx::tx::Pk>) -> Option<Msg> {
     if !x.ok && !mine { return None; }
     let evs: Vec<_> = x.evs.iter().filter_map(|(_, r)| event(r)).collect();
     if evs.is_empty() && !mine { return None; }
-    Some(Msg { tx: Tx { slot: x.slot, idx: x.idx, sig: x.sig, signer: x.signer, bt: x.t / 1_000_000_000, t: crate::watch::from_wall(x.t), evs }, keys: x.keys, ok: x.ok, fee: x.fee })
+    Some(Msg { tx: Tx { slot: x.slot, idx: x.idx, sig: x.sig, signer: x.signer, bt: x.t / 1_000_000_000, t: crate::watch::from_wall(x.t), evs }, keys: x.keys, ok: x.ok, fee: x.fee, err: x.err })
 }
 pub fn start(feeds: &[Feed], me: Option<arbx::tx::Pk>, stop: Arc<AtomicBool>, tx: crossbeam_channel::Sender<Msg>) -> Vec<Arc<Sh>> {
     let mut v = Vec::new();

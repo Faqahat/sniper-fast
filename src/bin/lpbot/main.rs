@@ -8,7 +8,9 @@
 //       more: --allow-old-coins: older coins are entered like any other (default: only on paper)
 //   lpbot live --config lpbot.toml --out DIR --start-live --max-sol SOL [--new-test]   REAL MONEY: only the owner starts this (START.md)
 //   lpbot check --config lpbot.toml [--out DIR]   everything that can be checked before a start, and whether a deposit is open. No key, sends nothing
+//   lpbot sell-coins --config lpbot.toml [--out DIR]   coins that came out of a side pool and were not sold (broken or new ledger): shows the price, asks, sells
 //   lpbot send-back --config lpbot.toml --to ADDRESS   after the test: everything in the wallet but the fee, to one address of the owner's
+//   lpbot --version                      the commit it was built from
 //   lpbot lanes --config lpbot.toml      the senders, how many copies go out, what a failed and a landed exit cost
 //   lpbot report DIR                     the test's pass marks in plain words
 //   lpbot pool --config lpbot.toml POOL  what the chain says about one side pool
@@ -104,6 +106,9 @@ fn main() -> Result<()> {
         Some("check") => desk::check(&a),
         Some("pool") => desk::pool(&a),
         Some("send-back") => desk::send_back(&a),
-        _ => bail!("lpbot watch | live | check | lanes | report | pool | send-back | extract (BUILD.md; the head of src/bin/lpbot/main.rs)"),
+        Some("sell-coins") => desk::sell_coins(&a),
+        // stamped by the build script (buildinfo.rs)
+        Some("--version" | "version") => { println!("lpbot, commit {}{}, {}", env!("ARBX_GIT_COMMIT"), if env!("ARBX_GIT_DIRTY") == "false" { "" } else { " WITH CHANGES THAT ARE IN NO COMMIT" }, env!("ARBX_RUSTC")); Ok(()) }
+        _ => bail!("lpbot watch | live | check | lanes | report | pool | sell-coins | send-back | extract | --version (BUILD.md; the head of src/bin/lpbot/main.rs)"),
     }
 }

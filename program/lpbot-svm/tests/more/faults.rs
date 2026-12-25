@@ -12,10 +12,11 @@ pub fn chain_node(w: &World, own: &[Pk], more: &[Pk]) -> String {
     ks.extend(more);
     for k in ks { all.insert(b58(&k), acc(w, &k)); }
     let own: Vec<Value> = own.iter().filter(|k| w.sim.get(k).is_some()).map(|k| json!({"pubkey": b58(k), "account": acc(w, k)})).collect();
-    let slot = w.slot;
+    let (slot, told) = (w.slot, history(w));
     serve(move |q| { let ctx = |v: Value| json!({"context": {"slot": slot}, "value": v}); match q["method"].as_str().unwrap() {
         "getMultipleAccounts" => ctx(Value::Array(q["params"][0].as_array().unwrap().iter().map(|k| all.get(k.as_str().unwrap()).cloned().unwrap_or(Value::Null)).collect())),
         "getTokenAccountsByOwner" => ctx(Value::Array(own.clone())),
+        "getSignaturesForAddress" | "getTransaction" | "getSignatureStatuses" => told(q),
         m => panic!("{m}") } })
 }
 /// a new process: the key, the ledger and what the node answers
