@@ -1734,6 +1734,8 @@ fn main() -> Result<()> {
     // dip70 --paper-replay IN.schr1 (paper_replay's engine mode): the engine's decisions over a recorder day, no sender thread, no send
     // path, no RPC, no wallet, no env file read; paper's records out; then exit
     if arg("--paper-replay").is_some() { return dipmode::paper_replay(&std::env::args().collect::<Vec<_>>()); }
+    // dip101 --sl1-replay PREFIX: the same way over a tape extract, for the SELLER arm: the whole journal out; then exit
+    if arg("--sl1-replay").is_some() { return dipmode::sl1_replay(&std::env::args().collect::<Vec<_>>()); }
     // provider secrets (e.g. CONSTANTK_TOKEN) into the process env, so a [[send]] url with ${...} expands.
     let envf = arg("--env-file").unwrap_or_else(|| "/root/sniper/deploy/.env".to_string());
     let _ = dotenvy::from_filename(&envf).or_else(|_| dotenvy::dotenv());

@@ -1,0 +1,146 @@
+// =====================================================================================================================
+// dip101 `--sl1-replay`: THE SHIPPED BINARY OVER A RECORDED HOUR (nothing is sent). The engine's own pre-send code (as `--paper-replay`: no
+// sender thread, no send path, no RPC, no wallet, no env file; chain work is queued and thrown away) gets a tape's trades, creates, balances and the
+// others' tries in chain order, either in real time (one slot in --sl1-replay-slot-ms) or as fast as it goes (0), and writes its whole journal.
+//   snipe_engine --sl1-replay PREFIX --sl1-replay-tries GT.npy --sl1-replay-launches launches.jsonl --sl1-replay-ctl CTL.json --sl1-replay-out J.jsonl
+//     --sl1-replay-from SLOT --sl1-replay-slots N [--sl1-replay-slot-ms 216] [--sl1-replay-flags "..."]
+//   PREFIX.tr.bin / .keys.bin = the tape extract; CTL = a ledger control file; J.jsonl = every record, J.jsonl.log = every line
+// Uses: (1) the golden check on the release binary (no key / "off" / "log": the same journal), (2) a real journal to try the health check and the
+// comparison with the daily tool on, (3) memory and time of the arm inside the engine.
+// A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
+// =====================================================================================================================
+use super::*;
+use arbx::dip::{CreateEvent, TradeEvent};
+use std::io::Write as _;
+
+struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32 }
+
+/// CPU seconds of the threads by name, resident MB, its high mark
+fn usage() -> serde_json::Value {
+    let mut m: BTreeMap<String, f64> = BTreeMap::new();
+    for t in std::fs::read_dir("/proc/self/task").into_iter().flatten().flatten() {
+        let r = |f: &str| std::fs::read_to_string(t.path().join(f)).unwrap_or_default();
+        *m.entry(r("comm").trim().to_string()).or_default() += r("schedstat").split(' ').next().and_then(|x| x.parse::<f64>().ok()).unwrap_or(0.0) / 1e9;
+    }
+    let st = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let mb = |k: &str| st.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0) >> 10;
+    serde_json::json!({"cpu_s": m, "rss_mb": mb("VmRSS:"), "rss_max_mb": mb("VmHWM:")})
+}
+
+pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
+    let arg = |k: &str| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).cloned();
+    let need = |k: &str| arg(k).ok_or_else(|| anyhow::anyhow!("{k} is missing (src/bin/snipe_engine/ps100_replay.rs has the usage)"));
+    for k in ["--live-send", "--fast-send", "--env-file"] { if argv.iter().any(|x| x == k) { anyhow::bail!("{k}: the replay never sends and reads no env file"); } }
+    let (pre, ctl, outp) = (need("--sl1-replay")?, need("--sl1-replay-ctl")?, need("--sl1-replay-out")?);
+    let (from, n): (u32, u32) = (need("--sl1-replay-from")?.parse()?, need("--sl1-replay-slots")?.parse()?);
+    let slot_ms: f64 = arg("--sl1-replay-slot-ms").map_or(Ok(216.0), |x| x.parse())?;
+    // ---- the tape's rows of these slots
+    let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
+    let u8_ = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let keys: Vec<Pk> = std::fs::read(format!("{pre}.keys.bin"))?.chunks_exact(32).map(|c| c.try_into().unwrap()).collect();
+    let by: FxHashMap<u64, u32> = keys.iter().enumerate().map(|(i, k)| (sl::id8(k), i as u32)).collect();
+    let full = |h: u64| by.get(&h).map(|i| keys[*i as usize]).unwrap_or_else(|| { let mut k = [0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k });
+    let mut rows: Vec<(u32, u16, u8, [u8; 72])> = Vec::new();
+    {
+        use std::io::Read;
+        let mut f = std::io::BufReader::with_capacity(1 << 22, std::fs::File::open(format!("{pre}.tr.bin"))?);
+        let mut b = [0u8; 72];
+        while f.read_exact(&mut b).is_ok() { let s = u4(&b, 0); if s >= from && s < from + n { rows.push((s, u16::from_le_bytes([b[4], b[5]]), b[6], b)); } }
+    }
+    rows.sort_by_key(|r| (r.0, r.1, r.2));
+    let mut launches: Vec<_> = arbx::seller_tape::launches(&need("--sl1-replay-launches")?)?.into_iter().filter(|l| l.2 >= from && l.2 < from + n).collect();
+    launches.sort_by_key(|l| l.2);
+    let mut slots: Vec<Vec<Ev>> = (0..n).map(|_| Vec::new()).collect();
+    for r in &rows {
+        let b = &r.3;
+        let t = TradeEvent { mint: keys[u4(b, 8) as usize], user: keys[u4(b, 12) as usize], buy: b[7] & 1 != 0, sol: u8_(b, 20), tok: u8_(b, 28), vsol: u8_(b, 36), vtok: u8_(b, 44), fbps: 95, cbps: 30 };
+        let v = &mut slots[(r.0 - from) as usize];
+        match v.last_mut() { Some(e) if e.idx == r.1 as u32 => e.t.push(t), _ => v.push(Ev { idx: r.1 as u32, t: vec![t], c: vec![], mayhem: false, fee: u4(b, 60) }) }
+    }
+    drop(rows);
+    for l in &launches {
+        let v = &mut slots[(l.2 - from) as usize];
+        let c = CreateEvent { mint: full(l.0), bonding_curve: [0; 32], user: full(l.1), creator: full(l.1) };
+        // the create goes with the coin's first trade of that slot (the launch list has no place in the block)
+        match v.iter_mut().find(|e| e.t.iter().any(|t| t.mint == c.mint)) { Some(e) => { e.c.push(c); e.mayhem |= l.3; } None => v.insert(0, Ev { idx: 0, t: vec![], c: vec![c], mayhem: l.3, fee: 5_000 }) }
+    }
+    // ---- the others' tries: (payer, coin) as often as the tape counted them
+    let mut tries: Vec<Vec<(u64, u64)>> = (0..n).map(|_| Vec::new()).collect();
+    {
+        let g = std::fs::read(need("--sl1-replay-tries")?)?;
+        let o = 10 + u16::from_le_bytes([g[8], g[9]]) as usize;
+        let z = if String::from_utf8_lossy(&g[..o]).contains("'prog'") { 40 } else { 24 };
+        for b in g[o..].chunks_exact(z) { let s = u4(b, 0); if s >= from && s < from + n { for _ in 0..u16::from_le_bytes([b[4], b[5]]) { tries[(s - from) as usize].push((u8_(b, 16), u8_(b, 8))); } } }
+    }
+    let (n_ev, n_try): (usize, usize) = (slots.iter().map(|v| v.len()).sum(), tries.iter().map(|v| v.len()).sum());
+    eprintln!("sl1 replay: slots {from}..{} of {pre}: {n_ev} txs, {} creates, {n_try} tries of others, {slot_ms} ms a slot", from + n - 1, launches.len());
+    // ---- the engine, as --paper-replay makes it
+    let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.49", "--presend-live-ledger-control", &ctl, "--presend-live-ms", "50",
+        "--presend-live-tbal", "on", "--presend-live-fam-log"].iter().map(|s| s.to_string()).collect();
+    if let Some(f) = arg("--sl1-replay-flags") { a.extend(f.split_whitespace().map(String::from)); }
+    let whale: f64 = a.iter().position(|x| x == "--presend-whale-pct").and_then(|i| a.get(i + 1)).and_then(|x| x.parse().ok()).unwrap_or(6.0);
+    let cfg = Cfg::from_argv(&a, &arbx::presend::Params { whale_pct: whale, tp: 0.20, sl: 0.20, ..Default::default() }, true, 1_000_000_000)?.ok_or_else(|| anyhow::anyhow!("no pre-send config"))?;
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    let _g = rt.enter();
+    let (mut p, _atx, orx) = PsLive::for_test(cfg, [0x7A; 32]);
+    let (mut out, mut lg) = (std::io::BufWriter::new(std::fs::File::create(&outp)?), std::io::BufWriter::new(std::fs::File::create(format!("{outp}.log"))?));
+    let mut n_rec = 0u64;
+    let mut keep = |out: &mut std::io::BufWriter<std::fs::File>| -> std::io::Result<()> { for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
+    let launch = |m: &Pk| -> Option<Launch> { Some(snipe_build::launch_from_target(*m, *m)) };
+    let mut bal: FxHashMap<(Pk, Pk), u64> = FxHashMap::default();
+    let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
+    writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_start", "tape": pre, "from": from, "slots": n, "slot_ms": slot_ms, "t": now_ns(), "use": usage()}))?;
+    for i in 0..n as usize {
+        let s = from as u64 + i as u64;
+        let (v, tr) = (std::mem::take(&mut slots[i]), std::mem::take(&mut tries[i]));
+        let top = v.last().map_or(1_500, |e| e.idx + 1).max(1_500) as f64;
+        // the slot's events by their place in the block; the tries spread evenly over it
+        let mut z = 0usize;
+        let wait = |p: &mut PsLive, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; } std::thread::sleep(Duration::from_secs_f64(d.min(0.005))); p.tick(s - (part == 0.0) as u64, None); } } };
+        wait(&mut p, 0.0);
+        for e in v.into_iter().map(Some).chain([None]) {
+            let part = e.as_ref().map_or(1.0, |e| e.idx as f64 / top);
+            while z < tr.len() && z as f64 / tr.len() as f64 <= part {
+                if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, z as f64 / tr.len() as f64); }
+                let (w, m) = tr[z]; z += 1;
+                let k = |h: u64| { let mut k = vec![0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k };
+                if arbx::feeds::try_tap_on() { arbx::feeds::try_tap_note(s, 100_000 + z as u64, true, false, &[], &[k(w), k(m)], (&[], &[]), std::iter::empty()); }
+            }
+            let Some(e) = e else { break };
+            wait(&mut p, part);
+            let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&s.to_be_bytes()); sig[8..12].copy_from_slice(&e.idx.to_be_bytes()); sig[12] = 0x71;
+            let mut tb: Vec<arbx::feeds::TokBal> = Vec::new();
+            for t in &e.t {
+                let b = bal.entry((t.mint, t.user)).or_default();
+                *b = if t.buy { *b + t.tok } else { b.saturating_sub(t.tok) };
+                let mut acct = t.user; acct.reverse();
+                tb.retain(|x| (x.mint, x.owner) != (t.mint, t.user));
+                tb.push(arbx::feeds::TokBal { mint: t.mint, owner: t.user, acct, amount: *b });
+            }
+            arbx::feeds::tbal_note(&sig, tb);
+            let t = s * 216_000_000 + e.idx as u64 * 100_000;
+            let x = arbx::feeds::ExecInfo { index: e.idx as u64, fee: e.fee as u64, ok: true, trades: e.t, creates: e.c, mayhem: e.mayhem };
+            let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![[0xC1; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            let t1 = Instant::now();
+            p.on_exec(&a, &x, s, launch, &|_| false, None);
+            us.push(t1.elapsed().as_nanos() as f32 / 1e3);
+        }
+        p.tick(s, None);
+        let _ = p.take_cmds();
+        keep(&mut out)?;
+        if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
+    }
+    let end = from as u64 + n as u64;
+    let u = usage();
+    p.tick(end + 100, None);
+    let fin = p.finish(end + 200, None);
+    let _ = p.take_cmds();
+    keep(&mut out)?;
+    let z = us.len().max(1);
+    us.sort_by(|a, b| a.total_cmp(b));
+    let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);
+    writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_end", "fin": fin, "use": u, "on_exec_us": [q(0.5), q(0.99), q(0.999), q(1.0)], "txs": n_ev, "tries": n_try, "wall_s": t0.elapsed().as_secs_f64(), "t": now_ns()}))?;
+    out.flush()?;
+    eprintln!("sl1 replay: {n_rec} records -> {outp} in {:.0} s; on_exec us p50 {:.1} p99 {:.1}; {u}", t0.elapsed().as_secs_f64(), q(0.5), q(0.99));
+    Ok(())
+}

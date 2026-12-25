@@ -24,6 +24,8 @@ mod pslive;
 #[allow(dead_code)]
 pub const GUARD_FLAGS84: [&str; 2] = ["--guard-program", "--guard-expect"];
 pub fn paper_replay(argv: &[String]) -> Result<()> { pslive::ps70_paper::replay_main(argv) }
+/// dip101 --sl1-replay (ps100_replay.rs): the SELLER arm in this binary over a recorded hour, no sender thread, no wallet, no RPC
+pub fn sl1_replay(argv: &[String]) -> Result<()> { pslive::ps100_sl1::replay::replay_main(argv) }
 pub fn devage_selftest(file: &str, url: Option<String>, rps: u32, fallback: bool) -> Result<()> { pslive::psrival49::selftest(file, url, rps, fallback) }
 // SHRED FIRE (--dip-shred-fire; dip14; ops/dip/speed/fixes/FIXES.md): fire on the first shred sighting of a dump (off without the flag)
 #[path = "shredfire.rs"]

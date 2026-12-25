@@ -338,3 +338,79 @@ fn dip100_sl1_real_thread() {
     let r = recs(&rx);
     assert_eq!(r.iter().filter(|r| r["ev"] == "sl1_file" && r["ok"] == false && r["what"] == "model").count(), 1);
 }
+
+/// dip101 THE START KIT'S FILES ON THE SERVER: missing, another model, cut short, damaged, too old, from the future: each
+/// time one loud line and one record, nothing scored, and the arm loads them by itself (within 30 s) once they are right. One half alone
+/// (N89 missing) scores YOUNG but agrees on nothing. The model files are not in the repo: without them the test says so
+#[test]
+fn dip101_sl1_bad_start_files() {
+    let dir = std::path::Path::new(MODEL_Y).parent().unwrap();
+    if !std::path::Path::new(MODEL_Y).exists() { eprintln!("SKIPPED: no model files here"); return; }
+    let (my, mn) = (MODEL_Y.to_string(), dir.join("n89_m49.sl1m").display().to_string());
+    let d = std::env::temp_dir().join(format!("sl1files_{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    let f = |n: &str| d.join(n).display().to_string();
+    // two small state files up to slot 1,000,000
+    let mut w = sl::Wallets::new(1 << 10);
+    for i in 1..50u64 { let g = w.id(i * 7_919); let mut a = [0f32; sl::WSN]; a[0] = i as f32; *w.mt(g) = sl::Ws::from_arr(&a); }
+    seller_pre::save(&f("s"), &w, 1_000_000, 0, serde_json::json!({})).unwrap();
+    let nn = sn::N89::new(None, { let mut x = sn::Wals::default(); let g = x.id(77); x.w[g as usize].sv = 1.0; x.w[g as usize].n = 3; x }, &[]);
+    nn.save(&f("n"), 1_000_000, 0, serde_json::json!({})).unwrap();
+    let cut = |from: &str, to: &str, how: fn(&mut Vec<u8>)| { let mut b = std::fs::read(f(from)).unwrap(); how(&mut b); std::fs::write(f(to), b).unwrap(); };
+    cut("s", "s_short", |b| { b.truncate(b.len() / 2) }); cut("s", "s_bad", |b| { let i = b.len() - 40; b[i] ^= 1; }); cut("s", "s_empty", |b| b.clear());
+    cut("n", "n_short", |b| { b.truncate(b.len() / 2) }); cut("n", "n_bad", |b| { let i = b.len() - 12; b[i] ^= 1; }); cut("n", "n_empty", |b| b.clear());
+    std::fs::write(f("m_bad"), { let mut b = std::fs::read(&my).unwrap(); let i = b.len() - 9; b[i] ^= 1; b }).unwrap();
+    let mut t = T0;
+    let hours = |h: f64| (h / SLOT_H) as u32;
+    let mut go = |m: &str, s: &str, m2: &str, s2: &str, clock: u32| -> (Vec<serde_json::Value>, Vec<String>, bool, bool) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let k = Keys { model: m.into(), state: s.into(), model2: m2.into(), state2: s2.into(), ..Default::default() };
+        let mut k = Ker::new(k, USER, tx, Arc::new(Sh::default()));
+        k.clock = clock; t += 1;
+        // three looks in the first 30 s: said once
+        for i in 0..3 { k.files(t + i); } k.files(t + FILES_EVERY + 5);
+        // it takes trades and time without its files
+        k.tx(stx(clock, 1, w32(9), w32(2), true, 31 * S), t); k.tick(t + 60 * MS, clock as u64 + 3);
+        let (mut r, mut l) = (Vec::new(), Vec::new());
+        for o in rx.try_iter() { match o { POut::Rec(v) => if v["ev"] == "sl1_file" { r.push(v) }, POut::Line(x) => l.push(x) } }
+        (r, l, k.b.is_some(), k.b.as_ref().is_some_and(|b| b.n.is_some()))
+    };
+    fn w32(k: u8) -> Pk { [k; 32] }
+    let (s, n) = (f("s"), f("n"));
+    let ok = go(&my, &s, &mn, &n, 1_000_000 + hours(12.0));
+    assert!(ok.2 && ok.3 && ok.0.len() == 2 && ok.0.iter().all(|r| r["ok"] == true) && ok.0[0]["gap_h"].as_f64().unwrap() > 11.9, "{:?}", ok.0);
+    let c = 1_000_000 + hours(2.0);
+    for (name, m, s, m2, s2, clock, what, why) in [
+        ("missing model", f("nothing"), s.clone(), mn.clone(), n.clone(), c, "model", "No such file"), ("another model", f("m_bad"), s.clone(), mn.clone(), n.clone(), c, "model", "sha256"),
+        ("missing state", my.clone(), f("nothing"), mn.clone(), n.clone(), c, "state", "No such file"), ("short state", my.clone(), f("s_short"), mn.clone(), n.clone(), c, "state", "bytes"),
+        ("damaged state", my.clone(), f("s_bad"), mn.clone(), n.clone(), c, "state", "damaged"), ("empty state", my.clone(), f("s_empty"), mn.clone(), n.clone(), c, "state", "s_empty"),
+        ("state too old", my.clone(), s.clone(), mn.clone(), n.clone(), 1_000_000 + hours(24.2), "state", "24.2 h old (sl1_max_age_h 24)"), ("state of the future", my.clone(), s.clone(), mn.clone(), n.clone(), 999_000, "state", "ahead of the chain"),
+        ("missing model 2", my.clone(), s.clone(), f("nothing"), n.clone(), c, "model2", "No such file"), ("the other model as model 2", my.clone(), s.clone(), my.clone(), n.clone(), c, "model2", ""),
+        ("missing state 2", my.clone(), s.clone(), mn.clone(), f("nothing"), c, "state2", "No such file"), ("short state 2", my.clone(), s.clone(), mn.clone(), f("n_short"), c, "state2", "damaged"),
+        ("damaged state 2", my.clone(), s.clone(), mn.clone(), f("n_bad"), c, "state2", "damaged"), ("empty state 2", my.clone(), s.clone(), mn.clone(), f("n_empty"), c, "state2", "SL1N"),
+    ] {
+        let (r, l, y, both) = go(&m, &s, &m2, &s2, clock);
+        let bad: Vec<_> = r.iter().filter(|r| r["ok"] == false).collect();
+        assert!(bad.len() == 1 && bad[0]["what"] == what && bad[0]["err"].as_str().unwrap().contains(why), "{name}: {r:?}");
+        let two = what.ends_with('2');
+        assert!(y == two && !both, "{name}: only the half that is right is there");
+        let say: Vec<_> = l.iter().filter(|l| l.contains("NOT loaded")).collect();
+        assert!(say.len() == 1 && say[0].contains(if two { "nothing agrees until it is there" } else { "nothing is scored until it is there" }), "{name}: {l:?}");
+        eprintln!("  {name:28} -> {}", say[0].trim().replace(&d.display().to_string(), "<dir>").chars().take(170).collect::<String>());
+    }
+    // the chain's slot not known yet (the first moments of a run): it waits, says nothing, and loads with the first slot
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut k = Ker::new(Keys { model: my.clone(), state: s.clone(), model2: mn.clone(), state2: n.clone(), ..Default::default() }, USER, tx, Arc::new(Sh::default()));
+    k.tick(t, 0); assert!(k.b.is_none() && rx.try_recv().is_err());
+    k.tick(t + 1, c as u64); assert!(k.b.as_ref().unwrap().n.is_some());
+    // put right during the run: loaded at the next look, 30 s later at the latest
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let mut k = Ker::new(Keys { model: my, state: f("late"), model2: mn, state2: n, ..Default::default() }, USER, tx, Arc::new(Sh::default()));
+    k.clock = c; k.files(t);
+    assert!(k.b.is_none());
+    std::fs::copy(&s, f("late")).unwrap();
+    k.files(t + FILES_EVERY - 1); assert!(k.b.is_none());
+    k.files(t + FILES_EVERY); assert!(k.b.as_ref().unwrap().n.is_some() && k.errs.is_empty());
+    assert_eq!(recs(&rx).iter().filter(|r| r["ok"] == true).count(), 2);
+    let _ = std::fs::remove_dir_all(&d);
+}

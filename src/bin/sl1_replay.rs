@@ -7,6 +7,7 @@
 //        --paper DIR: DIR/L_<run>.bin (the study's picks) -> DIR/R_<run>.bin (what each would have paid)
 //        --dump: the best holder of every coin-slot with a score over 63,000 lamports
 //   n89 RUNS ...                                  agent N89's scorer over the tapes (see `fn n89`)
+//   files YOUNG.sl1m YOUNG.sl1s N89.sl1m N89.sl1n   the four files of the arm's start as the engine reads them (sha256 of the models, check sums)
 //   both RUNS_YOUNG RUNS_N89 ...                  the two models together as the engine runs them (see `fn both`)
 use arbx::seller::{golden, self as sl, Core, Named};
 use arbx::seller_model::{Model, NF, SHA256};
@@ -23,9 +24,21 @@ fn main() -> anyhow::Result<()> {
         Some("run") => run(&a[1..]),
         Some("n89") => n89(&a[1..]),
         Some("both") => both(&a[1..]),
+        Some("files") => files(&a[1..]),
         Some("golden") => golden(&a[1], a.get(2).map_or(golden::DIR, |s| s.as_str())),
         _ => anyhow::bail!("model MODEL ROWS | golden MODEL [DIR] | n89 RUNS ... | run RUNS ..."),
     }
+}
+fn files(a: &[String]) -> anyhow::Result<()> {
+    use arbx::seller_n89 as n;
+    let e = anyhow::Error::msg;
+    let [my, sy, mn, sn] = a else { anyhow::bail!("files YOUNG.sl1m YOUNG.sl1s N89.sl1m N89.sl1n") };
+    let y = Model::load(my, Some(SHA256), &sl::input_names()).map_err(e)?;
+    let (w, h) = seller_pre::load(sy, 1 << 20).map_err(e)?;
+    let z = Model::load(mn, Some(arbx::seller_model::SHA256_N89), &n::input_names()).map_err(e)?;
+    let (v, i) = n::load(sn).map_err(e)?;
+    println!("YOUNG {} trees, slot {}, {} wallets, {} MB in memory\nN89 {} trees, slot {}, {} wallets, {} MB in memory", y.trees(), h.slot, h.n, w.bytes() >> 20, z.trees(), i.slot, v.len(), v.bytes() >> 20);
+    Ok(())
 }
 fn model(m: &str, r: &str) -> anyhow::Result<()> {
     let m = Model::load(m, Some(SHA256), &sl::input_names()).map_err(anyhow::Error::msg)?;
@@ -71,9 +84,9 @@ fn golden(m: &str, d: &str) -> anyhow::Result<()> {
 /// THE ENGINE'S OWN BOOK (src/seller_both.rs) over one or more tapes: both models, the live rules (a coin must be seen born, dropped at its first trade off
 /// the curve, the live clock rule for events still open), the paper of the arm.
 /// THE DAILY FORWARD TEST (a finished tape extract or one that is still growing; the state files are read, never changed):
-///   both - - --tr PREFIX --gt TRIES.npy --launches launches.jsonl --model-y F --model-n F --in-y F --in-n F --picks OUT.tsv --out PREFIX [--size SOL] [--cut SLOTS] [--b SHARE] [--place TXS] [--tries N] [--try-fee SOL] [--max-open N]
+///   both - - --tr PREFIX --gt TRIES.npy --launches launches.jsonl --model-y F --model-n F --in-y F --in-n F --picks OUT.tsv [--arms ARMS.tsv] --out PREFIX [--size SOL] [--cut SLOTS] [--b SHARE] [--place TXS] [--tries N] [--try-fee SOL] [--max-open N] [--thr X] [--thr2 X] [--cost SOL] [--ours W,W] [--lose SHARE]
 ///   PREFIX.tr.bin / .keys.bin = the extract; slots the start files already have are skipped; --cut: the newest slots left out (a growing tape: 60);
-///   OUT.tsv: every agreed coin-slot with its paper under the chain rule; --out: both start files after the tape (PREFIX.sl1s / .sl1n)
+///   OUT.tsv: every agreed coin-slot with its paper under the chain rule; ARMS.tsv: every coin-slot a model arms, as it arms it; --out: both start files after the tape (PREFIX.sl1s / .sl1n)
 ///   both RUNS_YOUNG RUNS_N89 --model-y F --model-n F --run RUN [--to RUN] [--in-y F] [--in-n F] [--start SLOT] [--stop SLOT] [--save SLOT:PREFIX ..] [--dump FILE] [--size SOL] [--drop X] [--study]
 /// --start: the engine starts there: nothing before it is seen; --save: writes both start files at the end of that slot (PREFIX.sl1s / .sl1n) without
 /// touching the run; --study: the study's rules (coins known by their first trade, off-curve coins left out as a whole). Dump rows: 27 x 8 bytes
@@ -90,9 +103,12 @@ fn both(a: &[String]) -> anyhow::Result<()> {
     let cut: u32 = arg(a, "--cut").map_or(Ok(0), |x| x.parse())?;
     let mut picks = arg(a, "--picks").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
     if let Some(f) = picks.as_mut() { writeln!(f, "slot\tmint\tholder\tsame_holder\tage\tyoung_ev\tn89_ev\tbag\tvsol\tsold_before\tsold\tearly\twhy_not_counted\tfee\tfilled\tplain\tcautious\texit_slot\tchance\tchance_plain\tchance_cautious\tstudy_filled\tstudy_plain")?; }
+    let mut armf = arg(a, "--arms").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
+    if let Some(f) = armf.as_mut() { writeln!(f, "slot\tmint\tyoung\tn89\tyoung_ev\tn89_ev\tyoung_holder\tn89_holder")?; }
     let (mut start, stop): (u32, u32) = (arg(a, "--start").map_or(Ok(0), |x| x.parse())?, arg(a, "--stop").map_or(Ok(u32::MAX), |x| x.parse())?);
     let saves: Vec<(u32, String)> = a.iter().enumerate().filter(|x| x.1 == "--save").map(|(i, _)| { let (s, p) = a[i + 1].split_once(':').unwrap(); (s.parse().unwrap(), p.to_string()) }).collect();
-    let own: Vec<_> = OWN.iter().map(|w| arbx::tx::pk(w)).collect();
+    // --ours W,W: more wallets of ours (after a wallet change)
+    let own: Vec<_> = OWN.iter().map(|w| w.to_string()).chain(arg(a, "--ours").iter().flat_map(|x| x.split(',').map(String::from).collect::<Vec<_>>())).filter(|w| !w.is_empty()).map(|w| arbx::tx::pk(&w)).collect();
     let my = Model::load(&arg(a, "--model-y").unwrap(), Some(SHA256), &sl::input_names()).map_err(anyhow::Error::msg)?;
     let mn = Model::load(&arg(a, "--model-n").unwrap(), Some(arbx::seller_model::SHA256_N89), &n::input_names()).map_err(anyhow::Error::msg)?;
     let wy = match arg(a, "--in-y") { Some(p) => { let (w, h) = seller_pre::load(&p, 1 << 20).map_err(anyhow::Error::msg)?; println!("YOUNG state {p}: {} wallets, slot {}", h.n, h.slot); if one.is_some() { start = start.max(h.slot + 1); } w } None => sl::Wallets::new(1 << 20) };
@@ -105,6 +121,12 @@ fn both(a: &[String]) -> anyhow::Result<()> {
     if let Some(x) = arg(a, "--tries") { k.tries = x.parse()?; }
     if let Some(x) = arg(a, "--try-fee") { k.try_fee = x.parse()?; }
     if let Some(x) = arg(a, "--max-open") { k.max_open = x.parse()?; }
+    if let Some(x) = arg(a, "--thr") { k.thr_y = x.parse()?; }
+    if let Some(x) = arg(a, "--thr2") { k.thr_n = x.parse()?; }
+    if let Some(x) = arg(a, "--cost") { k.cost = x.parse()?; }
+    // --lose X: this share of the others' tries never arrives (what a hole in the live stream would do); no part of any normal run
+    let lose: f64 = arg(a, "--lose").map_or(Ok(0.0), |x| x.parse())?;
+    let mut dice = 0x9E37_79B9_7F4A_7C15u64;
     if a.iter().any(|x| x == "--one") { k.both = false; }
     let mut c = b::Both::new(Core::new(Some(my), wy, &own, !study), Some(n::N89::new(Some(mn), wn, &own)), k);
     let mut dump = arg(a, "--dump").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
@@ -128,10 +150,14 @@ fn both(a: &[String]) -> anyhow::Result<()> {
         for s in s0..=s1 {
             let t1 = Instant::now();
             while li < la.len() && la[li].2 <= s { let l = la[li]; li += 1; if let Some(&i) = by.get(&l.0) { let mut u = [0u8; 32]; u[..8].copy_from_slice(&l.1.to_le_bytes()); c.create(&t.keys[i], l.2, &u, l.3); } }
-            while gi < gr.len() && u4(gr[gi], 0) <= s { let b = gr[gi]; for _ in 0..u16::from_le_bytes([b[4], b[5]]) { c.try_(u4(b, 0), u8_(b, 8), u8_(b, 16)); } gi += 1; }
+            while gi < gr.len() && u4(gr[gi], 0) <= s { let b = gr[gi]; for _ in 0..u16::from_le_bytes([b[4], b[5]]) { dice ^= dice << 13; dice ^= dice >> 7; dice ^= dice << 17; if (dice >> 11) as f64 / (1u64 << 53) as f64 >= lose { c.try_(u4(b, 0), u8_(b, 8), u8_(b, 16)); } } gi += 1; }
             while i < t.rows.len() && t.rows[i].slot <= s { c.trade(&t.rows[i]); i += 1; }
             c.close(s, 0, &mut out, &mut done);
             us.push(t1.elapsed().as_secs_f32() * 1e6);
+            if let Some(f) = armf.as_mut() {
+                let h = |x: &Option<Named>| x.as_ref().map_or("-".to_string(), |x| bs58::encode(x.holder_pk).into_string());
+                for a in out.iter().filter(|a| a.ya || a.na) { writeln!(f, "{}\t{}\t{}\t{}\t{:.9}\t{:.9}\t{}\t{}", a.slot, bs58::encode(a.mint).into_string(), a.ya as u8, a.na as u8, a.y_ev(), a.n_ev(), h(&a.y), h(&a.n))?; }
+            }
             for (_, p) in saves.iter().filter(|x| x.0 == s) {
                 let (a1, _) = seller_pre::save(&format!("{p}.sl1s"), &c.y.w, s, 0, serde_json::json!({}))?;
                 let (a2, _) = c.n.as_ref().unwrap().save(&format!("{p}.sl1n"), s, 0, serde_json::json!({}))?;

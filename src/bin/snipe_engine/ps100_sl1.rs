@@ -180,7 +180,8 @@ impl Ker {
     }
     /// THE FOUR FILES (this thread: never the main loop); what is loaded stays, what failed is tried again
     pub fn files(&mut self, now: u64) {
-        if self.files_at != 0 && now < self.files_at + FILES_EVERY { return; }
+        // (the first look waits for the chain's slot: without it a file's age is not known. No false alarm at every start)
+        if self.at() == 0 || (self.files_at != 0 && now < self.files_at + FILES_EVERY) { return; }
         self.files_at = now.max(1);
         let t0 = Instant::now();
         let say = |s: &mut Ker, what: &'static str, path: &str, e: String| {
@@ -542,6 +543,9 @@ impl PsLive {
     }
 }
 
+/// dip101 `--sl1-replay`: this binary over a recorded hour, its whole journal written, nothing sent
+#[path = "ps100_replay.rs"]
+pub mod replay;
 #[cfg(test)]
 #[path = "dip100_sl1_tests.rs"]
 mod dip100_sl1_tests;
