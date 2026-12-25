@@ -295,6 +295,12 @@ fn cmds(dir: &str) -> (String, String) { (format!("sell-coins --config {dir}/lpb
     println!("after {min} minutes: provider tokens {}, the program {:?}, the alarm said: {:?}\n{}", lp(net), a.0.try_wait().unwrap(), std::fs::read_to_string(format!("{dir}/rang")).unwrap_or_default(), std::fs::read_to_string(format!("{dir}/out/status.txt")).unwrap());
     { let mut n = net.lock().unwrap(); n.silent = false; n.dead1 = false; n.dead2 = false; } let t = Instant::now(); while lp(net) + coins(net) > 0 && t.elapsed().as_secs() < 120 { sleep(0.2); } println!("all well again: out after {:.1} s; ended {:?}", t.elapsed().as_secs_f64(), ended(&mut a, 200).map(|s| s.success())); println!("the alarm in the end:\n{}", std::fs::read_to_string(format!("{dir}/rang")).unwrap_or_default());
 }); }
+/// V7. The deposit is OPEN and the first node calls the wallet empty for SECS seconds at fresh slots; he leaves in the middle of it
+#[test] #[ignore] fn v7_open_beside_an_empty_node() { let secs: f64 = std::env::var("SECS").map_or(60.0, |s| s.parse().unwrap()); life("v7", false, |dir, net, mut a| {
+    let w0 = wallet(net); net.lock().unwrap().empty = 1; let t = Instant::now(); while t.elapsed().as_secs_f64() < secs { sleep(5.0); println!("{:4.0} s: provider tokens {}, the ledger names {} open", t.elapsed().as_secs_f64(), lp(net), ledger_of(dir, "out")["open"].as_array().map_or(9, |v| v.len())); }
+    let s = op_out(net); println!("he leaves"); println!("out after {:?} slots, the first node still empty", out_after(net, s, 60)); net.lock().unwrap().empty = 0; println!("the node is well again: out after {:?} slots", out_after(net, s, 60)); let t = Instant::now(); while coins(net) > 0 && t.elapsed().as_secs() < 60 { sleep(0.1); }
+    println!("provider tokens {}, coins {}, the wallet {:+.4}", lp(net), coins(net), (wallet(net) - w0) as f64 / 1e9); std::fs::write(format!("{dir}/STOP"), "").unwrap(); println!("ended: {:?}", ended(&mut a, 200).map(|s| s.success())); show(dir, "out"); book(dir, "out", net); println!("check {}", all_check(dir));
+}); }
 
 fn life(name: &str, piped: bool, what: impl FnOnce(&str, &N, Child)) {
     let dir = format!("{}/{name}", std::env::var("LPBOT_DIR").expect("LPBOT_DIR"));
