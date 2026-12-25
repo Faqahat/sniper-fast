@@ -34,6 +34,7 @@ type Acc struct {
 	Sh       Shadow               // the T2 shadow's windows (shadow.go)
 	Sch      *SchAcc              // dip69 SCH's own records (sch.go; nil = none)
 	P70      *P70Acc              // dip70's paper records (paper70.go; nil = none)
+	St       *StAcc               // the arms that report their own state: BOTH, SELLER, MC3, RECON, BOUNCER (statearms.go; nil = none)
 	RunT     int64                // the newest run_start's time (the session's start)
 	LastT    int64                // the newest record time seen by the parsers above
 	MH3      map[string]any       // the newest mh3_status (an FRA journal)
@@ -204,7 +205,7 @@ func (A *Acc) Feed(ev, line []byte) {
 			break
 		}
 	}
-	if A.p70Feed(e, line) || A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) || A.regFeed(e, line) {
+	if A.stFeed(e, line) || A.p70Feed(e, line) || A.schFeed(e, line) || A.paperFeed(e, line) || A.shadowFeed(e, line) || A.regFeed(e, line) {
 		return
 	}
 	switch e {

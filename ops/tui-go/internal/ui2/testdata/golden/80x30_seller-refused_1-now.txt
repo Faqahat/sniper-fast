@@ -1,0 +1,30 @@
+    ams · run 147 · dip37+    ● NO END RECORD  ·  3:54:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+ ▄  █▀█   █▀█ █▀█ █▀█        RUN P&L
+▀█▀ █ █   █ █ █ █ █ █        per hour  +0.0000 SOL  +$0.00
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL   split     T2 +0.0000  RA +0.0000
+ ▄  █▀█   █▀█ █▀█            re-arm    0 fills 0 W  T2 0 fills 0 W
+▀█▀ █ █   █ █ █ █
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀  USD
+● NO END RECORD   3:49 PM → ? PKT  (planned)
+kill sw. 0.500 away   lock 0.500 away
+THIS RUN · AMS r147  profit 0.0000 SOL  $0.00   loss 0.0000 SOL  $0.00
+buy 0 / sell 0   fees +0.000 · rent +0.000 → net +0.0000
+T2 0 fills · 0 W   re-arm 0 fills · 0 W +0.0000   windows 0 now
+● BOTH  0f 0W +0.000  ·  ◐ SELLER    1w -0.012p  ·  ○ off: MC1, PF2
+▲ SELLER start file refused, nothing is scored: sl1_young.sl1s (30.2 h old (sl1…
+Run P&L over time (SOL) ──────────────────────────────────────────── now +0.000
+       │
+      0┼⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒
+       │
+        3:49 PM              3:50 PM                3:52 PM              3:53 PM
+LAST TRADES ───────────────────────────────────────────────────────────────────
+no trades yet
+
+
+
+
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r147              +0.0000 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────────────────────────────── 6/14 ─╮
+│    arm             live     paper    money     │
+│  ● RA (P)        +0.000    -0.000 ·  ⠉⠉⠉⢹⣀⣀⣀ ▬ │
+│  ● BOTH (P)      +0.000         — ·  ·······   │
+│  ◐ MC3 (P)            —    +0.010 ≈  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│  ◐ SPLIT (P)          —    -0.000 ≈  ⠉⠉⠉⢹⣀⣀⣀ ▬ │
+│ ▸◐ RECON (P)          —    -0.000 ~  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+╰────────────────────────────────────────────────╯
+╭─ RECON · good rivals' tries · pre-send  ◐ LOG ─╮
+│ buys where rivals with a good recent record    │
+│ are trying                                     │
+│ since Dec 25, 3:49 PM  ·  0.49 ◎               │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · model v2 ────╮
+│ not live in this run │ │ paper   -0.0001 ± 0.… │
+│                      │ │ would   0.0 of 3 win… │
+│                      │ │ per hour -0.001/h     │
+│                      │ │ trust   ~ rough · la… │
+│                      │ │ log arm, its own      │
+│                      │ │ landing: rough        │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT PAPER ─────────────────────────────────╮
+│  3:54 PM  G1iQGJCB   -0.0000        f 0.00     │
+│  3:54 PM  G1iQGJCB   -0.0000        f 0.00     │
+│  3:53 PM  G1iQGJCB   -0.0001        f 0.00     │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

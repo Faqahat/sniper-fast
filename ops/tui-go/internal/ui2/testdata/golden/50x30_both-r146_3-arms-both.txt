@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r146              +0.1935 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────────────────────────────── 3/21 ─╮
+│    arm             live     paper    money     │
+│  ● T2 (P)        -0.025    +0.153 ✓  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│  ● RA (P)        +0.068    +0.260 ✗  ⠉⠉⠉⠉⠉⠉⠉ ▬ │
+│ ▸● BOTH (P)      +0.150    +0.024 !  ⣀⣀⣀⣀⣀⡴⠚ ▲ │
+│  ◐ MC1 (P)            —    +0.785 ≈  ⣀⣀⣀⡏⠉⠉⠉ ▬ │
+│  ◐ RECON (P)          —    +0.403 ~  ⣀⣀⣀⡏⠉⠉⠉ ▬ │
+╰────────────────────────────────────────────────╯
+╭─ BOTH · model + rivals · pre-send ──── ● LIVE ─╮
+│ buys a big holder's dump where our model and   │
+│ the good rivals' tries agree                   │
+│ since Dec 25, 3:36 AM  ·  0.49 ◎               │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · live period ─╮
+│ fills   4  3 W · 1 L │ │ paper   +0.0244 ± 0.… │
+│ win     75%          │ │ live    +0.1234 ◎ pa… │
+│ net     +0.1504 ◎  … │ │ fills   4 live · 4.0… │
+│ avg     +0.050 / -0… │ │ windows 77 · 4 paired │
+│ realized + rent -    │ │ whole   +0.3731 ◎ in… │
+│ failed tries         │ │ log 6:08 PM–3:15 AM … │
+│                      │ │ live 3:36 AM–3:28 PM  │
+│                      │ │ trust   ! out · land… │
+│                      │ │ live outside the      │
+│                      │ │ owner's bar (no drift │
+╰──────────────────────╯ ╰───────────────────────╯
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

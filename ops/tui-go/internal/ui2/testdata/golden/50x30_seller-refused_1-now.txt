@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r147              +0.0000 SOL
+  1 NOW   2   3   4   5   6              paper v2
+● NO END RECORD  3:49 PM → ? PKT  (planned)
+ ▄  █▀█   █▀█ █▀█ █▀█
+▀█▀ █▄█ ▄ █▄█ █▄█ █▄█  SOL
+ ▄  █▀█   █▀█ █▀█
+▀█▀ █▄█ ▄ █▄█ █▄█  USD
+per hour  +0.0000 SOL  +$0.00
+split     T2 +0.0000  RA +0.0000
+re-arm    0 fills 0 W  T2 0 fills 0 W
+kill 0.50 · lock 0.50
+NEEDS YOU ───────────────────────────────────────
+▲ SELLER start file refused, nothing is scored: s…
+ARMS ────────────────────────────────────────────
+T2 0 fills · 0 W   re-arm 0 fills · 0 W +0.0000
+● BOTH  0f 0W +0.000  ·  ◐ SELLER    1w -0.012p
+○ off: MC1, PF2
+LAST TRADES ─────────────────────────────────────
+no trades yet
+
+
+
+
+
+
+
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-6 tabs · enter newest trade          ♪ off  1s

@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r147              +0.0000 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ───────────────────────────────── 11/14 ─╮
+│    arm             live     paper    money     │
+│  ◐ MC1 (P)            —    -0.001 ≈  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│  ◐ BT1 (P)            —    -0.001 ≈  ⠉⠉⠉⢹⣀⣀⣀ ▼ │
+│  ◐ SCH (P)            —    -0.001 ≈  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│  ◐ BT2 (P)            —    -0.007 ≈  ⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│ ▸◐ SELLER (P)         —    -0.012    ⠉⠉⠉⠉⠉⣇⣀ ▼ │
+╰────────────────────────────────────────────────╯
+╭─ SELLER · big holder sells · pre-send ─ ◐ LOG ─╮
+│ buys right behind a big holder's sale that two │
+│ models see coming                              │
+│ since Dec 25, 3:50 PM  ·  0.25 ◎ · 8 tries/sl… │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · its own ─────╮
+│ not live in this run │ │ paper    -0.0123 ◎    │
+│                      │ │ cautious -0.0123 ◎    │
+│                      │ │ buys     1 · won 0    │
+│                      │ │ early    1            │
+│                      │ │ armed    2 coins      │
+│                      │ │          48 slots     │
+│                      │ │ never in NET; early = │
+│                      │ │ he sold a slot sooner │
+│                      │ │ than the models said  │
+╰──────────────────────╯ ╰───────────────────────╯
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

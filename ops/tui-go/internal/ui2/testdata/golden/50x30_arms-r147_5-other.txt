@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r147              +0.0000 SOL
+  1   2   3   4   5 OTHER   6            paper v2
+╭─ LANES ────────────────────────────────────────╮
+│ no tries yet                                   │
+│ landed = tries seen on chain · tx = median tr… │
+╰────────────────────────────────────────────────╯
+╭─ SELLER ───────────────────────────────────────╮
+│ LOG · paper only, never in NET                 │
+│ both models armed 2 coins (48 slots)           │
+│ paper buys 1, won 0, early 1                   │
+│ paper net -0.0123 ◎ plain / -0.0123 ◎ cautious │
+╰────────────────────────────────────────────────╯
+╭─ PAPER ────────────────────────────────────────╮
+│ model v2 (e3b351de2cad) · fit on 5 runs        │
+│   r117..r121 · 192 windows · 13 arms · queue 0 │
+│   · dropped 0                                  │
+╰────────────────────────────────────────────────╯
+
+
+
+
+
+
+
+
+
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-6 tabs · ↑/↓ scroll · M mouse        ♪ off  1s

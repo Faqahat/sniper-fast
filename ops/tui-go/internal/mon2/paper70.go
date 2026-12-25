@@ -798,6 +798,7 @@ type P70View struct {
 	Recent   []Recent  `json:"recent,omitempty"` // its newest windows (never an unsupported one)
 	Pairs    int64     `json:"pairs,omitempty"`
 	Only     bool      `json:"only,omitempty"` // the row exists only from the paper records (an arm with no monitor code / records)
+	Own      bool      `json:"own,omitempty"`  // not the engine's paper status: the arm's own records (SELLER: statearms.go)
 	Model    string    `json:"model"`
 	Stale    bool      `json:"stale,omitempty"`
 	// a live arm (live now, or live in the session): its paper is its LIVE PERIOD's (the live windows of every live segment)

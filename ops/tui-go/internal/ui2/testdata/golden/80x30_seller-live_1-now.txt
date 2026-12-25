@@ -1,0 +1,30 @@
+    ams · run 149 · dip37+    ● NO END RECORD  ·  3:54:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+ ▄  █▀█   ▄█  █▀█ ▀▀█        RUN P&L
+▀█▀ █ █    █  ▀▀█ ▀▀█        per hour  +0.0156 SOL  +$0.93
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL   split     T2 -0.0251  RA +0.0681  other +0.1504
+ ▄  ▄█  ▄█    █▀▀ ▀▀█        re-arm    1 fills 1 W  T2 1 fills 0 W
+▀█▀  █   █    ▀▀█   █        ATH       +0.193 SOL  $11.57 · 6:28 AM  at the ATH
+    ▀▀▀ ▀▀▀ ▀ ▀▀▀   ▀  USD   Low       +0.000 SOL  $0.00 · 6:05 PM
+● NO END RECORD   6:05 PM → ? PKT  (planned)
+kill sw. 0.693 away   lock 0.693 away
+THIS RUN · AMS r149  profit +0.2171 SOL  $12.98   loss -0.0281 SOL  $1.68
+buy 6 / sell 0   fees -0.000 · rent +0.005 → net +0.1935
+T2 1 fills · 0 W   re-arm 1 fills · 1 W +0.0681   windows 0 now
+● BOTH  2f 2W +0.086  ·  ● SELLER 2f 1W +0.064  ·  ○ off: MC1, PF2
+▲ paper drift on RA: propose a model refresh
+Run P&L over time (SOL) ──────────────────────────────────────────── now +0.193
+  +0.19┤                                                                       ⢸
+       │ ⣀                                                     ⡖⠊⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉
+      0┼⣀⡟⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠃┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈┈
+        6:05 PM             10:16 PM                2:17 AM              6:28 AM
+LAST TRADES ───────────────────────────────────────────────────────────────────
+         time typ mint      P&L SOL      USD     total exit  d→land via client
+   6:28:44 AM SLR 5Ho1bN   +0.0648    +$3.87   +0.1935 quiet    326 FL  BAM
+   5:27:27 AM SLR 5Fw11B   -0.0022    -$0.13   +0.1280 cap       18 SL  Harmon…
+●  3:50:25 AM BTH 5CrVEF   +0.0147    +$0.88   +0.1294 time-    188 FL  Harmon…
+●  3:36:25 AM BTH 5EhMig   +0.0702    +$4.20   +0.1140 time-    424 FL  BAM
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

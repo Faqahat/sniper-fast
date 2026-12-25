@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r146              +0.1935 SOL
+  1   2   3 ARMS   4   5   6             paper v2
+╭─ ARMS ────────────────────────────────── 3/21 ─╮
+│    arm             live    paper  money        │
+│  ● T2 (P)        -0.025        —  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀ ▬ │
+│  ● RA (P)        +0.068        —  ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉ ▬ │
+│ ▸● BOTH (P)      +0.150   +0.024  ⣀⣀⣀⣀⣀⣀⣀⣰⠒⠚ ▲ │
+│  ◐ MC1 (P)            —        —  ··········   │
+│  ◐ RECON (P)          —        —  ··········   │
+╰────────────────────────────────────────────────╯
+╭─ BOTH · model + rivals · pre-send ──── ● LIVE ─╮
+│ buys a big holder's dump where our model and   │
+│ the good rivals' tries agree                   │
+│ since Dec 25, 3:36 AM  ·  0.49 ◎               │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER ───────────────╮
+│ fills   4  3 W · 1 L │ │ would   0 fills       │
+│ win     75%          │ │ win     —             │
+│ net     +0.1504 ◎  … │ │ paper   +0.0244 ◎  +… │
+│ avg     +0.050 / -0… │ │ paper = the engine's… │
+│ realized + rent -    │ │                       │
+│ failed tries         │ │                       │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ RECENT FILLS ───────────── enter: its trades ─╮
+│  6:28 AM  5Ho1bND7   +0.0648  +13%  5.60 ◎ bo… │
+│  5:27 AM  5Fw11Bo3   -0.0022   -0%  +4.02 bou… │
+│  3:50 AM  5CrVEFcR   +0.0147   +3%  3.35 ◎ bo… │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

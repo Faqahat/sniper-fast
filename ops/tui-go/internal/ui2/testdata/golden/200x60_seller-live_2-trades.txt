@@ -1,0 +1,60 @@
+    ams · run 149 · dip37+                                                                                                                            ● NO END RECORD  ·  3:54:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG                                                                                                                         paper v2 e3b351de2cad
+TRADES all  (6)                                                                                                          4W  +0.1890   o sort  O order  f filter  t skips  / find  c copy  enter details
+         ▼time type mint      size    P&L SOL       USD       %      total exit   held d→land s→seen blk after  whale via   fv   b+1     riv client     path             why
+▸   6:28:44 AM SELR 5Ho1bND7  0.49   +0.0648     +$3.87  +13.2%    +0.1935 quiet   0sl    326    154   1   +10        FL     5  5.60 15/3.9h BAM        flashblock-ps    5.60 ◎ bought behind us
+    5:27:27 AM SELR 5Fw11Bo3  0.49   -0.0022     -$0.13   -0.5%    +0.1280 cap     0sl     18     62   1    +9        SL     5  4.02  14/22h Harmonic   speedlanding-ps  +4.02 bought · −3.00 sold
+ ●  3:50:25 AM BOTH 5CrVEFcR  0.49   +0.0147     +$0.88   +3.0%    +0.1294 time-   0sl    188     59   0    +4        FL     5  3.35   0/old Harmonic   flashblock-ps    3.35 ◎ bought behind us
+ ●  3:36:25 AM BOTH 5EhMigEP  0.49   +0.0702     +$4.20  +14.3%    +0.1140 time-   1sl    424    176   1    +2        FL     5  6.52  12/20h BAM        flashblock-ps    6.52 ◎ bought behind us
+ ●  6:23:36 PM T2   2X4TJoES  0.49   -0.0259     -$1.55   -5.3%    +0.0430 time-   0sl     10    124   1    +6   6.2% SL     3  0.79  5/0.1h Harmonic   speedlanding-ps  1.45 ◎ sold into our hold
+ ●  6:14:08 PM RA   5RijPopP  0.49   +0.0674     +$4.03  +13.8%    +0.0681 TP      1sl     <1     53   0   +15   6.5% SL     3  5.23         Harmonic   speedlanding-ps  5.23 ◎ bought behind us
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭─ DETAIL ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── enter: full details ─╮
+│ 5Ho1bND7  ·  SELLER · +0.065 ◎   Dec 25, 6:28:44 AM                                                                                                                                                  │
+│ why      5.60 ◎ bought behind us                                                                                                                                                                     │
+│ our buy  0.49 ◎ · next slot · 103 tx behind · flashblock · AgaveBam                                                                                                                                  │
+│ after    +5.60 ◎ bought · −0.00 ◎ sold                                                                                                                                                               │
+│ result   +0.0648 ◎ (+13.2%) · exit sl1-quiet                                                                                                                                                         │
+│ filters  none flagged it                                                                                                                                                                             │
+│ holders  haqq6qnV 4.8% · mxc91JmA 3.2% · DmPHUKVg 2.6% · 3gg1dgJV 2.6%                                                                                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort · f filter · t skips · x flagged by · / find · c copy · 1-6 tabs · ? help · q quit                                  5Ho1bND7: 5.60 ◎ bought behind us  ♪ off  1s

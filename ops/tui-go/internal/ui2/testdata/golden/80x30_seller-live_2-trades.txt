@@ -1,0 +1,30 @@
+    ams · run 149 · dip37+    ● NO END RECORD  ·  3:54:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG              paper v2
+TRADES all  (6)                           4W  +0.1890   o sort  f filter  / find
+         ▼time typ mint      P&L SOL      USD     total exit  d→land via clien
+▸   6:28:44 AM SLR 5Ho1bN   +0.0648    +$3.87   +0.1935 quiet    326 FL  BAM
+    5:27:27 AM SLR 5Fw11B   -0.0022    -$0.13   +0.1280 cap       18 SL  Harm…
+ ●  3:50:25 AM BTH 5CrVEF   +0.0147    +$0.88   +0.1294 time-    188 FL  Harm…
+ ●  3:36:25 AM BTH 5EhMig   +0.0702    +$4.20   +0.1140 time-    424 FL  BAM
+ ●  6:23:36 PM T2  2X4TJo   -0.0259    -$1.55   +0.0430 time-     10 SL  Harm…
+ ●  6:14:08 PM RA  5RijPo   +0.0674    +$4.03   +0.0681 TP        <1 SL  Harm…
+
+
+
+
+
+
+
+
+╭─ DETAIL ─────────────────────────────────────────────── enter: full details ─╮
+│ 5Ho1bND7  ·  SELLER · +0.065 ◎   Dec 25, 6:28:44 AM                          │
+│ why      5.60 ◎ bought behind us                                             │
+│ our buy  0.49 ◎ · next slot · 103 tx behind · flashblock · AgaveBam          │
+│ after    +5.60 ◎ bought · −0.00 ◎ sold                                       │
+│ result   +0.0648 ◎ (+13.2%) · exit sl1-quiet                                 │
+│ filters  none flagged it                                                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort    5Ho1bND7: 5.60 ◎ bought b…  ♪ off  1s

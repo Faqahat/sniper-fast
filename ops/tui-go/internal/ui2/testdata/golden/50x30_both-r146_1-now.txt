@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r146              +0.1935 SOL
+  1 NOW   2   3   4   5   6              paper v2
+● NO END RECORD  6:05 PM → ? PKT  (planned)
+ ▄  █▀█   ▄█  █▀█ ▀▀█
+▀█▀ █▄█ ▄ ▄█▄ ▀▀█ ▄▄█  SOL
+ ▄  ▄█  ▄█    █▀▀ ▀▀█
+▀█▀ ▄█▄ ▄█▄ ▄ ▄▄█   █  USD
+per hour  +0.0156 SOL  +$0.93
+split     T2 -0.0251  RA +0.0681  BOTH +0.1504
+re-arm    1 fills 1 W  T2 1 fills 0 W
+kill 0.69 · lock 0.69 · peak +0.193
+win 67% of 6
+NEEDS YOU ───────────────────────────────────────
+▲ paper drift on RA: propose a model refresh
+ARMS ────────────────────────────────────────────
+T2 1 fills · 0 W   re-arm 1 fills · 1 W +0.0681
+● BOTH  4f 3W +0.150  ·  ○ off: MC1, PF2
+LAST TRADES ─────────────────────────────────────
+       time ty mint      P&L SOL     USD exit
+ 6:28:44 AM BO 5Ho1bN   +0.0648   +$3.87 time
+ 5:27:27 AM BO 5Fw11B   -0.0022   -$0.13 time
+ 3:50:25 AM B● 5CrVEF   +0.0147   +$0.88 time
+ 3:36:25 AM B● 5EhMig   +0.0702   +$4.20 time
+ 6:23:36 PM T● 2X4TJo   -0.0259   -$1.55 time
+ 6:14:08 PM R● 5RijPo   +0.0674   +$4.03 TP
+
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-6 tabs · enter newest trade          ♪ off  1s
