@@ -94,6 +94,17 @@ impl TBook {
         let u = t.upd.entry(b.owner).or_default(); *u = (*u).max(slot);
     }
 
+    /// dip100 SELLER: the ONE token account (a real one, seen in a pump tx) that holds all of `owner`'s tokens of the mint, with its balance; None:
+    /// nothing known, more than one account with a balance, or only a read's sum. An owner whose accounts are all empty: one of them, 0
+    pub fn one_account(&self, mint: &Pk, owner: &Pk) -> Option<(Pk, u64)> {
+        let v = self.toks.get(mint)?.own.get(owner)?;
+        if v.iter().any(|x| x.0 == SNAP_ACCT) { return None; }
+        let mut it = v.iter().filter(|x| x.1 > 0);
+        let a = it.next();
+        if it.next().is_some() { return None; }
+        a.or(v.first()).copied()
+    }
+
     /// an RPC snapshot of ALL the mint's token accounts at `slot` ((owner, amount) per account; the verifier 11-10: the pump-filtered feeds never
     /// carry plain transfers, so the TRUE balances come from this read at the arm, merged with the pump txs' post balances): every owner not
     /// updated after `slot` takes the snapshot's holding (0 when absent: its account closed / emptied). An untracked mint is tracked from here

@@ -709,6 +709,55 @@ pub fn rec_tap_note<'a>(slot: u64, idx: u64, t_rx: u64, ok: bool, no_logs: bool,
     }
 }
 
+/// dip100 THE TRY TAP (off until the engine's "sl1" key turned it on; one relaxed load per executed tx without pump events or failed): EVERY payer's
+/// try by the tape's rule (`rectap::counted`), for the SELLER arm's second model, whose inputs count the others' tries on a coin. Only the first 8
+/// bytes of every account it names go out (the tape finds a coin in the accounts and in the token balances' mints); the arm's own thread matches its
+/// coins, leaves our wallets out and takes a tx that several streams carry once (slot, index). Bounded: a full channel drops (counted), the feed
+/// never waits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TryTx { pub slot: u64, pub idx: u64, pub payer: u64, pub keys: Vec<u64> }
+pub static TRY_TAP_ON: AtomicBool = AtomicBool::new(false);
+static TRY_TAP: std::sync::OnceLock<(crossbeam_channel::Sender<TryTx>, crossbeam_channel::Receiver<TryTx>)> = std::sync::OnceLock::new();
+/// executed txs looked at while the tap was on / tries handed over / dropped on a full channel / came without their log lines (not counted)
+pub static TRY_TAP_SEEN: AtomicU64 = AtomicU64::new(0);
+pub static TRY_TAP_SENT: AtomicU64 = AtomicU64::new(0);
+pub static TRY_TAP_DROPPED: AtomicU64 = AtomicU64::new(0);
+pub static TRY_TAP_NOLOGS: AtomicU64 = AtomicU64::new(0);
+pub const TRY_TAP_CAP: usize = 65_536;
+fn try_chan() -> &'static (crossbeam_channel::Sender<TryTx>, crossbeam_channel::Receiver<TryTx>) { TRY_TAP.get_or_init(|| crossbeam_channel::bounded(TRY_TAP_CAP)) }
+/// the arm's end of the tap (the same channel for every caller)
+pub fn try_tap_rx() -> crossbeam_channel::Receiver<TryTx> { try_chan().1.clone() }
+pub fn try_tap_set(on: bool) { if on { try_chan(); } TRY_TAP_ON.store(on, Ordering::Release); }
+#[inline]
+pub fn try_tap_on() -> bool { TRY_TAP_ON.load(Ordering::Relaxed) }
+/// THE CHECK (pure), the arguments as `rec_tap_check`'s
+pub fn try_tap_check<'a>(slot: u64, idx: u64, ok: bool, logs: &[String], keys: &[Vec<u8>], loaded: (&[Vec<u8>], &[Vec<u8>]), tb: impl Iterator<Item = &'a str>) -> Option<TryTx> {
+    crate::rectap::counted(ok, crate::rectap::names(logs))?;
+    let h = |k: &Vec<u8>| -> Option<u64> { (k.len() == 32).then(|| u64::from_le_bytes(k[..8].try_into().unwrap())) };
+    let payer = keys.first().and_then(h)?;
+    let mut v: Vec<u64> = Vec::with_capacity(keys.len() + loaded.0.len() + loaded.1.len() + 2);
+    v.extend(keys.iter().chain(loaded.0.iter()).chain(loaded.1.iter()).filter_map(h));
+    let mut last = "So11111111111111111111111111111111111111112";
+    for m in tb {
+        // (the balances of one tx name one or two mints over and over)
+        if m == last || m == "So11111111111111111111111111111111111111112" { continue; }
+        last = m;
+        if let Some(k) = bs58::decode(m).into_vec().ok().as_ref().and_then(h) { if !v.contains(&k) { v.push(k); } }
+    }
+    Some(TryTx { slot, idx, payer, keys: v })
+}
+/// the feed's side (called for an executed tx that is not a success with pump events, while the tap is on)
+#[inline]
+pub fn try_tap_note<'a>(slot: u64, idx: u64, ok: bool, no_logs: bool, logs: &[String], keys: &[Vec<u8>], loaded: (&[Vec<u8>], &[Vec<u8>]), tb: impl Iterator<Item = &'a str>) {
+    TRY_TAP_SEEN.fetch_add(1, Ordering::Relaxed);
+    if no_logs { TRY_TAP_NOLOGS.fetch_add(1, Ordering::Relaxed); return; }
+    let Some(x) = try_tap_check(slot, idx, ok, logs, keys, loaded, tb) else { return };
+    match try_chan().0.try_send(x) {
+        Ok(()) => { TRY_TAP_SENT.fetch_add(1, Ordering::Relaxed); }
+        Err(_) => { TRY_TAP_DROPPED.fetch_add(1, Ordering::Relaxed); }
+    }
+}
+
 /// dip62n HM1 TAP (off unless snipe_engine --presend-live-hm1-preload turned it on; then one `try_send` per matching executed tx, never a
 /// wait): what the HOLDER MODEL arm's own thread (src/hm1.rs) needs of an executed tx and the main loop's records do not carry.
 ///   a SUCCESSFUL tx with pump trade / create events: its events, fee payer, CU price, every token account whose balance changed
@@ -1616,6 +1665,43 @@ mod tests {
         assert_eq!(q.delivered("f"), None, "nothing was left out: nothing to say");
     }
 
+    /// dip100: the try tap takes every payer's try by the tape's rule, names every account and balance mint once, is off by default
+    #[test]
+    fn dip100_try_tap_feed_side() {
+        let k = |b: u8| -> Vec<u8> { vec![b; 32] };
+        let h = |b: u8| u64::from_le_bytes([b; 8]);
+        let lg = |n: &[&str]| -> Vec<String> { n.iter().map(|x| format!("Program log: Instruction: {x}")).collect() };
+        let keys = vec![k(1), k(2), k(3)];
+        let none: (&[Vec<u8>], &[Vec<u8>]) = (&[], &[]);
+        let chk = |ok: bool, l: &[String]| try_tap_check(9, 7, ok, l, &keys, none, std::iter::empty()).is_some();
+        assert!(chk(true, &[]) && chk(false, &[]) && chk(false, &lg(&["BuyExactSolIn"])));
+        assert!(!chk(true, &lg(&["Buy"])) && !chk(false, &lg(&["Sell"])) && !chk(true, &lg(&["Transfer"])));
+        let (m1, m2) = (b58(&[3u8; 32]), b58(&[8u8; 32]));
+        let w = "So11111111111111111111111111111111111111112";
+        let r = try_tap_check(9, 7, false, &[], &keys, (&[k(4)], &[k(5)]), [w, m1.as_str(), m1.as_str(), m2.as_str(), w, "bad key"].into_iter()).unwrap();
+        assert_eq!(r, TryTx { slot: 9, idx: 7, payer: h(1), keys: vec![h(1), h(2), h(3), h(4), h(5), h(8)] });
+        assert!(!try_tap_on());
+        let rx = try_tap_rx();
+        try_tap_set(true);
+        assert!(try_tap_on());
+        let c = || (TRY_TAP_SEEN.load(Ordering::Relaxed), TRY_TAP_SENT.load(Ordering::Relaxed), TRY_TAP_NOLOGS.load(Ordering::Relaxed));
+        let c0 = c();
+        try_tap_note(9, 7, false, false, &lg(&["Buy"]), &keys, none, std::iter::empty());
+        try_tap_note(9, 8, false, true, &[], &keys, none, std::iter::empty());
+        try_tap_note(9, 9, true, false, &lg(&["Sell"]), &keys, none, std::iter::empty());
+        let c1 = c();
+        assert_eq!((c1.0 - c0.0, c1.1 - c0.1, c1.2 - c0.2), (3, 1, 1));
+        assert_eq!(rx.try_recv().unwrap().idx, 7);
+        assert!(rx.try_recv().is_err());
+        // THE COST on the feed thread (MEASURED here, printed with --nocapture): a try with 30 accounts and 8 token balances of 2 mints
+        let big: Vec<Vec<u8>> = (0..30u8).map(k).collect();
+        let tb: Vec<&str> = (0..8).map(|i| if i < 4 { m1.as_str() } else { m2.as_str() }).collect();
+        let t0 = std::time::Instant::now();
+        for i in 0..20_000u64 { try_tap_note(1, i, false, false, &lg(&[]), &big, none, tb.iter().copied()); let _ = rx.try_recv(); }
+        eprintln!("dip100 try tap, feed thread: {:.0} ns a try (30 accounts, 2 mints in the balances; incl. the channel)", t0.elapsed().as_nanos() as f64 / 20_000.0);
+        try_tap_set(false);
+        assert!(!try_tap_on());
+    }
     /// dip90 part 3 THE GATE TAP, the feed's side: the shape is read from the decoded tx + the meta's pieces (signers, the ComputeBudget
     /// values, the top-level AND inner programs, the error bytes, CU used, the log lines); a gate try carries its payer and ALL its
     /// account keys (static, then the loaded ones); every other tx is None; the channel is bounded and counts its drops

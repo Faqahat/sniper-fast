@@ -530,6 +530,14 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
                 m.pre_token_balances.iter().chain(&m.post_token_balances).map(|b| b.mint.as_str()));
         }
     }
+    // dip100 THE TRY TAP (off until the engine's "sl1" key turned it on: one relaxed load): every payer's failed / do-nothing try -> the SELLER
+    // arm's own thread (src/feeds/mod.rs try_tap_note; a bounded try_send, never a wait); a SUCCESS with pump events is never looked at
+    if crate::feeds::try_tap_on() && !(ok && exec.is_some()) {
+        if let (Some(m), Some(msg)) = (meta.as_ref(), pb.message.as_ref()) {
+            crate::feeds::try_tap_note(u.slot, info.index, ok, m.log_messages_none, &m.log_messages, &msg.account_keys, (&lw, &lr),
+                m.pre_token_balances.iter().chain(&m.post_token_balances).map(|b| b.mint.as_str()));
+        }
+    }
     if let Some(meta) = meta.filter(|_| recent.first(&info.signature, u.slot)) {
         let sig: Option<[u8; 64]> = info.signature.as_slice().try_into().ok();
         // FT-000 (S1-5): in full only when it touches a watched account; of the rest (72% of FT-000's exec.jsonl bytes:

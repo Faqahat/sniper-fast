@@ -256,6 +256,7 @@ impl Core {
     pub fn wallet(&self, k: u64) -> Option<u32> { self.w.find(k) }
     pub fn bag(&self, mint: &Pk, g: u32) -> Option<(f64, f64)> { let co = self.coins[*self.by.get(mint)? as usize].as_ref()?; Some((co.h[*co.hx.get(&g)? as usize].tok, co.v)) }
     pub fn mem_coins(&self) -> usize { self.by.len() }
+    pub fn knows(&self, mint: &Pk) -> bool { self.by.contains_key(mint) }
     /// forget every coin and every open outcome (a hole in the stream, a new tape); the wallets' records stay
     pub fn forget(&mut self) {
         self.coins.clear(); self.free.clear(); self.by.clear(); self.act.clear(); self.buf.clear();

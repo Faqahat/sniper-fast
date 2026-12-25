@@ -85,6 +85,7 @@ pub mod seer;
 pub mod seer_pre;
 pub mod seer_run;
 pub mod seller;
+pub mod seller_both;
 pub mod seller_model;
 pub mod seller_n89;
 pub mod seller_paper;
