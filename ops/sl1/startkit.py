@@ -27,7 +27,7 @@ SLOT_S = 0.216
 MAX_AGE_H = 24.0       # the engine's sl1_max_age_h
 HOUR = 16667           # slots
 # limits, from the tapes of 21 to 25 Dec (whole days and single hours; widened by 2): the arms per slot and hour, the growth of the tables per day
-LIM = {'coin-slots a slot': (1.3, 7.5), 'YOUNG arms an hour': (120, 3000), 'N89 arms an hour': (60, 2100), 'both an hour': (14, 700)}
+LIM = {'tries of others a slot': (15, 230), 'coin-slots a slot': (1.3, 7.5), 'YOUNG arms an hour': (120, 3000), 'N89 arms an hour': (60, 2100), 'both an hour': (14, 700)}
 T = np.dtype([('s', '<u4'), ('i', '<u2'), ('j', 'u1'), ('flags', 'u1'), ('mint', '<u4'), ('user', '<u4'), ('signer', '<u4'), ('sol', '<u8'), ('tok', '<u8'), ('vsol', '<u8'), ('vtok', '<u8'), ('sdp', '<i8'), ('fee', '<u4'), ('tip', '<u4'), ('fbp', '<u2'), ('nev', '<u2')])
 G = np.dtype([('s', '<u4'), ('mint', '<u4'), ('signer', '<u4'), ('prog', '<u4'), ('nn', '<u2'), ('nf', '<u2'), ('nb', '<u2'), ('i1', '<u2'), ('i3', '<u2'), ('il', '<u2'), ('cu', '<u4'), ('cul', '<u4'), ('code', '<u4'), ('fee', '<u4'), ('fl', 'u1'), ('nm', 'u1'), ('ntip', '<u2')])
 GT = np.dtype([('s', '<u4'), ('n', '<u2'), ('kind', 'u1'), ('nm', 'u1'), ('mint', '<u8'), ('sig', '<u8')])
@@ -162,7 +162,7 @@ def holes(p, lo, hi):
 
 def grab(txt, a):
     try:
-        return float(txt.split(a, 1)[1].split()[0].replace('+', ''))
+        return float(txt.split(a, 1)[1].split()[0].strip('+,'))
     except Exception:
         return float('nan')
 
@@ -174,7 +174,7 @@ def step(run, p, g, base, out, stop, picks):
     t = time.time()
     x = run_cmd(c, f'the records of {run}')
     n = grab(x, 'tape slots ')
-    r = {'slots': n, 'coin-slots a slot': grab(x, 'coin-slots scored ') / n, 'YOUNG arms an hour': grab(x, 'YOUNG arms ') / n * HOUR, 'N89 arms an hour': grab(x, 'N89 arms ') / n * HOUR, 'both an hour': grab(x, ' both ') / n * HOUR}
+    r = {'slots': n, 'tries of others a slot': grab(x.split(' N89 Cnt', 1)[1], ' tries: ') / n, 'coin-slots a slot': grab(x, 'coin-slots scored ') / n, 'YOUNG arms an hour': grab(x, 'YOUNG arms ') / n * HOUR, 'N89 arms an hour': grab(x, 'N89 arms ') / n * HOUR, 'both an hour': grab(x, ' both ') / n * HOUR}
     l = [q for q in x.splitlines() if q.startswith('start files')][0]
     r['slot'] = int(l.split('up to slot ')[1].split(',')[0])
     r['wallets'] = [int(q) for q in l.split(', ')[1].split(' wallets')[0].split(' / ')]
@@ -226,16 +226,27 @@ def main():
     bases = sorted(x[:-5] for x in os.listdir(KIT + 'state') if x.endswith('.json') and x.startswith('run_'))
     if not bases:
         return finish('no BASE state in ' + KIT + 'state')
-    base = bases[-1]
     if o.upto:
-        base = [b for b in bases if json.load(open(f'{KIT}state/{b}.json'))['slot'] < o.upto][-1]
-    bj = json.load(open(f'{KIT}state/{base}.json'))
-    for e in ('sl1s', 'sl1n'):
-        if sha(f'{KIT}state/{base}.{e}') != bj[e]:
-            return finish(f'the BASE file {base}.{e} has another sha256 than when it was written')
+        bases = [b for b in bases if json.load(open(f'{KIT}state/{b}.json'))['slot'] < o.upto]
+    base = None
+    for b in reversed(bases):  # the newest one that is whole; an older one costs a tape more to read and gives the same records
+        try:
+            bj = json.load(open(f'{KIT}state/{b}.json'))
+            why = next((f'{b}.{e} is missing' if not os.path.exists(f'{KIT}state/{b}.{e}') else f'{b}.{e} is not as it was written ({os.path.getsize(f"{KIT}state/{b}.{e}"):,} bytes, another sha256)'
+                        for e in ('sl1s', 'sl1n') if not os.path.exists(f'{KIT}state/{b}.{e}') or sha(f'{KIT}state/{b}.{e}') != bj[e]), None)
+        except (OSError, ValueError, KeyError) as x:
+            why = f'{b}.json cannot be read ({x})'
+        if why is None:
+            base = b
+            break
+        WARN.append(f'BASE state {why}: going back to an older one')
+        say('!!! ' + WARN[-1])
+    if base is None:
+        return finish('no BASE state that is whole in ' + KIT + 'state')
     say(f'BASE: end of {base}, slot {bj["slot"]}, wallets {bj["wallets"][0]:,} / {bj["wallets"][1]:,}')
     tapes = sorted(x for x in os.listdir(TAPES) if x.startswith('run_') and x > base and os.path.isdir(f'{TAPES}{x}/txs'))
     cur, last, used = f'{KIT}state/{base}', dict(bj), []
+    fin = {'run': base, 'wallets': bj['wallets']}  # the last finished tape: what "yesterday's" means below
     for i, run in enumerate(tapes):
         nxt = status(tapes[i + 1]).get('start_slot') if i + 1 < len(tapes) else None
         live = not (closed(run) and nxt)
@@ -268,6 +279,7 @@ def main():
             j = {'slot': r['slot'], 'wallets': r['wallets'], 'made': pkt(time.time()), 'sl1s': sha(out + '.sl1s'), 'sl1n': sha(out + '.sl1n'), 'arms': {k: r[k] for k in LIM}}
             json.dump(j, open(out + '.json.tmp', 'w'))
             os.replace(out + '.json.tmp', out + '.json')
+            fin = {'run': run, 'wallets': r['wallets']}
         cur, last = out, r
         used.append(run)
         if p.startswith(KIT):  # the picture of a tape is big (0.6 GB a day)
@@ -293,9 +305,8 @@ def main():
     now = (s.get('last_slot') or 0) + (time.time() - (s.get('last_block_time') or 0)) / SLOT_S
     age = (now - last['slot']) * SLOT_S / 3600
     dead = time.time() + (MAX_AGE_H - age) * 3600
-    y = json.load(open(f'{KIT}state/{base}.json'))['wallets'] if used else bj['wallets']
     say(f'up to slot {last["slot"]}, {age:.1f} h old now; the engine takes it until {pkt(dead)} (sl1_max_age_h {MAX_AGE_H:.0f})')
-    say(f'wallets {last["wallets"][0]:,} / {last["wallets"][1]:,}, the BASE had {y[0]:,} / {y[1]:,}')
+    say(f'wallets YOUNG {last["wallets"][0]:,} ({last["wallets"][0] - fin["wallets"][0]:+,} against the end of {fin["run"]}), N89 {last["wallets"][1]:,} ({last["wallets"][1] - fin["wallets"][1]:+,})')
     if not o.upto and age > 3:
         (WARN if age < 20 else BAD).append(f'the newest records are {age:.1f} h old' + (' (a fresh kit is about 0.3 h)' if age < 20 else ': the engine refuses them at 24 h'))
     sums = []
@@ -308,4 +319,11 @@ def main():
 
 
 if __name__ == '__main__':
-    sys.exit(main())
+    if os.environ.get('NOLOCK'):
+        WARN.append('NOLOCK was used: this kit ran without a shared heavy lock, beside whatever else was running')
+        say('!!! ' + WARN[-1])
+    try:
+        rc = main()
+    except Exception as x:
+        rc = finish(f'{type(x).__name__}: {x}')
+    sys.exit(rc)

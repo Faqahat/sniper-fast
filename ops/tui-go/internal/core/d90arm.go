@@ -239,6 +239,8 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return D.d95Feed(string(ev), line)
 	case "flag_size_status", "flag_size_state", "flag_size_budget", "flag_size_alt", "e1_exit": // dip98 (d98size.go): consumed
 		return D.d98Feed(string(ev), line)
+	case "sl1_status", "sl1_file", "sl1_arm", "sl1_would_fill": // dip100 (d100sl1.go): consumed
+		return D.d100Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {
 			A.newStart = true

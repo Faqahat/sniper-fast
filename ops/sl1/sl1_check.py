@@ -66,14 +66,17 @@ def health(path):
     row('tries without log lines', f'{pct(t["feed_nologs"], t["feed_seen"]):.2f} %', pct(t['feed_nologs'], t['feed_seen']) < 1, '< 1 %')
     row('slots ahead of our clock', s['bad_slot'], s['bad_slot'] == 0, '0', True)
     row('trades a slot', f'{s["trades"] / cl:.1f}', 5 <= s['trades'] / cl <= 36, '5 .. 36 (tapes 9.8 .. 17.8)')
-    row('tries of others on its coins a slot', f'{t["counted"] / cl:.1f}', 15 <= t['counted'] / cl <= 230, '15 .. 230 (tapes 29 .. 113)')
+    if h >= 0.5:  # the arm counts them only on coins it saw being born: the first minutes are low
+        lo, hi = kit.LIM['tries of others a slot']
+        row('tries of others on its coins a slot', f'{t["counted"] / cl:.1f}', lo <= t['counted'] / cl <= hi, f'{lo} .. {hi} (tapes 32 .. 113)')
     row('a slot is over: ms after the next began', f'{s["ms_after_slot"][0]:.0f} / {s["ms_after_slot"][1]:.0f}', s['ms_after_slot'][0] <= 30 and s['ms_after_slot'][1] <= 100, 'p50 <= 30, p99 <= 100', True)
     row('both models a slot, us', f'{us["slot"][0]:.0f} / {us["slot"][1]:.0f}, longest {us["slot_max"]:.0f}', us['slot'][1] <= 3000, 'p99 <= 3,000', True)
     if a:
         row('picks written too late', f'{a["late"]} ({pct(a["late"], a["young"] + a["n89"]):.2f} %)', pct(a['late'], a['young'] + a['n89']) <= 2, '<= 2 %', True)
         if a['agree'] >= 20:
-            u = pct(a['no_balance'], a['agree'])
-            row('balance of the holder unknown', f'{a["no_balance"]} of {a["agree"]} ({u:.1f} %)', u <= 5, '<= 5 % (over 20 %: BAD)', u <= 20)
+            nb = a.get('no_balance_both', 0)
+            u = pct(nb, a['agree'])
+            row('balance of the holder unknown', f'{nb} of {a["agree"]} agreed picks ({u:.1f} %)', u <= 5, '<= 5 % (over 20 %: BAD)', u <= 20)
         if h >= 0.5:
             for k, v in (('coin-slots a slot', a['coin_slots'] / cl), ('YOUNG arms an hour', a['young'] / h), ('N89 arms an hour', a['n89'] / h), ('both an hour', a['agree'] / h)):
                 lo, hi = kit.LIM[k]
@@ -184,8 +187,8 @@ def compare(o):
         print('TOO FEW PICKS FOR A VERDICT: ' + txt)
         return 1
     v = min(x, y)
-    print(('SAME: ' if v >= 90 else 'LOOK AT IT: ' if v >= 80 else 'DIFFERENT: ') + txt)
-    return 0 if v >= 90 else 1 if v >= 80 else 2
+    print(('SAME: ' if v >= 95 else 'LOOK AT IT: ' if v >= 88 else 'DIFFERENT: ') + txt)
+    return 0 if v >= 95 else 1 if v >= 88 else 2
 
 
 if __name__ == '__main__':
