@@ -7,11 +7,15 @@
 //   PREFIX.tr.bin / .keys.bin = the tape extract; CTL = a ledger control file; J.jsonl = every record, J.jsonl.log = every line
 // Uses: (1) the golden check on the release binary (no key / "off" / "log": the same journal), (2) a real journal to try the health check and the
 // comparison with the daily tool on, (3) memory and time of the arm inside the engine.
+// dip102: --sl1-replay-live = SELLER's sending part too, in a DRY run (the real sender thread builds and signs, nothing is sent; ps101_sim.rs works out
+// from the tape what the chain would have done); --sl1-replay-place N (40) = our place behind the tx that opens a coin-slot.
 // A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
 // =====================================================================================================================
 use super::*;
 use arbx::dip::{CreateEvent, TradeEvent};
 use std::io::Write as _;
+#[path = "ps101_sim.rs"]
+mod sim;
 
 struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32 }
 
@@ -78,16 +82,34 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.49", "--presend-live-ledger-control", &ctl, "--presend-live-ms", "50",
         "--presend-live-tbal", "on", "--presend-live-fam-log"].iter().map(|s| s.to_string()).collect();
     if let Some(f) = arg("--sl1-replay-flags") { a.extend(f.split_whitespace().map(String::from)); }
+    let dry = argv.iter().any(|x| x == "--sl1-replay-live");
+    if dry { a.push("--presend-live-dry".into()); }
     let whale: f64 = a.iter().position(|x| x == "--presend-whale-pct").and_then(|i| a.get(i + 1)).and_then(|x| x.parse().ok()).unwrap_or(6.0);
     let cfg = Cfg::from_argv(&a, &arbx::presend::Params { whale_pct: whale, tp: 0.20, sl: 0.20, ..Default::default() }, true, 1_000_000_000)?.ok_or_else(|| anyhow::anyhow!("no pre-send config"))?;
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let _g = rt.enter();
-    let (mut p, _atx, orx) = PsLive::for_test(cfg, [0x7A; 32]);
+    let key = SigningKey::from_bytes(&[0x7A; 32]);
+    let (mut p, atx, orx) = PsLive::for_test(cfg.clone(), if dry { key.verifying_key().to_bytes() } else { [0x7A; 32] });
     // the book of real balances, as d43_start opens it at a real start with --presend-live-tbal on (for_test has none: no holder would have a balance)
     if p.cfg.c43.tbal { arbx::feeds::tbal_on(); p.d43.book = Some(arbx::ps43_book::TBook::new()); }
     let (mut out, mut lg) = (std::io::BufWriter::new(std::fs::File::create(&outp)?), std::io::BufWriter::new(std::fs::File::create(format!("{outp}.log"))?));
     let mut n_rec = 0u64;
-    let mut keep = |out: &mut std::io::BufWriter<std::fs::File>| -> std::io::Result<()> { for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
+    let place: u32 = arg("--sl1-replay-place").map_or(Ok(40), |x| x.parse())?;
+    // dip102: the sending part, dry
+    let mut sm = dry.then(|| sim::Sim::new(place));
+    let snd = if dry {
+        *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
+        // (a replay has no --dip-log; its first read of the control file was before this path was there: read again)
+        let f = format!("{outp}.sl1caps"); let _ = std::fs::remove_file(&f);
+        p.sl1.lv.caps_path = Some(f);
+        // the slot time a real start reads from the RPC
+        if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
+        p.sl1_ctl_check(true);
+        Some(rt.block_on(sim::sender_dry(&p, key, cfg))?)
+    } else { None };
+    let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
+        if let Some(m) = sm { return m.take(&orx, out, &mut lg, &mut n_rec); }
+        for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
     let launch = |m: &Pk| -> Option<Launch> { Some(snipe_build::launch_from_target(*m, *m)) };
     let mut bal: FxHashMap<(Pk, Pk), u64> = FxHashMap::default();
     let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
@@ -110,6 +132,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             }
             let Some(e) = e else { break };
             wait(&mut p, part);
+            if sm.is_some() { keep(&mut out, &mut sm)?; sm.as_mut().unwrap().before(&mut p, &atx, s, e.idx, &bal, &launch); }
             let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&s.to_be_bytes()); sig[8..12].copy_from_slice(&e.idx.to_be_bytes()); sig[12] = 0x71;
             let mut tb: Vec<arbx::feeds::TokBal> = Vec::new();
             for t in &e.t {
@@ -121,17 +144,21 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             }
             arbx::feeds::tbal_note(&sig, tb);
             let t = s * 216_000_000 + e.idx as u64 * 100_000;
+            let idx = e.idx;
             let x = arbx::feeds::ExecInfo { index: e.idx as u64, fee: e.fee as u64, ok: true, trades: e.t, creates: e.c, mayhem: e.mayhem };
             let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![[0xC1; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
             let t1 = Instant::now();
             p.on_exec(&a, &x, s, launch, &|_| false, None);
             us.push(t1.elapsed().as_nanos() as f32 / 1e3);
+            if let Some(m) = sm.as_mut() { m.after(s, idx, &x.trades, &bal); m.cmds(&mut p, s, idx); }
         }
+        if let Some(m) = sm.as_mut() { m.before(&mut p, &atx, s, u32::MAX, &bal, &launch); m.end_slot(&mut p, s); }
         p.tick(s, None);
+        if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
         if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.as_ref().is_some_and(|t| !t.is_empty() || !trx.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
-        keep(&mut out)?;
+        keep(&mut out, &mut sm)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }
     let end = from as u64 + n as u64;
@@ -139,7 +166,13 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     p.tick(end + 100, None);
     let fin = p.finish(end + 200, None);
     let _ = p.take_cmds();
-    keep(&mut out)?;
+    if let Some((h, arx)) = snd {
+        p.sh.stop.store(true, Ordering::SeqCst);
+        let _ = h.join();
+        if arx.try_iter().next().is_some() { anyhow::bail!("a try was registered as sent in a dry run"); }
+    }
+    keep(&mut out, &mut sm)?;
+    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), m.fills.len(), j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); writeln!(out, "{j}")?; }
     let z = us.len().max(1);
     us.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);

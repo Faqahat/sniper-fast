@@ -1,0 +1,147 @@
+// =====================================================================================================================
+// dip102 `--sl1-replay-live`: SELLER'S SENDING PART IN A DRY RUN over a recorded hour. The real sender thread runs with `dry` on: it builds and signs
+// every try (T2 / RA / BOTH / SELLER) with a made-up key and sends nothing (its only lane is 127.0.0.1, port 1; nothing is written to it either). What the
+// chain would have done with SELLER's tries is worked out here from the tape and handed to the engine as the feed would show it, so that its position,
+// its exit and its caps run too (SIMULATOR; every such record carries "sim"):
+//   A TRY CAN LAND     one built at least LEAD_MS before the moment (measured on r145 / r146: 160 .. 200 ms into slot S = S + 1 in 87 %)
+//   IT BUYS            in its slot, once the named holder's balance is <= B and our fixed number of tokens is there: `place` txs behind the tx that made
+//                      both true (the paper's place 40), if it still is there then. A later tx of the coin is the tape's own: our buy moves no price
+//   THE SELL           `place` txs behind the engine's order, at the tape's price + our own SOL, 1.25 % fee; the round trip's fixed cost as the paper's
+// T2's and RA's tries are built too (they compete for the lanes) and never fill.
+// =====================================================================================================================
+use super::*;
+use std::io::Write as _;
+
+pub const LEAD_MS: u64 = 50;
+type Oq = crossbeam_channel::Receiver<Out>;
+#[derive(Clone)]
+struct Cs { w: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
+    tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str> }
+struct Pos { w: u64, spend: u64, tok: u64, vin: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
+#[derive(Default)]
+pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
+
+fn pk(v: &serde_json::Value) -> Pk { v.as_str().and_then(pk_b58).unwrap_or_default() }
+impl Sim {
+    pub fn new(place: u32) -> Sim { Sim { place, ..Default::default() } }
+    /// every record the engine wrote goes through here (its journal as it is; SELLER's coin-slots and tries are noted)
+    pub fn take(&mut self, orx: &Oq, out: &mut impl std::io::Write, lg: &mut impl std::io::Write, n: &mut u64) -> std::io::Result<()> {
+        for o in orx.try_iter() { match o {
+            Out::Rec(v) => {
+                *n += 1;
+                match v["ev"].as_str() {
+                    Some("sl1_slot") => self.cs.push(Cs { w: v["w"].as_u64().unwrap_or(0), mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None }),
+                    Some("presend_attempt") => {
+                        *self.n_tries.entry(v["kind"].as_str().unwrap_or("t2").to_string()).or_default() += 1;
+                        if v["kind"] == "sl1" { if let Some(c) = self.cs.iter_mut().find(|c| Some(c.w) == v["w"].as_u64() && Some(c.slot) == v["sl1"]["for"].as_u64()) {
+                            let mut s = [0u8; 64]; if let Some(b) = v["sig"].as_str().and_then(|s| bs58::decode(s).into_vec().ok()).filter(|b| b.len() == 64) { s.copy_from_slice(&b); }
+                            c.tries.push((v["t"].as_u64().unwrap_or(0), s));
+                        } }
+                    }
+                    _ => {}
+                }
+                writeln!(out, "{v}")?
+            }
+            Out::Line(l) => writeln!(lg, "{l}")?,
+        } }
+        Ok(())
+    }
+    fn can(&self, c: &Cs, bal: &FxHashMap<(Pk, Pk), u64>) -> bool {
+        bal.get(&(c.mint, c.holder)).copied().unwrap_or(0) <= c.b && self.cv.get(&c.mint).is_some_and(|q| pl::buy_out(q.0, q.1, 250_000_000, 0.0125) >= c.min_out)
+    }
+    /// before the tape's tx `idx` of slot `s` (u32::MAX: the slot is over): our buys and sells whose place came
+    #[allow(clippy::too_many_arguments)]
+    pub fn before(&mut self, p: &mut PsLive, atx: &crossbeam_channel::Sender<Att>, s: u64, idx: u32, bal: &FxHashMap<(Pk, Pk), u64>, launch: &impl Fn(&Pk) -> Option<Launch>) {
+        let sells: Vec<Pk> = self.pos.iter().filter(|(_, q)| q.sell_at.is_some_and(|a| a.0 < s || (a.0 == s && a.1 <= idx))).map(|(m, _)| *m).collect();
+        for m in sells {
+            let q = self.pos.remove(&m).unwrap();
+            let (at, place, pid, round) = q.sell_at.unwrap();
+            let (v, t) = self.cv.get(&m).copied().unwrap_or((q.vin, 1));
+            // our own SOL is still in the curve: the tape does not know it
+            let k = v as f64 * t as f64; let v2 = v as f64 + q.vin as f64;
+            let got = ((v2 - k / (k / v2 + q.tok as f64)) * 0.9875) as i64;
+            let net = got - q.spend as i64 - 2_100_000;
+            self.net += net;
+            self.fills.push(serde_json::json!({"mint": b58(&m), "w": q.w, "slot": q.slot, "place": q.place, "tokens": q.tok, "exit_slot": at, "exit_place": place, "held": at - q.slot, "why": q.why, "net": net as f64 / 1e9}));
+            p.on_msg(PsMsg::Sold(m, pid, round, crate::SellOut { sold_at: Some(at), sigs: vec![("sim".into(), true, 0)], last: None, attempts: 1, last_qty: (q.tok, true), first_send_us: None }), &|_| false);
+            if let Some(t) = p.x90_rz(q.w) { let _ = t.send((q.w, net)); }
+        }
+        let now = now_ns();
+        for i in 0..self.cs.len() {
+            let c = self.cs[i].clone();
+            if c.over.is_some() || c.slot != s { continue; }
+            let Some(i0) = c.open else { continue };
+            if i0.saturating_add(self.place) > idx { continue; }
+            let Some((_, sig)) = c.tries.iter().find(|t| t.0 + LEAD_MS * 1_000_000 <= now).copied() else { self.cs[i].over = Some("no try in time"); continue };
+            if !self.can(&c, bal) { self.cs[i].over = Some("price back at our place"); continue; }
+            if p.pos.values().any(|_| true) { self.cs[i].over = Some("a position is open"); continue; }
+            self.cs[i].over = Some("filled");
+            let (v, t) = self.cv[&c.mint];
+            let (tok, vin) = (pl::buy_out(v, t, 250_000_000, 0.0125), 246_913_580u64);
+            let place = i0 + self.place;
+            self.pos.insert(c.mint, Pos { w: c.w, spend: 250_000_000, tok, vin, place, slot: s, sell_at: None, why: String::new() });
+            self.seq += 1;
+            let _ = atx.send(Att { sp: None, w: c.w, n: self.seq, mint: c.mint, sig, tag: pl::PS_TAG | (0x5133 << 32) | self.seq as u64, path: "sim".into(), client: String::new(), slot: s, deadline: s, lim: 1.0, min_out: c.min_out, p_sign: 1.0, sign_pos: (s, 0, 0), t_send: now,
+                roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 0, wst: "sim", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None });
+            p.drain_atts();
+            let user = p.user;
+            let x = arbx::feeds::ExecInfo { index: place as u64, fee: 10_500, ok: true, trades: vec![TradeEvent { mint: c.mint, user, buy: true, sol: vin, tok, vsol: v + vin, vtok: t - tok, fbps: 95, cbps: 30 }], creates: vec![], mayhem: false };
+            let t = s * 216_000_000 + place as u64 * 100_000;
+            let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![user], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            p.on_arrival(&a, s);
+            p.on_exec(&a, &x, s, launch, &|_| false, None);
+        }
+        // the account's reads and its close answer some slots later (measured on r141 .. r146: 9 to 13 slots behind the sale)
+        let d: Vec<PsMsg> = { let (a, b): (Vec<_>, Vec<_>) = std::mem::take(&mut self.msgs).into_iter().partition(|m| m.0 <= s); self.msgs = b; a.into_iter().map(|m| m.1).collect() };
+        for m in d { p.on_msg(m, &|_| false); }
+    }
+    /// behind the tape's tx: the curve, and whether a coin-slot is open now
+    pub fn after(&mut self, s: u64, idx: u32, tr: &[TradeEvent], bal: &FxHashMap<(Pk, Pk), u64>) {
+        for t in tr.iter().filter(|t| t.vsol > 0) { self.cv.insert(t.mint, (t.vsol, t.vtok)); }
+        for i in 0..self.cs.len() {
+            let c = &self.cs[i];
+            if c.slot == s && c.open.is_none() && c.over.is_none() && tr.iter().any(|t| t.mint == c.mint) && self.can(c, bal) { self.cs[i].open = Some(idx); }
+        }
+    }
+    /// the engine's orders
+    pub fn cmds(&mut self, p: &mut PsLive, s: u64, idx: u32) {
+        for c in p.take_cmds() { match c {
+            Cmd::Sell { mint, pid, round, .. } => {
+                let why = p.pos.get(&mint).and_then(|q| q.exit).map_or("", |e| e.0).to_string();
+                if let Some(q) = self.pos.get_mut(&mint) { q.sell_at = Some((s, idx.saturating_add(self.place), pid, round)); q.why = why; }
+            }
+            Cmd::Read { mint, min_slot, why, n } => self.msgs.push((s + 5, PsMsg::Read(mint, why, min_slot, n, crate::Tok::Amount(0, s + 5)))),
+            Cmd::Close { mint } => self.msgs.push((s + 5, PsMsg::Closed(mint, "sim".into(), Some(s + 5), "sim".into()))),
+            _ => {}
+        } }
+    }
+    /// the slot is over: what became of its coin-slots; the failed tries' fees
+    pub fn end_slot(&mut self, p: &mut PsLive, s: u64) {
+        let (now, old): (Vec<Cs>, Vec<Cs>) = std::mem::take(&mut self.cs).into_iter().partition(|c| c.slot > s);
+        self.cs = now;
+        for c in old {
+            let why = c.over.unwrap_or(if c.tries.is_empty() { "no try built" } else { "not open" });
+            *self.ends.entry(why).or_default() += 1;
+            let failed = c.tries.len() as u64 - (why == "filled") as u64;
+            for _ in 0..failed { p.x90_failed(c.w, 10_500); }
+            self.fees += failed as i64 * 10_500;
+        }
+    }
+    pub fn json(&self) -> serde_json::Value { serde_json::json!({"ev": "sl1_sim", "place": self.place, "lead_ms": LEAD_MS, "coin_slots": self.ends, "tries_built": self.n_tries, "fills": self.fills.len(), "open": self.pos.len(), "net": self.net as f64 / 1e9, "fees": self.fees as f64 / 1e9, "list": self.fills}) }
+}
+
+/// the real sender thread, dry: one lane to nowhere, a made-up key, a made-up blockhash
+pub async fn sender_dry(p: &PsLive, key: SigningKey, cfg: Cfg) -> anyhow::Result<(std::thread::JoinHandle<()>, crossbeam_channel::Receiver<Att>)> {
+    let pc: arbx::config::SendPath = toml::from_str("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 1000000\n")?;
+    let (paths, _) = crate::send::Paths::new(&[pc], crate::send::PathsOpts::default(), arbx::rec::Rec::off(), false).await?;
+    if !cfg.dry { anyhow::bail!("the replay's sender runs dry only"); }
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
+    let l = |cfg: &Cfg| RouteP { path: paths.list[0].clone(), fast: None, bucket: crate::send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) };
+    // (as many lanes as r146's route has: three)
+    routes.insert("default".into(), vec![l(&cfg), l(&cfg), l(&cfg)]);
+    let sc = SCfg { user: key.verifying_key().to_bytes(), key, guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None, cfg };
+    let (sh, out) = (p.sh.clone(), p.out.clone());
+    let (atx, arx) = crossbeam_channel::unbounded::<Att>();
+    sh.exited.store(false, Ordering::SeqCst);
+    Ok((std::thread::Builder::new().name("ps-sender".into()).spawn(move || sender(sh, sc, out, atx))?, arx))
+}
