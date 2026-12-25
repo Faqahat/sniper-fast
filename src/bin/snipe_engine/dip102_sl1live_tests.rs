@@ -335,10 +335,11 @@ fn dip102_fill_quiet_exit_and_caps_over_a_restart() {
     let (w, pid) = fill(&mut c, &mut z, &mut t, 1004);
     let r = c.ev("presend_live_fill").pop().unwrap();
     assert_eq!((r["kind"].as_str(), r["sl1"]["slot"].as_u64().or(r["sl1"]["name"].as_str().map(|_| 1004)), c.p.pos[&t.mint].spend), (Some("sl1"), Some(1004), 250_000_000), "{r}");
-    assert_eq!((c.p.f47.px.get(&pid).copied(), c.p.rx62_exit(pid)), (Some((0, 0.0, 0.0)), Some((26, 60_000))), "no take profit, no stop loss, no ms timer");
+    assert_eq!(c.p.rx62_exit(pid), Some((26, 60_000)), "no ms timer");
     let k = Caps::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
     assert_eq!((k.fills, k.open.len(), k.open[0].1), (1, 1, 250_000_000), "in the file at once");
-    // the price triples, then falls by half: held
+    // the price triples, then falls by half: held (no take profit, no stop loss, not the exit on a dump either)
+    c.p.cfg.dump_exit = Some((1, 1, 0.0)); c.p.d43.dx_live = true;
     let e = t.buy(X, 20 * S); c.tx(1005, 3, vec![e], vec![]); for i in 0..4 { let q = t.sell_tok(X, pct(5.0)); c.tx(1005, 4 + i, vec![q], vec![]); }
     c.clock(&mut z, 1006, 1007); assert!(c.p.pos[&t.mint].exit.is_none(), "the buy of 1005 keeps it: 1006 is the first quiet slot, 1007 the second");
     c.clock(&mut z, 1008, 1008);

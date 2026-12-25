@@ -4541,7 +4541,9 @@ impl PsLive {
                         // dip63 part 3: nor a PF1 position (its slot timer only)
                         && !self.pf1.is_win(p.w)
                         // dip71: nor an LC position (its lc_exit slot timer only: the study's 25-slot exit)
-                        && !self.lc71.is_w(p.w) {
+                        && !self.lc71.is_w(p.w)
+                        // dip102: nor a SELLER position (its own exit: ps101_sl1live.rs; one branch until it was live once)
+                        && !(self.sl1.lv.run && self.x90.arms[ps90_x::SL1].live.contains_key(&p.w)) {
                         let v = pl::value(e.vsol, e.vtok, p.tokens, t.fr(), p.spend);
                         // dip47: the position's take-profit / stop-loss at its opening (the start's without a tp / sl key)
                         let (_, tp, sl) = self.f47.px.get(&p.pid).copied().unwrap_or((self.cfg.exit_ms, self.cfg.tp, self.cfg.sl));

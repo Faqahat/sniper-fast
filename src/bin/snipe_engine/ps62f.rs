@@ -160,8 +160,6 @@ impl PsLive {
         let mut v = self.d62f.cur;
         // dip90: a state arm's position (BOUNCER / SEER): its own "<arm>_exit_slots" / "_exit_ms" over the RA position's values
         if self.x90.any { if let Some((s, ms)) = self.pos.values().find(|p| p.pid == pid && p.rearm).and_then(|p| self.x90_exit_keys(p.w)) { v.slots = s.or(v.slots); v.ms = ms.or(v.ms); } }
-        // dip102: a SELLER position has no take profit and no stop loss (its exit: ps101_sl1live.rs); nothing for any other
-        if self.sl1.lv.run && self.pos.values().any(|p| p.pid == pid && self.x90_arm_of(p.w) == Some(super::ps90_x::SL1)) { self.f47.px.insert(pid, (0, 0.0, 0.0)); }
         if !v.any() || !self.pos.values().any(|p| p.pid == pid && p.rearm) { return; }
         self.d62f.px.insert(pid, v);
         while self.d62f.px.len() > 4096 { let k = *self.d62f.px.keys().next().unwrap(); self.d62f.px.remove(&k); }
