@@ -1,5 +1,5 @@
 // =====================================================================================================================
-// dip101 SELLER (sl1), parts 3 to 5, THE PURE PARTS (no engine, no sending; nothing uses them yet, "sl1": "live" is refused):
+// dip101 SELLER (sl1), parts 3 to 5, THE PURE PARTS (no engine, no sending; used by src/bin/snipe_engine/ps101_sl1live.rs):
 //   Caps     what the arm spent in this RUN: fills, fees of failed tries, realized money, positions still open. One small file beside the run's journal,
 //            written whole and renamed: a restart of the engine within the run goes on with the same counts. FAIL CLOSED: a file that is there but cannot be
 //            read = no live. A position that was open when the engine died and whose result never came counts as lost in full.
@@ -107,7 +107,8 @@ impl Quiet {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shot {
     /// the slot the tries are for (their deadline); the fixed limit as tokens for our SOL; his token account and B
-    pub slot: u64, pub min_out: u64, pub acct: Pk, pub b: u64,
+    pub slot: u64, pub min_out: u64, pub acct: Pk, pub b: u64, /// the limit as SOL a token (the records)
+    pub lim: f64,
     /// ns: the first try leaves, one more every `gap`, `n` in all
     pub t0: u64, pub gap: u64, pub n: u32,
     pub sent: u32, pub stop: Option<&'static str>,
@@ -136,11 +137,15 @@ impl Shots {
     pub fn close(&self) { self.r.write().unwrap_or_else(|e| e.into_inner()).1 = true; }
     /// the sender: a try due at `now` while our clock is in slot `clock` (the tries of slot s leave in s - 1 and s); it is counted as sent. One a call, never
     /// waits: a busy lock = none this time. A try that is late is skipped over, not sent in a bunch
-    pub fn take(&self, clock: u64, now: u64) -> Option<Shot> {
+    pub fn take(&self, clock: u64, now: u64) -> Option<Shot> { self.take_n(clock, now, |_| None) }
+    /// `take` with another number of tries for a slot (`n`: a send plan's, asked once, before the slot's first try; None: the shot's own), over the
+    /// same stretch of time
+    pub fn take_n(&self, clock: u64, now: u64, mut n: impl FnMut(u64) -> Option<u32>) -> Option<Shot> {
         let mut g = self.r.try_write().ok()?;
         if g.1 { return None; }
         for s in g.0.iter_mut().flatten() {
             if s.stop.is_some() || !(s.slot == clock || s.slot == clock + 1) || now < s.t0 { continue; }
+            if s.sent == 0 { if let Some(k) = n(s.slot).filter(|k| *k > 0 && *k != s.n) { s.gap = s.gap * s.n as u64 / k as u64; s.n = k; } }
             let due = ((now - s.t0) / s.gap.max(1)).min(u32::MAX as u64 - 1) as u32 + 1; // how many should be out by now
             if s.sent >= s.n || due <= s.sent { continue; }
             s.sent = s.sent.max((due - 1).min(s.n - 1)) + 1;
@@ -148,6 +153,14 @@ impl Shots {
         }
         None
     }
+    /// the sender, right before it signs a try it took earlier in its pass: may a try for `slot` still go? A busy lock = no
+    pub fn alive(&self, slot: u64) -> Option<&'static str> {
+        let Ok(g) = self.r.try_read() else { return Some("sl1_busy") };
+        if g.1 { return Some("sl1_ended"); }
+        match g.0.iter().flatten().find(|s| s.slot == slot) { None => Some("sl1_ended"), Some(s) => s.stop.map(|_| "sl1_sale_seen") }
+    }
+    /// the newest coin-slot (the main loop's records)
+    pub fn last(&self) -> Option<Shot> { self.r.read().unwrap_or_else(|e| e.into_inner()).0.iter().flatten().max_by_key(|s| s.slot).copied() }
 }
 
 #[cfg(test)]
@@ -209,7 +222,7 @@ mod tests {
     }
     #[test]
     fn shots() {
-        let s = Shot { slot: 500, min_out: 9, acct: m(1), b: 5, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None };
+        let s = Shot { slot: 500, min_out: 9, acct: m(1), b: 5, lim: 0.0, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None };
         let w = Shots::default();
         assert!(!w.put(Shot { b: 0, ..s }) && !w.put(Shot { min_out: 0, ..s }) && !w.put(Shot { acct: [0; 32], ..s }) && !w.put(Shot { n: 0, ..s }));
         assert!(w.take(499, 5_000).is_none());
@@ -222,12 +235,22 @@ mod tests {
         assert!(w.put(Shot { slot: 501, ..s }));
         assert_eq!((w.take(500, 1_035).unwrap().sent, w.take(500, 1_035).is_none(), w.take(500, 1_040).unwrap().sent), (4, true, 5));
         assert!(w.take(500, 9_000).is_some_and(|x| x.sent == 8) && w.take(500, 9_999).is_none());
+        // a plan's number of tries: the same stretch of time, another step; a plan that asks for the shot's own number changes nothing
+        assert!(w.put(Shot { slot: 506, ..s }) && w.put(Shot { slot: 507, ..s }));
+        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(505, *t, |s| (s == 506).then_some(16)).is_some()).collect();
+        assert_eq!(t, (0..16).map(|i| 1_000 + 5 * i).collect::<Vec<_>>());
+        assert!(w.take_n(505, 5_000, |_| panic!("asked once a slot, before its first try")).is_none());
+        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(506, *t, |s| (s == 507).then_some(8)).is_some_and(|x| x.slot == 507)).collect();
+        assert_eq!(t, (0..8).map(|i| 1_000 + 10 * i).collect::<Vec<_>>());
+        assert_eq!((w.alive(507), w.alive(508), w.last().unwrap().slot), (None, Some("sl1_ended"), 507));
+        let w = Shots::default();
         // his sale in 502 stops 502 and 503, somebody else's nothing; a closed window sends nothing and takes nothing
         for i in 502..505 { assert!(w.put(Shot { slot: i, ..s })); }
         assert_eq!((w.sale(&m(2), 502), w.sale(&m(1), 502), w.sale(&m(1), 502)), (0, 2, 0));
         assert!(w.take(502, 1_000).is_none() && w.take(503, 1_000).is_some_and(|x| x.slot == 504));
+        assert_eq!((w.alive(502), w.alive(504)), (Some("sl1_sale_seen"), None));
         w.close();
-        assert!(w.take(503, 2_000).is_none() && !w.put(Shot { slot: 505, ..s }));
+        assert!(w.alive(504) == Some("sl1_ended") && w.take(503, 2_000).is_none() && !w.put(Shot { slot: 505, ..s }));
         // a busy lock: none this time
         let w = Shots::default(); w.put(s); let g = w.r.read().unwrap(); assert!(w.take(500, 2_000).is_none()); drop(g); assert!(w.take(500, 2_000).is_some());
     }
