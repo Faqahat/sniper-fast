@@ -84,6 +84,10 @@ pub mod tape90;
 pub mod seer;
 pub mod seer_pre;
 pub mod seer_run;
+pub mod seller;
+pub mod seller_model;
+pub mod seller_pre;
+pub mod seller_tape;
 // dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on
 // slotarm) and the tape side of its offline tool (src/bin/gate_replay.rs); the engine glue is ps90_gate.rs + the feed-side tap
 pub mod gatetap;
