@@ -148,6 +148,9 @@ pub async fn settle(rpc: &Rpc, me: Pk, x: &Story, other: &rustc_hash::FxHashSet<
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     if r.in_slot > 0 && r.out_slot == 0 { bail!("the node does not know our withdrawal yet"); }
-    if r.in_slot == 0 && r.out_slot + r.sold_slot > 0 { bail!("the node does not know our deposit any more"); }
+    if r.out_slot > 0 && r.sold_slot == 0 && x.sold_slot > 0 { bail!("the node does not know our sale yet"); }
+    // our way out was seen, here or by the program itself: then there was a way in, and a node that does not know it has forgotten. "Nothing happened"
+    // would be booked as no loss at all
+    if r.in_slot == 0 && r.out_slot + r.sold_slot + x.out_slot + x.sold_slot > 0 { bail!("the node does not know our deposit any more"); }
     Ok(r)
 }

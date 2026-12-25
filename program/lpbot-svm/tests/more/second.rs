@@ -42,6 +42,19 @@ fn b_an_entry_that_nobody_saw_is_never_a_gain() {
         assert_eq!(w.bot.realized, -a, "nobody knows: all of it"); assert!(w.bot.trip.as_ref().unwrap().contains("is not known"));
     }
 }
+/// B, the same by a third road: the nodes answer, but their history knows nothing of a deposit whose way out we saw. "Nothing ever happened" would be a
+/// result of 0 for a loss of 0.5. Build 2 took it
+#[test]
+fn b_an_empty_history_is_no_result() {
+    let mut w = open(set()); w.op_leaves(false); w.slots(1); w.land(); finish(&mut w); for _ in 0..3 { w.slots(110); w.tick(); w.land(); }
+    let n = w.now; let x = w.bot.to_settle(n).pop().unwrap(); assert!(x.out_slot > 0);
+    let r = wait(node::settle(&arbx::rpc::Rpc::new(serve(|q| if q["method"] == "getTransaction" { Value::Null } else { json!([]) })), w.me, &x, &Default::default()));
+    println!("B an empty history: {r:?}"); assert!(r.unwrap_err().to_string().contains("does not know our deposit"));
+    // one that lags has the withdrawal and not yet the sale: a quarter of the money would be missing, and the test would stop for nothing
+    let mut w = open(set()); w.op_leaves(false); w.slots(1); let v = w.acts(); assert!(w.run(&v.iter().find(|o| o.tag == "withdraw").unwrap().raw).err.is_none()); let k = w.hist.len(); w.slots(1); w.tick(); w.land(); finish(&mut w);
+    for _ in 0..3 { w.slots(110); w.tick(); w.land(); } let n = w.now; let x = w.bot.to_settle(n).pop().unwrap(); assert!(x.sold_slot > 0); w.hist.truncate(k);
+    let r = wait(node::settle(&arbx::rpc::Rpc::new(serve(history(&w))), w.me, &x, &Default::default())); println!("B without the sale: {r:?}"); assert!(r.unwrap_err().to_string().contains("sale"));
+}
 /// B, killed inside the three seconds after an exit that stood in a dropped block: the ledger must not hand its money to the next start
 #[test]
 fn b_killed_before_the_word_came() {

@@ -114,11 +114,14 @@ pub fn rest_words(r: &Rest) -> (bool, String) {
 /// does a node give a whole transaction? Without that no deposit's result can be read from the wallet
 async fn whole(rpc: &arbx::rpc::Rpc, me: &Pk) -> Result<()> {
     // one of our own; a new wallet has none: then one of PumpSwap's
-    for (who, n) in [(b58(me), 1), (b58(&arbx::gd::PUMPSWAP), 20)] {
+    for (who, n) in [(b58(me), 1), (b58(&arbx::gd::PUMPSWAP), 200)] {
         let v = rpc.call("getSignaturesForAddress", json!([who, {"limit": n, "commitment": "confirmed"}])).await?;
         let Some(s) = v.as_array().and_then(|l| l.last()).and_then(|t| t["signature"].as_str()) else { continue };
-        if rpc.call("getTransaction", json!([s, {"encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])).await?.is_null() { bail!("it does not give a transaction that it lists itself"); }
-        return Ok(());
+        for i in 0..4 { // a node that has just listed it may need a moment
+            if i > 0 { tokio::time::sleep(Duration::from_millis(500)).await; }
+            if !rpc.call("getTransaction", json!([s, {"encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0}])).await?.is_null() { return Ok(()); }
+        }
+        bail!("it does not give a transaction that it lists itself");
     }
     bail!("it lists no transaction to try it with")
 }
