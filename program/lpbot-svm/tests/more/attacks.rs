@@ -796,3 +796,4 @@ fn he_left_while_we_were_down_and_others_stayed() {
 /// the review's 14 faults: those that show with the old program's own interface too (they fail on it), then those of the new parts
 #[path = "faults.rs"] mod faults;
 #[path = "proofs.rs"] mod proofs;
+#[path = "review2.rs"] mod review2;

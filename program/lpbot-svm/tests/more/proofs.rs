@@ -4,7 +4,7 @@ use super::*;
 use super::faults::{chain_node, restart};
 use crate::bot::{PROOF_NS, SLOT_NS as SN};
 
-fn open(set: Set) -> World { let mut w = World::new(set); w.enter(); w.slots(3); w.swap(SOL, false); w.tick(); w.land(); w }
+pub fn open(set: Set) -> World { let mut w = World::new(set); w.enter(); w.slots(3); w.swap(SOL, false); w.tick(); w.land(); w }
 fn hash(n: u64) -> [u8; 32] { let mut h = [1u8; 32]; h[..8].copy_from_slice(&n.to_le_bytes()); h }
 
 /// FAULT 1. Two nodes, asked once a second. Whose blockhash do we sign with, how old is it, and when do we leave?
@@ -57,7 +57,7 @@ fn f01_a_node_with_wrong_blockhashes() {
     }
 }
 /// a block with one of our transactions that the chain drops: it runs, the stream brings it, and then nothing of it is true any more
-fn dropped(w: &mut World, raw: &[u8]) -> bool {
+pub fn dropped(w: &mut World, raw: &[u8]) -> bool {
     let keys = arbx::tx::parse_wire(raw).unwrap().0.keys;
     let before: Vec<(Pk, Option<Account>)> = keys.iter().filter(|k| ![*gd::PUMPSWAP, *TOKEN_PROGRAM, *TOKEN_2022].contains(k)).map(|k| (*k, w.sim.get(k))).collect();
     let c = w.confirm.take();
