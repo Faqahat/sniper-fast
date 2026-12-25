@@ -97,14 +97,26 @@ async fn sure(rpc: &Rpc, s: &str) -> Result<(Msg, i64)> {
 /// again. A stranger's gift is not signed by us and does not count
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Ours { pub coins: u64, /** what those coins were worth, in lamports, when they came out of the pool: its other half was SOL of the same value */ pub was: u64, pub pool: Option<Pk> }
-pub async fn ours(rpc: &Rpc, me: Pk, coin: Pk) -> Result<Ours> {
+#[allow(dead_code)]
+pub async fn ours(rpc: &Rpc, me: Pk, coin: Pk) -> Result<Ours> { ours_of(&[rpc.clone()], me, coin).await }
+/// the same from what ALL nodes know together: one that has forgotten, or that lags, leaves transactions out, and what is left out would make our coins a
+/// gift, or a gift ours
+pub async fn ours_of(rpcs: &[Rpc], me: Pk, coin: Pk) -> Result<Ours> {
     let (norm, mut o, mut left, mut out) = (Pool::normal(coin), Ours::default(), 0i128, (0u128, 0u128));
-    let mut v = history(rpc, &arbx::pda::ata(&me, &coin, &arbx::pda::TOKEN_2022), 0).await?;
+    let (mut v, mut bad) = (Vec::<(String, u64, bool)>::new(), None);
+    for r in rpcs { match history(r, &arbx::pda::ata(&me, &coin, &arbx::pda::TOKEN_2022), 0).await {
+        Ok(h) => for t in h { if let Some(x) = v.iter_mut().find(|x| x.0 == t.0) { x.2 |= t.2; } else { v.push(t); } },
+        Err(e) => bad = Some(e),
+    } }
     // the account is there, so somebody opened it in a transaction: a node that knows none has forgotten, and may not call the coins a gift
-    if v.is_empty() { bail!("the node has no history of our account of this coin"); }
+    if v.is_empty() { if let Some(e) = bad { return Err(e); } bail!("{} no history of our account of this coin", if rpcs.len() > 1 { "the nodes have" } else { "the node has" }); }
     v.retain(|t| t.2);
+    // the newest first, as one node lists them (the order inside a slot is the node's)
+    v.sort_by(|a, b| b.1.cmp(&a.1));
     for (s, ..) in v.iter().rev() {
-        let (m, _) = sure(rpc, s).await?;
+        let mut t = Err(anyhow::anyhow!("no node"));
+        for r in rpcs { t = sure(r, s).await; if t.is_ok() { break; } }
+        let (m, _) = t?;
         if m.tx.signer != me || !m.ok { continue; }
         for e in &m.tx.evs { match e {
             // the pool must be one of this coin: its account for the coin is named in the transaction

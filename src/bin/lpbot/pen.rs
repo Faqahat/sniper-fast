@@ -1,7 +1,7 @@
 // WHAT THIS PROGRAM WRITES AND SAYS. A disk that is full, read-only or stuck, a terminal that was closed, a second start with the same wallet: none
 // of them may touch the way out of an open deposit. So the main loop never writes to a file or a terminal itself: it hands everything to the
 // threads here, which cannot end it, and hears from them when something could not be written.
-use crate::live::{write_ledger, write_stopped};
+use crate::live::{note_stopped, write_ledger, write_stopped};
 use crate::watch::write_file;
 use anyhow::{bail, Result};
 use serde_json::Value;
@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
-enum Ink { Line(String), Status(String), Ledger(Value, Option<u64>), Exits(Vec<Value>), Grads(String), Stopped(String) }
+enum Ink { Line(String), Status(String), Ledger(Value, Option<u64>), Exits(Vec<Value>), Grads(String), Stopped(String), Note(String) }
 #[derive(Clone, Debug, PartialEq)]
 pub enum News { /** the ledger with this number is on the disk */ Safe(u64), /** something could not be written, and what */ Bad(String) }
 /// how long the disk may take for one round before it counts as broken
@@ -24,7 +24,7 @@ pub struct Pen { tx: Option<crossbeam_channel::Sender<Ink>>, back: crossbeam_cha
 /// milliseconds since the program began
 fn ms() -> u64 { static T: LazyLock<Instant> = LazyLock::new(Instant::now); T.elapsed().as_millis() as u64 + 1 }
 #[derive(Default)]
-struct Work { dir: PathBuf, j: String, torn: bool, exits: String, xtorn: bool, grads: String, ledger: Option<(Value, Option<u64>)>, stopped: Option<String>, status: Option<String> }
+struct Work { dir: PathBuf, j: String, torn: bool, exits: String, xtorn: bool, grads: String, ledger: Option<(Value, Option<u64>)>, stopped: Option<String>, note: Option<String>, status: Option<String> }
 /// append, and the next try starts on a line of its own when this one broke off in the middle
 fn append(p: &Path, text: &mut String, torn: &mut bool, sync: bool) -> Result<()> {
     if text.is_empty() { return Ok(()); }
@@ -46,6 +46,7 @@ impl Work {
             Ink::Exits(v) => for x in v { self.exits.push_str(&x.to_string()); self.exits.push('\n'); },
             Ink::Grads(g) => self.grads.push_str(&g),
             Ink::Stopped(w) => { self.stopped.get_or_insert(w); }
+            Ink::Note(w) => self.note = Some(w),
         }
     }
     /// everything that is owed, the count and the reason of a stop first -> what the disk did not take
@@ -55,6 +56,7 @@ impl Work {
         let mut say = |what: &str, r: Result<()>| -> bool { if let Err(e) = &r { bad.push(format!("{what}: {e:#}")); } r.is_ok() };
         if let Some((v, id)) = &self.ledger { if say("ledger.json", write_ledger(d, v, id.is_some())) { if let Some(id) = id { let _ = back.send(News::Safe(*id)); } self.ledger = None; } }
         if let Some(w) = &self.stopped { if say(crate::record::STOPPED, write_stopped(d, w)) { self.stopped = None; } }
+        if let Some(w) = self.note.as_ref().filter(|_| self.stopped.is_none()) { if say(crate::record::STOPPED, note_stopped(d, w)) { self.note = None; } }
         say("exits.jsonl", append(&d.join("exits.jsonl"), &mut self.exits, &mut self.xtorn, true));
         say("journal.jsonl", append(&d.join("journal.jsonl"), &mut self.j, &mut self.torn, false));
         say("grads.jsonl", append(&d.join("grads.jsonl"), &mut self.grads, &mut false, false));
@@ -95,6 +97,8 @@ impl Pen {
     pub fn exits(&self, v: Vec<Value>) { if !v.is_empty() { self.give(Ink::Exits(v)); } }
     pub fn grads(&self, s: String) { if !s.is_empty() { self.give(Ink::Grads(s)); } }
     pub fn stopped(&self, why: &str) { self.give(Ink::Stopped(why.into())); }
+    /// a word more in the file of `stopped`, if there is one
+    pub fn note(&self, w: &str) { self.give(Ink::Note(w.into())); }
     pub fn ledger(&self, v: Value) { self.give(Ink::Ledger(v, None)); }
     /// to the disk itself, not only to the system's memory; `News::Safe` with this number says when it is there
     pub fn ledger_safe(&mut self, v: Value) -> u64 { self.n += 1; self.give(Ink::Ledger(v, Some(self.n))); self.n }

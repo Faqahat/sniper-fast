@@ -92,13 +92,17 @@ impl Rest {
     fn mine(&self) -> u64 { self.ours.as_ref().map_or(0, |o| o.coins.min(self.have)) }
     fn mine_worth(&self) -> u64 { (self.worth as u128 * self.mine() as u128 / self.have.max(1) as u128) as u64 }
 }
-pub async fn rests(rpc: &arbx::rpc::Rpc, me: &Pk, not: &[Pk]) -> Result<Vec<Rest>> {
+#[allow(dead_code)]
+pub async fn rests(rpc: &arbx::rpc::Rpc, me: &Pk, not: &[Pk]) -> Result<Vec<Rest>> { rests_of(rpc, &[rpc.clone()], me, not).await }
+/// the same with every node: whose the coins are says what all of them know together
+pub async fn leftover(n: &Nodes, me: &Pk, not: &[Pk]) -> Result<Vec<Rest>> { rests_of(&n.rpc(), &(0..n.len()).map(|i| n.one(i)).collect::<Vec<_>>(), me, not).await }
+async fn rests_of(rpc: &arbx::rpc::Rpc, all: &[arbx::rpc::Rpc], me: &Pk, not: &[Pk]) -> Result<Vec<Rest>> {
     let mut v = Vec::new();
     for (coin, have) in live::holdings(rpc, me).await?.1.into_iter().filter(|h| !not.contains(&h.0)) {
         let p = crate::ix::Pool::normal(coin);
         let a: Vec<facts::Acc> = rpc.accounts(&[p.pool, p.base_vault, p.quote_vault]).await?.1.into_iter().map(|a| a.map(|a| (a.owner, a.data))).collect();
         let worth = facts::pool(&a[0]).and_then(|q| facts::state(&q, &a[1], &a[2], (20, 5, 5))).and_then(|s| s.sell(have)).map_or(0, |s| s.0);
-        if worth > 1_000_000 { v.push(Rest { coin, have, worth, ours: node::ours(rpc, *me, coin).await }); }
+        if worth > 1_000_000 { v.push(Rest { coin, have, worth, ours: node::ours_of(all, *me, coin).await }); }
     }
     Ok(v)
 }
@@ -109,6 +113,14 @@ pub fn rest_words(r: &Rest) -> (bool, String) {
         Err(e) => (true, format!("{t}. Whose they are could not be read ({}): run `lpbot sell-coins`, it looks again", scrub(&format!("{e:#}")))),
         Ok(_) if r.mine_worth() < 1_000_000 => (false, format!("{t}. A stranger sent them: no transaction of ours brought them out of a side pool. They are left alone")),
         Ok(o) => (true, format!("OUR COINS worth about {:.4} SOL (coin {}), withdrawn from side pool {}, are NOT SOLD{}. Their price can fall: run `lpbot sell-coins`", sol(r.mine_worth()), b58(&r.coin), o.pool.map_or("?".into(), |p| b58(&p)), if r.have > r.mine() { format!(" (a stranger's, worth {:.4} SOL, lie with them and stay)", sol(r.worth - r.mine_worth())) } else { String::new() })),
+    }
+}
+/// COINS OF OURS THAT ARE NOT SOLD, for the last words of a run and the file that says why it was stopped: every coin with the full command (empty: a node
+/// has shown that there are none)
+pub async fn unsold(n: &Nodes, me: &Pk, cfg: &str, dir: &str) -> String {
+    match tokio::time::timeout(Duration::from_secs(20), leftover(n, me, &[])).await {
+        Ok(Ok(v)) => { let t: Vec<String> = v.iter().map(rest_words).filter(|r| r.0).map(|r| r.1).collect(); if t.is_empty() { String::new() } else { format!("{}. The command: ./lpbot sell-coins --config {cfg} --out {dir}", t.join(". ")) } }
+        _ => format!("IT IS NOT KNOWN whether coins of ours are still unsold: no node could show it. Run ./lpbot check --config {cfg} --out {dir}"),
     }
 }
 /// does a node give a whole transaction? Without that no deposit's result can be read from the wallet
@@ -179,7 +191,7 @@ pub fn check(a: &Args) -> Result<()> {
     if let [(t0, a), (t1, b)] = slots[..] { let want = a as f64 + (t1 - t0).as_secs_f64() / 0.216; let d = b as f64 - want; say(d.abs() < 40.0, false, format!("the two nodes stand at the same slot{}", if d.abs() < 40.0 { String::new() } else { format!(": NO, the {} one is about {:.0} slots behind", if d < 0.0 { "second" } else { "first" }, d.abs()) })); }
     // WHAT LIES IN THE WALLET. A deposit that is open changes everything: then the start is urgent, and no FAIL about money or a stream forbids it
     // (nobody has shown it: then it is NOT KNOWN, never "no")
-    let (mut open, mut unknown, mut coins, had) = (0, Some(if me.is_none() { "the wallet's address cannot be read" } else { "no node answers" }.to_string()), 0u64, ledger(a));
+    let (mut open, mut unknown, mut coins, mut seen, had) = (0, Some(if me.is_none() { "the wallet's address cannot be read" } else { "no node answers" }.to_string()), 0u64, false, ledger(a));
     if let (Some(w), true) = (me, up > 0) {
         unknown = None;
         let mut not = Vec::new();
@@ -187,8 +199,8 @@ pub fn check(a: &Args) -> Result<()> {
             Ok(x) => { open = x.found.len(); not = x.found.iter().flat_map(|f| [f.coin, f.side.lp_mint]).collect(); if open > 0 { say(true, false, format!("OPEN DEPOSITS IN THE WALLET: {open} ({})", x.found.iter().map(|f| b58(&f.side.pool)).collect::<Vec<_>>().join(", "))); } else if let Some(d) = x.doubt { say(false, false, format!("nobody can say whether a deposit is open: {d}")); unknown = Some(d); } else { say(true, false, "no deposit is open in the wallet".into()); } }
             Err(e) => { let d = scrub(&format!("{e:#}")); say(false, false, format!("the wallet's token accounts: {d}")); unknown = Some(d); }
         }
-        match rt.block_on(rests(&nodes.rpc(), &w, &not)) {
-            Ok(v) => for r in v { let (ours, t) = rest_words(&r); if ours { coins += if r.ours.is_ok() { r.mine_worth() } else { r.worth }; } if ours { say(false, false, t); } else { println!("       {t}"); } },
+        match rt.block_on(leftover(&nodes, &w, &not)) {
+            Ok(v) => for r in { seen = true; v } { let (ours, t) = rest_words(&r); if ours { coins += if r.ours.is_ok() { r.mine_worth() } else { r.worth }; } if ours { say(false, false, t); } else { println!("       {t}"); } },
             Err(e) => say(false, false, format!("whether unsold coins lie in the wallet cannot be read: {}", scrub(&format!("{e:#}")))),
         }
         match rt.block_on(nodes.rpc().call("getBalance", json!([b58(&w)]))) {
@@ -205,10 +217,10 @@ pub fn check(a: &Args) -> Result<()> {
             Err(_) => say(false, false, "the wallet's balance cannot be read".into()),
         }
     }
-    let mut broken = false;
+    let (mut broken, mut ended) = (false, None);
     if let Some(d) = a.get("--out") {
         let p = std::path::Path::new(&d);
-        if let Ok(s) = std::fs::read_to_string(p.join(crate::record::STOPPED)) { println!("       {d} was stopped for good ({}): a start only leaves what is open", s.lines().next().unwrap_or("?")); }
+        if let Ok(s) = std::fs::read_to_string(p.join(crate::record::STOPPED)) { let w = s.lines().next().unwrap_or("?").to_string(); println!("       {d} was stopped for good ({w}): a start only leaves what is open"); ended = Some((d.clone(), w)); }
         if p.join("ledger.json").exists() && std::fs::read_to_string(p.join("ledger.json")).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()).is_none() { broken = true; say(false, false, format!("{d}/ledger.json is broken: this test is over (START.md, step 6)")); }
     }
     // the senders are opened (connections, keys of their own), nothing is sent
@@ -247,6 +259,10 @@ pub fn check(a: &Args) -> Result<()> {
         bail!("{bad} check(s) failed");
     }
     if coins > 0 { println!("NOT READY: coins of ours worth about {:.4} SOL ARE NOT SOLD. Sell them now: lpbot sell-coins --config {}{}", sol(coins), a.get("--config").unwrap_or_default(), a.get("--out").map_or(String::new(), |d| format!(" --out {d}"))); bail!("{bad} check(s) failed"); }
+    if let Some((d, w)) = ended {
+        println!("THIS TEST WAS STOPPED FOR GOOD: {w}.\nNo deposit is open{}: the nodes have just shown it. A start puts nothing in. Read `lpbot report {d}`. Only if you want the test to go on: delete {d}/{} and run this check again.{}", if seen { " and no coins of ours are left" } else { " (whether coins of ours are left could not be read)" }, crate::record::STOPPED, if bad > 0 { " The lines with FAIL are to be repaired too." } else { "" });
+        bail!("the test was stopped for good");
+    }
     println!("{}", if bad == 0 { "EVERYTHING IS READY. No deposit is open: the nodes have just shown it. Nothing was sent, no key was opened." } else { "NOT READY: look at the lines with FAIL. No deposit is open: the nodes have just shown it." });
     if !had.is_empty() { println!("(The ledger still names {} deposit(s) that are not there any more: the next start with the same folder reads from the wallet what they brought.)", had.len()); }
     if bad > 0 { bail!("{bad} check(s) failed"); }
@@ -279,7 +295,7 @@ pub async fn back_no(n: &Nodes, me: &Pk, known: &[(Pk, Pk)], coins: bool) -> Res
     for f in &w.found { no.push(if f.lp > 0 { format!("a deposit is open in pool {}. START THE PROGRAM: it finds it and leaves", b58(&f.side.pool)) } else { format!("the coins of pool {} are not sold yet. START THE PROGRAM: it sells them", b58(&f.side.pool)) }); }
     // coins of value that lie there: a sale that never went through, or somebody's gift
     let not: Vec<Pk> = w.found.iter().flat_map(|f| [f.coin, f.side.lp_mint]).collect();
-    for r in rests(&n.rpc(), me, &not).await? { let (ours, t) = rest_words(&r); if ours && !coins { no.push(format!("{t}, or add --leave-coins to leave them behind")); } else { println!("  {t}{}", if ours { ". THEY STAY BEHIND (--leave-coins)" } else { "" }); } }
+    for r in leftover(n, me, &not).await? { let (ours, t) = rest_words(&r); if ours && !coins { no.push(format!("{t}, or add --leave-coins to leave them behind")); } else { println!("  {t}{}", if ours { ". THEY STAY BEHIND (--leave-coins)" } else { "" }); } }
     // the balance as every node has it: money that is still moving is not sent
     let mut b = Vec::new();
     for i in 0..n.len() { b.push(n.one(i).call("getBalance", json!([b58(me), {"commitment": "confirmed"}])).await?["value"].as_u64().context("no balance in the answer")?); }
@@ -357,7 +373,7 @@ pub fn sell_coins(a: &Args) -> Result<()> {
     if let Some(f) = w.found.first() { bail!("nothing is sold: {} in pool {}. START THE PROGRAM with the test's folder: it leaves the pool and sells the coins by itself", if f.lp > 0 { "a deposit is open" } else { "the ledger knows these coins" }, b58(&f.side.pool)); }
     if let Some(d) = w.doubt { println!("  (nobody can say whether a deposit is open as well: {d})"); }
     let (mut key, mut sold) = (None, 0);
-    let all = rt.block_on(rests(&nodes.rpc(), &me, &[])).map_err(no)?;
+    let all = rt.block_on(leftover(&nodes, &me, &[])).map_err(no)?;
     for r in &all { if let Err(e) = &r.ours { bail!("nothing is sold: whose the coins {} are could not be read ({}). Try again", b58(&r.coin), scrub(&format!("{e:#}"))); } }
     for r in &all {
         let (coins, o) = (r.mine(), r.ours.as_ref().unwrap());
@@ -374,7 +390,11 @@ pub fn sell_coins(a: &Args) -> Result<()> {
         let b = rt.block_on(nodes.rpc().call("getBalance", json!([b58(&me)]))).map_err(no)?["value"].as_u64().unwrap_or(0);
         if b < 4_000_000 { bail!("nothing is sold: the wallet holds {:.4} SOL and a sale needs 0.004 for a moment. Put 0.01 SOL into it first", sol(b)); }
         if key.is_none() { key = Some(unlock(&l, &me).context("nothing is sold")?); }
+        // `shows`: how many of these coins a node shows NOW. A sale that no node confirms may have landed all the same: then the next one would sell what
+        // a stranger sent. So nothing is tried again before a node has shown that the coins are still there
         let mut why = String::new();
+        let (since, slot0) = (Instant::now(), rt.block_on(newest(&nodes)));
+        let shows = || -> Option<u64> { for i in 0..12 { if i > 0 { std::thread::sleep(Duration::from_secs(1)); } if let Some(h) = rt.block_on(have_now(&nodes, &me, &r.coin, if slot0 == 0 { u64::MAX } else { slot0 + 2 * since.elapsed().as_secs() + 1 })) { return Some(h); } } None };
         for k in 0..6usize {
             // the price again before every try; under the limit he agreed to nothing goes out
             let (out, _, f) = match ask() { Ok(x) => x, Err(e) => { why = scrub(&format!("{e:#}")); continue; } };
@@ -385,16 +405,30 @@ pub fn sell_coins(a: &Args) -> Result<()> {
             let ixs = crate::plan::sell_ixs(&norm, &mine, coins, least, bb, &crate::plan::Pay { cu_limit: CU_SELL, cu_price: price(&l, 1, true), tip: None });
             let m = arbx::build::compile_v0(me, &ixs, bh, &[], &[]).map_err(|e| anyhow::anyhow!(e))?;
             let raw = arbx::build::sign(&m, key.as_ref().unwrap());
-            match rt.block_on(deliver(&nodes, &raw, last, "the sale"))? {
-                End::Done => { why.clear(); sold += 1; let got = rt.block_on(node::transaction(&nodes.rpc(), &raw[1..65].try_into().unwrap())).ok().flatten(); println!("SOLD{}. Transaction {}", got.map_or(String::new(), |g| format!(": {:+.6} SOL in the wallet, fees paid", g.1 as f64 / 1e9)), bs58::encode(&raw[1..65]).into_string()); break; }
-                End::Refused => why = "PumpSwap refused the sale".into(),
-                End::Late => why = "the sale did not land in time".into(),
+            let end = rt.block_on(deliver(&nodes, &raw, last, "the sale"));
+            match end {
+                Ok(End::Done) => { why.clear(); sold += 1; let got = (0..nodes.len()).find_map(|i| rt.block_on(node::transaction(&nodes.one(i), &raw[1..65].try_into().unwrap())).ok().flatten()); println!("SOLD{}. Transaction {}", got.map_or(String::new(), |g| format!(": {:+.6} SOL in the wallet, fees paid", g.1 as f64 / 1e9)), bs58::encode(&raw[1..65]).into_string()); break; }
+                Ok(End::Refused) => why = "PumpSwap refused the sale".into(),
+                Ok(End::Late) => why = "the sale did not land in time".into(),
+                Err(e) => { why = scrub(&format!("{e:#}")); break; }
             }
+            if shows() != Some(r.have) { break; }
         }
-        if !why.is_empty() { println!("  NOT SOLD: {why}. The coins are still there; run it again to see the price of now"); }
+        if !why.is_empty() { match shows() {
+            Some(h) if h == r.have => println!("  NOT SOLD: {why}. The coins are still there: a node has just shown them. Run it again to see the price of now"),
+            Some(h) if h + coins == r.have => { sold += 1; println!("SOLD: no node says that the sale landed ({why}), but the wallet shows that the coins are gone. `lpbot check` shows the balance"); }
+            h => bail!("IT IS NOT KNOWN YET whether the coins are sold ({why}; {}). Do not sell again before you know: run `lpbot check`", h.map_or("no node shows the wallet".into(), |h| format!("{:.6} of them lie there now, {:.6} before", h as f64 / 1e6, r.have as f64 / 1e6))),
+        } }
     }
     if sold == 0 { println!("Nothing was sold.{}", if all.iter().any(|r| r.mine_worth() >= 1_000_000) { "" } else { " No coins of ours wait for a sale." }); }
     Ok(())
+}
+/// the newest slot any node stands at (0: none answers)
+async fn newest(n: &Nodes) -> u64 { let mut m = 0; for i in 0..n.len() { m = m.max(n.one(i).slot().await.unwrap_or(0)); } m }
+/// how many coins the wallet holds, from a node that has come at least to slot `from`: one that hangs would still show what was sold long ago
+async fn have_now(n: &Nodes, me: &Pk, coin: &Pk, from: u64) -> Option<u64> {
+    for i in 0..n.len() { if let Ok((s, v)) = live::holdings(&n.one(i), me).await { if s >= from { return Some(v.iter().find(|h| h.0 == *coin).map_or(0, |h| h.1)); } } }
+    None
 }
 /// how a transaction of `deliver` ended
 enum End { Done, /** it is in the chain and failed there */ Refused, /** it can never land any more */ Late }

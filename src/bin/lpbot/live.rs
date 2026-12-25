@@ -1,6 +1,6 @@
 // LIVE: the state machine of bot.rs with the engine's senders, the engine's keystore loader and a read-only RPC beside it. It refuses to start
 // without its own start flag, a size typed on the command line that covers the config's, and a wallet file the owner unlocks at the terminal.
-use crate::bot::{Act, Bot, Facts, Lane, Lim, Out, Phase, Settled};
+use crate::bot::{Act, Bot, Facts, Lane, Lim, Out, Phase, Settled, DUST};
 use crate::eyes::{Cfg, Core, Last};
 use crate::facts::{self, Acc};
 use crate::feed::{self, Msg, Once};
@@ -47,8 +47,6 @@ pub struct Live {
 /// THE HARD CEILING of this first version, whatever the config says
 pub const MAX_DEPOSIT_SOL: f64 = 1.0;
 
-/// fewer provider tokens than this are somebody's gift, not a deposit (0.02 SOL is about ten million)
-const DUST: u64 = 10_000;
 /// and a deposit the ledger does not know, whose SOL half is worth less than this, is not one of ours either (lamports)
 const GIFT: u64 = 5_000_000;
 /// an answer this many slots behind the newest slot we know of comes from a node that hangs
@@ -307,6 +305,18 @@ pub fn write_stopped(dir: &Path, why: &str) -> Result<()> {
     Ok(())
 }
 
+/// one more word in that file, when there is one: coins that were still unsold when the program ended
+pub fn note_stopped(dir: &Path, text: &str) -> Result<()> {
+    let p = dir.join(STOPPED);
+    // (the same coins once: only their price is another one at the next start)
+    let there = |s: &str| { let mut c = text.split("(coin ").skip(1).peekable(); s.contains(text) || c.peek().is_some() && c.all(|c| c.split(')').next().is_some_and(|c| s.contains(c))) };
+    match std::fs::read_to_string(&p) { Ok(s) if !there(&s) => {} Ok(_) => return Ok(()), Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()), Err(e) => return Err(e.into()) }
+    let mut f = std::fs::OpenOptions::new().append(true).open(&p)?;
+    f.write_all(format!("\n{}: {text}\n", watch::at()).as_bytes())?;
+    f.sync_all()?;
+    Ok(())
+}
+
 /// the driver's way out: the senders, and what they say back; `wait`: entries that stay here until the ledger with their number is on the disk
 struct Wire { paths: Arc<send::Paths>, rt: tokio::runtime::Handle, nodes: Nodes, attempt: u64, ftx: crossbeam_channel::Sender<(Pk, Facts)>, stx: crossbeam_channel::Sender<send::Sent>, wait: Vec<(u64, Instant, Vec<Out>)> }
 impl Wire {
@@ -399,7 +409,8 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     if let Some(w) = &leave_only {
         let x = patient("looking for open deposits on the chain", !ledger_open.is_empty(), || rt.block_on(word(&nodes, &me, &ledger_open, true)))?;
         if x.found.is_empty() && x.doubt.is_none() && ledger_open.is_empty() {
-            let coins: String = match rt.block_on(crate::desk::rests(&nodes.rpc(), &me, &[])) { Ok(v) => v.iter().map(crate::desk::rest_words).filter(|r| r.0).map(|r| format!("BUT {}. ", r.1)).collect(), Err(_) => "Whether unsold coins lie in the wallet could not be read: run `lpbot check`. ".into() };
+            let mut coins = rt.block_on(crate::desk::unsold(&nodes, &me, &cfgp, &dir.display().to_string()));
+            if !coins.is_empty() { let _ = note_stopped(&dir, &coins); coins = format!("BUT {coins}. "); }
             bail!("nothing is started: {w}. No deposit is open: {} say so. {coins}Read `lpbot report {}`; to go on, remove {}", if nodes.len() > 1 { "both nodes" } else { "the only node" }, dir.display(), if dir.join(STOPPED).exists() { dir.join(STOPPED) } else { stop_file }.display());
         }
         unsure = x.doubt.is_some();
@@ -552,12 +563,12 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 for x in bot.to_settle(now_ns()) { ask_wallet(&rt, &nodes, me, x, bot, ntx.clone(), 0); }
                 // a result nobody knows stays asked for
                 if last_owed.elapsed() > Duration::from_secs(120) { last_owed = Instant::now(); for x in bot.unsettled.clone() { ask_wallet(&rt, &nodes, me, x, bot, ntx.clone(), 0); } }
-                // THE WALLET ON THE CHAIN against our own picture; every three seconds while an exit waits for its proof, the stream says nothing,
+                // THE WALLET ON THE CHAIN against our own picture; every three seconds while an exit waits for its proof or coins are being sold, the stream says nothing,
                 // nobody is sure of what is open, or the program wants to end
                 let blind = now_ns().saturating_sub(bot.last_msg) > lim.silent_ns && bot.open_count() > 0;
-                let proof = bot.pos.iter().any(|p| !p.proofs.is_empty() || !p.undone.is_empty() && p.phase != Phase::Done);
+                let proof = bot.pos.iter().any(|p| !p.proofs.is_empty() || !p.undone.is_empty() && p.phase != Phase::Done || p.phase == Phase::Selling);
                 let ending = bot.stop.is_some() && bot.open_count() == 0;
-                if last_look.elapsed() > Duration::from_secs(if blind || proof || ending || doubt { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
+                if last_look.elapsed() > Duration::from_secs(if bot.waiting() { 1 } else if blind || proof || ending || doubt { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
                     last_look = Instant::now();
                     let open: Vec<_> = bot.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.coin, p.side.lp_mint)).collect();
                     // at the end and in doubt every node by itself (see `Empty`), otherwise the best one with the other behind it
@@ -621,11 +632,19 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     };
     stop.store(true, Relaxed);
     guarded(&mut bot, "sending", |bot| flush(bot, &mut wire, &mut pen, on_disk));
+    // coins of ours that nobody sold: the last word of this run, and in the file that says why it was stopped
+    let coins = rt.block_on(crate::desk::unsold(&nodes, &me, &cfgp, &dir.display().to_string()));
+    if !coins.is_empty() { pen.note(&coins); }
+    let mut last = vec![format!("{} {}: {}", if shown && coins.is_empty() { watch::OVER } else { "LPBOT HAS ENDED, NOT EVERYTHING IS WELL" }, watch::at(), bot.stop.clone().unwrap_or_default()), if shown { "No deposit is open: a node has just shown it".into() } else { "IT IS NOT KNOWN whether a deposit is open: run `lpbot check`".into() }];
+    if !coins.is_empty() { last.push(coins.clone()); }
+    last.extend(bot.lines(now_ns()));
+    pen.status(last.join("\n") + "\n");
     pen.line(&json!({"ev": "end", "at": watch::at(), "why": bot.stop, "realized": bot.realized as f64 / 1e9, "deposits_used": bot.used}));
     pen.ledger_safe(bot.state());
     let left = pen.close();
     println!("LPBOT ended: {} | the test so far: {} of {} deposits, {:+.6} SOL", bot.stop.clone().unwrap_or_default(), bot.used, lim.max_deposits, bot.realized as f64 / 1e9);
     if let Ok(r) = crate::record::report(&dir) { println!("\n{r}"); }
+    if !coins.is_empty() { println!("\n{coins}"); }
     if !left.is_empty() { println!("\nTHE LAST NUMBERS OF THIS TEST ARE NOT ON THE DISK. {}. Keep the text below: without it the next start in {} counts from old numbers, and may not know that it was stopped.\n{}", if shown { "No deposit is open: a node has just shown it" } else { "IT IS NOT KNOWN whether a deposit is open: run `lpbot check`" }, dir.display(), left.join("\n")); bail!("the files in {} could not be written", dir.display()); }
     Ok(())
 }

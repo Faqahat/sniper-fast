@@ -66,6 +66,8 @@ impl Default for Lim {
         px_gap: 0.05, dump: 0.10, fall: 0.05, quiet: 2777, silent_ns: 3_000_000_000, bh_max_ns: 12_000_000_000, retry_ns: 400_000_000,
         max_deposits: u32::MAX, max_exit_slots: u64::MAX, max_drop: f64::INFINITY, behind: 40, exit_only: Vec::new() } }
 }
+/// fewer provider tokens than this are somebody's gift, not a deposit (0.02 SOL is about ten million)
+pub const DUST: u64 = 10_000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase { Entering, Open, Leaving, Selling, Done }
 impl Phase { pub fn s(self) -> &'static str { match self { Phase::Entering => "entering", Phase::Open => "open", Phase::Leaving => "leaving", Phase::Selling => "selling", Phase::Done => "done" } } }
@@ -87,6 +89,11 @@ pub struct Pos {
     /// exits and sales the stream has shown and the chain has not confirmed yet; those that were taken back because the proof did not come (the node
     /// may still say later that they stand)
     pub proofs: Vec<Proof>, pub undone: Vec<Msg>,
+    /// withdrawals without a word of their own, believed because coins that only a withdrawal can have brought were sold; and what each of them changed.
+    /// The sale does not say WHICH of the copies it was: when another one is told, or the wallet shows more coins, this one was not it
+    claims: Vec<(Proof, (i64, i64, i64))>,
+    /// the slot of the wallet's own word that `lp` and `coins` come from: what a transaction up to there did is in them already
+    look: u64,
 }
 /// one of our exits in a block that the chain may still drop, and the deposit as it was before it
 #[derive(Clone, Debug)]
@@ -101,7 +108,7 @@ impl Pos {
         for j in (0..k).rev() {
             let x = &mut self.proofs[j].before;
             let from = (x.0, x.1, x.2);
-            if from.0 > 0 && from.1 as i64 + d.1 < 0 { let e = by(from, to); d = (d.0 + e.0, d.1 + e.1, d.2 + e.2); self.proofs.remove(j); }
+            if from.0 > 0 && from.1 as i64 + d.1 < 0 { let e = by(from, to); d = (d.0 + e.0, d.1 + e.1, d.2 + e.2); let f = self.proofs.remove(j); self.claims.push((f, e)); }
             else { (x.0, x.1, x.2) = ((from.0 as i64 + d.0).max(0) as u64, (from.1 as i64 + d.1).max(0) as u64, from.2 + d.2); }
             to = from;
         }
@@ -409,13 +416,21 @@ impl Bot {
             if m.ok && w.is_none() { self.say(json!({"ev": "unknown own transaction", "sig": bs58::encode(m.tx.sig).into_string(), "slot": m.tx.slot})); }
             return;
         };
+        // told late, by a node: the wallet's word about the coins is newer than this transaction
+        let old = m.tx.slot <= self.pos[i].look && !m.tx.evs.iter().any(|e| matches!(e, E::Lp(l) if l.user == self.me && l.deposit));
         // the same money cannot come out twice: an exit we believed was in a block that was dropped, this one took its place
-        if m.ok && !self.pos[i].proofs.is_empty() {
+        if m.ok && !old && !self.pos[i].proofs.is_empty() {
             let (me, p, sold) = (self.me, &self.pos[i], self.sold(m, i));
             let k = if takes_out(m, &me) { p.proofs.iter().position(|f| f.before.0 > 0).filter(|_| p.lp == 0) } else if sold > p.coins { p.proofs.iter().rposition(|f| f.before.1 >= sold) } else { None };
             if let Some(k) = k { self.take_back(i, k, now); }
         }
-        let at = (self.pos[i].lp, self.pos[i].coins, self.pos[i].flow);
+        let (at, ph) = ((self.pos[i].lp, self.pos[i].coins, self.pos[i].flow), self.pos[i].phase);
+        // our withdrawal is told although we took another copy of it for the one that landed: that one was not it, and what it brought never came
+        let mut never = 0;
+        if m.ok && !old && at.0 == 0 && takes_out(m, &self.me) {
+            let p = &mut self.pos[i];
+            if let Some((f, e)) = p.claims.pop() { (p.lp, p.flow, never) = ((-e.0).max(0) as u64, p.flow - e.2, e.1); p.story.not_out(&f.before.3); } else if p.story.out_slot > 0 { p.story.dark = true; }
+        }
         // both pools as they stood just before this transaction: what the replay is fed with
         let blind = node || now.saturating_sub(self.last_msg) > self.lim.silent_ns;
         let (st0, nl0) = (self.st(&self.pos[i].side.pool), self.core.now_of(&self.pos[i].norm.pool));
@@ -460,6 +475,9 @@ impl Bot {
                 }
                 _ => {}
             } } }
+            p.coins = (p.coins as i64 - never).max(0) as u64;
+            // (its money too: the wallet's own transactions say what the deposit brought, and nothing may count twice until then)
+            if old { (p.lp, p.coins, p.flow, p.phase) = (at.0, at.1, at.2 - cost, ph); }
             // the node only tells what is confirmed: this one stands, whatever becomes of those that still wait for their word
             if node && m.ok { let (n, to) = (p.proofs.len(), (p.lp, p.coins, p.flow)); p.stands(n, at, to); }
             said.push(json!({"ev": "ours landed", "ok": m.ok, "slot": m.tx.slot, "idx": m.tx.idx, "sig": bs58::encode(m.tx.sig).into_string(), "pool": b58(&p.side.pool), "tag": w.as_ref().map(|w| w.tag), "lane": lane, "from_node": node, "phase": p.phase.s(), "lp": p.lp, "coins": p.coins, "flow": p.flow, "cost": cost,
@@ -468,7 +486,6 @@ impl Bot {
         for v in said { self.say(v); }
         self.dirty = true;
         if self.pos[i].phase == Phase::Done { let p = &mut self.pos[i]; self.realized += p.flow; p.story.booked += p.flow; p.flow = 0; }
-        self.over(i, now);
         self.judge_exit(i);
         // an entry that landed although we already wanted out
         if self.pos[i].phase == Phase::Open && (self.stop.is_some() || !self.pos[i].why.is_empty()) { let w = if self.pos[i].why.is_empty() { self.stop.clone().unwrap() } else { self.pos[i].why.clone() }; self.pos[i].why.clear(); self.leave(i, &w, true, now, now); }
@@ -476,8 +493,45 @@ impl Bot {
     }
     /// how many coins of deposit `i` this transaction of ours sold
     fn sold(&self, m: &Msg, i: usize) -> u64 { m.tx.evs.iter().map(|e| match e { E::Trade(t, _) if t.user == self.me && t.pool == self.pos[i].norm.pool && !t.buy => t.base, _ => 0 }).sum() }
-    /// everything is out and sold, and the chain keeps it: the deposit is over
-    fn over(&mut self, i: usize, now: u64) { let p = &mut self.pos[i]; if p.phase == Phase::Selling && p.lp == 0 && p.coins == 0 && p.proofs.is_empty() { p.phase = Phase::Done; self.closed(i, None, now); } }
+    /// what a sale of so few coins would bring is less than it costs
+    fn too_few(&self, worth: u64) -> bool { worth < 10_000 + self.lanes.iter().map(|l| l.tip).min().unwrap_or(0) }
+    /// a few provider tokens that a stranger sent us after our withdrawal are no deposit: nobody could withdraw them
+    fn no_dust(&self, held: &[(Pk, u64, u64)]) -> Vec<(Pk, u64, u64)> { held.iter().map(|h| if h.1 < DUST && self.pos.iter().any(|p| p.side.pool == h.0 && p.phase == Phase::Selling && p.lp == 0) { (h.0, 0, h.2) } else { *h }).collect() }
+    /// deposits that are out and sold as far as we saw: they only wait for the wallet itself (`shows`)
+    pub fn waiting(&self) -> bool { self.pos.iter().any(|p| p.phase == Phase::Selling && p.lp == 0 && (p.coins == 0 || self.core.now_of(&p.norm.pool).is_some_and(|n| self.too_few(n.st().sell_out(p.coins).unwrap_or(0))))) }
+    /// ONLY THE WALLET ITSELF CLOSES A DEPOSIT. `held`: what a node shows at "confirmed" in `slot`, behind everything of ours that we know of: no provider
+    /// tokens and no coins of it (or so few that a sale costs more). That a sale is proved says only that SOME withdrawal stands: the copy the stream
+    /// showed can have been in a block that was dropped, and one without the sale in its place. More coins than we think are sold at once
+    /// (a transaction that waits for its own word gets it, or is taken back, before anything is sold again)
+    pub fn shows(&mut self, held: &[(Pk, u64, u64)], slot: u64, now: u64) {
+        let (now, held) = (self.clock(now), self.no_dust(held));
+        for h in held {
+            let Some(i) = self.pos.iter().position(|p| p.side.pool == h.0 && p.phase != Phase::Done) else { continue };
+            let p = &mut self.pos[i];
+            // it says what we say, in a slot after every exit that waits for its word: that is the proof for all of them at once, for each of them has
+            // changed what it holds, and one that is missing would leave provider tokens or coins there
+            if (p.lp, p.coins) == (h.1, h.2) && p.proofs.iter().all(|f| slot > f.slot) { p.proofs.clear(); }
+            if p.phase != Phase::Selling || p.lp + h.1 > 0 || slot <= self.last_own { continue; }
+            let norm = p.norm.pool;
+            let Some(worth) = (if h.2 == 0 { Some(0) } else { self.core.now_of(&norm).map(|n| n.st().sell_out(h.2).unwrap_or(0)) }) else { continue }; // its price is not known yet
+            let few = h.2 == 0 || self.too_few(worth);
+            let p = &mut self.pos[i];
+            // nothing left of what we think is there: a sale that we did not see (`reconcile` looks twice)
+            if few && h.2 < p.coins { continue; }
+            if few {
+                (p.coins, p.look) = (h.2, slot); p.proofs.clear(); p.phase = Phase::Done;
+                self.closed(i, (h.2 > 0).then_some(worth), now);
+                self.judge_exit(i);
+            } else if h.2 != p.coins && p.proofs.is_empty() {
+                // more: what we took for a sale was none, and the book has money in it that never came. Fewer: we would try to sell what is not there
+                let v = json!({"ev": if h.2 > p.coins { "the wallet still holds coins of this deposit: they are sold now" } else { "the wallet holds fewer coins of this deposit than we thought: these are sold" }, "pool": b58(&h.0), "we_thought": p.coins, "coins": h.2, "worth": worth, "slot": slot});
+                (p.coins, p.look, p.story.dark, p.tries, p.next_ns) = (h.2, slot, true, 0, now);
+                p.undone.clear(); p.claims.clear();
+                self.dirty = true;
+                self.say(v);
+            }
+        }
+    }
     /// the node's word for one of our transactions that the stream has shown: its block is confirmed
     pub fn confirmed(&mut self, sig: &[u8; 64], slot: u64, now: u64) {
         let now = self.clock(now);
@@ -492,14 +546,17 @@ impl Bot {
             let (from, to) = (b(&p.proofs[k]), p.proofs.get(k + 1).map_or((p.lp, p.coins, p.flow), b));
             p.proofs.remove(k);
             p.stands(k, from, to);
-            self.over(i, now); self.judge_exit(i); self.loss_limit();
+            self.judge_exit(i); self.loss_limit();
+        } else if let Some(p) = self.pos.iter_mut().find(|p| p.claims.iter().any(|c| c.0.sig == *sig)) {
+            p.claims.retain(|c| c.0.sig != *sig); // it was this one
         } else if let Some(i) = self.pos.iter().position(|p| p.undone.iter().any(|u| u.tx.sig == *sig)) {
             // it stood all the time, only the proof came late: what was sent in between found nothing
             let k = self.pos[i].undone.iter().position(|u| u.tx.sig == *sig).unwrap_or(0);
             let mut m = self.pos[i].undone.remove(k);
             m.tx.slot = slot;
             // it sold coins that only our withdrawal can have brought: then that one stands too, whichever of its copies it was
-            if !takes_out(&m, &self.me) && self.pos[i].lp > 0 && self.sold(&m, i) > self.pos[i].coins { if let Some(j) = self.pos[i].undone[..k].iter().rposition(|u| takes_out(u, &self.me)) { let w = self.pos[i].undone.remove(j); self.mine(&w, now, true); } }
+            if !takes_out(&m, &self.me) && self.pos[i].lp > 0 && self.sold(&m, i) > self.pos[i].coins { if let Some(j) = self.pos[i].undone[..k].iter().rposition(|u| takes_out(u, &self.me)) { let w = self.pos[i].undone.remove(j); let a = &self.pos[i]; let a = (a.lp, a.coins, a.flow, a.story.clone()); self.mine(&w, now, true);
+                let p = &mut self.pos[i]; let e = (p.lp as i64 - a.0 as i64, p.coins as i64 - a.1 as i64, p.flow - a.2); p.claims.push((Proof { sig: w.tx.sig, slot: w.tx.slot, at: now, msg: w, before: a }, e)); } }
             self.say(json!({"ev": "the proof came late: this exit stands", "pool": b58(&self.pos[i].side.pool), "slot": slot, "sig": bs58::encode(sig).into_string()}));
             self.mine(&m, now, true);
         }
@@ -511,8 +568,8 @@ impl Bot {
         let v = p.proofs.split_off(k);
         let (lp, coins, flow, old) = v[0].before.clone();
         (p.lp, p.coins, p.flow) = (lp, coins, flow);
-        let x = &mut p.story;
-        (x.out_slot, x.out_lane, x.out_tag, x.out_wave, x.by_node, x.rep_parts, x.rep_sol, x.sold_slot, x.tips) = (old.out_slot, old.out_lane, old.out_tag, old.out_wave, old.by_node, old.rep_parts, old.rep_sol, old.sold_slot, old.tips);
+        p.story.not_out(&old);
+        (p.story.sold_slot, p.story.tips) = (old.sold_slot, old.tips);
         p.phase = if lp > 0 { Phase::Leaving } else { Phase::Selling };
         (p.refused, p.refused_wave, p.wakes, p.err, p.tries, p.next_ns) = (0, 0, 0, None, 0, now);
         p.undone.extend(v.into_iter().map(|f| f.msg));
@@ -544,6 +601,8 @@ impl Bot {
     /// a deposit is over: its result goes into the sum and is held against the limit for one deposit
     fn closed(&mut self, i: usize, coins_left: Option<u64>, now: u64) {
         let p = &mut self.pos[i];
+        // what was not seen is never a gain, not even for the moment until the wallet's own transactions are read
+        if p.story.dark { p.flow = p.flow.min(0); }
         let mut v = json!({"ev": "deposit closed", "pool": b58(&p.side.pool), "coin": b58(&p.coin), "why": p.why, "gain_lamports": p.flow, "gain": p.flow as f64 / 1e9});
         if let Some(w) = coins_left { v["coins_left"] = json!(p.coins); v["coins_left_worth"] = json!(w); }
         self.realized += p.flow;
@@ -599,7 +658,7 @@ impl Bot {
         let price0 = self.st(&pool).map_or(0.0, |s| s.side_price());
         self.pos.push(Pos { coin, me: Mine::new(self.me, coin, &side), norm: Pool::normal(coin), side, phase: Phase::Entering, lp: 0, coins: 0, flow: 0, bb_side: f.bb_side.unwrap_or(0), bb_make: f.bb_side.is_none(), plan: None, price0, tries: 0, next_ns: now, until_ns: 0, why: String::new(), urgent: false,
             cause_ns: now, sent_ns: 0, opened: slot, last_trade: slot, swept: 0, opened_ok: false, guard: Guard::at(slot, np), stuck_ns: 0, wake_ns: 0, wakes: 0, err: None, ready: Vec::new(), ready_key: Default::default(), ready_ns: 0,
-            story: Story { n: self.begun + 1, pool: b58(&pool), coin: b58(&coin), kind: kind.s().into(), a: self.lim.a, decided: slot, ..Default::default() }, settle: 0, pre_his: None, refused: 0, refused_wave: 0, proofs: Vec::new(), undone: Vec::new() });
+            story: Story { n: self.begun + 1, pool: b58(&pool), coin: b58(&coin), kind: kind.s().into(), a: self.lim.a, decided: slot, ..Default::default() }, settle: 0, pre_his: None, refused: 0, refused_wave: 0, proofs: Vec::new(), undone: Vec::new(), claims: Vec::new(), look: 0 });
         let i = self.pos.len() - 1;
         self.dirty = true;
         self.try_enter(i, now);
@@ -776,7 +835,7 @@ impl Bot {
     /// transactions of ours that carry money, on their way for more than a second, that the stream has not brought: the node is asked for them
     pub fn unseen(&self, now: u64) -> Vec<[u8; 64]> {
         // first the exits that wait for their proof, and those that did not get it in time
-        let first: Vec<[u8; 64]> = self.pos.iter().filter(|p| p.phase != Phase::Done).flat_map(|p| p.proofs.iter().map(|f| f.sig).chain(p.undone.iter().map(|u| u.tx.sig))).collect();
+        let first: Vec<[u8; 64]> = self.pos.iter().filter(|p| p.phase != Phase::Done).flat_map(|p| p.proofs.iter().map(|f| f.sig).chain(p.undone.iter().map(|u| u.tx.sig)).chain(p.claims.iter().map(|c| c.0.sig))).collect();
         let mut v: Vec<(u64, [u8; 64])> = self.way.iter().filter(|(_, w)| !w.seen && w.tag != "close accounts" && now > w.at + 1_000_000_000 && now < w.at + 90_000_000_000 && self.pos.iter().any(|p| p.side.pool == w.pool && matches!(p.phase, Phase::Entering | Phase::Leaving | Phase::Selling))).map(|(s, w)| (w.at, *s)).collect();
         v.sort_unstable_by(|a, b| b.cmp(a));
         first.into_iter().chain(v.into_iter().map(|x| x.1)).take(256).collect()
@@ -828,11 +887,9 @@ impl Bot {
                 }
                 Phase::Leaving | Phase::Selling => if now >= p.next_ns {
                     if p.phase == Phase::Selling { // a rest that is worth less than its own transaction stays where it is
+                        if p.coins == 0 { continue; } // out and sold, as far as we saw: the wallet's word closes it (`shows`), and `unproven` has the time
                         let Some(n) = self.core.now_of(&p.norm.pool) else { self.pos[i].next_ns = now + 5_000_000_000; continue }; // its price is not known yet
-                        let worth = n.st().sell_out(p.coins).unwrap_or(0);
-                        let cost = 10_000 + self.lanes.iter().map(|l| l.tip).min().unwrap_or(0);
-                        if worth < cost && !p.proofs.is_empty() { continue; } // out and sold; the proof is on its way (`unproven` has the time)
-                        if worth < cost { self.pos[i].phase = Phase::Done; self.closed(i, Some(worth), now); self.judge_exit(i); continue; }
+                        if self.too_few(n.st().sell_out(p.coins).unwrap_or(0)) { continue; }
                     }
                     let (w, urgent, pool, tag) = (p.tries, p.urgent, p.side.pool, p.phase.s());
                     let v = self.with_second(w % 2 == 1, now, |s| s.compose(i, w.min(9), urgent));
@@ -931,7 +988,7 @@ impl Bot {
         self.facts.insert(side.pool, facts);
         self.asked.insert((side.pool, true));
         self.pos.push(Pos { coin, me: Mine::new(self.me, coin, &side), norm: Pool::normal(coin), phase: if lp > 0 { Phase::Open } else { Phase::Selling }, lp, coins, flow, bb_side: 0, bb_make: true, plan: None, price0: 0.0, tries: 0, next_ns: 0, until_ns: 0, why: String::new(), urgent: false, cause_ns: 0, sent_ns: 0,
-            opened: slot, last_trade: slot, swept: 0, opened_ok: false, guard: Guard::at(0, high), stuck_ns: 0, wake_ns: 0, wakes: 0, err: None, ready: Vec::new(), ready_key: Default::default(), ready_ns: 0, story, settle: 0, pre_his: None, refused: 0, refused_wave: 0, proofs: Vec::new(), undone: Vec::new(), side });
+            opened: slot, last_trade: slot, swept: 0, opened_ok: false, guard: Guard::at(0, high), stuck_ns: 0, wake_ns: 0, wakes: 0, err: None, ready: Vec::new(), ready_key: Default::default(), ready_ns: 0, story, settle: 0, pre_his: None, refused: 0, refused_wave: 0, proofs: Vec::new(), undone: Vec::new(), claims: Vec::new(), look: 0, side });
         self.pos.last_mut().unwrap().opened_ok = true;
         self.dirty = true;
     }
@@ -939,15 +996,13 @@ impl Bot {
     /// `held`: (pool, provider tokens, coins) for every open deposit of ours and every pool with our provider tokens. Two answers in a row must
     /// say the same, both newer than our last own transaction. Returns the pools with a deposit this program does not manage
     pub fn reconcile(&mut self, held: &[(Pk, u64, u64)], slot: u64, now: u64) -> Vec<Pk> {
-        let now = self.clock(now);
+        let (now, held) = (self.clock(now), &self.no_dust(held)[..]);
         // a deposit that never landed is given back when the wallet, long after its last transaction could land, has shown twice that it is not there
         let (mut back, mut free) = (std::mem::take(&mut self.back), 0);
         for b in back.iter_mut().filter(|b| b.2 < 2) { if held.iter().any(|h| h.0 == b.0 && h.1 > 0) { (b.1, b.2) = (slot + 10, 0); } else if slot > b.1 { (b.1, b.2) = (slot + 10, b.2 + 1); free += u32::from(b.2 == 2); } }
         self.back = back;
         if free > 0 { self.used = self.used.saturating_sub(free); self.dirty = true; let v = json!({"ev": "the wallet shows it too: a deposit that never landed does not count", "how_many": free, "used": self.used}); self.say(v); }
-        // the wallet at "confirmed", in a slot after every exit that waits for its word, and it says what we say: that is the proof for all of them at
-        // once, for each of them has changed what it holds, and one that is missing would leave provider tokens or coins there
-        for h in held { if let Some(i) = self.pos.iter().position(|p| p.side.pool == h.0 && p.phase != Phase::Done && !p.proofs.is_empty() && (p.lp, p.coins) == (h.1, h.2) && p.proofs.iter().all(|f| slot > f.slot)) { self.pos[i].proofs.clear(); self.over(i, now); } }
+        self.shows(held, slot, now);
         if slot <= self.last_own + 40 { self.doubt.clear(); return Vec::new(); }
         let mut new = Vec::new();
         for h in held {
@@ -969,8 +1024,8 @@ impl Bot {
             if lp != p.lp || coins < p.coins { p.story.dark = true; }
             if lp > p.lp { p.flow = -(p.story.a as i64) + if p.phase == Phase::Entering { p.flow } else { 0 }; }
             if p.story.in_slot == 0 && lp + coins > 0 { p.story.in_slot = slot; }
-            (p.lp, p.coins, p.opened_ok) = (lp, coins, true);
-            p.next_ns = now; p.ready.clear(); p.ready_key = Default::default(); p.proofs.clear(); p.undone.clear();
+            (p.lp, p.coins, p.look, p.opened_ok) = (lp, coins, slot, true);
+            p.next_ns = now; p.ready.clear(); p.ready_key = Default::default(); p.proofs.clear(); p.undone.clear(); p.claims.clear();
             p.story.blind = true;
             if lp > 0 { if p.phase != Phase::Leaving { p.phase = Phase::Open; } } else if coins > 0 { p.phase = Phase::Selling; if p.why.is_empty() { p.why = "the withdrawal was not seen on the feed".into(); } } else { // what came in was never seen: the sum waits for the wallet's own transactions (`settled`), and nothing new goes in until then
                 p.phase = Phase::Done; p.sent_ns = p.sent_ns.max(1); if p.story.why.is_empty() { p.story.why = p.why.clone(); } p.story.closed_at = crate::pkt(now / 1_000_000_000); p.flow = 0; }

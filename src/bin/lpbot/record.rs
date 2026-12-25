@@ -67,6 +67,8 @@ pub struct Story {
     pub closed_at: String,
 }
 impl Story {
+    /// the way out as it stood in `old`: the exit that was written down since then was none
+    pub fn not_out(&mut self, old: &Story) { (self.out_slot, self.out_lane, self.out_tag, self.out_wave, self.by_node, self.rep_parts, self.rep_sol) = (old.out_slot, old.out_lane.clone(), old.out_tag.clone(), old.out_wave, old.by_node, old.rep_parts, old.rep_sol); }
     /// slots between the operator's withdrawal and our landed one (None: he had not left before us, or it is not known)
     pub fn late(&self) -> Option<u64> { (self.his_slot > 0 && self.out_slot >= self.his_slot).then(|| self.out_slot - self.his_slot) }
     /// the result in lamports: the wallet's own when it is known, else the program's sum

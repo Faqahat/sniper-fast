@@ -353,7 +353,7 @@ fn done(dir: &str, line: &str, n: &str, says: &[(&str, &str)]) -> (bool, String)
 fn last(t: &str, n: usize) -> String { let v: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("Script ")).collect(); v[v.len().saturating_sub(n)..].join("\n") }
 /// step 1 of START.md. The only thing done besides: every address in lpbot.toml becomes 127.0.0.1
 fn step1(dir: &str, pf: u16, pr: u16, pr2: u16) -> Pk {
-    let w = std::env::var("WALK").unwrap(); for f in ["arbx", "lpbot.toml.example"] { std::fs::copy(format!("{w}/{f}"), format!("{dir}/{f}")).unwrap(); } std::fs::copy(bin(), format!("{dir}/lpbot")).unwrap(); let _ = std::fs::remove_file(format!("{dir}/wallet.enc"));
+    let w = std::env::var("WALK").unwrap(); for f in ["arbx", "lpbot.toml.example", "lpbot-alarm.sh", "alarm.conf.example"] { std::fs::copy(format!("{w}/{f}"), format!("{dir}/{f}")).unwrap(); } std::fs::copy(bin(), format!("{dir}/lpbot")).unwrap(); let _ = std::fs::remove_file(format!("{dir}/wallet.enc"));
     assert!(done(dir, &block("cp lpbot.toml.example"), "1", &[]).0);
     let (ok, t) = done(dir, &block("keystore-encrypt"), "2", &[("passphrase", PASS), ("again", PASS)]); println!("{}", last(&t, 1)); assert!(ok); let me = t.split("wallet ").nth(1).unwrap().split_whitespace().next().unwrap().to_string();
     assert!(done(dir, &block("sed -i"), "3", &[]).0);
@@ -375,11 +375,17 @@ fn step2(dir: &str, net: &N) -> Child {
 #[test] #[ignore] fn g_start_md_word_for_word() { life("g", false, |dir, net, a| {
     let first = Typed { c: a, log: format!("{dir}/walk6.log") }; let (check, again) = (block("lpbot check"), grey().into_iter().find(|b| b.starts_with("./lpbot live") && !b.contains("--new-test")).unwrap());
     let (ok, t) = done(dir, &block("cat test1/status.txt"), "7", &[]); println!("{}", last(&t, 12)); assert!(ok);
+    // step 7, the alarm: the only thing done besides is the command, which writes into a file here
+    assert!(done(dir, &block("cp alarm.conf.example").lines().filter(|l| !l.contains("nano")).collect::<Vec<_>>().join("\n"), "a1", &[]).0); let c = std::fs::read_to_string(format!("{dir}/alarm.conf")).unwrap(); assert!(c.contains(&format!("folder = {dir}/test1\n")) && c.matches("command = FILL IN").count() == 1);
+    let (ok, t) = done(dir, &block("lpbot-alarm.sh test"), "a2", &[]); println!("{}", last(&t, 1)); assert!(!ok && t.contains("is not filled in")); std::fs::write(format!("{dir}/alarm.conf"), c.replace("command = FILL IN", &format!("command = echo \"$1\" >> {dir}/phone"))).unwrap(); let phone = || std::fs::read_to_string(format!("{dir}/phone")).unwrap_or_default();
+    let (ok, t) = done(dir, &block("lpbot-alarm.sh test"), "a3", &[]); println!("{}", last(&t, 2)); assert!(ok && phone().contains("TEST")); let _alarm = typed(dir, &grey().into_iter().find(|b| b == "./lpbot-alarm.sh").unwrap(), "a4", &[]); sleep(12.0); assert_eq!(phone().lines().count(), 1, "all is well");
     // the program is killed; START.md: run the check, do what its last lines say
     let p = first.pid(); assert!(std::fs::read_to_string(format!("/proc/{p}/comm")).unwrap().trim() == "lpbot"); std::process::Command::new("kill").args(["-9", &p.to_string()]).status().unwrap(); sleep(1.0); assert!(lp(net) > 0);
     let (_, t) = done(dir, &check, "8", &[]); println!("{}", last(&t, 2)); assert!(t.contains("START NOW, A DEPOSIT IS OPEN"));
+    wait("the phone rings", 30, || phone().contains("THE PROGRAM IS GONE AND 1 DEPOSIT(S) WERE OPEN")); println!("the phone: {}", phone());
     let mut b = typed(dir, &again, "9", &[("assphrase", PASS)]); wait("the deposit is found", 40, || journal(dir).iter().any(|v| v["ev"] == "deposit found at the start"));
     let (_, t) = done(dir, &check, "10", &[]); println!("{}", last(&t, 1)); assert!(t.contains("THE PROGRAM IS RUNNING"));
+    wait("the phone says that it is well", 60, || phone().contains("LPBOT is well again"));
     assert!(done(dir, "touch LPBOT_STOP", "11", &[]).0); assert!(ended(&mut b.c, 100).is_some()); println!("{}", last(&b.text(), 3)); assert!(b.text().contains("LPBOT ended") && clean(net)); assert!(done(dir, "rm LPBOT_STOP", "12", &[]).0);
     let (_, t) = done(dir, &check, "13", &[]); println!("{}", last(&t, 1)); assert!(t.contains("No deposit is open: the nodes have just shown it"));
     // the ledger is broken

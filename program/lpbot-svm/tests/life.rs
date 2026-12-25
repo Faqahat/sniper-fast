@@ -93,7 +93,16 @@ impl World {
         r
     }
     /// the node's words that are due
-    fn hear(&mut self) { let (s, n) = (self.slot, self.now); let (due, rest) = std::mem::take(&mut self.words).into_iter().partition::<Vec<_>, _>(|w| w.0 <= s); self.words = rest; for w in due { self.bot.confirmed(&w.1, w.2, n); } }
+    fn hear(&mut self) { let (s, n) = (self.slot, self.now); let (due, rest) = std::mem::take(&mut self.words).into_iter().partition::<Vec<_>, _>(|w| w.0 <= s); self.words = rest; for w in due { self.bot.confirmed(&w.1, w.2, n); } self.wallet_word(); }
+    /// the driver's look at the wallet when a deposit only waits for that (`Bot::waiting`): the node has the wallet as it was at the end of a slot, as
+    /// many slots late as its other words (None: it says nothing)
+    fn wallet_word(&mut self) {
+        let Some(late) = self.confirm else { return };
+        if !self.bot.waiting() || self.slot <= self.bot.last_own + late.max(1) { return; }
+        let v: Vec<(Pk, u64, u64)> = self.bot.pos.iter().filter(|p| p.phase == Phase::Selling).map(|p| (p.side.pool, self.sim.tokens(&p.me.lp), self.sim.tokens(&p.me.coin))).collect();
+        let (s, n) = (self.slot - 1, self.now);
+        self.bot.shows(&v, s, n);
+    }
     fn sign(&mut self, who: &SigningKey, ixs: &[Ix]) -> Vec<u8> { self.n += 1; let mut v = vec![build::cu_limit_ix(400_000 + self.n)]; v.extend(ixs.iter().cloned()); build::sign(&build::compile_v0(pkof(who), &v, [9; 32], &[], &[]).unwrap(), who) }
     fn by(&mut self, who: u8, ixs: Vec<Ix>) -> Res { let k = key(who); let raw = self.sign(&k, &ixs); let r = self.run(&raw); assert!(r.err.is_none(), "{:?} {:?}", r.err, r.logs); r }
     /// a buy-back wallet the program takes: the usual one, or, when PumpSwap's configuration names others now, the one of them with open accounts
@@ -140,7 +149,7 @@ impl World {
         loop { let v = self.acts(); if v.is_empty() { break; } for o in v { let r = self.run(&o.raw); self.bytes.push((o.tag, o.raw.len(), r.cu)); out.push((o.tag, r.err, r.cu)); } }
         out
     }
-    fn tick(&mut self) { let n = self.now; self.bot.tick(n); }
+    fn tick(&mut self) { let n = self.now; self.bot.tick(n); self.wallet_word(); }
     /// five minutes of trading by strangers, then the decision
     fn to_decision(&mut self) { for i in 0..70 { let _ = i; self.slots(20); let b = self.high(); self.swap(12 * SOL, b); if self.bot.acts.iter().any(|a| matches!(a, Act::Send(_))) { break; } let v = self.acts(); assert!(v.is_empty()); self.tick(); } }
     fn enter(&mut self) { self.to_decision(); let r = self.land(); assert!(r.iter().any(|x| x.0 == "in" && x.1.is_none()), "{r:?} {:?}", self.logs()); assert_eq!(self.bot.pos[0].phase, Phase::Open); }
@@ -227,7 +236,7 @@ fn whole_life_to_the_lamport() {
     w.next_slot(); w.tick();
     let r = w.land();
     assert_eq!(r.iter().map(|x| (x.0, x.1.clone())).collect::<Vec<_>>(), [("sell rest", None)]);
-    if let Some(n) = w.confirm.filter(|n| *n > 0) { assert_eq!(w.bot.pos[0].phase, Phase::Selling); w.slots(n); } // over only when the node confirms it
+    assert_eq!(w.bot.pos[0].phase, Phase::Selling); let n = w.confirm.unwrap_or(0).max(1); w.slots(n + 1); // over only when a node shows the empty wallet
     assert_eq!(w.bot.pos[0].phase, Phase::Done);
     w.slots(220); w.tick();
     let r = w.land();

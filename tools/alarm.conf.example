@@ -1,0 +1,18 @@
+# THE ALARM BESIDE LPBOT (lpbot-alarm.sh). Two lines to fill in. No remarks behind a value.
+
+# 1. The test's folder, the one after --out                                                  <== FILL IN 5 (the sed line of START.md does it)
+folder = /PATH/TO/test1
+
+# 2. YOUR command that reaches your phone                                                    <== FILL IN 6
+# It gets the text as "$1" (keep the quotation marks) and must end well (exit 0) only when the message went out.
+# A key or a token does not belong here: put the command into a small file of your own that only you can read (chmod 700), and call it here, like
+#   command = ./to-my-phone.sh "$1"
+command = FILL IN
+
+# the same trouble is told again after so many seconds
+every = 60
+
+# Only for a SECOND COPY ON ANOTHER MACHINE (it also tells you when this server dies): the command that asks this server. It must do nothing but run
+#   lpbot-alarm.sh look /PATH/TO/test1
+# there and show what it says, for example over ssh with a key that is allowed to run only that. Empty = look at the folder on this machine
+look =

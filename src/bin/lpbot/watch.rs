@@ -61,6 +61,8 @@ pub fn now_ns() -> u64 { static T: LazyLock<(u64, Instant)> = LazyLock::new(|| (
 /// a moment that somebody else took from the machine's clock a moment ago (the stream's reader, the senders), on ours
 pub fn from_wall(t: u64) -> u64 { if t == 0 { 0 } else { now_ns().saturating_sub(wall_ns().saturating_sub(t)) } }
 /// the time of day in Pakistan, for people
+/// how the last status of a run begins when a node has shown that nothing is left behind (the alarm beside the program looks for it)
+pub const OVER: &str = "LPBOT HAS ENDED, NOTHING IS OPEN";
 pub fn at() -> String { pkt(wall_ns() / 1_000_000_000) }
 
 /// reads a coin's normal pool (its address follows from the coin) when no trade of it was seen, and its biggest holdings (the operator's bags). A thread of its own; at most one question a second
