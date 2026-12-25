@@ -112,6 +112,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     // dip102: the sending part, dry
     let mut sm = dry.then(|| sim::Sim::new(place));
     let snd = if dry {
+        p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
         // (a replay has no --dip-log; its first read of the control file was before this path was there: read again)
         let f = format!("{outp}.sl1caps"); let _ = std::fs::remove_file(&f);

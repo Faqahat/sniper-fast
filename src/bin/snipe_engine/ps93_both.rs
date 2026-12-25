@@ -289,7 +289,7 @@ impl PsLive {
     }
     /// why "sr1": "live" cannot be in this run / with these keys: (the reason, short)
     pub(super) fn b93_live_no(&self) -> Option<(String, &'static str)> {
-        if self.cfg.dry { return Some(("live in a dry run".into(), "a dry run")); }
+        if self.cfg.dry && !self.x90.dry_live { return Some(("live in a dry run".into(), "a dry run")); }
         if !self.cfg.rearm.on { return Some(("live needs --presend-live-rearm on".into(), "its window is a re-arm-path window: --presend-live-rearm on was not given")); }
         if self.sr1.b.p.need != Need::Both && !self.sr1.b.single {
             return Some((format!("live with \"{K_NEED}\": \"{}\" needs \"{K_SINGLE}\": true (the evidence is for both rules together)", self.sr1.b.p.need.s()), "one rule alone is not the tested arm"));

@@ -166,8 +166,10 @@ pub struct X90 {
     pub arms: [XArm; 4],
     /// a live state-arm window was armed in this run (the hooks' gate)
     pub any: bool,
+    /// dip103, set by `--sl1-replay-live` alone: BOTH's live windows run in its dry sender beside SELLER's (a dry engine refuses "sr1": "live")
+    pub dry_live: bool,
 }
-impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }], any: false } } }
+impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }], any: false, dry_live: false } } }
 
 /// what keeps a window from arming: (the reason, the state keeps waiting = one of the deferral rules, a detail for the record)
 pub type NoArm = (&'static str, bool, Option<&'static str>);
