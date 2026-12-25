@@ -62,6 +62,18 @@ func (m *Model) d43Of(tr *core.Trade) *core.D43Fill {
 	return m.view.D43.Fill(tr.W.W, tr.Mint)
 }
 
+// typeShorts: the arm names wider than a type column, as short names of 4, 3 and 2 cells (a plain cut reads wrong: "BOT", "SELL").
+var typeShorts = map[string][3]string{"BOTH": {"BOTH", "BTH", "BO"}, "SELLER": {"SELR", "SLR", "SE"}, "RECON": {"RECN", "RCN", "RE"}, "BOUNCER": {"BNCR", "BNC", "BN"}}
+
+// typeShort: a trade type in w cells (def when it has no short name or fits).
+func typeShort(typ string, w int, def string) string {
+	sh, ok := typeShorts[typ]
+	if !ok || len(typ) <= w {
+		return def
+	}
+	return sh[max(0, min(2, 4-w))]
+}
+
 func tradeCols0(w int, usd bool) []tcol {
 	sz, tot := 5, 10
 	if usd {
@@ -151,6 +163,9 @@ func (m *Model) tradeCells(tr *core.Trade, cols []tcol) ([]string, []lipgloss.St
 		pct = core.PctS(float64(p)/float64(spend), true, 1, true)
 	}
 	ex := core.TradeExit(tr)
+	if e := strings.TrimPrefix(tr.PExit, "sl1-"); e != tr.PExit && ex != "open" {
+		ex = core.RuneSlice(e, 5) // SELLER's exits (dip102): quiet, cap, yield
+	}
 	exS := t.Val
 	switch ex {
 	case "time", "open", "hold":
@@ -172,9 +187,9 @@ func (m *Model) tradeCells(tr *core.Trade, cols []tcol) ([]string, []lipgloss.St
 		case "time":
 			s, st = core.T12(float64(tr.T), true), t.Lbl
 		case "type", "typ":
-			s, st = typ, tyS
+			s, st = typeShort(typ, c.w, typ), tyS
 		case "ty":
-			s, st = map[string]string{"T2": "T2", "RA": "RA", "REG": "RG"}[typ], tyS
+			s, st = typeShort(typ, c.w, map[string]string{"T2": "T2", "RA": "RA", "REG": "RG"}[typ]), tyS
 		case "mint":
 			s = core.Short(tr.Mint, c.w)
 		case "size":

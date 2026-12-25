@@ -403,9 +403,24 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		title += " " + m.g("·", "|") + " " + a.Desc
 	}
 	title += " " + m.g("·", "|") + " " + mon2.ArmTypeWord(a.Type) // pre-send / reactive / filter / type ?
-	add(m.panel(title, badge, cut(desc, w-4)+"\n"+cut(sub, w-4), w, 4))
+	head := []string{cut(desc, w-4)}
+	empty := []string{a.Empty}
+	if mon2.StateArm(a.Key) { // BOTH, SELLER ...: the whole line, on a phone too
+		if head = nil; a.Line != "" {
+			for _, l := range core.WrapText(a.Line, max(10, w-4), 0) {
+				head = append(head, t.Val.Render(l))
+			}
+		} else {
+			head = []string{cut(desc, w-4)}
+		}
+		empty = core.WrapText(a.Empty, max(10, w-4), 0)
+	}
+	add(m.panel(title, badge, strings.Join(head, "\n")+"\n"+cut(sub, w-4), w, len(head)+3))
 	if a.Empty != "" {
-		add(m.panel("", "", t.Lbl.Render(a.Empty), w, 3))
+		for i := range empty {
+			empty[i] = t.Lbl.Render(empty[i])
+		}
+		add(m.panel("", "", strings.Join(empty, "\n"), w, len(empty)+2))
 		return strings.Join(out, "\n")
 	}
 	// the cards: the headline in big digits, LIVE, PAPER (dip70: the new paper unless p shows the old one)
@@ -454,6 +469,8 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	cardH := ch + 2
 	paperT := "PAPER"
 	switch {
+	case a.Seller != nil:
+		paperT = "PAPER " + m.g("·", "|") + " its own"
 	case np:
 		paperT = "PAPER " + m.g("·", "|") + " new"
 		if p := a.P70; p != nil && p.Model != "" {
@@ -488,7 +505,7 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 		add(hcat(1, m.panel("LIVE", "", strings.Join(liveC, "\n"), cw, max(len(liveC), len(paperC))+2),
 			m.panel(ptitle(w-cw-1), "", strings.Join(paperC, "\n"), w-cw-1, max(len(liveC), len(paperC))+2)))
 	}
-	if np && a.P70 != nil && a.P70.Mode == "live" && !a.P70.Unsupported() { // the owner's bar and the drift alarm, cut to what fits
+	if np && a.P70 != nil && a.P70.Mode == "live" && !a.P70.Unsupported() && !a.P70.Own { // the owner's bar and the drift alarm, cut to what fits
 		barL, right := x.p70BarLines(a.P70, w-4)
 		if room := h - used; room >= 3 {
 			if len(barL) > room-2 {
@@ -616,6 +633,8 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 			bt = "STAGE"
 		case len(stages) > 0:
 			bt = "LIMITS · STAGE"
+		case len(a.Budgets) == 0 && a.Sch == nil:
+			bt = "NOTES"
 		}
 		add(m.panel(bt, "", strings.Join(bud, "\n"), w, budH))
 	}
@@ -669,7 +688,46 @@ func (x *V2) liveCard(a mon2.ArmView, iw int) []string {
 	return out
 }
 
+// sellerCard: SELLER's PAPER card (dip100: its own records, the same card in the new and the old paper).
+func (x *V2) sellerCard(a mon2.ArmView, iw int) []string {
+	m := x.m
+	t := m.th
+	s := a.Seller
+	if !s.Has {
+		return []string{t.Lbl.Render("no numbers yet"), t.Dim.Render(cut("the first: after a minute", max(10, iw)))}
+	}
+	money := func(v float64) string {
+		st := lipgloss.NewStyle().Foreground(t.Violet).Bold(true)
+		if v < 0 {
+			st = t.Neg
+		}
+		return st.Render(core.FS(v, 4) + " " + m.g("◎", "SOL"))
+	}
+	const lw = 9
+	win := ""
+	if s.Fills > 0 {
+		win = t.Lbl.Render(fmt.Sprintf(" · won %d", s.Wins))
+	}
+	out := []string{
+		m.kv("paper", lw, money(s.Net)),
+		m.kv("cautious", lw, money(s.Cautious)),
+		m.kv("buys", lw, t.Val.Render(core.IC(s.Fills))+win),
+		m.kv("early", lw, t.Val.Render(core.IC(s.Early))),
+		m.kv("armed", lw, t.Val.Render(core.IC(int64(s.Coins)))+t.Lbl.Render(" coins")),
+		m.kv("", lw, t.Val.Render(core.IC(s.Slots))+t.Lbl.Render(" slots")),
+	}
+	for i, l := range core.WrapText("never in NET; early = he sold a slot sooner than the models said", max(10, iw), 0) {
+		if i < 3 {
+			out = append(out, t.Dim.Render(l))
+		}
+	}
+	return out
+}
+
 func (x *V2) paperCard(a mon2.ArmView, iw int) []string {
+	if a.Seller != nil {
+		return x.sellerCard(a, iw)
+	}
 	m := x.m
 	t := m.th
 	wrap := func(s string, n int) []string {
@@ -791,7 +849,9 @@ func (x *V2) armChart(a mon2.ArmView, w, h int) string {
 	switch {
 	case x.NewPaper():
 		if len(ppts) > 0 {
-			if a.P70.Mixed {
+			if a.P70.Own {
+				legend += violet.Render(m.g("┅", ":") + " paper (its own records)")
+			} else if a.P70.Mixed {
 				legend += violet.Render(m.g("┅", ":") + " paper, live period (model " + a.P70.Model + ")")
 			} else {
 				legend += violet.Render(m.g("┅", ":") + " paper (model " + a.P70.Model + ")")
@@ -1076,6 +1136,9 @@ var p70Notes = map[string]string{
 
 // paper70Card: the PAPER card in the new paper (the engine's paper_status entry of the arm: the common shape).
 func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
+	if a.Seller != nil {
+		return x.sellerCard(a, iw)
+	}
 	m := x.m
 	t := m.th
 	wrap := func(s string, n int, st lipgloss.Style) []string {

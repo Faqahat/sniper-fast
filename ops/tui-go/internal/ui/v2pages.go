@@ -71,6 +71,9 @@ func (x *V2) Update(v *core.View, b *mon2.Board) {
 	m.loading = false
 	m.heroPos, m.heroTarget, m.heroInit = float64(v.Total)/core.LAM, float64(v.Total)/core.LAM, true
 	x.b = b
+	if b.Tags != nil { // (this run's: BOTH for the engine's SR1)
+		m.tagAlias = b.Tags
+	}
 	x.rows = map[int]*mon2.TradeRow{}
 	for i := range b.Trades {
 		x.rows[b.Trades[i].ID] = &b.Trades[i]
@@ -262,7 +265,7 @@ func (x *V2) heroExtra(cw int) []string {
 		other -= v.RA.Net
 	}
 	if other != 0 { // the other live arms' part of the pre-send (MH1 / WF1 / BT / PF1 / GD live)
-		split += t.Lbl.Render("  other ") + t.Money(other, true, false).Render(core.SolS(other))
+		split += t.Lbl.Render("  "+x.otherName()+" ") + t.Money(other, true, false).Render(core.SolS(other))
 	}
 	out = append(out, cut(m.kv("split", 10, split), cw))
 	if v.RA.On {
@@ -272,6 +275,24 @@ func (x *V2) heroExtra(cw int) []string {
 		out = append(out, cut(line, cw))
 	}
 	return out
+}
+
+// otherName: the split's third part: "BOTH" / "SELLER" when it is the only live arm next to T2 and RA, else "other".
+func (x *V2) otherName() string {
+	name, n := "other", 0
+	for _, a := range x.b.Arms {
+		if a.Key == "t2" || a.Key == "rearm" || !a.HasLive || a.Live == 0 {
+			continue
+		}
+		n++
+		if a.Key == "both" || a.Key == "sl1" {
+			name = a.Name
+		}
+	}
+	if n != 1 {
+		return "other"
+	}
+	return name
 }
 
 // runPanelLines: v1's RUN lines and the WALLET (v1's when the log has the start balance, else the run's limits).
@@ -996,7 +1017,7 @@ func (x *V2) tradeTable(w int, rows []*core.Trade, sel int) (string, bool) {
 		if dotInType && m.flagged(tr) {
 			for j, c := range cols {
 				if (c.title == "type" || c.title == "typ" || c.title == "ty") && c.w > 0 {
-					r := []rune(cells[j])
+					r := []rune(typeShort(m.kindTag(tr), c.w-1, cells[j]))
 					if len(r) >= c.w {
 						r = r[:c.w-1]
 					}
@@ -1351,7 +1372,7 @@ func (x *V2) Other(w int) []string {
 	cw := (w - (n - 1)) / n
 	if cw < 40 {
 		for _, s := range b.Side {
-			body := wrapLines([]string{x.sideStyle(s.Sev).Render(s.Text)}, w-4, 2)
+			body := wrapLines(x.sideLines(s), w-4, 2)
 			out = append(out, strings.Split(m.panel(s.Name, "", strings.Join(body, "\n"), w, len(body)+2), "\n")...)
 		}
 		return out
@@ -1360,7 +1381,7 @@ func (x *V2) Other(w int) []string {
 	h := 0
 	bodies := make([][]string, n)
 	for i, s := range b.Side {
-		bodies[i] = wrapLines([]string{x.sideStyle(s.Sev).Render(s.Text)}, cw-4, 2)
+		bodies[i] = wrapLines(x.sideLines(s), cw-4, 2)
 		h = max(h, len(bodies[i]))
 	}
 	for i, s := range b.Side {
@@ -1371,6 +1392,19 @@ func (x *V2) Other(w int) []string {
 		ps = append(ps, m.panel(s.Name, "", strings.Join(bodies[i], "\n"), pw, h+2))
 	}
 	return append(out, strings.Split(hcat(1, ps...), "\n")...)
+}
+
+// sideLines: an OTHER block's lines (its text, then its more lines; a warning gets the mark).
+func (x *V2) sideLines(s mon2.SideLine) []string {
+	out := []string{x.sideStyle(s.Sev).Render(s.Text)}
+	for _, l := range s.More {
+		mark := ""
+		if l.Sev != "" {
+			mark = x.m.g("▲", "!") + " "
+		}
+		out = append(out, x.sideStyle(l.Sev).Render(mark+l.Text))
+	}
+	return out
 }
 
 func (x *V2) sideStyle(sev string) lipgloss.Style {

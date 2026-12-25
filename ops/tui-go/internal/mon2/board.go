@@ -144,6 +144,14 @@ type SideLine struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
 	Sev  string `json:"sev,omitempty"` // "" | warn | bad
+	// a block of more lines under it (SELLER)
+	More []SideText `json:"more,omitempty"`
+}
+
+// SideText: one more line of an OTHER block.
+type SideText struct {
+	Text string `json:"text"`
+	Sev  string `json:"sev,omitempty"`
 }
 
 // Board: the five screens' data.
@@ -186,6 +194,8 @@ type Board struct {
 	Side     []SideLine `json:"side"`
 	ArmViews []ArmView  `json:"arm_views"`         // the ARMS tab
 	P70      *Paper70   `json:"paper70,omitempty"` // dip70's paper: the model, the status, the drift alarms (paper70.go)
+	// the trade type tags of this run ("PF1" -> "PF2"; "SR1" -> "BOTH": statearms.go)
+	Tags map[string]string `json:"-"`
 }
 
 // Extras: the inputs that are not in the run's files.
@@ -209,6 +219,7 @@ func Build(ctx *core.Ctx, v *core.View, A *Acc, X Extras) *Board {
 	if A == nil {
 		A = NewAcc()
 	}
+	b.Tags = A.stTags()
 	b.trades(v, A)
 	b.money(v, A)
 	b.Normal, b.NormalN, b.HasNorm = X.Normal, X.NormalN, X.HasNormal
@@ -304,7 +315,8 @@ func (b *Board) market() {
 // armOrder: the arms' order on ARMS (before live / paper sort them). CROWDEXIT is a filter, not an arm: the FILTERS tab shows it
 // (same records), ARMS no more. "reg" = the regular (M2) buys (regular.go), "lc" = dip71's LEADCOPY, "gdp" = dip70a's GD-P (paper only).
 // "pf2" = PF1 and PF2 as ONE row named PF2 (owner 8 Dec ~10:10 PM PKT: "Keep the PF2 references"; armCanon).
-var armOrder = []string{"t2", "rearm", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf2",
+// "both" = dip93's BOTH (the engine's kind "sr1"), "sl1" = dip100's SELLER (statearms.go).
+var armOrder = []string{"t2", "rearm", "both", "sl1", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf2",
 	"mc1", "lc", "reg", "mh3"}
 
 // armCanon: the ARMS row an engine arm kind counts under. PF1 and PF2 are one arm (PF2 = PF1's engine path on the lean profile: the
@@ -321,8 +333,10 @@ func armCanon(k string) string {
 // TagAlias: v1's trade type tags as dipmon v2 shows them (TRADES' type column, NOW's last trades: "PF1" reads "PF2"; armCanon).
 var TagAlias = map[string]string{"PF1": "PF2"}
 
-func tagAlias(s string) string {
-	if a, ok := TagAlias[s]; ok {
+func tagAlias(s string) string { return tagOf(TagAlias, s) }
+
+func tagOf(tags map[string]string, s string) string {
+	if a, ok := tags[s]; ok {
 		return a
 	}
 	return s
@@ -331,7 +345,8 @@ func tagAlias(s string) string {
 var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "gdp": "grad-dump pre-sent", "mh1": "mayhem", "lr1": "launch-rush", "devx": "dev exit",
 	"split": "split sell", "bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
 	"pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper",
-	"reg": "regular buy", "lc": "leadcopy"}
+	"reg": "regular buy", "lc": "leadcopy", "both": "model + rivals", "sl1": "big holder sells", "rec1": "good rivals' tries", "mc3": "mcmc-copy, retrained",
+	"bn1": "dump rebounds", "sr1": "the model alone"}
 
 // armType: each arm's type, read from the engine's source (never a guess: a kind not here shows "?").
 //
@@ -366,6 +381,13 @@ var armType = map[string]string{
 	"mh3":    "R", // /home/it/sniper-dip66 src/mh3.rs:2,8 "buys right after ANOTHER WALLET's hard single-trade dump", TRIGGER = an EXECUTED sell
 	"wide":   "P", // snipe_engine/psdl.rs:24,34 WIDE-DUMPER live: "the window opens through the T2 path itself" (log: no window, no paper)
 	"qf2":    "P", // psdl.rs:29,34 QF2: the same
+	// the arms that report their own state (statearms.go; /home/it/sniper-dip100-seller snipe_engine/)
+	"both": "P", // ps93_both.rs:2 "Pre-sent limit buys on a token in the slots where the .. SEER model .. says ON and the listed rivals' record strength is high"
+	"sr1":  "P", // ps90_sr1.rs: SEER's would-windows (log only); BOTH's engine kind
+	"sl1":  "P", // ps101_sl1live.rs: the tries of slot s leave before the holder's sale is seen; ps100_sl1.rs scores the slot ahead
+	"rec1": "P", // ps92_recon.rs:2 "THE REC ARM: pre-sent limit buys on ANY standard pump token while rivals with a good recent record are trying it"
+	"mc3":  "P", // ps87_mc3.rs: MC1's arm with the retrained scorer, "a live pre-send window on THE PF1 MACHINERY"
+	"bn1":  "P", // ps90_bn1.rs: "a live pre-send window on the re-arm path"
 	// filters
 	"crowdexit": "F", // src/crowdexit.rs:2 "fail our T2 / re-arm buy when a crowd of small holders is already leaving at landing"
 }
@@ -413,6 +435,16 @@ func armName(k string) string {
 		return "REGULAR"
 	case "lc":
 		return "LC1" // dip71 LEADCOPY (its records: kind "lc", key "leadcopy")
+	case "both":
+		return "BOTH" // its records: kind "sr1", key "sr1"; its paper: kind "both"
+	case "sl1":
+		return "SELLER"
+	case "sr1":
+		return "SEER" // the model alone, from before BOTH (dip90 .. dip92)
+	case "rec1":
+		return "RECON"
+	case "bn1":
+		return "BOUNCER"
 	}
 	return core.KindName(k)
 }
@@ -432,6 +464,8 @@ func ctlKey(k string) string {
 		return "leadcopy"
 	case "pf2": // PF1 / PF2's control key stays "pf1" (pf1ctl.rs; no "pf2" key)
 		return "pf1"
+	case "both": // BOTH's key is SEER's (dip93)
+		return "sr1"
 	}
 	return k
 }
@@ -501,6 +535,7 @@ func (b *Board) arms(v *core.View, A *Acc) {
 		return r
 	}
 	modes := ctlModes(v)
+	A.stModes(modes)
 	// the live money by arm kind (v1's P&L BY ARM KIND: realized + rent back - failed tries)
 	if kr, _ := v.KindRows(); v.PS.Active {
 		for _, a := range kr {
@@ -510,7 +545,7 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			if a.Kind != "t2" && a.Kind != "rearm" && a.Fills == 0 && a.Sent == 0 && a.Net == 0 {
 				continue
 			}
-			r := get(armCanon(a.Kind)) // (PF1's kind "pf1" and a "pf2" add up on PF2's row)
+			r := get(A.canon(a.Kind)) // (PF1's kind "pf1" and a "pf2" add up on PF2's row, "sr1" is BOTH)
 			r.Fills, r.Wins, r.Live, r.HasLive = r.Fills+a.Fills, r.Wins+a.Wins, r.Live+a.Net, true
 			if a.Fills > 0 || a.Sent > 0 {
 				r.Mode = "LIVE"
@@ -649,6 +684,7 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			r.Status = fmt.Sprintf("%d records", n)
 		}
 	}
+	b.stRows(A, rows, get) // BOTH, SELLER (and RECON, MC3, BOUNCER when live): statearms.go
 	// modes from the control state for the arms whose sections did not say; an arm with live fills that the control
 	// state now has in log / off went back (a budget latch, a stop, or by hand)
 	for k, r := range rows {
@@ -667,6 +703,11 @@ func (b *Board) arms(v *core.View, A *Acc) {
 	}
 	if A.Sch != nil && A.Sch.N > 0 { // dip69 SCH: its own records say its mode, hold, budget (after the control state's guess)
 		b.schRow(get("sch"), A)
+	}
+	for k, r := range rows { // these arms say themselves why they are held or went back to log
+		if s := A.stStatusOf(ctlOf(k)); s != "" {
+			r.Status = s
+		}
 	}
 	var out []ArmRow
 	for _, r := range rows {
@@ -704,8 +745,11 @@ func (b *Board) arms(v *core.View, A *Acc) {
 			continue
 		}
 		ck := k
-		if k == "pf2" { // (its control key "pf1"; the other arms as before)
+		if k == "pf2" || k == "both" { // (its control key "pf1" / "sr1"; the other arms as before)
 			ck = ctlKey(k)
+		}
+		if k == "both" && !A.hasBoth() { // SEER alone: no BOTH in this run
+			continue
 		}
 		if m, ok := modes[ck]; ok && normMode(m) == "OFF" {
 			b.ArmsOff = append(b.ArmsOff, armName(k))
@@ -792,9 +836,9 @@ func (b *Board) trades(v *core.View, A *Acc) {
 		}
 		armKey := "reg"
 		if tr.Kind == "PS" {
-			armKey = armCanon(core.TradeKind(tr))
+			armKey = A.canon(core.TradeKind(tr))
 		}
-		r := TradeRow{ID: tr.ID, T: tr.T, Kind: tagAlias(core.KindTag(tr)), Arm: armKey, Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
+		r := TradeRow{ID: tr.ID, T: tr.T, Kind: tagOf(b.Tags, core.KindTag(tr)), Arm: armKey, Mint: tr.Mint, Pnl: tr.Pnl, HasPnl: tr.HasPnl, Path: tr.Path, Lane: shortLane(tr.Path),
 			Exit: core.ExitShort(tr.PExit, tr.PExit)}
 		r.Spend = tr.SolIn.Int()
 		if r.Spend <= 0 {
@@ -1333,6 +1377,9 @@ func (b *Board) side(v *core.View, A *Acc, X Extras) {
 	if X.Payout != "" {
 		b.Side = append(b.Side, payoutLine(X.Payout, X.NowS))
 	}
+	if l := b.sellerLine(A); l != nil { // dip100 SELLER (statearms.go)
+		b.Side = append(b.Side, *l)
+	}
 	if b.P70 != nil {
 		b.Side = append(b.Side, p70Line(b.P70))
 	}
@@ -1537,6 +1584,11 @@ func (b *Board) needs(v *core.View, A *Acc) {
 		if (strings.HasPrefix(r.Status, "stopped") || strings.HasPrefix(r.Status, "back to") || strings.HasPrefix(r.Status, "HELD") ||
 			(r.Key == "sch" && strings.HasPrefix(r.Status, "ledger NOT"))) && r.Key != "t2" {
 			add("warn", r.Name+" "+r.Status)
+		}
+	}
+	if x := A.sellerView(); x != nil { // dip100: SELLER refused a start file, or its thread is gone (OTHER has the whole block)
+		for _, s := range x.Stop {
+			add("warn", "SELLER "+cut(s, 90))
 		}
 	}
 	if x := b.P70; x != nil { // dip70: a live arm outside the owner's bar, a model file the engine refused

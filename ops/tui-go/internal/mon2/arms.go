@@ -362,6 +362,8 @@ type ArmView struct {
 	PaperNote string  `json:"paper_note,omitempty"` // why the paper is missing (RA without its observatory file)
 	// dip70: the engine's new paper of this arm (paper_status / its windows; nil = none: paper70.go)
 	P70 *P70View `json:"paper70,omitempty"`
+	// dip100 SELLER's card (its paper is its own records': statearms.go)
+	Seller *SellerView `json:"seller,omitempty"`
 }
 
 var armLines = map[string]string{
@@ -374,10 +376,13 @@ var armLines = map[string]string{
 	"pd7v6": "pre-dump v6: the stricter value-list variant of PD7", "wf1": "wallet follow: copies listed wallets' buys",
 	"pf2": "payer first: buys a new token's first dump by a known payer (PF1's engine path; PF2 = its lean send profile)",
 	"mc1": "copies MCMC5fP2's dump-rebound trades", "crowdexit": "the crowd-exit verdict on our fills", "mh3": "FRA: one cheap copy after another wallet's Mayhem dump",
-	"sch": "buys inside a ledger wallet's scheduled dump window (its clock)",
-	"gdp": "GRAD-DUMP pre-sent: limit tries on the new pool from its first trade, before the fleet's sell (paper only)",
-	"reg": "the regular (M2) buy: picks a dump it has seen and buys right after it (paper unless the regular key is live)",
-	"lc":  "LEADCOPY: pre-sent tries behind a precursor's buy, filled only while a leader holds (the guard)",
+	"sch":  "buys inside a ledger wallet's scheduled dump window (its clock)",
+	"gdp":  "GRAD-DUMP pre-sent: limit tries on the new pool from its first trade, before the fleet's sell (paper only)",
+	"reg":  "the regular (M2) buy: picks a dump it has seen and buys right after it (paper unless the regular key is live)",
+	"lc":   "LEADCOPY: pre-sent tries behind a precursor's buy, filled only while a leader holds (the guard)",
+	"both": "buys a big holder's dump where our model and the good rivals' tries agree", "sl1": "buys right behind a big holder's sale that two models see coming",
+	"rec1": "buys where rivals with a good recent record are trying", "mc3": "copies MCMC5fP2's dump-rebound trades (the retrained model)",
+	"bn1": "buys the next dump of a holder whose earlier dumps bounced", "sr1": "the model of BOTH alone, over more windows (log only)",
 }
 
 // paperRule: how an arm's paper SOL is made (one muted line).
@@ -399,6 +404,10 @@ func paperRule(k string) string {
 		return "paper = the engine's would-windows: T2's exit after the tip + 2 tx and the failed tries"
 	case "reg":
 		return "paper = the engine's regular paper tracker: net of its costs, no-fill 0.5 mSOL, at the start's size"
+	case "sl1":
+		return "paper = its own records, after the failed tries' fees"
+	case "both", "sr1", "rec1", "mc3", "bn1":
+		return "paper = the engine's paper status"
 	}
 	return "paper = row 10, followers x0.8, minus the would-send tries"
 }
@@ -414,6 +423,7 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 	if r := b.regRow(v, A); r != nil { // the regular buys: ARMS only (regular.go)
 		arms = append(arms, *r)
 	}
+	arms = append(arms, b.stOnly(A)...) // RECON, MC3, BOUNCER, an arm that is off: ARMS only, from the start of the run (statearms.go)
 	for _, a := range arms {
 		av := ArmView{ArmRow: a, Line: armLines[a.Key]}
 		av.Held = strings.HasPrefix(a.Status, "stopped") || strings.HasPrefix(a.Status, "back to") || strings.HasPrefix(a.Status, "HELD")
@@ -519,6 +529,7 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 				av.Since = t0
 			}
 		}
+		b.stView(&av, A)
 		if av.Since == 0 {
 			av.Since = int64(b.NowNS - b.Up*1e9)
 		}
@@ -528,6 +539,9 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 		have := map[string]bool{}
 		for _, av := range b.ArmViews {
 			have[av.Key] = true
+		}
+		if A.hasBoth() { // SEER's own paper: a line on BOTH's card, no row next to it
+			have["sr1"] = true
 		}
 		b.ArmViews = append(b.ArmViews, b.p70Rows(A, have)...)
 	}
