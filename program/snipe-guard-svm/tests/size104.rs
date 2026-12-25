@@ -299,6 +299,13 @@ fn size104_failures() {
     w.reset();
     let r = w.run(w.with("new.plain.f7", &deep, |_, d| d[0] = 0x5c)); say("an op nobody knows, 18 accounts", &r); n += 1;
     assert!(ix_of(&r.err) == Some(size_ix) && r.err.as_ref().unwrap().contains(&format!("Custom({})", code(Fail::new(K_DATA, D_OP)))) && fee_only(&r), "{r:?}");
+    // the same with 19 accounts whose last is the 18th again (a repeat past pump's 17): still the old answer; with SIZE's own op: "accounts"
+    w.reset();
+    let r = w.run(w.with("new.plain.f7", &deep, |acc, d| { acc.push(acc[SZ_HOLDER]); d[0] = 0x5c; })); say("an op nobody knows, 19 accounts, the last one a repeat", &r); n += 1;
+    assert!(r.err.as_ref().unwrap().contains(&format!("Custom({})", code(Fail::new(K_DATA, D_OP)))) && fee_only(&r), "{r:?}");
+    w.reset();
+    let r = w.run(w.with("new.plain.f7", &deep, |acc, _| acc.push(acc[SZ_HOLDER]))); say("SIZE with 19 accounts, the last one a repeat", &r); n += 1;
+    assert!(ours(&r.err) == Some((Z_ACCOUNTS, 0)) && fee_only(&r), "{r:?}");
     // ---- WRONG DATA
     for (what, f) in [("29 data bytes", Box::new(|d: &mut Vec<u8>| { d.pop(); }) as Box<dyn Fn(&mut Vec<u8>)>), ("31 data bytes", Box::new(|d: &mut Vec<u8>| d.push(0))), ("the map's high bits set", Box::new(|d: &mut Vec<u8>| d[11] |= 0x80))] {
         w.reset();

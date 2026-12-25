@@ -990,12 +990,14 @@ mod entry {
         let (mut ho, mut hd, mut hl): (*const [u8; 32], *const u8, usize) = (core::ptr::null(), core::ptr::null(), 0);
         let mut p = 8usize;
         let mut i = 0usize;
+        // (nothing is answered before the op is known: an op that is not SIZE gets the old answer whatever its accounts are)
+        let mut bad = false;
         while i < n {
             let dup = *input.add(p) as usize;
             if dup != 0xff {
-                // the same account as an earlier one of the list (the runtime marks only earlier ones)
-                if dup >= i || dup >= N { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
-                if i < N {
+                // the same account as an earlier one of the list (the runtime marks only earlier ones: i < N or i == N then means dup < N)
+                if dup >= i { bad = true; }
+                else if i < N {
                     mp.add(i).write(CMeta { key: (*mp.add(dup)).key, w: (*mp.add(dup)).w, s: (*mp.add(dup)).s });
                     let c = &*cp.add(dup);
                     cp.add(i).write(CInfo { key: c.key, lamports: c.lamports, data_len: c.data_len, data: c.data, owner: c.owner, rent_epoch: c.rent_epoch, s: c.s, w: c.w, exec: c.exec });
@@ -1019,7 +1021,7 @@ mod entry {
         // every other op the old code did not know: its answer
         if ix.first() != Some(&OP_SIZE) { return Err(Fail::new(K_DATA, D_OP)); }
         let a = size_parse(ix).map_err(|s| Fail::new(K_SIZE, s))?;
-        if n != SIZE_ACCOUNTS || ho.is_null() { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
+        if bad || n != SIZE_ACCOUNTS || ho.is_null() { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
         let pump = (*cp.add(SZ_PUMP)).key;
         if *pump != PUMP { return Err(Fail::new(K_SIZE, Z_PUMP)); }
         let held = holder_amount(&*ho, core::slice::from_raw_parts(hd, hl), &*(*cp.add(SZ_MINT)).key).map_err(|_| Fail::new(K_SIZE, Z_HOLDER))?;
