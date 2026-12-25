@@ -382,10 +382,10 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		add(false, "  money: no status of the live part yet")
 	} else {
 		lost := n(c, "orphan") - n(c, "realized")
+		w := n(c, "fills") >= nf || n(c, "fees") >= fee || lost+size > loss // (what it won makes room: the engine's rule)
 		if lost < 0 {
 			lost = 0
 		}
-		w := n(c, "fills") >= nf || n(c, "fees") >= fee || lost+size > loss
 		l := "  money (all starts of this run): fills " + d90IC(c, "fills") + " of at most " + IC(nf) + sep + "failed-try fees " + sol(n(c, "fees")) + " of " + sol(fee) + sep + "realized " + lamU(n(c, "realized"), 4) + ", lost " + sol(lost) + " of " + sol(loss) + " (one buy: " + sol(size) + ")"
 		if o := n(c, "orphan"); o > 0 {
 			l += sep + sol(o) + " in positions an earlier start left open (count as lost)"
