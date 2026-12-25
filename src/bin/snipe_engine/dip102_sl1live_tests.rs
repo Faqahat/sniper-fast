@@ -616,6 +616,53 @@ async fn dip102_sender_with_a_plan() {
     lat::test_book(0, None);
 }
 
+/// THE LAST LOOK, in the sender's own function: a try that is in the queue already while its window ends, his sale is seen or its slot goes by, and a
+/// built transaction without the check on his balance: nothing is recorded or sent, the reason is counted
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip102_the_last_look() {
+    let _g = locks();
+    const Z: u64 = 1_040_000;
+    t94::book(Z);
+    let mut t = t94::Th::new(t94::cfg_of(&[]), [None; 3]).await;
+    let sh = t.sh();
+    let pc: arbx::config::SendPath = toml::from_str("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 1000000\n").unwrap();
+    let (paths, _) = send::Paths::new(&[pc], send::PathsOpts::default(), arbx::rec::Rec::off(), false).await.unwrap();
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
+    routes.insert("default".into(), vec![RouteP { path: paths.list[0].clone(), fast: None, bucket: send::TokenBucket::new(400.0, 100) }]);
+    let mut sc = SCfg { cfg: t.cfg.clone(), user: sk().verifying_key().to_bytes(), key: sk(), guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None };
+    assert!(sc.cfg.dry);
+    let slot = t94::at(Z, 0, 10);
+    let mut id = 10_400_000u64;
+    let mut go = |what: &str, spoil: &dyn Fn(&Wn, &mut Shot)| -> (usize, Vec<(&'static str, u64)>) {
+        id += 1;
+        sh.slot.store(slot, Ordering::Relaxed);
+        sh.f47.sl1.skips.lock().unwrap().clear();
+        let (w, x) = sl_win(&mut t, id, slot);
+        let s = shot(slot + 1, 0, 1);
+        assert!(x.shots.put(s), "{what}");
+        let mut j = ps101_sl1live::Job { w, x, s: Shot { sent: 1, ..s } };
+        spoil(&j.x, &mut j.s);
+        let ((out, orx), (atx, arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
+        let (mut q, mut global) = (vec![j], send::TokenBucket::new(400.0, 100));
+        send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default());
+        assert!(q.is_empty() && arx.try_recv().is_err(), "{what}: dry, nothing to a lane");
+        x90::del(id);
+        let n = orx.try_iter().filter_map(POut::rec).filter(|r| r["ev"] == "presend_attempt").count();
+        let c = sh.f47.sl1.skips.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect();
+        (n, c)
+    };
+    assert_eq!(go("as it is", &|_, _| {}), (1, vec![]));
+    assert_eq!(go("the window ended", &|x, _| x.shots.close()), (0, vec![("sl1_ended", 1)]));
+    assert_eq!(go("his sale", &|x, _| assert_eq!(x.shots.sale(&HA, slot + 1), 1)), (0, vec![("sl1_sale_seen", 1)]));
+    let s2 = sh.clone();
+    assert_eq!(go("the slot is over", &move |_, _| s2.slot.store(slot + 2, Ordering::Relaxed)), (0, vec![("sl1_slot_over", 1)]));
+    assert_eq!(go("no balance to check", &|_, s| s.b = 0), (0, vec![("sl1_no_check", 1)]));
+    assert_eq!(go("no account to check", &|_, s| s.acct = [0; 32]), (0, vec![("sl1_no_check", 1)]));
+    t.end();
+    lat::test_book(0, None);
+}
+
 /// FOR THE SIMULATOR (by hand): the exact transactions of a coin-slot, built by the sender's own `try_tx` on a real token's recorded accounts, for
 /// program/snipe-guard-svm/tests/sl1_live102.rs. DIP96_SVM = the output folder, DIP96_FIX = pump_buy_accounts.json
 #[test]
