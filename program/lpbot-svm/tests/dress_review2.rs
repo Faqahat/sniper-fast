@@ -338,6 +338,11 @@ fn tty(dir: &str, cmd: &str, lines: &[(&str, &str)], n: &str) -> (bool, String) 
     let mut b = start(dir, 2, false); std::thread::sleep(Duration::from_secs(15)); println!("T13 and a start: ended {:?}\n{}", b.0.try_wait().unwrap(), std::fs::read_to_string(format!("{dir}/stdout2.log")).unwrap().lines().take(5).collect::<Vec<_>>().join("\n"));
     { let mut n = net.lock().unwrap(); n.dead1 = false; n.dead2 = false; } std::thread::sleep(Duration::from_secs(10)); println!("T13 the nodes are back, 10 s later: {}", status(dir));
 }); }
+/// check when both nodes refuse getTransaction (the call the wallet's own result comes from)
+#[test] #[ignore] fn t14_check_without_get_transaction() { life("t14", false, |dir, net, mut a| {
+    std::fs::write(format!("{dir}/STOP"), "").unwrap(); println!("T14 ended {:?}", ended(&mut a, 100)); std::fs::remove_file(format!("{dir}/STOP")).unwrap(); net.lock().unwrap().no_tx = true;
+    let (ok, t) = tell(dir, &["check", "--config", &format!("{dir}/lpbot.toml"), "--secs", "3", "--out", &format!("{dir}/out")]); println!("T14 check ({ok}):\n{}", t.lines().filter(|l| l.contains("answers get") || l.contains("FAIL") || l.contains("READY")).collect::<Vec<_>>().join("\n"));
+}); }
 
 fn life(name: &str, piped: bool, what: impl FnOnce(&str, &N, Child)) {
     let dir = format!("{}/{name}", std::env::var("LPBOT_DIR").expect("LPBOT_DIR"));

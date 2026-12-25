@@ -201,13 +201,14 @@ fn s13_four_deposits_and_no_way_out() {
     for i in 1..4u8 { add_coin(&mut w, 100 + i, 8_421); let p = open_side(&mut w, 10 + i as u16, 1_031); all.push(p.clone()); inn += decide(&mut w, &all.clone(), &p) as u32; }
     println!("S13 {inn} deposits, {} open, the wallet holds {:.4} SOL", w.bot.open_count(), w.wallet() as f64 / 1e9);
     let c = *gd::GLOBAL_CONFIG; let on = w.sim.get(&c).unwrap(); let mut off = on.clone(); off.data[56] |= 4;
-    for p in &all { pick(&mut w, p); w.op_leaves(false); } w.sim.set(&c, off); let t = w.slot; let mut n = 0; let w0 = w.wallet(); let mut out = None; let mut marks = vec![50u64, 300, 1_000, 3_000, 8_000];
+    for p in &all { pick(&mut w, p); w.op_leaves(false); } w.sim.set(&c, off); let t = w.slot; let mut n = 0; let w0 = w.wallet(); let mut out = None; let mut marks = vec![50u64, 300, 1_000, 3_000, 4_000, 5_000, 6_000, 7_000, 8_000];
     while w.slot < t + 20_000 && out.is_none() { w.slots(1); if w.slot % 5 == 0 { pick(&mut w, &p0); w.trade_norm(SOL / 1000); } w.tick();
         for o in w.acts() { let r = w.run(&o.raw); if r.err.is_some() && w.wallet() < 5_000 { out.get_or_insert(w.slot - t); } n += 1; if w.wallet() < 200_000 { out.get_or_insert(w.slot - t); } }
         if marks.first().is_some_and(|m| w.slot >= t + m) { marks.remove(0); println!("S13 {} slots: {n} tries, {:.4} SOL in fees, trip {:?}", w.slot - t, (w0 - w.wallet()) as f64 / 1e9, w.bot.trip); } }
-    println!("S13 the wallet is empty after {out:?} slots = {:.0} min, {n} tries; it holds {} lamports", out.unwrap_or(20_000) as f64 * 0.216 / 60.0, w.wallet());
+    println!("S13 {} slots: {n} tries; the wallet holds {} lamports", w.slot - t, w.wallet());
     w.sim.set(&c, on); for _ in 0..300 { w.slots(1); pick(&mut w, &p0); w.trade_norm(SOL / 1000); w.tick(); w.land(); if w.bot.open_count() == 0 { break; } }
     println!("S13 switched on again: open {}, the wallet {:.4} SOL", w.bot.open_count(), w.wallet() as f64 / 1e9);
+    let me = w.me; let mut x = w.sim.get(&me).unwrap(); x.lamports += 50_000_000; w.sim.set(&me, x); for _ in 0..300 { w.slots(1); pick(&mut w, &p0); w.trade_norm(SOL / 1000); w.tick(); w.land(); if w.bot.open_count() == 0 { break; } } println!("S13 after 0.05 SOL more: open {}, the wallet {:.4} SOL", w.bot.open_count(), w.wallet() as f64 / 1e9);
 }
 /// 4, new by the repair: "a later one that is confirmed proves the earlier ones". Block N (stays): our plain withdrawal. Block N+1 (dropped): the sale
 /// of the coin half. Block N+2 (stays): the sale of the few coins that seemed to be left. Is the coin half sold in the end?
@@ -247,6 +248,6 @@ fn s17_how_often() {
                 if bad && !due.is_empty() { drops += 1; let c = w.confirm.take(); let keep: Vec<(Pk, Option<Account>)> = { let mut k: Vec<Pk> = due.iter().flat_map(|x| arbx::tx::parse_wire(&x.1.raw).unwrap().0.keys).collect(); k.sort_unstable(); k.dedup(); k.into_iter().map(|k| (k, w.sim.get(&k))).collect() }; let h = w.hist.len(); for x in &due { w.run(&x.1.raw); } w.hist.truncate(h); for (k, a) in keep { if a.as_ref().is_some_and(|a| a.executable) || w.sim.get(&k).is_some_and(|a| a.executable) { continue; } w.sim.set(&k, a.unwrap_or_default()); } w.confirm = c; for x in due { if w.rnd(2) == 0 { way.push((w.slot + 1, x.1)); } } }
                 else { for x in due { w.run(&x.1.raw); } if w.slot % 3 == 0 { w.trade_norm(SOL / 1000); } }
                 w.tick(); }
-            if w.bot.open_count() == 0 && w.sim.tokens(&w.mine().coin) > 50_000_000 { left += 1; } }
+            let c = w.sim.tokens(&w.mine().coin); let worth = w.bot.core.now_of(&w.norm.pool).unwrap().st().sell_out(c.max(1)).unwrap_or(0); if seed < 2 { println!("S17 worth now {:.6} SOL", worth as f64 / 1e9); } if w.bot.open_count() == 0 && worth > 5_000_000 { left += 1; } }
         println!("S17 {pct} % of the blocks are dropped: {left} of {n} exits end closed with the coin half in the wallet ({drops} dropped blocks had copies of ours)"); }
 }
