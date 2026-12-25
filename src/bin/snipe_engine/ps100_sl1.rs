@@ -414,7 +414,11 @@ impl Ker {
 }
 
 /// THE CORE THREAD
+/// dip103: its priority is this much below the main loop's. The main loop wakes it at every tx; with no core free and the same priority it took the main loop's own core for
+/// its scoring (1 to 3 ms)
+pub const CORE_NICE: i32 = 10;
 fn core_thread(mut k: Ker, q: crossbeam_channel::Receiver<SIn>, tries: crossbeam_channel::Receiver<TryTx>, clock: Arc<Shared>) {
+    arbx::runtime::nice_this_thread(CORE_NICE);
     loop {
         crossbeam_channel::select! {
             recv(q) -> m => match m {

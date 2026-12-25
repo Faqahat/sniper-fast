@@ -334,6 +334,11 @@ fn dip100_sl1_real_thread() {
     assert!(p.sl1.tap.is_some() && arbx::feeds::try_tap_on());
     p.sl1_exec(700, &ExecInfo { index: 1, fee: 5_000, ok: true, trades: vec![trade(w(0x41), w(4), true, S, 1_000, 32 * S)], creates: vec![], mayhem: false });
     std::thread::sleep(Duration::from_millis(60));
+    // dip103: its thread runs below the priority of the thread that started it, so it never takes the main loop's core
+    let me = arbx::runtime::this_thread_nice();
+    let low = std::fs::read_dir("/proc/self/task").unwrap().filter_map(|t| t.ok()).filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == "sl1-core"))
+        .filter_map(|t| std::fs::read_to_string(t.path().join("stat")).ok()?.rsplit(") ").next()?.split(' ').nth(16)?.parse::<i32>().ok()).max();
+    assert_eq!(low, Some((me + CORE_NICE).min(19)), "the scoring thread's priority");
     p.sl1_tick();
     assert!(!p.sl1.dead);
     let j = p.sl1_finish().unwrap();
