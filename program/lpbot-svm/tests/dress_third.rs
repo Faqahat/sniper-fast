@@ -20,7 +20,7 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-struct Net { /** 1: another copy lands than the one the stream shows, 2: and it lands unseen; 3 and 4: the steps after that */ alt: u8, alt_at: Option<Instant>, /** 1: the first node has no history, 2: the second */ weak: u8, /** the same: it never answers a question */ mute: u8, hold: bool, held: Vec<Vec<u8>>, no_status: bool, dead2: bool, seq: u8, seq_at: Option<Instant>, only2: bool, dead1: bool, no_tx: bool, no_sale: bool, miss_entry: bool, seen_in: bool, refuse: bool, gone_fee: u64, reads: u32, stuck_bh: Option<[u8; 32]>, m: Market, slot: u64, idx: u64, n: u32, feed: tokio::sync::broadcast::Sender<Vec<u8>>, left_at: Option<Instant>, exit_us: Vec<f64>, got: Vec<(String, bool)>, bh: [u8; 32], silent: bool, hist: Vec<Value>, asked: std::collections::BTreeMap<String, u32>, bhs: std::collections::HashMap<[u8; 32], u64>, stale: Option<(u64, [u8; 32])>, dead: u32, fork: Option<Instant>, forked: u32, want_fork: bool, stale2: bool, hide: bool, lose: bool, lost: u32, bht: std::collections::HashMap<[u8; 32], u64> }
+struct Net { /** 1: another copy lands than the one the stream shows, 2: and it lands unseen; 3 and 4: the steps after that */ alt: u8, alt_at: Option<Instant>, /** 1: the first node has no history, 2: the second */ weak: u8, /** the same: it never answers a question */ mute: u8, hold: bool, held: Vec<Vec<u8>>, no_status: bool, dead2: bool, seq: u8, seq_at: Option<Instant>, only2: bool, dead1: bool, no_tx: bool, no_sale: bool, miss_entry: bool, seen_in: bool, refuse: bool, gone_fee: u64, reads: u32, stuck_bh: Option<[u8; 32]>, m: Market, slot: u64, idx: u64, n: u32, feed: tokio::sync::broadcast::Sender<Vec<u8>>, left_at: Option<Instant>, exit_us: Vec<f64>, got: Vec<(String, bool)>, bh: [u8; 32], silent: bool, hist: Vec<Value>, asked: std::collections::BTreeMap<String, u32>, bhs: std::collections::HashMap<[u8; 32], u64>, stale: Option<(u64, [u8; 32])>, dead: u32, fork: Option<Instant>, forked: u32, want_fork: bool, stale2: bool, hide: bool, lose: bool, lost: u32, /** copies of what is in the chain already */ again: u32, bht: std::collections::HashMap<[u8; 32], u64> }
 impl Net {
     fn send(&mut self, sig: &[u8], signer: Pk, ok: bool, fee: u64, keys: &[Pk], evs: &[Vec<u8>]) {
         if self.silent { return; }
@@ -127,6 +127,8 @@ impl Net {
                     self.forked += 1;
                     return json!(bs58::encode(&raw[1..65]).into_string());
                 }
+                // the chain takes no transaction twice as long as its blockhash lives; LiteSVM forgets a signature after 32 others and would
+                let name = bs58::encode(&raw[1..65]).into_string(); if self.hist.iter().any(|t| t["transaction"]["signatures"][0] == name.as_str()) { self.again += 1; return json!(name); }
                 let r = self.run(&raw);
                 self.got.push((bs58::encode(&raw[1..65]).into_string(), r.err.is_none()));
                 json!(bs58::encode(&raw[1..65]).into_string())
@@ -272,9 +274,9 @@ fn another_copy(name: &str, unseen: bool) { life(name, false, |dir, net, mut a| 
     // lost on its way, the nodes are well
     { let mut n = net.lock().unwrap(); n.dead1 = false; n.dead2 = false; } let (ok, t) = tty(dir, &sell, say, "2", 420); println!("lost, the nodes are well ({ok}): {t}\n"); assert!(t.contains("NOT SOLD") && t.contains("still there") && t.contains("a node has just shown them") && coins(net) == c);
     // it lands, and no node says so
-    { let mut n = net.lock().unwrap(); n.no_sale = false; n.no_status = true; let (me, m) = (n.m.me, n.m.coin); n.m.sim.token(&ata(&me, &m, &TOKEN_2022), &m, &me, 3 * c, None); } let g0 = net.lock().unwrap().got.len(); let b0 = wallet(net);
-    let (ok, t) = tty(dir, &sell, say, "3", 420); let g1 = net.lock().unwrap().got.len(); println!("landed, and nobody says so ({ok}), {} copies sent, coins {} (a stranger's {}), the wallet {:+.4}: {t}\n", g1 - g0, coins(net), 2 * c, (wallet(net) - b0) as f64 / 1e9);
-    assert_eq!(coins(net), 2 * c, "ours sold once, the stranger's never"); assert!(!t.contains("still there") && t.contains("SOLD: no node says"));
+    { let mut n = net.lock().unwrap(); n.no_sale = false; n.no_status = true; let (me, m) = (n.m.me, n.m.coin); n.m.sim.token(&ata(&me, &m, &TOKEN_2022), &m, &me, 3 * c, None); } let (g0, a0) = { let n = net.lock().unwrap(); (n.got.len(), n.again) }; let b0 = wallet(net);
+    let (ok, t) = tty(dir, &sell, say, "3", 420); let (g1, a1) = { let n = net.lock().unwrap(); (n.got.len(), n.again) }; println!("landed, and nobody says so ({ok}), {} sale(s), {} copies sent, coins {} (a stranger's {}), the wallet {:+.4}: {t}\n", g1 - g0, g1 - g0 + (a1 - a0) as usize, coins(net), 2 * c, (wallet(net) - b0) as f64 / 1e9);
+    assert_eq!(coins(net), 2 * c, "ours sold once, the stranger's never"); assert_eq!(g1 - g0, 1, "one sale was signed, and no second one"); assert!(!t.contains("still there") && t.contains("SOLD: no node says"));
 }); }
 
 /// 3. STOPPED FOR GOOD, and coins of ours are still unsold (the chain forgets a sale long after the deposit was closed): the last words, the file and
@@ -326,7 +328,7 @@ fn life(name: &str, piped: bool, what: impl FnOnce(&str, &N, Child)) {
     let (coin, bagk) = (m.coin, pkof(&key(5)));
     m.sim.fund(&bagk, SOL); m.sim.token(&ata(&bagk, &coin, &TOKEN_2022), &coin, &bagk, BAGC, None); m.sim.token(&ata(&bagk, &wsol(), &arbx::pda::TOKEN_PROGRAM), &wsol(), &bagk, SOL, None);
     let (me, slot) = (m.me, m.slot);
-    let net: N = Arc::new(Mutex::new(Net { alt: 0, alt_at: None, weak: 0, mute: 0, hold: false, held: vec![], no_status: false, dead2: false, seq: 0, seq_at: None, only2: false, dead1: false, no_tx: false, no_sale: false, miss_entry: std::env::var("MISS").is_ok(), seen_in: false, refuse: false, gone_fee: 0, reads: 0, stuck_bh: None, m, slot, idx: 0, n: 0, feed: tx.clone(), left_at: None, exit_us: vec![], got: vec![], bh: [9; 32], silent: false, hist: vec![], asked: Default::default(), bhs: Default::default(), stale: None, dead: 0, fork: None, forked: 0, want_fork: false, stale2: false, hide: false, lose: false, lost: 0, bht: Default::default() }));
+    let net: N = Arc::new(Mutex::new(Net { alt: 0, alt_at: None, weak: 0, mute: 0, hold: false, held: vec![], no_status: false, dead2: false, seq: 0, seq_at: None, only2: false, dead1: false, no_tx: false, no_sale: false, miss_entry: std::env::var("MISS").is_ok(), seen_in: false, refuse: false, gone_fee: 0, reads: 0, stuck_bh: None, m, slot, idx: 0, n: 0, feed: tx.clone(), left_at: None, exit_us: vec![], got: vec![], bh: [9; 32], silent: false, hist: vec![], asked: Default::default(), bhs: Default::default(), stale: None, dead: 0, fork: None, forked: 0, want_fork: false, stale2: false, hide: false, lose: false, lost: 0, again: 0, bht: Default::default() }));
     let (lf, lr, lr2) = rt.block_on(async { (tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(), tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap()) });
     let (pf, pr, pr2) = (lf.local_addr().unwrap().port(), lr.local_addr().unwrap().port(), lr2.local_addr().unwrap().port());
     rt.spawn(feed_server(lf, tx)); rt.spawn(rpc_server(lr, net.clone(), true)); rt.spawn(rpc_server(lr2, net.clone(), false));
