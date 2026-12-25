@@ -1,0 +1,234 @@
+// =====================================================================================================================
+// dip101 SELLER (sl1), parts 3 to 5, THE PURE PARTS (no engine, no sending; nothing uses them yet, "sl1": "live" is refused):
+//   Caps     what the arm spent in this RUN: fills, fees of failed tries, realized money, positions still open. One small file beside the run's journal,
+//            written whole and renamed: a restart of the engine within the run goes on with the same counts. FAIL CLOSED: a file that is there but cannot be
+//            read = no live. A position that was open when the engine died and whose result never came counts as lost in full.
+//   Quiet    the exit: sold when 2 whole slots passed without a buy of somebody else, `cap` slots after our own buy at the latest
+//   Shots    the coin-slots the arm may try, each with its fixed limit, the holder's token account, B, and the times of its tries. The sender reads it:
+//            no entry, a stopped entry, a closed window or a lock that is busy = no try
+// =====================================================================================================================
+use crate::tx::Pk;
+use std::sync::RwLock;
+
+// ---------------------------------------------------------------------------------------------------------------- the caps
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CapKeys { pub fills: u64, pub fees: u64, pub loss: u64 }
+impl Default for CapKeys { fn default() -> CapKeys { CapKeys { fills: 60, fees: 300_000_000, loss: 500_000_000 } } }
+/// lamports, except `fills` and `starts` (engines that went on with this file)
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caps { pub fills: u64, pub fees: u64, pub realized: i64, pub starts: u64, pub open: Vec<(Pk, u64)>, /// spent on positions an engine before this one left open: counted as lost
+    pub orphan: u64 }
+fn sum(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
+impl Caps {
+    pub fn text(&self) -> String {
+        let mut s = format!("sl1caps 1\nfills {}\nfees {}\nrealized {}\nstarts {}\norphan {}\n", self.fills, self.fees, self.realized, self.starts, self.orphan);
+        for (m, x) in &self.open { s.push_str(&format!("open {} {x}\n", bs58::encode(m).into_string())); }
+        let e = sum(&s);
+        s.push_str(&format!("end {e:016x}\n"));
+        s
+    }
+    pub fn parse(t: &str) -> Result<Caps, String> {
+        let at = t.rfind("end ").ok_or("no end line: the file is cut off")?;
+        if t[at..].trim() != format!("end {:016x}", sum(&t[..at])) { return Err("damaged: its check sum is wrong".into()); }
+        let mut l = t[..at].lines();
+        if l.next() != Some("sl1caps 1") { return Err("not a caps file of this arm".into()); }
+        let mut c = Caps::default();
+        let mut seen = 0u32;
+        for x in l {
+            let v: Vec<&str> = x.split(' ').collect();
+            let bad = || format!("a line it does not know: {x:?}");
+            match v.as_slice() {
+                ["fills", n] => { c.fills = n.parse().map_err(|_| bad())?; seen |= 1; }
+                ["fees", n] => { c.fees = n.parse().map_err(|_| bad())?; seen |= 2; }
+                ["realized", n] => { c.realized = n.parse().map_err(|_| bad())?; seen |= 4; }
+                ["starts", n] => { c.starts = n.parse().map_err(|_| bad())?; seen |= 8; }
+                ["orphan", n] => { c.orphan = n.parse().map_err(|_| bad())?; seen |= 16; }
+                ["open", m, n] => c.open.push((bs58::decode(m).into_vec().ok().and_then(|b| b.try_into().ok()).ok_or_else(bad)?, n.parse().map_err(|_| bad())?)),
+                _ => return Err(bad()),
+            }
+        }
+        if seen != 31 { return Err("a count is missing".into()); }
+        Ok(c)
+    }
+    /// an engine starts: no file = a new run; a file = its counts, whatever was open counts as lost. Err: no live on this file
+    pub fn start(path: &str) -> Result<Caps, String> {
+        let mut c = match std::fs::read_to_string(path) {
+            Ok(t) => Caps::parse(&t).map_err(|e| format!("{path}: {e}"))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Caps::default(),
+            Err(e) => return Err(format!("{path}: {e}")),
+        };
+        c.starts += 1;
+        c.orphan += c.open.drain(..).map(|x| x.1).sum::<u64>();
+        c.save(path)?;
+        Ok(c)
+    }
+    /// written beside it and renamed: the file is always a whole one
+    pub fn save(&self, path: &str) -> Result<(), String> {
+        let tmp = format!("{path}.new");
+        std::fs::write(&tmp, self.text()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{path}: {e}"))
+    }
+    pub fn failed(&mut self, fee: u64) { self.fees += fee; }
+    pub fn fill(&mut self, mint: &Pk, spend: u64) { self.fills += 1; self.open.push((*mint, spend)); }
+    /// a position's result; one this engine did not open changes nothing
+    pub fn result(&mut self, mint: &Pk, pnl: i64) -> bool {
+        let Some(i) = self.open.iter().position(|x| x.0 == *mint) else { return false };
+        self.open.remove(i); self.realized += pnl;
+        true
+    }
+    /// money gone as far as we know (a position left open by an earlier engine: all of it)
+    pub fn lost(&self) -> i64 { self.orphan as i64 - self.realized }
+    /// the cap that is reached
+    pub fn hit(&self, k: &CapKeys) -> Option<(&'static str, String)> {
+        let sol = |x: i64| x as f64 / 1e9;
+        if self.fills >= k.fills { return Some(("sl1_max_fills", format!("{} fills >= {}", self.fills, k.fills))); }
+        if self.fees >= k.fees { return Some(("sl1_fee_cap", format!("fees of failed tries {:.4} >= {:.4} SOL", sol(self.fees as i64), sol(k.fees as i64)))); }
+        if self.lost() >= k.loss as i64 { return Some(("sl1_loss_cap", format!("lost {:.4} >= {:.4} SOL ({:.4} of it: positions an earlier engine left open)", sol(self.lost()), sol(k.loss as i64), sol(self.orphan as i64)))); }
+        None
+    }
+    /// may one more position of `spend` open? Every open one is taken as lost: the loss cap holds also when all of them go to nothing
+    pub fn room(&self, k: &CapKeys, spend: u64) -> bool { self.hit(k).is_none() && self.fills < k.fills && self.lost() + (self.open.iter().map(|x| x.1).sum::<u64>() + spend) as i64 <= k.loss as i64 }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the exit
+/// our position: bought in slot `land`; `last` = the newest slot with a buy of somebody else behind ours (ours itself at first)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Quiet { pub land: u64, pub last: u64, pub quiet: u64, pub cap: u64 }
+impl Quiet {
+    pub fn new(land: u64, quiet: u64, cap: u64) -> Quiet { Quiet { land, last: land, quiet, cap } }
+    pub fn buy(&mut self, slot: u64) { self.last = self.last.max(slot); }
+    /// asked when slot `now` has begun (now - 1 is over): why the sale goes out now
+    pub fn due(&self, now: u64) -> Option<&'static str> {
+        if now > self.last + self.quiet { Some("sl1-quiet") } else if now >= self.land + self.cap { Some("sl1-cap") } else { None }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the tries
+/// one coin-slot's tries
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shot {
+    /// the slot the tries are for (their deadline); the fixed limit as tokens for our SOL; his token account and B
+    pub slot: u64, pub min_out: u64, pub acct: Pk, pub b: u64,
+    /// ns: the first try leaves, one more every `gap`, `n` in all
+    pub t0: u64, pub gap: u64, pub n: u32,
+    pub sent: u32, pub stop: Option<&'static str>,
+}
+/// a live window's shots (slots follow each other: 4 are enough)
+#[derive(Debug, Default)]
+pub struct Shots { r: RwLock<([Option<Shot>; 4], bool)> }
+impl Shots {
+    /// main loop: slot `s.slot` may be tried. False: B 0, no try or no account = refused, or the window is over
+    pub fn put(&self, s: Shot) -> bool {
+        if s.b == 0 || s.n == 0 || s.min_out == 0 || s.acct == [0u8; 32] { return false; }
+        let mut g = self.r.write().unwrap_or_else(|e| e.into_inner());
+        if g.1 { return false; }
+        let i = (s.slot % 4) as usize;
+        if g.0[i].is_some_and(|o| o.slot >= s.slot) { return false; }
+        g.0[i] = Some(s);
+        true
+    }
+    /// main loop: his sale was seen in slot `seen`: nothing more for the slots it can count for (seen, seen + 1)
+    pub fn sale(&self, acct: &Pk, seen: u64) -> u32 {
+        let mut g = self.r.write().unwrap_or_else(|e| e.into_inner());
+        let mut n = 0;
+        for s in g.0.iter_mut().flatten() { if s.acct == *acct && (s.slot == seen || s.slot == seen + 1) && s.stop.is_none() { s.stop = Some("sale_seen"); n += 1; } }
+        n
+    }
+    pub fn close(&self) { self.r.write().unwrap_or_else(|e| e.into_inner()).1 = true; }
+    /// the sender: a try due at `now` while our clock is in slot `clock` (the tries of slot s leave in s - 1 and s); it is counted as sent. One a call, never
+    /// waits: a busy lock = none this time. A try that is late is skipped over, not sent in a bunch
+    pub fn take(&self, clock: u64, now: u64) -> Option<Shot> {
+        let mut g = self.r.try_write().ok()?;
+        if g.1 { return None; }
+        for s in g.0.iter_mut().flatten() {
+            if s.stop.is_some() || !(s.slot == clock || s.slot == clock + 1) || now < s.t0 { continue; }
+            let due = ((now - s.t0) / s.gap.max(1)).min(u32::MAX as u64 - 1) as u32 + 1; // how many should be out by now
+            if s.sent >= s.n || due <= s.sent { continue; }
+            s.sent = s.sent.max((due - 1).min(s.n - 1)) + 1;
+            return Some(*s);
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn m(k: u8) -> Pk { [k; 32] }
+    #[test]
+    fn caps_hold_across_a_restart() {
+        let dir = std::env::temp_dir().join(format!("sl1caps_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("r.sl1caps"); let f = f.to_str().unwrap();
+        let _ = std::fs::remove_file(f);
+        let k = CapKeys::default();
+        let mut c = Caps::start(f).unwrap();
+        assert_eq!((c.starts, c.fills, c.hit(&k)), (1, 0, None));
+        for i in 0..58u8 { c.fill(&m(i), 250_000_000); assert!(c.result(&m(i), -1_000_000)); }
+        c.failed(299_999_999); c.save(f).unwrap();
+        assert!(!c.result(&m(9), -5), "a result twice / of a position that is not ours");
+        // the engine dies with nothing open: the next one goes on where it stood
+        let mut d = Caps::start(f).unwrap();
+        assert_eq!((d.starts, d.fills, d.fees, d.realized, d.orphan), (2, 58, 299_999_999, -58_000_000, 0));
+        assert!(d.hit(&k).is_none() && d.room(&k, 250_000_000));
+        d.failed(1); assert_eq!(d.hit(&k).unwrap().0, "sl1_fee_cap");
+        d.fees = 0; d.fill(&m(100), 250_000_000); d.save(f).unwrap();
+        // it dies with a position open: all of it counts as lost
+        let mut e = Caps::start(f).unwrap();
+        assert_eq!((e.fills, e.orphan, e.open.len(), e.lost()), (59, 250_000_000, 0, 308_000_000));
+        assert!(!e.room(&k, 250_000_000), "one more could go over the loss cap"); assert!(e.room(&k, 100_000_000));
+        assert!(!e.result(&m(100), 40_000_000), "its result does not come back to this engine");
+        e.fill(&m(101), 100_000_000); assert_eq!(e.hit(&k).unwrap().0, "sl1_max_fills");
+        e.fills = 5; e.result(&m(101), -192_000_000); assert_eq!(e.hit(&k).unwrap().0, "sl1_loss_cap");
+        // a new run = a new journal = a new file
+        assert_eq!(Caps::start(&format!("{f}2")).unwrap().fills, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// a file that is there but not whole never starts at zero
+    #[test]
+    fn caps_damaged_is_refused() {
+        let mut c = Caps { fills: 7, fees: 12, realized: -3, starts: 1, open: vec![(m(4), 9)], orphan: 0 };
+        assert_eq!(Caps::parse(&c.text()).unwrap(), c);
+        c.realized = 5; let t = c.text();
+        for n in 0..t.len() - 1 { assert!(Caps::parse(&t[..n]).is_err(), "cut at {n}"); }
+        for (a, b) in [("fills 7", "fills 1"), ("open ", "opex "), ("sl1caps 1", "sl1caps 2")] { assert!(Caps::parse(&t.replace(a, b)).is_err()); }
+        let dir = std::env::temp_dir().join(format!("sl1caps_d{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("x"); std::fs::write(&f, &t[..20]).unwrap();
+        assert!(Caps::start(f.to_str().unwrap()).is_err() && std::fs::read_to_string(&f).unwrap() == t[..20], "and it is not written over");
+        assert!(Caps::start(dir.to_str().unwrap()).is_err() && Caps::start("/nonexistent/x").is_err(), "a place it cannot write: no live");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// as the paper's `hold`: the sale lands 3 slots behind the last buy, 25 behind ours at most
+    #[test]
+    fn exit_after_two_quiet_slots() {
+        let mut q = Quiet::new(100, 2, 25);
+        assert_eq!((q.due(101), q.due(102), q.due(103)), (None, None, Some("sl1-quiet")));
+        q.buy(102); assert_eq!((q.due(104), q.due(105)), (None, Some("sl1-quiet")));
+        q.buy(101); assert_eq!(q.last, 102);
+        for s in 103..130 { q.buy(s); if s < 125 { assert_eq!(q.due(s), None); } else { assert_eq!(q.due(s), Some("sl1-cap")); } }
+    }
+    #[test]
+    fn shots() {
+        let s = Shot { slot: 500, min_out: 9, acct: m(1), b: 5, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None };
+        let w = Shots::default();
+        assert!(!w.put(Shot { b: 0, ..s }) && !w.put(Shot { min_out: 0, ..s }) && !w.put(Shot { acct: [0; 32], ..s }) && !w.put(Shot { n: 0, ..s }));
+        assert!(w.take(499, 5_000).is_none());
+        assert!(w.put(s) && !w.put(s), "a slot once");
+        // 8 tries, 10 ns apart, in slots 499 and 500 only
+        assert!(w.take(499, 999).is_none() && w.take(498, 1_000).is_none() && w.take(501, 1_000).is_none());
+        let t: Vec<u64> = (990..1_200).filter(|t| w.take(499, *t).is_some()).collect();
+        assert_eq!(t, (0..8).map(|i| 1_000 + 10 * i).collect::<Vec<_>>());
+        // a sender that comes late sends one, not all it missed
+        assert!(w.put(Shot { slot: 501, ..s }));
+        assert_eq!((w.take(500, 1_035).unwrap().sent, w.take(500, 1_035).is_none(), w.take(500, 1_040).unwrap().sent), (4, true, 5));
+        assert!(w.take(500, 9_000).is_some_and(|x| x.sent == 8) && w.take(500, 9_999).is_none());
+        // his sale in 502 stops 502 and 503, somebody else's nothing; a closed window sends nothing and takes nothing
+        for i in 502..505 { assert!(w.put(Shot { slot: i, ..s })); }
+        assert_eq!((w.sale(&m(2), 502), w.sale(&m(1), 502), w.sale(&m(1), 502)), (0, 2, 0));
+        assert!(w.take(502, 1_000).is_none() && w.take(503, 1_000).is_some_and(|x| x.slot == 504));
+        w.close();
+        assert!(w.take(503, 2_000).is_none() && !w.put(Shot { slot: 505, ..s }));
+        // a busy lock: none this time
+        let w = Shots::default(); w.put(s); let g = w.r.read().unwrap(); assert!(w.take(500, 2_000).is_none()); drop(g); assert!(w.take(500, 2_000).is_some());
+    }
+}

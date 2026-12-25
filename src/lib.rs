@@ -88,6 +88,7 @@ pub mod seller;
 pub mod seller_both;
 pub mod seller_model;
 pub mod seller_n89;
+pub mod seller_live;
 pub mod seller_paper;
 pub mod seller_pre;
 pub mod seller_tape;
