@@ -91,3 +91,15 @@ fn many(name: &str, four: bool, gifts: bool, blind: bool, n: u64) {
 #[test] fn z2_one_deposit_gifts_two_nodes() { many("one deposit, gifts, two nodes", false, true, false, 100) }
 #[test] fn z3_four_deposits_two_nodes() { many("four deposits, two nodes", true, false, false, 50) }
 #[test] fn z4_four_deposits_gifts_two_nodes() { many("four deposits, gifts, two nodes", true, true, false, 50) }
+
+/// A1. THE DEPOSIT IS OVER AND ITS TWO ACCOUNTS ARE CLOSED. One and the same node says so by address, but its list still names them, at a fresh slot. "By address decides"?
+#[test] fn a1_the_accounts_are_closed_and_a_list_still_names_them() {
+    let w = five_open(); let m = w.mine(); let lp = w.sim.tokens(&m.lp); let inner = arbx::rpc::Rpc::new(chain_node(&w, &[m.lp, m.coin], &[m.lp, m.coin])); let own = [arbx::tx::b58(&m.lp), arbx::tx::b58(&m.coin)];
+    let r = arbx::rpc::Rpc::new(serve(move |q| { let n = q["method"].as_str().unwrap(); let mut v = wait(inner.call(n, q["params"].clone())).unwrap(); if n == "getMultipleAccounts" { for (i, k) in q["params"][0].as_array().unwrap().iter().enumerate() { if own.iter().any(|o| *k == o.as_str()) { v["value"][i] = Value::Null; } } } v }));
+    for (t, open, also) in [("still in the book", vec![(w.side.pool, w.coin)], vec![]), ("over", vec![], vec![w.side.pool])] { let s = wait(live::look_now(&r, &w.me, &open, &also)).unwrap(); let by = wait(live::in_account(&r, &w.me, &w.side.lp_mint)).unwrap(); println!("A1 {t}: by address {by:?}, the look says {:?}, blind {}", s.held.iter().map(|h| (h.1, h.2)).collect::<Vec<_>>(), s.blind.len()); let _ = lp; }
+}
+/// A2. How many provider tokens does the exit ask for, when the book has more than there are?
+#[test] fn a2_one_node_shows_twice_as_much() {
+    for twice in [false, true] { let mut w = five_open(); let m = w.mine(); let l = w.sim.tokens(&m.lp); let c = w.sim.tokens(&m.coin); if twice { for _ in 0..2 { w.slots(93); w.trade_norm(SOL / 1000); let s = w.slot; let p = w.side.pool; let book = w.bot.book(); let v = live::together(&book, &[(0, live::Seen { slot: s, held: vec![(p, l, c)], blind: vec![] }), (1, live::Seen { slot: s, held: vec![(p, 2 * l, c)], blind: vec![] })]); let n = w.now; w.bot.looked(&v.into_iter().map(|h| h.0).collect::<Vec<_>>(), n); } }
+        println!("A2 the book has {} of {l}", w.bot.book()[0].1); let b0 = w.wallet(); w.op_leaves(false); let (s0, mut sent, mut ok) = (w.slot, 0, 0); for _ in 0..190 { for o in w.acts() { sent += 1; ok += usize::from(w.run(&o.raw).err.is_none()); } w.slots(1); w.tick(); } println!("   {} slots after he left: {} provider tokens still in, {sent} sent, {ok} went through, the wallet {:+.4}; stopped for good {:?}", w.slot - s0, w.sim.tokens(&m.lp), (w.wallet() as i64 - b0 as i64) as f64 / 1e9, w.bot.trip); }
+}
