@@ -115,7 +115,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
         // (a replay has no --dip-log; its first read of the control file was before this path was there: read again)
-        let f = format!("{outp}.sl1caps"); let _ = std::fs::remove_file(&f);
+        let f = format!("{outp}.sl1caps");
+        // --sl1-replay-caps-on: a second start in the same run (the caps file is there and goes on)
+        if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f); }
         p.sl1.lv.caps_path = Some(f);
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }

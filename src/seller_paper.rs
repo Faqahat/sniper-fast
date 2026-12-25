@@ -8,14 +8,27 @@
 //   THE EXIT   sold when 2 whole slots passed without a buy (lands 3 slots after the last buy), at most 25 slots after the buy.
 //   MONEY      size x (1 - 1.25 %) buys, 1.25 % off the sale, `cost` SOL a round trip; plain = the others trade on as they did, cautious = our SOL
 //              takes the place of the first buys behind us. Failed tries are not in it.
+//   THE CURVE'S END (dip103, `ends`; live follows the same two numbers, ps101_sl1live.rs): this engine sells on the curve only. No try when the coin stands
+//              at START_MAX or more at the end of slot s-2; a coin we hold is sold as soon as its curve stands at SELL_AT (the sale lands a slot later).
+//              A curve that is full before the sale lands: NO SALE, all of the buy counts as lost (`stuck`).
+//              START_MAX from the tapes of 21 to 24 Dec: 967 coin-slots both models armed, 17 at 80 SOL or more. The largest rises within a hold (28 slots) of a
+//              coin that started under 80: 31 SOL (77 -> 108); 80 + 31 is still under the end at 115. Of all the tapes' coin-slots between 75 and 80 SOL 0.5 %
+//              saw 100 within 28 slots and 0.1 % the end; between 90 and 95 SOL 8.5 % and 0.6 %
 // =====================================================================================================================
 use crate::seller::{addf64, Tx, KC, NQ, QQ};
 
+/// the virtual SOL of a coin's curve (it starts at 30, it is full at 115): no pick at this or more; a coin we hold is sold at this or more; full
+pub const START_MAX: f64 = 80e9;
+pub const SELL_AT: u64 = 100_000_000_000;
+pub const FULL: f64 = 115e9;
+
 #[derive(Clone, Copy, Debug)]
-pub struct Ask { pub s: u32, pub g: u32, pub bag: f64, pub b_max: f64, pub v_ref: f64, pub drop: f64, pub size: f64, pub place: u32, pub cost: f64, pub fresh_only: bool }
+pub struct Ask { pub s: u32, pub g: u32, pub bag: f64, pub b_max: f64, pub v_ref: f64, pub drop: f64, pub size: f64, pub place: u32, pub cost: f64, pub fresh_only: bool, /// the rules of the curve's end (above)
+    pub ends: bool }
 /// one place's result
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Fill { pub v_in: f64, pub pnl: f64, pub cautious: f64, pub exit: u32 }
+pub struct Fill { pub v_in: f64, pub pnl: f64, pub cautious: f64, pub exit: u32, /// the curve was full before the sale: nothing came back
+    pub stuck: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Paper {
     /// the part of his bag (end of s-2) gone by the end of slot s-1 / of slot s; the price drop at the end of slot s
@@ -51,6 +64,7 @@ pub fn eval(a: &[Tx], q: &Ask, h4: &[[f64; NQ]; 3]) -> Paper {
     if pe > 0 { r.drop_end = 1.0 - (a[pe - 1].va / q.v_ref).powi(2); }
     let Some((dz, di, dfee, dv)) = d else { return r };
     r.trig = Some((di, dfee, 1.0 - (dv / q.v_ref).powi(2)));
+    if q.ends && q.v_ref >= START_MAX { return r; }
     // his bag at the place (he may have bought again)
     let bag_at = |e: usize| { let mut b = q.bag; for x in &a[lo..=e.min(a.len() - 1)] { if x.g == q.g && x.s >= q.s - 1 { b -= x.dt; } } b };
     let at = |sl: u32, iq: u32| -> Option<Fill> {
@@ -61,9 +75,9 @@ pub fn eval(a: &[Tx], q: &Ask, h4: &[[f64; NQ]; 3]) -> Paper {
             if a[e].ds > 0.0 { v += a[e].ds; } else if a[e].dt > 0.0 { v = KC / (KC / v + a[e].dt); }
         }
         if !ok(v, 1e-9) || (!q.fresh_only && bag_at(e) > q.b_max) { return None; }
-        let (p, x) = hold(a, e, v, sl, iq, q.size, false);
-        let (c, _) = hold(a, e, v, sl, iq, q.size, true);
-        Some(Fill { v_in: v, pnl: p - q.cost, cautious: c - q.cost, exit: x })
+        let (p, x, f) = hold(a, e, v, sl, iq, q.size, false, q.ends);
+        let (c, ..) = hold(a, e, v, sl, iq, q.size, true, q.ends);
+        Some(Fill { v_in: v, pnl: p - q.cost, cautious: c - q.cost, exit: x, stuck: f })
     };
     r.at = at(q.s, di + q.place);
     let cl = if dfee > 400_000 { 2 } else if dfee > 80_000 { 1 } else { 0 };
@@ -73,17 +87,67 @@ pub fn eval(a: &[Tx], q: &Ask, h4: &[[f64; NQ]; 3]) -> Paper {
     }
     r
 }
-/// buy `spend` lamports right behind trade e (state v), sold when 2 slots passed without a buy: (SOL made, the slot of the sale)
-fn hold(a: &[Tx], e: usize, v: f64, sl: u32, iq: u32, spend: f64, absorb: bool) -> (f64, u32) {
+/// buy `spend` lamports right behind trade e (state v), sold when 2 slots passed without a buy; `ends`: a slot behind the tx that brought the curve to SELL_AT,
+/// and never when it is full by then: (SOL made, the slot of the sale, full)
+#[allow(clippy::too_many_arguments)]
+fn hold(a: &[Tx], e: usize, v: f64, sl: u32, iq: u32, spend: f64, absorb: bool, ends: bool) -> (f64, u32, bool) {
     let xin = spend / 1.0125;
     let v1 = v + xin;
     let q = KC / v - KC / v1;
     let (mut cur, mut bud) = (v1, if absorb { xin } else { 0.0 });
     let mut xs = sl + 3;
+    let mut top = false;
+    if ends && cur >= SELL_AT as f64 { (top, xs) = (true, sl + 1); }
     for x in &a[(e + 1).min(a.len())..] {
         if (x.s, x.i) >= (xs, iq) { break; }
+        if ends && (x.va >= FULL || cur >= FULL) { return (-spend / 1e9, x.s, true); }
         if x.own { continue; }
-        if x.ds > 0.0 { let mut d = x.ds; if bud > 0.0 { let u = bud.min(d); bud -= u; d -= u; } cur += d; xs = (x.s + 3).min(sl + 25); } else if x.dt > 0.0 { cur = KC / (KC / cur + x.dt); }
+        if x.ds > 0.0 { let mut d = x.ds; if bud > 0.0 { let u = bud.min(d); bud -= u; d -= u; } cur += d; if !top { xs = (x.s + 3).min(sl + 25); } } else if x.dt > 0.0 { cur = KC / (KC / cur + x.dt); }
+        if ends && !top && x.va.max(cur) >= SELL_AT as f64 { top = true; xs = xs.min(x.s + 1); }
     }
-    (((cur - KC / (KC / cur + q)) * 0.9875 - spend) / 1e9, xs)
+    if ends && cur >= FULL { return (-spend / 1e9, xs, true); }
+    (((cur - KC / (KC / cur + q)) * 0.9875 - spend) / 1e9, xs, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const SOL: f64 = 1e9;
+    /// (slot, index, wallet, SOL in / tokens back as SOL out) after a coin that stands at `v`; wallet 7 is the holder
+    fn txs(mut v: f64, l: &[(u32, u32, u32, f64)]) -> Vec<Tx> {
+        let mut o = vec![Tx { s: 99, i: 1, g: 1, fee: 5_000, own: false, va: v, ds: 1.0, dt: -1.0 }];
+        for &(s, i, g, d) in l { let w = v; v += d; o.push(Tx { s, i, g, fee: 5_000, own: false, va: v, ds: d, dt: KC / v - KC / w }); }
+        o
+    }
+    const B: f64 = 6.0;
+    fn run(v: f64, ends: bool, l: &[(u32, u32, u32, f64)]) -> Paper {
+        // he sells all he has (6 SOL of the curve) in slot 102, index 5; our place: 5 + 40
+        let mut x = vec![(102, 5, 7, -B * SOL)]; x.extend(l.iter().map(|q| (q.0, q.1, q.2, q.3 * SOL)));
+        let a = txs(v, &x);
+        let bag = a[1].dt;
+        eval(&a, &Ask { s: 102, g: 7, bag, b_max: (bag * 0.501).floor(), v_ref: v, drop: 0.08, size: 0.25 * SOL, place: 40, cost: 0.0021, fresh_only: false, ends }, &[[0.0; NQ]; 3])
+    }
+    /// a coin at 80 SOL or more is no pick; one lamport under it is
+    #[test]
+    fn sl1_no_try_near_the_end_of_the_curve() {
+        let r = run(START_MAX, true, &[]); assert!(r.at.is_none() && r.f == 0.0 && r.trig.is_some());
+        assert!(run(START_MAX, false, &[]).at.is_some(), "the study's rule");
+        let r = run(START_MAX - 1.0, true, &[]); assert!(r.at.is_some());
+    }
+    /// a curve that comes to 100 SOL: the sale lands a slot behind that tx, though buys go on; one that is full before the sale: no sale, all lost
+    #[test]
+    fn sl1_the_curves_end_in_the_paper() {
+        // 79 -> 73 (his sale) -> 97 in 103, 101 in 104, a buy in every slot behind it
+        let up: Vec<_> = [(103, 50, 9, 24.0), (104, 50, 9, 4.0), (105, 60, 9, 1.0), (106, 50, 9, 1.0), (107, 50, 9, 1.0)].to_vec();
+        let (a, b) = (run(79.0 * SOL, true, &up).at.unwrap(), run(79.0 * SOL, false, &up).at.unwrap());
+        assert_eq!((a.exit, b.exit, a.stuck), (105, 110, false)); assert!(a.pnl > 0.05 && b.pnl > a.pnl, "{a:?} {b:?}");
+        // never at 100: its own exit, the same as without the rule
+        let low = [(103, 50, 9, 20.0), (105, 50, 9, 5.0)]; let (a, b) = (run(79.0 * SOL, true, &low).at, run(79.0 * SOL, false, &low).at); assert!(a == b && a.unwrap().exit == 108);
+        // full in slot 105 before our sale's place: 0.25 and the round trip's cost are gone. The rule of before booked a win there
+        let full = [(103, 50, 9, 24.0), (104, 50, 9, 4.0), (105, 3, 9, 14.1)]; let (a, b) = (run(79.0 * SOL, true, &full).at.unwrap(), run(79.0 * SOL, false, &full).at.unwrap());
+        assert!(a.stuck && (a.pnl + 0.2521).abs() < 1e-9 && (a.cautious + 0.2521).abs() < 1e-9 && b.pnl > 0.1, "{a:?} {b:?}");
+        // full in one tx: the same; full behind our sale: sold
+        assert!(run(79.0 * SOL, true, &[(103, 50, 9, 42.1)]).at.unwrap().stuck);
+        let r = run(79.0 * SOL, true, &[(103, 50, 9, 28.0), (104, 60, 9, 15.0)]).at.unwrap(); assert!(!r.stuck && r.exit == 104 && r.pnl > 0.1, "{r:?}");
+    }
 }

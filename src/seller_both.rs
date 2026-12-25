@@ -14,7 +14,7 @@
 // =====================================================================================================================
 use crate::seller::{Core, Named, Row};
 use crate::seller_n89::N89;
-use crate::seller_paper::{Ask, Paper};
+use crate::seller_paper::{Ask, Paper, START_MAX};
 use crate::tx::Pk;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
@@ -137,13 +137,13 @@ impl Both {
         let y = a.y.as_ref()?;
         let g = self.y.wallet(y.holder)?;
         let bag = a.real.map_or(y.bag, |r| r.1 as f64);
-        let q = Ask { s: a.slot, g, bag, b_max: (bag * k.b_share).floor(), v_ref: y.v, drop: k.drop, size: k.size * 1e9, place: k.place, cost: k.cost, fresh_only: false };
+        let q = Ask { s: a.slot, g, bag, b_max: (bag * k.b_share).floor(), v_ref: y.v, drop: k.drop, size: k.size * 1e9, place: k.place, cost: k.cost, fresh_only: false, ends: true };
         let chain = self.y.paper(&a.mint, &q)?;
-        let study = self.y.paper(&a.mint, &Ask { fresh_only: true, bag: y.bag, b_max: y.bag * 0.5, ..q })?;
+        let study = self.y.paper(&a.mint, &Ask { fresh_only: true, ends: false, bag: y.bag, b_max: y.bag * 0.5, ..q })?;
         let s = a.slot;
         let busy = |h: &FxHashMap<Pk, u32>| -> Option<&'static str> { if h.get(&a.mint).is_some_and(|x| *x >= s) { Some("held") } else if h.iter().filter(|x| *x.1 >= s).count() >= k.max_open { Some("max_open") } else { None } };
         let on = a.ya && (a.na || !k.both);
-        let out = if !on { Some("one_model") } else if a.late { Some("late") } else if y.broken { Some("broken") } else if self.real.is_some() && a.real.is_none_or(|r| r.1 == 0) { Some("no_balance") } else { busy(&self.held) };
+        let out = if !on { Some("one_model") } else if a.late { Some("late") } else if y.broken { Some("broken") } else if y.v >= START_MAX { Some("near_end") } else if self.real.is_some() && a.real.is_none_or(|r| r.1 == 0) { Some("no_balance") } else { busy(&self.held) };
         if on && busy(&self.held_s).is_none() {
             if let Some(f) = study.at { self.money.study_fills += 1; self.money.study_plain += f.pnl; self.money.study_cautious += f.cautious; self.held_s.insert(a.mint, f.exit); }
         }
@@ -188,7 +188,9 @@ mod tests {
         fn sale(&mut self, slot: u32, idx: u32, user: Pk, tok: f64) -> Row { let d = KC / (KC / self.v + tok) - self.v; self.row(slot, idx, user, d.round()) }
     }
     /// a coin born in slot 100, H holds 8 SOL of it from slot 103 on; he sells `part` of his bag in slot `at`
-    fn play(b: &mut Both, m: u8, part: f64, at: u32, real: Option<f64>) -> (Vec<Arm>, Vec<Would>) {
+    fn play(b: &mut Both, m: u8, part: f64, at: u32, real: Option<f64>) -> (Vec<Arm>, Vec<Would>) { play_v(b, m, part, at, real, 8e9) }
+    /// `his`: the SOL he bought for (how high the coin stands)
+    fn play_v(b: &mut Both, m: u8, part: f64, at: u32, real: Option<f64>, his: f64) -> (Vec<Arm>, Vec<Would>) {
         let mut c = Coin { m: w(m), v: 30e9 };
         let (mut arms, mut would, mut out, mut done) = (vec![], vec![], vec![], vec![]);
         let mut bag = 0.0;
@@ -196,7 +198,7 @@ mod tests {
             let mut r = Vec::new();
             if s == 100 { b.create(&c.m, s, &w(0xC0), false); r.push(c.row(s, 1, w(0xC0), 1e9)); }
             if s == 101 { r.push(c.row(s, 1, w(0xC1), 4e9)); r.push(c.row(s, 9, w(0xC2), 3e9)); }
-            if s == 103 { let t = KC / c.v; r.push(c.row(s, 4, H, 8e9)); bag = t - KC / c.v; if let Some(x) = real { b.real_note(s, &c.m, &H, Some((w(0xAA), (bag * x) as u64))); } }
+            if s == 103 { let t = KC / c.v; r.push(c.row(s, 4, H, his)); bag = t - KC / c.v; if let Some(x) = real { b.real_note(s, &c.m, &H, Some((w(0xAA), (bag * x) as u64))); } }
             if s == at { r.push(c.sale(s, 5, H, bag * part)); r.push(c.row(s, 90, w(0xC3), 5e9)); }
             if s > 103 && s < at && s % 3 == 0 { r.push(c.row(s, 7, w(0xD0 + (s % 5) as u8), 2e8)); }
             for x in &r { b.trade(x); }
@@ -226,6 +228,17 @@ mod tests {
         assert_eq!((m.fills, m.early, m.study_fills), (1, 0, 1));
         assert!(m.slots > 1 && (m.fees - m.slots as f64 * 8.0 * 10_500e-9).abs() < 1e-12 && (m.plain - f.pnl).abs() < 1e-12);
         assert_eq!(b.waiting(), b.waiting().min(26));
+    }
+    /// a coin at 80 SOL or more when it is picked: no try, so no fee and no fill in the paper money (the study's own line goes on)
+    #[test]
+    fn sl1_near_the_end_nothing_is_tried() {
+        for (his, near) in [(40e9, false), (43e9, true)] {
+            let mut b = both(Keys::default());
+            let (a, x) = play_v(&mut b, 0x74, 1.0, 112, None, his);
+            let v = a.iter().find(|q| q.slot == 112).unwrap().y.as_ref().unwrap().v; assert_eq!(v >= START_MAX, near, "{v}");
+            let q = x.iter().find(|w| w.arm.slot == 112).unwrap();
+            assert_eq!((q.out, q.fee == 0.0, q.chain.at.is_none(), b.money.fills, b.money.study_fills), if near { (Some("near_end"), true, true, 0, 1) } else { (None, false, false, 1, 1) }, "{q:?}");
+        }
     }
     #[test]
     fn sl1_an_early_sale_passes_the_check_on_chain_only() {

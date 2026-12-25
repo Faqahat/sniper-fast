@@ -588,6 +588,9 @@ pub struct Fp { pub tx: Option<crossbeam_channel::Sender<FpMsg>>, pub inline: Op
     pub gs: Arc<GateShared> }
 
 impl Fp {
+    /// (tests) what the probe's records send to it, without a worker
+    #[cfg(test)]
+    pub fn tap() -> (Fp, crossbeam_channel::Receiver<FpMsg>) { let (tx, rx) = crossbeam_channel::unbounded(); (Fp { tx: Some(tx), inline: None, st: Default::default(), thread: None, skip2: true, gs: Default::default() }, rx) }
     /// with the flag on: the bot list read now (refused when bad: the run does not start), the thread with the preload and the tap
     pub fn start(cfg: &Cfg, user: Pk, out: &crossbeam_channel::Sender<Out>, inline: bool) -> Result<Option<Fp>> {
         if !cfg.fpnb_log { return Ok(None); }

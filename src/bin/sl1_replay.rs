@@ -397,7 +397,7 @@ fn run(a: &[String]) -> anyhow::Result<()> {
                     let mk = t.keys[by[&m]];
                     let Some(g) = c.wallet(h) else { continue };
                     let Some((bag, v)) = c.bag(&mk, g) else { continue };
-                    asks.entry(s + 28).or_default().push((i, m, h, arbx::seller_paper::Ask { s: s + 2, g, bag, b_max: bag * 0.5, v_ref: v, drop: 0.08, size: 0.49e9, place: 40, cost: 0.0021, fresh_only: true }, mk));
+                    asks.entry(s + 28).or_default().push((i, m, h, arbx::seller_paper::Ask { s: s + 2, g, bag, b_max: bag * 0.5, v_ref: v, drop: 0.08, size: 0.49e9, place: 40, cost: 0.0021, fresh_only: true, ends: false }, mk));
                 }
                 for (i, _, _, mut q, mk) in asks.remove(&s).unwrap_or_default() {
                     for k in 0..2 {

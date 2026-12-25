@@ -85,7 +85,8 @@ impl XKeys {
     /// dip92 RECON's own defaults (`cap` = how long its live window stays with the sender behind its last ON slot)
     pub fn rec1() -> XKeys { XKeys { size: 490_000_000, rg_run: false, max_fills: 80, fee_cap: 600_000_000, loss_cap: 500_000_000, ..XKeys::defaults(3) } }
     /// dip102 SELLER's (set from its own "sl1_*" keys): one window, no gate of the others, its slot timer is only the last resort behind its own exit;
-    /// no exit by the clock on the wall (`exit_ms`: longer than its 25 slots)
+    /// `exit_ms` 60 s: never reached, it only keeps the RUN's own ms timer (T2 / RA: 125 ms) off a SELLER position. The clock on the wall that does sell it, when
+    /// the feed stands still, is the machinery's for 26 slots: 26 x 400 + 3,000 ms = 13.4 s (ps52_predl7.rs pd7_wall_ms; its 25 slots are 5.4 s)
     pub fn sl1() -> XKeys { XKeys { limit: 0.08, k: Some(8), max_windows: 1, cooldown: 0, exit_slots: Some(26), exit_ms: Some(60_000), rg_run: false, max_fills: 60, fee_cap: 300_000_000, loss_cap: 500_000_000, ..XKeys::defaults(1) } }
     pub fn put(&self, pre: &str, j: &mut serde_json::Value) {
         let k = |s: &str| format!("{pre}_{s}");

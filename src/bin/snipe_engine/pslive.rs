@@ -1905,6 +1905,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     if let Some(s) = x.shots.take_n(slot, now, |s| if act94 { sp94.look(&sh, w, s, now) } else { None }) { w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s }); }
                     continue;
                 }
+                // dip103: a SELLER window without its own part is never sent by the path below (it knows neither his balance nor the coin-slot)
+                if w.rearm && ps90_x::get(w.id).is_some_and(|x| x.arm as usize == ps90_x::SL1) { sh.f47.sl1.skip("sl1_no_part"); continue; }
                 if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
                 if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot { continue; }
                 // dip55: an MH1 window is silent until its first armed slot (its first try goes the moment the slot clock reaches it)
@@ -3889,7 +3891,7 @@ impl PsLive {
         // dip55: never an MH1 window's (thousands of Mayhem windows must not move the T2 / re-arm filters' history)
         // dip57: nor a BT window's
         // dip90: nor a state arm's window's (BOUNCER / SEER)
-        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" && v["kind"] != "rec1" { f.on_rec(&v); } }
+        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" && v["kind"] != "rec1" && v["kind"] != "sl1" { f.on_rec(&v); } }
         // dip45 (log-only): our arms and fills get the fleet flags (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.on_rec(&v); }
         // dip70 PAPER (the tests' PsLive only: no writer thread): its copy
@@ -5640,6 +5642,8 @@ impl PsLive {
     /// dip19 (fix 2): tokens in our account of `mint` and no position open on it (a fill the feed did not show, or one that landed
     /// after its position's last confirmed-0 read): ORPHAN. Logged, recorded, Telegram critical; a recovery position sells it now
     fn orphan(&mut self, mint: Pk, tokens: u64, ctx: u64, w: u64, from: &'static str) {
+        // dip103: found by the read before the account's close (no window named): SELLER's, when its window was the last to try on the coin
+        let w = if w == 0 && self.sl1.lv.run { self.sl1_lv_whose(&mint) } else { w };
         self.st.orphans += 1;
         self.st.unexpected += 1;
         let (launch, derived) = match self.launches.get(&mint).cloned() { Some(l) => (l, false), None => (snipe_build::launch_from_target(mint, mint), true) };
@@ -5677,6 +5681,8 @@ impl PsLive {
         self.ata_held(mint, ctx);
         if self.mh1_w(w) { self.mh1_pos_sync(); } else if self.bt_w(w) { self.bt_pos_sync(); } else if self.wf1l_w(w) { self.wf1l_pos_sync(); } else if self.pf1_w(w) { self.pf1_pos_sync(); } else { self.sh.pause_pos.store(true, Ordering::Relaxed); }
         self.tapes.entry(mint).or_insert_with(|| (VecDeque::new(), 0));
+        // dip103: SELLER's caps know a fill the feed did not show
+        if self.sl1.lv.run && !dust { self.sl1_lv_read(w); }
         let s = self.sh.slot.load(Ordering::Relaxed);
         self.exit(&mint, "orphan", s, f64::NAN, now_ns);
     }

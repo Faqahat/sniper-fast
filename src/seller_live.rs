@@ -69,11 +69,12 @@ impl Caps {
     }
     pub fn failed(&mut self, fee: u64) { self.fees += fee; }
     pub fn fill(&mut self, mint: &Pk, spend: u64) { self.fills += 1; self.open.push((*mint, spend)); }
-    /// a position's result; one this engine did not open changes nothing
+    /// a position's result: its money always counts. One nobody told us of (false) is a fill as well
     pub fn result(&mut self, mint: &Pk, pnl: i64) -> bool {
-        let Some(i) = self.open.iter().position(|x| x.0 == *mint) else { return false };
-        self.open.remove(i); self.realized += pnl;
-        true
+        let i = self.open.iter().position(|x| x.0 == *mint);
+        if let Some(i) = i { self.open.remove(i); } else { self.fills += 1; }
+        self.realized += pnl;
+        i.is_some()
     }
     /// money gone as far as we know (a position left open by an earlier engine: all of it)
     pub fn lost(&self) -> i64 { self.orphan as i64 - self.realized }
@@ -184,7 +185,8 @@ mod tests {
         assert_eq!((c.starts, c.fills, c.hit(&k)), (1, 0, None));
         for i in 0..58u8 { c.fill(&m(i), 250_000_000); assert!(c.result(&m(i), -1_000_000)); }
         c.failed(299_999_999); c.save(f).unwrap();
-        assert!(!c.result(&m(9), -5), "a result twice / of a position that is not ours");
+        // a position nobody told the caps of: a fill and its money
+        let mut u = c.clone(); assert!(!u.result(&m(77), -240_000_000)); assert_eq!((u.fills, u.realized, u.lost() - c.lost()), (c.fills + 1, c.realized - 240_000_000, 240_000_000));
         // the engine dies with nothing open: the next one goes on where it stood
         let mut d = Caps::start(f).unwrap();
         assert_eq!((d.starts, d.fills, d.fees, d.realized, d.orphan), (2, 58, 299_999_999, -58_000_000, 0));
@@ -195,7 +197,7 @@ mod tests {
         let mut e = Caps::start(f).unwrap();
         assert_eq!((e.fills, e.orphan, e.open.len(), e.lost()), (59, 250_000_000, 0, 308_000_000));
         assert!(!e.room(&k, 250_000_000), "one more could go over the loss cap"); assert!(e.room(&k, 100_000_000));
-        assert!(!e.result(&m(100), 40_000_000), "its result does not come back to this engine");
+        // (its result does not come back to this engine: no window of that name here)
         e.fill(&m(101), 100_000_000); assert_eq!(e.hit(&k).unwrap().0, "sl1_max_fills");
         e.fills = 5; e.result(&m(101), -192_000_000); assert_eq!(e.hit(&k).unwrap().0, "sl1_loss_cap");
         // a new run = a new journal = a new file

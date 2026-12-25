@@ -383,7 +383,7 @@ fn dip102_fill_quiet_exit_and_caps_over_a_restart() {
     let (w, pid) = fill(&mut c, &mut z, &mut t, 1004);
     let r = c.ev("presend_live_fill").pop().unwrap();
     assert_eq!((r["kind"].as_str(), r["sl1"]["slot"].as_u64().or(r["sl1"]["name"].as_str().map(|_| 1004)), c.p.pos[&t.mint].spend), (Some("sl1"), Some(1004), 250_000_000), "{r}");
-    assert_eq!(c.p.rx62_exit(pid), Some((26, 60_000)), "no ms timer");
+    assert_eq!((c.p.rx62_exit(pid), c.p.rx62_wall(pid)), (Some((26, 60_000)), Some(13_400)), "no ms timer; the wall clock behind a feed that stands still");
     let k = Caps::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
     assert_eq!((k.fills, k.open.len(), k.open[0].1), (1, 1, 250_000_000), "in the file at once");
     // the price triples, then falls by half: held (no take profit, no stop loss, not the exit on a dump either)
@@ -560,6 +560,152 @@ fn dip102_cap_and_yield() {
     assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), Some("sl1-yield"));
 }
 
+// ================================================================================================ dip103: what the independent review of 25 Dec found
+/// 1. AN OPEN WINDOW SIGNS WITH THE SIZE OF ITS OPENING. A change of size, limit, tries, CU price or a cap ends it, the next pick opens one with the new
+/// values; and what is worked out for an open window (the limit in tokens, the room under the loss cap) takes that window's own spend
+#[test]
+fn dip103_a_changed_size_never_moves_the_limit() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = live("chg", "");
+    let mut z = c.token(90, 1000, &[]);
+    let t = coin(&mut c, 1, 1000, 5.0, &[]);
+    let (mut s, on) = (1003u64, r#""sl1": "live""#);
+    for (j, spend) in [(r#", "sl1_size": 0.1"#, 100_000_000u64), (r#", "sl1_limit": 0.1"#, 250_000_000), (r#", "sl1_cu_price": 60000"#, 250_000_000), (r#", "sl1_max_fills": 10"#, 250_000_000), (r#", "sl1_fee_cap": 0.1"#, 250_000_000),
+        (r#", "sl1_loss_cap": 0.4"#, 250_000_000), (r#", "sl1_k": 7"#, 250_000_000)] {
+        key(&mut c, on);
+        give(&mut c, &mut z, s, vec![pick(&t, s + 1)]);
+        let w = *c.p.armed.get(&t.mint).unwrap_or_else(|| panic!("{j} {}", skip(&c, &t.mint))); let g = shots(&c, w);
+        key(&mut c, on); assert_eq!(c.p.armed.get(&t.mint), Some(&w), "the same keys again change nothing");
+        key(&mut c, &format!("{on}{j}"));
+        assert!(!c.p.armed.contains_key(&t.mint) && why(&c, w) == "keys" && g.shots.alive(s + 1) == Some("sl1_ended") && c.p.sl1.mode == M3::Live, "{j}: {}", why(&c, w));
+        // the next pick of the coin: another window, its size and its limit fit each other
+        give(&mut c, &mut z, s + 1, vec![pick(&t, s + 2)]);
+        let w2 = c.p.armed[&t.mint]; assert!(w2 != w);
+        let sent = c.p.sh.wins.lock().unwrap().iter().find(|q| q.id == w2).unwrap().spend;
+        let (min, ..) = pl::limit_min_out(t.v, t.t, spend, arbx::presend::fee_rate(95, 30), if j.contains("limit") { 0.1 } else { 0.08 }).unwrap();
+        assert!(sent == spend && shots(&c, w2).shots.last().unwrap().min_out.abs_diff(min) <= 2, "{j}");
+        c.clock(&mut z, s + 2, s + 4); assert!(!c.p.armed.contains_key(&t.mint)); s += 5;
+    }
+    // the second half alone: were the window still open beside another size, the coin-slot's limit and the room would go by what its tries spend
+    key(&mut c, on);
+    give(&mut c, &mut z, s, vec![pick(&t, s + 1)]);
+    let w = c.p.armed[&t.mint]; let min = shots(&c, w).shots.last().unwrap().min_out;
+    c.p.x90.arms[SL1].k.size = 100_000_000;
+    give(&mut c, &mut z, s + 1, vec![pick(&t, s + 2)]);
+    let q = shots(&c, w).shots.last().unwrap();
+    assert!(c.p.armed[&t.mint] == w && q.slot == s + 2 && q.min_out.abs_diff(min) <= 2, "0.25 is what it signs: {} {min}", q.min_out);
+    assert_eq!(c.last("sl1_slot", &t.mint)["size"].as_f64(), Some(0.25));
+    c.p.sl1.lv.caps.as_mut().unwrap().realized = -300_000_000; // 0.10 more would fit under 0.50, 0.25 does not
+    give(&mut c, &mut z, s + 2, vec![pick(&t, s + 3)]); assert_eq!(skip(&c, &t.mint), "caps");
+    let _ = std::fs::remove_file(caps_file("chg"));
+}
+/// 2. THE CURVE'S END: this engine cannot sell a coin whose curve is full. No try from 80 SOL on; a coin we hold is sold in the moment its curve stands at 100 SOL
+#[test]
+fn dip103_the_curves_end() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    assert!(SELL_AT == psrearm::RE_UNTRADE && START_MAX < SELL_AT as f64);
+    let mut c = live("end", r#""sl1_yield": "own""#);
+    let mut z = c.token(90, 1000, &[]);
+    let t = coin(&mut c, 1, 1000, 5.0, &[]);
+    for (v, w) in [(80e9, "near_end"), (99e9, "near_end"), (100e9, "untradeable")] { let mut p = pick(&t, 1004); p.v = v; give(&mut c, &mut z, 1003, vec![p]); assert_eq!((skip(&c, &t.mint).as_str(), c.p.armed.is_empty()), (w, true)); }
+    let mut p = pick(&t, 1004); p.v = 80e9 - 1.0; give(&mut c, &mut z, 1003, vec![p]); assert!(c.p.armed.contains_key(&t.mint));
+    let mut c = live("end2", r#""sl1_yield": "own""#);
+    let mut z = c.token(90, 1000, &[]);
+    let mut t = coin(&mut c, 1, 1000, 5.0, &[]);
+    fill(&mut c, &mut z, &mut t, 1004);
+    let e = t.buy(X, 99 * S + S / 2 - t.v); c.tx(1005, 3, vec![e], vec![]);
+    c.clock(&mut z, 1005, 1006); assert!(c.p.pos[&t.mint].exit.is_none(), "99.5 SOL: held");
+    // the same slot goes on: at once, not at the next slot
+    let e = t.buy(X, S / 2); c.tx(1006, 950, vec![e], vec![]);
+    let x = c.ev("presend_live_exit"); assert!(x.len() == 1 && x[0]["why"] == "sl1-curve-end" && c.cmds.iter().any(|x| matches!(x, Cmd::Sell { .. })), "{x:?}");
+    for f in ["end", "end2"] { let _ = std::fs::remove_file(caps_file(f)); }
+}
+/// 3. A FILL THE FEED DID NOT SHOW: a read of our token account (of the window; before the account's close, no window named) or a status read finds it. The
+/// caps have it at once, its result counts, and the feed's late copy is not a second fill
+#[test]
+fn dip103_a_fill_only_a_read_found() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const M: &str = r#""sl1_size": 0.25, "sl1_loss_cap": 0.35, "sl1_fee_cap": 0.1"#;
+    for how in ["window", "close", "status"] { for late in [false, true] {
+        let tag = format!("rd{how}{late}"); let mut c = live(&tag, M);
+        let mut z = c.token(90, 1000, &[]);
+        let mut t = coin(&mut c, 1, 1000, 5.0, &[]);
+        give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]);
+        let w = c.p.armed[&t.mint];
+        let sig = c.attempt(w, t.mint, 1003);
+        let caps = |c: &Ctx| { let k = c.p.sl1.lv.caps.as_ref().unwrap(); (k.fills, k.realized, k.open.iter().map(|x| x.1).collect::<Vec<_>>()) };
+        c.clock(&mut z, 1004, 1007); assert_eq!(caps(&c), (0, 0, vec![]), "the feed shows no fill");
+        let tok = pct(0.8);
+        match how {
+            "window" => c.p.on_msg(PsMsg::Read(t.mint, Why::Window(w), 1005, 1, crate::Tok::Amount(tok, 1007)), &|_| false),
+            "close" => { c.p.atas.insert(t.mint, Ata { st: AtaSt::Busy, not_before: None, min_slot: 1005, reads: 1, closes: 0 }); c.p.on_msg(PsMsg::Read(t.mint, Why::Close, 1005, 1, crate::Tok::Amount(tok, 1007)), &|_| false) }
+            _ => c.p.on_status43(ps43::StatusRes { req: ps43::StatusReq { sig, w, mint: t.mint, first_ns: arbx::fast::mono_ns(), min_out: tok }, st: Some((1004, true)), tokens: Some(tok), ms: 1.0 }),
+        }
+        c.drain();
+        assert_eq!((c.p.pos.get(&t.mint).map(|p| p.w), caps(&c)), (Some(w), (1, 0, vec![250_000_000])), "{how}: the caps have it at once");
+        assert_eq!(Caps::parse(&std::fs::read_to_string(caps_file(&tag)).unwrap()).unwrap().fills, 1, "in the file");
+        if late { let e = t.buy(USER, 240_000_000); c.tx_sig(1004, 9, sig, USER, vec![e], vec![]); c.drain(); assert_eq!(caps(&c), (1, 0, vec![250_000_000]), "{how}: the feed's copy is the same fill"); }
+        c.p.x90_rz(w).unwrap().send((w, -240_000_000)).unwrap(); c.p.sl1_tick(); c.drain();
+        assert_eq!(caps(&c), (1, -240_000_000, vec![]), "{how} {late}");
+        assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held, c.p.x90.arms[SL1].budget), (M3::Log, true, Some("sl1_loss_cap")), "0.24 lost of 0.35: no further 0.25 fits");
+        let _ = std::fs::remove_file(caps_file(&tag));
+    } }
+    // the feed's copy comes after the result: still the same fill
+    let mut c = live("rdl", ""); let mut z = c.token(90, 1000, &[]); let mut t = coin(&mut c, 1, 1000, 5.0, &[]);
+    give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]); let w = c.p.armed[&t.mint]; let sig = c.attempt(w, t.mint, 1003); c.clock(&mut z, 1004, 1007);
+    c.p.on_msg(PsMsg::Read(t.mint, Why::Window(w), 1005, 1, crate::Tok::Amount(pct(0.8), 1007)), &|_| false);
+    c.p.x90_rz(w).unwrap().send((w, -10_000_000)).unwrap(); c.p.sl1_tick();
+    let e = t.buy(USER, 240_000_000); c.tx_sig(1004, 9, sig, USER, vec![e], vec![]);
+    let k = c.p.sl1.lv.caps.clone().unwrap(); assert_eq!((k.fills, k.realized, k.open.len()), (1, -10_000_000, 0));
+    // a result nobody told the caps of: a fill and its money (no money of SELLER's stays outside its caps)
+    c.p.x90_rz(w).unwrap().send((w, -20_000_000)).unwrap(); c.p.sl1_tick();
+    let k = c.p.sl1.lv.caps.clone().unwrap(); assert_eq!((k.fills, k.realized), (2, -30_000_000));
+    // somebody else's tokens in our open account (dust) are no buy of ours; a coin another arm's window tried last is not SELLER's
+    let mut c = live("rdd", ""); let mut z = c.token(90, 1000, &[]); let t = coin(&mut c, 1, 1000, 5.0, &[]);
+    give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]); let w = c.p.armed[&t.mint];
+    assert_eq!(c.p.sl1_lv_whose(&t.mint), 0, "no try went out"); c.attempt(w, t.mint, 1003); assert_eq!((c.p.sl1_lv_whose(&t.mint), c.p.sl1_lv_whose(&z.mint)), (w, 0));
+    c.clock(&mut z, 1004, 1007);
+    c.p.on_msg(PsMsg::Read(t.mint, Why::Window(w), 1005, 1, crate::Tok::Amount(1000, 1007)), &|_| false);
+    assert_eq!((c.p.pos.len(), c.p.sl1.lv.caps.as_ref().unwrap().fills), (1, 0));
+    let mut t2 = coin(&mut c, 2, 1010, 5.0, &[(G, 3.0)]);
+    c.p.sh.pause_pos.store(false, Ordering::Relaxed); c.p.pos.clear();
+    give(&mut c, &mut z, 1013, vec![pick(&t2, 1014)]); let w2 = *c.p.armed.get(&t2.mint).unwrap_or_else(|| panic!("{}", skip(&c, &t2.mint))); c.attempt(w2, t2.mint, 1013); assert_eq!(c.p.sl1_lv_whose(&t2.mint), w2);
+    let e = t2.buy_tok(X, pct(6.0)); c.tx(1013, 905, vec![e], vec![]); assert!(c.p.armed[&t2.mint] != w2); assert_eq!(c.p.sl1_lv_whose(&t2.mint), 0, "T2's window came behind it");
+    for f in ["rdl", "rdd"] { let _ = std::fs::remove_file(caps_file(f)); }
+}
+/// 5. T2 / RA's history filter (FP-NOBOT's and SKIP-2's worker) never sees a window or a skip of a state arm; a T2 window it does
+#[test]
+fn dip103_the_history_filter_stays_the_others() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = live("hist", "");
+    let (f, rx) = pslog36::Fp::tap(); c.p.fp = Some(f);
+    let told = |rx: &crossbeam_channel::Receiver<pslog36::FpMsg>| rx.try_iter().filter(|m| matches!(m, pslog36::FpMsg::Skip(_) | pslog36::FpMsg::Disarm { .. } | pslog36::FpMsg::End { .. })).count();
+    let mut z = c.token(90, 1000, &[]);
+    let t = coin(&mut c, 1, 1000, 5.0, &[]); told(&rx);
+    give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]); let w = c.p.armed[&t.mint];
+    c.clock(&mut z, 1004, 1007); assert!(["lapsed", "expired"].contains(&why(&c, w).as_str()));
+    assert_eq!(told(&rx), 0, "SELLER's window came and went");
+    for k in KINDS { c.p.rec(serde_json::json!({"ev": "presend_live_disarm", "kind": k, "mint": b58(&t.mint), "w": 5, "filled": false, "why": "expired"})); c.p.rec(serde_json::json!({"ev": "presend_live_skip", "kind": k})); assert_eq!(told(&rx), 0, "{k}"); }
+    c.p.rec(serde_json::json!({"ev": "presend_live_disarm", "kind": "rearm", "mint": b58(&t.mint), "w": 5, "filled": false, "why": "expired"})); assert_eq!(told(&rx), 2);
+    let _ = std::fs::remove_file(caps_file("hist"));
+}
+/// 6. A PAUSE, the run's stop, the breaker: an open window gets no further coin-slot (a new one does not open: x90_gate)
+#[test]
+fn dip103_a_pause_stops_the_open_window_too() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = live("pause", "");
+    let mut z = c.token(90, 1000, &[]);
+    let t = coin(&mut c, 1, 1000, 5.0, &[]);
+    give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]);
+    let w = c.p.armed[&t.mint];
+    let pause = |c: &mut Ctx, on: &str| { c.p.ctl47_apply(&super::super::psctl47::ctl47_parse(format!(r#"{{"pause_now": "{on}"}}"#).as_bytes()).unwrap(), "test"); c.drain(); };
+    pause(&mut c, "on"); assert!(c.p.paused47_peek());
+    give(&mut c, &mut z, 1004, vec![pick(&t, 1005)]);
+    assert_eq!((skip(&c, &t.mint).as_str(), shots(&c, w).shots.last().unwrap().slot, c.p.wins[&w].en_slot), ("pause_window", 1004, 1004));
+    pause(&mut c, "off");
+    give(&mut c, &mut z, 1004, vec![pick(&t, 1005)]); assert_eq!((c.p.wins[&w].en_slot, shots(&c, w).shots.last().unwrap().slot), (1005, 1005));
+    let _ = std::fs::remove_file(caps_file("pause"));
+}
 fn meta(k: Pk) -> build::Meta { build::Meta { key: k, signer: false, writable: false } }
 /// nothing leaves without the check on his balance: the built instructions are compared with the guard this coin-slot must carry
 #[test]
@@ -689,6 +835,10 @@ async fn dip102_sender_thread() {
     let z5 = t94::at(Z, 5, 0);
     assert!(x.shots.put(shot(z5, 1, 3))); sh.slot.store(z5 - 1, Ordering::Relaxed); t.run(60);
     assert!(t.in_slot(id, z5 - 1).is_empty() && sh.f47.sl1.skips.lock().unwrap().get("skip_client").copied() == Some(8), "{:?}", sh.f47.sl1.skips.lock().unwrap());
+    // dip103: A SELLER WINDOW WITHOUT ITS PART (it never should be): not one transaction, also not by the path all other windows take
+    let bare = 10_200_020u64; let q = t.win(bare, ID, z5 + 40, true); t.push(q);
+    t.run(80); assert!(t.tries(bare).is_empty() && sh.f47.sl1.skips.lock().unwrap().get("sl1_no_part").is_some_and(|n| *n > 0), "{:?}", t.tries(bare).first());
+    sh.wins.lock().unwrap().retain(|q| q.id != bare); x90::del(bare);
     // THE WINDOW ENDS while tries are due: nothing more; and never a try of it by the shared path
     assert!(x.shots.put(shot(z5 - 50, 1, 20))); sh.slot.store(z5 - 51, Ordering::Relaxed);
     while t.in_slot(id, z5 - 51).len() < 2 { t.run(1); }

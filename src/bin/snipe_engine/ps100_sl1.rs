@@ -364,7 +364,7 @@ impl Ker {
     }
     fn would_json(&self, w: &Would) -> serde_json::Value {
         let q = |p: &sp::Paper| serde_json::json!({"f": r4(p.f), "plain": r9(p.pnl), "cautious": r9(p.cautious), "sold": r4(p.sold), "sold1": r4(p.sold1), "drop": r4(p.drop_end), "trig": p.trig.map(|t| (t.0, t.1, r4(t.2))),
-            "at": p.at.map(|f| serde_json::json!({"vsol": f.v_in, "plain": r9(f.pnl), "cautious": r9(f.cautious), "exit": f.exit}))});
+            "at": p.at.map(|f| { let mut j = serde_json::json!({"vsol": f.v_in, "plain": r9(f.pnl), "cautious": r9(f.cautious), "exit": f.exit}); if f.stuck { j["stuck"] = true.into(); } j })});
         let m = &self.b.as_ref().unwrap().money;
         serde_json::json!({"ev": "sl1_would_fill", "slot": w.arm.slot, "mint": b58(&w.arm.mint), "holder": w.arm.y.as_ref().map(|y| b58(&y.holder_pk)), "agree": w.arm.agree(), "same": w.arm.same(), "early": w.chain.early, "size": w.size, "b": w.b_max,
             "study": q(&w.study), "chain": q(&w.chain), "counted": w.out.is_none(), "why_not": w.out, "fee": r9(w.fee), "plain": r9(w.plain), "cautious": r9(w.cautious), "net": {"plain": r4(m.plain - m.fees), "cautious": r4(m.cautious - m.fees), "fills": m.fills}})

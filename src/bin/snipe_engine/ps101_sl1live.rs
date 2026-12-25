@@ -22,11 +22,16 @@
 // LANES    the run's routes, or the send plan's (arm "sl1"); only with room above the reserve in the lane's and the global bucket: never the token T2 /
 //          RA / BOTH would take next. One try is built a pass, after every other arm's
 // THE EXIT sold when sl1_quiet (2) whole slots passed without a buy of somebody else behind ours, sl1_cap (25) slots after our buy at the latest. No take
-//          profit, no stop loss, no ms timer. Sent through the engine's own sell (`exit`): the sell path is not touched.
+//          profit, no stop loss, no ms timer; 13.4 s on the clock when the feed stands still. Sent through the engine's own sell (`exit`): the sell path is not touched.
 //          "sl1_yield": "ra" (the default): also sold as soon as RA waits for the coin or BOTH asks for it
+//          THE CURVE'S END (a coin on PumpSwap cannot be sold by this engine): sold at once when its curve stands at 100 SOL or more; no try for a coin at 80 SOL
+//          or more at the end of s-2 (skip "near_end"). The paper keeps the same two rules (src/seller_paper.rs)
+// KEYS     a change of size, limit, tries, hold, CU price or a cap while a window is open ends that window ("keys"); what is worked out for an open window
+//          (the limit, the room under the loss cap) takes the spend its tries are signed with
+// A PAUSE  (the run's stop, the pause window, the breaker): no new window and no further coin-slot for an open one
 // THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached, or no room for a further
 //          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held. They are kept in
-//          <journal>.sl1caps: a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+//          <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
 // RECORDS  presend_live_arm (kind "sl1"), sl1_slot (each coin-slot given to the sender), sl1_skip, presend_attempt / _fill / _exit / _realized of kind
 //          "sl1", sl1_budget, sl1_live_status each minute; run_end dip100_seller.live
 // =====================================================================================================================
@@ -36,6 +41,7 @@ use super::ps90_x::{self as x90, XKeys, SL1};
 use super::*;
 use arbx::feeds::clock::now_ns;
 use arbx::seller_live::{CapKeys, Caps, Quiet, Shot, Shots};
+use arbx::seller_paper::{SELL_AT, START_MAX};
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::RwLock;
@@ -256,7 +262,8 @@ pub struct Lv {
     last: Option<(Pk, u64)>, /// position -> its coin, its exit
     q: BTreeMap<u64, (Pk, Quiet)>, /// a coin BOTH asked for while we hold it
     wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, /// MONEY's keys the control file does not say
-    pub unset: Vec<&'static str>,
+    pub unset: Vec<&'static str>, /// windows whose fill a read found: the caps have it, the feed's copy of it is not a second one
+    read: VecDeque<u64>,
 }
 
 impl PsLive {
@@ -306,16 +313,19 @@ impl PsLive {
     pub(super) fn sl1_lv_sync(&mut self) {
         let live = self.sl1.mode == M3::Live;
         let (k, l) = (self.sl1.k.b, self.sl1.k.l);
+        let cu = self.sh.f47.sl1.cu_price.swap(l.cu_price, Ordering::Relaxed);
         let x = &mut self.x90.arms[SL1];
-        x.k = XKeys { size: (k.size * 1e9).round() as u64, limit: k.drop, k: Some(k.tries as u64), exit_slots: Some(l.cap + 1), max_fills: l.fills, fee_cap: l.fees, loss_cap: l.loss, ..XKeys::sl1() };
+        let new = XKeys { size: (k.size * 1e9).round() as u64, limit: k.drop, k: Some(k.tries as u64), exit_slots: Some(l.cap + 1), max_fills: l.fills, fee_cap: l.fees, loss_cap: l.loss, ..XKeys::sl1() };
+        // an open window signs with the size and the price of its opening: a change of any of them ends it, the next pick opens one with the new ones
+        let changed = x.k != new || cu != l.cu_price;
+        x.k = new;
         x.mode = self.sl1.mode;
         if live { x.budget = None; }
-        self.sh.f47.sl1.cu_price.store(l.cu_price, Ordering::Relaxed);
         let was = std::mem::replace(&mut self.sl1.lv.on, live);
         if live { self.sl1.lv.run = true; }
         self.sl1.sh.want.store(live, Ordering::Release);
         if live && !was { self.sl1_lv_writer(); }
-        if was && !live { self.x90_end_live(SL1, "mode"); }
+        if was && !live { self.x90_end_live(SL1, "mode"); } else if was && changed { self.x90_end_live(SL1, "keys"); }
     }
     /// the truth about the mode, for the minute status and the monitor: live / log / a live that is held or refused, and why
     pub(super) fn sl1_lv_say(&self) {
@@ -350,12 +360,26 @@ impl PsLive {
     }
     pub(super) fn sl1_lv_failed(&mut self, fee: u64) { if let Some(c) = self.sl1.lv.caps.as_mut() { c.failed(fee); self.sl1_lv_save(); } }
     pub(super) fn sl1_lv_fill(&mut self, w: u64) {
+        // (the feed shows a fill a read had found: counted already)
+        if let Some(i) = self.sl1.lv.read.iter().position(|x| *x == w) { self.sl1.lv.read.remove(i); return; }
         let Some((m, s)) = self.x90.arms[SL1].live.get(&w).map(|l| (l.mint, l.spend)) else { return };
         if let Some(c) = self.sl1.lv.caps.as_mut() { c.fill(&m, s); self.sl1_lv_save(); }
     }
+    /// a fill of window `w` the feed did not show: a status read or a read of our token account found it (pslive.rs orphan, ps43.rs open_status43)
+    pub(super) fn sl1_lv_read(&mut self, w: u64) {
+        if self.x90_arm_of(w) != Some(SL1) { return; }
+        self.sl1_lv_fill(w);
+        if self.sl1.lv.read.len() >= 64 { self.sl1.lv.read.pop_front(); }
+        self.sl1.lv.read.push_back(w);
+    }
+    /// tokens on a coin with no window named: SELLER's window on it, when that one sent tries and no other window came behind it (0: not ours)
+    pub(super) fn sl1_lv_whose(&self, m: &Pk) -> u64 {
+        let w = self.x90.arms[SL1].live.iter().filter(|(_, l)| l.mint == *m && l.sent > 0).map(|x| *x.0).max().unwrap_or(0);
+        if self.wins.values().any(|x| x.mint == *m && x.id > w) { 0 } else { w }
+    }
     pub(super) fn sl1_lv_result(&mut self, w: u64, pnl: i64) {
         let Some(m) = self.x90.arms[SL1].live.get(&w).map(|l| l.mint) else { return };
-        if self.sl1.lv.caps.as_mut().is_some_and(|c| c.result(&m, pnl)) { self.sl1_lv_save(); }
+        if let Some(c) = self.sl1.lv.caps.as_mut() { c.result(&m, pnl); self.sl1_lv_save(); }
     }
     /// a cap reached, no further buy that fits under the loss cap (asked once no position is open), or the caps cannot be written: back to log, held
     pub(super) fn sl1_lv_caps(&mut self) {
@@ -395,7 +419,11 @@ impl PsLive {
         if self.sl1.lv.win.as_ref().is_some_and(|w| w.mint != p.mint) { return no("other_coin"); }
         if !self.sl1.lv.q.is_empty() || self.sh.pause_pos.load(Ordering::Relaxed) || !self.pos.is_empty() { return no("position_open"); }
         if self.sl1.lv.last.is_some_and(|(m, d)| m != p.mint && d + 1 >= p.slot) { return no("other_coin_in_flight"); }
-        if !self.sl1.lv.caps.as_ref().is_some_and(|c| c.room(&l.caps(), x.size)) { return no("caps"); }
+        // the open window's own spend (its tries are signed with it), else the size a new one opens with
+        let spend = match self.sl1.lv.win.as_ref().map(|w| w.id) { None => x.size, Some(id) => match self.x90.arms[SL1].live.get(&id) { Some(l) if l.ended.is_none() => l.spend, _ => return no("window_over") } };
+        if !self.sl1.lv.caps.as_ref().is_some_and(|c| c.room(&l.caps(), spend)) { return no("caps"); }
+        // an open window gets no further coin-slot where a new one would not open (x90_gate asks the same three for that one)
+        if self.sl1.lv.win.is_some() { if self.rearm_halted() { return no("stopped"); } if self.paused47_peek() { return no("pause_window"); } if breaker_paused(&self.sh) { return no("breaker"); } }
         // ---- T2 / RA / BOTH first
         if !l.ra_try && self.sl1_lv_ra(&p.mint, p.slot) { return no("ra_looks"); }
         // ---- his balance: known then and now, in one account, not sold yet
@@ -406,8 +434,10 @@ impl PsLive {
         // ---- the fixed limit: from the price at the end of s-2, on this coin's curve
         let Some(c) = self.sl1.lv.cur.get(&p.mint).copied() else { return no("no_curve") };
         if !(p.v > 0.0) || p.v >= psrearm::RE_UNTRADE as f64 { return no("untradeable"); }
+        // the curve could be full before our sale: this engine cannot sell the coin then (the paper's rule too: src/seller_paper.rs)
+        if p.v >= START_MAX { return no("near_end"); }
         let vt = (c.v as f64 * c.t as f64 / p.v) as u64;
-        let Some((min_out, lim, lim_v)) = pl::limit_min_out(p.v as u64, vt, x.size, c.fr, k.drop) else { return no("untradeable") };
+        let Some((min_out, lim, lim_v)) = pl::limit_min_out(p.v as u64, vt, spend, c.fr, k.drop) else { return no("untradeable") };
         let shot = Shot { slot: p.slot, min_out, acct: p.acct, b, lim, t0, gap, n: k.tries, sent: 0, stop: None };
         let j = serde_json::json!({"slot": p.slot, "holder": b58(&p.holder), "acct": b58(&p.acct), "real": p.bal, "b": b, "ev": [p.ev.0, p.ev.1], "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k.tries, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
             "ms_left": t0 as f64 / 1e6 - arbx::fast::mono_ns() as f64 / 1e6});
@@ -433,7 +463,7 @@ impl PsLive {
             id
         };
         let mut r = j;
-        r["ev"] = "sl1_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into(); r["size"] = (x.size as f64 / 1e9).into();
+        r["ev"] = "sl1_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into(); r["size"] = (spend as f64 / 1e9).into();
         self.rec(r);
         self.sl1.lv.n.slots += 1;
         Ok(())
@@ -499,8 +529,9 @@ impl PsLive {
         let next = slot > self.sl1.lv.clock;
         self.sl1.lv.clock = self.sl1.lv.clock.max(slot);
         let y = self.sl1.k.l.yield_ra;
-        if !next && !y { return; }
         let due: Vec<(Pk, &'static str)> = self.sl1.lv.q.values().filter_map(|(m, x)| {
+            // (asked on every tx: a full curve cannot be sold on)
+            if self.sl1.lv.cur.get(m).is_some_and(|c| c.v >= SELL_AT) { return Some((*m, "sl1-curve-end")); }
             let ra = y && (self.sl1.lv.wanted == Some(*m) || self.rm.as_ref().is_some_and(|r| r.defer.iter().any(|d| d.mint == *m)));
             if ra { Some((*m, "sl1-yield")) } else if next { x.due(slot).map(|w| (*m, w)) } else { None }
         }).collect();
