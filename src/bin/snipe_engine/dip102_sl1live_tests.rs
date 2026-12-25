@@ -31,18 +31,20 @@ const FLAGS: [&str; 7] = ["--presend-live-rearm", "on", "--presend-live-rearm-si
 
 fn parse(j: &str) -> std::result::Result<Ctl, String> { ctl_parse(j.as_bytes(), &Keys::default(), S) }
 fn caps_file(tag: &str) -> String { std::env::temp_dir().join(format!("dip102_{}_{tag}.sl1caps", std::process::id())).display().to_string() }
-/// an engine that may go live: the test's word for the release, CROWDEXIT checked, its own caps file
+/// an engine that may go live: CROWDEXIT checked, its own caps file (the tests have no word of their own: the release's rule is the one that runs)
 fn ctx(tag: &str) -> Ctx {
     let mut c = Ctx::new(&format!("d102{tag}"), &FLAGS);
     c.p.d43_start();
     c.p.cx68.live = ps68_cx::LiveSt::Live;
-    c.p.sl1.lv.t_live = true;
     let f = caps_file(tag);
     let _ = std::fs::remove_file(&f);
     c.p.sl1.lv.caps_path = Some(f);
     c
 }
-fn key(c: &mut Ctx, j: &str) { let k = c.p.sl1.k.clone(); c.p.sl1_apply(ctl_parse(format!("{{{j}}}").as_bytes(), &k, S), "t"); c.drain(); }
+/// the keys as a control file of the first live says them: the three of MONEY always there (dip102's values where the test names none)
+fn key(c: &mut Ctx, j: &str) { let m: String = [("sl1_size", "0.25"), ("sl1_loss_cap", "0.5"), ("sl1_fee_cap", "0.3")].iter().filter(|(k, _)| !j.contains(k)).map(|(k, v)| format!(", \"{k}\": {v}")).collect(); raw(c, &format!("{j}{m}")) }
+/// the keys exactly as written
+fn raw(c: &mut Ctx, j: &str) { let k = c.p.sl1.k.clone(); c.p.sl1_apply(ctl_parse(format!("{{{j}}}").as_bytes(), &k, S), "t"); c.drain(); }
 fn live(tag: &str, more: &str) -> Ctx {
     let mut c = ctx(tag);
     let m = if more.is_empty() { String::new() } else { format!(", {more}") };
@@ -112,19 +114,47 @@ fn dip102_keys() {
     assert!(KEYS.iter().chain([&KEY_ONE]).all(|k| !LKEYS.contains(k)));
 }
 
-/// "live" in a run that sends is refused, whatever else is there: nothing of the sending part runs, no file is touched
+/// "live" in a run that sends whose control file does not say its money: refused aloud, once; nothing of the sending part runs, no file is touched
 #[test]
-fn dip102_live_is_refused_in_a_run_that_sends() {
+fn dip103_no_defaults_for_money() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    assert!(!RELEASED, "the owner's word, not this build's");
-    let mut c = ctx("ref"); c.p.sl1.lv.t_live = false;
-    for j in [r#""sl1": "live""#, r#""sl1": "log""#, r#""sl1": "live""#, r#""sl1": "live", "sl1_k": 9"#] { key(&mut c, j); }
-    let no: Vec<_> = c.ev("presend_live_ledger_mode").into_iter().filter(|r| r["ok"] == false).collect();
-    assert_eq!((no.len(), no[0]["key"].as_str(), no[0]["kept"].as_str(), no[0]["err"].as_str().unwrap().contains("not released")), (2, Some("sl1"), Some("log"), true), "{no:?}");
-    assert!(c.p.sl1.mode == M3::Log && !c.p.sl1.lv.on && !c.p.sl1.lv.run && !c.p.sl1.sh.want.load(Ordering::Relaxed) && c.p.x90.arms[SL1].mode == M3::Off && c.p.sl1.lv.caps.is_none() && !std::path::Path::new(&caps_file("ref")).exists());
+    assert!(RELEASED, "the owner's word of 25 Dec for this build");
+    assert!(!Ctx::new("d103cfg", &FLAGS).p.cfg.dry, "every test here is a run that sends");
+    let err = |c: &Ctx| c.ev("presend_live_ledger_mode").into_iter().rev().find(|r| r["ok"] == false).map(|r| r["err"].as_str().unwrap().to_string()).unwrap_or_default();
+    let mut c = ctx("ref");
+    raw(&mut c, r#""sl1": "log""#);
+    const M: [&str; 3] = [r#""sl1_size": 0.15"#, r#""sl1_loss_cap": 0.2"#, r#""sl1_fee_cap": 0.1"#];
+    const K: [&str; 3] = MONEY;
+    // each of them missing, alone and together; null, a word, zero, and more than the first test's caps are no money said either
+    for m in 0..7usize {
+        let j: Vec<&str> = std::iter::once(r#""sl1": "live""#).chain((0..3).filter(|i| m >> i & 1 == 1).map(|i| M[i])).collect();
+        raw(&mut c, r#""sl1": "log""#); raw(&mut c, &j.join(", "));
+        let e = err(&c); assert!(c.p.sl1.mode == M3::Log && !c.p.sl1.lv.held && e.contains("written in the control file"), "{e}");
+        for i in 0..3 { assert_eq!(e.contains(K[i]), m >> i & 1 == 0, "{e}"); }
+    }
+    for bad in [r#""sl1_size": null"#, r#""sl1_size": "0.15""#, r#""sl1_size": 0"#, r#""sl1_size": 1.5"#, r#""sl1_loss_cap": 0"#, r#""sl1_loss_cap": 0.501"#, r#""sl1_loss_cap": null"#, r#""sl1_fee_cap": 0.301"#, r#""sl1_fee_cap": true"#] {
+        let j: Vec<&str> = std::iter::once(r#""sl1": "live""#).chain((0..3).map(|i| if bad.contains(K[i]) { bad } else { M[i] })).collect();
+        raw(&mut c, r#""sl1": "log""#); raw(&mut c, &j.join(", "));
+        assert!(c.p.sl1.mode == M3::Log && c.p.sl1.lv.unset.len() == 1 && bad.contains(c.p.sl1.lv.unset[0]) && c.p.sl1.lv.said.as_ref().unwrap().contains("written in the control file"), "{bad}: {:?}", c.p.sl1.lv.said);
+    }
+    assert!(!c.p.sl1.lv.on && !c.p.sl1.lv.run && !c.p.sl1.sh.want.load(Ordering::Relaxed) && c.p.x90.arms[SL1].mode == M3::Off && c.p.sl1.lv.caps.is_none() && !std::path::Path::new(&caps_file("ref")).exists());
     let mut z = c.token(90, 1000, &[]); let t = coin(&mut c, 1, 1000, 5.0, &[]);
     give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]);
     assert!(c.p.armed.is_empty() && !c.p.x90.any && c.ev("sl1_skip").is_empty());
+    // the same refusal twice is said once
+    raw(&mut c, r#""sl1": "live""#); let n = c.recs.len(); raw(&mut c, r#""sl1": "live""#); assert_eq!(c.recs.len(), n);
+    // all three: it goes, with what the file says and nothing else
+    let all = format!(r#""sl1": "live", {}"#, M.join(", "));
+    raw(&mut c, &all);
+    let x = &c.p.x90.arms[SL1]; assert_eq!((c.p.sl1.mode, x.mode, x.k.size, x.k.loss_cap, x.k.fee_cap, x.k.max_fills), (M3::Live, M3::Live, 150_000_000, 200_000_000, 100_000_000, 60));
+    assert!(c.lines.iter().any(|l| l.contains("SELLER LIVE: 0.150 SOL") && l.contains("caps 60 fills / 0.100 SOL fees / 0.200 SOL loss")), "{:?}", c.lines.last());
+    // one of them taken out, or spoiled, while it is live: back to log at once, its window ends, no buy at a default
+    for spoil in [r#""sl1": "live", "sl1_size": 0.15, "sl1_fee_cap": 0.1"#, r#""sl1": "live", "sl1_size": 0.15, "sl1_loss_cap": 9, "sl1_fee_cap": 0.1"#] {
+        raw(&mut c, &all); assert!(c.p.sl1.mode == M3::Live);
+        raw(&mut c, spoil);
+        assert!(c.p.sl1.mode == M3::Log && !c.p.sl1.lv.on && c.p.x90.arms[SL1].mode == M3::Log && !c.p.sl1.sh.want.load(Ordering::Relaxed) && err(&c).contains("sl1_loss_cap"), "{spoil}");
+    }
+    let _ = std::fs::remove_file(caps_file("ref"));
 }
 /// what else a live needs; a live at the first read is held; the same refusal is said once
 #[test]
@@ -141,9 +171,24 @@ fn dip102_live_needs_and_the_hold() {
     c.p.cx68.live = ps68_cx::LiveSt::Live; key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Live);
     assert!(c.lines.iter().any(|l| l.contains("SELLER LIVE: 0.250 SOL") && l.contains("caps 60 fills / 0.300 SOL fees / 0.500 SOL loss")), "{:?}", c.lines.last());
     key(&mut c, r#""sl1": "log""#); assert!(!c.p.sl1.lv.on && !c.p.sl1.sh.want.load(Ordering::Relaxed) && c.p.x90.arms[SL1].mode == M3::Log);
+    // the hold is the file's own "log", nothing else: not a word that is no mode, not a first refusal for another reason, not "off"
+    for (tag, first, then) in [("h1", "live", "lve"), ("h2", "lve", "live"), ("h3", "off", "live"), ("h4", "live", "off")] {
+        let mut c = ctx(tag);
+        for m in [first, then, "live", "live"] { key(&mut c, &format!(r#""sl1": "{m}""#)); assert!(c.p.sl1.mode != M3::Live, "{first} {then} {m}"); }
+        assert!(c.p.sl1.lv.held, "{first} {then}");
+        key(&mut c, r#""sl1": "log""#); key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Live, "{first} {then}");
+        // while it is live such a word changes nothing
+        key(&mut c, r#""sl1": "lve""#); assert!(c.p.sl1.mode == M3::Live && c.p.sl1.lv.on);
+        let _ = std::fs::remove_file(caps_file(tag));
+    }
+    let mut c = ctx("h5"); c.p.cx68.live = ps68_cx::LiveSt::No;
+    key(&mut c, r#""sl1": "live""#); assert!(c.p.sl1.mode == M3::Log && err(&c).contains("CROWDEXIT"));
+    c.p.cx68.live = ps68_cx::LiveSt::Live;
+    key(&mut c, r#""sl1": "live", "sl1_k": 7"#); assert!(c.p.sl1.mode == M3::Log && err(&c).contains("HELD"), "CROWDEXIT came later: the first read's hold is still there");
+    let _ = std::fs::remove_file(caps_file("h5"));
     // without the holders' real balances / the re-arm path
     for (tag, fl, w) in [("nb", vec!["--presend-live-rearm", "on", "--presend-live-rearm-size-sol", "0.3"], "tbal"), ("nr", vec!["--presend-live-tbal", "on", "--presend-live-fam-log"], "rearm")] {
-        let mut c = Ctx::new(&format!("d102{tag}"), &fl); c.p.d43_start(); c.p.cx68.live = ps68_cx::LiveSt::Live; c.p.sl1.lv.t_live = true;
+        let mut c = Ctx::new(&format!("d102{tag}"), &fl); c.p.d43_start(); c.p.cx68.live = ps68_cx::LiveSt::Live;
         key(&mut c, r#""sl1": "log""#); key(&mut c, r#""sl1": "live""#);
         assert!(c.p.sl1.mode == M3::Log && err(&c).contains(w), "{}", err(&c));
     }
@@ -384,6 +429,45 @@ fn dip102_fill_quiet_exit_and_caps_over_a_restart() {
     // a caps file that cannot be written any more: back to log
     c.p.sl1.lv.caps_path = Some("/nonexistent/x.sl1caps".into()); c.p.sl1_lv_failed(5); c.p.sl1_tick(); c.drain();
     assert_eq!((c.p.sl1.mode, c.p.x90.arms[SL1].budget), (M3::Log, Some("sl1_caps_file")));
+    let _ = std::fs::remove_file(f);
+}
+/// THE ENGINE DIES WITH A SELLER POSITION OPEN and starts again in the same run: the control file still says "live": held at log. After log -> live the lost
+/// position counts as fully lost: a buy that still fits may go, one that does not is refused, and the counts go on
+#[test]
+fn dip103_a_restart_with_a_position_open() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let f = caps_file("rs1");
+    let mut c = live("rs1", r#""sl1_size": 0.15, "sl1_loss_cap": 0.35, "sl1_fee_cap": 0.1"#);
+    let mut z = c.token(90, 1000, &[]);
+    let mut t = coin(&mut c, 1, 1000, 5.0, &[]);
+    let (w, _) = fill(&mut c, &mut z, &mut t, 1004);
+    assert!(c.p.x90_failed(w, 10_500) && c.p.pos.len() == 1);
+    // ---- dead here, the position open: what the file on disk says is all the next engine has
+    let k = Caps::parse(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    assert_eq!((k.starts, k.fills, k.fees, k.realized, k.open.len(), k.open[0].1), (1, 1, 10_500, 0, 1, 150_000_000));
+    drop(c);
+    let on = r#""sl1": "live", "sl1_size": 0.15, "sl1_loss_cap": 0.35, "sl1_fee_cap": 0.1"#;
+    let again = |tag: &str| { let mut c = ctx(tag); c.p.sl1.lv.caps_path = Some(f.clone()); c };
+    let mut c = again("rs2");
+    raw(&mut c, on);
+    assert!(c.p.sl1.mode == M3::Log && c.p.sl1.lv.held && !c.p.sl1.lv.on, "the file still says live: held");
+    raw(&mut c, on); assert_eq!(c.p.sl1.mode, M3::Log);
+    raw(&mut c, r#""sl1": "log""#); raw(&mut c, on);
+    let k = c.p.sl1.lv.caps.clone().unwrap();
+    assert_eq!((c.p.sl1.mode, k.starts, k.fills, k.fees, k.orphan, k.open.len(), k.lost()), (M3::Live, 2, 1, 10_500, 150_000_000, 0, 150_000_000), "it counts as lost, one more buy fits");
+    assert!(c.lines.iter().any(|l| l.contains("0.150 SOL in positions an earlier engine left open (count as lost)")), "{:?}", c.lines);
+    // ---- the same again with the second buy open: 0.30 lost of 0.35, no buy fits: refused aloud, held, and every further start too
+    let mut z = c.token(90, 1000, &[]);
+    let mut t = coin(&mut c, 2, 1000, 5.0, &[]);
+    fill(&mut c, &mut z, &mut t, 1004);
+    drop(c);
+    for (i, tag) in ["rs3", "rs4"].into_iter().enumerate() {
+        let mut c = again(tag);
+        raw(&mut c, r#""sl1": "log""#); raw(&mut c, on);
+        let k = c.p.sl1.lv.caps.clone().unwrap();
+        assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held, k.starts, k.fills, k.lost()), (M3::Log, true, 3 + i as u64, 2, 300_000_000));
+        assert!(c.lines.iter().any(|l| l.contains("a cap of the run is reached")), "{:?}", c.lines);
+    }
     let _ = std::fs::remove_file(f);
 }
 /// NO SILENT LIVE THAT NEVER BUYS: no further buy fits under the loss cap = back to log, held, as at a reached cap; an open position is waited for (its
@@ -711,6 +795,76 @@ async fn dip102_the_last_look() {
     assert_eq!(go("the slot is over", &move |_, _| s2.slot.store(slot + 2, Ordering::Relaxed)), (0, vec![("sl1_slot_over", 1)]));
     assert_eq!(go("no balance to check", &|_, s| s.b = 0), (0, vec![("sl1_no_check", 1)]));
     assert_eq!(go("no account to check", &|_, s| s.acct = [0; 32]), (0, vec![("sl1_no_check", 1)]));
+    t.end();
+    lat::test_book(0, None);
+}
+/// THE SEND ITSELF, in a run that sends (dry off): a lane of this machine (127.0.0.1) stands in for the paid one. The main loop knows the signature before the
+/// bytes leave; what arrives is the signed transaction composed here, once; a lane whose connection is down takes the engine's own slower way; a try refused
+/// at the last look leaves nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip103_a_try_leaves_on_a_lane() {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    let _g = locks();
+    const Z: u64 = 1_060_000;
+    t94::book(Z);
+    let mut t = t94::Th::new(t94::cfg_of(&[]), [None; 3]).await;
+    let sh = t.sh();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let pc: arbx::config::SendPath = toml::from_str(&format!("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:{port}/fast?swqos_only=true\"\ntip_lamports = 1000000\n")).unwrap();
+    let (paths, _) = send::Paths::new(&[pc], send::PathsOpts::default(), arbx::rec::Rec::off(), false).await.unwrap();
+    let ((kx, _krx), stop) = (crossbeam_channel::unbounded(), Arc::new(AtomicBool::new(false)));
+    let conn = arbx::fast::FastConn::start("helius-ps", &format!("http://127.0.0.1:{port}/fast?swqos_only=true"), "application/json", &[], None, kx, stop.clone()).unwrap();
+    let (mut lane, _) = l.accept().unwrap();
+    lane.set_read_timeout(Some(Duration::from_millis(300))).unwrap();
+    let t0 = Instant::now();
+    while !conn.up.load(Ordering::Acquire) && t0.elapsed() < Duration::from_secs(3) { std::thread::sleep(Duration::from_millis(2)); }
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
+    routes.insert("default".into(), vec![RouteP { path: paths.list[0].clone(), fast: Some((conn.clone(), true)), bucket: send::TokenBucket::new(400.0, 100) }]);
+    let mut cfg = t.cfg.clone(); cfg.dry = false; cfg.b43.single_token = true;
+    let mut sc = SCfg { cfg, user: sk().verifying_key().to_bytes(), key: sk(), guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None };
+    let slot = t94::at(Z, 0, 10);
+    sh.slot.store(slot, Ordering::Relaxed);
+    let tips: Vec<Pk> = send::known_tip_accounts(paths.list[0].kind).iter().map(|a| bs58::decode(a).into_vec().unwrap().try_into().unwrap()).collect();
+    let mut id = 10_600_000u64;
+    let mut one = |sc: &mut SCfg, ended: bool| -> (Option<Att>, Option<serde_json::Value>, SWin, Shot) {
+        id += 1;
+        let (w, x) = sl_win(&mut t, id, slot);
+        let s = Shot { sent: 1, ..shot(slot + 1, 0, 1) };
+        assert!(x.shots.put(s));
+        if ended { x.shots.close(); }
+        let ((out, orx), (atx, arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
+        let (mut q, mut global) = (vec![Job { w: w.clone(), x, s }], send::TokenBucket::new(400.0, 100));
+        send_pass(&sh, sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default());
+        x90::del(id);
+        let r = orx.try_iter().filter_map(POut::rec).find(|r| r["ev"] == "presend_attempt");
+        (arx.try_recv().ok(), r, w, s)
+    };
+    let mut read = || { let (mut got, mut b) = (Vec::new(), [0u8; 8192]); while let Ok(n) = lane.read(&mut b) { if n == 0 { break; } got.extend_from_slice(&b[..n]); if got.ends_with(b"}") { break; } } String::from_utf8(got).unwrap() };
+    // ---- it leaves
+    let (a, r, w, s) = one(&mut sc, false);
+    let (a, r) = (a.expect("registered with the main loop"), r.expect("its record"));
+    let sig = bs58::encode(&a.sig).into_string();
+    assert_eq!((r["w_status"].as_str(), r["dry"].as_bool(), r["kind"].as_str(), r["sig"].as_str(), a.w, a.deadline), (Some("written"), Some(false), Some("sl1"), Some(sig.as_str()), w.id, slot + 1), "{r}");
+    let req = read();
+    assert!(req.starts_with("POST /fast?swqos_only=true HTTP/1.1\r\n") && req.matches("POST ").count() == 1, "one request: {req}");
+    let raw = req.split('"').filter_map(|p| base64::engine::general_purpose::STANDARD.decode(p).ok()).find(|p| p.len() > 200).expect("the transaction in the body");
+    assert_eq!((raw[0], bs58::encode(&raw[1..65]).into_string()), (1, sig.clone()), "the bytes on the lane carry the signature the main loop waits for");
+    let (cu, price) = (r["cu"].as_u64().unwrap() as u32, r["cu_price"].as_u64().unwrap());
+    assert!(r["tip"] == 1_000_000 && tips.iter().any(|l| want(&w, &s, cu, price, *l, None) == sig), "and are the transaction composed here: guard (slot, his balance), account, buy, tip; {r}");
+    assert_eq!((sh.f47.sl1.sent.load(Ordering::Relaxed), sh.f47.sl1.dry.load(Ordering::Relaxed)), (1, 0));
+    // ---- the window ended before the last look: nothing on the lane, nothing registered
+    let (a, r, ..) = one(&mut sc, true);
+    assert!(a.is_none() && r.is_none() && read().is_empty() && sh.f47.sl1.skips.lock().unwrap().get("sl1_ended").copied() == Some(1));
+    // ---- the lane's connection is down: the same transaction by the slower way, registered all the same
+    conn.up.store(false, Ordering::Release);
+    let (a, r, ..) = one(&mut sc, false);
+    let (a, r) = (a.unwrap(), r.unwrap());
+    assert_eq!((r["w_status"].as_str(), r["sig"].as_str()), (Some("conn_down_async"), Some(bs58::encode(&a.sig).into_string().as_str())));
+    assert_eq!(sh.f47.sl1.sent.load(Ordering::Relaxed), 2);
+    stop.store(true, Ordering::Relaxed);
     t.end();
     lat::test_book(0, None);
 }

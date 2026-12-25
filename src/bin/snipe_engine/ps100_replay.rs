@@ -110,7 +110,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let mut n_rec = 0u64;
     let place: u32 = arg("--sl1-replay-place").map_or(Ok(40), |x| x.parse())?;
     // dip102: the sending part, dry
-    let mut sm = dry.then(|| sim::Sim::new(place));
+    let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s });
     let snd = if dry {
         p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
@@ -155,9 +155,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
                     if kinds & bit != 0 { arbx::feeds::rec_tap_note(s, 100_000 + zr as u64, now_ns(), ok, false, &if log.is_empty() { vec![] } else { vec![log.to_string()] }, &[k.clone(), full(m).to_vec()], (&[], &[]), std::iter::empty()); }
                 }
             }
-            let Some(e) = e else { break };
+            let Some(mut e) = e else { break };
             wait(&mut p, part);
-            if sm.is_some() { keep(&mut out, &mut sm)?; sm.as_mut().unwrap().before(&mut p, &atx, s, e.idx, &bal, &launch); }
+            if sm.is_some() { keep(&mut out, &mut sm)?; let m = sm.as_mut().unwrap(); m.before(&mut p, &atx, s, e.idx, &bal, &launch); m.shift(&mut e.t); }
             let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&s.to_be_bytes()); sig[8..12].copy_from_slice(&e.idx.to_be_bytes()); sig[12] = 0x71;
             let mut tb: Vec<arbx::feeds::TokBal> = Vec::new();
             for t in &e.t {

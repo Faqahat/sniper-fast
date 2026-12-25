@@ -1,6 +1,8 @@
 // =====================================================================================================================
-// dip102 SELLER ("sl1"), THE SENDING PART: the tries of a coin-slot both models arm, the position's exit, the caps. "sl1": "live" IS REFUSED in every
-// run that sends (`RELEASED` below): this build makes SELLER tries in a dry run and in the tests only.
+// dip102 / dip103 SELLER ("sl1"), THE SENDING PART: the tries of a coin-slot both models arm, the position's exit, the caps.
+// "sl1": "live" WORKS ONLY when all of this is so (`sl1_lv_no`, `sl1_lv_want`), else it is refused aloud and runs as log: the control file itself says
+// "sl1_size", "sl1_loss_cap" and "sl1_fee_cap"; CROWDEXIT is live; the re-arm path, the holders' balances and the one-position rule are on; "sl1_rule" is
+// "both"; the caps file is whole and no cap is reached; and the file said "log" before (a "live" at the first read, from "off", or after a cap, is HELD)
 // The scores, the pick and the log: ps100_sl1.rs. The pure pieces (caps file, quiet exit, a coin-slot's tries): src/seller_live.rs.
 //
 // A PICK (both models, the same coin, landing slot s; decided on the arm's own thread at the end of s-2, our clock is in s-1) reaches the main loop at
@@ -38,8 +40,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::AtomicUsize;
 use std::sync::RwLock;
 
-/// THE LOCK: false = "sl1": "live" is refused in a run that sends. Only the owner's word changes it
-pub const RELEASED: bool = false;
+/// THE LOCK: false = "sl1": "live" is refused in a run that sends. Only the owner's word changes it (dip103, 25 Dec: built with true on his word "prepare to
+/// take it live"; the switch itself is the control file's, with everything `sl1_lv_no` asks for)
+pub const RELEASED: bool = true;
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -50,6 +53,8 @@ pub struct LKeys { pub start_ms: u64, /// 0: a slot / the tries
     pub yield_ra: bool, /// true: RA / BOTH do not wait for a SELLER window's tries that are still out
     pub free: bool }
 impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false } } }
+/// NO DEFAULTS FOR MONEY: "live" is refused until the control file itself says a buy's size and both caps (a value that was refused is not said)
+pub const MONEY: [&str; 3] = ["sl1_size", "sl1_loss_cap", "sl1_fee_cap"];
 pub const LKEYS: [&str; 11] = ["sl1_start_ms", "sl1_gap_ms", "sl1_quiet", "sl1_cap", "sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_cu_price", "sl1_ra_look", "sl1_yield", "sl1_inflight"];
 impl LKeys {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
@@ -245,25 +250,20 @@ pub struct Cnt { pub picks: u64, pub slots: u64, pub skips: BTreeMap<&'static st
 #[derive(Default)]
 pub struct Lv {
     /// the arm trades (dry: builds) now; it has been live in this run (its hooks run on: positions, results)
-    pub on: bool, pub run: bool, pub first_done: bool, pub held: bool, pub said: Option<String>,
+    pub on: bool, pub run: bool, pub held: bool, pub said: Option<String>,
     pub caps: Option<Caps>, pub caps_path: Option<String>, wtx: Option<crossbeam_channel::Sender<Caps>>, werr: Arc<Mutex<Option<String>>>,
     cur: FxHashMap<Pk, Cv>, win: Option<Wm>, /// the last window's coin and the slot its last try is good for
     last: Option<(Pk, u64)>, /// position -> its coin, its exit
     q: BTreeMap<u64, (Pk, Quiet)>, /// a coin BOTH asked for while we hold it
-    wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt,
-    /// THE TESTS ONLY: live as in a released build
-    #[cfg(test)]
-    pub t_live: bool,
+    wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, /// MONEY's keys the control file does not say
+    pub unset: Vec<&'static str>,
 }
 
 impl PsLive {
     /// why "sl1": "live" cannot be in this run (None: it can). The caps file is opened here
     pub(super) fn sl1_lv_no(&mut self) -> Option<String> {
-        #[cfg(test)]
-        let ok = RELEASED || self.sl1.lv.t_live;
-        #[cfg(not(test))]
-        let ok = RELEASED;
-        if !ok && !self.cfg.dry { return Some("this build makes SELLER tries in a dry run only: its live is not released".into()); }
+        if !RELEASED && !self.cfg.dry { return Some("this build makes SELLER tries in a dry run only: its live is not released".into()); }
+        if !self.sl1.lv.unset.is_empty() { return Some(format!("live needs its money written in the control file: {} (no defaults for money)", self.sl1.lv.unset.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "))); }
         if !self.cfg.rearm.on { return Some("live needs --presend-live-rearm on (its window and position are on that path)".into()); }
         if self.d43.book.is_none() { return Some("live needs --presend-live-tbal on (the holders' real balances)".into()); }
         if !self.cfg.one_position { return Some("live needs the one-position rule (--presend-live-one-position on)".into()); }
@@ -285,14 +285,17 @@ impl PsLive {
         self.line(format!("  SELLER caps of this run (engine start {}): {} fills, {:.4} SOL fees, {:+.4} SOL realized{} | {p}", c.starts, c.fills, c.fees as f64 / 1e9, c.realized as f64 / 1e9,
             if c.orphan > 0 { format!(", {:.3} SOL in positions an earlier engine left open (count as lost)", c.orphan as f64 / 1e9) } else { String::new() }));
     }
-    /// the mode the keys ask for, with everything that holds it back -> (the mode that runs, a refusal to say)
-    pub(super) fn sl1_lv_want(&mut self, want: M3) -> (M3, Option<String>) {
-        let first = !std::mem::replace(&mut self.sl1.lv.first_done, true);
+    /// the mode the keys ask for (None: a word that is no mode: what runs goes on, a hold stays), with everything that holds it back -> (the mode that runs, a
+    /// refusal to say)
+    pub(super) fn sl1_lv_want(&mut self, want: Option<M3>) -> (M3, Option<String>) {
+        let want = match want { Some(m) => m, None if self.sl1.mode == M3::Live => M3::Live, None => return (self.sl1.mode, None) };
+        // live is reached from a running log only: the first read of a run, and off, are held whatever else is missing (the hold must outlive a refusal for
+        // another reason)
+        if want == M3::Live && self.sl1.mode == M3::Off { self.sl1.lv.held = true; }
         if want != M3::Live { self.sl1.lv.held = false; self.sl1.lv.said = None; return (want, None); }
         // the refusal of a run that cannot send it at all comes first: it says the whole truth
         let no = self.sl1_lv_no().or_else(|| {
-            if first { self.sl1.lv.held = true; }
-            self.sl1.lv.held.then(|| "a live at the first read, or after a cap, is HELD: write \"log\", then \"live\"".to_string())
+            self.sl1.lv.held.then(|| "a live at the first read, from off, or after a cap, is HELD: write \"log\", then \"live\"".to_string())
         });
         match no {
             None => { self.sl1.lv.said = None; (M3::Live, None) }

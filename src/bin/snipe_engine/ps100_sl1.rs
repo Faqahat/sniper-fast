@@ -2,7 +2,7 @@
 // dip100 SELLER ("sl1", 25 Dec 2026): buys right behind the sale of a named large holder. Two frozen models say, at the end of slot s-2, which
 // holder of a young coin sells in slot s and what a buy behind him is worth; where BOTH arm the same coin and slot the tries of slot s would wait
 // on chain (our guard) until his bag is down. This file scores and logs: it signs nothing and sends nothing. THE SENDING PART is ps101_sl1live.rs
-// (dip102; "live" is refused there in every run that sends: it runs in a dry run and in the tests only).
+// (dip102; dip103: what a "live" asks for stands at its top).
 // The pure core (all of it runs in the tape tool too, src/bin/sl1_replay.rs): src/seller.rs (agent YOUNG's 143 inputs, wallets' records),
 // src/seller_n89.rs (agent N89's 43 inputs, records, clock), src/seller_both.rs (the agreement, the paper), src/seller_paper.rs, src/seller_model.rs.
 // Design and evidence: ~/sniper-handoff/dip100 (DESIGN.md, BUILD_SELLER.md).
@@ -17,7 +17,7 @@
 // FAIL CLOSED  nothing is scored without YOUNG's model and start file (both by their check sums, the file not older than sl1_max_age_h at the start);
 // without N89's nothing agrees, so nothing counts. A coin whose create this run did not see is never scored. No real balance of the holder = no try.
 //
-// KEYS (the ledger control file; no "sl1" key = the engine without it, byte for byte): "sl1" off | log | live (REFUSED in a run that sends) ·
+// KEYS (the ledger control file; no "sl1" key = the engine without it, byte for byte): "sl1" off | log | live (from a running log only, and only with "sl1_size", "sl1_loss_cap" and "sl1_fee_cap" written: ps101_sl1live.rs) ·
 // sl1_model /root/dip/sl1_young.sl1m · sl1_state /root/dip/sl1_young.sl1s · sl1_model2 /root/dip/sl1_n89.sl1m · sl1_state2 /root/dip/sl1_n89.sl1n
 // (both models' sha256 are fixed in the code) · sl1_max_age_h 24 · sl1_save (a path prefix: the wallets' records are written there every
 // sl1_save_min 30 minutes and at the end; absent = never) · sl1_rule both | young · sl1_thr 0.000189 · sl1_thr2 0.000156 (SOL a coin-slot) ·
@@ -40,7 +40,7 @@ use arbx::seller::{self as sl, Core, Named, T1};
 use arbx::seller_both::{self as sb, Arm, Both, Would};
 use arbx::seller_model::{Model, SHA256, SHA256_N89};
 use arbx::{seller_n89 as sn, seller_paper as sp, seller_pre};
-use super::ps101_sl1live::{LKeys, Lv, LKEYS};
+use super::ps101_sl1live::{MONEY, LKeys, Lv, LKEYS};
 use std::collections::BTreeMap;
 
 pub const K_MODE: &str = "sl1";
@@ -119,7 +119,8 @@ fn set_key(k: &mut Keys, key: &str, x: &serde_json::Value, cap: u64) -> Result<(
     Ok(())
 }
 #[derive(Debug, PartialEq)]
-pub struct Ctl { pub mode: Kv<M3>, pub k: Keys, pub errs: Vec<(String, String)>, pub any: bool }
+pub struct Ctl { pub mode: Kv<M3>, pub k: Keys, pub errs: Vec<(String, String)>, pub any: bool, /// dip103: MONEY's keys the file does not say (absent, null or refused)
+    pub unset: Vec<&'static str> }
 /// the control file's sl1 keys (pure): absent = the default, refused = the value in force (`cur`'s). Err: not a JSON object
 pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
@@ -138,7 +139,8 @@ pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, Str
     }
     for key in o.keys() { if key.starts_with("sl1") && key != K_MODE && key != KEY_ONE && !KEYS.contains(&key.as_str()) && !LKEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl1 key"))); } }
     let any = o.keys().any(|k| k.starts_with("sl1"));
-    Ok(Ctl { mode, k, errs, any })
+    let unset = MONEY.into_iter().filter(|k| o.get(*k).is_none_or(|x| x.is_null()) || errs.iter().any(|e| e.0 == *k)).collect();
+    Ok(Ctl { mode, k, errs, any, unset })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- what goes to the arm's thread
@@ -483,8 +485,9 @@ impl PsLive {
         let was = self.sl1_state();
         let ch = self.sl1.k != c.k;
         self.sl1.k = c.k;
-        // dip102: "live" is the sending part's word (refused in every run that sends)
-        let (want, no) = self.sl1_lv_want(match c.mode { Kv::Absent => M3::Off, Kv::Val(m) => m, Kv::Bad => self.sl1.mode });
+        // dip102: "live" is the sending part's word
+        self.sl1.lv.unset = c.unset;
+        let (want, no) = self.sl1_lv_want(match c.mode { Kv::Absent => Some(M3::Off), Kv::Val(m) => Some(m), Kv::Bad => None });
         // said once for as long as the file says "live" and the reason is the same, never silently ignored
         if let Some(e) = no { self.sl1_out(false, serde_json::json!({"key": K_MODE, "err": e, "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip100: \"{K_MODE}\" \"live\" REFUSED ({e}): log")); }
         self.sl1.mode = want;

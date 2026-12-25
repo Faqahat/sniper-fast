@@ -71,20 +71,20 @@ fn dip100_sl1_modes_and_changes() {
     p.sl1_apply(parse(r#"{"sl1": "live"}"#), "t");
     let no = |r: &[serde_json::Value]| r.iter().filter(|r| r["ok"] == false && r["key"] == "sl1" && r["kept"] == "log" && r["dip100"] == true).count();
     assert!(p.sl1.mode == M3::Log && p.sl1.tap.is_some() && no(&recs(&rx)) == 1);
-    p.sl1_apply(parse(r#"{"sl1": "live", "sl1_size": 0.2}"#), "t");
+    p.sl1_apply(parse(r#"{"sl1": "live", "sl1_k": 7}"#), "t");
     let r = recs(&rx);
     let ch = r.iter().find(|r| r["ok"] == true).unwrap();
-    assert!(no(&r) == 0 && p.sl1.mode == M3::Log && ch["dip100"]["sl1_size"] == 0.2 && ch["was"]["dip100"]["sl1_size"] == 0.25, "said once; {ch}");
+    assert!(no(&r) == 0 && p.sl1.mode == M3::Log && ch["dip100"]["sl1_k"] == 7 && ch["was"]["dip100"]["sl1_k"] == 8, "said once; {ch}");
     // dip103: the minute status says which mode runs, that a live is refused or held, and why; a plain "log" says neither
     let st = |p: &mut PsLive| { p.sl1.parked.as_mut().unwrap().0.status(1); recs(&rx).pop().unwrap() };
-    let j = st(&mut p); assert!(j["ev"] == "sl1_status" && j["mode"] == "log" && j["held"] == true && j["why"].as_str().unwrap().contains("not released"), "{j}");
-    p.sl1_apply(ctl_parse(br#"{"sl1": "log", "sl1_k": 99}"#, &p.sl1.k.clone(), S), "t");
+    let j = st(&mut p); assert!(j["ev"] == "sl1_status" && j["mode"] == "log" && j["held"] == true && j["why"].as_str().unwrap().contains("written in the control file: \"sl1_size\", \"sl1_loss_cap\", \"sl1_fee_cap\""), "{j}");
+    p.sl1_apply(ctl_parse(br#"{"sl1": "log", "sl1_limit": 99}"#, &p.sl1.k.clone(), S), "t");
     let j = st(&mut p); assert!(j["mode"] == "log" && j.get("held").is_none() && j.get("why").is_none(), "{j}");
     assert!(p.sl1.ctl_errors == 1 && p.sl1.k.b.tries == 8 && p.sl1_fs().unwrap()["sl1"] == "log");
     // the thread gets the new keys by its queue
     let (mut k, q) = p.sl1.parked.take().unwrap();
     let n = q.try_iter().filter(|m| if let SIn::Set(x) = m { k.set((**x).clone()); true } else { false }).count();
-    assert!(n >= 1 && k.k.b.size == 0.25, "the last set: the file without sl1_size is back at the default");
+    assert!(n >= 1 && k.k.b.tries == 8, "the last set: the file without sl1_k is back at the default");
     p.sl1_apply(parse("{}"), "t");
     assert!(p.sl1.mode == M3::Off && p.sl1.tap.is_none() && !arbx::feeds::try_tap_on());
 }

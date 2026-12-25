@@ -5,8 +5,10 @@
 // its exit and its caps run too (SIMULATOR; every such record carries "sim"):
 //   A TRY CAN LAND     one built at least LEAD_MS before the moment (measured on r145 / r146: 160 .. 200 ms into slot S = S + 1 in 87 %)
 //   IT BUYS            in its slot, once the named holder's balance is <= B and our fixed number of tokens is there: `place` txs behind the tx that made
-//                      both true (the paper's place 40), if it still is there then. A later tx of the coin is the tape's own: our buy moves no price
-//   THE SELL           `place` txs behind the engine's order, at the tape's price + our own SOL, 1.25 % fee; the round trip's fixed cost as the paper's
+//                      both true (the paper's place 40), if it still is there then
+//   THE COIN AFTERWARDS (dip103) goes on from our buy: the tape's later trades of it are worked out again on the curve with our trades in it (a buy brings
+//                      the same SOL, a sale the same tokens), so its stream adds up for every arm; before, the coin was broken for them after our buy
+//   THE SELL           `place` txs behind the engine's order, on that curve, 1.25 % fee; the feed shows it; the round trip's fixed cost as the paper's
 // T2's and RA's tries are built too (they compete for the lanes) and never fill.
 // =====================================================================================================================
 use super::*;
@@ -20,9 +22,11 @@ type Oq = crossbeam_channel::Receiver<Out>;
 #[derive(Clone)]
 struct Cs { w: u64, spend: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
     tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str> }
-struct Pos { w: u64, spend: u64, tok: u64, vin: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
+struct Pos { w: u64, spend: u64, tok: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
 #[derive(Default)]
-pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, close: Vec<(u64, Pk)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
+pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, close: Vec<(u64, Pk)>, /// the coins we traded: their curve with our trades in it
+    own: FxHashMap<Pk, (u64, u64)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, /// the clock (unix ns) of a slot; 0: made up
+    pub epoch: (u64, u64), pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
 
 fn pk(v: &serde_json::Value) -> Pk { v.as_str().and_then(pk_b58).unwrap_or_default() }
 impl Sim {
@@ -59,10 +63,13 @@ impl Sim {
         for m in sells {
             let q = self.pos.remove(&m).unwrap();
             let (at, place, pid, round) = q.sell_at.unwrap();
-            let (v, t) = self.cv.get(&m).copied().unwrap_or((q.vin, 1));
-            // our own SOL is still in the curve: the tape does not know it
-            let k = v as f64 * t as f64; let v2 = v as f64 + q.vin as f64;
-            let got = ((v2 - k / (k / v2 + q.tok as f64)) * 0.9875) as i64;
+            let (v, t) = self.own.get(&m).copied().unwrap_or((1, 1));
+            let sol = (q.tok as u128 * v as u128 / (t as u128 + q.tok as u128)) as u64;
+            let got = (sol as f64 * 0.9875) as i64;
+            self.own.insert(m, (v - sol, t + q.tok)); self.cv.insert(m, (v - sol, t + q.tok));
+            self.seq += 1;
+            let mut sig = [0x5Au8; 64]; sig[..4].copy_from_slice(&self.seq.to_le_bytes());
+            self.show(p, s, place, sig, TradeEvent { mint: m, user: p.user, buy: false, sol, tok: q.tok, vsol: v - sol, vtok: t + q.tok, fbps: 95, cbps: 30 }, launch);
             let net = got - q.spend as i64 - 2_100_000;
             self.net += net;
             self.fills.push(serde_json::json!({"mint": b58(&m), "w": q.w, "slot": q.slot, "place": q.place, "tokens": q.tok, "exit_slot": at, "exit_place": place, "held": at - q.slot, "why": q.why, "net": net as f64 / 1e9}));
@@ -88,21 +95,35 @@ impl Sim {
             let (v, t) = self.cv[&c.mint];
             let (tok, vin) = (pl::buy_out(v, t, c.spend, 0.0125), (c.spend as f64 / 1.0125).round() as u64);
             let place = i0 + self.place;
-            self.pos.insert(c.mint, Pos { w: c.w, spend: c.spend, tok, vin, place, slot: s, sell_at: None, why: String::new() });
+            self.own.insert(c.mint, (v + vin, t - tok)); self.cv.insert(c.mint, (v + vin, t - tok));
+            self.pos.insert(c.mint, Pos { w: c.w, spend: c.spend, tok, place, slot: s, sell_at: None, why: String::new() });
             self.seq += 1;
             let _ = atx.send(Att { sp: None, w: c.w, n: self.seq, mint: c.mint, sig, tag: pl::PS_TAG | (0x5133 << 32) | self.seq as u64, path: "sim".into(), client: String::new(), slot: s, deadline: s, lim: 1.0, min_out: c.min_out, p_sign: 1.0, sign_pos: (s, 0, 0), t_send: now,
                 roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 0, wst: "sim", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None });
             p.drain_atts();
-            let user = p.user;
-            let x = arbx::feeds::ExecInfo { index: place as u64, fee: 10_500, ok: true, trades: vec![TradeEvent { mint: c.mint, user, buy: true, sol: vin, tok, vsol: v + vin, vtok: t - tok, fbps: 95, cbps: 30 }], creates: vec![], mayhem: false };
-            let t = s * 216_000_000 + place as u64 * 100_000;
-            let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![user], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
-            p.on_arrival(&a, s);
-            p.on_exec(&a, &x, s, launch, &|_| false, None);
+            self.show(p, s, place, sig, TradeEvent { mint: c.mint, user: p.user, buy: true, sol: vin, tok, vsol: v + vin, vtok: t - tok, fbps: 95, cbps: 30 }, launch);
         }
         // the account's reads and its close answer some slots later (measured on r141 .. r146: 9 to 13 slots behind the sale)
         let d: Vec<PsMsg> = { let (a, b): (Vec<_>, Vec<_>) = std::mem::take(&mut self.msgs).into_iter().partition(|m| m.0 <= s); self.msgs = b; a.into_iter().map(|m| m.1).collect() };
         for m in d { p.on_msg(m, &|_| false); }
+    }
+    /// a trade of ours as the feed shows it
+    fn show(&self, p: &mut PsLive, s: u64, place: u32, sig: [u8; 64], e: TradeEvent, launch: &impl Fn(&Pk) -> Option<Launch>) {
+        let x = arbx::feeds::ExecInfo { index: place as u64, fee: 10_500, ok: true, trades: vec![e], creates: vec![], mayhem: false };
+        let t = if self.epoch.0 > 0 { self.epoch.0 + (s - self.epoch.1) * 216_000_000 } else { s * 216_000_000 } + place as u64 * 100_000;
+        let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![p.user], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+        p.on_arrival(&a, s);
+        p.on_exec(&a, &x, s, launch, &|_| false, None);
+    }
+    /// the tape's trades of a coin we traded, on the curve with our trades in it
+    pub fn shift(&mut self, tr: &mut [TradeEvent]) {
+        if self.own.is_empty() { return; }
+        for e in tr.iter_mut().filter(|e| e.vsol > 0) {
+            let Some((v, t)) = self.own.get_mut(&e.mint) else { continue };
+            if e.buy { e.tok = (e.sol as u128 * *t as u128 / (*v as u128 + e.sol as u128)) as u64; *v += e.sol; *t -= e.tok; }
+            else { e.sol = (e.tok as u128 * *v as u128 / (*t as u128 + e.tok as u128)) as u64; *v -= e.sol; *t += e.tok; }
+            (e.vsol, e.vtok) = (*v, *t);
+        }
     }
     /// behind the tape's tx: the curve, and whether a coin-slot is open now
     pub fn after(&mut self, s: u64, idx: u32, tr: &[TradeEvent], bal: &FxHashMap<(Pk, Pk), u64>) {
