@@ -26,10 +26,10 @@ fn ask2(w: &mut World, old: &std::collections::VecDeque<(u64, Held)>, nodes: &[(
         let mut h = asked(w, h); let blind = if *how == 2 { for x in &mut h { (x.1, x.2) = (0, 0); } h.iter().map(|x| x.0).collect() } else { vec![] }; for p in w.bot.over() { if !h.iter().any(|x| x.0 == p) { h.push((p, 0, 0)); } } all.push((i, live::Seen { slot: *s, held: h, blind })); }
     (!all.is_empty()).then_some((w.slot + wait, all))
 }
-fn arrive(w: &mut World, all: &[Pit], mut l: Vec<(usize, live::Seen)>) { let top = w.bot.top(); l.retain(|x| x.1.slot + live::STALE >= top); let v: Vec<_> = live::together(&w.bot.book(), &l).into_iter().map(|h| h.0).collect(); let n = w.now; let un = w.bot.looked(&v, n);
+fn arrive(w: &mut World, all: &[Pit], mut l: Vec<(usize, live::Seen)>) { let top = w.bot.top(); l.retain(|x| x.1.slot + live::STALE >= top); if std::env::var("SOLO").is_ok() { let hi = l.iter().map(|x| x.1.slot).max().unwrap_or(0); l.retain(|x| x.1.slot == hi); l.truncate(1); } let v: Vec<_> = live::together(&w.bot.book(), &l).into_iter().map(|h| h.0).collect(); let n = w.now; let un = w.bot.looked(&v, n);
     if !un.is_empty() { let keys: Vec<Pk> = all.iter().flat_map(|p| { let m = ix::Mine::new(w.me, p.coin, &p.side); [m.lp, m.coin] }).collect(); if let Ok(f) = wait(live::recover(&arbx::rpc::Rpc::new(chain_node(w, &keys, &[])), &w.me, &[])) { let f: Vec<_> = f.into_iter().filter(|f| un.contains(&f.side.pool) && !w.bot.pos.iter().any(|p| p.side.pool == f.side.pool && p.phase != Phase::Done)).collect(); if !f.is_empty() { live::found_late(&mut w.bot, f, &Value::Null, n); } } } }
 fn draw(w: &mut World, bad: bool) -> [(u64, u8); 2] { let mut f = |w: &mut World| { let lag = [1u64, 2, 10, 30, 45, 58][w.rnd(6) as usize]; let how = if bad { [0u8, 0, 0, 0, 1, 2][w.rnd(6) as usize] } else { 0 }; (lag, how) }; let mut n = [f(w), f(w)]; if n.iter().all(|x| x.1 != 0) { n[w.rnd(2) as usize].1 = 0; } n }
-struct End { wait: u64, left: f64, lp: u64, open: usize, over: i64, trip: String, stuck: bool, gifts: u64 }
+struct End { wait: u64, real: Option<bool>, left: f64, lp: u64, open: usize, over: i64, trip: String, stuck: bool, gifts: u64 }
 /// one life in any order of events. Nodes that look are 1 to 55 slots late; `gifts`: a stranger sends coins and provider tokens, also in the middle of an exit
 fn one(seed: u64, four: bool, gifts: bool, blind: bool, tr: bool) -> End {
     let (mut w, all) = if four { four_open() } else { let w = five_open(); let p = pit(&w); (w, vec![p]) }; w.seed = seed * 15_485_863 + 11;
@@ -38,7 +38,7 @@ fn one(seed: u64, four: bool, gifts: bool, blind: bool, tr: bool) -> End {
     for p in &all { pick(&mut w, p); let (k, s) = (pkof(&key(3)), w.side.clone()); let x = w.chain().sup / 500; w.by(3, vec![build::create_ata_idempotent_ix(k, k, s.lp_mint, *TOKEN_2022), ix::deposit(&s, k, x, 1_000 * SOL, OPC)]); }
     let mut gone = vec![false; all.len()]; let (mut gc, mut gl) = (vec![0u64; all.len()], vec![0u64; all.len()]); let (mut old, mut lost, mut hidden, mut given, mut told): (std::collections::VecDeque<(u64, Held)>, Vec<bot::Out>, Vec<[u8; 64]>, u64, usize) = (Default::default(), vec![], vec![], 0, 0);
     let step = |w: &mut World, old: &mut std::collections::VecDeque<(u64, Held)>| { let h = all_of(w, &all); old.push_back((w.slot, h)); while old.front().is_some_and(|x| x.0 + 75 < w.slot) { old.pop_front(); } };
-    let (mut empty, mut wait_) = (None, 0u64); let mut nodes = draw(&mut w, true); let mut way: Vec<Look> = vec![]; let mut last = 0u64;
+    let mut real = None; let (mut empty, mut wait_) = (None, 0u64); let mut nodes = draw(&mut w, true); let mut way: Vec<Look> = vec![]; let mut last = 0u64;
     for _ in 0..220 {
         if w.rnd(12) == 0 { nodes = draw(&mut w, true); if tr { println!("   NODES {nodes:?}"); } }
         if way.is_empty() && w.slot >= last + if w.bot.waiting() { 5 } else { 14 } { last = w.slot; if let Some(l) = ask2(&mut w, &old, &nodes) { way.push(l); } }
@@ -60,7 +60,7 @@ fn one(seed: u64, four: bool, gifts: bool, blind: bool, tr: bool) -> End {
             _ => w.trade_norm(SOL / 1000),
         }
         if w.rnd(3) == 0 { super::review3::ask(&mut w); }
-        w.tick();
+        w.tick(); if real.is_none() && w.bot.trip.as_ref().is_some_and(|t| t.contains("still in")) { real = Some(all_of(&w, &all).iter().zip(&gl).any(|(h, g)| h.1 >= 10_000 + g)); }
         for o in w.acts() { let k = w.rnd(8); let tag = o.tag; let r = match k { 0 => { lost.push(o); None }, 1 => Some(dropped(&mut w, &o.raw)), 2 => { let r = unseen(&mut w, &o.raw); if r { hidden.push(o.sig); } Some(r) } _ => Some(w.run(&o.raw).err.is_none()) }; if tr { println!("     @{} {tag} {} {r:?}", w.slot, ["lost", "DROPPED", "UNSEEN", "real"][(k as usize).min(3)]); } }
         step(&mut w, &mut old);
     }
@@ -76,14 +76,14 @@ fn one(seed: u64, four: bool, gifts: bool, blind: bool, tr: bool) -> End {
     for _ in 0..40 { w.slots(23); w.trade_norm(SOL / 1000); w.tick(); w.land(); read_all(&mut w, blind); balance(&mut w); let h = all_of(&w, &all); let s = w.slot; look(&mut w, &all, &h, s); }
     let h = all_of(&w, &all); let left = all.iter().zip(&h).zip(&gc).map(|((p, h), g)| if h.2 > *g { worth_of(&w, &p.norm.pool, h.2 - g) } else { 0.0 }).sum();
     if tr { for l in w.bot.log.iter().skip(told) { println!("   {}", l.to_string().chars().take(300).collect::<String>()); } }
-    End { wait: wait_, left, lp: h.iter().zip(&gl).map(|(h, g)| h.1.saturating_sub(*g)).max().unwrap(), open: w.bot.open_count(), over: w.bot.realized - (w.wallet() as i64 - w0), trip: w.bot.trip.clone().unwrap_or_default(), stuck, gifts: given }
+    End { wait: wait_, real, left, lp: h.iter().zip(&gl).map(|(h, g)| h.1.saturating_sub(*g)).max().unwrap(), open: w.bot.open_count(), over: w.bot.realized - (w.wallet() as i64 - w0), trip: w.bot.trip.clone().unwrap_or_default(), stuck, gifts: given }
 }
 fn many(name: &str, four: bool, gifts: bool, blind: bool, n: u64) {
     let only = std::env::var("ONLY").ok().map(|s| s.parse::<u64>().unwrap()); let (mut coins, mut lp, mut stuck, mut less, mut better, mut worse, mut trips, mut given, mut wait) = (vec![], vec![], vec![], vec![], (0i64, 0), 0i64, std::collections::BTreeMap::<String, u32>::new(), 0, vec![]);
     let from = std::env::var("FROM").map_or(0u64, |s| s.parse().unwrap()); for s in from..from + std::env::var("SEEDS").map_or(n, |s| s.parse().unwrap()) { if only.is_some_and(|o| o != s) { continue; }
-        let e = one(s, four, gifts, blind, only.is_some()); given += e.gifts; wait.push((e.wait, s));
+        let e = one(s, four, gifts, blind, only.is_some()); if e.trip.contains("still in") { println!("LATE seed {s}: provider tokens of a pool really still in when it was said: {:?} | {}", e.real, e.trip); } given += e.gifts; wait.push((e.wait, s));
         if e.left > 0.0005 { coins.push((s, (e.left * 1e4).round() / 1e4)); } if e.lp >= 10_000 { lp.push((s, e.lp)); } if e.stuck || e.open > 0 { stuck.push(s); } if e.trip.contains("LESS") { less.push(s); }
-        if e.over > better.0 { better = (e.over, s); } worse = worse.min(e.over); *trips.entry(e.trip.split(|c: char| c.is_ascii_digit()).next().unwrap_or("").to_string()).or_default() += 1;
+        if e.over > better.0 { better = (e.over, s); } worse = worse.min(e.over); *trips.entry(e.trip.chars().map(|c| if c.is_ascii_digit() { '#' } else { c }).collect::<String>().replace("##", "#").replace("##", "#")).or_default() += 1;
     } wait.sort(); let q = |f: f64| wait.get(((wait.len() as f64 - 1.0) * f) as usize).copied().unwrap_or_default();
     println!("W {name}: coins left (seed, SOL) {coins:?}; provider tokens left {lp:?}; not over {stuck:?}; stopped for missing SOL {less:?}; the book at most {:+.4} better (seed {}) and {:+.4} worse than the wallet; {given} gifts; slots between empty and closed: median {:?}, 90 % {:?}, most {:?}; stops {trips:?}", better.0 as f64 / 1e9, better.1, worse as f64 / 1e9, q(0.5), q(0.9), q(1.0));
 }
