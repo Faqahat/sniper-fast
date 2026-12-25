@@ -22,8 +22,9 @@
 // THE EXIT sold when sl1_quiet (2) whole slots passed without a buy of somebody else behind ours, sl1_cap (25) slots after our buy at the latest. No take
 //          profit, no stop loss, no ms timer. Sent through the engine's own sell (`exit`): the sell path is not touched.
 //          "sl1_yield": "ra" (the default): also sold as soon as RA waits for the coin or BOTH asks for it
-// THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached = back to log. They are
-//          kept in <journal>.sl1caps: a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+// THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached, or no room for a further
+//          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held. They are kept in
+//          <journal>.sl1caps: a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
 // RECORDS  presend_live_arm (kind "sl1"), sl1_slot (each coin-slot given to the sender), sl1_skip, presend_attempt / _fill / _exit / _realized of kind
 //          "sl1", sl1_budget, sl1_live_status each minute; run_end dip100_seller.live
 // =====================================================================================================================
@@ -273,7 +274,8 @@ impl PsLive {
             match Caps::start(&p) { Ok(c) => { self.sl1_lv_say_caps(&c, &p); self.sl1.lv.caps = Some(c); self.sl1.lv.caps_path = Some(p); } Err(e) => return Some(format!("its caps file: {e}")) }
         }
         let k = self.sl1.k.l.caps();
-        let hit = self.sl1.lv.caps.as_ref().and_then(|c| c.hit(&k));
+        let size = (self.sl1.k.b.size * 1e9).round() as u64;
+        let hit = self.sl1.lv.caps.as_ref().and_then(|c| c.over(&k, size));
         // (a cap set under what is spent already stops it like one that is reached: held until the file says "log" once)
         if hit.is_some() { self.sl1.lv.held = true; }
         hit.map(|(_, what)| format!("a cap of the run is reached: {what}"))
@@ -346,12 +348,12 @@ impl PsLive {
         let Some(m) = self.x90.arms[SL1].live.get(&w).map(|l| l.mint) else { return };
         if self.sl1.lv.caps.as_mut().is_some_and(|c| c.result(&m, pnl)) { self.sl1_lv_save(); }
     }
-    /// a cap reached, or the caps cannot be written: back to log, held
+    /// a cap reached, no further buy that fits under the loss cap (asked once no position is open), or the caps cannot be written: back to log, held
     pub(super) fn sl1_lv_caps(&mut self) {
         if self.x90.arms[SL1].mode != M3::Live { return; }
-        let k = self.sl1.k.l.caps();
+        let (k, size) = (self.sl1.k.l.caps(), self.x90.arms[SL1].k.size);
         let e = self.sl1.lv.werr.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let hit = match e { Some(e) => { self.sl1.lv.n.cap_errs += 1; Some(("sl1_caps_file", format!("its caps cannot be written: {e}"))) } None => self.sl1.lv.caps.as_ref().and_then(|c| c.hit(&k)) };
+        let hit = match e { Some(e) => { self.sl1.lv.n.cap_errs += 1; Some(("sl1_caps_file", format!("its caps cannot be written: {e}"))) } None => self.sl1.lv.caps.as_ref().and_then(|c| c.over(&k, size)) };
         let Some((why, what)) = hit else { return };
         let was = self.sl1.mode;
         self.sl1.mode = M3::Log; self.sl1.lv.held = true;

@@ -216,7 +216,10 @@ fn dip102_no_try() {
     // the stop, the caps' room, a coin whose curve was not seen while live
     c.p.sl1.lv.caps.as_mut().unwrap().realized = -400_000_000;
     assert_eq!(q(&mut c, &mut z, 1004, &|_| {}), "caps", "0.40 lost, 0.25 more could be");
+    // (and the arm is back at log, held: no further buy fits, nothing is open; the test goes on with an earlier state of the caps)
+    c.p.sl1_tick(); assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held), (M3::Log, true));
     c.p.sl1.lv.caps.as_mut().unwrap().realized = 0;
+    key(&mut c, r#""sl1": "log""#); key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Live);
     c.p.sl1.lv.cur.remove(&t.mint); assert_eq!(q(&mut c, &mut z, 1004, &|_| {}), "no_curve");
     let mut t = t; let e = t.buy([0x2F; 32], 1_000_000); c.tx(1004, 901, vec![e], vec![]);
     // a position of any arm / its pause; another coin's window; its tries that can still land
@@ -382,6 +385,49 @@ fn dip102_fill_quiet_exit_and_caps_over_a_restart() {
     c.p.sl1.lv.caps_path = Some("/nonexistent/x.sl1caps".into()); c.p.sl1_lv_failed(5); c.p.sl1_tick(); c.drain();
     assert_eq!((c.p.sl1.mode, c.p.x90.arms[SL1].budget), (M3::Log, Some("sl1_caps_file")));
     let _ = std::fs::remove_file(f);
+}
+/// NO SILENT LIVE THAT NEVER BUYS: no further buy fits under the loss cap = back to log, held, as at a reached cap; an open position is waited for (its
+/// result can make room again)
+#[test]
+fn dip102_no_room_for_a_further_buy() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut c = live("room", "");
+    let mut z = c.token(90, 1000, &[]);
+    c.p.sl1.lv.caps.as_mut().unwrap().realized = -200_000_000;
+    // buys `t` in slot s, sells it (two quiet slots); its result has not come yet
+    let hold = |c: &mut Ctx, z: &mut Tk, k: u8, s: u64| -> u64 {
+        let mut t = coin(c, k, s - 4, 5.0, &[]);
+        let (w, pid) = fill(c, z, &mut t, s);
+        c.p.sl1_tick(); c.drain(); assert_eq!(c.p.sl1.mode, M3::Live, "a position is open: no decision yet");
+        c.clock(z, s + 1, s + 3); assert!(c.p.pos[&t.mint].exit.is_some());
+        let n = c.p.pos[&t.mint].tokens; c.p.on_msg(PsMsg::Sold(t.mint, pid, 1, super::super::ps93_both::dip93_both_tests::sold(Some(s + 3), &["S1"], n)), &|_| false); c.drain();
+        assert!(c.p.pos.is_empty()); let q = c.p.sl1.lv.caps.as_ref().unwrap(); assert!(!q.room(&c.p.sl1.k.l.caps(), 250_000_000) && q.open.len() == 1);
+        c.p.sl1_tick(); c.drain(); assert_eq!(c.p.sl1.mode, M3::Live, "sold, the result is not known: still waited for");
+        w
+    };
+    // 0.20 lost, 0.25 open: nothing more fits now; it comes back 0.03 up: a further buy fits
+    let w = hold(&mut c, &mut z, 1, 1004);
+    c.p.x90_rz(w).unwrap().send((w, 30_000_000)).unwrap(); c.p.sl1_tick(); c.drain();
+    assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held, c.ev("sl1_budget").len()), (M3::Live, false, 0));
+    // exactly the cap still fits: 0.17 + 0.08 lost
+    let w = hold(&mut c, &mut z, 2, 1104);
+    c.p.x90_rz(w).unwrap().send((w, -80_000_000)).unwrap(); c.p.sl1_tick(); c.drain();
+    assert_eq!((c.p.sl1.mode, c.ev("sl1_budget").len()), (M3::Live, 0));
+    // one lamport more: over
+    let w = hold(&mut c, &mut z, 3, 1204);
+    c.p.x90_rz(w).unwrap().send((w, -1)).unwrap(); c.p.sl1_tick(); c.drain();
+    assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held, c.p.sl1.lv.on, c.p.x90.arms[SL1].mode, c.p.x90.arms[SL1].budget, c.p.sl1.sh.want.load(Ordering::Relaxed)), (M3::Log, true, false, M3::Log, Some("sl1_loss_cap"), false));
+    let b = c.ev("sl1_budget"); assert!(b.len() == 1 && b[0]["why"] == "sl1_loss_cap" && b[0]["what"].as_str().unwrap().contains("does not fit"), "{b:?}");
+    let m = c.ev("presend_live_ledger_mode").pop().unwrap(); assert_eq!((m["dip100"]["sl1"].as_str(), m["budget"].as_str()), (Some("log"), Some("sl1_loss_cap")));
+    assert!(c.lines.iter().any(|l| l.contains("SELLER CAP REACHED (sl1_loss_cap")));
+    // held: live is refused, and after "log" as well: the cap itself stays; a smaller buy that fits may
+    key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Log);
+    key(&mut c, r#""sl1": "log""#); key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Log); assert!(c.lines.iter().any(|l| l.contains("a cap of the run is reached: lost 0.2500 of 0.5000 SOL")), "{:?}", c.lines.last());
+    key(&mut c, r#""sl1": "log", "sl1_size": 0.2"#); key(&mut c, r#""sl1": "live", "sl1_size": 0.2"#); assert_eq!(c.p.sl1.mode, M3::Live);
+    // a larger buy set while it is live: the same end, no live that skips every pick
+    key(&mut c, r#""sl1": "live", "sl1_size": 0.25"#); c.p.sl1_tick(); c.drain();
+    assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held), (M3::Log, true));
+    let _ = std::fs::remove_file(caps_file("room"));
 }
 /// the cap of 25 slots; "sl1_yield": RA waits for the coin / BOTH asks for it = sold at once ("own": its own exit)
 #[test]

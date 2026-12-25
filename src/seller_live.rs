@@ -85,6 +85,12 @@ impl Caps {
         if self.lost() >= k.loss as i64 { return Some(("sl1_loss_cap", format!("lost {:.4} >= {:.4} SOL ({:.4} of it: positions an earlier engine left open)", sol(self.lost()), sol(k.loss as i64), sol(self.orphan as i64)))); }
         None
     }
+    /// the run is over for the arm: a cap is reached, or no further position of `spend` fits under the loss cap. While one is open its result can make
+    /// room again: waited for
+    pub fn over(&self, k: &CapKeys, spend: u64) -> Option<(&'static str, String)> {
+        let sol = |x: i64| x as f64 / 1e9;
+        self.hit(k).or_else(|| (self.open.is_empty() && !self.room(k, spend)).then(|| ("sl1_loss_cap", format!("lost {:.4} of {:.4} SOL: a further buy of {:.4} does not fit under it", sol(self.lost()), sol(k.loss as i64), sol(spend as i64)))))
+    }
     /// may one more position of `spend` open? Every open one is taken as lost: the loss cap holds also when all of them go to nothing
     pub fn room(&self, k: &CapKeys, spend: u64) -> bool { self.hit(k).is_none() && self.fills < k.fills && self.lost() + (self.open.iter().map(|x| x.1).sum::<u64>() + spend) as i64 <= k.loss as i64 }
 }
@@ -195,6 +201,23 @@ mod tests {
         // a new run = a new journal = a new file
         assert_eq!(Caps::start(&format!("{f}2")).unwrap().fills, 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+    /// no further buy fits under the loss cap: over, but only once nothing is open (its result can make room again)
+    #[test]
+    fn no_room_is_the_end_once_nothing_is_open() {
+        let (k, x) = (CapKeys::default(), 250_000_000);
+        let mut c = Caps { realized: -250_000_000, ..Default::default() };
+        assert!(c.room(&k, x) && c.over(&k, x).is_none(), "0.25 lost, 0.25 more: exactly the cap");
+        c.realized -= 1;
+        let (w, t) = c.over(&k, x).unwrap(); assert!(w == "sl1_loss_cap" && t.contains("does not fit") && c.hit(&k).is_none(), "{t}");
+        assert!(c.over(&k, 100_000_000).is_none(), "a smaller buy does");
+        c.fill(&m(1), x); assert!(!c.room(&k, x) && c.over(&k, x).is_none(), "one is open: wait for its result");
+        let mut d = c.clone(); assert!(d.result(&m(1), 1)); assert!(d.over(&k, x).is_none(), "a win of a lamport makes room");
+        assert!(c.result(&m(1), 0)); assert_eq!(c.over(&k, x).unwrap().0, "sl1_loss_cap");
+        // a cap that IS reached does not wait for an open position; what an engine before left open is lost, not open
+        c.fill(&m(2), x); c.realized = -500_000_000; assert_eq!(c.over(&k, x), c.hit(&k));
+        assert_eq!(Caps { orphan: 260_000_000, ..Default::default() }.over(&k, x).unwrap().0, "sl1_loss_cap");
+        assert_eq!(Caps::default().over(&CapKeys { loss: 200_000_000, ..k }, x).unwrap().0, "sl1_loss_cap", "a buy larger than the cap: never");
     }
     /// a file that is there but not whole never starts at zero
     #[test]
