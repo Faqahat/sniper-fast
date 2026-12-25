@@ -60,7 +60,7 @@ pub struct Would {
 pub struct Money { pub slots: u64, pub fills: u64, pub early: u64, pub fees: f64, pub plain: f64, pub cautious: f64, pub wins: u64, /// the study's rule on the same coin-slots
     pub study_fills: u64, pub study_plain: f64, pub study_cautious: f64, pub lost: u64 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Cnt { pub coin_slots: u64, pub y: u64, pub n: u64, pub agree: u64, pub same: u64, pub broken: u64, pub late: u64, pub no_balance: u64, /// his real balance and the study's bag differ by more than 0.1%
+pub struct Cnt { pub coin_slots: u64, pub y: u64, pub n: u64, pub agree: u64, pub same: u64, pub broken: u64, pub late: u64, pub no_balance: u64, pub no_balance_both: u64, /// his real balance and the study's bag differ by more than 0.1%
     pub bal_diff: u64 }
 
 /// THE HOLDERS' REAL BALANCES, as the engine saw them after each pump tx: (coin, wallet) -> his token account and what is in it
@@ -123,7 +123,7 @@ impl Both {
         }
         for a in out.iter() {
             self.cnt.coin_slots += 1; self.cnt.y += a.ya as u64; self.cnt.n += a.na as u64;
-            if a.agree() { self.cnt.agree += 1; self.cnt.same += a.same() as u64; }
+            if a.agree() { self.cnt.agree += 1; self.cnt.same += a.same() as u64; if self.real.is_some() && a.real.is_none_or(|r| r.1 == 0) { self.cnt.no_balance_both += 1; } }
             if a.ya {
                 let y = a.y.as_ref().unwrap();
                 self.cnt.broken += y.broken as u64; self.cnt.late += a.late as u64;

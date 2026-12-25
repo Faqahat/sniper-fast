@@ -352,7 +352,7 @@ impl Ker {
             let (c, m) = (&b.cnt, &b.money);
             j["young"] = serde_json::json!({"wallets": b.y.w.len(), "mb": b.y.w.bytes() >> 20, "state_slot": self.state_slot.0, "coins": b.y.live_coins(), "in_memory": b.y.mem_coins(), "unborn": b.y.n.unborn, "mayhem": b.y.n.mayhem, "off_curve": b.y.n.nonstd, "late_trades": b.y.n.late, "stale": b.y.n.stale, "breaks": b.y.n.breaks, "gaps": b.y.n.gaps});
             if let Some(x) = &b.n { j["n89"] = serde_json::json!({"wallets": x.w.len(), "mb": x.w.bytes() >> 20, "state_slot": self.state_slot.1, "coins": x.mem_coins(), "open": x.open(), "tries": x.n.tries, "stale": x.n.stale, "breaks": x.n.breaks, "gaps": x.n.gaps}); }
-            j["arms"] = serde_json::json!({"coin_slots": c.coin_slots, "young": c.y, "n89": c.n, "agree": c.agree, "same": c.same, "broken": c.broken, "late": c.late, "no_balance": c.no_balance, "bal_diff": c.bal_diff, "balances": b.real.as_ref().map(|r| r.len())});
+            j["arms"] = serde_json::json!({"coin_slots": c.coin_slots, "young": c.y, "n89": c.n, "agree": c.agree, "same": c.same, "broken": c.broken, "late": c.late, "no_balance": c.no_balance, "no_balance_both": c.no_balance_both, "bal_diff": c.bal_diff, "balances": b.real.as_ref().map(|r| r.len())});
             j["paper"] = serde_json::json!({"slots": m.slots, "fills": m.fills, "early": m.early, "wins": m.wins, "fees": r9(m.fees), "plain": r9(m.plain), "cautious": r9(m.cautious), "net": r9(m.plain - m.fees), "net_cautious": r9(m.cautious - m.fees), "lost": m.lost, "waiting": b.waiting(),
                 "study": {"fills": m.study_fills, "plain": r9(m.study_plain), "cautious": r9(m.study_cautious)}});
         }

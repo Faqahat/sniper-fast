@@ -83,6 +83,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let _g = rt.enter();
     let (mut p, _atx, orx) = PsLive::for_test(cfg, [0x7A; 32]);
+    // the book of real balances, as d43_start opens it at a real start with --presend-live-tbal on (for_test has none: no holder would have a balance)
+    if p.cfg.c43.tbal { arbx::feeds::tbal_on(); p.d43.book = Some(arbx::ps43_book::TBook::new()); }
     let (mut out, mut lg) = (std::io::BufWriter::new(std::fs::File::create(&outp)?), std::io::BufWriter::new(std::fs::File::create(format!("{outp}.log"))?));
     let mut n_rec = 0u64;
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>| -> std::io::Result<()> { for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
@@ -127,6 +129,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         }
         p.tick(s, None);
         let _ = p.take_cmds();
+        // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
+        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.as_ref().is_some_and(|t| !t.is_empty() || !trx.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
         keep(&mut out)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }
