@@ -803,3 +803,4 @@ fn he_left_while_we_were_down_and_others_stayed() {
 #[path = "book.rs"] mod book;
 #[path = "review3.rs"] mod review3;
 #[path = "third.rs"] mod third;
+#[path = "review4.rs"] mod review4;
