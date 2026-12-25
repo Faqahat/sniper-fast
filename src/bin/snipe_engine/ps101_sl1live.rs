@@ -314,6 +314,12 @@ impl PsLive {
         if live && !was { self.sl1_lv_writer(); }
         if was && !live { self.x90_end_live(SL1, "mode"); }
     }
+    /// the truth about the mode, for the minute status and the monitor: live / log / a live that is held or refused, and why
+    pub(super) fn sl1_lv_say(&self) {
+        let (l, b) = (&self.sl1.lv, self.x90.arms[SL1].budget);
+        let held = self.sl1.mode == M3::Log && (l.held || l.said.is_some());
+        *self.sl1.sh.state.lock().unwrap_or_else(|e| e.into_inner()) = super::ps100_sl1::Said { live: self.sl1.mode == M3::Live, held, why: if held { l.said.clone().or_else(|| b.map(String::from)) } else { None } };
+    }
     pub(super) fn sl1_lv_meaning(&self) -> String {
         let (k, l, x) = (&self.sl1.k.b, &self.sl1.k.l, &self.x90.arms[SL1]);
         format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss",
@@ -359,6 +365,7 @@ impl PsLive {
         self.sl1.mode = M3::Log; self.sl1.lv.held = true;
         self.sl1_lv_sync();
         self.x90.arms[SL1].budget = Some(why);
+        self.sl1_lv_say();
         self.rec(serde_json::json!({"ev": "sl1_budget", "name": x90::NAMES[SL1], "why": why, "what": what, "fills": self.sl1.lv.caps.as_ref().map(|c| c.fills), "t": now_ns()}));
         self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip100": {K_MODE: "log"}, "was": {"dip100": {K_MODE: was.s()}}, "budget": why, "t": now_ns()}));
         self.line(format!("  SELLER CAP REACHED ({why}: {what}): back to LOG (an open position still exits)"));
@@ -499,7 +506,8 @@ impl PsLive {
     }
     pub(super) fn sl1_lv_json(&self) -> serde_json::Value {
         let (l, s, o) = (&self.sl1.lv, &self.sh.f47.sl1, Ordering::Relaxed);
-        serde_json::json!({"on": l.on, "dry": self.cfg.dry, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields, "built_dry": s.dry.load(o), "sent": s.sent.load(o),
+        let k = self.sl1.k.l;
+        serde_json::json!({"on": l.on, "held": !l.on && (l.held || l.said.is_some()), "why": l.said, "limits": {"size": self.x90.arms[SL1].k.size, "fills": k.fills, "fees": k.fees, "loss": k.loss}, "dry": self.cfg.dry, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields, "built_dry": s.dry.load(o), "sent": s.sent.load(o),
             "not_sent": *s.skips.lock().unwrap_or_else(|e| e.into_inner()), "arm": self.x90.arms[SL1].live_json(), "budget": self.x90.arms[SL1].budget,
             "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))})
     }

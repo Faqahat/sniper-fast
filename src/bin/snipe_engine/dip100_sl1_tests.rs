@@ -75,7 +75,11 @@ fn dip100_sl1_modes_and_changes() {
     let r = recs(&rx);
     let ch = r.iter().find(|r| r["ok"] == true).unwrap();
     assert!(no(&r) == 0 && p.sl1.mode == M3::Log && ch["dip100"]["sl1_size"] == 0.2 && ch["was"]["dip100"]["sl1_size"] == 0.25, "said once; {ch}");
+    // dip103: the minute status says which mode runs, that a live is refused or held, and why; a plain "log" says neither
+    let st = |p: &mut PsLive| { p.sl1.parked.as_mut().unwrap().0.status(1); recs(&rx).pop().unwrap() };
+    let j = st(&mut p); assert!(j["ev"] == "sl1_status" && j["mode"] == "log" && j["held"] == true && j["why"].as_str().unwrap().contains("not released"), "{j}");
     p.sl1_apply(ctl_parse(br#"{"sl1": "log", "sl1_k": 99}"#, &p.sl1.k.clone(), S), "t");
+    let j = st(&mut p); assert!(j["mode"] == "log" && j.get("held").is_none() && j.get("why").is_none(), "{j}");
     assert!(p.sl1.ctl_errors == 1 && p.sl1.k.b.tries == 8 && p.sl1_fs().unwrap()["sl1"] == "log");
     // the thread gets the new keys by its queue
     let (mut k, q) = p.sl1.parked.take().unwrap();

@@ -159,7 +159,11 @@ pub struct Pick { pub mint: Pk, pub slot: u64, pub holder: Pk, pub acct: Pk, pub
 #[derive(Default)]
 pub struct Sh { pub tap_drop: AtomicU64, pub tab: Mutex<FxHashMap<Pk, Vec<Sc>>>, /// the last slot closed
     pub closed: AtomicU64, /// dip102: the sending part wants the picks; they wait here for the main loop
-    pub want: AtomicBool, pub picks: Mutex<Vec<Pick>>, pub n_picks: std::sync::atomic::AtomicUsize }
+    pub want: AtomicBool, pub picks: Mutex<Vec<Pick>>, pub n_picks: std::sync::atomic::AtomicUsize,
+    /// dip103: the mode that really runs, whether a "live" is held or refused, why: the minute status says it (written at control changes only)
+    pub state: Mutex<Said> }
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Said { pub live: bool, pub held: bool, pub why: Option<String> }
 
 #[derive(Clone, Debug, Default)]
 pub struct Cnt { pub tx: u64, pub trades: u64, pub creates: u64, pub tries: u64, pub tries_twice: u64, pub tries_other: u64, pub tries_many: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub early_tries: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64 }
@@ -394,10 +398,13 @@ impl Ker {
     }
     fn status(&mut self, now: u64) {
         let mut j = self.json();
-        j["ev"] = "sl1_status".into(); j["mode"] = "log".into();
+        let z = self.sh.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        j["ev"] = "sl1_status".into(); j["mode"] = if z.live { "live" } else { "log" }.into();
+        // (a plain "log" says neither)
+        if z.held { j["held"] = true.into(); j["why"] = z.why.clone().into(); }
         let (a, m) = self.b.as_ref().map(|b| (b.cnt.clone(), b.money.clone())).unwrap_or_default();
-        self.line(format!("SL1 status: LOG | {} | slot {} | armed YOUNG {} N89 {} both {} (same holder {}) | paper {} slots {} fills ({} early) net {:+.3} / {:+.3} ◎ | dropped {} holes {} late {} | slot {:.0} / {:.0} us, {:.0} ms after its end",
-            if self.b.is_none() { "NO RECORDS LOADED" } else if self.b.as_ref().is_some_and(|b| b.n.is_none()) { "N89 NOT LOADED" } else { "both models" }, self.closed, a.y, a.n, a.agree, a.same, m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees,
+        self.line(format!("SL1 status: {} | {} | slot {} | armed YOUNG {} N89 {} both {} (same holder {}) | paper {} slots {} fills ({} early) net {:+.3} / {:+.3} ◎ | dropped {} holes {} late {} | slot {:.0} / {:.0} us, {:.0} ms after its end",
+            if z.live { "LIVE" } else if z.held { "LOG (live HELD)" } else { "LOG" }, if self.b.is_none() { "NO RECORDS LOADED" } else if self.b.as_ref().is_some_and(|b| b.n.is_none()) { "N89 NOT LOADED" } else { "both models" }, self.closed, a.y, a.n, a.agree, a.same, m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees,
             self.sh.tap_drop.load(Ordering::Relaxed) + arbx::feeds::TRY_TAP_DROPPED.load(Ordering::Relaxed), self.n.holes, a.late, self.us_slot.pct().0, self.us_slot.pct().1, self.lag.pct().0));
         self.rec(j, now);
     }
@@ -484,6 +491,7 @@ impl PsLive {
         if want == M3::Off { self.sl1_thread_stop(); } else if self.sl1.tap.is_none() { self.sl1_thread_start(); } else if ch { self.sl1.set_due = true; self.sl1_set(); }
         // dip102: one branch until it is live once
         if self.sl1.lv.run || want == M3::Live { self.sl1_lv_sync(); }
+        self.sl1_lv_say();
         let now_s = self.sl1_state();
         if now_s != was {
             self.sl1.ctl_changes += 1;

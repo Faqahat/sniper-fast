@@ -420,10 +420,16 @@ fn dip102_no_room_for_a_further_buy() {
     let b = c.ev("sl1_budget"); assert!(b.len() == 1 && b[0]["why"] == "sl1_loss_cap" && b[0]["what"].as_str().unwrap().contains("does not fit"), "{b:?}");
     let m = c.ev("presend_live_ledger_mode").pop().unwrap(); assert_eq!((m["dip100"]["sl1"].as_str(), m["budget"].as_str()), (Some("log"), Some("sl1_loss_cap")));
     assert!(c.lines.iter().any(|l| l.contains("SELLER CAP REACHED (sl1_loss_cap")));
+    // (dip103: what the minute status and the monitor read)
+    let said = |c: &Ctx| { let z = c.p.sl1.sh.state.lock().unwrap().clone(); let j = c.p.sl1_lv_json(); assert_eq!((j["on"].as_bool(), j["held"].as_bool()), (Some(z.live), Some(z.held))); (z.live, z.held, z.why.unwrap_or_default()) };
+    assert_eq!(said(&c), (false, true, "sl1_loss_cap".into()));
+    assert_eq!(c.p.sl1_lv_json()["limits"], serde_json::json!({"size": 250_000_000, "fills": 60, "fees": 300_000_000, "loss": 500_000_000}));
     // held: live is refused, and after "log" as well: the cap itself stays; a smaller buy that fits may
-    key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Log);
+    key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Log); assert!(said(&c).2.contains("a cap of the run is reached"));
+    key(&mut c, r#""sl1": "log""#); assert_eq!(said(&c), (false, false, String::new()));
     key(&mut c, r#""sl1": "log""#); key(&mut c, r#""sl1": "live""#); assert_eq!(c.p.sl1.mode, M3::Log); assert!(c.lines.iter().any(|l| l.contains("a cap of the run is reached: lost 0.2500 of 0.5000 SOL")), "{:?}", c.lines.last());
     key(&mut c, r#""sl1": "log", "sl1_size": 0.2"#); key(&mut c, r#""sl1": "live", "sl1_size": 0.2"#); assert_eq!(c.p.sl1.mode, M3::Live);
+    assert_eq!(said(&c), (true, false, String::new()));
     // a larger buy set while it is live: the same end, no live that skips every pick
     key(&mut c, r#""sl1": "live", "sl1_size": 0.25"#); c.p.sl1_tick(); c.drain();
     assert_eq!((c.p.sl1.mode, c.p.sl1.lv.held), (M3::Log, true));

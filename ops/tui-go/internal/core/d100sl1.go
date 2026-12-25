@@ -4,9 +4,36 @@
 // hole in the stream, a dead thread), sl1_arm (a coin-slot a model arms), sl1_would_fill (what a buy there would have paid). run_end's
 // "dip100_seller" is the last word. Its paper P&L never enters the run total. A journal without any of them = no block, no JSON key:
 // dipmon-go-98's output.
+//
+// dip103 (dipmon-go-103): THE SENDING PART (ps101_sl1live.rs). The first line says the mode that really runs: LIVE, LOG, or LOG with the live HELD
+// and why. Once it was live: sl1_live_status each minute (its caps, fills, fees, realized money, what was left out), sl1_slot / sl1_skip (a coin-slot
+// taken / left out), sl1_caps (what an earlier engine start had used), sl1_budget (a cap reached: back to log). Its real tries, fills and results are
+// the "kind": "sl1" records (the kind tables; part of the RUN P&L like every arm's).
 package core
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
+
+// d100Spec: SELLER's name in the kind tables and its refused key values; its block is this file's (no Sec: d90arm.go leaves its records alone).
+var d100Spec = d90Spec{Kind: "sl1", Tick: "SL1", Name: "SELLER"}
+
+func init() {
+	d90ByKind["sl1"], kindNames["sl1"], kindTags["sl1"] = &d100Spec, d100Spec.Name, d100Spec.Tick
+	for k, n := range map[string]string{"sl1_model": "SELLER YOUNG model", "sl1_model2": "SELLER N89 model", "sl1_state": "SELLER YOUNG state", "sl1_state2": "SELLER N89 state", "sl1_save": "SELLER saves to"} {
+		ctlNames[k], d90Paths[k] = n, true
+	}
+}
+
+// d100Said: what one record says of the mode that runs
+type d100Said struct {
+	t    int64
+	live bool
+	held bool
+	why  string
+	cap  bool // a cap was reached (its two records come a moment apart)
+}
 
 type d100Acc struct {
 	st, end    map[string]any
@@ -18,7 +45,21 @@ type d100Acc struct {
 	hole       string
 	saveBad    string
 	fills      []map[string]any // the last counted paper fills
+	lst, caps  map[string]any   // dip103: the last sl1_live_status, the last sl1_caps
+	said       d100Said         // the newest word of its own records on the mode
+	nSlot      int64            // coin-slots it tried
+	skips      map[string]int64
 }
+
+// d100Say: a record's word on the mode, the newest counts
+func (A *d100Acc) say(o map[string]any, x d100Said) {
+	t, _ := numOf(o["t"])
+	if x.t = int64(t); x.t >= A.said.t {
+		A.said = x
+	}
+}
+
+func d100B(o map[string]any, k string) bool { b, _ := o[k].(bool); return b }
 
 func (D *D52Acc) d100() *d100Acc {
 	if D.d100s == nil {
@@ -34,6 +75,38 @@ func (D *D52Acc) d100Feed(ev string, line []byte) bool {
 			A := D.d100()
 			A.st = o
 			A.nSt++
+			// (dip102's minute status said "log" always: while it was live its live status is the word)
+			if m := d90S(o["mode"]); o["held"] != nil || m != "log" || A.lst == nil || A.lst["limits"] != nil {
+				A.say(o, d100Said{live: m == "live", held: d100B(o, "held"), why: d90S(o["why"])})
+			}
+		}
+	case "sl1_live_status":
+		if o := d90Decode(line); o != nil {
+			A := D.d100()
+			A.lst = o
+			x := d100Said{live: d100B(o, "on"), held: d100B(o, "held"), why: d90S(o["why"])}
+			if o["why"] == nil {
+				x.why = d90S(o["budget"])
+			}
+			A.say(o, x)
+		}
+	case "sl1_budget":
+		if o := d90Decode(line); o != nil {
+			D.d100().say(o, d100Said{held: true, why: d90S(o["what"]), cap: true})
+		}
+	case "sl1_caps":
+		if o := d90Decode(line); o != nil {
+			D.d100().caps = o
+		}
+	case "sl1_slot":
+		D.d100().nSlot++
+	case "sl1_skip":
+		A := D.d100()
+		if o := d90Decode(line); o != nil {
+			if A.skips == nil {
+				A.skips = map[string]int64{}
+			}
+			A.skips[orQ(d90S(o["why"]))]++
 		}
 	case "sl1_arm":
 		A := D.d100()
@@ -113,7 +186,12 @@ func (D *D52Acc) secD100Seller() *D43Section {
 	if A.end != nil && A.end["closed"] != nil {
 		S, src = A.end, "run_end"
 	}
-	s := &D43Section{Key: "d100seller", Title: "SELLER (dip100 sl1: buys right behind a large holder's sale that two models see coming; PAPER only, never part of the run total)", JSON: &JObj{}, Tones: map[int]string{}}
+	live, held, heldWhy, hot := A.mode(D)
+	ttl := "PAPER only, never part of the run total"
+	if hot {
+		ttl = "its PAPER is never part of the run total, its live fills are"
+	}
+	s := &D43Section{Key: "d100seller", Title: "SELLER (dip100 sl1: buys right behind a large holder's sale that two models see coming; " + ttl + ")", JSON: &JObj{}, Tones: map[int]string{}}
 	add := func(warn bool, l string) {
 		if warn {
 			s.Tones[len(s.Lines)] = "warn"
@@ -143,12 +221,27 @@ func (D *D52Acc) secD100Seller() *D43Section {
 		add(true, "  its records were NOT WRITTEN: "+A.saveBad)
 	}
 	if S == nil {
-		add(false, "no status record yet")
+		m := "LOG"
+		if live {
+			m = "LIVE"
+		} else if held {
+			m = "LOG, live HELD: " + heldWhy
+		}
+		add(held, m+sep+"no status record yet")
+		A.live(D, add, live, hot, s)
 		return s
 	}
 	y, n, ar, tr, pa := mapOf(S["young"]), mapOf(S["n89"]), mapOf(S["arms"]), mapOf(S["tries"]), mapOf(S["paper"])
 	num := func(m map[string]any, k string) int64 { x, _ := d90I(m, k); return x }
 	mode := strings.ToUpper(d90S(S["mode"]))
+	if live {
+		mode = "LIVE"
+		if d100B(A.lst, "dry") {
+			mode = "LIVE IN A DRY RUN (nothing is sent)"
+		}
+	} else if mode != "OFF" {
+		mode = "LOG"
+	}
 	age := func(o map[string]any) string {
 		if o == nil {
 			return ""
@@ -163,6 +256,10 @@ func (D *D52Acc) secD100Seller() *D43Section {
 	default:
 		add(false, mode+sep+"both models"+sep+"YOUNG "+d90IC(y, "wallets")+" wallets"+age(A.young)+", N89 "+d90IC(n, "wallets")+age(A.n89))
 	}
+	if held {
+		add(true, "  live HELD: "+heldWhy)
+	}
+	A.live(D, add, live, hot, s)
 	cl := num(S, "closed")
 	per := func(x int64) string {
 		if cl == 0 {
@@ -214,6 +311,108 @@ func (D *D52Acc) secD100Seller() *D43Section {
 		s.JSON.Set(k, d90J(S[k]))
 	}
 	s.JSON.Set("agree_whole_file", A.nArm)
+	if hot || held {
+		s.JSON.Set("mode_now", map[bool]string{true: "live", false: "log"}[live]).Set("live_held", held).Set("held_why", heldWhy)
+	}
 	s.JSON.Set("source", src)
 	return s
+}
+
+// mode: the mode that really runs now (the newest word: the control file's change, its own minute status, a cap, a refused "live"), whether a live is
+// held and why; hot: it was live in this file, or an earlier engine start of the run was
+func (A *d100Acc) mode(D *D52Acc) (live, held bool, why string, hot bool) {
+	const near = int64(1e9) // a refusal / a cap and the mode change it makes are written one after the other
+	x := A.said
+	if c, ok := D.ctl["sl1"]; ok && c.T > x.t && !(x.cap && c.Val == "log" && c.T-x.t < near) {
+		x = d100Said{t: c.T, live: c.Val == "live"}
+	}
+	if B := D.d90["sl1"]; B != nil && B.refKey == "sl1" && !x.cap && B.refT+near > x.t {
+		x = d100Said{t: B.refT, held: true, why: B.refErr}
+	}
+	if A.end != nil {
+		if L := mapOf(A.end["live"]); L != nil {
+			x = d100Said{live: d100B(L, "on"), held: d100B(L, "held"), why: d90S(L["why"])}
+			if L["why"] == nil {
+				x.why = d90S(L["budget"])
+			}
+		} else if m := d90S(A.end["mode"]); m != "" {
+			x.live = m == "live"
+		}
+	}
+	if x.live {
+		x.held = false
+	}
+	return x.live, x.held, x.why, x.live || A.lst != nil || A.caps != nil || A.nSlot > 0
+}
+
+// live: what the sending part did (nothing before it was live once)
+func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43Section) {
+	if !hot {
+		return
+	}
+	sep := " " + G.Sep + " "
+	S, src := A.lst, "minute status"
+	if L := mapOf(A.end["live"]); L != nil {
+		S, src = L, "run_end"
+	}
+	n := func(m map[string]any, k string) int64 { v, _ := d90I(m, k); return v }
+	sol := func(x int64) string { return F(float64(x)/1e9, 4) }
+	c := mapOf(S["caps"])
+	if c == nil {
+		c, src = A.caps, "its caps file at the start"
+	}
+	// the caps in force: the status says them (dip103), else the control file, else the engine's defaults
+	lim := mapOf(S["limits"])
+	get := func(k, key string, d float64) int64 {
+		if lim != nil {
+			return n(lim, k)
+		}
+		if v, ok := D.ctl[key]; ok {
+			if x, err := strconv.ParseFloat(v.Val, 64); err == nil {
+				d = x
+			}
+		}
+		if k == "fills" {
+			return int64(d)
+		}
+		return int64(d*1e9 + 0.5)
+	}
+	nf, fee, loss, size := get("fills", "sl1_max_fills", 60), get("fees", "sl1_fee_cap", 0.30), get("loss", "sl1_loss_cap", 0.50), get("size", "sl1_size", 0.25)
+	if c == nil {
+		add(false, "  money: no status of the live part yet")
+	} else {
+		lost := n(c, "orphan") - n(c, "realized")
+		if lost < 0 {
+			lost = 0
+		}
+		w := n(c, "fills") >= nf || n(c, "fees") >= fee || lost+size > loss
+		l := "  money (all starts of this run): fills " + d90IC(c, "fills") + " of at most " + IC(nf) + sep + "failed-try fees " + sol(n(c, "fees")) + " of " + sol(fee) + sep + "realized " + lamU(n(c, "realized"), 4) + ", lost " + sol(lost) + " of " + sol(loss) + " (one buy: " + sol(size) + ")"
+		if o := n(c, "orphan"); o > 0 {
+			l += sep + sol(o) + " in positions an earlier start left open (count as lost)"
+		}
+		if w {
+			l += sep + "A CAP IS REACHED"
+		}
+		add(w, l)
+		s.JSON.Set("live_money", (&JObj{}).Set("fills", n(c, "fills")).Set("fees", n(c, "fees")).Set("realized", n(c, "realized")).Set("orphan", n(c, "orphan")).Set("lost", lost).
+			Set("limits", (&JObj{}).Set("fills", nf).Set("fees", fee).Set("loss", loss).Set("size", size)).Set("source", src))
+	}
+	if S == nil {
+		return
+	}
+	a := mapOf(S["arm"])
+	kv := func(v any) string {
+		if t := d90SortedS(d90Sorted(mapOf(v)), nil); t != "" {
+			return t
+		}
+		return "none"
+	}
+	tries := "sent " + d90IC(S, "sent")
+	if d100B(S, "dry") {
+		tries = "built (dry) " + d90IC(S, "built_dry")
+	}
+	add(false, "  this start: picks "+d90IC(S, "picks")+" -> coin-slots tried "+d90IC(S, "slots")+sep+"tries "+tries+", failed on chain "+d90IC(a, "failed")+sep+"fills "+d90IC(a, "fills")+", open "+d90IC(a, "open")+", closed "+d90IC(a, "closed")+", realized "+lamU(n(a, "realized"), 4)+" in "+d90IC(a, "realized_n")+sep+"unsold "+d90IC(a, "unsold"))
+	add(false, "  left out: "+kv(S["skips"])+sep+"tries not sent: "+kv(S["not_sent"]))
+	add(false, "  windows "+d90IC(a, "arms")+", ended: "+kv(a["ends"])+sep+"sold: "+kv(a["exits"])+sep+"his sale seen first "+d90IC(S, "sales_seen")+sep+"gave way to RA / BOTH "+d90IC(S, "yields"))
+	s.JSON.Set("live_status", d90J(S))
 }
