@@ -32,8 +32,9 @@ pub const MAX_TRIES: u32 = 20;
 pub const MAX_PRICE: u64 = 500_000;
 pub const MAX_LANES: usize = 64;
 pub const MAX_FIRST: u32 = 1_000;
-/// dip96: a Jito tip a try, whatever a file or a key says; the smallest one Jito takes; the CU limit's range, the normal try's least
-pub const MAX_TIP: u64 = 1_000_000;
+/// dip96: a Jito tip a try, whatever a file or a key says (dip100: 2,500,000, before 1,000,000; "tip_cap" cuts every tip to 500,000 as long as no
+/// key says more); the smallest one Jito takes; the CU limit's range, the normal try's least
+pub const MAX_TIP: u64 = 2_500_000;
 pub const MIN_TIP: u64 = 1_000;
 pub const CU_RANGE: (u64, u64) = (60_000, 200_000);
 pub const CU_NORMAL: u64 = 90_000;
@@ -435,14 +436,21 @@ mod tests {
             assert!(e(t, r#"{"jito_tip": 150000}"#).contains("only on Harmonic"));
             assert!(p(&format!(r#"{{"name": "x", "arms": {{"t2": {{"{t}": {{"jito_tip": 150000, "allow_elsewhere": true}}}}}}}}"#)).is_ok());
         }
-        for (c, w) in [(r#"{"jito_tip": 1000001}"#, "0..1000000"), (r#"{"jito_tip": 999}"#, "at least 1000"), (r#"{"jito_tip": -1}"#, "whole number"), (r#"{"jito_tip": 1.5}"#, "whole number"), (r#"{"jito_tip": "150000"}"#, "lamports, or a list"), (r#"{"jito_tip": []}"#, "lamports, or a list"),
+        for (c, w) in [(r#"{"jito_tip": 2500001}"#, "0..2500000"), (r#"{"jito_tip": [{"lamports": 2500001, "tries": 1}]}"#, "0..2500000"), (r#"{"jito_tip": 999}"#, "at least 1000"), (r#"{"jito_tip": -1}"#, "whole number"), (r#"{"jito_tip": 1.5}"#, "whole number"), (r#"{"jito_tip": "150000"}"#, "lamports, or a list"), (r#"{"jito_tip": []}"#, "lamports, or a list"),
             (r#"{"jito_tip": [{"lamports": 5000}]}"#, "no \"tries\""), (r#"{"jito_tip": [{"tries": 5}]}"#, "no \"lamports\""), (r#"{"jito_tip": [{"lamports": 5000, "n": 5}]}"#, "unknown name"),
             (r#"{"jito_tip": [{"lamports": 5000, "tries": 5}, {"lamports": 5000, "tries": 2}]}"#, "twice"), (r#"{"tries": 14, "jito_tip": [{"lamports": 5000, "tries": 13}]}"#, "name 13"),
             (r#"{"prices": [{"cu_price": 5, "n": 4}], "jito_tip": [{"lamports": 5000, "tries": 5}]}"#, "name 5"), (r#"{"jito_tip": [{"lamports": 5000, "tries": 15}, {"lamports": 6000, "tries": 6}]}"#, "21 tries"),
             (r#"{"cu_limit": 59999}"#, "60000..200000"), (r#"{"cu_limit": 200001}"#, "60000..200000"), (r#"{"cu_limit": 89999}"#, "below 90000"), (r#"{"floors": 5}"#, "6..16"), (r#"{"floors": 17}"#, "6..16"), (r#"{"allow_elsewhere": 1}"#, "true | false"), (r#"{"jito_tips": 5}"#, "unknown name")] {
             let g = e("harmonic", c); assert!(g.contains(w), "{c} -> {g}");
         }
-        assert!(p(r#"{"name": "x", "arms": {"t2": {"bam": {"cu_limit": 90000, "floors": 16}, "harmonic": {"jito_tip": 1000000, "cu_limit": 200000}}}}"#).is_ok());
+        assert!(p(r#"{"name": "x", "arms": {"t2": {"bam": {"cu_limit": 90000, "floors": 16}, "harmonic": {"jito_tip": 2500000, "cu_limit": 200000}}}}"#).is_ok());
+        // the SEAT study's ladder of 25 Dec (8 tries, each its own tip up to 2,400,000): taken whole
+        let j = r#"{"name": "l", "arms": {"t2": {"harmonic": {"tries": 8, "prices": [{"cu_price": 1000, "n": 8}], "floors": 6, "jito_tip": [{"lamports": 2400000, "tries": 1}, {"lamports": 20000, "tries": 1}, {"lamports": 1200000, "tries": 1}, {"lamports": 250000, "tries": 1},
+            {"lamports": 1700000, "tries": 1}, {"lamports": 110000, "tries": 1}, {"lamports": 800000, "tries": 1}, {"lamports": 500000, "tries": 1}]}}}}"#;
+        let x = p(j).unwrap();
+        let c = x.arm("t2").unwrap().cells[HARMONIC].clone().unwrap();
+        let mut t: Vec<u64> = (0..8).map(|i| c.step(i, true).unwrap().2).collect(); t.sort();
+        assert_eq!(t, [20_000, 110_000, 250_000, 500_000, 800_000, 1_200_000, 1_700_000, 2_400_000]);
     }
 
     #[test]

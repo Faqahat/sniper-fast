@@ -5,7 +5,7 @@
 //
 // ONE PLANNED TRY, in the sender:
 //   1. its STEP (CU price, tip) comes from its place in the slot; its CU limit = the cell's + 1,500 for each step of our token account's address
-//   2. the tip it carries: the step's, at most "tip_cap", never above 1,000,000 lamports; none on a lane that was stopped, none on the "without" half of
+//   2. the tip it carries: the step's, at most "tip_cap", never above 2,500,000 lamports (dip100; before 1,000,000); none on a lane that was stopped, none on the "without" half of
 //      "tip_ab"
 //   3. the try is built with the tip as its LAST instruction by the guard's own size loop: it drops holder floors from the tail until it fits
 //      (49 bytes). Fewer than "tip_min_floors" left because of that: built again WITHOUT the tip, as today ("few_floors")
@@ -13,7 +13,7 @@
 // A FAILED OR DO-NOTHING TRY NEVER PAYS THE TIP: the transfer stands behind the guard, the account creation and the buy in the same transaction.
 //
 // KEYS (the ledger control file; read with "sp1"; only a plan with "jito_tip" makes them do anything):
-//   "tip_cap"          lamports 1,000..1,000,000, absent 500,000: the most a try's tip may be (a higher step is cut to it, counted "capped")
+//   "tip_cap"          lamports 1,000..2,500,000, absent 500,000: the most a try's tip may be (a higher step is cut to it, counted "capped")
 //   "tip_ab"           off | tries, absent off. tries = THE RANK TEST: within a window's slot every second try of a step carries its tip, the other not (which
 //                      half starts changes from slot to slot); all tries of the cell carry the same number of floors (the cell's "floors", else "tip_min_floors")
 //   "tip_min_floors"   6..16, absent 6

@@ -30,7 +30,7 @@ pub struct Keys {
     /// true: a coin-slot counts when both models arm it; false: YOUNG alone
     pub both: bool,
 }
-impl Default for Keys { fn default() -> Keys { Keys { thr_y: 1.89e-4, thr_n: crate::seller_n89::THR, size: 0.25, drop: 0.08, b_share: 0.501, place: 40, tries: 6, try_fee: 10_500e-9, cost: 0.0021, max_open: 2, both: true } } }
+impl Default for Keys { fn default() -> Keys { Keys { thr_y: 1.89e-4, thr_n: crate::seller_n89::THR, size: 0.25, drop: 0.08, b_share: 0.501, place: 40, tries: 8, try_fee: 10_500e-9, cost: 0.0021, max_open: 2, both: true } } }
 
 /// one coin and landing slot: the best holder of each model
 #[derive(Clone, Debug)]
@@ -224,7 +224,7 @@ mod tests {
         // the paper money: one position; every other agreed slot paid its tries
         let m = &b.money;
         assert_eq!((m.fills, m.early, m.study_fills), (1, 0, 1));
-        assert!(m.slots > 1 && (m.fees - m.slots as f64 * 6.0 * 10_500e-9).abs() < 1e-12 && (m.plain - f.pnl).abs() < 1e-12);
+        assert!(m.slots > 1 && (m.fees - m.slots as f64 * 8.0 * 10_500e-9).abs() < 1e-12 && (m.plain - f.pnl).abs() < 1e-12);
         assert_eq!(b.waiting(), b.waiting().min(26));
     }
     #[test]

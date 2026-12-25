@@ -333,7 +333,7 @@ fn want_(t: &mut Tp) -> Option<(Pk, u64)> { super::want(Some(t), false) }
 fn dip96_tip_keys() {
     let c = ctl_parse(br#"{"tip_cap": 500000, "tip_ab": "tries", "tip_min_floors": 6, "tip_lane_min": 30, "tip_lane_gap": 0.1, "tip_lane_z": 3}"#).unwrap();
     assert!(c.any && c.errs.is_empty() && KEYS.iter().all(|k| c.vals.iter().any(|v| v.0 == *k && matches!(v.1, Kv::Val(_)))));
-    for (k, v) in [("tip_cap", "999"), ("tip_cap", "1000001"), ("tip_cap", "0.0005"), ("tip_cap", "\"500000\""), ("tip_ab", "\"odd\""), ("tip_ab", "true"), ("tip_min_floors", "5"), ("tip_min_floors", "17"), ("tip_lane_min", "9"), ("tip_lane_gap", "0"), ("tip_lane_gap", "1.5"), ("tip_lane_z", "0.5"), ("tip_caps", "5"), ("tip_a_b", "\"tries\"")] {
+    for (k, v) in [("tip_cap", "999"), ("tip_cap", "2500001"), ("tip_cap", "0.0005"), ("tip_cap", "\"500000\""), ("tip_ab", "\"odd\""), ("tip_ab", "true"), ("tip_min_floors", "5"), ("tip_min_floors", "17"), ("tip_lane_min", "9"), ("tip_lane_gap", "0"), ("tip_lane_gap", "1.5"), ("tip_lane_z", "0.5"), ("tip_caps", "5"), ("tip_a_b", "\"tries\"")] {
         let c = ctl_parse(format!("{{\"{k}\": {v}}}").as_bytes()).unwrap();
         assert_eq!((c.any, c.errs.len(), c.errs[0].0.as_str()), (true, 1, k), "{k}: {v}");
     }
@@ -350,7 +350,7 @@ fn dip96_tip_keys() {
     c.keys(&format!("\"sp1\": \"log\", {fa}, \"tip_cap\": 200000, \"tip_ab\": \"tries\", \"tip_min_floors\": 7"));
     assert_eq!(tip(&c), TipK { cap: 200_000, ab: true, floors: 7, ..TipK::default() });
     assert!(c.lines.iter().any(|l| l.contains("RANK TEST: every second try without")));
-    c.keys(&format!("\"sp1\": \"log\", {fa}, \"tip_cap\": 2000000, \"tip_ab\": \"tries\", \"tip_min_floors\": 7"));
+    c.keys(&format!("\"sp1\": \"log\", {fa}, \"tip_cap\": 2500001, \"tip_ab\": \"tries\", \"tip_min_floors\": 7"));
     assert!(tip(&c).cap == 200_000 && c.lines.iter().any(|l| l.contains("\"tip_cap\" REFUSED")), "the old value stays");
     // a plan without a tip: the tip keys change nothing, are said nowhere
     let mut c = Ctx::new("tipkeys2", &[]);
@@ -609,4 +609,37 @@ fn dip96_tip_fill_end_to_end() {
     assert_eq!((a.0.1, b.0.1), (5_110, 5_110), "the same fee");
     assert_eq!((a.1 - b.1, a.2, b.2, a.3, b.3), (500_000, MB + 500_000, MB, 500_000, 0), "the cost, the run's tips, the Jito tips paid");
     assert_eq!(a.4 - b.4, 500_000, "the fee cap counts it");
+}
+
+/// dip100: the hard limit is 2,500,000 lamports, and nothing changes until "tip_cap" says more than its 500,000: a step above the cap is cut. The cap's
+/// range, what the sender is given, what the tip instruction takes; the tip is in the fill's cost and in "sp1_fee_cap"
+#[test]
+fn dip100_tip_limit() {
+    let p = arbx::sendplan::parse(br#"{"name": "l", "arms": {"t2": {"harmonic": {"tries": 8, "floors": 6, "jito_tip": [{"lamports": 2400000, "tries": 4}, {"lamports": 20000, "tries": 4}]}}}}"#, &super::super::ps94_sp1::arms(), &["x".to_string()]).unwrap();
+    let c = p.arm("t2").unwrap().cells[1].clone().unwrap();
+    let top = |k: &TipK| (0..8).map(|i| of_step(&c, k, i, true, 900, 0)).max_by_key(|t| t.plan).unwrap();
+    let k = TipK::default();
+    assert_eq!((k.cap, top(&k).plan, top(&k).capped), (500_000, 500_000, true), "no key: as before the limit was raised");
+    let k = TipK { cap: 2_500_000, ..k };
+    assert_eq!((top(&k).plan, top(&k).capped), (2_400_000, false));
+    let k = TipK { cap: 9_000_000, ..k };
+    assert_eq!(k.cap.min(arbx::sendplan::MAX_TIP), 2_500_000, "a value past the check would still be cut");
+    for (v, ok) in [("999", false), ("1000", true), ("1000001", true), ("2500000", true), ("2500001", false)] { assert_eq!(check(K_CAP, &serde_json::from_str(v).unwrap()).is_ok(), ok, "tip_cap {v}"); }
+    let mut v = Vec::new();
+    assert_eq!(jt::add(&mut v, [7; 32], jt::account(0), 2_500_001), Err(jt::BAD_AMOUNT));
+    assert_ne!(jt::add(&mut v, [7; 32], jt::account(0), 2_500_000), Err(jt::BAD_AMOUNT), "the amount is right (this list has no buy: refused for that)");
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch([0x5A; 32]);
+    let mut c = Ctx::new("tip100", &[]);
+    let fa = c.file("a.json", r#"{"name": "l", "arms": {"t2": {"harmonic": {"tries": 8, "floors": 6, "jito_tip": 2400000}}}}"#, false);
+    c.keys(&format!("\"sp1\": \"log\", {fa}, \"tip_cap\": 2500000"));
+    c.keys(&format!("\"sp1\": \"live\", {fa}, \"tip_cap\": 2500000, \"sp1_fee_cap\": 0.004"));
+    assert!(c.lines.iter().any(|l| l.contains("Jito tips at most 2500000 lamports a try, paid by fills only")), "{:?}", c.lines);
+    let tag = c.g().f[0].tag;
+    let s = c.tri(t96(1, 1, tag, 2_400_000)); c.fails(s, 901, 100);
+    assert_eq!((c.p.st.tips, c.g().tip.paid), (0, 0), "a failed try never pays it");
+    for (w, paid, live) in [(2u64, 2_400_000u64, true), (3, 4_800_000, false)] {
+        c.tri(t96(w, 1, tag, 2_400_000)); let mut v = serde_json::json!({"ev": "presend_live_fill", "w": w, "n": 1}); c.p.sp1_rec(&mut v); c.p.sp1_tick(); c.drain();
+        assert_eq!((c.g().tip.paid, c.st().unwrap().0), (paid, live), "the second fill's tip takes it over sp1_fee_cap: back to log");
+    }
 }

@@ -9,7 +9,8 @@
 //  * the field "sl1" on an arm record; a busy table never waits
 //  * the real thread: starts, says what is missing, answers at the end; the try tap follows it
 // =====================================================================================================================
-use super::super::dip65_tests::{cut_key, golden_ra_lines, ra_digest, CTL_R124ISH, DIP63_GOLDEN_RA};
+use super::super::dip26_tests::golden_pass;
+use super::super::dip65_tests::{ctl_file, cut_key, norm_wall, ra_digest, ra_flags, CTL_R124ISH};
 use super::*;
 use arbx::dip::{CreateEvent, TradeEvent};
 use arbx::feeds::{Arrival, ExecInfo};
@@ -39,7 +40,7 @@ fn dip100_sl1_keys() {
     let c = parse(r#"{"size_rearm": 0.3, "sl": 1}"#).unwrap();
     assert!(!c.any && c.mode == Kv::Absent && c.errs.is_empty() && c.k == Keys::default());
     let d = Keys::default();
-    assert_eq!((d.b.size, d.b.drop, d.b.b_share, d.b.tries, d.b.place, d.b.max_open, d.b.both, d.log_one, d.save.is_none()), (0.25, 0.08, 0.501, 6, 40, 2, true, true, true));
+    assert_eq!((d.b.size, d.b.drop, d.b.b_share, d.b.tries, d.b.place, d.b.max_open, d.b.both, d.log_one, d.save.is_none()), (0.25, 0.08, 0.501, 8, 40, 2, true, true, true));
     assert_eq!((d.b.thr_y, d.b.thr_n, d.age_h, d.grace_ms, d.grace2_ms), (1.89e-4, 1.56e-4, 24.0, 10, 25));
     assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain([KEY_ONE]).collect::<Vec<_>>(), "every key has its value in the state");
     let c = parse(r#"{"sl1": "log", "sl1_model": " /a ", "sl1_state": "/b", "sl1_model2": "/c", "sl1_state2": "/d", "sl1_max_age_h": 12, "sl1_save": "/e", "sl1_save_min": 5, "sl1_rule": "young", "sl1_thr": 0.0002, "sl1_thr2": 0.0001,
@@ -75,7 +76,7 @@ fn dip100_sl1_modes_and_changes() {
     let ch = r.iter().find(|r| r["ok"] == true).unwrap();
     assert!(no(&r) == 0 && p.sl1.mode == M3::Log && ch["dip100"]["sl1_size"] == 0.2 && ch["was"]["dip100"]["sl1_size"] == 0.25, "said once; {ch}");
     p.sl1_apply(ctl_parse(br#"{"sl1": "log", "sl1_k": 99}"#, &p.sl1.k.clone(), S), "t");
-    assert!(p.sl1.ctl_errors == 1 && p.sl1.k.b.tries == 6 && p.sl1_fs().unwrap()["sl1"] == "log");
+    assert!(p.sl1.ctl_errors == 1 && p.sl1.k.b.tries == 8 && p.sl1_fs().unwrap()["sl1"] == "log");
     // the thread gets the new keys by its queue
     let (mut k, q) = p.sl1.parked.take().unwrap();
     let n = q.try_iter().filter(|m| if let SIn::Set(x) = m { k.set((**x).clone()); true } else { false }).count();
@@ -84,7 +85,28 @@ fn dip100_sl1_modes_and_changes() {
     assert!(p.sl1.mode == M3::Off && p.sl1.tap.is_none() && !arbx::feeds::try_tap_on());
 }
 
-/// no "sl1" key / off: dip99 byte for byte; log: nothing but its own records, its own lines and its field on the arm records
+/// dip65's golden passes with this test's OWN tags. (The harness makes a try's signature from tag + number, and the process-wide table of failed tries'
+/// notes drops its oldest signature past 20,000: in the whole suite an old pass's entry with the same tag falls out and takes the fresh note of the
+/// same signature with it: a "failed_unknown" instead of a 6042. Real signatures never repeat)
+fn passes(ctl_json: &str) -> Vec<(u8, Vec<String>)> {
+    [(110u8, 5u64), (111, 0)].into_iter().map(|(tag, fe)| {
+        let ctl = ctl_file(&format!("d100sl{tag}"), ctl_json);
+        let fl = ra_flags(&ctl);
+        let ex: Vec<&str> = fl.iter().map(|s| s.as_str()).collect();
+        let l = golden_pass(tag, &ex, arbx::presend::Params { whale_pct: 6.0, tp: 0.20, ..Default::default() }, fe).expect("testdata/presend_parity.json");
+        let _ = std::fs::remove_file(&ctl);
+        (tag, l.into_iter().map(|l| norm_wall(&l.replace(&ctl, "<ctl>"))).collect())
+    }).collect()
+}
+/// the same lines, or the first ones that are not
+fn same(a: &[(u8, Vec<String>)], b: &[(u8, Vec<String>)], what: &str) {
+    let cut = |s: &str, i: usize| s.chars().skip(i.saturating_sub(60)).take(200).collect::<String>();
+    let d: Vec<_> = a.iter().zip(b).flat_map(|(x, y)| x.1.iter().zip(&y.1)).filter(|(p, q)| p != q).map(|(p, q)| { let i = p.chars().zip(q.chars()).position(|(a, b)| a != b).unwrap_or(0); (cut(p, i), cut(q, i)) }).collect();
+    assert!(d.is_empty(), "{what}: {} lines differ, the first: {:#?}", d.len(), &d[..d.len().min(3)]);
+    assert_eq!(ra_digest(a), ra_digest(b), "{what}");
+}
+/// off: the bytes of an engine without an "sl1" key (that one is dip99 byte for byte: every older golden test of this suite, DIP63_GOLDEN_RA); log:
+/// nothing but its own records, its own lines and its field on the arm records
 #[test]
 fn dip100_golden_sl1_absent_off_and_log() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
@@ -92,12 +114,12 @@ fn dip100_golden_sl1_absent_off_and_log() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let _g2 = rt.enter();
     let with = |x: &str| format!("{}, {x}}}", CTL_R124ISH.trim_end().trim_end_matches('}'));
-    let (d0, n0, arms0, fills0) = ra_digest(&golden_ra_lines(CTL_R124ISH).expect("testdata/presend_parity.json"));
-    assert_eq!(d0, DIP63_GOLDEN_RA, "no sl1 key: dip99 byte for byte");
-    let (d, n, ..) = ra_digest(&golden_ra_lines(&with(r#""sl1": "off", "sl1_size": 0.2, "sl1_k": 5"#)).unwrap());
-    assert_eq!((d.as_str(), n), (DIP63_GOLDEN_RA, n0), "off: nothing written");
+    let base = passes(CTL_R124ISH);
+    let (d0, n0, arms0, fills0) = ra_digest(&base);
+    assert!(n0 > 30_000 && arms0 > 0 && fills0 > 0);
+    same(&base, &passes(&with(r#""sl1": "off", "sl1_size": 0.2, "sl1_k": 5"#)), "off: nothing written");
     for mode in ["log", "live"] {
-        let p = golden_ra_lines(&with(&format!(r#""sl1": "{mode}""#))).unwrap();
+        let p = passes(&with(&format!(r#""sl1": "{mode}""#)));
         let (mut own, mut field) = (0usize, 0usize);
         let ps: Vec<(u8, Vec<String>)> = p.iter().map(|(t, lines)| (*t, lines.iter().filter_map(|l| {
             if let Some(j) = l.strip_prefix("R ") {
@@ -109,10 +131,9 @@ fn dip100_golden_sl1_absent_off_and_log() {
             else if l.starts_with("L ") && (l.contains("LEDGER MODES dip100") || l.starts_with("L SL1 status") || l.starts_with("L   SL1")) { own += 1; None }
             else { Some(l.clone()) }
         }).collect())).collect();
-        let (d, n, arms, fills) = ra_digest(&ps);
-        eprintln!("dip100 golden, sl1 {mode}: {n} lines after the cut ({own} own records / lines, {field} arm records with its field), sha256 {d}");
-        assert!(own >= 2 && field > 0 && (arms, fills) == (arms0, fills0));
-        assert_eq!(d, DIP63_GOLDEN_RA, "sl1 {mode} must not change any other record");
+        eprintln!("dip100 golden, sl1 {mode}: {} lines after the cut ({own} own records / lines, {field} arm records with its field), sha256 {d0}", ra_digest(&ps).1);
+        assert!(own >= 2 && field > 0);
+        same(&base, &ps, &format!("sl1 {mode} must not change any other record"));
     }
 }
 

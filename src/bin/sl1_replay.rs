@@ -71,7 +71,7 @@ fn golden(m: &str, d: &str) -> anyhow::Result<()> {
 /// THE ENGINE'S OWN BOOK (src/seller_both.rs) over one or more tapes: both models, the live rules (a coin must be seen born, dropped at its first trade off
 /// the curve, the live clock rule for events still open), the paper of the arm.
 /// THE DAILY FORWARD TEST (a finished tape extract or one that is still growing; the state files are read, never changed):
-///   both - - --tr PREFIX --gt TRIES.npy --launches launches.jsonl --model-y F --model-n F --in-y F --in-n F --picks OUT.tsv --out PREFIX [--size SOL] [--cut SLOTS]
+///   both - - --tr PREFIX --gt TRIES.npy --launches launches.jsonl --model-y F --model-n F --in-y F --in-n F --picks OUT.tsv --out PREFIX [--size SOL] [--cut SLOTS] [--b SHARE] [--place TXS] [--tries N] [--try-fee SOL] [--max-open N]
 ///   PREFIX.tr.bin / .keys.bin = the extract; slots the start files already have are skipped; --cut: the newest slots left out (a growing tape: 60);
 ///   OUT.tsv: every agreed coin-slot with its paper under the chain rule; --out: both start files after the tape (PREFIX.sl1s / .sl1n)
 ///   both RUNS_YOUNG RUNS_N89 --model-y F --model-n F --run RUN [--to RUN] [--in-y F] [--in-n F] [--start SLOT] [--stop SLOT] [--save SLOT:PREFIX ..] [--dump FILE] [--size SOL] [--drop X] [--study]
@@ -101,6 +101,10 @@ fn both(a: &[String]) -> anyhow::Result<()> {
     if let Some(x) = arg(a, "--size") { k.size = x.parse()?; }
     if let Some(x) = arg(a, "--drop") { k.drop = x.parse()?; }
     if let Some(x) = arg(a, "--b") { k.b_share = x.parse()?; }
+    if let Some(x) = arg(a, "--place") { k.place = x.parse()?; }
+    if let Some(x) = arg(a, "--tries") { k.tries = x.parse()?; }
+    if let Some(x) = arg(a, "--try-fee") { k.try_fee = x.parse()?; }
+    if let Some(x) = arg(a, "--max-open") { k.max_open = x.parse()?; }
     if a.iter().any(|x| x == "--one") { k.both = false; }
     let mut c = b::Both::new(Core::new(Some(my), wy, &own, !study), Some(n::N89::new(Some(mn), wn, &own)), k);
     let mut dump = arg(a, "--dump").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;

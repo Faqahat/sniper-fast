@@ -107,7 +107,10 @@ mod tests {
         let mut v = n.clone(); v[5].accounts[8].key = [8; 32]; no(v, NOT_BUY);
         let mut v = n.clone(); v[5].data[0] ^= 1; no(v, NOT_BUY);
         // the amount and the account
-        for (to, x) in [(account(0), 999u64), (account(0), 1_000_001), (account(0), 0), ([0x55; 32], 150_000)] { let mut v = n.clone(); assert_eq!(add(&mut v, U, to, x), Err(BAD_AMOUNT)); assert_eq!(v.len(), n.len()); }
+        for (to, x) in [(account(0), 999u64), (account(0), MAX_TIP + 1), (account(0), 0), ([0x55; 32], 150_000)] { let mut v = n.clone(); assert_eq!(add(&mut v, U, to, x), Err(BAD_AMOUNT)); assert_eq!(v.len(), n.len()); }
+        // dip100: the hard limit is 2,500,000 lamports
+        assert_eq!(MAX_TIP, 2_500_000);
+        let mut v = n.clone(); assert!(add(&mut v, U, account(0), MAX_TIP).is_ok() && v.len() == n.len() + 1);
         assert_eq!((0..16).map(account).collect::<std::collections::HashSet<_>>().len(), 8);
     }
 

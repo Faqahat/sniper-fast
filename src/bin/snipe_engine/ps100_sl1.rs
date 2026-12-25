@@ -20,7 +20,7 @@
 // sl1_model /root/dip/sl1_young.sl1m · sl1_state /root/dip/sl1_young.sl1s · sl1_model2 /root/dip/sl1_n89.sl1m · sl1_state2 /root/dip/sl1_n89.sl1n
 // (both models' sha256 are fixed in the code) · sl1_max_age_h 24 · sl1_save (a path prefix: the wallets' records are written there every
 // sl1_save_min 30 minutes and at the end; absent = never) · sl1_rule both | young · sl1_thr 0.000189 · sl1_thr2 0.000156 (SOL a coin-slot) ·
-// sl1_size 0.25 · sl1_limit 0.08 (price under the end of s-2) · sl1_b_share 0.501 (B = this part of his balance) · sl1_k 6 (tries a slot) ·
+// sl1_size 0.25 · sl1_limit 0.08 (price under the end of s-2) · sl1_b_share 0.501 (B = this part of his balance) · sl1_k 8 (tries a slot) ·
 // sl1_try_fee 0.0000105 (SOL a failed try) · sl1_cost 0.0021 (SOL a round trip) · sl1_place 40 · sl1_max_open 2 · sl1_grace_ms 10 · sl1_grace2_ms 25 ·
 // sl1_ours [more wallets of ours] · sl1_log_one true (false: no records for a coin-slot only one model arms)
 // RECORDS: sl1_file (a file loaded / refused / written), sl1_arm (a coin-slot a model arms), sl1_would_fill (26 slots later: a buy there would have
