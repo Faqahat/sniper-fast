@@ -78,6 +78,11 @@ impl Net {
         if self.weak & (if first { 1 } else { 2 }) != 0 { match q["method"].as_str().unwrap_or("") { "getSignaturesForAddress" => return json!([]), "getTransaction" => return Value::Null, "getSignatureStatuses" => { let s = self.slot; return json!({"context": {"slot": s}, "value": q["params"][0].as_array().unwrap().iter().map(|g| self.hist.iter().find(|t| t["transaction"]["signatures"][0] == *g && t["slot"].as_u64().unwrap() + 150 > s).map_or(Value::Null, |t| json!({"slot": t["slot"], "err": t["meta"]["err"], "confirmationStatus": "confirmed"}))).collect::<Vec<_>>()}); } _ => {} } }
         if self.no_status && q["method"] == "getSignatureStatuses" { return json!({"context": {"slot": self.slot}, "value": q["params"][0].as_array().unwrap().iter().map(|_| Value::Null).collect::<Vec<_>>()}); }
         if let (true, true, Some((s, _)), "getTokenAccountsByOwner") = (self.hide, (first && !self.only2) || (!first && (self.stale2 || self.only2)), self.stale, q["method"].as_str().unwrap_or("")) { return json!({"context": {"slot": s}, "value": []}); }
+        // (nor by its address: our two token accounts are not there yet at its slot)
+        if let (true, true, Some((s, _)), "getMultipleAccounts") = (self.hide, (first && !self.only2) || (!first && (self.stale2 || self.only2)), self.stale, q["method"].as_str().unwrap_or("")) {
+            let own = [b58(&ata(&self.m.me, &self.m.side.lp_mint, &TOKEN_2022)), b58(&ata(&self.m.me, &self.m.coin, &TOKEN_2022))]; let ks: Vec<&str> = q["params"][0].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+            if ks.iter().any(|k| own.iter().any(|o| o == k)) { return json!({"context": {"slot": s}, "value": ks.iter().map(|k| if own.iter().any(|o| o == k) { Value::Null } else { self.account(&arbx::tx::pk(k)) }).collect::<Vec<_>>()}); }
+        }
         if let (Some((s, b)), true) = (self.stale, (first && !self.only2) || (!first && (self.stale2 || self.only2))) { match q["method"].as_str().unwrap_or("") {
             "getLatestBlockhash" => return json!({"context": {"slot": s}, "value": {"blockhash": bs58::encode(b).into_string(), "lastValidBlockHeight": s + 150}}),
             "getSlot" => return json!(s),
@@ -272,7 +277,7 @@ fn another_copy(name: &str, unseen: bool) { life(name, false, |dir, net, mut a| 
     net.lock().unwrap().no_sale = true; let l0 = net.lock().unwrap().lost; let th = { let net = net.clone(); std::thread::spawn(move || { let t = Instant::now(); while net.lock().unwrap().lost == l0 && t.elapsed().as_secs() < 90 { sleep(0.02); } let mut n = net.lock().unwrap(); n.dead1 = true; n.dead2 = true; }) };
     let (ok, t) = tty(dir, &sell, say, "1", 420); th.join().unwrap(); println!("lost, and the nodes die ({ok}): {t}\n"); assert!(!ok && t.contains("NOT KNOWN YET") && t.contains("lpbot check") && !t.contains("still there") && coins(net) == c);
     // lost on its way, the nodes are well
-    { let mut n = net.lock().unwrap(); n.dead1 = false; n.dead2 = false; } let (ok, t) = tty(dir, &sell, say, "2", 420); println!("lost, the nodes are well ({ok}): {t}\n"); assert!(t.contains("NOT SOLD") && t.contains("still there") && t.contains("a node has just shown them") && coins(net) == c);
+    { let mut n = net.lock().unwrap(); n.dead1 = false; n.dead2 = false; } let (ok, t) = tty(dir, &sell, say, "2", 420); println!("lost, the nodes are well ({ok}): {t}\n"); assert!(t.contains("NOT SOLD") && t.contains("still there") && t.contains("has just shown them") && coins(net) == c);
     // it lands, and no node says so
     { let mut n = net.lock().unwrap(); n.no_sale = false; n.no_status = true; let (me, m) = (n.m.me, n.m.coin); n.m.sim.token(&ata(&me, &m, &TOKEN_2022), &m, &me, 3 * c, None); } let (g0, a0) = { let n = net.lock().unwrap(); (n.got.len(), n.again) }; let b0 = wallet(net);
     let (ok, t) = tty(dir, &sell, say, "3", 420); let (g1, a1) = { let n = net.lock().unwrap(); (n.got.len(), n.again) }; println!("landed, and nobody says so ({ok}), {} sale(s), {} copies sent, coins {} (a stranger's {}), the wallet {:+.4}: {t}\n", g1 - g0, g1 - g0 + (a1 - a0) as usize, coins(net), 2 * c, (wallet(net) - b0) as f64 / 1e9);

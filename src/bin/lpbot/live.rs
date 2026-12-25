@@ -50,7 +50,7 @@ pub const MAX_DEPOSIT_SOL: f64 = 1.0;
 /// and a deposit the ledger does not know, whose SOL half is worth less than this, is not one of ours either (lamports)
 const GIFT: u64 = 5_000_000;
 /// an answer this many slots behind the newest slot we know of comes from a node that hangs
-const STALE: u64 = 60;
+pub const STALE: u64 = 60;
 
 fn lam(x: f64) -> u64 { (x * 1e9).round() as u64 }
 pub fn limits(l: &Live, allowed: f64) -> Result<Lim> {
@@ -105,17 +105,56 @@ pub async fn read_facts(rpc: &Rpc, pool: &Pk, coin: &Pk, mut bb: [Pk; 8]) -> Res
     }
 }
 
-/// every Token-2022 account of the wallet with something in it: (mint, amount), and the slot of the answer
+/// every Token-2022 account of the wallet with something in it: (mint, amount), and the slot of the answer. Only the accounts this program uses: a
+/// stranger can open a second one for the same coin in our name, and what lies there cannot be moved like ours
 pub async fn holdings(rpc: &Rpc, me: &Pk) -> Result<(u64, Vec<(Pk, u64)>)> {
     let r = rpc.call("getTokenAccountsByOwner", json!([b58(me), {"programId": b58(&arbx::pda::TOKEN_2022)}, {"encoding": "base64", "commitment": "confirmed"}])).await?;
     let mut v = Vec::new();
     for a in r["value"].as_array().context("getTokenAccountsByOwner: no list")? {
         let d = a["account"]["data"][0].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok()).context("a token account without data")?;
         if d.len() < 72 { continue; }
-        let n = u64::from_le_bytes(d[64..72].try_into().unwrap());
-        if n > 0 { v.push((d[..32].try_into().unwrap(), n)); }
+        let (mint, n): (Pk, u64) = (d[..32].try_into().unwrap(), u64::from_le_bytes(d[64..72].try_into().unwrap()));
+        if n > 0 && a["pubkey"].as_str().is_none_or(|k| k == b58(&arbx::pda::ata(me, &mint, &arbx::pda::TOKEN_2022))) { v.push((mint, n)); }
     }
     Ok((r["context"]["slot"].as_u64().unwrap_or(0), v))
+}
+/// token accounts and mints read BY ADDRESS, as they are in a confirmed block (`Rpc::accounts` reads the newest one, which can still be dropped)
+pub async fn by_address(rpc: &Rpc, keys: &[Pk]) -> Result<(u64, Vec<Option<Vec<u8>>>)> {
+    let (mut out, mut slot) = (Vec::with_capacity(keys.len()), u64::MAX);
+    for c in keys.chunks(100) {
+        let r = rpc.call("getMultipleAccounts", json!([c.iter().map(b58).collect::<Vec<_>>(), {"encoding": "base64", "commitment": "confirmed"}])).await?;
+        let v = r["value"].as_array().filter(|v| v.len() == c.len()).context("getMultipleAccounts: not what was asked for")?;
+        slot = slot.min(r["context"]["slot"].as_u64().unwrap_or(0));
+        out.extend(v.iter().map(|a| a["data"][0].as_str().and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).ok())));
+    }
+    Ok((slot, out))
+}
+fn amount(d: &Option<Vec<u8>>, mint: &Pk) -> Option<u64> { d.as_ref().filter(|d| d.len() >= 72 && d[..32] == mint[..]).map(|d| u64::from_le_bytes(d[64..72].try_into().unwrap())) }
+/// what lies in our account of `mint` (None: the node does not know the account), and the slot of the answer
+pub async fn in_account(rpc: &Rpc, me: &Pk, mint: &Pk) -> Result<(u64, Option<u64>)> { let (s, a) = by_address(rpc, &[arbx::pda::ata(me, mint, &arbx::pda::TOKEN_2022)]).await?; Ok((s, amount(&a[0], mint))) }
+/// WHAT ONE NODE SHOWS OF THE WALLET. Its list can be empty while everything is there (the list is an index of its own, and it can be broken or not built
+/// yet): so our own two accounts of every deposit we know of are read by address as well, and they decide. `blind`: pools of which this node did
+/// not show that (no answer, or it does not even know the pool's provider token): an empty list proves nothing about them
+pub struct Held { pub slot: u64, pub have: Vec<(Pk, u64)>, pub blind: Vec<Pk> }
+/// `ask`: the pools we know of, with their coin (None: only the provider tokens)
+pub async fn holds(rpc: &Rpc, me: &Pk, ask: &[(Pk, Option<Pk>)]) -> Result<Held> {
+    let t = |m: &Pk| arbx::pda::ata(me, m, &arbx::pda::TOKEN_2022);
+    let mints: Vec<[Pk; 2]> = ask.iter().map(|(p, c)| { let l = crate::ix::lp_mint(p); [l, c.unwrap_or(l)] }).collect();
+    let keys: Vec<Pk> = mints.iter().flat_map(|m| [m[0], t(&m[0]), t(&m[1])]).collect();
+    let (list, own) = tokio::join!(holdings(rpc, me), async { if keys.is_empty() { Ok((u64::MAX, Vec::new())) } else { by_address(rpc, &keys).await } });
+    let (mut slot, mut have) = list?;
+    let mut blind = Vec::new();
+    match own {
+        Err(_) => blind = ask.iter().map(|a| a.0).collect(),
+        Ok((s, a)) => {
+            slot = slot.min(s);
+            for ((m, a), (pool, _)) in mints.iter().zip(a.chunks(3)).zip(ask) {
+                if a[0].is_none() { blind.push(*pool); }
+                for k in 0..2 { if let Some(n) = amount(&a[k + 1], &m[k]) { have.retain(|h| h.0 != m[k]); if n > 0 { have.push((m[k], n)); } } }
+            }
+        }
+    }
+    Ok(Held { slot, have, blind })
 }
 /// one open deposit as the chain shows it
 pub struct Found { pub coin: Pk, pub side: Pool, pub creator: Pk, pub st: crate::plan::St, pub lp: u64, pub coins: u64, pub facts: Facts, pub norm: Option<(Pk, Last)>, pub slot: u64,
@@ -124,63 +163,78 @@ pub struct Found { pub coin: Pk, pub side: Pool, pub creator: Pk, pub st: crate:
 /// AFTER A RESTART: the chain is asked, not a file: provider tokens name their pool (its address is the mint's authority), the pool names the rest
 /// `known`: (pool, coin) of the deposits the ledger still names: coins of theirs without provider tokens were withdrawn but not sold yet
 #[allow(dead_code)]
-pub async fn recover(rpc: &Rpc, me: &Pk, known: &[(Pk, Pk)]) -> Result<Vec<Found>> { Ok(recover_at(rpc, me, known).await?.1) }
-/// the same with the slot of the node's answer
-pub async fn recover_at(rpc: &Rpc, me: &Pk, known: &[(Pk, Pk)]) -> Result<(u64, Vec<Found>)> {
-    let (at, have) = holdings(rpc, me).await?;
-    let mut out = Vec::new();
-    if have.is_empty() { return Ok((at, out)); }
+pub async fn recover(rpc: &Rpc, me: &Pk, known: &[(Pk, Pk)]) -> Result<Vec<Found>> { Ok(recover_at(rpc, me, known, &[]).await?.found) }
+/// what one node shows of open deposits. `gifts`: pools with provider tokens that lie in the wallet and are not ours. `blind`: see `Held`
+pub struct Chain { pub at: u64, pub found: Vec<Found>, pub gifts: Vec<Pk>, pub blind: Vec<Pk> }
+/// the same with the slot of the node's answer. `also`: more pools whose provider tokens are read by address
+pub async fn recover_at(rpc: &Rpc, me: &Pk, known: &[(Pk, Pk)], also: &[Pk]) -> Result<Chain> {
+    let ask: Vec<(Pk, Option<Pk>)> = known.iter().map(|k| (k.0, Some(k.1))).chain(also.iter().map(|p| (*p, None))).collect();
+    let Held { slot: at, have, blind } = holds(rpc, me, &ask).await?;
+    let (mut out, mut gifts) = (Vec::new(), Vec::new());
+    let done = |found, gifts, blind| Ok(Chain { at, found, gifts, blind });
+    if have.is_empty() { return done(out, gifts, blind); }
+    let of = |m: &Pk| have.iter().find(|h| h.0 == *m).map_or(0, |h| h.1);
+    // the pools we know of need nobody to tell whose provider tokens these are
     let mut todo: Vec<(Pk, u64)> = Vec::new();
-    let (_, mints) = rpc.accounts(&have.iter().map(|h| h.0).collect::<Vec<_>>()).await?;
-    for ((mint, lp), m) in have.iter().zip(mints) {
-        let Some(m) = m.filter(|m| m.data.len() >= 82 && m.data[0] == 1) else { continue };
-        let pool: Pk = m.data[4..36].try_into().unwrap();
-        if crate::ix::lp_mint(&pool) == *mint && *lp >= DUST { todo.push((pool, *lp)); }
+    for (pool, coin) in &ask { let lp = of(&crate::ix::lp_mint(pool)); if !todo.iter().any(|t| t.0 == *pool) && (lp >= DUST || coin.is_some_and(|c| of(&c) > 0)) { todo.push((*pool, if lp >= DUST { lp } else { 0 })); } }
+    let rest: Vec<(Pk, u64)> = have.iter().filter(|h| !ask.iter().any(|a| crate::ix::lp_mint(&a.0) == h.0)).copied().collect();
+    if !rest.is_empty() {
+        let (_, mints) = rpc.accounts(&rest.iter().map(|h| h.0).collect::<Vec<_>>()).await?;
+        for ((mint, lp), m) in rest.iter().zip(mints) {
+            let Some(m) = m.filter(|m| m.data.len() >= 82 && m.data[0] == 1) else { continue };
+            let pool: Pk = m.data[4..36].try_into().unwrap();
+            if crate::ix::lp_mint(&pool) == *mint && *lp >= DUST { todo.push((pool, *lp)); }
+        }
     }
-    for (pool, coin) in known { if !todo.iter().any(|t| t.0 == *pool) && have.iter().any(|h| h.0 == *coin) { todo.push((*pool, 0)); } }
-    if todo.is_empty() { return Ok((at, out)); }
+    if todo.is_empty() { return done(out, gifts, blind); }
     let (_, pools) = rpc.accounts(&todo.iter().map(|t| t.0).collect::<Vec<_>>()).await?;
     let mut bb = crate::ix::buybacks();
     for ((pool, lp), a) in todo.into_iter().zip(pools) {
         let ours = known.iter().any(|k| k.0 == pool);
-        let Some(p) = facts::pool(&acc(a)) else { continue };
+        let Some(p) = facts::pool(&acc(a)) else { if ours { bail!("our pool {} cannot be read", b58(&pool)); } continue };
         // ANYBODY can send us provider tokens. Those of a pool this program never enters (not SOL / coin) are not ours, and must not keep us
         // from finding our own deposits
-        if p.base != *arbx::gd::WSOL { continue; }
+        if p.base != *arbx::gd::WSOL { gifts.push(pool); continue; }
         let (side, coin, npool) = (Pool::side(pool, p.quote), p.quote, Pool::normal(p.quote));
         let (slot, a, f) = read_facts(rpc, &pool, &coin, bb).await?;
         if let Some(l) = f.bb { bb = l; }
         let Some(st) = facts::state(&p, &a[20], &a[21], (25, 5, 0)) else { if ours { bail!("the vaults of our pool {} cannot be read", b58(&pool)); } continue };
-        if !ours && lp > 0 && st.pays(lp).0 < GIFT { continue; }
+        if !ours && lp > 0 && st.pays(lp).0 < GIFT { gifts.push(pool); continue; }
         // does the operator still hold his provider tokens?
         let (_, o) = rpc.accounts(&[arbx::pda::ata(&p.creator, &side.lp_mint, &arbx::pda::TOKEN_2022)]).await?;
         let his = o.into_iter().next().flatten().filter(|x| x.data.len() >= 72).map_or(0, |x| u64::from_le_bytes(x.data[64..72].try_into().unwrap()));
         let norm = facts::pool(&a[2]).and_then(|q| facts::state(&q, &a[22], &a[23], (20, 5, 5))).map(|s| (npool.pool, Last { slot, base: s.base, quote: s.quote, virt: s.virt, lp: s.lp, proto: s.proto, cr: s.cr, ..Default::default() }));
-        let coins = have.iter().find(|h| h.0 == coin).map_or(0, |h| h.1);
+        let coins = of(&coin);
         out.push(Found { coin, side, creator: p.creator, st, lp, coins, facts: f, norm, slot, left: his == 0 });
     }
-    Ok((at, out))
+    done(out, gifts, blind)
 }
-/// WHAT ALL NODES TOGETHER SAY about open deposits: the answer of the newest slot. `doubt`: why nobody may call the wallet empty after it (a node
-/// did not answer, hangs, or says something else); only looked into when `prove`
+/// WHAT ALL NODES TOGETHER SAY about open deposits: the answer of the newest slot; with `prove` also what only another one shows. `doubt`: why nobody may
+/// call the wallet empty after it (a node did not answer, hangs, or says something else; `prove`: every node must have gone on in the meantime)
 pub struct Word { pub found: Vec<Found>, pub doubt: Option<String> }
 pub async fn word(n: &Nodes, me: &Pk, known: &[(Pk, Pk)], prove: bool) -> Result<Word> {
     let mut before = Vec::new();
     if prove { for i in 0..n.len() { before.push(n.one(i).slot().await.unwrap_or(0)); } tokio::time::sleep(Duration::from_millis(1500)).await; }
-    let (mut all, mut doubt): (Vec<(u64, Vec<Found>)>, Vec<String>) = (Vec::new(), Vec::new());
+    let (mut all, mut doubt): (Vec<Chain>, Vec<String>) = (Vec::new(), Vec::new());
     let mut last = None;
     for i in 0..n.len() {
-        match recover_at(&n.one(i), me, known).await {
-            Ok(x) => { n.saw(i, x.0); if prove && n.one(i).slot().await.unwrap_or(0) <= before[i] { doubt.push(format!("{} stands still at one slot", n.names[i])); } all.push(x); }
+        match recover_at(&n.one(i), me, known, &[]).await {
+            Ok(x) => {
+                n.saw(i, x.at);
+                if prove && n.one(i).slot().await.unwrap_or(0) <= before[i] { doubt.push(format!("{} stands still at one slot", n.names[i])); }
+                if x.blind.iter().any(|p| !x.found.iter().any(|f| f.side.pool == *p)) { doubt.push(format!("{} does not show the accounts of a deposit the ledger names", n.names[i])); }
+                all.push(x);
+            }
             Err(e) => { doubt.push(format!("{} does not answer", n.names[i])); last = Some(e); }
         }
     }
-    let (Some(lo), Some(hi)) = (all.iter().map(|x| x.0).min(), all.iter().map(|x| x.0).max()) else { return Err(last.unwrap_or_else(|| anyhow::anyhow!("no node"))) };
+    let (Some(lo), Some(hi)) = (all.iter().map(|x| x.at).min(), all.iter().map(|x| x.at).max()) else { return Err(last.unwrap_or_else(|| anyhow::anyhow!("no node"))) };
     if hi - lo > STALE { doubt.push(format!("one node is {} slots behind the other", hi - lo)); }
     let set = |v: &[Found]| -> Vec<Pk> { let mut k: Vec<Pk> = v.iter().map(|f| f.side.pool).collect(); k.sort_unstable(); k };
-    if all.iter().any(|x| set(&x.1) != set(&all[0].1)) { doubt.push("the nodes do not say the same".into()); }
-    let k = all.iter().position(|x| x.0 == hi).unwrap_or(0);
-    let (_, found) = all.swap_remove(k);
+    if all.iter().any(|x| set(&x.found) != set(&all[0].found)) { doubt.push("the nodes do not say the same".into()); }
+    let k = all.iter().position(|x| x.at == hi).unwrap_or(0);
+    let mut found = all.swap_remove(k).found;
+    if prove { for f in all.into_iter().filter(|x| x.at + STALE >= hi).flat_map(|x| x.found) { if !found.iter().any(|g| g.side.pool == f.side.pool) { found.push(f); } } }
     Ok(Word { found, doubt: (!doubt.is_empty()).then(|| doubt.join(", ")) })
 }
 /// IS THE WALLET EMPTY? Only when one and the same node, asked by itself, has shown it empty twice with ten new slots in between: one that stands
@@ -196,17 +250,39 @@ impl Empty {
 }
 /// the ledger names a deposit that the chain does not show: sold in the meantime, or the nodes hang
 pub fn lost_sight(ledger: &[(Pk, Pk)], found: &[Found]) -> bool { ledger.iter().any(|k| !found.iter().any(|f| f.side.pool == k.0)) }
-/// what the wallet holds now, for `Bot::reconcile`: every pool with provider tokens of ours, and the open deposits
-pub async fn look_now(rpc: &Rpc, me: &Pk, open: &[(Pk, Pk, Pk)]) -> Result<(u64, Vec<(Pk, u64, u64)>)> {
-    let (slot, have) = holdings(rpc, me).await?;
-    let of = |m: &Pk| have.iter().find(|h| h.0 == *m).map_or(0, |h| h.1);
-    let mut v: Vec<(Pk, u64, u64)> = open.iter().map(|(pool, coin, lpm)| (*pool, of(lpm), of(coin))).collect();
-    let rest: Vec<Pk> = have.iter().map(|h| h.0).filter(|m| !open.iter().any(|o| o.1 == *m || o.2 == *m)).collect();
+/// what ONE node shows of the wallet now: (pool, provider tokens, coins) of the open deposits, of the pools in `also` and of every other pool with
+/// provider tokens of ours; `blind`: see `Held`
+pub struct Seen { pub slot: u64, pub held: Vec<(Pk, u64, u64)>, pub blind: Vec<Pk> }
+pub async fn look_now(rpc: &Rpc, me: &Pk, open: &[(Pk, Pk)], also: &[Pk]) -> Result<Seen> {
+    let ask: Vec<(Pk, Option<Pk>)> = open.iter().map(|o| (o.0, Some(o.1))).chain(also.iter().map(|p| (*p, None))).collect();
+    let h = holds(rpc, me, &ask).await?;
+    let of = |m: &Pk| h.have.iter().find(|h| h.0 == *m).map_or(0, |h| h.1);
+    let lps: Vec<Pk> = ask.iter().map(|a| crate::ix::lp_mint(&a.0)).collect();
+    let mut v: Vec<(Pk, u64, u64)> = open.iter().zip(&lps).map(|((pool, coin), l)| (*pool, of(l), of(coin))).collect();
+    v.extend(also.iter().zip(&lps[open.len()..]).map(|(pool, l)| (*pool, Some(of(l)).filter(|n| *n >= DUST).unwrap_or(0), 0)));
+    let rest: Vec<Pk> = h.have.iter().map(|h| h.0).filter(|m| !open.iter().any(|o| o.1 == *m) && !lps.contains(m)).collect();
     if !rest.is_empty() {
         let (_, a) = rpc.accounts(&rest).await?;
         for (m, a) in rest.iter().zip(a) { if let Some(a) = a.filter(|a| a.data.len() >= 82 && a.data[0] == 1) { let pool: Pk = a.data[4..36].try_into().unwrap(); if crate::ix::lp_mint(&pool) == *m && of(m) >= DUST { v.push((pool, of(m), 0)); } } }
     }
-    Ok((slot, v))
+    Ok(Seen { slot: h.slot, held: v, blind: h.blind })
+}
+/// WHAT ALL NODES THAT ANSWERED SAY TOGETHER about each pool: (pool, provider tokens, coins, slot), and which node showed it. MORE than the book has is
+/// believed from one of them, at its own slot. LESS, or nothing at all, only when every one of them says so, and at least one of them has read our
+/// accounts by address; then the slot is the oldest of them all. `book`: what we think of the deposits that are open
+pub fn together(book: &[(Pk, u64, u64)], all: &[(usize, Seen)]) -> Vec<((Pk, u64, u64, u64), usize)> {
+    let Some(low) = all.iter().map(|a| a.1.slot).min() else { return Vec::new() };
+    let mut out: Vec<((Pk, u64, u64, u64), usize)> = Vec::new();
+    for (i, s) in all { for h in &s.held { match out.iter_mut().find(|o| o.0.0 == h.0) {
+        None => out.push(((h.0, h.1, h.2, s.slot), *i)),
+        Some(o) => if (h.1, h.2, s.slot) > (o.0.1, o.0.2, o.0.3) { *o = ((h.0, h.1, h.2, s.slot), *i); },
+    } } }
+    out.retain_mut(|(h, _)| {
+        let less = (h.1, h.2) == (0, 0) || book.iter().any(|b| b.0 == h.0 && (h.1, h.2) < (b.1, b.2));
+        if less { h.3 = low; }
+        !less || all.iter().any(|a| !a.1.blind.contains(&h.0))
+    });
+    out
 }
 pub fn known(saved: &Value) -> Vec<(Pk, Pk)> {
     let k = |v: &Value| -> Option<Pk> { bs58::decode(v.as_str()?).into_vec().ok()?.try_into().ok() };
@@ -452,8 +528,15 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     }
     let (btx, brx) = crossbeam_channel::unbounded::<(u64, u64)>();
     {
+        // the SOL in the wallet, from every node: less than we thought is only believed when all that answer say so (`purse`)
         let (n, stop, w) = (nodes.clone(), stop.clone(), b58(&me));
-        rt.spawn(async move { while !stop.load(Relaxed) { if let Ok(r) = n.rpc().call("getBalance", json!([w, {"commitment": "processed"}])).await { if let Some(b) = r["value"].as_u64() { let _ = btx.send((b, r["context"]["slot"].as_u64().unwrap_or(0))); } } tokio::time::sleep(Duration::from_secs(5)).await; } });
+        rt.spawn(async move { while !stop.load(Relaxed) {
+            let ask: Vec<_> = (0..n.len()).map(|i| { let (r, w) = (n.one(i), w.clone()); tokio::spawn(async move { let r = r.call("getBalance", json!([w, {"commitment": "processed"}])).await.ok()?; Some((r["value"].as_u64()?, r["context"]["slot"].as_u64().unwrap_or(0))) }) }).collect();
+            let mut v = Vec::new();
+            for h in ask { if let Ok(Some(x)) = h.await { v.push(x); } }
+            if let Some(x) = purse(&v) { let _ = btx.send(x); }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        } });
     }
     let (ftx, frx) = crossbeam_channel::unbounded::<(Pk, Facts)>();
     // the version of PumpSwap and its fee program, and its buy-back wallets: now, and every 20 seconds
@@ -498,8 +581,8 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     head["leave_only"] = json!(leave_only);
     pen.line(&head);
     if let Some(w) = &leave_only { bot.halt(w); }
-    let (ltx, lrx) = crossbeam_channel::unbounded::<(Option<usize>, u64, Vec<(Pk, u64, u64)>)>();
-    let (rtx, rrx) = crossbeam_channel::unbounded::<(Vec<Pk>, Vec<Found>)>();
+    let (ltx, lrx) = crossbeam_channel::unbounded::<(bool, Vec<(usize, Seen)>)>();
+    let (rtx, rrx) = crossbeam_channel::unbounded::<(Vec<Pk>, Vec<Found>, Vec<Pk>)>();
     // our transactions through the nodes: what landed, the message the stream did not bring; the wallet's numbers of a finished deposit
     let (ntx, nrx) = crossbeam_channel::unbounded::<Node>();
     let asking: Vec<Arc<AtomicBool>> = (0..nodes.len()).map(|_| Arc::new(AtomicBool::new(false))).collect();
@@ -570,22 +653,40 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 let ending = bot.stop.is_some() && bot.open_count() == 0;
                 if last_look.elapsed() > Duration::from_secs(if bot.waiting() { 1 } else if blind || proof || ending || doubt { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
                     last_look = Instant::now();
-                    let open: Vec<_> = bot.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.coin, p.side.lp_mint)).collect();
-                    // at the end and in doubt every node by itself (see `Empty`), otherwise the best one with the other behind it
-                    let who: Vec<(Option<usize>, Rpc)> = if ending || doubt { (0..nodes.len()).map(|i| (Some(i), nodes.one(i))).collect() } else { vec![(None, nodes.rpc())] };
-                    let free = Arc::new(Free(looking.clone()));
-                    for (i, r) in who { let (ltx, free, open) = (ltx.clone(), free.clone(), open.clone()); rt.spawn(async move { let _free = free; if let Ok((s, h)) = look_now(&r, &me, &open).await { let _ = ltx.send((i, s, h)); } }); }
+                    let open: Vec<_> = bot.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.coin)).collect();
+                    // EVERY NODE BY ITSELF, all at once: one alone can show an empty wallet and be wrong (see `together`). A node has 3 seconds
+                    let (ltx, free, also, ends, n) = (ltx.clone(), Free(looking.clone()), bot.over(), ending || doubt, nodes.clone());
+                    rt.spawn(async move {
+                        let _free = free;
+                        let ask: Vec<_> = (0..n.len()).map(|i| { let (r, open, also) = (n.one(i), open.clone(), also.clone()); tokio::spawn(async move { look_now(&r, &me, &open, &also).await }) }).collect();
+                        let mut all = Vec::new();
+                        for (i, h) in ask.into_iter().enumerate() { if let Ok(Ok(s)) = h.await { all.push((i, s)); } }
+                        if !all.is_empty() { let _ = ltx.send((ends, all)); }
+                    });
                 }
-                while let Ok((node, slot, held)) = lrx.try_recv() {
-                    if slot + STALE < bot.top() { bot.log.push(json!({"ev": "the wallet from a node that hangs: not used", "slot": slot, "behind": bot.top() - slot})); continue; }
-                    if let Some(i) = node { let none = held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0)); if !none || slot > bot.last_own { clean.look(i, slot, none); } if clean.at.is_some() { doubt = false; } }
-                    let held: Vec<_> = held.into_iter().filter(|h| !gifts.contains(&h.0)).collect();
-                    let un = bot.reconcile(&held, slot, now_ns());
-                    // whose they are says the node that showed them, and never one of an older slot: that one would call our own deposit a gift
-                    if !un.is_empty() { let (r, rtx) = (node.map_or_else(|| nodes.rpc(), |i| nodes.one(i)), rtx.clone()); rt.spawn(async move { if let Ok((at, mut f)) = recover_at(&r, &me, &[]).await { if at < slot { return; } f.retain(|x| un.contains(&x.side.pool)); let _ = rtx.send((un, f)); } }); }
+                while let Ok((ends, mut all)) = lrx.try_recv() {
+                    let top = bot.top();
+                    all.retain(|(i, s)| { let ok = s.slot + STALE >= top; if !ok { bot.log.push(json!({"ev": "the wallet from a node that hangs: not used", "node": nodes.names[*i], "slot": s.slot, "behind": top - s.slot})); } ok });
+                    // the end, or doubt: has each node by itself seen an empty wallet? One that shows something starts it all over
+                    let none = |s: &Seen| s.held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0));
+                    if ends {
+                        if all.iter().any(|a| !none(&a.1)) { clean = Empty::default(); } else { for (i, s) in all.iter().filter(|a| a.1.slot > bot.last_own && a.1.blind.is_empty()) { clean.look(*i, s.slot, true); } }
+                        if clean.at.is_some() { doubt = false; }
+                    }
+                    let mut v = together(&bot.book(), &all);
+                    v.retain(|h| !gifts.contains(&h.0.0));
+                    let un = bot.looked(&v.iter().map(|h| h.0).collect::<Vec<_>>(), now_ns());
+                    // whose they are says the node that showed them, and never an answer of an older slot
+                    for i in 0..nodes.len() {
+                        let w: Vec<(Pk, u64)> = v.iter().filter(|h| h.1 == i && un.contains(&h.0.0)).map(|h| (h.0.0, h.0.3)).collect();
+                        if w.is_empty() { continue; }
+                        let (r, rtx) = (nodes.one(i), rtx.clone());
+                        rt.spawn(async move { let un: Vec<Pk> = w.iter().map(|x| x.0).collect(); if let Ok(mut c) = recover_at(&r, &me, &[], &un).await { if w.iter().any(|x| c.at < x.1) { return; } c.found.retain(|x| un.contains(&x.side.pool)); c.gifts.retain(|p| un.contains(p)); let _ = rtx.send((un, c.found, c.gifts)); } });
+                    }
                 }
-                while let Ok((un, f)) = rrx.try_recv() {
-                    for p in un { if !f.iter().any(|x| x.side.pool == p) && gifts.insert(p) { bot.log.push(json!({"ev": "somebody's provider tokens in our wallet: not ours, left alone", "pool": b58(&p)})); } }
+                while let Ok((_, f, strange)) = rrx.try_recv() {
+                    // a gift only when the node has shown whose they are: one that shows nothing at all the second time says nothing
+                    for p in strange { if gifts.insert(p) { bot.log.push(json!({"ev": "somebody's provider tokens in our wallet: not ours, left alone", "pool": b58(&p)})); } }
                     let f: Vec<Found> = f.into_iter().filter(|f| !bot.pos.iter().any(|p| p.side.pool == f.side.pool && p.phase != Phase::Done)).collect();
                     if !f.is_empty() { found_late(bot, f, &saved, now_ns()); }
                 }
@@ -648,6 +749,8 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     if !left.is_empty() { println!("\nTHE LAST NUMBERS OF THIS TEST ARE NOT ON THE DISK. {}. Keep the text below: without it the next start in {} counts from old numbers, and may not know that it was stopped.\n{}", if shown { "No deposit is open: a node has just shown it" } else { "IT IS NOT KNOWN whether a deposit is open: run `lpbot check`" }, dir.display(), left.join("\n")); bail!("the files in {} could not be written", dir.display()); }
     Ok(())
 }
+/// (balance, slot) out of every node's answer: the largest balance that a node shows which does not hang, at the slot of the oldest of them
+pub fn purse(v: &[(u64, u64)]) -> Option<(u64, u64)> { let hi = v.iter().map(|x| x.1).max()?; let f = v.iter().filter(|x| x.1 + STALE >= hi); Some((f.clone().map(|x| x.0).max()?, f.map(|x| x.1).min()?)) }
 /// the newest blockhash and the node's slot behind it
 async fn blockhash(rpc: &Rpc) -> Result<([u8; 32], u64)> {
     let r = rpc.call("getLatestBlockhash", json!([{"commitment": "confirmed"}])).await?;

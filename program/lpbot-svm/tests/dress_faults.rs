@@ -73,6 +73,11 @@ impl Net {
     fn answer(&mut self, q: &Value, first: bool) -> Value {
         // one that hangs behind and does not know the deposit yet
         if let (true, true, Some((s, _)), "getTokenAccountsByOwner") = (self.hide, first || self.stale2, self.stale, q["method"].as_str().unwrap_or("")) { return json!({"context": {"slot": s}, "value": []}); }
+        // (nor by its address: our two token accounts are not there yet at its slot)
+        if let (true, true, Some((s, _)), "getMultipleAccounts") = (self.hide, first || self.stale2, self.stale, q["method"].as_str().unwrap_or("")) {
+            let own = [b58(&ata(&self.m.me, &self.m.side.lp_mint, &TOKEN_2022)), b58(&ata(&self.m.me, &self.m.coin, &TOKEN_2022))]; let ks: Vec<&str> = q["params"][0].as_array().unwrap().iter().map(|k| k.as_str().unwrap()).collect();
+            if ks.iter().any(|k| own.iter().any(|o| o == k)) { return json!({"context": {"slot": s}, "value": ks.iter().map(|k| if own.iter().any(|o| o == k) { Value::Null } else { self.account(&arbx::tx::pk(k)) }).collect::<Vec<_>>()}); }
+        }
         if let (Some((s, b)), true) = (self.stale, first || self.stale2) { match q["method"].as_str().unwrap_or("") {
             "getLatestBlockhash" => return json!({"context": {"slot": s}, "value": {"blockhash": bs58::encode(b).into_string(), "lastValidBlockHeight": s + 150}}),
             "getSlot" => return json!(s),

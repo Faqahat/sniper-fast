@@ -496,16 +496,30 @@ impl Bot {
     /// what a sale of so few coins would bring is less than it costs
     fn too_few(&self, worth: u64) -> bool { worth < 10_000 + self.lanes.iter().map(|l| l.tip).min().unwrap_or(0) }
     /// a few provider tokens that a stranger sent us after our withdrawal are no deposit: nobody could withdraw them
-    fn no_dust(&self, held: &[(Pk, u64, u64)]) -> Vec<(Pk, u64, u64)> { held.iter().map(|h| if h.1 < DUST && self.pos.iter().any(|p| p.side.pool == h.0 && p.phase == Phase::Selling && p.lp == 0) { (h.0, 0, h.2) } else { *h }).collect() }
+    fn no_dust(&self, held: &[(Pk, u64, u64, u64)]) -> Vec<(Pk, u64, u64, u64)> { held.iter().map(|h| if h.1 < DUST && self.pos.iter().any(|p| p.side.pool == h.0 && p.phase == Phase::Selling && p.lp == 0) { (h.0, 0, h.2, h.3) } else { *h }).collect() }
+    /// what we think of the open deposits: (pool, provider tokens, coins)
+    pub fn book(&self) -> Vec<(Pk, u64, u64)> { self.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.lp, p.coins)).collect() }
+    /// pools of ours that are over, or that never began as far as we know: the look at the wallet reads their provider tokens by address too
+    pub fn over(&self) -> Vec<Pk> {
+        let mut v: Vec<Pk> = Vec::new();
+        let old = self.unsettled.iter().filter_map(|x| bs58::decode(&x.pool).into_vec().ok()?.try_into().ok());
+        for p in self.back.iter().filter(|b| b.2 < 2).map(|b| b.0).chain(old).chain(self.pos.iter().rev().filter(|p| p.phase == Phase::Done).map(|p| p.side.pool)) {
+            if v.len() < 20 && !v.contains(&p) && !self.pos.iter().any(|q| q.side.pool == p && q.phase != Phase::Done) { v.push(p); }
+        }
+        v
+    }
     /// deposits that are out and sold as far as we saw: they only wait for the wallet itself (`shows`)
     pub fn waiting(&self) -> bool { self.pos.iter().any(|p| p.phase == Phase::Selling && p.lp == 0 && (p.coins == 0 || self.core.now_of(&p.norm.pool).is_some_and(|n| self.too_few(n.st().sell_out(p.coins).unwrap_or(0))))) }
     /// ONLY THE WALLET ITSELF CLOSES A DEPOSIT. `held`: what a node shows at "confirmed" in `slot`, behind everything of ours that we know of: no provider
     /// tokens and no coins of it (or so few that a sale costs more). That a sale is proved says only that SOME withdrawal stands: the copy the stream
     /// showed can have been in a block that was dropped, and one without the sale in its place. More coins than we think are sold at once
     /// (a transaction that waits for its own word gets it, or is taken back, before anything is sold again)
-    pub fn shows(&mut self, held: &[(Pk, u64, u64)], slot: u64, now: u64) {
+    pub fn shows(&mut self, held: &[(Pk, u64, u64)], slot: u64, now: u64) { self.shows_at(&held.iter().map(|h| (h.0, h.1, h.2, slot)).collect::<Vec<_>>(), now) }
+    /// the same with a slot for every line: what all nodes together say (`live::together`)
+    fn shows_at(&mut self, held: &[(Pk, u64, u64, u64)], now: u64) {
         let (now, held) = (self.clock(now), self.no_dust(held));
         for h in held {
+            let slot = h.3;
             let Some(i) = self.pos.iter().position(|p| p.side.pool == h.0 && p.phase != Phase::Done) else { continue };
             let p = &mut self.pos[i];
             // it says what we say, in a slot after every exit that waits for its word: that is the proof for all of them at once, for each of them has
@@ -992,33 +1006,40 @@ impl Bot {
         self.pos.last_mut().unwrap().opened_ok = true;
         self.dirty = true;
     }
-    /// the wallet as the chain has it (every half minute), against this program's own picture: a transaction of ours the feed never brought.
-    /// `held`: (pool, provider tokens, coins) for every open deposit of ours and every pool with our provider tokens. Two answers in a row must
-    /// say the same, both newer than our last own transaction. Returns the pools with a deposit this program does not manage
+    /// the wallet as ONE whole answer has it: a deposit that is not in it is not there (`looked`)
+    #[allow(dead_code)]
     pub fn reconcile(&mut self, held: &[(Pk, u64, u64)], slot: u64, now: u64) -> Vec<Pk> {
+        let none: Vec<_> = self.back.iter().filter(|b| !held.iter().any(|h| h.0 == b.0)).map(|b| (b.0, 0, 0, slot)).collect();
+        self.looked(&held.iter().map(|h| (h.0, h.1, h.2, slot)).chain(none).collect::<Vec<_>>(), now)
+    }
+    /// the wallet as the chain has it, against this program's own picture: a transaction of ours the feed never brought. `held`: (pool, provider
+    /// tokens, coins, slot) for every open deposit of ours and every pool with our provider tokens, as all nodes together say it (`live::together`);
+    /// a pool that is not in it: nobody can say. Two answers in a row must say the same, both newer than our last own transaction. Returns the
+    /// pools with a deposit this program does not manage
+    pub fn looked(&mut self, held: &[(Pk, u64, u64, u64)], now: u64) -> Vec<Pk> {
         let (now, held) = (self.clock(now), &self.no_dust(held)[..]);
         // a deposit that never landed is given back when the wallet, long after its last transaction could land, has shown twice that it is not there
         let (mut back, mut free) = (std::mem::take(&mut self.back), 0);
-        for b in back.iter_mut().filter(|b| b.2 < 2) { if held.iter().any(|h| h.0 == b.0 && h.1 > 0) { (b.1, b.2) = (slot + 10, 0); } else if slot > b.1 { (b.1, b.2) = (slot + 10, b.2 + 1); free += u32::from(b.2 == 2); } }
+        for b in back.iter_mut().filter(|b| b.2 < 2) { let Some(h) = held.iter().find(|h| h.0 == b.0) else { continue }; if h.1 > 0 { (b.1, b.2) = (h.3 + 10, 0); } else if h.3 > b.1 { (b.1, b.2) = (h.3 + 10, b.2 + 1); free += u32::from(b.2 == 2); } }
         self.back = back;
         if free > 0 { self.used = self.used.saturating_sub(free); self.dirty = true; let v = json!({"ev": "the wallet shows it too: a deposit that never landed does not count", "how_many": free, "used": self.used}); self.say(v); }
-        self.shows(held, slot, now);
-        if slot <= self.last_own + 40 { self.doubt.clear(); return Vec::new(); }
+        self.shows_at(held, now);
         let mut new = Vec::new();
-        for h in held {
+        for h in held.iter().filter(|h| h.3 > self.last_own + 40) {
             match self.pos.iter().find(|p| p.side.pool == h.0 && p.phase != Phase::Done) {
                 Some(p) if p.phase != Phase::Entering && (p.lp, p.coins) == (h.1, h.2) => {}
                 Some(p) if p.phase == Phase::Entering && h.1 == 0 => {}
                 None if h.1 == 0 => {}
-                _ => new.push(*h),
+                _ => new.push((h.0, h.1, h.2)),
             }
         }
+        let at = |pool: &Pk| held.iter().find(|h| h.0 == *pool).map_or(0, |h| h.3);
         let sure: Vec<_> = new.iter().filter(|x| self.doubt.contains(x)).copied().collect();
         self.doubt = new;
         let mut unknown = Vec::new();
         for (pool, lp, coins) in sure {
             let Some(p) = self.pos.iter_mut().find(|p| p.side.pool == pool && p.phase != Phase::Done) else { unknown.push(pool); continue };
-            let old = (p.lp, p.coins, p.phase.s());
+            let (old, slot) = ((p.lp, p.coins, p.phase.s()), at(&pool));
             // money moved that we did not see: nobody knows how much, and the book must never call it a gain. What lies in the pool cost the whole
             // stake; the wallet's own transactions will say better, and without them it counts as lost
             if lp != p.lp || coins < p.coins { p.story.dark = true; }

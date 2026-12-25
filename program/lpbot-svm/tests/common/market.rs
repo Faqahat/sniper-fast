@@ -16,7 +16,8 @@ pub const SOL: u64 = 1_000_000_000;
 pub const NB: u64 = 3_430_453_000_000;
 pub const BAGC: u64 = 441_834_991_139;
 pub const OPC: u64 = 900_000_000_000_000;
-pub fn key(n: u8) -> SigningKey { SigningKey::from_bytes(&[n; 32]) }
+/// the made-up keys of the tests. LANE=x: another wallet (number 1), so that two chains of rehearsals can run side by side (the program allows one a wallet)
+pub fn key(n: u8) -> SigningKey { let mut k = [n; 32]; if let (1, Some(l)) = (n, std::env::var("LANE").ok().and_then(|l| l.bytes().next())) { k[31] = l; } SigningKey::from_bytes(&k) }
 pub fn pkof(k: &SigningKey) -> Pk { *k.verifying_key().as_bytes() }
 /// buy_exact_quote_in_v2: quote in, base out (only the test's strangers use it: it is not in the program)
 pub fn buy_v2(p: &ix::Pool, user: Pk, bb: Pk, quote_in: u64) -> Ix { let mut i = ix::sell_v2(p, user, bb, quote_in, 1); i.data[..8].copy_from_slice(&[0xc2, 0xab, 0x1c, 0x46, 0x68, 0x4d, 0x5b, 0x2f]); i }

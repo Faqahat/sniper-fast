@@ -96,7 +96,7 @@ async fn sure(rpc: &Rpc, s: &str) -> Result<(Msg, i64)> {
 /// WHOSE ARE THE COINS IN THE WALLET? Told by the transactions that WE signed on our account of this coin: what came out of side pools and was not sold
 /// again. A stranger's gift is not signed by us and does not count
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ours { pub coins: u64, /** what those coins were worth, in lamports, when they came out of the pool: its other half was SOL of the same value */ pub was: u64, pub pool: Option<Pk> }
+pub struct Ours { pub coins: u64, /** what those coins were worth, in lamports, when they came out of the pool: its other half was SOL of the same value */ pub was: u64, pub pool: Option<Pk>, /** nodes that did not tell their list of our transactions: what only they know is missing in `coins` */ pub deaf: Vec<String> }
 #[allow(dead_code)]
 pub async fn ours(rpc: &Rpc, me: Pk, coin: Pk) -> Result<Ours> { ours_of(&[rpc.clone()], me, coin).await }
 /// the same from what ALL nodes know together: one that has forgotten, or that lags, leaves transactions out, and what is left out would make our coins a
@@ -106,7 +106,7 @@ pub async fn ours_of(rpcs: &[Rpc], me: Pk, coin: Pk) -> Result<Ours> {
     let (mut v, mut bad) = (Vec::<(String, u64, bool)>::new(), None);
     for r in rpcs { match history(r, &arbx::pda::ata(&me, &coin, &arbx::pda::TOKEN_2022), 0).await {
         Ok(h) => for t in h { if let Some(x) = v.iter_mut().find(|x| x.0 == t.0) { x.2 |= t.2; } else { v.push(t); } },
-        Err(e) => bad = Some(e),
+        Err(e) => { o.deaf.push(r.names().join("/")); bad = Some(e); }
     } }
     // the account is there, so somebody opened it in a transaction: a node that knows none has forgotten, and may not call the coins a gift
     if v.is_empty() { if let Some(e) = bad { return Err(e); } bail!("{} no history of our account of this coin", if rpcs.len() > 1 { "the nodes have" } else { "the node has" }); }

@@ -1,10 +1,11 @@
 # THE ALARM BESIDE LPBOT (lpbot-alarm.sh). Two lines to fill in. No remarks behind a value.
 
-# 1. The test's folder, the one after --out                                                  <== FILL IN 5 (the sed line of START.md does it)
+# 1. The test's folder, the one after --out. A NEW TEST FOLDER (test2) MUST BE WRITTEN HERE TOO     <== FILL IN 5 (the sed line of START.md does it)
 folder = /PATH/TO/test1
 
 # 2. YOUR command that reaches your phone                                                    <== FILL IN 6
-# It gets the text as "$1" (keep the quotation marks) and must end well (exit 0) only when the message went out.
+# It gets the text as "$1" (keep the quotation marks) and must end well (exit 0) only when the message went out: with curl that is `curl -f`, for
+# without -f curl ends well when the message was refused, and the alarm believes that you know.
 # A key or a token does not belong here: put the command into a small file of your own that only you can read (chmod 700), and call it here, like
 #   command = ./to-my-phone.sh "$1"
 command = FILL IN
