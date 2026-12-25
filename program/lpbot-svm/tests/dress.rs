@@ -294,6 +294,8 @@ url = "http://127.0.0.1:{pr}"
     println!("{}", std::fs::read_to_string(format!("{dir}/stdout2.log")).unwrap());
     if mode == Mode::Stopped { // and a third start does nothing at all, without asking for the key
         drop(n);
+        // (the chain goes on: nodes that stand still are no proof that nothing is open, and the program would go on looking)
+        let go = net.clone(); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(216)); go.lock().unwrap().slot += 1; });
         let mut x = start(&dir, 3, false); assert!(!x.0.wait().unwrap().success());
         let t = std::fs::read_to_string(format!("{dir}/stdout3.log")).unwrap(); println!("third start: {}", t.trim()); assert!(t.contains("nothing is started"));
     }

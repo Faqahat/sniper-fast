@@ -231,6 +231,14 @@ fn f14_nobody_calls_the_wallet_empty_by_guess() {
     // the only one hangs
     let x = ask(vec![end("a", node(&empty, &[], false))]); assert!(x.found.is_empty() && x.doubt.is_some());
 }
+/// FAULT 14, one step further: at the end the program may only believe a node that goes on
+#[test]
+fn f14_a_node_that_stands_still_is_no_proof() {
+    let mut e = live::Empty::default();
+    for _ in 0..50 { e.look(0, 1_000, true); e.look(1, 1_890, true); } assert!(e.at.is_none(), "two that stand still, at different slots");
+    e.look(1, 1_895, true); assert!(e.at.is_none()); e.look(1, 1_900, true); assert!(e.at.is_some(), "one goes on");
+    e.look(0, 1_901, false); assert!(e.at.is_none(), "the other one shows a deposit"); e.look(1, 1_905, true); assert!(e.at.is_none(), "from the beginning again");
+}
 /// FAULT 6. The eight wallets stand at byte 643 of PumpSwap's configuration (the account of the simulator is a copy of the real one; read again from
 /// the public node on 24 December, slot 485,578,535: the same eight). Anything that is not this account gives nothing, and the built-in ones stay
 #[test]

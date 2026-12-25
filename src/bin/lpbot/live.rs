@@ -181,6 +181,17 @@ pub async fn word(n: &Nodes, me: &Pk, known: &[(Pk, Pk)], prove: bool) -> Result
     let (_, found) = all.swap_remove(k);
     Ok(Word { found, doubt: (!doubt.is_empty()).then(|| doubt.join(", ")) })
 }
+/// IS THE WALLET EMPTY? Only when one and the same node, asked by itself, has shown it empty twice with ten new slots in between: one that stands
+/// still can say what it likes, for as long as it likes, and so can two of them that stand still at different slots. Any node that shows a deposit
+/// starts it all over
+#[derive(Default)]
+pub struct Empty { first: Vec<(usize, u64)>, pub at: Option<Instant> }
+impl Empty {
+    pub fn look(&mut self, node: usize, slot: u64, empty: bool) {
+        if !empty { *self = Empty::default(); return; }
+        match self.first.iter().find(|x| x.0 == node) { None => self.first.push((node, slot)), Some(x) if slot >= x.1 + 10 => self.at = Some(Instant::now()), _ => {} }
+    }
+}
 /// what the wallet holds now, for `Bot::reconcile`: every pool with provider tokens of ours, and the open deposits
 pub async fn look_now(rpc: &Rpc, me: &Pk, open: &[(Pk, Pk, Pk)]) -> Result<(u64, Vec<(Pk, u64, u64)>)> {
     let (slot, have) = holdings(rpc, me).await?;
@@ -450,7 +461,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     head["leave_only"] = json!(leave_only);
     pen.line(&head);
     if let Some(w) = &leave_only { bot.halt(w); }
-    let (ltx, lrx) = crossbeam_channel::unbounded::<(u64, Vec<(Pk, u64, u64)>)>();
+    let (ltx, lrx) = crossbeam_channel::unbounded::<(Option<usize>, u64, Vec<(Pk, u64, u64)>)>();
     let (rtx, rrx) = crossbeam_channel::unbounded::<(Vec<Pk>, Vec<Found>)>();
     // our transactions through the nodes: what landed, the message the stream did not bring; the wallet's numbers of a finished deposit
     let (ntx, nrx) = crossbeam_channel::unbounded::<Node>();
@@ -462,7 +473,7 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
     let (mut once, mut last_stat, mut last_tick, mut halted, mut idle, mut written) = (Once::default(), Instant::now() - Duration::from_secs(60), Instant::now(), None::<Instant>, None::<Instant>, dir.join(STOPPED).exists());
     // `whole`: no fault of our own so far. `clean`: the wallet was seen without any deposit of ours, after everything we know of. `gifts`: pools
     // whose provider tokens somebody sent us. `told`: the last loud word about the disk
-    let (mut whole, mut clean, mut gifts, mut told, mut doubt) = (true, None::<Instant>, rustc_hash::FxHashSet::<Pk>::default(), None::<Instant>, x.doubt.is_some() && leave_only.is_some());
+    let (mut whole, mut clean, mut gifts, mut told, mut doubt) = (true, Empty::default(), rustc_hash::FxHashSet::<Pk>::default(), None::<Instant>, x.doubt.is_some() && leave_only.is_some());
     loop {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => whole &= guarded(&mut bot, "a message", |bot| if once.first(&m.tx.sig) { bot.on_msg(m, now_ns()) } else if m.tx.signer == me { bot.again(m, now_ns()) }),
@@ -523,15 +534,18 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
                 if last_look.elapsed() > Duration::from_secs(if blind || proof || ending { 3 } else { 20 }) && !looking.swap(true, Relaxed) {
                     last_look = Instant::now();
                     let open: Vec<_> = bot.pos.iter().filter(|p| p.phase != Phase::Done).map(|p| (p.side.pool, p.coin, p.side.lp_mint)).collect();
-                    let (r, ltx, free) = (nodes.rpc(), ltx.clone(), Free(looking.clone()));
-                    rt.spawn(async move { let _free = free; if let Ok(x) = look_now(&r, &me, &open).await { let _ = ltx.send(x); } });
+                    // at the end every node by itself (see `Empty`), before that the best one with the other behind it
+                    let who: Vec<(Option<usize>, Rpc)> = if ending { (0..nodes.len()).map(|i| (Some(i), nodes.one(i))).collect() } else { vec![(None, nodes.rpc())] };
+                    let free = Arc::new(Free(looking.clone()));
+                    for (i, r) in who { let (ltx, free, open) = (ltx.clone(), free.clone(), open.clone()); rt.spawn(async move { let _free = free; if let Ok((s, h)) = look_now(&r, &me, &open).await { let _ = ltx.send((i, s, h)); } }); }
                 }
-                while let Ok((slot, held)) = lrx.try_recv() {
+                while let Ok((node, slot, held)) = lrx.try_recv() {
                     if slot + STALE < bot.top() { bot.log.push(json!({"ev": "the wallet from a node that hangs: not used", "slot": slot, "behind": bot.top() - slot})); continue; }
-                    if slot > bot.last_own && bot.moving(now_ns()) && held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0)) { clean = Some(Instant::now()); }
+                    if let Some(i) = node { let none = held.iter().all(|h| h.1 == 0 || gifts.contains(&h.0)); if !none || slot > bot.last_own { clean.look(i, slot, none); } }
                     let held: Vec<_> = held.into_iter().filter(|h| !gifts.contains(&h.0)).collect();
                     let un = bot.reconcile(&held, slot, now_ns());
-                    if !un.is_empty() { let (r, rtx) = (nodes.rpc(), rtx.clone()); rt.spawn(async move { if let Ok(mut f) = recover(&r, &me, &[]).await { f.retain(|x| un.contains(&x.side.pool)); let _ = rtx.send((un, f)); } }); }
+                    // whose they are says the node that showed them, and never one of an older slot: that one would call our own deposit a gift
+                    if !un.is_empty() { let (r, rtx) = (node.map_or_else(|| nodes.rpc(), |i| nodes.one(i)), rtx.clone()); rt.spawn(async move { if let Ok((at, mut f)) = recover_at(&r, &me, &[]).await { if at < slot { return; } f.retain(|x| un.contains(&x.side.pool)); let _ = rtx.send((un, f)); } }); }
                 }
                 while let Ok((un, f)) = rrx.try_recv() {
                     for p in un { if !f.iter().any(|x| x.side.pool == p) && gifts.insert(p) { bot.log.push(json!({"ev": "somebody's provider tokens in our wallet: not ours, left alone", "pool": b58(&p)})); } }
@@ -562,11 +576,11 @@ pub fn run(a: &Args, k: Cfg) -> Result<()> {
         if bot.stop.is_some() {
             let t = *halted.get_or_insert_with(Instant::now);
             let quiet = bot.idle() || (bot.open_count() == 0 && bot.pos.iter().all(|p| now_ns() > p.until_ns + 60_000_000_000));
-            if !quiet { idle = None; } else {
+            if !quiet { idle = None; clean = Empty::default(); } else {
                 let i = *idle.get_or_insert_with(Instant::now);
                 // THE LAST LOOK: a node that keeps up must have seen the wallet empty since then. Without it the program ends only after a minute,
                 // and only when nothing spoke for a deposit it does not know of
-                let empty = clean.is_some_and(|c| c > i);
+                let empty = clean.at.is_some_and(|c| c > i);
                 if empty { doubt = false; }
                 // the records wait for the wallet's own transactions, but not for ever: what is missing is asked again at the next start
                 if (empty || (!doubt && i.elapsed() > Duration::from_secs(60))) && (!bot.settling() || i.elapsed() > Duration::from_secs(25)) && bot.records.is_empty() {

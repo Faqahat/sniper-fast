@@ -541,8 +541,7 @@ impl Bot {
         match &self.programs { None => no.push("the programs' versions were not read".into()), Some(v) => no.extend(v.iter().cloned()) }
         no
     }
-    /// does anybody still show us new slots? Without that no answer about the chain is worth anything
-    pub fn moving(&self, now: u64) -> bool { self.tip.0 > 0 && now.saturating_sub(self.tip.1) < 10_000_000_000 }
+
     pub fn top(&self) -> u64 { self.core.top.max(self.node.0) }
     /// what an open deposit would bring now against what it cost (None: not known)
     fn worth(&self, p: &Pos) -> Option<i64> {

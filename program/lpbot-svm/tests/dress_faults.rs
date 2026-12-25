@@ -72,7 +72,7 @@ impl Net {
     /// the node and the sender
     fn answer(&mut self, q: &Value, first: bool) -> Value {
         // one that hangs behind and does not know the deposit yet
-        if let (true, true, Some((s, _)), "getTokenAccountsByOwner") = (self.hide, first, self.stale, q["method"].as_str().unwrap_or("")) { return json!({"context": {"slot": s}, "value": []}); }
+        if let (true, true, Some((s, _)), "getTokenAccountsByOwner") = (self.hide, first || self.stale2, self.stale, q["method"].as_str().unwrap_or("")) { return json!({"context": {"slot": s}, "value": []}); }
         if let (Some((s, b)), true) = (self.stale, first || self.stale2) { match q["method"].as_str().unwrap_or("") {
             "getLatestBlockhash" => return json!({"context": {"slot": s}, "value": {"blockhash": bs58::encode(b).into_string(), "lastValidBlockHeight": s + 150}}),
             "getSlot" => return json!(s),
@@ -348,6 +348,20 @@ fn clean(net: &N) -> bool { lp(net) == 0 && coins(net) == 0 }
     let mut b = begin(dir, 2, "other", true, false); let c = ended(&mut b, 15);
     let t = std::fs::read_to_string(format!("{dir}/stdout2.log")).unwrap(); println!("the second one: {c:?} {t}");
     assert!(c.is_some_and(|c| !c.success()) && t.contains("RUNNING with this wallet"));
+}); }
+/// FAULT 14b, one step further. BOTH nodes stand still behind our entry and the stream is silent: nobody can know, so the program goes on looking,
+/// and when the nodes are well again it finds the deposit and leaves
+#[test] #[ignore] fn f14_nobody_knows() { life("nobody", false, |dir, net, mut a| {
+    a.0.kill().unwrap(); a.0.wait().unwrap();
+    std::fs::write(format!("{dir}/STOP"), "").unwrap();
+    { let mut n = net.lock().unwrap(); let (s, b) = (n.slot - 900, n.bh); n.stale = Some((s, b)); n.stale2 = true; n.hide = true; n.silent = true; }
+    let mut b = start(dir, 2, false); let early = ended(&mut b, 90);
+    println!("both nodes stand still: after 90 s it {}, {} provider tokens of ours are in the pool", if early.is_some() { "HAD ENDED" } else { "was still looking" }, lp(net));
+    { let mut n = net.lock().unwrap(); n.stale = None; n.stale2 = false; n.hide = false; n.silent = false; }
+    let s = slot(net); let o = if early.is_none() { out_after(net, s, 60) } else { None }; let e = ended(&mut b, 120);
+    let t = std::fs::read_to_string(format!("{dir}/stdout2.log")).unwrap();
+    println!("the nodes are well again: out {o:?} slots later, ended {e:?}\n{}", t.lines().take(6).collect::<Vec<_>>().join("\n"));
+    assert!(early.is_none() && o.is_some() && clean(net) && t.contains("IT IS NOT KNOWN WHETHER A DEPOSIT IS OPEN"));
 }); }
 /// FAULT 14b. The program was killed with a deposit open, the stop file is there, and the first node hangs behind our entry: "No deposit is open" would
 /// be a guess. The start goes on, finds the deposit through the other node and leaves it
