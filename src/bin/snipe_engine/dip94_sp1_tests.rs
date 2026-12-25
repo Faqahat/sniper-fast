@@ -627,7 +627,7 @@ fn dip94_sp1_ctl_parse() {
     }
     assert!(ctl_parse(b"[1]").is_err() && ctl_parse(b"{").is_err());
     assert_eq!((Ab::Off.of(4), Ab::Off.of(5), Ab::Odd.of(4), Ab::Odd.of(5), Ab::Two.of(4), Ab::Two.of(5)), ((0, true), (0, true), (0, false), (0, true), (1, true), (0, true)));
-    assert_eq!((arms()[0].name, arms()[1].name, arms().iter().map(|a| a.pass).collect::<Vec<_>>()), ("t2", "ra", vec![true, true, false, true, true]), "bn1 has no slot rule of its own; sr1 (dip93) and rec1 do");
+    assert_eq!((arms()[0].name, arms()[1].name, arms().iter().map(|a| a.pass).collect::<Vec<_>>()), ("t2", "ra", vec![true, true, false, true, true, false]), "bn1 has no slot rule of its own; sr1 (dip93) and rec1 do; sl1 (dip102) neither: its picks are its slots");
 }
 
 /// the hold, the files, the refusals, what the RECORD part must run
