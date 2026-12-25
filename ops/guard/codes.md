@@ -5,7 +5,7 @@ A failed guard returns `ProgramError::Custom(code)`. `code = ((raw ^ K1) * M + K
 
 | bits | field | meaning |
 |---|---|---|
-| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin, 9 wf1 (v0.3), 10 floors_a (v0.5) |
+| 0-3 | kind | 1 auth, 2 data, 3 accounts, 4 deadline, 5 curve_high, 6 curve_deep, 7 floors, 8 admin, 9 wf1 (v0.3), 10 floors_a (v0.5), 11 size (v0.6) |
 | 4-7 | idx | auth/data/accounts/admin: the sub-reason below; floors: the index (in the try's `guard.floors`) of the holder furthest below its floor |
 | 8-11 | cnt | floors: how many holders were below (capped 15) |
 | 12-15 | gap | how far: deadline = slots late (1: 1, 2: 2, 3: 3-4, 4: 5-8, 5: 9-16, 6: 17-64, 7: >64); curve = beyond the band edge (1: <0.5%, 2: 0.5-1%, 3: 1-2%, 4: 2-5%, 5: 5-10%, 6: 10-20%, 7: >=20%); floors = what the worst holder still holds of its floor (0: nothing, sold out / closed, 1: <25%, 2: 25-50%, 3: 50-75%, 4: 75-90%, 5: 90-100%) |
@@ -128,3 +128,21 @@ The engine logs both as `guard_abort {kind: "floors" | "floors_a", idx, cnt, ...
 | admin (8) | 12 | cpi | 0xa27d8fe0 |
 | admin (8) | 13 | data | 0xe35c7eb0 |
 | admin (8) | 14 | system | 0x243b6d80 |
+
+## v0.6 (dip104): kind 11 `size`, the SIZE instruction (op 0x5b; sniper-handoff/dip104/DESIGN.md)
+
+A failure of pump's own buy inside SIZE is NOT one of these: it comes out as pump's own code (6042 = the price above the limit) at SIZE's place in the transaction.
+
+| kind | idx | meaning | code (decimal) |
+|---|---|---|---|
+| size (11) | 1 | bad_data (not 30 bytes, or the map's four high bits) | 0x31a5e3a9 (832955305) |
+| size (11) | 2 | accounts (not 18, or a repeat that cannot be) | 0x7284d279 (1921307257) |
+| size (11) | 3 | not_pump (account 16 is not the pump program) | 0xb363c149 (3009659209) |
+| size (11) | 4 | not_his_account (the 18th is not a Token / Token-2022 account of this mint, and not "no account") | 0xed4b3999 (3981130137) |
+| size (11) | 5 | curve_short (the curve account holds fewer than 24 bytes) | 0x2e2a2869 (774514793) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 0 (cnt = the cell = 3 x sold + depth class) | 0x6f091739 (1862866745) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 1 (cnt = the cell = 3 x sold + depth class) | 0x611a2a39 (1629104697) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 2 (cnt = the cell = 3 x sold + depth class) | 0x8ae6f139 (2330390841) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 3 (cnt = the cell = 3 x sold + depth class) | 0x7cf80439 (2096628793) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 4 (cnt = the cell = 3 x sold + depth class) | 0x374d6339 (927818553) |
+| size (11) | 6 | no_buy: the map or a size of 0 says no buy in cell 5 (cnt = the cell = 3 x sold + depth class) | 0x295e7639 (694056505) |

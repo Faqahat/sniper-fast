@@ -1,5 +1,5 @@
-//! snipe-guard v0.5 (dip43 Builder C: v0.2; dip62: + the WF1 instruction = v0.3; dip68: + a 4th compiled wallet = v0.4; dip79: 16 floors
-//! + a second threshold over the first floors = v0.5). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
+//! snipe-guard v0.6 (dip43 Builder C: v0.2; dip62: + the WF1 instruction = v0.3; dip68: + a 4th compiled wallet = v0.4; dip79: 16 floors
+//! + a second threshold over the first floors = v0.5; dip104: + the SIZE instruction = v0.6). PRIVATE: nothing in this comment, the names below or `README.md` reaches the chain; the
 //! built ELF carries no text (checked by `program/snipe-guard-svm`: strings scan, syscall audit).
 //!
 //! ONE assert-only instruction the engine places in a pre-sent pump.fun buy BEFORE the pump instruction of the same transaction
@@ -65,6 +65,27 @@
 //!   AN INSTRUCTION WITHOUT THE BIT IS PARSED AND CHECKED EXACTLY AS v0.4 DID (the same bytes, the same answers, the same codes); the
 //!   only difference a v0.4-format instruction can see is that 13..=16 floors are now accepted instead of "data / n".
 //!   The echo's n nibble is n & 15: 16 floors echo 0 (n = 0 is refused, so 0 can only mean 16).
+//!
+//! v0.6 (dip104; sniper-handoff/dip104/DESIGN.md): ONE MORE instruction, SIZE. It stands where pump's own buy stands in a try (behind our ASSERT and the
+//! creation of our token account) and is the only instruction of this program that moves money: it reads the curve and ONE named token account, picks
+//! one of three (spend, min out) pairs that are written in its data, and calls pump's buy with that pair. Nothing but that call can come of it:
+//!   SIZE    [OP_SIZE 0x5b, ceil u32, v1 u24, dv u16, map u16, 3 x spend u16, 3 x min_out u32]   (exactly 30 bytes, little-endian)
+//!           accounts: pump's buy's 17 in pump's own order and with pump's own flags ([1] the mint, [5] the bonding curve, [8] the buyer = signer,
+//!           [16] the pump program), then [17] the named holder's token account (read-only). Exactly 18
+//!           sold   = the holder's account holds at most ceil WHOLE tokens (a Token / Token-2022 account of this mint: its amount; no account at all
+//!                    = 0; anything else = refused)
+//!           depth  = the curve's virtual SOL (u64 at data offset 16) in units of 65,536 lamports against v1: above v1 = class 0, at most v1 = class 1,
+//!                    at most v1 - dv = class 2
+//!           cell   = 3 x sold + class (0..=5); the pair = (map >> 2 x cell) & 3: 0, 1, 2 = that pair, 3 = no buy. A spend of 0 = no buy
+//!           spend in units of 100,000 lamports, min out in whole tokens. The call: pump's buy discriminator, spend, min out, one 0 byte: 25 bytes,
+//!           the 17 accounts as they came
+//!           checks in order -> Fail { kind: K_SIZE, idx }: Z_DATA (length, the map's high bits), Z_ACCOUNTS (not 18), Z_PUMP ([16] is not pump),
+//!           Z_HOLDER (not his token account of this mint), Z_CURVE (the curve's data is too short), Z_NOBUY (cnt = the cell). A failure of pump's buy
+//!           is pump's own error, unchanged
+//!   NO AUTH (as WF1): it can only spend the signer's own money on the buy the signer wrote. It holds nothing, signs nothing (no seeds), keeps no state.
+//!   THE OLD INSTRUCTIONS: `v02_entry`, `run` and everything under them are v0.5's text. The entrypoint looks at their answer once more: only "unknown
+//!   op" (DATA / op) goes on to SIZE's own walk. An old instruction so runs v0.5's code and ONE COMPARE behind it (measured: +2 compute units, the
+//!   same result, error code and return data). With more than 20 accounts nothing changes at all. A v0.5 program answers SIZE "unknown op".
 #![cfg_attr(target_os = "solana", no_std)]
 
 pub mod logic {
@@ -83,6 +104,25 @@ pub mod logic {
     pub const WF1_MAX_ACCOUNTS: usize = WF1_MAX_N + 2;
     pub const WF1_F_OWN: u8 = 1;
     pub const WF1_F_CURVE: u8 = 2;
+
+    /// v0.6: SIZE (no AUTH): the buy's size picked at the landing, then pump's buy
+    pub const OP_SIZE: u8 = 0x5b;
+    pub const SIZE_DATA_LEN: usize = 30;
+    /// pump's 17, then the named holder's token account
+    pub const SIZE_ACCOUNTS: usize = 18;
+    pub const SZ_MINT: usize = 1;
+    pub const SZ_CURVE: usize = 5;
+    pub const SZ_USER: usize = 8;
+    pub const SZ_PUMP: usize = 16;
+    pub const SZ_HOLDER: usize = 17;
+    /// a spend's unit (0.0001 SOL), a depth's unit (65,536 lamports: the curve's virtual SOL >> 16)
+    pub const SZ_SPEND_UNIT: u64 = 100_000;
+    pub const SZ_V_SHIFT: u32 = 16;
+    /// 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P
+    pub const PUMP: [u8; 32] = [0x01, 0x56, 0xe0, 0xf6, 0x93, 0x66, 0x5a, 0xcf, 0x44, 0xdb, 0x15, 0x68, 0xbf, 0x17, 0x5b, 0xaa, 0x51, 0x89, 0xcb, 0x97, 0xf5, 0xd2, 0xff, 0x3b, 0x65, 0x5d, 0x2b, 0xb6, 0xfd, 0x6d, 0x18, 0xb0];
+    /// pump's buy (buy_exact_quote_in_v3): its 8 bytes, then spend u64, min out u64, one 0 byte
+    pub const PUMP_BUY: [u8; 8] = [0xe1, 0xf7, 0x50, 0x1e, 0xd5, 0xb3, 0x84, 0x88];
+    pub const PUMP_BUY_LEN: usize = 25;
 
     pub const F_DEADLINE: u8 = 0x01;
     pub const F_CURVE: u8 = 0x02;
@@ -139,6 +179,14 @@ pub mod logic {
     pub const K_WF1: u8 = 9;
     /// v0.5: more than max_viol_a of group A (the first n_a floors) below their floor; idx = the worst of group A, cnt = how many of it
     pub const K_FLOORS_A: u8 = 10;
+    /// v0.6: the SIZE instruction's own failures; idx = Z_*; Z_NOBUY carries the cell in cnt
+    pub const K_SIZE: u8 = 11;
+    pub const Z_DATA: u8 = 1;
+    pub const Z_ACCOUNTS: u8 = 2;
+    pub const Z_PUMP: u8 = 3;
+    pub const Z_HOLDER: u8 = 4;
+    pub const Z_CURVE: u8 = 5;
+    pub const Z_NOBUY: u8 = 6;
     pub const W_HOLD: u8 = 1;
     pub const W_SLOT: u8 = 2;
     pub const W_OWN: u8 = 3;
@@ -403,6 +451,61 @@ pub mod logic {
         Ok(echo)
     }
 
+    // ---- v0.6: SIZE ----
+    /// the SIZE instruction's data, read: `ceil` whole tokens; `v1` / `dv` in units of 65,536 lamports of the curve's virtual SOL; `map`: two bits a
+    /// cell; `spend` in units of 100,000 lamports; `min_out` in whole tokens
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    #[cfg_attr(not(target_os = "solana"), derive(Debug))]
+    pub struct SizeArgs { pub ceil: u32, pub v1: u32, pub dv: u16, pub map: u16, pub spend: [u16; 3], pub min_out: [u32; 3] }
+
+    /// exactly SIZE_DATA_LEN bytes behind the op; the map's four high bits are 0
+    #[inline(always)]
+    pub fn size_parse(d: &[u8]) -> Result<SizeArgs, u8> {
+        if d.len() != SIZE_DATA_LEN || d[0] != OP_SIZE { return Err(Z_DATA); }
+        let u16_at = |o: usize| d[o] as u16 | (d[o + 1] as u16) << 8;
+        let u32_at_ = |o: usize| d[o] as u32 | (d[o + 1] as u32) << 8 | (d[o + 2] as u32) << 16 | (d[o + 3] as u32) << 24;
+        let a = SizeArgs { ceil: u32_at_(1), v1: d[5] as u32 | (d[6] as u32) << 8 | (d[7] as u32) << 16, dv: u16_at(8), map: u16_at(10),
+            spend: [u16_at(12), u16_at(14), u16_at(16)], min_out: [u32_at_(18), u32_at_(22), u32_at_(26)] };
+        if a.map >> 12 != 0 { return Err(Z_DATA); }
+        Ok(a)
+    }
+    /// THE PICK (the program and the engine's log run this one function): `held` = the named holder's raw token amount, `vsol` = the curve's
+    /// virtual SOL in lamports. -> (cell 0..=5 = 3 x sold + depth class, the pair's index 0..=2 or 3 = no buy)
+    #[inline(always)]
+    pub fn size_cell(a: &SizeArgs, held: u64, vsol: u64) -> (u8, u8) {
+        let sold = held <= (a.ceil as u64).wrapping_mul(UNIT);
+        let q = vsol >> SZ_V_SHIFT;
+        let class: u8 = if q > a.v1 as u64 { 0 } else if q + a.dv as u64 > a.v1 as u64 { 1 } else { 2 };
+        let cell = if sold { 3 + class } else { class };
+        (cell, ((a.map >> (2 * cell)) & 3) as u8)
+    }
+    /// the pair of a pick in pump's own units: (lamports to spend, raw tokens at least); None = no buy
+    #[inline(always)]
+    pub fn size_pair(a: &SizeArgs, i: u8) -> Option<(u64, u64)> {
+        if i > 2 || a.spend[i as usize] == 0 { return None; }
+        Some((a.spend[i as usize] as u64 * SZ_SPEND_UNIT, a.min_out[i as usize] as u64 * UNIT))
+    }
+    /// the named holder's token amount as SIZE reads it: a Token / Token-2022 account of THIS mint that is in use: its amount; no account at all (owned by
+    /// the system program, no data: never made, or closed) = 0; anything else (another mint's account, another program's, a short or unused one) = refused
+    #[inline(always)]
+    pub fn holder_amount(owner: &[u8; 32], data: &[u8], mint: &[u8; 32]) -> Result<u64, ()> {
+        if *owner == SYSTEM && data.is_empty() { return Ok(0); }
+        if !(*owner == TOKEN || *owner == TOKEN_2022) || data.len() < 165 || data[108] == 0 { return Err(()); }
+        if key_at(data, 0).as_ref() != Some(mint) { return Err(()); }
+        u64_at(data, 64).ok_or(())
+    }
+    /// the whole of SIZE but the call, on plain values (the host tests and the engine's log; the entrypoint is the same lines on its own account
+    /// table). `n_accounts`, the key of account 16, the holder's (owner, data), the mint's key, the curve's data. -> (cell, spend lamports, min out raw)
+    pub fn size_check(data: &[u8], n_accounts: usize, key16: &[u8; 32], holder: (&[u8; 32], &[u8]), mint: &[u8; 32], curve: &[u8]) -> Result<(u8, u64, u64), Fail> {
+        let a = size_parse(data).map_err(|s| Fail::new(K_SIZE, s))?;
+        if n_accounts != SIZE_ACCOUNTS { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
+        if *key16 != PUMP { return Err(Fail::new(K_SIZE, Z_PUMP)); }
+        let held = holder_amount(holder.0, holder.1, mint).map_err(|_| Fail::new(K_SIZE, Z_HOLDER))?;
+        let vsol = u64_at(curve, 16).ok_or(Fail::new(K_SIZE, Z_CURVE))?;
+        let (cell, i) = size_cell(&a, held, vsol);
+        match size_pair(&a, i) { Some((s, m)) => Ok((cell, s, m)), None => Err(Fail { kind: K_SIZE, idx: Z_NOBUY, cnt: cell, gap: 0 }) }
+    }
+
     /// INIT's data on a freshly allocated list (all zero): admin, bump, n = 0
     /// an account as the WF1 checks see it
     #[derive(Clone, Copy)]
@@ -552,6 +655,20 @@ pub mod client {
         d.push(OP_WF1); d.extend(last_slot.to_le_bytes()); d.extend(t.to_le_bytes()); d.extend(b.to_le_bytes()); d.push(n); d.push(flags);
         d
     }
+    /// v0.6: the SIZE instruction's 30 data bytes
+    pub fn size_data(a: &SizeArgs) -> Vec<u8> {
+        let mut d = Vec::with_capacity(SIZE_DATA_LEN);
+        d.push(OP_SIZE); d.extend(a.ceil.to_le_bytes()); d.extend(&a.v1.to_le_bytes()[..3]); d.extend(a.dv.to_le_bytes()); d.extend(a.map.to_le_bytes());
+        for x in a.spend { d.extend(x.to_le_bytes()); }
+        for x in a.min_out { d.extend(x.to_le_bytes()); }
+        d
+    }
+    /// v0.6: SIZE's accounts: pump's buy's 17 as pump's own instruction lists them, then the named holder's token account (read-only)
+    pub fn size_accounts(buy: &[Meta], holder: [u8; 32]) -> Vec<Meta> { let mut a = buy.to_vec(); a.push((holder, false, false)); a }
+    /// v0.6: a size table's map: the pair's index (0..=2, 3 = no buy) of each cell, cell = 3 x sold + depth class
+    pub fn size_map(cells: [u8; 6]) -> u16 { cells.iter().enumerate().fold(0u16, |m, (c, i)| m | ((*i as u16 & 3) << (2 * c))) }
+    /// v0.6: a SIZE failure of ours: (sub-reason Z_*, the cell of a Z_NOBUY)
+    pub fn size_fail(c: u32) -> Option<(u8, u8)> { decode(c).filter(|f| f.kind == K_SIZE).map(|f| (f.idx, f.cnt)) }
     /// v0.3: the custom error code the chain shows for WF1 sub-reason `idx` (W_*)
     pub const fn wf1_code(idx: u8) -> u32 { code(Fail::new(K_WF1, idx)) }
     /// v0.3: a custom error code -> the WF1 sub-reason (1..=6), None when it is not a WF1 failure of this program
@@ -577,7 +694,9 @@ pub mod client {
         let raw = code.wrapping_sub(K2).wrapping_mul(M_INV) ^ K1;
         if raw > 0xFFFF { return None; }
         let f = Fail { kind: (raw & 15) as u8, idx: ((raw >> 4) & 15) as u8, cnt: ((raw >> 8) & 15) as u8, gap: ((raw >> 12) & 15) as u8 };
-        if !(K_AUTH..=K_FLOORS_A).contains(&f.kind) { return None; }
+        if !(K_AUTH..=K_SIZE).contains(&f.kind) { return None; }
+        // v0.6: a SIZE failure carries its sub-reason, and the cell only with "no buy"
+        if f.kind == K_SIZE && !((Z_DATA..=Z_NOBUY).contains(&f.idx) && f.gap == 0 && (f.cnt == 0 || (f.idx == Z_NOBUY && f.cnt <= 5))) { return None; }
         // v0.3: a WF1 failure carries only its sub-reason
         if f.kind == K_WF1 && !((W_HOLD..=W_FLOOR).contains(&f.idx) && f.cnt == 0 && f.gap == 0) { return None; }
         Some(f)
@@ -585,7 +704,7 @@ pub mod client {
 
     pub fn kind_name(k: u8) -> &'static str {
         match k { K_AUTH => "auth", K_DATA => "data", K_ACCTS => "accounts", K_DEADLINE => "deadline", K_CURVE_HIGH => "curve_high",
-            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", K_WF1 => "wf1", K_FLOORS_A => "floors_a", _ => "?" }
+            K_CURVE_DEEP => "curve_deep", K_FLOORS => "floors", K_ADMIN => "admin", K_WF1 => "wf1", K_FLOORS_A => "floors_a", K_SIZE => "size", _ => "?" }
     }
     /// the sub-reason of auth / data / accounts / admin failures (None for the checks, whose idx is a holder index)
     pub fn sub_name(kind: u8, idx: u8) -> Option<&'static str> {
@@ -601,6 +720,8 @@ pub mod client {
             (K_ADMIN, M_DATA) => "data", (K_ADMIN, M_SYSTEM) => "system",
             (K_WF1, W_HOLD) => "no_watched_holder", (K_WF1, W_SLOT) => "slot_late", (K_WF1, W_OWN) => "own_holding", (K_WF1, W_DATA) => "bad_data",
             (K_WF1, W_ACCOUNTS) => "accounts_short", (K_WF1, W_FLOOR) => "curve_below_floor",
+            (K_SIZE, Z_DATA) => "bad_data", (K_SIZE, Z_ACCOUNTS) => "accounts", (K_SIZE, Z_PUMP) => "not_pump", (K_SIZE, Z_HOLDER) => "not_his_account",
+            (K_SIZE, Z_CURVE) => "curve_short", (K_SIZE, Z_NOBUY) => "no_buy",
             _ => return None,
         })
     }
@@ -652,8 +773,13 @@ mod entry {
         // v0.3: more accounts than the old instructions ever take (they answered ACCTS / too_many there): the WF1 walk, which gives
         // any other op that same answer. Everything else: the v0.2 entrypoint, kept as its own function so its code stays the same
         if *(input as *const u64) as usize > MAX_ACCOUNTS { return match wf1_big(input as *const u8) { Ok(()) => 0, Err(f) => code(f) as u64 }; }
-        v02_entry(input)
+        let r = v02_entry(input);
+        // v0.6: the old code ran first and whole. Only its answer "unknown op" (DATA / op) is looked at again: it may be SIZE. Every other answer,
+        // success too, goes out as it came: an old instruction runs v0.5's code and one compare behind it
+        if r != UNKNOWN_OP { return r; }
+        size_entry(input as *const u8)
     }
+    const UNKNOWN_OP: u64 = code(Fail::new(K_DATA, D_OP)) as u64;
     #[inline(never)]
     unsafe extern "C" fn v02_entry(input: *mut u8) -> u64 {
         match run(input) { Ok(()) => 0, Err(f) => code(f) as u64 }
@@ -844,6 +970,71 @@ mod entry {
             sys::sol_invoke_signed_c(&cix as *const CIx as *const u8, ci.as_ptr() as *const u8, ni as u64, seeds.as_ptr() as *const u8, if pda_bump.is_some() { 1 } else { 0 })
         };
         if rc != 0 { return Err(adm(M_CPI)); }
+        Ok(())
+    }
+
+    /// v0.6 SIZE (reached only behind the old code's "unknown op"; at most MAX_ACCOUNTS accounts: the old walk passed). ONE WALK over the serialized
+    /// accounts that writes the call's two lists as it goes (pump's 17 accounts as they came: the same keys, the same signer and writable flags) and
+    /// notes the 18th (his token account); then the checks of `logic::size_check` in its order; then pump's buy with the pair picked, no seeds. A failed
+    /// buy ends the instruction with pump's own error. Anything that is not SIZE: the old answer
+    #[inline(never)]
+    unsafe fn size_entry(input: *const u8) -> u64 { match size_run(input) { Ok(()) => 0, Err(f) => code(f) as u64 } }
+    #[inline(always)]
+    unsafe fn size_run(input: *const u8) -> Result<(), Fail> {
+        const N: usize = SIZE_ACCOUNTS - 1;
+        let n = *(input as *const u64) as usize;
+        let mut m = core::mem::MaybeUninit::<[CMeta; N]>::uninit();
+        let mut ci = core::mem::MaybeUninit::<[CInfo; N]>::uninit();
+        let (mp, cp) = (m.as_mut_ptr() as *mut CMeta, ci.as_mut_ptr() as *mut CInfo);
+        // his account: (owner, data, length); null until seen
+        let (mut ho, mut hd, mut hl): (*const [u8; 32], *const u8, usize) = (core::ptr::null(), core::ptr::null(), 0);
+        let mut p = 8usize;
+        let mut i = 0usize;
+        while i < n {
+            let dup = *input.add(p) as usize;
+            if dup != 0xff {
+                // the same account as an earlier one of the list (the runtime marks only earlier ones)
+                if dup >= i || dup >= N { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
+                if i < N {
+                    mp.add(i).write(CMeta { key: (*mp.add(dup)).key, w: (*mp.add(dup)).w, s: (*mp.add(dup)).s });
+                    let c = &*cp.add(dup);
+                    cp.add(i).write(CInfo { key: c.key, lamports: c.lamports, data_len: c.data_len, data: c.data, owner: c.owner, rent_epoch: c.rent_epoch, s: c.s, w: c.w, exec: c.exec });
+                } else if i == N { let c = &*cp.add(dup); ho = c.owner; hd = c.data as *const u8; hl = c.data_len as usize; }
+                p += 8;
+            } else {
+                let dl = *(input.add(p + 80) as *const u64) as usize;
+                let q = (p + 88 + dl + MAX_PERMITTED_DATA_INCREASE + 7) & !7;
+                if i < N {
+                    let (sg, wr) = (*input.add(p + 1) != 0, *input.add(p + 2) != 0);
+                    mp.add(i).write(CMeta { key: input.add(p + 8) as *const [u8; 32], w: wr, s: sg });
+                    cp.add(i).write(CInfo { key: input.add(p + 8) as *const [u8; 32], lamports: input.add(p + 72) as *mut u64, data_len: dl as u64, data: input.add(p + 88) as *mut u8,
+                        owner: input.add(p + 40) as *const [u8; 32], rent_epoch: *(input.add(q) as *const u64), s: sg, w: wr, exec: *input.add(p + 3) != 0 });
+                } else if i == N { ho = input.add(p + 40) as *const [u8; 32]; hd = input.add(p + 88); hl = dl; }
+                p = q + 8;
+            }
+            i += 1;
+        }
+        let ilen = *(input.add(p) as *const u64) as usize;
+        let ix = core::slice::from_raw_parts(input.add(p + 8), ilen);
+        // every other op the old code did not know: its answer
+        if ix.first() != Some(&OP_SIZE) { return Err(Fail::new(K_DATA, D_OP)); }
+        let a = size_parse(ix).map_err(|s| Fail::new(K_SIZE, s))?;
+        if n != SIZE_ACCOUNTS || ho.is_null() { return Err(Fail::new(K_SIZE, Z_ACCOUNTS)); }
+        let pump = (*cp.add(SZ_PUMP)).key;
+        if *pump != PUMP { return Err(Fail::new(K_SIZE, Z_PUMP)); }
+        let held = holder_amount(&*ho, core::slice::from_raw_parts(hd, hl), &*(*cp.add(SZ_MINT)).key).map_err(|_| Fail::new(K_SIZE, Z_HOLDER))?;
+        let cv = &*cp.add(SZ_CURVE);
+        let vsol = u64_at(core::slice::from_raw_parts(cv.data as *const u8, cv.data_len as usize), 16).ok_or(Fail::new(K_SIZE, Z_CURVE))?;
+        let (cell, k) = size_cell(&a, held, vsol);
+        let (spend, min_out) = size_pair(&a, k).ok_or(Fail { kind: K_SIZE, idx: Z_NOBUY, cnt: cell, gap: 0 })?;
+        let mut d = [0u8; PUMP_BUY_LEN];
+        for (x, y) in d.iter_mut().zip(PUMP_BUY.iter()) { *x = *y; }
+        for (x, y) in d.iter_mut().skip(8).zip(spend.to_le_bytes().iter()) { *x = *y; }
+        for (x, y) in d.iter_mut().skip(16).zip(min_out.to_le_bytes().iter()) { *x = *y; }
+        let cix = CIx { pid: pump, accts: mp as *const CMeta, n: N as u64, data: d.as_ptr(), dlen: PUMP_BUY_LEN as u64 };
+        let rc = sys::sol_invoke_signed_c(&cix as *const CIx as *const u8, cp as *const u8, N as u64, core::ptr::null(), 0);
+        // (a failed call never comes back here: the runtime ends the instruction with the callee's error)
+        if rc != 0 { return Err(Fail::new(K_SIZE, Z_PUMP)); }
         Ok(())
     }
 

@@ -499,6 +499,9 @@ pub mod ps101_sl1live;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
+// dip104 SIZER (ps104_sz1.rs): the size decided on chain at the landing, LOG only in this build; nothing without its keys
+#[path = "ps104_sz1.rs"]
+pub mod ps104_sz1;
 /// dip89 BUNDLEBAIT: the bait-dump filters of the re-arm arm ("bundlebait" rule A the launch run, "bundlebait_b" rule B the create-slot
 /// seller; each off | log | live; both absent or off = dip88 byte for byte); src/bundlebait.rs is the pure part
 #[path = "ps89_bb.rs"]
@@ -3815,6 +3818,7 @@ impl PsLive {
         p.sp1_start();
         p.fd94_start();
         p.fs98_start();
+        p.sz1_start();
         p.pp1_start();
         p.sl1_start();
         p.sch69_start();
@@ -3879,6 +3883,8 @@ impl PsLive {
         if self.bh90.sp1.used { self.sp1_rec(&mut v); }
         // dip98 (one branch without its keys): a T2 / RA fill / exit says its try's flags and size; the fill's trades are followed from here
         if self.bh90.fs98.used { self.fs98_rec(&mut v); }
+        // dip104 (one branch without its keys): a landed try / a fill / a result of T2, RE-ARM or BOTH says the cell and size the on-chain table would have had
+        if self.bh90.sz1.used { self.sz1_rec(&mut v); }
         // dip62i: the realized record of a PD7 window gets its fill's PD7 rival verdict (nothing with the gate off)
         if self.d62i.cfg.on && v["ev"] == "presend_live_realized" { if let Some(j) = v["w"].as_u64().and_then(|w| self.rv62_realized(w)) { v["pd7_rival"] = j; } }
         // dip62n: an HM1 position's realized result counts to HM1's own loss cap (nothing without its flag / for any other kind)
@@ -3938,6 +3944,8 @@ impl PsLive {
             if self.bh90.rec.on { self.rec91_att(&a); }
             // dip98: a try enlarged by its flags likewise (one branch without its keys)
             if self.bh90.fs98.used { self.fs98_att(&a); }
+            // dip104 (one branch without its keys): the names and the limit state its window's tries of this slot are signed with
+            if self.bh90.sz1.used { self.sz1_att(&a); }
             // dip69: an SCH try's own count (nothing for any other window)
             self.sch69_att(&a);
             // dip71: an LC try's own count (nothing for any other window)
@@ -4136,6 +4144,8 @@ impl PsLive {
         if self.bh90.sp1.used { self.sp1_failed(att.w, att.n, fee); }
         // dip98 (one branch without its keys): the fee under the try's flags
         if self.bh90.fs98.used { self.fs98_failed(att.w, att.n, fee); }
+        // dip104 (one branch without its keys): what the size instruction would have read where this try landed
+        if self.bh90.sz1.used { self.sz1_failed(att.w, att.n); }
         self.resolve(&att, &res);
         self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
         // dip24: the rolling 24 h budget (pauses the sender, never stops the stream)
@@ -4372,6 +4382,8 @@ impl PsLive {
                 fbps: e.fbps, cbps: e.cbps, t_rx: a.t_rx };
             // dip98 (one branch without its keys): the last slots' trades, the followed fills' ones
             if self.bh90.fs98.used { self.fs98_trade(&t); }
+            // dip104 (one branch without its keys): the curve after each trade of a coin we have a try on
+            if self.bh90.sz1.used { self.sz1_trade(&t); }
             // dip63 part 3: PF1's paper tapes and the creator's first sell (one branch while PF1 follows no token)
             self.pf1_trade(a.slot, x.index as u32, e);
             // dip75 E5F (log only; one branch while "e5f" is off): the mint's newest curve state; a shadow window's tape and verdicts
@@ -5958,6 +5970,7 @@ impl PsLive {
         if self.bh90.gate.ctl.is_some() || self.bh90.gate.on { self.gate90_tick(slot_now); }
         // dip98 SIZE BY FLAGS: its keys / results / stops / status (nothing without a control file); before dip91's, whose size it replaces
         if self.bh90.fs98.ctl.is_some() || self.bh90.fs98.used { self.fs98_tick(); }
+        if self.bh90.sz1.ctl.is_some() || self.bh90.sz1.used { self.sz1_tick(); }
         // dip91: the RECORD rules' keys / list / a drain / the release's budget / its status (nothing without a control file and with them off)
         if self.bh90.rec.ctl.is_some() || self.bh90.rec.tap { self.rec91_tick(); }
         // dip92 RECON: its keys / realized results / budgets / status (nothing without a control file)
@@ -6760,6 +6773,7 @@ impl PsLive {
         if let Some(j) = self.pp1_finish() { fin["dip95_pool"] = j; }
         if let Some(j) = self.sl1_finish() { fin["dip100_seller"] = j; }
         if let Some(j) = self.fs98_finish() { fin["dip98_flag_size"] = j; }
+        if let Some(j) = self.sz1_finish() { fin["dip104_sizer"] = j; }
         if let Some(j) = self.sch69_finish() { fin["dip69_sch"] = j; }
         if let Some(j) = self.lc71_finish() { fin["dip71_lc"] = j; }
         if let Some(j) = self.ps73_finish() { fin["dip73_sell"] = j; }
@@ -7031,6 +7045,7 @@ impl PsLive {
         p.sp1_start();
         p.fd94_start();
         p.fs98_start();
+        p.sz1_start();
         p.pp1_start();
         p.sl1_start();
         p.sch69_start();

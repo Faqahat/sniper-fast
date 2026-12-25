@@ -109,6 +109,8 @@ pub mod both;
 pub mod jitotip;
 pub mod sendplan;
 pub mod flagsize;
+/// dip104 SIZER: the buy's size decided on chain at the landing (the pure part: the table, the instruction's numbers, the list, the paper)
+pub mod sizer;
 pub mod crowdexit;
 // dip79 "buy_alt": the static address lookup table of the pre-sent buy's fixed accounts (pure: the list, the table's state and checks,
 // the engine's view, the lookup-table program's instructions; the engine part is src/bin/snipe_engine/ps79_alt.rs, the tool src/bin/buyalt_ops.rs)

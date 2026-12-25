@@ -39,6 +39,8 @@ pub struct Bh90 {
     pub fd94: super::ps94_fdsell::FdSell,
     /// dip98 SIZE BY FLAGS and E1's log (ps98_fsz.rs; reset by bh90_start, then set by fs98_start; nothing until a key of it is there)
     pub fs98: super::ps98_fsz::Fs98,
+    /// dip104 SIZER's log (ps104_sz1.rs; reset by bh90_start, then set by sz1_start; nothing until a key of it is there)
+    pub sz1: super::ps104_sz1::Sz1,
 }
 
 /// the key's value: Ok(None) absent, Ok(Some(on)); Err: refused

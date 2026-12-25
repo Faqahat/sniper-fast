@@ -241,6 +241,8 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return D.d98Feed(string(ev), line)
 	case "sl1_status", "sl1_file", "sl1_arm", "sl1_would_fill", "sl1_slot", "sl1_skip", "sl1_live_status", "sl1_budget", "sl1_caps": // dip100, dip102 (d100sl1.go): consumed
 		return D.d100Feed(string(ev), line)
+	case "sz1_status", "sz1_ledger": // dip104 (d104sz1.go): consumed
+		return D.d104Feed(string(ev), line)
 	case "run_start":
 		for _, A := range D.d90 {
 			A.newStart = true

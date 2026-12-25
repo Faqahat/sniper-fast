@@ -850,6 +850,7 @@ impl PsLive {
         if let Some(j) = self.rec1_fs() { put("dip92_recon", j); }
         if let Some(j) = self.sp1_fs() { put("dip94_sp1", j); }
         if let Some(j) = self.fs98_fs() { put("dip98_flag_size", j); }
+        if let Some(j) = self.sz1_fs() { put("dip104_sizer", j); }
         if let Some(j) = self.fd94_fs() { put("dip94_fd_sell", j); }
         if let Some(j) = self.pp1_fs() { put("dip95_pool", j); }
         if let Some(j) = self.sl1_fs() { put("dip100_seller", j); }

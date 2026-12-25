@@ -503,3 +503,166 @@ fn v05_group_a_two_thresholds() {
     assert_eq!(decode(code(Fail::new(11, 0))), None, "kind 11 is nobody's");
     println!("floors_a idx 0 cnt 3 gap 3 = {:#010x}, data / group = {:#010x}", code(Fail { kind: K_FLOORS_A, idx: 0, cnt: 3, gap: 3 }), code(Fail::new(K_DATA, D_GROUP)));
 }
+
+// ---------------------------------------------------------------------------------------------------------------- v0.6: SIZE
+/// a Token-2022 account of `mint` holding `amount`
+fn stok(mint: &[u8; 32], amount: u64) -> Vec<u8> { let mut d = vec![0u8; 170]; d[..32].copy_from_slice(mint); d[64..72].copy_from_slice(&amount.to_le_bytes()); d[108] = 1; d }
+/// the plan's table (sniper-famcheck-1226 PLAN.md 4.2): he sold and 0.75 deep = pair 0 (top); he sold, or 1.5 deep = pair 1 (middle); neither = pair 2 (low)
+fn plan_args() -> SizeArgs {
+    // the limit state at 50 SOL: v1 = (50 - 0.75) SOL >> 16, dv = 0.75 SOL >> 16
+    SizeArgs { ceil: 7_500_000, v1: (49_250_000_000u64 >> 16) as u32, dv: (750_000_000u64 >> 16) as u16, map: size_map([2, 2, 1, 1, 0, 0]), spend: [7_500, 4_900, 2_500], min_out: [13_000_000, 8_600_000, 4_400_000] }
+}
+
+#[test]
+fn v06_size_data_bytes() {
+    let a = plan_args();
+    let d = size_data(&a);
+    assert_eq!((d.len(), d[0]), (SIZE_DATA_LEN, OP_SIZE));
+    assert_eq!(size_parse(&d), Ok(a));
+    let hex = |d: &[u8]| d.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    // golden: the engine's builder (src/sizer.rs) asserts the same hex
+    assert_eq!(hex(&d), "5be070720087770bb42c5a004c1d2413c409405dc600c039830080234300", "{}", hex(&d));
+    assert_eq!(a.map, 0b00_00_01_01_10_10);
+    // refused: a byte less, a byte more, another op, the map's high bits
+    assert_eq!(size_parse(&d[..29]), Err(Z_DATA));
+    let mut x = d.clone(); x.push(0); assert_eq!(size_parse(&x), Err(Z_DATA));
+    let mut x = d.clone(); x[0] = OP_ASSERT; assert_eq!(size_parse(&x), Err(Z_DATA));
+    for bit in 4..8 { let mut x = d.clone(); x[11] |= 1 << bit; assert_eq!(size_parse(&x), Err(Z_DATA), "bit {bit}"); }
+    // every field at its largest value comes back
+    let m = SizeArgs { ceil: u32::MAX, v1: 0xff_ffff, dv: u16::MAX, map: 0x0fff, spend: [u16::MAX; 3], min_out: [u32::MAX; 3] };
+    assert_eq!(size_parse(&size_data(&m)), Ok(m));
+    assert_eq!(PUMP_BUY_LEN, 8 + 8 + 8 + 1);
+    assert_eq!(b58(&PUMP), "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P");
+}
+
+/// EVERY CELL of the table and both sides of each line
+#[test]
+fn v06_size_every_cell_and_boundary() {
+    let a = plan_args();
+    let bag = 10_000_000u64 * UNIT;                       // his bag: 10 M tokens; "sold" = 7.5 M or less left
+    let (lim, d1, d2) = (50_000_000_000u64, 750_000_000u64, 1_500_000_000u64);
+    let pair = |held: u64, vsol: u64| { let (c, i) = size_cell(&a, held, vsol); (c, i, size_pair(&a, i)) };
+    let p = |i: usize| Some((a.spend[i] as u64 * SZ_SPEND_UNIT, a.min_out[i] as u64 * UNIT));
+    // the six cells, well inside
+    for (held, vsol, cell, i) in [
+        (bag, lim - d1 / 2, 0u8, 2u8),             // not sold, 0.375 deep: LOW
+        (bag, lim - 1_000_000_000, 1, 2),          // not sold, 1.0 deep: LOW (one of the two needs 1.5)
+        (bag, lim - 2_000_000_000, 2, 1),          // not sold, 2.0 deep: MIDDLE
+        (bag / 2, lim - d1 / 2, 3, 1),             // sold, 0.375 deep: MIDDLE
+        (bag / 2, lim - 1_000_000_000, 4, 0),      // sold, 1.0 deep: TOP
+        (0, lim - 2_000_000_000, 5, 0),            // sold everything, 2.0 deep: TOP
+        (bag, lim + 5_000_000_000, 0, 2),          // the price ABOVE the limit: class 0 (pump's own check then refuses the buy)
+    ] { assert_eq!(pair(held, vsol), (cell, i, p(i as usize)), "held {held} vsol {vsol}"); }
+    assert_eq!((p(0), p(1), p(2)), (Some((750_000_000, 13_000_000 * UNIT)), Some((490_000_000, 8_600_000 * UNIT)), Some((250_000_000, 4_400_000 * UNIT))));
+    // THE HOLDER'S LINE: exactly 75 % left = sold; one raw unit more = not sold
+    let ceil = a.ceil as u64 * UNIT;
+    assert_eq!((size_cell(&a, ceil, lim).0, size_cell(&a, ceil + 1, lim).0, size_cell(&a, 0, lim).0, size_cell(&a, u64::MAX, lim).0), (3, 0, 3, 0));
+    // THE DEPTH LINES, in the program's unit (65,536 lamports of virtual SOL): at the line = deep; one unit above = not
+    let u = 1u64 << SZ_V_SHIFT;
+    let (v1, v2) = (a.v1 as u64 * u, (a.v1 - a.dv as u32) as u64 * u);
+    assert_eq!((size_cell(&a, bag, v1).0, size_cell(&a, bag, v1 + u - 1).0, size_cell(&a, bag, v1 + u).0), (1, 1, 0), "0.75 deep");
+    assert_eq!((size_cell(&a, bag, v2).0, size_cell(&a, bag, v2 + u - 1).0, size_cell(&a, bag, v2 + u).0), (2, 2, 1), "1.5 deep");
+    assert_eq!((size_cell(&a, 0, v1 + u).0, size_cell(&a, 0, v1).0, size_cell(&a, 0, v2 + u).0, size_cell(&a, 0, v2).0), (3, 4, 4, 5));
+    // the unit's rounding: the lines stand within 65,536 lamports (0.000066 SOL) of the limit less 0.75 / 1.5 SOL
+    assert!(lim - d1 >= v1 && lim - d1 - v1 < u && lim - d2 >= v2 && lim - d2 - v2 < 2 * u, "{v1} {v2}");
+    // no curve at all (virtual SOL 0) is the deepest class; the largest one the shallowest; nothing overflows
+    assert_eq!((size_cell(&a, bag, 0).0, size_cell(&a, bag, u64::MAX).0), (2, 0));
+    let w = SizeArgs { v1: 0xff_ffff, dv: u16::MAX, ceil: u32::MAX, ..a };
+    assert_eq!((size_cell(&w, u64::MAX, u64::MAX).0, size_cell(&w, 0, 0).0), (0, 5));
+    // dv larger than v1: class 2 is never reached (the sum is compared, nothing is subtracted)
+    let w = SizeArgs { v1: 10, dv: 11, ..a };
+    assert_eq!((size_cell(&w, bag, 0).0, size_cell(&w, bag, 10 * u).0, size_cell(&w, bag, 11 * u).0), (1, 1, 0));
+    // "NO BUY": the map's value 3, or a spend of 0, in any cell
+    let n = SizeArgs { map: size_map([3, 2, 1, 1, 0, 0]), ..a };
+    assert_eq!(size_pair(&n, size_cell(&n, bag, lim).1), None);
+    let z = SizeArgs { spend: [7_500, 4_900, 0], ..a };
+    assert_eq!((size_pair(&z, 2), size_pair(&z, 1), size_pair(&z, 3)), (None, p(1), None));
+    // the most a SIZE instruction can ever spend is the largest of its three written spends
+    assert_eq!((0..=5u8).filter_map(|c| size_pair(&a, ((a.map >> (2 * c)) & 3) as u8)).map(|x| x.0).max(), Some(750_000_000));
+}
+
+/// THE NAMED HOLDER'S ACCOUNT: his token account of this mint, or no account at all. Everything else is refused: nothing is bought
+#[test]
+fn v06_size_holder_account() {
+    let (mint, other) = (k(0x11), k(0x12));
+    assert_eq!(holder_amount(&TOKEN_2022, &stok(&mint, 5), &mint), Ok(5));
+    assert_eq!(holder_amount(&TOKEN, &stok(&mint, 7)[..165], &mint), Ok(7));
+    // closed / never made: the system program's, no data (with or without lamports: anybody can send lamports to an address)
+    assert_eq!(holder_amount(&SYSTEM, &[], &mint), Ok(0));
+    // ANOTHER MINT'S ACCOUNT (an empty one would read "he sold"): refused
+    assert_eq!(holder_amount(&TOKEN_2022, &stok(&other, 0), &mint), Err(()));
+    // AN ACCOUNT OF ANOTHER PROGRAM made to look like his (the right mint bytes, any amount): refused
+    assert_eq!(holder_amount(&k(0x77), &stok(&mint, 0), &mint), Err(()));
+    assert_eq!(holder_amount(&k(0x77), &stok(&mint, u64::MAX), &mint), Err(()));
+    // a system account WITH data, a short token account, one that is not in use (state 0), the mint account itself (82 bytes)
+    assert_eq!(holder_amount(&SYSTEM, &[0u8; 8], &mint), Err(()));
+    assert_eq!(holder_amount(&TOKEN_2022, &stok(&mint, 5)[..164], &mint), Err(()));
+    let mut d = stok(&mint, 5); d[108] = 0; assert_eq!(holder_amount(&TOKEN_2022, &d, &mint), Err(()));
+    assert_eq!(holder_amount(&TOKEN_2022, &[1u8; 82], &mint), Err(()));
+    // a frozen account (state 2) still says what it holds
+    let mut d = stok(&mint, 9); d[108] = 2; assert_eq!(holder_amount(&TOKEN_2022, &d, &mint), Ok(9));
+}
+
+/// THE CHECKS IN ORDER, and that nothing but the three written pairs can come out
+#[test]
+fn v06_size_checks_in_order() {
+    let a = plan_args();
+    let d = size_data(&a);
+    let (mint, sys) = (k(0x11), SYSTEM);
+    let (h, c) = (stok(&mint, 0), wcurve(48_000_000_000));
+    let f = |s: u8| Err(Fail::new(K_SIZE, s));
+    let go = |d: &[u8], n: usize, k16: &[u8; 32], ho: &[u8; 32], hd: &[u8], cv: &[u8]| size_check(d, n, k16, (ho, hd), &mint, cv);
+    assert_eq!(go(&d, 18, &PUMP, &TOKEN_2022, &h, &c), Ok((5, 750_000_000, 13_000_000 * UNIT)));
+    // data first, then the count, then pump, then the holder, then the curve
+    assert_eq!(go(&d[..29], 17, &sys, &sys, &[1], &[]), f(Z_DATA));
+    assert_eq!(go(&d, 17, &sys, &sys, &[1], &[]), f(Z_ACCOUNTS));
+    assert_eq!(go(&d, 19, &sys, &sys, &[1], &[]), f(Z_ACCOUNTS));
+    assert_eq!(go(&d, 18, &sys, &sys, &[1], &[]), f(Z_PUMP));
+    let mut p2 = PUMP; p2[31] ^= 1; assert_eq!(go(&d, 18, &p2, &TOKEN_2022, &h, &c), f(Z_PUMP));
+    assert_eq!(go(&d, 18, &PUMP, &sys, &[1], &[]), f(Z_HOLDER));
+    assert_eq!(go(&d, 18, &PUMP, &TOKEN_2022, &stok(&k(0x12), 0), &c), f(Z_HOLDER));
+    assert_eq!(go(&d, 18, &PUMP, &TOKEN_2022, &h, &c[..23]), f(Z_CURVE));
+    // no buy: its own code, with the cell
+    let n = size_data(&SizeArgs { map: size_map([2, 2, 1, 1, 0, 3]), ..a });
+    assert_eq!(go(&n, 18, &PUMP, &TOKEN_2022, &h, &c), Err(Fail { kind: K_SIZE, idx: Z_NOBUY, cnt: 5, gap: 0 }));
+    // FUZZ: whatever the 30 bytes, the holder and the curve say, the answer is a refusal or one of the three pairs written in those bytes
+    let mut s = 0x9e3779b97f4a7c15u64;
+    let mut r = || { s ^= s << 13; s ^= s >> 7; s ^= s << 17; s };
+    let (mut ok, mut no) = (0, 0);
+    for _ in 0..200_000 {
+        let mut x = [0u8; 30]; for b in x.iter_mut() { *b = r() as u8; }
+        x[0] = OP_SIZE; if r() % 4 != 0 { x[11] &= 0x0f; }
+        let held = if r() % 3 == 0 { 0 } else { r() >> (r() % 40) };
+        let hd = stok(&mint, held);
+        let cv = wcurve(r() >> (r() % 30));
+        match go(&x, 18, &PUMP, &TOKEN_2022, &hd, &cv) {
+            Ok((cell, sp, mo)) => {
+                ok += 1;
+                let a = size_parse(&x).unwrap();
+                assert!(cell <= 5 && (0..3).any(|i| sp == a.spend[i] as u64 * SZ_SPEND_UNIT && mo == a.min_out[i] as u64 * UNIT) && sp > 0 && sp <= u16::MAX as u64 * SZ_SPEND_UNIT, "{x:?}");
+            }
+            Err(e) => { no += 1; assert!(e.kind == K_SIZE && (e.idx == Z_DATA || e.idx == Z_NOBUY), "{e:?}"); }
+        }
+    }
+    assert!(ok > 50_000 && no > 10_000, "{ok} {no}");
+}
+
+/// SIZE's codes: decoded, distinct from every other code of ours, never one of pump's numbers
+#[test]
+fn v06_size_codes() {
+    let mut ours = std::collections::HashSet::new();
+    for kind in K_AUTH..=K_FLOORS_A { for idx in 0..16u8 { for cnt in 0..16u8 { for gap in 0..16u8 { ours.insert(code(Fail { kind, idx, cnt, gap })); } } } }
+    let mut mine = Vec::new();
+    for idx in Z_DATA..=Z_NOBUY { for cnt in 0..=5u8 {
+        if cnt > 0 && idx != Z_NOBUY { continue; }
+        let f = Fail { kind: K_SIZE, idx, cnt, gap: 0 };
+        let c = code(f);
+        assert!(c != 0 && !ours.contains(&c) && !mine.contains(&c) && !(6000..=6999).contains(&c) && c > 0x1_0000, "{c:#x}");
+        assert_eq!((decode(c), size_fail(c)), (Some(f), Some((idx, cnt))));
+        mine.push(c);
+    } }
+    assert_eq!(mine.len(), 5 + 6);
+    assert_eq!((size_fail(0x179a), size_fail(code(Fail::new(K_FLOORS, 2))), decode(code(Fail { kind: K_SIZE, idx: Z_DATA, cnt: 1, gap: 0 }))), (None, None, None));
+    assert_eq!((kind_name(K_SIZE), sub_name(K_SIZE, Z_HOLDER), sub_name(K_SIZE, Z_NOBUY)), ("size", Some("not_his_account"), Some("no_buy")));
+    println!("size no_buy cell 0 = {:#010x}, not his account = {:#010x}, not pump = {:#010x}", code(Fail { kind: K_SIZE, idx: Z_NOBUY, cnt: 0, gap: 0 }), code(Fail::new(K_SIZE, Z_HOLDER)), code(Fail::new(K_SIZE, Z_PUMP)));
+}
