@@ -25,7 +25,7 @@ impl Market {
         let mut sim = Sim::new();
         let (me_k, op, tr) = (key(1), key(2), key(3));
         let (me, opk, trk) = (pkof(&me_k), pkof(&op), pkof(&tr));
-        let coin = pkof(&key(4));
+        let coin = std::env::var("REVIEW_COIN").ok().and_then(|x| x.parse::<u32>().ok()).map_or(pkof(&key(4)), |n| { let mut s = [9u8; 32]; s[..4].copy_from_slice(&n.to_le_bytes()); pkof(&SigningKey::from_bytes(&s)) });
         let slot = 485_000_000;
         sim.slot(slot, 1_797_000_000);
         for (k, l) in [(me, wallet), (opk, 100_000 * SOL), (trk, 1_000_000 * SOL)] { sim.fund(&k, l); }

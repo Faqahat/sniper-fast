@@ -229,7 +229,7 @@ impl Bot {
     fn mine(&mut self, m: &Msg, now: u64, node: bool) {
         let w = self.way.get_mut(&m.tx.sig).map(|w| { w.seen = true; w.clone() });
         let tip = w.as_ref().map_or(0, |w| w.tip);
-        self.last_own = self.last_own.max(m.tx.slot);
+        if m.ok || std::env::var("REVIEW_FIX").is_err() { self.last_own = self.last_own.max(m.tx.slot); }
         let pool = m.tx.evs.iter().find_map(|e| match e { E::Lp(l) => Some(l.pool), E::Trade(t, _) => Some(t.pool), _ => None });
         let cost = if m.tx.signer == self.me { m.fee as i64 + if m.ok { tip as i64 } else { 0 } } else { 0 };
         if !m.ok { if let Some(w) = w.as_ref() { self.refusal(w); } }
