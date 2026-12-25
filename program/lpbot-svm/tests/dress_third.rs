@@ -272,8 +272,8 @@ fn another_copy(name: &str, unseen: bool) { life(name, false, |dir, net, mut a| 
     // lost on its way, the nodes are well
     { let mut n = net.lock().unwrap(); n.dead1 = false; n.dead2 = false; } let (ok, t) = tty(dir, &sell, say, "2", 420); println!("lost, the nodes are well ({ok}): {t}\n"); assert!(t.contains("NOT SOLD") && t.contains("still there") && t.contains("a node has just shown them") && coins(net) == c);
     // it lands, and no node says so
-    { let mut n = net.lock().unwrap(); n.no_sale = false; n.no_status = true; let (me, m) = (n.m.me, n.m.coin); n.m.sim.token(&ata(&me, &m, &TOKEN_2022), &m, &me, 3 * c, None); } let (g0, b0) = (net.lock().unwrap().got.len(), wallet(net));
-    let (ok, t) = tty(dir, &sell, say, "3", 420); println!("landed, and nobody says so ({ok}), {} copies sent, coins {} (a stranger's {}), the wallet {:+.4}: {t}\n", net.lock().unwrap().got.len() - g0, coins(net), 2 * c, (wallet(net) - b0) as f64 / 1e9);
+    { let mut n = net.lock().unwrap(); n.no_sale = false; n.no_status = true; let (me, m) = (n.m.me, n.m.coin); n.m.sim.token(&ata(&me, &m, &TOKEN_2022), &m, &me, 3 * c, None); } let g0 = net.lock().unwrap().got.len(); let b0 = wallet(net);
+    let (ok, t) = tty(dir, &sell, say, "3", 420); let g1 = net.lock().unwrap().got.len(); println!("landed, and nobody says so ({ok}), {} copies sent, coins {} (a stranger's {}), the wallet {:+.4}: {t}\n", g1 - g0, coins(net), 2 * c, (wallet(net) - b0) as f64 / 1e9);
     assert_eq!(coins(net), 2 * c, "ours sold once, the stranger's never"); assert!(!t.contains("still there") && t.contains("SOLD: no node says"));
 }); }
 
