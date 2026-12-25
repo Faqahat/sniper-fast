@@ -104,7 +104,7 @@ def compare(o):
         return 2
     ld = {x['what']: x for x in r if x['ev'] == 'sl1_file' and x.get('ok') and x['what'] in ('young', 'n89')}
     s0 = st[0]['slot'] - st[0]['closed'] + 1
-    s1 = st[-1]['slot'] - 30
+    s1 = st[-1]['slot']
     keys = {}
     for x in r:
         if x['ev'] == 'presend_live_ledger_mode' and x.get('ok') and isinstance(x.get('dip100'), dict):
@@ -127,6 +127,12 @@ def compare(o):
     if o.from_files:
         s1 = min(s1, kit.files_last(p) if os.path.exists(p + '.files.txt') else s1)
         first = s0
+    # both sides end where one status record of the engine ends: a pick's paper money is booked 26 slots after its slot
+    zs = [x for x in st if x['slot'] <= s1]
+    if len(zs) < 2 or zs[-1]['slot'] <= first + 60:
+        print('NO COMPARISON: the tape and the journal have too few slots in common')
+        return 2
+    s1 = zs[-1]['slot']
     w = kit.KIT + 'work/'
     os.makedirs(w, exist_ok=True)
     c = [kit.BIN + 'sl1_replay', 'both', '-', '-', '--tr', p, '--gt', g, '--launches', la, '--model-y', d + '/sl1_young.sl1m', '--model-n', d + '/sl1_n89.sl1m', '--in-y', d + '/sl1_young.sl1s', '--in-n', d + '/sl1_n89.sl1n',
@@ -149,7 +155,7 @@ def compare(o):
             print(f'NO COMPARISON: the run was started with other files: the engine says {ld[what]["wallets"]} wallets up to slot {ld[what]["state_slot"]}, here {l}')
             return 2
     # the coin-slots of both, only where both watched: from the load of the files on
-    lo, hi = first + 3, s1 - 30
+    lo, hi = first + 3, s1 - 26
     E = {(x['slot'], x['mint']): x for x in r if x['ev'] == 'sl1_arm' and lo <= x['slot'] <= hi}
     A = {}
     for l in open(w + 'cmp_arms.tsv').read().splitlines()[1:]:
@@ -174,7 +180,7 @@ def compare(o):
     t_net = [sum(v[i] for v in tf.values()) - sum(float(z[13]) for z in tn) for i in (0, 1)]
     W = [x for x in r if x['ev'] == 'sl1_would_fill' and x['agree'] and lo <= x['slot'] <= hi]
     ef = {(x['slot'], x['mint']): (x['plain'], x['cautious']) for x in W if x['counted'] and x['chain']['at']}
-    z0 = [x for x in st if x['slot'] <= hi + 30][-1]['paper']
+    z0 = zs[-1]['paper']
     e_net = (z0['net'], z0['net_cautious'])
     nb = sum(1 for x in E.values() if x['agree'] and x['real'] is None)
     print(f'  paper  engine {z0["slots"]:,} slots tried, {len(ef)} fills, net {e_net[0]:+.4f} / {e_net[1]:+.4f}   daily tool {len(tn):,} tried, {len(tf)} fills, net {t_net[0]:+.4f} / {t_net[1]:+.4f}   the same fills {len(set(ef) & set(tf))}; engine without a try because his balance is unknown {nb}')
