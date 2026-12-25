@@ -32,6 +32,33 @@ def records(path):
     return r[cut:]
 
 
+def shared(path, r):
+    """the agreed picks and paper fills on a coin where T2 / RA / BOTH had a window in slot s-1 or s: a live SELLER would not try those"""
+    g = subprocess.Popen(['grep', '-a', '-e', '"ev":"presend_live_arm"', '-e', '"ev":"presend_live_disarm"', path], stdout=subprocess.PIPE, text=True, errors='replace')
+    w, of = {}, {}
+    for l in g.stdout:
+        try:
+            x = json.loads(l)
+        except ValueError:
+            continue
+        if x['ev'] == 'presend_live_arm':
+            t = x.get('trig') or {}
+            z = [x.get('arm_slot') or t.get('slot') or 0, x['en_slot']]
+            w[x['w']] = z
+            of.setdefault(x.get('mint') or t.get('mint'), []).append(z)
+        elif x.get('slot') and x['w'] in w:
+            w[x['w']][1] = min(w[x['w']][1], x['slot'])
+    hit = lambda x: any(a <= x['slot'] and b >= x['slot'] - 1 for a, b in of.get(x['mint'], ()))
+    n = [[0, 0, 0.0, 0.0], [0, 0, 0.0, 0.0]]  # free, shared: agreed picks, fills, plain, cautious
+    for x in r:
+        if x['ev'] == 'sl1_arm' and x.get('agree') and not x.get('late'):
+            n[hit(x)][0] += 1
+        elif x['ev'] == 'sl1_would_fill' and x.get('counted') and (x['chain'] or {}).get('at'):
+            k = n[hit(x)]
+            k[1] += 1; k[2] += x['chain']['at']['plain']; k[3] += x['chain']['at']['cautious']
+    return n
+
+
 def pct(a, b):
     return 100.0 * a / b if b else 0.0
 
@@ -85,6 +112,9 @@ def health(path):
         print(f'  {x[2]:4s} {x[0]:42s} {x[1]!s:32s} {x[3]}')
     p = s.get('paper') or {}
     print(f'  {h:.2f} h of slots, up to {s["slot"]}; real balance other than the sum of his trades: {a.get("bal_diff", 0)}; paper {p.get("slots", 0)} slots tried, {p.get("fills", 0)} fills, net {p.get("net", 0):+.4f} / {p.get("net_cautious", 0):+.4f} (one hour says nothing about money)')
+    a0, a1 = shared(path, r)
+    if a0[0] + a1[0]:
+        print(f'  where T2 / RA / BOTH had a window on the coin (a live SELLER would not try there): {a1[0]} of {a0[0] + a1[0]} agreed picks, {a1[1]} fills, {a1[2]:+.4f} / {a1[3]:+.4f}; elsewhere {a0[1]} fills, {a0[2]:+.4f} / {a0[3]:+.4f} (fills only, without the fees of failed tries)')
     more = '' if h >= 1 else f' (only {h:.2f} h so far: ask again after one hour)'
     if bad:
         print('NOT HEALTHY: ' + '; '.join(bad + look) + more)
