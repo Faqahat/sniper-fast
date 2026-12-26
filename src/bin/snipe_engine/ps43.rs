@@ -497,7 +497,14 @@ impl PsLive {
             "tokens": r.tokens, "ms": r.ms, "feed_saw_it": seen, "t": arbx::feeds::clock::now_ns()});
         let act = match (r.st, seen) {
             (_, true) => "none_feed_first",
-            (Some((_, false)), _) => "none_failed",
+            (Some((slot, false)), _) => {
+                // dip107 THE ALARM, also when the feed is blind: a status read shows a GBX copy FAILED on chain (it landed outside its bundle)
+                if let Some(att) = self.atts.get(&r.req.sig).map(|x| x.0.clone()).filter(|a| a.wst == super::ps105_gbx::WST) {
+                    let ff = super::ps43_b::tier_fail_fee(&att.sig).unwrap_or(0);
+                    self.gbx_failed(&att, ff, "status_read", slot);
+                }
+                "none_failed"
+            }
             (Some((slot, true)), false) => {
                 if self.pos.contains_key(&r.req.mint) { "none_position_open" } else {
                     let tokens = r.tokens.filter(|t| *t > 0).unwrap_or(r.req.min_out);
@@ -530,7 +537,11 @@ impl PsLive {
         let (rearm, spend) = (self.rearm_w(att.w), self.w_spend(att.w));
         if let Some(w) = self.wins.get_mut(&att.w) { w.filled = true; }
         self.disarm(att.w, "filled");
-        let cost = spend + self.cfg.fail_fee() + att.tip + T22_ATA_RENT;
+        // dip107: a fill through a GBX copy that only a status read shows: its own fee (noted at its signing) in the cost and in GBX's caps
+        let gbx = att.wst == super::ps105_gbx::WST;
+        let ff = if gbx { super::ps43_b::tier_fail_fee(&att.sig).unwrap_or_else(|| self.cfg.fail_fee()) } else { self.cfg.fail_fee() };
+        if gbx { self.gbx_fill(&att, ff, slot); }
+        let cost = spend + ff + att.tip + T22_ATA_RENT;
         let (launch, derived) = match self.launches.get(&req.mint).cloned() { Some(l) => (l, false), None => (snipe_build::launch_from_target(req.mint, req.mint), true) };
         let e = self.ends.entry(req.mint).or_default(); *e = (*e).max(slot);
         self.ata_held(req.mint, slot);

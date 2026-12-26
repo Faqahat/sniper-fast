@@ -147,6 +147,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // --sl1-replay-caps-on: a second start in the same run (the caps file is there and goes on)
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f); }
         p.sl1.lv.caps_path = Some(f);
+        // dip107: GBX's caps file likewise, beside the replay's journal (a dry run with "gbx": "live" against an endpoint on this machine)
+        let g = format!("{outp}.gbxcaps");
+        if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
+        p.bh90.gbx.caps_path = Some(g);
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);
@@ -159,6 +163,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let mut bal: FxHashMap<(Pk, Pk), u64> = FxHashMap::default();
     let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
     let (mut cpu, mut slow): (Vec<f32>, Vec<serde_json::Value>) = (Vec::with_capacity(n_ev), vec![]);
+    let mut n_gbx = 0u64;
     writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_start", "tape": pre, "from": from, "slots": n, "slot_ms": slot_ms, "t": now_ns(), "use": usage()}))?;
     for i in 0..n as usize {
         let s = from as u64 + i as u64;
@@ -213,6 +218,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             if let Some(m) = sm.as_mut() { m.after(s, idx, &x.trades, &bal); m.cmds(&mut p, s, idx); }
         }
         if let Some(m) = sm.as_mut() { m.before(&mut p, &atx, s, u32::MAX, &bal, &launch); m.end_slot(&mut p, s); }
+        // dip107: a GBX copy whose bundle went to an endpoint on this machine IS a try the main loop must know, as in a real run (its end
+        // here: dropped). Any other try registered by the dry sender is the error it always was
+        if let Some((_, arx)) = snd.as_ref() { for a in arx.try_iter() { if a.wst == ps105_gbx::WST { n_gbx += 1; let _ = atx.send(a); } else { anyhow::bail!("a try was registered as sent in a dry run"); } } }
         p.tick(s, None);
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
@@ -229,7 +237,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     if let Some((h, arx)) = snd {
         p.sh.stop.store(true, Ordering::SeqCst);
         let _ = h.join();
-        if arx.try_iter().next().is_some() { anyhow::bail!("a try was registered as sent in a dry run"); }
+        if arx.try_iter().any(|a| a.wst != ps105_gbx::WST) { anyhow::bail!("a try was registered as sent in a dry run"); }
+        if n_gbx > 0 { eprintln!("sl1 replay: {n_gbx} GBX copies were registered as tries (their bundles went to an endpoint on this machine)"); }
     }
     keep(&mut out, &mut sm)?;
     if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), m.fills.len(), j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); writeln!(out, "{j}")?; }

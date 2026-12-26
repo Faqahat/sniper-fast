@@ -13,7 +13,7 @@ func TestD105GbxBlock(t *testing.T) {
 	rq := `{"ev":"gbx_request","t":1797957890000000000,"w":7,"n":1,"i":0,"mint":"M","slot":485565500,"leader":"L","region":"fra","lane":"gbx-fra","fee":2200000,"sent":false,"mode":"log"}`
 	txt, sec, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, rq, rq, st}, "d105gbx")
 	t.Log("\n" + txt)
-	for _, w := range []string{"LOG", "2 lane(s): gbx-fra [fra, 5/s], gbx-ams [ams, 5/s]", "fee 2200000 lamports", "at most 2500000", "REFUSED by this build", "connected list: 18 validators, 36124 slots, 31 s old (asked every 60 s, limit 180 s); reads 44 good, 1 failed",
+	for _, w := range []string{"LOG", "2 lane(s): gbx-fra [fra, 5/s], gbx-ams [ams, 5/s]", "fee 2200000 lamports", "at most 2500000", "\"live\" was asked for and is NOT in force (held)", "connected list: 18 validators, 36124 slots, 31 s old (asked every 60 s, limit 180 s); reads 44 good, 1 failed",
 		"coin-slots on a connected leader with a try 212", "GBX tries built 197", "sent 0", "fees asked 0.433400", "not made: no_fee 3, rate 12", "refused key values: 1", "gbx_request records 2"} {
 		if !strings.Contains(txt, w) {
 			t.Errorf("the block does not say %q", w)
@@ -30,8 +30,24 @@ func TestD105GbxBlock(t *testing.T) {
 	}
 	none := `{"ev":"gbx_status","t":1797957900000000000,"mode":"log","asked":"log","released":false,"lanes":[],"list":{"age_s":null,"fresh":false,"validators":0,"slots":0,"reads_ok":0,"reads_failed":0,"last_err":null},"coin_slots":0,"built":0,"sent":0,"fee_asked":0,"not_made":{},"keys":{"gbx_fee":0,"gbx_fee_cap":2500000,"gbx_tries":1,"gbx_max_age_s":180,"gbx_refresh_s":60,"gbx_cross":"on"},"ctl_changes":1,"ctl_errors":0}`
 	txt3, _, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, none}, "d105gbx")
-	if !strings.Contains(txt3, "NO LANE") || !strings.Contains(txt3, "connected list: none yet") || !strings.Contains(txt3, "no fee by key") || strings.Contains(txt3, "REFUSED by this build") {
+	if !strings.Contains(txt3, "NO LANE") || !strings.Contains(txt3, "connected list: none yet") || !strings.Contains(txt3, "no fee by key") || strings.Contains(txt3, "NOT in force") {
 		t.Errorf("the empty part is not said:\n%s", txt3)
+	}
+	// dip107: live with the run's caps; a held live with the engine's reason; the alarm
+	lv := strings.Replace(strings.Replace(st, `"mode":"log","asked":"live","released":false`, `"mode":"live","asked":"live","held":false,"why":null,"released":true,"answered":[41,2],"dropped":38,"caps":{"fills":1,"fees":2200000,"sent":43,"failed":0,"probes":2,"start":2},"limits":{"gbx_max_fills":3,"gbx_run_fee_cap":10000000}`, 1), `"sent":0`, `"sent":43`, 1)
+	txt4, sec4, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, lv}, "d105gbx")
+	for _, w := range []string{"LIVE: copies are SENT", "this run (engine start 2): fills through GBX 1 of 3", "priority fees 0.002200 of 0.010000", "bundles accepted 41, not 2", "copies dropped 38", "probes 2", "sent 43"} {
+		if !strings.Contains(txt4, w) {
+			t.Errorf("the live block does not say %q:\n%s", w, txt4)
+		}
+	}
+	if sec4.Tones[0] == "warn" || strings.Contains(txt4, "NOT in force") {
+		t.Errorf("a running live is no warning")
+	}
+	bad := strings.Replace(strings.Replace(lv, `"mode":"live","asked":"live","held":false,"why":null`, `"mode":"log","asked":"live","held":true,"why":"1 GBX-priced transaction(s) were seen FAILED on chain in this run: no live in this run"`, 1), `"failed":0`, `"failed":1`, 1)
+	txt5, _, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, bad}, "d105gbx")
+	if !strings.Contains(txt5, "NOT in force (1 GBX-priced transaction(s) were seen FAILED on chain in this run: no live in this run)") || !strings.Contains(txt5, "A GBX-PRICED TRANSACTION WAS SEEN FAILED ON CHAIN (1)") {
+		t.Errorf("the alarm is not said:\n%s", txt5)
 	}
 	// no record of this part = no block (and SIZER's check records alone make no GBX block)
 	M := d52Model(t, []string{`{"ev":"run_start","t":1797957800000000000}`, `{"ev":"sz1_guard","ok":true,"t":1797957800000000001}`})

@@ -1,3 +1,5 @@
+// dip107: the engine can run GBX LIVE (and a PROBE): the block says the mode that runs, a held "live" / "probe" with the engine's reason, and the
+// run's caps (fills through GBX, the priority fees they paid, bundles answered, dropped copies, a GBX-priced transaction seen failed on chain).
 // dip105 / dip106: GBX block (the engine's ps105_gbx.rs): a try's copy as a one-transaction bundle on connected leaders' slots, at LOG. The engine
 // counts by itself; this block shows its newest gbx_status (each minute): the mode (and that "live" is refused by the build), the lanes, the connected
 // list (how many validators and slots, how old, the reads that failed), the coin-slots on connected leaders that had a try, the GBX tries built and
@@ -43,7 +45,7 @@ func (D *D52Acc) secD105Gbx() *D43Section {
 		return nil
 	}
 	S := A.st
-	s := &D43Section{Key: "d105gbx", Title: "GBX (dip105: a try's copy as a bundle on connected leaders' slots; LOG only)", JSON: &JObj{}, Tones: map[int]string{}}
+	s := &D43Section{Key: "d105gbx", Title: "GBX (a try's copy as a bundle on connected leaders' slots)", JSON: &JObj{}, Tones: map[int]string{}}
 	warn := func(l string) { s.Tones[len(s.Lines)] = "warn"; s.Lines = append(s.Lines, l) }
 	sep := " " + G.Sep + " "
 	K := mapOf(S["keys"])
@@ -60,13 +62,35 @@ func (D *D52Acc) secD105Gbx() *D43Section {
 	if d91F(K, "gbx_fee") > 0 {
 		fee = fmt.Sprintf("fee %d lamports (the plan's \"gbx_fee\" first)", int64(d91F(K, "gbx_fee")))
 	}
-	head := fmt.Sprintf("%s%s%d lane(s): %s%s%s, at most %d%s%d a window and slot", map[string]string{"log": "LOG", "off": "OFF", "live": "LIVE"}[d90S(S["mode"])], sep, len(ln), strings.Join(ln, ", "), sep, fee, int64(d91F(K, "gbx_fee_cap")), sep, int64(d91F(K, "gbx_tries")))
-	refused := d90S(S["asked"]) == "live" && d90S(S["mode"]) != "live"
+	head := fmt.Sprintf("%s%s%d lane(s): %s%s%s, at most %d%s%d a window and slot", map[string]string{"log": "LOG", "off": "OFF", "live": "LIVE: copies are SENT", "probe": "PROBE"}[d90S(S["mode"])], sep, len(ln), strings.Join(ln, ", "), sep, fee, int64(d91F(K, "gbx_fee_cap")), sep, int64(d91F(K, "gbx_tries")))
+	asked := d90S(S["asked"])
+	refused := (asked == "live" || asked == "probe") && d90S(S["mode"]) != asked
 	if refused {
 		warn(head)
-		warn("  \"live\" was asked for and is REFUSED by this build: every GBX try is built and recorded, never sent")
+		why, _ := S["why"].(string)
+		if why == "" {
+			why = "held"
+		}
+		warn(fmt.Sprintf("  %q was asked for and is NOT in force (%s): every GBX try is built and recorded, never sent", asked, why))
 	} else {
 		s.Lines = append(s.Lines, head)
+	}
+	if C := mapOf(S["caps"]); C != nil {
+		Lm := mapOf(S["limits"])
+		ans, _ := S["answered"].([]any)
+		a0, a1 := 0.0, 0.0
+		if len(ans) == 2 {
+			a0, _ = numOf(ans[0])
+			a1, _ = numOf(ans[1])
+		}
+		s.Lines = append(s.Lines, fmt.Sprintf("  this run (engine start %d): fills through GBX %d of %d%spriority fees %.6f of %.6f ◎%sbundles accepted %d, not %d%scopies dropped %d%sprobes %d", int64(d91F(C, "start")), int64(d91F(C, "fills")), int64(d91F(Lm, "gbx_max_fills")), sep,
+			d91F(C, "fees")/1e9, d91F(Lm, "gbx_run_fee_cap")/1e9, sep, int64(a0), int64(a1), sep, int64(d91F(S, "dropped")), sep, int64(d91F(C, "probes"))))
+		if d91F(C, "failed") > 0 {
+			warn(fmt.Sprintf("  A GBX-PRICED TRANSACTION WAS SEEN FAILED ON CHAIN (%d): GBX is stopped for this run", int64(d91F(C, "failed"))))
+		}
+		s.JSON.Set("fills", int64(d91F(C, "fills")))
+		s.JSON.Set("fees", int64(d91F(C, "fees")))
+		s.JSON.Set("failed", int64(d91F(C, "failed")))
 	}
 	if len(ln) == 0 && d90S(S["mode"]) != "off" {
 		warn("  NO LANE: no enabled [[send]] entry of kind gbx-bundle in this run's config (nothing is made)")

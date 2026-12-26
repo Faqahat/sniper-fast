@@ -9,8 +9,9 @@
 //!
 //! WHAT THIS BUILD DOES: it builds the exact request (`request`), keeps the connected list (`Book`, fetched by `Gbx::leaders` off the hot
 //! path), keeps an auth token fresh off the hot path (`Gbx::keep_token`), limits the rate per auth key and region (`Limiter`) and can send
-//! (`Gbx::send`). **`RELEASED` is false: an authenticated call (login, refresh, SendBundle) leaves this build only for an endpoint on this
-//! machine (the tests' mock server).** The keyless leader queries may go to the real endpoint.
+//! (`Gbx::send`). dip107: **`RELEASED` is true: this build CAN log in and send.** Whether it does is the engine's gate (ps105_gbx.rs: live only
+//! from a running log, with its money written, under its caps). With the environment variable GBX_LOCAL_ONLY set (every test run and dry run
+//! sets it) an authenticated call leaves only for an endpoint on this machine, as in dip105.
 //!
 //! THE EXPENSIVE MISTAKE would be a transaction signed with a GBX fee (millions of lamports of priority) that reaches a leader the NORMAL
 //! way: it would land failed and pay that fee. So `twin_ixs` makes the GBX copy only from a finished try that can succeed in no other way
@@ -29,8 +30,11 @@ use std::time::Duration;
 use tonic::codec::ProstCodec;
 use tonic::transport::{Channel, Endpoint};
 
-/// LIVE IS REFUSED BY THIS BUILD. A release sets it after one supervised real bundle with the owner's yes (BUILD.md)
-pub const RELEASED: bool = false;
+/// dip107: the release. A login or a bundle to a real endpoint is possible; the engine's gate decides (the owner's yes is for each real use)
+pub const RELEASED: bool = true;
+/// the tests' and dry runs' lock: with this variable set, no authenticated call leaves for an endpoint that is not on this machine
+pub const LOCAL_ONLY_ENV: &str = "GBX_LOCAL_ONLY";
+fn local_only() -> bool { static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *L.get_or_init(|| cfg!(test) || std::env::var_os(LOCAL_ONLY_ENV).is_some()) }
 /// their documented minimum priority fee of a bundle, lamports
 pub const MIN_FEE: u64 = 5_000;
 /// the most a GBX try may pay as priority fee, whatever a plan or a key says (the rivals pay 1.8-8 M; lamports)
@@ -115,9 +119,14 @@ pub const NO_BUDGET: &str = "gbx_no_compute_budget";
 ///   * the fee is outside MIN_FEE..=MAX_FEE,
 ///   * the list does not start with SetComputeUnitLimit, SetComputeUnitPrice,
 ///   * the list could succeed without a buy (`jitotip::can_tip`'s reasons: a set-up, a probe, a close, a sell, a lean try ...).
-/// `bump`: micro-lamports OFF the price (the slot's i-th copy: i; on top of it only at GBX's minimum). Two copies of one window in one slot
-/// would else be the same bytes, so the same signature: a duplicate the endpoint refuses. The fee stays the asked one or one lamport under it
+/// `bump`: micro-lamports OFF the price (`bump_of`; on top of it only at GBX's minimum). Two copies of one window would else be the same
+/// bytes, so the same signature (the tips that tell the normal tries apart are gone): a duplicate. The fee stays the asked one or a few
+/// lamports under it (at most 63 micro-lamports a unit: 7 lamports at 110,000 units)
 /// -> (the instructions, the CU limit, the CU price signed)
+/// THE BUMP OF A COPY: its place among the slot's copies of its window (0..=7) + 8 x (its slot mod 8). So no two copies of a window are the
+/// same transaction, in one slot or in neighbouring slots (whose tries can share deadline, limit and blockhash): each bundle is its own
+/// signature, and the main loop has one try for each
+pub fn bump_of(slot: u64, i: u32) -> u64 { i.min(7) as u64 + 8 * (slot % 8) }
 pub fn twin_ixs(ixs: &[Ix], user: &Pk, fee: u64, bump: u64) -> std::result::Result<(Vec<Ix>, u32, u64), &'static str> {
     if !(MIN_FEE..=MAX_FEE).contains(&fee) { return Err(BAD_FEE); }
     let cb = |i: usize, tag: u8, len: usize| ixs.get(i).filter(|x| x.program == crate::tx::COMPUTE_BUDGET && x.data.len() == len && x.data[0] == tag);
@@ -135,6 +144,65 @@ pub fn twin_ixs(ixs: &[Ix], user: &Pk, fee: u64, bump: u64) -> std::result::Resu
         out.push(x.clone());
     }
     Ok((out, cu_limit, price))
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the first contact's probe
+/// A PROBE BUNDLE'S INSTRUCTIONS: the compute budget (limit 100,000 + `k`, the price that pays GBX's minimum of 5,000 lamports) and `guard`,
+/// a slot-deadline check whose deadline is long past, so the transaction can only FAIL on chain. Nothing else: no pump instruction, no token
+/// program, no transfer. It cannot buy, sell or move anything; if it ever landed it would fail and cost its fee (10,000 lamports).
+/// `k` (0..=15) makes each probe of a run its own bytes
+pub fn probe_ixs(guard: Ix, k: u32) -> Vec<Ix> {
+    let limit = 100_000 + k.min(15);
+    vec![crate::build::cu_limit_ix(limit), crate::build::cu_price_ix(min_price(limit)), guard]
+}
+/// is this list a probe and nothing more: exactly the two compute-budget instructions and ONE instruction of a program that is none of
+/// pump, System, the token programs or the account program
+pub fn probe_ok(ixs: &[Ix]) -> bool {
+    let cb = |i: usize, tag: u8| ixs.get(i).is_some_and(|x| x.program == crate::tx::COMPUTE_BUDGET && x.data.first() == Some(&tag));
+    let bad = |p: &Pk| *p == *crate::snipe::PUMP || *p == *crate::pda::SYSTEM_PROGRAM || *p == *crate::pda::TOKEN_PROGRAM || *p == *crate::pda::TOKEN_2022 || *p == *crate::pda::ATA_PROGRAM || *p == crate::tx::COMPUTE_BUDGET;
+    ixs.len() == 3 && cb(0, 2) && cb(1, 3) && !bad(&ixs[2].program) && !ixs[2].data.is_empty()
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the run's caps (a file)
+/// What GBX has done in this RUN, kept in a file beside the journal so that a restart of the engine goes on with it: engine starts, fills
+/// through GBX, the priority fees those fills paid (lamports), bundles sent, GBX-priced transactions seen FAILED on chain, probes sent
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64 }
+fn fnv(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
+impl Caps {
+    pub fn text(&self) -> String {
+        let s = format!("gbxcaps 1\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes);
+        format!("{s}end {:016x}\n", fnv(&s))
+    }
+    pub fn parse(t: &str) -> std::result::Result<Caps, String> {
+        let at = t.rfind("end ").ok_or("no end line: the file is cut off")?;
+        if t[at..].trim() != format!("end {:016x}", fnv(&t[..at])) { return Err("damaged: its check sum is wrong".into()); }
+        let mut l = t[..at].lines();
+        if l.next() != Some("gbxcaps 1") { return Err("not a GBX caps file".into()); }
+        let mut c = Caps::default();
+        let mut seen = 0u32;
+        for x in l {
+            let (k, v) = x.split_once(' ').ok_or_else(|| format!("bad line: {x}"))?;
+            let v: u64 = v.parse().map_err(|_| format!("bad number: {x}"))?;
+            match k { "starts" => c.starts = v, "fills" => c.fills = v, "fees" => c.fees = v, "sent" => c.sent = v, "failed" => c.failed = v, "probes" => c.probes = v, _ => return Err(format!("unknown line: {x}")) }
+            seen += 1;
+        }
+        if seen != 6 { return Err("a line is missing".into()); }
+        Ok(c)
+    }
+    /// written whole beside the old one, then moved over it: a crash leaves the old file or the new one, never half of one
+    pub fn save(&self, path: &str) -> std::result::Result<(), String> {
+        let tmp = format!("{path}.tmp");
+        std::fs::write(&tmp, self.text()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{path}: {e}"))
+    }
+    /// the run's file at an engine start: read (none yet: a new one), one more start counted, written back. Err: it cannot be read or written
+    /// (then there is no live)
+    pub fn start(path: &str) -> std::result::Result<Caps, String> {
+        let mut c = match std::fs::read_to_string(path) { Ok(t) => Caps::parse(&t).map_err(|e| format!("{path}: {e}"))?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => Caps::default(), Err(e) => return Err(format!("{path}: {e}")) };
+        c.starts += 1;
+        c.save(path)?;
+        Ok(c)
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the connected list
@@ -179,6 +247,11 @@ impl Book {
         Some((v.0.as_str(), self.regions.get(v.1 as usize)?.as_str()))
     }
     pub fn n_slots(&self) -> usize { self.slots.len() }
+    /// the first listed slot at or after `slot` (`region`: only that region's): (the slot, its validator, its region)
+    pub fn next(&self, slot: u64, region: Option<&str>) -> Option<(u64, &str, &str)> {
+        let i = self.slots.partition_point(|x| x.0 < slot);
+        self.slots[i..].iter().find_map(|x| { let v = self.validators.get(x.1 as usize)?; let r = self.regions.get(v.1 as usize)?.as_str(); (region.is_none() || region == Some(r)).then_some((x.0, v.0.as_str(), r)) })
+    }
     /// slots of the list at or after `slot`, by region
     pub fn ahead(&self, slot: u64) -> Vec<(String, usize)> {
         let i = self.slots.partition_point(|x| x.0 < slot);
@@ -313,7 +386,7 @@ impl Gbx {
     pub fn set_region(&self, r: &str) { if !r.is_empty() { *self.region.lock().unwrap_or_else(|e| e.into_inner()) = r.to_string(); } }
     /// may this build log in and send there
     #[inline]
-    pub fn may_call(&self) -> bool { RELEASED || self.local }
+    pub fn may_call(&self) -> bool { self.local || (RELEASED && !local_only()) }
 
     async fn unary<Req, Resp>(&self, path: &'static str, req: Req, bearer: Option<&str>, timeout: Duration) -> std::result::Result<Resp, GrpcStatus>
     where Req: prost::Message + Send + Sync + 'static, Resp: prost::Message + Default + Send + Sync + 'static {

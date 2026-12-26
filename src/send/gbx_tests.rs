@@ -202,25 +202,84 @@ async fn dip105_the_auth_key_is_never_the_trading_wallet() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn dip105_this_build_calls_no_real_endpoint_with_a_key() {
-    // the real endpoint's name: nothing is resolved, nothing connects (the channel is lazy and no call is made)
-    assert!(!RELEASED);
-    let g = Gbx::new("gbx-fra", "http://fra-gbx.astralane.io:5064", key(5), 5, None).unwrap();
+async fn dip107_the_lock_of_tests_and_dry_runs() {
+    // dip107: the build is released. In a test (and with GBX_LOCAL_ONLY set: every test run and dry run) a login or a bundle still leaves only
+    // for an endpoint on this machine. The name below is a reserved one that resolves nowhere: nothing could reach anybody even without the lock
+    assert!(RELEASED && local_only());
+    let g = Gbx::new("gbx-fra", "http://fra-gbx.invalid:5064", key(5), 5, None).unwrap();
     assert!(!g.may_call() && !g.local && g.region() == "fra");
     let n0 = crate::netcount::total();
     assert!(g.login(true).await.unwrap_err().to_string().contains("gbx_not_released"));
     assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
-    // with a token put there by hand too
     *g.cached.lock().unwrap() = Some(CachedToken { value: "x".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
     assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
     assert_eq!((g.stats.sent.load(Relaxed), crate::netcount::total()), (0, n0));
-    // its keeper sleeps: no login is tried
     let stop = Arc::new(AtomicBool::new(false));
     let h = tokio::spawn(g.clone().keep_token(stop.clone(), || true, |_, _| panic!("a login was tried")));
     tokio::time::sleep(Duration::from_millis(700)).await;
     stop.store(true, Relaxed);
     h.await.unwrap();
     assert_eq!(g.stats.logins.load(Relaxed) + g.stats.login_errors.load(Relaxed), 0);
+}
+
+#[test]
+fn dip107_no_two_copies_of_a_window_are_the_same_bytes() {
+    // THE DRY HOUR FOUND IT: a window's tries in two neighbouring slots can share deadline, limit and blockhash; without the tips that tell
+    // the normal tries apart their copies were the same transaction. The bump (place in the slot + 8 x slot mod 8) makes each its own
+    let t = try_(12_345, Some(([0x55; 32], 1_000_000)));
+    for fee in [2_200_000u64, 1_000_000, 7_950_000, MIN_FEE] {
+        let mut seen = std::collections::HashSet::new();
+        for slot in 485_566_544u64..485_566_552 {
+            for i in 0..8u32 {
+                let (ixs, cu, price) = twin_ixs(&t, &U, fee, bump_of(slot, i)).unwrap();
+                assert!(seen.insert(ixs.iter().map(|x| x.data.clone()).collect::<Vec<_>>()), "slot {slot} place {i}: the same instructions as another copy");
+                let paid = fee_of(cu, price);
+                // the asked fee or a few lamports under it; only at GBX's minimum a few over (the price may not go under the minimum)
+                if fee == MIN_FEE { assert!((MIN_FEE..=MIN_FEE + 8).contains(&paid) && price >= min_price(cu), "{paid}"); } else { assert!(paid <= fee && fee - paid <= 8, "{fee} {paid}"); }
+            }
+        }
+        assert_eq!(seen.len(), 64);
+    }
+    assert_eq!((bump_of(0, 0), bump_of(7, 7), bump_of(8, 0), bump_of(9, 99)), (0, 63, 0, 15));
+}
+
+#[test]
+fn dip107_the_caps_file_and_the_probe() {
+    // THE CAPS FILE: written whole, read back the same, counted starts; a damaged or cut file is refused (then there is no live)
+    let dir = std::env::temp_dir().join(format!("dip107_caps_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = dir.join("run.jsonl.gbxcaps").display().to_string();
+    let c = Caps::start(&p).unwrap();
+    assert_eq!(c, Caps { starts: 1, ..Default::default() });
+    let c2 = Caps { fills: 3, fees: 6_600_000, sent: 412, failed: 0, probes: 2, ..c };
+    c2.save(&p).unwrap();
+    assert_eq!((Caps::parse(&std::fs::read_to_string(&p).unwrap()).unwrap(), Caps::start(&p).unwrap()), (c2.clone(), Caps { starts: 2, ..c2.clone() }));
+    let t = c2.text();
+    for bad in [t.replace("fills 3", "fills 4"), t[..t.len() - 9].to_string(), t.replace("gbxcaps 1", "sl1caps 1"), String::new(), t.replace("probes 2\n", "")] { assert!(Caps::parse(&bad).is_err(), "{bad}"); }
+    std::fs::write(&p, "fills 0\n").unwrap();
+    assert!(Caps::start(&p).is_err());
+    assert!(Caps::start(&dir.join("no/such/dir/x.gbxcaps").display().to_string()).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+    // THE PROBE: two compute-budget instructions and the guard, nothing else; each probe its own bytes; the smallest fee GBX takes
+    let v = probe_ixs(guard(), 0);
+    assert!(probe_ok(&v) && v.len() == 3);
+    assert_eq!((v[0].data.clone(), v[1].data.clone(), fee_of(100_000, 50_000)), (crate::build::cu_limit_ix(100_000).data, crate::build::cu_price_ix(50_000).data, MIN_FEE));
+    assert!(probe_ixs(guard(), 3)[0].data != v[0].data && probe_ok(&probe_ixs(guard(), 3)) && probe_ixs(guard(), 99)[0].data == probe_ixs(guard(), 15)[0].data);
+    for i in 0..5u32 { let l = 100_000 + i; assert!(l as u128 * min_price(l) as u128 >= 5_000_000_000 && fee_of(l, min_price(l)) <= MIN_FEE + 1); }
+    // IT CANNOT BUY: no instruction of pump, of System or of a token program is in it, and nothing that has one passes as a probe
+    assert!(!v.iter().any(|x| x.program == *crate::snipe::PUMP || x.program == *crate::pda::SYSTEM_PROGRAM || x.program == *crate::pda::TOKEN_2022 || x.program == *crate::pda::ATA_PROGRAM));
+    assert!(crate::jitotip::can_tip(&v, &U).is_err() && twin_ixs(&v, &U, 5_000, 0).is_err());
+    let lane = Some(([0x55; 32], 1_000_000u64));
+    assert!(!probe_ok(&try_(12_345, lane)) && !probe_ok(&try_(u64::MAX, None)) && !probe_ok(&[]) && !probe_ok(&v[..2]));
+    let mut x = v.clone(); x.push(crate::build::transfer_ix(U, U, 1)); assert!(!probe_ok(&x));
+    let mut x = v.clone(); x[2] = try_(12_345, None)[5].clone(); assert!(!probe_ok(&x), "a pump buy in the guard's place");
+    let mut x = v.clone(); x[2] = crate::build::transfer_ix(U, U, 1); assert!(!probe_ok(&x));
+    // the list: the next connected slot, of any region or of one
+    let b = Book::from_regioned(&ConnectedLeadersRegionedResponse::decode(REGIONED).unwrap(), 1_000);
+    let (s, v1, r) = b.next(486_000_000, None).unwrap();
+    assert!(s >= 486_000_000 && b.at(s) == Some((v1, r)) && (486_000_000..s).all(|x| b.at(x).is_none()));
+    let (s2, _, r2) = b.next(486_000_000, Some("tyo")).unwrap();
+    assert!(r2 == "tyo" && s2 >= s && b.next(u64::MAX, None).is_none() && b.next(0, Some("nyo")).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

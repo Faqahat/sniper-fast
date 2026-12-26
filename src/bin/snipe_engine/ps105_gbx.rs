@@ -1,46 +1,71 @@
 // =====================================================================================================================
-// dip105 GBX ("gbx", 26 Dec 2026): a pre-sent try's COPY as a one-transaction bundle through Astralane's Gravity Block Exchange, in slots
-// whose leader is on GBX's connected list. Facts: sniper-handoff/dip105/GBX_FACTS.md. The client, the request, the list and the rate limit
-// are src/send/gbx.rs.
+// dip105 / dip107 GBX ("gbx"): a pre-sent try's COPY as a one-transaction bundle through Astralane's Gravity Block Exchange, in slots whose
+// leader is on GBX's connected list. Facts: sniper-handoff/dip105/GBX_FACTS.md, dip107/BID.md. The client, the request, the list, the rate
+// limit, the caps file and the probe's shape are src/send/gbx.rs.
 //
-// **LIVE IS REFUSED BY THIS BUILD** (send::gbx::RELEASED = false): "gbx": "live" is refused aloud and runs as log. In log every GBX try is
-// built, signed and recorded (`gbx_request`: the request's fields, its length and sha256) and NEVER sent; no login is made; the only call to
-// the provider is the keyless, read-only list of connected leaders (a helper task, once a minute).
+// dip107: **THE RELEASE. "gbx": "live" CAN send.** In the house style of SELLER's release:
+//   * live comes from a running log only: a "live" (or "probe") at the run's FIRST read, or after "off", is HELD at log (write log, then live);
+//   * live is refused aloud without ALL of "gbx_fee", "gbx_run_fee_cap", "gbx_max_fills" written in the control file (no defaults for money);
+//   * the run's counts (fills through GBX, the priority fees they paid, bundles sent, failures, probes) are in <journal>.gbxcaps and a restart
+//     of the engine goes on with them; a file that cannot be read or written = no live;
+//   * a reached cap = back to log, held, with a record, a line and an alert;
+//   * A GBX-PRICED TRANSACTION SEEN FAILED ON CHAIN (it landed outside its bundle and paid its dear fee) = back to log at once, an alert, and NO
+//     live for the rest of the run (it is in the caps file);
+//   * in a dry run a bundle goes only to an endpoint on this machine.
 //
 // WHAT A GBX TRY IS: after a normal try of a T2 / RE-ARM / state-arm window went to its lane as always, and only if
 //   * the try's slot is on a FRESH connected list (not older than "gbx_max_age_s"; fetched off the hot path) and the list's validator is the
 //     leader our own schedule names,
 //   * the window had fewer than "gbx_tries" GBX tries in this slot,
-//   * a fee is given: the send plan's cell ("gbx_fee", for a slot the plan sends) or the key "gbx_fee"; cut to "gbx_fee_cap",
+//   * a fee is given: the send plan's cell ("gbx_fee", for a slot the plan sends) or the key "gbx_fee"; cut to "gbx_fee_cap"; live: it fits
+//     under what is left of "gbx_run_fee_cap" and a fill is left under "gbx_max_fills",
 //   * the finished instruction list can succeed in no other way than by a buy (send::gbx::twin_ixs -> jitotip::can_tip),
-//   * a GBX lane (an enabled [[send]] entry of kind gbx-bundle = one auth key at one regional endpoint) has room in its second: the lane
-//     of the leader's own region first, with "gbx_cross" on (the default) any other after it,
-// the same instructions are signed once more with the CU price that pays the fee (the slot's i-th copy: i micro-lamports more, so no two
-// copies are the same bytes) and without any tip, and go out as
+//   * a GBX lane (an enabled [[send]] entry of kind gbx-bundle = one auth key at one regional endpoint) has room in its second and (live) a
+//     valid token: the lane of the leader's own region first, with "gbx_cross" on (the default) any other after it,
+// the same instructions are signed once more with the CU price that pays the fee (less a few micro-lamports that depend on the copy's
+// slot and its place in it, send::gbx::bump_of, so no two copies of a window are the same bytes) and without any tip, and go out as
 // SendBundle{packets: [that transaction], slot: the try's slot, target_accounts: [the coin's curve]}.
-// NOTHING OF THE NORMAL TRY MOVES: it is sent before the copy is even looked at, on its own lane, at its own price. "A leader not on a fresh
-// list = the try goes the normal way" holds for every try, always; the GBX try is one more try that costs nothing when it fails.
-// Only one of a window's tries can fill (the account creation cannot be repeated), whichever way it went.
+// NOTHING OF THE NORMAL TRY MOVES: it is sent before the copy is even looked at. The copy is registered as a try of its window (its own try
+// number: the normal try's + 1,000,000 x its place in the slot) BEFORE its bytes leave, so a landing finds it. ONE POSITION: the copy and the
+// window's normal tries create the same token account with the create that cannot be repeated: whichever lands first buys, every other one
+// fails there (a normal try: its small fee; a copy: its bundle is dropped, nothing).
 //
-// THE EXPENSIVE MISTAKE (a transaction signed with a GBX fee landing the normal way: failed, it pays the fee): the copy is handed to
-// `send::gbx::Gbx::send` alone. A gbx-bundle path cannot stand in a route (refused at the start) and `send::Path::send` refuses the kind.
+// THE MAIN LOOP WITH A COPY: it is in the tries' own book (`atts`), so a fill through it is a fill like any other: position, the normal
+// exit, the run's P&L, kill switch and profit lock, with its real cost (the chain's fee of that transaction, the priority fee in it). On
+// top: the fill's record says "path": the lane's name and "gbx" {lane, fee, the run's counts}, GBX's caps count it, and a copy that never
+// shows in a block is counted as "dropped" in GBX's own counts: not an unseen try of its window, not in the lanes' and clients' tables,
+// no landing record, never a fee booked. THE CAPS COUNT WHAT IS STILL OUT: the sender gives a window a copy only if, with every window's
+// copy of the last FLIGHT slots filled, a fill is still left and its fee still fits (one fill a window at most).
+//
+// THE EXPENSIVE MISTAKE (a transaction signed with a GBX fee landing the normal way: failed, it pays the fee): the copy's bytes exist in
+// `Snd105::twin` alone and are moved into `send::gbx::Gbx::send`, which has no retry. A gbx-bundle path cannot stand in a route (refused at
+// the start) and `send::Path::send` refuses the kind. If one is ever seen failed: see above.
+//
+// PROBE ("gbx": "probe", from a running log): exactly "gbx_probe_n" (1 without the key, at most 5, at most 5 in a run) bundles of ONE
+// transaction that can only FAIL (send::gbx::probe_ixs: compute budget + a slot deadline long past; no pump, no token program, no
+// transfer: it cannot buy), at GBX's smallest fee, each for the next connected slot of its lane's region. Recorded: the login's answer, each
+// bundle's id and latency, and, 60 s after the last one, what THE CHAIN says about every probe signature (asked through the read RPC, with
+// history: the feed carries pump transactions and a probe is none) and the wallet's balance before and after. Then back to log, held.
+// The key leaving "probe" stops it: no further bundle of it leaves.
 //
 // THE HOT PATH NEVER WAITS: the list and the token are read with try_lock (busy = not this try), the rate limit likewise, the send is
 // spawned on the runtime; one relaxed load without the key.
 //
 // KEYS (the ledger control file; none of them = the engine without this part byte for byte):
-//   "gbx"            off | log | live   absent = off. live: REFUSED by this build (it stays at log)
-//   "gbx_fee"        5000..10000000 lamports: the priority fee of a GBX try where no plan cell names one. Absent: only planned slots get one
-//   "gbx_fee_cap"    5000..10000000 lamports, absent 2500000: the most a GBX try pays (a fill pays it in full, a failed try nothing)
-//   "gbx_tries"      1..8, absent 1: GBX tries for one window in one slot (the slot's first normal tries get them)
-//   "gbx_max_age_s"  10..3600, absent 180: a connected list older than this is no list
-//   "gbx_refresh_s"  20..600, absent 60: how often the helper asks for the list
-//   "gbx_cross"      on | off, absent on: a lane of another region may carry the try (GBX forwards between its regions)
-// RECORDS (only while a key is there): presend_live_ledger_mode + "dip105"; gbx_request (every GBX try); gbx_leaders (a list read);
-// gbx_token (a login, live only); gbx_answer (a sent bundle's answer, live only); gbx_status + the "GBX status:" line each minute.
+//   "gbx"              off | log | live | probe   absent = off
+//   "gbx_fee"          5000..10000000 lamports: the priority fee of a GBX try where no plan cell names one. LIVE NEEDS IT WRITTEN
+//   "gbx_run_fee_cap"  0.0001..1 SOL, NO DEFAULT: the most priority fees GBX fills may pay in this run. LIVE NEEDS IT WRITTEN
+//   "gbx_max_fills"    1..200, NO DEFAULT: the most fills through GBX in this run. LIVE NEEDS IT WRITTEN
+//   "gbx_fee_cap"      5000..10000000 lamports, absent 2500000: the most ONE GBX try pays (a fill pays it in full, a failed try nothing)
+//   "gbx_tries"        1..8, absent 1: GBX tries for one window in one slot (the slot's first normal tries get them)
+//   "gbx_max_age_s"    10..3600, absent 180;  "gbx_refresh_s"  20..600, absent 60;  "gbx_cross"  on | off, absent on
+//   "gbx_probe_n"      1..5, absent 1
+// RECORDS (only while a key is there): presend_live_ledger_mode + "dip105"; gbx_caps (the file opened); gbx_request (every copy);
+// gbx_answer (a sent bundle's answer); gbx_fill; gbx_budget (a cap reached); gbx_failed (the alarm); gbx_leaders; gbx_token;
+// gbx_probe_login / gbx_probe / gbx_probe_chain / gbx_probe_result (gbx_probe_seen: the feed showed one); gbx_status + the "GBX status:" line each minute. A fill's presend_live_fill carries "gbx".
 // =====================================================================================================================
 use super::*;
-use super::ps55_mh1::{Kv, M3};
+use super::ps55_mh1::Kv;
 use arbx::send::gbx;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8};
 
@@ -52,33 +77,45 @@ pub const K_TRIES: &str = "gbx_tries";
 pub const K_AGE: &str = "gbx_max_age_s";
 pub const K_REFRESH: &str = "gbx_refresh_s";
 pub const K_CROSS: &str = "gbx_cross";
-pub const KEYS: [&str; 7] = [K_MODE, K_FEE, K_CAP, K_TRIES, K_AGE, K_REFRESH, K_CROSS];
+pub const K_RUNCAP: &str = "gbx_run_fee_cap";
+pub const K_MAXF: &str = "gbx_max_fills";
+pub const K_PROBEN: &str = "gbx_probe_n";
+pub const KEYS: [&str; 10] = [K_MODE, K_FEE, K_CAP, K_TRIES, K_AGE, K_REFRESH, K_CROSS, K_RUNCAP, K_MAXF, K_PROBEN];
+/// the mark of a GBX copy among the tries (`Att::wst`)
+pub const WST: &str = "gbx";
+/// a copy's try number: its normal try's + this x (its place in the slot + 1)
+pub const N_BASE: u32 = 1_000_000;
+/// probes in one run, whatever the key says
+pub const PROBES_RUN: u64 = 5;
+/// how long a probe's signature is watched for (its blockhash dies after about 150 slots)
+const PROBE_WATCH: Duration = Duration::from_secs(60);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode { #[default] Off, Log, Live, Probe }
+impl Mode {
+    pub fn s(self) -> &'static str { match self { Mode::Off => "off", Mode::Log => "log", Mode::Live => "live", Mode::Probe => "probe" } }
+    pub fn parse(s: &str) -> Option<Mode> { match s { "off" => Some(Mode::Off), "log" => Some(Mode::Log), "live" => Some(Mode::Live), "probe" => Some(Mode::Probe), _ => None } }
+}
 pub const CAP_DEF: u64 = 2_500_000;
 pub const MAX_TRIES_SLOT: u64 = 8;
 const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: Duration = Duration::from_secs(60);
 
-/// LIVE needs the release (send::gbx::RELEASED). The engine's own tests can open it for an endpoint on this machine
-#[cfg(test)]
-pub static TEST_LIVE: AtomicBool = AtomicBool::new(false);
-#[inline]
-pub fn released() -> bool {
-    #[cfg(test)]
-    if TEST_LIVE.load(Ordering::Relaxed) { return true; }
-    gbx::RELEASED
-}
-
 // ---------------------------------------------------------------------------------------------------------------- the keys
 #[derive(Clone, Debug, PartialEq)]
-pub struct Keys { pub mode: M3, /// lamports; 0 = no key
-    pub fee: u64, pub cap: u64, pub tries: u32, pub age_s: u64, pub refresh_s: u64, pub cross: bool }
-impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, fee: 0, cap: CAP_DEF, tries: 1, age_s: 180, refresh_s: 60, cross: true } } }
+pub struct Keys { pub mode: Mode, /// lamports; 0 = no key
+    pub fee: u64, pub cap: u64, pub tries: u32, pub age_s: u64, pub refresh_s: u64, pub cross: bool, /// lamports; 0 = not written (no default)
+    pub run_cap: u64, /// 0 = not written (no default)
+    pub max_fills: u64, pub probe_n: u32 }
+impl Default for Keys { fn default() -> Keys { Keys { mode: Mode::Off, fee: 0, cap: CAP_DEF, tries: 1, age_s: 180, refresh_s: 60, cross: true, run_cap: 0, max_fills: 0, probe_n: 1 } } }
 #[derive(Debug, PartialEq)]
 pub struct Ctl { pub vals: Vec<(&'static str, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool }
 fn check(k: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
     let int = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).map(|_| ()).ok_or_else(|| format!("a whole number {lo}..{hi}"));
     match k {
-        K_MODE => x.as_str().and_then(M3::parse).map(|_| ()).ok_or_else(|| "off | log | live".into()),
+        K_MODE => x.as_str().and_then(Mode::parse).map(|_| ()).ok_or_else(|| "off | log | live | probe".into()),
+        K_RUNCAP => x.as_f64().filter(|v| v.is_finite() && (0.0001..=1.0).contains(v)).map(|_| ()).ok_or_else(|| "SOL, a number 0.0001..1 (not lamports)".into()),
+        K_MAXF => int(1, 200),
+        K_PROBEN => int(1, 5),
         K_FEE | K_CAP => int(gbx::MIN_FEE, gbx::MAX_FEE),
         K_TRIES => int(1, MAX_TRIES_SLOT),
         K_AGE => int(10, 3_600),
@@ -102,27 +139,31 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
 
 // ---------------------------------------------------------------------------------------------------------------- what is shared
 /// why a GBX try was not made (counted; the status record says how often)
-pub const SKIPS: [&str; 12] = ["list_busy", "list_stale", "leader_mismatch", "no_fee", "no_lane", "rate", "auth_stale", "shape", "build_error", "too_big", "dry_run", "not_released"];
+pub const SKIPS: [&str; 13] = ["list_busy", "list_stale", "leader_mismatch", "no_fee", "no_lane", "rate", "auth_stale", "shape", "build_error", "too_big", "dry_run", "cap", "same_sig"];
 pub const S_BUSY: usize = 0; pub const S_STALE: usize = 1; pub const S_LEADER: usize = 2; pub const S_NOFEE: usize = 3; pub const S_NOLANE: usize = 4; pub const S_RATE: usize = 5;
-pub const S_AUTH: usize = 6; pub const S_SHAPE: usize = 7; pub const S_BUILD: usize = 8; pub const S_BIG: usize = 9; pub const S_DRY: usize = 10; pub const S_NOTREL: usize = 11;
+pub const S_AUTH: usize = 6; pub const S_SHAPE: usize = 7; pub const S_BUILD: usize = 8; pub const S_BIG: usize = 9; pub const S_DRY: usize = 10; pub const S_CAP: usize = 11; pub const S_SAME: usize = 12;
 
 /// one GBX lane: an enabled gbx-bundle [[send]] entry
 pub struct Lane { pub name: String, pub gbx: Arc<gbx::Gbx> }
 
 /// the sender's and the helpers' view (psctl47::F47; all zero / empty without the key)
 pub struct GbxSh {
-    /// 0 off, 1 log, 2 live (never 2 in this build)
+    /// 0 off, 1 log, 2 live
     pub mode: AtomicU8,
+    /// live: the priority fees still free under "gbx_run_fee_cap" (lamports) and the fills still free under "gbx_max_fills" (the main loop keeps them)
+    pub fee_room: AtomicU64, pub fills_left: AtomicU64,
     pub fee: AtomicU64, pub cap: AtomicU64, pub tries: AtomicU32, pub max_age_ms: AtomicU64, pub refresh_ms: AtomicU64, pub cross: AtomicBool,
     pub book: gbx::BookCell,
     pub lanes: std::sync::OnceLock<Vec<Lane>>,
-    pub skips: [AtomicU64; 12],
+    pub skips: [AtomicU64; 13],
     /// GBX tries built / handed to the runtime; their fees asked (lamports); connected slots a window had a normal try in
     pub built: AtomicU64, pub sent: AtomicU64, pub fee_sum: AtomicU64, pub seen: AtomicU64,
     /// the helpers' notes for the main loop's records
     pub ev_tx: crossbeam_channel::Sender<serde_json::Value>, pub ev_rx: crossbeam_channel::Receiver<serde_json::Value>,
     /// the helper tasks end
     pub stop: Arc<AtomicBool>,
+    /// a probe run may go on (cleared when the key leaves "probe": no further bundle of it is sent)
+    pub probe_go: Arc<AtomicBool>,
     /// tests: the bytes of every request the sender built (None: not kept)
     #[cfg(test)]
     pub tap: Mutex<Option<Vec<Vec<u8>>>>,
@@ -131,19 +172,19 @@ impl Default for GbxSh {
     fn default() -> GbxSh {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
         let k = Keys::default();
-        GbxSh { mode: AtomicU8::new(0), fee: AtomicU64::new(k.fee), cap: AtomicU64::new(k.cap), tries: AtomicU32::new(k.tries), max_age_ms: AtomicU64::new(k.age_s * 1_000), refresh_ms: AtomicU64::new(k.refresh_s * 1_000),
+        GbxSh { mode: AtomicU8::new(0), fee_room: AtomicU64::new(0), fills_left: AtomicU64::new(0), fee: AtomicU64::new(k.fee), cap: AtomicU64::new(k.cap), tries: AtomicU32::new(k.tries), max_age_ms: AtomicU64::new(k.age_s * 1_000), refresh_ms: AtomicU64::new(k.refresh_s * 1_000),
             cross: AtomicBool::new(k.cross), book: Default::default(), lanes: Default::default(), skips: Default::default(), built: AtomicU64::new(0), sent: AtomicU64::new(0), fee_sum: AtomicU64::new(0), seen: AtomicU64::new(0),
-            ev_tx, ev_rx, stop: Arc::new(AtomicBool::new(false)), #[cfg(test)] tap: Mutex::new(None) }
+            ev_tx, ev_rx, stop: Arc::new(AtomicBool::new(false)), probe_go: Arc::new(AtomicBool::new(false)), #[cfg(test)] tap: Mutex::new(None) }
     }
 }
 impl GbxSh {
     #[inline]
     fn skip(&self, i: usize) { self.skips[i].fetch_add(1, Ordering::Relaxed); }
     pub fn lanes(&self) -> &[Lane] { self.lanes.get().map_or(&[], |v| v.as_slice()) }
-    fn set(&self, k: &Keys, mode: M3) {
+    fn set(&self, k: &Keys, mode: Mode) {
         self.fee.store(k.fee, Ordering::Relaxed); self.cap.store(k.cap, Ordering::Relaxed); self.tries.store(k.tries, Ordering::Relaxed);
         self.max_age_ms.store(k.age_s * 1_000, Ordering::Relaxed); self.refresh_ms.store(k.refresh_s * 1_000, Ordering::Relaxed); self.cross.store(k.cross, Ordering::Relaxed);
-        self.mode.store(match mode { M3::Off => 0, M3::Log => 1, M3::Live => 2 }, Ordering::Release);
+        self.mode.store(match mode { Mode::Off => 0, Mode::Log | Mode::Probe => 1, Mode::Live => 2 }, Ordering::Release);
     }
     pub fn skips_json(&self) -> serde_json::Value { SKIPS.iter().zip(&self.skips).filter_map(|(k, v)| { let n = v.load(Ordering::Relaxed); (n > 0).then(|| (k.to_string(), n.into())) }).collect::<serde_json::Map<String, serde_json::Value>>().into() }
 }
@@ -155,7 +196,14 @@ pub(super) struct Try<'a> { pub(super) w: &'a SWin, pub(super) att: &'a Att, pub
 
 #[derive(Default)]
 pub struct Snd105 { /// window -> (the slot, its GBX tries in it, the slot was counted as seen)
-    w: FxHashMap<u64, (u64, u32, bool)> }
+    w: FxHashMap<u64, (u64, u32, bool)>,
+    /// live: the windows with a copy that may still fill: (the slot of its newest copy, the window, its dearest copy's fee)
+    out: Vec<(u64, u64, u64)>,
+    /// the last 64 copies' signatures
+    sigs: VecDeque<[u8; 64]> }
+/// how many slots a sent copy counts as "still out" for the run's caps (a copy can land in its own slot only; the main loop books a fill
+/// when the feed shows it: 8 slots = about 1.7 s is far more than that takes)
+pub const FLIGHT: u64 = 8;
 impl Snd105 {
     /// one relaxed load: the part runs (log or live)
     #[inline]
@@ -183,9 +231,19 @@ impl Snd105 {
         let Some(asked) = plan_fee(e.1).or((key_fee > 0).then_some(key_fee)) else { g.skip(S_NOFEE); return };
         let fee = asked.min(g.cap.load(Ordering::Relaxed)).clamp(gbx::MIN_FEE, gbx::MAX_FEE);
         // the copy's instructions: only of a list that can succeed by a buy alone
-        let (ixs, cu, price) = match gbx::twin_ixs(t.ixs, &sc.user, fee, e.1 as u64) { Ok(v) => v, Err(_) => { g.skip(S_SHAPE); return } };
+        let (ixs, cu, price) = match gbx::twin_ixs(t.ixs, &sc.user, fee, gbx::bump_of(t.slot, e.1)) { Ok(v) => v, Err(_) => { g.skip(S_SHAPE); return } };
         // a lane with room in its second: the leader's region first
-        let live = mode == 2 && released() && !sc.cfg.dry;
+        // live: UNDER THE RUN'S CAPS, COUNTING WHAT IS STILL OUT. Every window with a copy in the last FLIGHT slots could still fill (one fill a
+        // window at most: its tries make the same account), so this window gets a copy only if, with all of those filled, a fill is still left
+        // and its fee still fits. The main loop takes a fill out of the room when it books it; the entry here stays FLIGHT slots: counted twice
+        // for a moment, never too little
+        if mode == 2 {
+            self.out.retain(|x| x.0 + FLIGHT >= t.slot);
+            let this = gbx::fee_of(cu, price);
+            let (mut n, mut fees) = (0u64, 0u64);
+            for x in self.out.iter().filter(|x| x.1 != t.w.id) { n += 1; fees += x.2; }
+            if n + 1 > g.fills_left.load(Ordering::Relaxed) || fees + this.max(self.out.iter().find(|x| x.1 == t.w.id).map_or(0, |x| x.2)) > g.fee_room.load(Ordering::Relaxed) { g.skip(S_CAP); return; }
+        }
         let lanes = g.lanes();
         let (mut pick, mut stale, mut any) = (None, false, false);
         'lanes: for own in [true, false] {
@@ -193,15 +251,21 @@ impl Snd105 {
             for (i, l) in lanes.iter().enumerate() {
                 if l.gbx.region_is(region) != own { continue; }
                 any = true;
-                if live && l.gbx.cached_token(now_ms).is_none() { stale = true; continue; }
+                // (a dry run sends a bundle only to an endpoint on this machine)
+                if mode == 2 && (!sc.cfg.dry || l.gbx.local) && l.gbx.cached_token(now_ms).is_none() { stale = true; continue; }
                 if l.gbx.limiter.try_take(t0) { pick = Some(i); break 'lanes; }
             }
         }
         let Some(li) = pick else { g.skip(if !any { S_NOLANE } else if stale { S_AUTH } else { S_RATE }); return };
         let lane = &lanes[li];
+        let live = mode == 2 && (!sc.cfg.dry || lane.gbx.local);
         let raw = match build::compile_v0(sc.user, &ixs, t.bh, t.alts, t.keep) { Ok(m) => build::sign(&m, &sc.key), Err(_) => { g.skip(S_BUILD); return } };
         if raw.len() > 1232 { g.skip(S_BIG); return; }
         let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
+        // ONE TRY, ONE SIGNATURE: a copy that is byte for byte one of the last 64 (it cannot be, by its bump) is not made a second time
+        if self.sigs.contains(&sig) { g.skip(S_SAME); return; }
+        if self.sigs.len() >= 64 { self.sigs.pop_front(); }
+        self.sigs.push_back(sig);
         let req = gbx::request(&raw, t.slot, &[t.w.launch.bonding_curve]);
         let bytes = gbx::encode(&req);
         let sha = gbx::digest(&bytes);
@@ -212,14 +276,16 @@ impl Snd105 {
         g.built.fetch_add(1, Ordering::Relaxed);
         g.fee_sum.fetch_add(gbx::fee_of(cu, price), Ordering::Relaxed);
         let t_send = arbx::feeds::clock::now_ns();
-        let why = if live { "" } else if mode == 1 { "log" } else if sc.cfg.dry { g.skip(S_DRY); "dry_run" } else { g.skip(S_NOTREL); "not_released" };
+        let why = if live { "" } else if mode == 1 { "log" } else { g.skip(S_DRY); "dry_run" };
         if live {
-            // NOT RELEASED (unreachable in this build outside its own tests): the copy is registered as a try of its window BEFORE its bytes leave
-            // (the main loop knows the signature before a landing can come), its failed fee is noted for the main loop's fallback, and the
-            // bundle is handed to the runtime: this thread goes on at once
+            // THE COPY IS REGISTERED AS A TRY OF ITS WINDOW BEFORE ITS BYTES LEAVE (the main loop knows the signature before a landing can come),
+            // with its own try number; its failed fee is noted for the main loop (a failed landing is the alarm); then the bundle is handed to the
+            // runtime and this thread goes on at once. `req` (the only place the signed bytes are) is moved into Gbx::send and dropped there
             let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
             let mut a = t.att.clone();
-            (a.sig, a.tag, a.path, a.tip, a.t_send, a.wst, a.sp) = (sig, pl::PS_TAG | seq, lane.name.clone(), 0, t_send, "gbx", None);
+            (a.sig, a.tag, a.path, a.tip, a.t_send, a.wst, a.sp, a.n, a.fa) = (sig, pl::PS_TAG | seq, lane.name.clone(), 0, t_send, WST, None, t.att.n + N_BASE * (i + 1), None);
+            // (this window's place among the copies that are out: its dearest fee)
+            match self.out.iter_mut().find(|x| x.1 == t.w.id) { Some(x) => { x.0 = t.slot; x.2 = x.2.max(gbx::fee_of(cu, price)); } None => self.out.push((t.slot, t.w.id, gbx::fee_of(cu, price))) }
             ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu, price));
             let _ = atx.send(a);
             g.sent.fetch_add(1, Ordering::Relaxed);
@@ -278,16 +344,45 @@ pub(super) async fn keep_book(sh: Arc<Shared>) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
+/// what the chain says at a probe's end: (the wallet's balance, each signature's (slot, succeeded) or None = the chain does not know it);
+/// None = that read failed
+pub type ChainRead = (Option<u64>, Option<Vec<Option<(u64, bool)>>>);
+/// the first contact's probe run
+#[derive(Default)]
+pub struct Probe { pub on: bool, /// (signature, the slot the FEED showed it in: 0 = never; the chain is asked at the end whatever the feed showed)
+    pub sigs: Vec<([u8; 64], u64)>, n: u32, ok: u32, at: Option<Instant>, pub runs: u64,
+    /// tests: how long the signatures are watched (None: PROBE_WATCH); the guard's encoding when the engine's own (SLOT_GUARD, set at a real
+    /// start) is not there; the chain's answers (None: the engine's read RPC)
+    pub watch: Option<Duration>, pub guard: Option<GuardEnc>, pub reader: Option<Arc<dyn Fn(&[[u8; 64]], bool) -> ChainRead + Send + Sync>> }
+/// THE CHAIN, ASKED (two reads of the engine's read RPC, nothing is sent): the wallet's balance, and with `sigs` their statuses with history
+async fn probe_chain(rpc: &rpc::Rpc, user: &Pk, sigs: &[[u8; 64]]) -> ChainRead {
+    let t = Duration::from_secs(8);
+    let bal = tokio::time::timeout(t, rpc.call("getBalance", serde_json::json!([b58(user), {"commitment": "confirmed"}]))).await.ok().and_then(|r| r.ok()).and_then(|v| v["value"].as_u64());
+    if sigs.is_empty() { return (bal, None); }
+    let ss: Vec<String> = sigs.iter().map(|s| bs58::encode(s).into_string()).collect();
+    let st = tokio::time::timeout(t, rpc.call("getSignatureStatuses", serde_json::json!([ss, {"searchTransactionHistory": true}]))).await.ok().and_then(|r| r.ok())
+        .and_then(|v| v["value"].as_array().map(|a| a.iter().map(|x| if x.is_null() { None } else { Some((x["slot"].as_u64().unwrap_or(0), x["err"].is_null())) }).collect::<Vec<_>>())).filter(|a| a.len() == sigs.len());
+    (bal, st)
+}
 #[derive(Default)]
 pub struct Gbx105 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
-    pub used: bool, pub k: Keys, /// what runs (live asked for = log in this build)
-    pub eff: super::ps94_sp1::M3x, pub refused_live: bool,
+    pub used: bool, pub k: Keys, /// what runs
+    pub eff: Mode,
+    /// live / probe is held at log until the key reads log once (the run's first read, off before it, a reached cap, a failed landing, a probe done)
+    pub held: bool, said: Option<String>,
+    /// the run's counts (the file <journal>.gbxcaps); None: not opened yet (opened when live or probe is first asked for)
+    pub caps: Option<gbx::Caps>, pub caps_path: Option<String>,
     helpers: bool, status_at: Option<Instant>, pub ctl_changes: u64, pub ctl_errors: u64,
     /// the runtime the helper tasks are spawned on (the start's; the main loop's own thread may have none)
     rt: Option<tokio::runtime::Handle>,
     /// list reads: ok, failed; the last error
     pub reads: (u64, u64), pub last_err: Option<String>,
+    /// copies that never showed in a block (dropped bundles: the normal end of a copy); bundles answered: accepted, not
+    pub dropped: u64, pub answers: (u64, u64),
+    /// a GBX fill's part of its record, by signature
+    fills: FxHashMap<[u8; 64], serde_json::Value>,
+    pub probe: Probe,
 }
 
 impl PsLive {
@@ -311,6 +406,61 @@ impl PsLive {
         self.rec(r);
         self.line(l);
     }
+    /// the run's caps file, opened once (one more engine start counted in it). Err: why there is none (then no live, no probe)
+    fn gbx_caps_open(&mut self) -> std::result::Result<(), String> {
+        if self.bh90.gbx.caps.is_some() { return Ok(()); }
+        let p = self.bh90.gbx.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.gbxcaps"))).ok_or("it needs --dip-log (its caps file is kept beside the journal)")?;
+        let c = gbx::Caps::start(&p).map_err(|e| format!("its caps file: {e}"))?;
+        self.rec(serde_json::json!({"ev": "gbx_caps", "path": p, "start": c.starts, "fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "t": arbx::feeds::clock::now_ns()}));
+        self.line(format!("  {NAME} caps of this run (engine start {}): {} fills, {:.6} SOL of priority fees, {} bundles sent, {} probes{} | {p}", c.starts, c.fills, c.fees as f64 / 1e9, c.sent, c.probes,
+            if c.failed > 0 { format!(", {} GBX-PRICED TRANSACTION(S) SEEN FAILED: no live in this run", c.failed) } else { String::new() }));
+        (self.bh90.gbx.caps, self.bh90.gbx.caps_path) = (Some(c), Some(p));
+        Ok(())
+    }
+    fn gbx_caps_save(&mut self) -> bool {
+        let (Some(c), Some(p)) = (self.bh90.gbx.caps.as_ref(), self.bh90.gbx.caps_path.as_ref()) else { return false };
+        match c.save(p) { Ok(()) => true, Err(e) => { let p = p.clone(); self.line(format!("  {NAME} caps file NOT written ({e}): {p}")); false } }
+    }
+    /// what is still free under the run's caps, for the sender
+    fn gbx_room(&self) {
+        let (g, x) = (&self.sh.f47.gbx, &self.bh90.gbx);
+        let (fills, fees) = x.caps.as_ref().map_or((0, 0), |c| (c.fills, c.fees));
+        g.fills_left.store(x.k.max_fills.saturating_sub(fills), Ordering::Relaxed);
+        g.fee_room.store(x.k.run_cap.saturating_sub(fees), Ordering::Relaxed);
+    }
+    /// why "gbx": "live" cannot be in force now (None: it can). Opens the caps file
+    pub(super) fn gbx_live_no(&mut self, k: &Keys) -> Option<String> {
+        let lanes = self.sh.f47.gbx.lanes();
+        if lanes.is_empty() { return Some("no enabled [[send]] entry of kind gbx-bundle was built".into()); }
+        let unset: Vec<&str> = [(K_FEE, k.fee == 0), (K_RUNCAP, k.run_cap == 0), (K_MAXF, k.max_fills == 0)].iter().filter(|x| x.1).map(|x| x.0).collect();
+        if !unset.is_empty() { return Some(format!("live needs its money written in the control file: {} (no defaults for money)", unset.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "))); }
+        if self.cfg.dry && lanes.iter().any(|l| !l.gbx.local) { return Some("a dry run sends bundles only to an endpoint on this machine".into()); }
+        if !lanes.iter().any(|l| l.gbx.may_call()) { return Some(format!("{} is set (the lock of tests and dry runs): no lane may call its endpoint", gbx::LOCAL_ONLY_ENV)); }
+        if let Err(e) = self.gbx_caps_open() { return Some(e); }
+        let c = self.bh90.gbx.caps.clone().unwrap_or_default();
+        if c.failed > 0 { self.bh90.gbx.held = true; return Some(format!("{} GBX-priced transaction(s) were seen FAILED on chain in this run: no live in this run", c.failed)); }
+        let hit = if c.fills >= k.max_fills { Some(format!("{} fills of {} (\"{K_MAXF}\")", c.fills, k.max_fills)) }
+            else if c.fees + k.fee.min(k.cap) > k.run_cap { Some(format!("{:.6} SOL of fees paid, one more fill of {:.6} does not fit under {:.6} (\"{K_RUNCAP}\")", c.fees as f64 / 1e9, k.fee.min(k.cap) as f64 / 1e9, k.run_cap as f64 / 1e9)) } else { None };
+        // (a cap set under what is spent already stops it like one that is reached: held until the key reads "log" once)
+        if hit.is_some() { self.bh90.gbx.held = true; }
+        hit.map(|w| format!("a cap of the run is reached: {w}"))
+    }
+    /// why a probe cannot run now (None: it can). Opens the caps file
+    pub(super) fn gbx_probe_no(&mut self, k: &Keys) -> Option<String> {
+        let lanes = self.sh.f47.gbx.lanes();
+        if lanes.is_empty() { return Some("no enabled [[send]] entry of kind gbx-bundle was built".into()); }
+        if self.cfg.dry && !lanes[0].gbx.local { return Some("a dry run probes only an endpoint on this machine".into()); }
+        if !lanes[0].gbx.may_call() { return Some(format!("{} is set (the lock of tests and dry runs): the lane may not call its endpoint", gbx::LOCAL_ONLY_ENV)); }
+        if self.bh90.gbx.probe.on { return Some("a probe is under way".into()); }
+        if self.bh90.gbx.rt.is_none() && tokio::runtime::Handle::try_current().is_err() { return Some("no runtime to send from".into()); }
+        if self.bh90.gbx.probe.guard.is_none() && SLOT_GUARD.get().is_none() { return Some("it needs the slot guard (--buy-max-slot-delta): the probe's transaction is that guard with a deadline long past".into()); }
+        if !(*BLOCKHASH_CACHE.lock().unwrap()).is_some_and(|(_, t, _)| t.elapsed() < Duration::from_secs(20)) { return Some("no fresh blockhash".into()); }
+        if self.sh.f47.gbx.book.get().is_none_or(|b| !b.fresh(unix_ms(), self.sh.f47.gbx.max_age_ms.load(Ordering::Relaxed) as i64)) { return Some("no fresh connected list yet (the probe aims at a connected leader's slot)".into()); }
+        if let Err(e) = self.gbx_caps_open() { return Some(e); }
+        let sent = self.bh90.gbx.caps.as_ref().map_or(0, |c| c.probes);
+        if sent + k.probe_n as u64 > PROBES_RUN { return Some(format!("this run has sent {sent} probes: at most {PROBES_RUN} a run")); }
+        None
+    }
     /// apply the parsed keys (the tests call it directly)
     pub(super) fn gbx_apply(&mut self, got: std::result::Result<Ctl, String>, path: &str) {
         let Ok(c) = got else { return };
@@ -320,74 +470,266 @@ impl PsLive {
             let n = |x: &serde_json::Value| x.as_u64().unwrap();
             match (*key, v) {
                 (_, Kv::Absent) => {}
-                (K_MODE, Kv::Val(x)) => k.mode = M3::parse(x.as_str().unwrap()).unwrap(), (K_MODE, Kv::Bad) => k.mode = old.mode,
+                (K_MODE, Kv::Val(x)) => k.mode = Mode::parse(x.as_str().unwrap()).unwrap(), (K_MODE, Kv::Bad) => k.mode = old.mode,
                 (K_FEE, Kv::Val(x)) => k.fee = n(x), (K_FEE, Kv::Bad) => k.fee = old.fee,
                 (K_CAP, Kv::Val(x)) => k.cap = n(x), (K_CAP, Kv::Bad) => k.cap = old.cap,
                 (K_TRIES, Kv::Val(x)) => k.tries = n(x) as u32, (K_TRIES, Kv::Bad) => k.tries = old.tries,
                 (K_AGE, Kv::Val(x)) => k.age_s = n(x), (K_AGE, Kv::Bad) => k.age_s = old.age_s,
                 (K_REFRESH, Kv::Val(x)) => k.refresh_s = n(x), (K_REFRESH, Kv::Bad) => k.refresh_s = old.refresh_s,
+                // (a money key that is refused counts as not written: live is then refused too)
+                (K_RUNCAP, Kv::Val(x)) => k.run_cap = (x.as_f64().unwrap() * 1e9).round() as u64, (K_RUNCAP, Kv::Bad) => k.run_cap = 0,
+                (K_MAXF, Kv::Val(x)) => k.max_fills = n(x), (K_MAXF, Kv::Bad) => k.max_fills = 0,
+                (K_PROBEN, Kv::Val(x)) => k.probe_n = n(x) as u32, (K_PROBEN, Kv::Bad) => k.probe_n = old.probe_n,
                 (_, Kv::Val(x)) => k.cross = x.as_str() == Some("on"), (_, Kv::Bad) => k.cross = old.cross,
             }
         }
-        if c.any && (k.mode != M3::Off || !c.errs.is_empty()) { self.bh90.gbx.used = true; }
+        if c.any && (k.mode != Mode::Off || !c.errs.is_empty()) { self.bh90.gbx.used = true; }
         if !self.bh90.gbx.used { self.bh90.gbx.k = k; return; }
         for (key, e) in &c.errs {
             self.bh90.gbx.ctl_errors += 1;
             self.gbx_out(false, serde_json::json!({"key": key, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip105: \"{key}\" REFUSED ({e}): the old value stays"));
         }
-        // LIVE IS REFUSED BY THIS BUILD: said aloud once per change to live; it runs as log
-        let mut m = k.mode;
-        if m == M3::Live && !released() {
-            m = M3::Log;
-            if old.mode != M3::Live || !self.bh90.gbx.refused_live {
-                self.bh90.gbx.ctl_errors += 1;
-                self.gbx_out(false, serde_json::json!({"key": K_MODE, "err": "not released", "kept": "log", "path": path}),
-                    format!("  PRESEND LIVE LEDGER MODES dip105: \"{K_MODE}\": \"live\" is REFUSED BY THIS BUILD (it sends no bundle and makes no login): {NAME} runs as LOG (every GBX try is built and recorded, never sent)"));
-            }
-            self.bh90.gbx.refused_live = true;
-        } else { self.bh90.gbx.refused_live = false; }
         // the lanes: every enabled gbx-bundle [[send]] entry that was built (once; none: said)
         if self.sh.f47.gbx.lanes.get().is_none() {
             let v: Vec<Lane> = ALL_PATHS.get().map(|p| p.list.iter().filter_map(|p| p.gbx.as_ref().map(|g| Lane { name: p.name.clone(), gbx: g.clone() })).collect()).unwrap_or_default();
             let _ = self.sh.f47.gbx.lanes.set(v);
         }
         let n_lanes = self.sh.f47.gbx.lanes().len();
-        if m != M3::Off && n_lanes == 0 && self.bh90.gbx.eff.0 == M3::Off {
+        let was_eff = self.bh90.gbx.eff;
+        // LIVE AND PROBE COME FROM A RUNNING LOG ONLY: at the run's first read, and from off, they are HELD whatever else is missing
+        let want = k.mode;
+        let risky = want == Mode::Live || want == Mode::Probe;
+        // (the run's first read finds the part off: held like any other start that is not a running log)
+        if risky && was_eff != want && was_eff != Mode::Log { self.bh90.gbx.held = true; }
+        if !risky { self.bh90.gbx.held = false; self.bh90.gbx.said = None; }
+        // (a probe goes on only while the key says probe: no further bundle of it leaves)
+        if want != Mode::Probe { self.sh.f47.gbx.probe_go.store(false, Ordering::Release); }
+        let mut m = want;
+        if risky && was_eff != want {
+            let why = if self.bh90.gbx.held { Some(format!("HELD: \"{}\" comes from a running log only (write \"log\", then \"{}\")", want.s(), want.s())) }
+                else if want == Mode::Live { self.gbx_live_no(&k) } else { self.gbx_probe_no(&k) };
+            if let Some(w) = why {
+                m = Mode::Log;
+                if self.bh90.gbx.said.as_ref() != Some(&w) {
+                    self.bh90.gbx.ctl_errors += 1;
+                    self.gbx_out(false, serde_json::json!({"key": K_MODE, "err": w, "kept": "log", "asked": want.s(), "held": self.bh90.gbx.held, "path": path}),
+                        format!("  PRESEND LIVE LEDGER MODES dip105: \"{K_MODE}\": \"{}\" is REFUSED ({w}): {NAME} runs as LOG", want.s()));
+                    self.bh90.gbx.said = Some(w);
+                }
+            } else { self.bh90.gbx.said = None; }
+        } else if risky && was_eff == Mode::Live && want == Mode::Live {
+            // live goes on: its money keys may have changed under it (a key taken out, a cap now under what is spent)
+            if let Some(w) = self.gbx_live_no(&k) { self.bh90.gbx.k = k.clone(); self.gbx_back("keys", w, false); m = Mode::Log; }
+        }
+        if m != Mode::Off && n_lanes == 0 && was_eff == Mode::Off {
             self.gbx_out(false, serde_json::json!({"key": K_MODE, "err": "no gbx-bundle path", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip105: {NAME} has no lane: no enabled [[send]] entry of kind gbx-bundle was built (nothing is made)"));
         }
-        let was = (self.bh90.gbx.eff.0, old.clone());
+        let was = (was_eff, old.clone());
         self.bh90.gbx.k = k.clone();
-        self.bh90.gbx.eff = super::ps94_sp1::M3x(m);
+        self.bh90.gbx.eff = m;
+        self.gbx_room();
         self.sh.f47.gbx.set(&k, m);
-        // the helpers start with the part's first use (they sleep while it is off)
-        if m != M3::Off && !self.bh90.gbx.helpers && n_lanes > 0 {
+        // the helpers start with the part's first use (they sleep while it is off; the token's keeper asks only while live)
+        if m != Mode::Off && !self.bh90.gbx.helpers && n_lanes > 0 {
             if let Some(h) = self.bh90.gbx.rt.clone().or_else(|| tokio::runtime::Handle::try_current().ok()) {
                 self.bh90.gbx.helpers = true;
                 h.spawn(keep_book(self.sh.clone()));
                 for (i, l) in self.sh.f47.gbx.lanes().iter().enumerate() {
                     let (sh, tx, name) = (self.sh.clone(), self.sh.f47.gbx.ev_tx.clone(), l.name.clone());
-                    h.spawn(l.gbx.clone().keep_token(self.sh.f47.gbx.stop.clone(), move || sh.f47.gbx.mode.load(Ordering::Relaxed) == 2 && released(),
+                    h.spawn(l.gbx.clone().keep_token(self.sh.f47.gbx.stop.clone(), move || sh.f47.gbx.mode.load(Ordering::Relaxed) == 2,
                         move |ok, how| { let _ = tx.send(serde_json::json!({"ev": "gbx_token", "ok": ok, "lane": name, "i": i, "how": how, "t": arbx::feeds::clock::now_ns()})); }));
                 }
             }
         }
+        if m == Mode::Probe && was_eff != Mode::Probe { self.gbx_probe_start(&k); }
         if was == (m, k.clone()) { return; }
         self.bh90.gbx.ctl_changes += 1;
-        let how = match m { M3::Off => "OFF: nothing is made".to_string(), M3::Log => "LOG: every GBX try is built and recorded, NEVER sent".to_string(), M3::Live => "LIVE".to_string() };
-        let lanes: Vec<serde_json::Value> = self.sh.f47.gbx.lanes().iter().map(|l| serde_json::json!({"lane": l.name, "region": l.gbx.region(), "key": l.gbx.pubkey(), "per_sec": l.gbx.limiter.per_sec(), "host": l.gbx.host})).collect();
-        let j = serde_json::json!({"dip105": {K_MODE: m.s(), "asked": k.mode.s(), "released": released(), K_FEE: k.fee, K_CAP: k.cap, K_TRIES: k.tries, K_AGE: k.age_s, K_REFRESH: k.refresh_s, K_CROSS: if k.cross { "on" } else { "off" }, "lanes": lanes},
+        let caps = self.bh90.gbx.caps.clone();
+        let how = match m { Mode::Off => "OFF: nothing is made".to_string(), Mode::Log => "LOG: every GBX try is built and recorded, NEVER sent".to_string(), Mode::Probe => format!("PROBE: {} bundle(s) that can only fail", k.probe_n),
+            Mode::Live => format!("LIVE: copies are SENT | at most {} fills ({} so far) and {:.6} SOL of priority fees ({:.6} so far) in this run", k.max_fills, caps.as_ref().map_or(0, |c| c.fills), k.run_cap as f64 / 1e9, caps.as_ref().map_or(0, |c| c.fees) as f64 / 1e9) };
+        let lanes: Vec<serde_json::Value> = self.sh.f47.gbx.lanes().iter().map(|l| serde_json::json!({"lane": l.name, "region": l.gbx.region(), "key": l.gbx.pubkey(), "per_sec": l.gbx.limiter.per_sec(), "host": l.gbx.host, "local": l.gbx.local})).collect();
+        let j = serde_json::json!({"dip105": {K_MODE: m.s(), "asked": k.mode.s(), "held": self.bh90.gbx.held, K_FEE: k.fee, K_CAP: k.cap, K_TRIES: k.tries, K_AGE: k.age_s, K_REFRESH: k.refresh_s, K_CROSS: if k.cross { "on" } else { "off" },
+            K_RUNCAP: k.run_cap as f64 / 1e9, K_MAXF: k.max_fills, K_PROBEN: k.probe_n, "lanes": lanes, "caps": caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "start": c.starts}))},
             "was": {"dip105": {K_MODE: was.0.s()}}, "path": path});
-        self.gbx_out(true, j, format!("  PRESEND LIVE LEDGER MODES dip105: {NAME} {how} | {} lane(s): {} | fee {} lamports (the plan's \"gbx_fee\" first), at most {} | {} a window and slot | list at most {} s old, asked every {} s | other regions' lanes {} ({path})",
+        self.gbx_out(true, j, format!("  PRESEND LIVE LEDGER MODES dip105: {NAME} {how} | {} lane(s): {} | fee {} lamports (the plan's \"gbx_fee\" first), at most {} a try | {} a window and slot | list at most {} s old, asked every {} s | other regions' lanes {} ({path})",
             n_lanes, self.sh.f47.gbx.lanes().iter().map(|l| format!("{} [{} {}/s]", l.name, l.gbx.region(), l.gbx.limiter.per_sec())).collect::<Vec<_>>().join(", "),
             if k.fee > 0 { k.fee.to_string() } else { "none by key".into() }, k.cap, k.tries, k.age_s, k.refresh_s, if k.cross { "may carry" } else { "never carry" }));
     }
-    /// each pass of the main loop while the part has a control file or is used: the keys, the helpers' notes, the status
+    /// BACK TO LOG, HELD (a cap reached, a failed landing, money keys gone): the sender's switch at once, a record, a line, an alert
+    fn gbx_back(&mut self, why: &'static str, what: String, critical: bool) {
+        self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true;
+        self.sh.f47.gbx.mode.store(1, Ordering::Release);
+        let c = self.bh90.gbx.caps.clone().unwrap_or_default();
+        self.rec(serde_json::json!({"ev": "gbx_budget", "why": why, "what": what, "fills": c.fills, "fees": c.fees, "failed": c.failed, "limits": {K_MAXF: self.bh90.gbx.k.max_fills, K_RUNCAP: self.bh90.gbx.k.run_cap}, "t": arbx::feeds::clock::now_ns()}));
+        self.gbx_out(true, serde_json::json!({"dip105": {K_MODE: "log", "held": true, "why": why}, "was": {"dip105": {K_MODE: "live"}}}), format!("  {NAME} BACK TO LOG, HELD ({why}: {what}): no more bundle is sent (a position still exits as always; a copy already out can still land in its slot)"));
+        self.alert(if critical { arbx::alerts::Level::Critical } else { arbx::alerts::Level::Warning }, "dip_gbx", why, if critical { "🛑" } else { "⏸️" },
+            if critical { "GBX STOPPED: a GBX-priced transaction FAILED on chain" } else { "GBX back to LOG" }, arbx::alerts::format::Body::new().kv("why", why.to_string()).kv("what", what));
+    }
+    /// A FILL THROUGH A GBX COPY (the fill itself is booked as any fill by the caller): the run's caps, its part of the fill's record
+    pub(super) fn gbx_fill(&mut self, att: &Att, fee: u64, slot: u64) {
+        // (the chain's fee of the transaction; a feed that gave none: the fee noted at its signing)
+        let fee = if fee > 5_000 { fee } else { ps43_b::tier_fail_fee(&att.sig).unwrap_or(fee) };
+        let prio = fee.saturating_sub(5_000);
+        let k = self.bh90.gbx.k.clone();
+        let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
+        c.fills += 1; c.fees += prio;
+        let (fills, fees) = (c.fills, c.fees);
+        self.gbx_caps_save();
+        self.gbx_room();
+        let j = serde_json::json!({"lane": att.path, "fee": prio, "n": fills, "fees": fees, "of": [k.max_fills, k.run_cap]});
+        self.bh90.gbx.fills.insert(att.sig, j.clone());
+        self.rec(serde_json::json!({"ev": "gbx_fill", "w": att.w, "n": att.n, "mint": b58(&att.mint), "sig": bs58::encode(&att.sig).into_string(), "slot": slot, "lane": att.path, "fee": prio, "tx_fee": fee,
+            "fills": fills, "fees": fees, "limits": {K_MAXF: k.max_fills, K_RUNCAP: k.run_cap}, "t": arbx::feeds::clock::now_ns()}));
+        self.line(format!("  {NAME} FILL {} through {} (slot {slot}): priority fee {:.6} SOL | this run {fills} of {} fills, {:.6} of {:.6} SOL", b58(&att.mint), att.path, prio as f64 / 1e9, k.max_fills, fees as f64 / 1e9, k.run_cap as f64 / 1e9));
+        if self.bh90.gbx.eff == Mode::Live {
+            if fills >= k.max_fills { self.gbx_back(K_MAXF, format!("{fills} fills of {}", k.max_fills), false); }
+            else if fees + k.fee.min(k.cap) > k.run_cap { self.gbx_back(K_RUNCAP, format!("{:.6} SOL of fees paid: one more fill of {:.6} does not fit under {:.6}", fees as f64 / 1e9, k.fee.min(k.cap) as f64 / 1e9, k.run_cap as f64 / 1e9), false); }
+        }
+    }
+    /// THE ALARM: a GBX copy was seen FAILED in a block. It landed outside its bundle and paid its fee. GBX stops for the run
+    pub(super) fn gbx_failed(&mut self, att: &Att, fee: u64, res: &str, slot: u64) {
+        let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
+        c.failed += 1;
+        let n = c.failed;
+        self.gbx_caps_save();
+        self.rec(serde_json::json!({"ev": "gbx_failed", "w": att.w, "n": att.n, "mint": b58(&att.mint), "sig": bs58::encode(&att.sig).into_string(), "slot": slot, "lane": att.path, "res": res, "tx_fee": fee, "failed": n, "t": arbx::feeds::clock::now_ns()}));
+        self.gbx_back("failed_on_chain", format!("{} landed FAILED in slot {slot} ({res}) and paid {:.6} SOL: a bundle's transaction outside its bundle", bs58::encode(&att.sig).into_string(), fee as f64 / 1e9), true);
+    }
+    /// A COPY'S END (`resolve` hands every copy here): its window's count, so the window can close; never the lanes' / clients' tables. A copy
+    /// that never showed in a block was dropped with its bundle (what a copy normally ends as): GBX's own count, not an unseen try
+    pub(super) fn gbx_resolved(&mut self, att: &Att, res: &str) {
+        if let Some(w) = self.wins.get_mut(&att.w) { w.resolved += 1; }
+        if res == "unseen" { self.bh90.gbx.dropped += 1; } else { *self.st.landed.entry(res.to_string()).or_default() += 1; }
+    }
+    /// a fill's record gets its GBX part
+    pub(super) fn gbx_rec(&mut self, v: &mut serde_json::Value) {
+        if self.bh90.gbx.fills.is_empty() || v["ev"] != "presend_live_fill" { return; }
+        let Some(sig) = v["sig"].as_str().and_then(|s| bs58::decode(s).into_vec().ok()).and_then(|b| <[u8; 64]>::try_from(b).ok()) else { return };
+        if let Some(j) = self.bh90.gbx.fills.get(&sig) { v["gbx"] = j.clone(); }
+    }
+
+    // ---- the probe ----
+    /// build the probe's transactions (they can only fail), count them in the caps file, hand them to a task: the wallet's balance read,
+    /// the login, one bundle each for the next connected slot of the lane's region, PROBE_WATCH of waiting, then the chain is asked for every
+    /// signature and the balance is read again
+    fn gbx_probe_start(&mut self, k: &Keys) {
+        let built = (|| -> std::result::Result<Vec<(Vec<u8>, [u8; 64])>, &'static str> {
+            let guard = self.bh90.gbx.probe.guard.or_else(|| SLOT_GUARD.get().map(|g| g.0)).ok_or("no slot guard")?;
+            let bh = (*BLOCKHASH_CACHE.lock().unwrap()).map(|(h, _, _)| h).ok_or("no blockhash")?;
+            let base = self.bh90.gbx.caps.as_ref().map_or(0, |c| c.probes) as u32;
+            let mut txs = Vec::new();
+            for i in 0..k.probe_n {
+                let ixs = gbx::probe_ixs(guard_ix_enc(guard, 1), base + i);
+                // (the shape is checked on the finished list: a list that is more than a probe is never signed)
+                if !gbx::probe_ok(&ixs) { return Err("its instruction list is not a probe's"); }
+                let m = build::compile_v0(self.user, &ixs, bh, &[], &[]).map_err(|_| "it does not compile")?;
+                let raw = build::sign(&m, &self.key);
+                let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
+                txs.push((raw, sig));
+            }
+            Ok(txs)
+        })();
+        let h = self.bh90.gbx.rt.clone().or_else(|| tokio::runtime::Handle::try_current().ok());
+        let (txs, h) = match (built, h) {
+            (Ok(t), Some(h)) => (t, h),
+            (b, _) => {
+                self.line(format!("  {NAME} PROBE not started ({}): nothing was sent; {NAME} is back at LOG, held", b.err().unwrap_or("no runtime")));
+                self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true;
+                return;
+            }
+        };
+        if let Some(c) = self.bh90.gbx.caps.as_mut() { c.probes += k.probe_n as u64; }
+        if !self.gbx_caps_save() { self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true; return; }
+        let p = &mut self.bh90.gbx.probe;
+        (p.on, p.sigs, p.n, p.ok, p.at, p.runs) = (true, txs.iter().map(|t| (t.1, 0)).collect(), k.probe_n, 0, Some(Instant::now()), p.runs + 1);
+        let (watch, reader) = (p.watch.unwrap_or(PROBE_WATCH), p.reader.clone());
+        let lane = &self.sh.f47.gbx.lanes()[0];
+        let (cl, name, sh, tx, rpc, user) = (lane.gbx.clone(), lane.name.clone(), self.sh.clone(), self.sh.f47.gbx.ev_tx.clone(), self.rpc.clone(), self.user);
+        let go = self.sh.f47.gbx.probe_go.clone();
+        go.store(true, Ordering::Release);
+        self.line(format!("  {NAME} PROBE: {} bundle(s) of one transaction that can only fail (compute budget + a slot deadline long past: no buy, no transfer), through {name}; 10,000 lamports each if one ever landed", k.probe_n));
+        h.spawn(async move {
+            let now = || arbx::feeds::clock::now_ns();
+            let sigs: Vec<[u8; 64]> = txs.iter().map(|t| t.1).collect();
+            let chain = |s: Vec<[u8; 64]>, end: bool| { let (reader, rpc) = (reader.clone(), rpc.clone()); async move { match reader { Some(r) => r(&s, end), None => probe_chain(&rpc, &user, &s).await } } };
+            let bal0 = chain(Vec::new(), false).await.0;
+            let t = Instant::now();
+            let login = if go.load(Ordering::Acquire) { cl.login(false).await.map_err(|e| arbx::rpc::scrub(&format!("{e:#}")).chars().take(300).collect::<String>()) } else { Err("stopped".into()) };
+            let _ = tx.send(serde_json::json!({"ev": "gbx_probe_login", "ok": login.is_ok(), "how": login.as_ref().ok(), "err": login.as_ref().err(), "ms": (t.elapsed().as_secs_f64() * 1e6).round() / 1e3,
+                "token_left_s": cl.token_left_s(unix_ms()), "lane": name, "key": cl.pubkey(), "host": cl.host, "balance_before": bal0, "t": now()}));
+            let mut accepted = 0u32;
+            for (i, (raw, sig)) in txs.into_iter().enumerate() {
+                let s58 = bs58::encode(&sig).into_string();
+                let no = |code: &str| serde_json::json!({"ev": "gbx_probe", "i": i, "sig": s58, "ok": false, "code": code, "t": now()});
+                if login.is_err() { let _ = tx.send(no("no_login")); continue; }
+                // the next connected slot (this lane's region first), sent when it is 2 or 3 slots away; at most 45 s of waiting
+                let (t0, region, mut target) = (Instant::now(), cl.region(), None);
+                while t0.elapsed() < Duration::from_secs(45) && go.load(Ordering::Acquire) && !sh.stop.load(Ordering::Relaxed) {
+                    let cur = sh.cur_slot();
+                    if let Some(b) = sh.f47.gbx.book.get() { if let Some((s, v, r)) = b.next(cur + 2, Some(&region)).or_else(|| b.next(cur + 2, None)) { if s <= cur + 3 { target = Some((s, v.to_string(), r.to_string(), cur)); break; } } }
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                if !go.load(Ordering::Acquire) { let _ = tx.send(no("stopped")); continue; }
+                let Some((slot, val, reg, cur)) = target else { let _ = tx.send(no("no_connected_slot")); continue };
+                let t1 = Instant::now();
+                let r = cl.send(gbx::request(&raw, slot, &[])).await;
+                let mut j = serde_json::json!({"ev": "gbx_probe", "i": i, "sig": s58, "slot": slot, "sent_in_slot": cur, "leader": val.chars().take(8).collect::<String>(), "region": reg, "lane": name, "bytes": raw.len(),
+                    "ms": (t1.elapsed().as_secs_f64() * 1e6).round() / 1e3, "t": now()});
+                match r { Ok(u) => { accepted += 1; j["ok"] = true.into(); j["uuid"] = u.into(); }
+                    // (no answer in time: the bundle may have arrived all the same: the chain is asked for it too)
+                    Err(e) => { j["ok"] = false.into(); j["code"] = e.code().into(); j["err"] = e.to_string().chars().take(300).collect::<String>().into(); } }
+                let _ = tx.send(j);
+            }
+            // every bundle is out (or was not sent): wait past the life of the transactions' blockhash, then ASK THE CHAIN
+            let t2 = Instant::now();
+            if login.is_ok() { tokio::time::sleep(watch).await; }
+            let (bal1, st) = chain(sigs.clone(), true).await;
+            let _ = tx.send(serde_json::json!({"ev": "gbx_probe_chain", "accepted": accepted, "watched_s": t2.elapsed().as_secs(), "balance_before": bal0, "balance_after": bal1, "read_ok": st.is_some(),
+                "status": st.map(|v| v.iter().zip(&sigs).map(|(x, s)| serde_json::json!({"sig": bs58::encode(s).into_string(), "slot": x.map(|x| x.0), "succeeded": x.map(|x| x.1)})).collect::<Vec<_>>()), "t": now()}));
+        });
+    }
+    /// a transaction of our wallet on the FEED while a probe is watched: is it a probe's? (The feed shows a probe only if it carries every
+    /// transaction of the wallet; the probe's own answer is the chain read at its end)
+    pub(super) fn gbx_probe_seen(&mut self, a: &arbx::feeds::Arrival) {
+        let Some(x) = self.bh90.gbx.probe.sigs.iter_mut().find(|x| x.0 == a.tx.sig) else { return };
+        if x.1 != 0 { return; }
+        x.1 = a.slot.max(1);
+        let fee = a.exec.as_ref().map(|e| e.fee);
+        self.rec(serde_json::json!({"ev": "gbx_probe_seen", "sig": bs58::encode(&a.tx.sig).into_string(), "slot": a.slot, "executed": a.executed, "tx_fee": fee, "t": arbx::feeds::clock::now_ns()}));
+        self.line(format!("  {NAME} PROBE SEEN IN A BLOCK (slot {}, {}): a bundle whose transaction fails was NOT dropped", a.slot, if a.executed == Some(true) { "it SUCCEEDED" } else { "failed, its fee is paid" }));
+    }
+    /// THE PROBE'S END: what the chain says about every probe signature, the balance before and after -> the result; back to log, held
+    fn gbx_probe_end(&mut self, j: &serde_json::Value) {
+        let p = &self.bh90.gbx.probe;
+        if !p.on { return; }
+        let (n, accepted) = (p.n, j["accepted"].as_u64().unwrap_or(0) as u32);
+        let on_chain: Vec<(String, u64)> = j["status"].as_array().map(|a| a.iter().filter(|x| x["slot"].is_u64()).map(|x| (x["sig"].as_str().unwrap_or("").to_string(), x["slot"].as_u64().unwrap_or(0))).collect()).unwrap_or_default();
+        let feed = p.sigs.iter().filter(|x| x.1 != 0).count();
+        let read = j["read_ok"] == true;
+        let verdict = if !on_chain.is_empty() || feed > 0 { "LANDED" } else if accepted == 0 { "not_sent" } else if !read { "unconfirmed" } else if accepted == n { "pass" } else { "partly_sent" };
+        let (b0, b1) = (j["balance_before"].as_u64(), j["balance_after"].as_u64());
+        let secs = p.at.map_or(0, |t| t.elapsed().as_secs());
+        self.rec(serde_json::json!({"ev": "gbx_probe_result", "verdict": verdict, "n": n, "accepted": accepted, "on_chain": on_chain.len(), "seen_by_feed": feed, "chain_read": read, "status": j["status"], "watched_s": j["watched_s"],
+            "balance_before": b0, "balance_after": b1, "balance_delta": b0.zip(b1).map(|(a, b)| b as i64 - a as i64), "took_s": secs, "t": arbx::feeds::clock::now_ns()}));
+        let sol = |x: Option<u64>| x.map_or("not read".to_string(), |x| format!("{:.9}", x as f64 / 1e9));
+        self.line(format!("  {NAME} PROBE RESULT: {verdict} | {accepted} of {n} bundle(s) accepted | the chain {} | wallet balance {} -> {} SOL (other trades of the run move it too) | {NAME} is back at LOG, held",
+            if !read { "could NOT be asked: look the signatures up by hand".to_string() } else if on_chain.is_empty() { format!("knows none of the {n} signature(s) after {} s", j["watched_s"]) } else { format!("HAS {} of them: {}", on_chain.len(), on_chain.iter().map(|x| format!("{} in slot {}", x.0, x.1)).collect::<Vec<_>>().join(", ")) },
+            sol(b0), sol(b1)));
+        if verdict == "LANDED" {
+            self.alert(arbx::alerts::Level::Critical, "dip_gbx", "probe_landed", "🛑", "GBX probe: a failing bundle LANDED in a block", arbx::alerts::format::Body::new().kv("on chain", on_chain.len().to_string()).kv("seen by the feed", feed.to_string()));
+        }
+        self.bh90.gbx.probe.on = false;
+        self.sh.f47.gbx.probe_go.store(false, Ordering::Release);
+        // (the key may have left "probe" meanwhile: then the mode it chose stays)
+        if self.bh90.gbx.eff == Mode::Probe { self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true; self.sh.f47.gbx.mode.store(1, Ordering::Release); }
+    }
+    /// each pass of the main loop while the part has a control file or is used: the keys, the helpers' notes, the probe, the status
     pub(super) fn gbx_tick(&mut self) {
         self.gbx_ctl_check(false);
         if !self.bh90.gbx.used { return; }
         while let Ok(j) = self.sh.f47.gbx.ev_rx.try_recv() {
+            let ok = j["ok"] == true;
             if j["ev"] == "gbx_leaders" {
-                let ok = j["ok"] == true;
                 let first = self.bh90.gbx.reads == (0, 0) || (ok && self.bh90.gbx.last_err.is_some());
                 if ok { self.bh90.gbx.reads.0 += 1; } else { self.bh90.gbx.reads.1 += 1; }
                 let err = j["err"].as_str().map(str::to_string);
@@ -395,12 +737,26 @@ impl PsLive {
                 if ok && first { self.line(format!("  {NAME} connected list: {} validators, {} slots ({}) from {}", j["validators"], j["slots"], j["ahead"], j["lane"].as_str().unwrap_or(""))); }
                 if !ok && self.bh90.gbx.last_err.is_none() { self.line(format!("  {NAME} connected list NOT read ({}): the old list stays and grows old", err.clone().unwrap_or_default())); }
                 self.bh90.gbx.last_err = err;
+            } else if j["ev"] == "gbx_answer" {
+                if ok { self.bh90.gbx.answers.0 += 1; } else { self.bh90.gbx.answers.1 += 1; }
+                if let Some(c) = self.bh90.gbx.caps.as_mut() { c.sent += 1; }
+            } else if j["ev"] == "gbx_probe_login" {
+                self.line(format!("  {NAME} PROBE login at {}: {} | wallet balance before: {}", j["host"].as_str().unwrap_or(""), if ok { format!("OK ({}, the token lives {} s)", j["how"].as_str().unwrap_or(""), j["token_left_s"]) } else { format!("REFUSED: {}", j["err"].as_str().unwrap_or("")) },
+                    j["balance_before"].as_u64().map_or("not read".to_string(), |b| format!("{:.9} SOL", b as f64 / 1e9))));
+            } else if j["ev"] == "gbx_probe_chain" {
+                self.gbx_probe_end(&j);
+            } else if j["ev"] == "gbx_probe" {
+                if ok { self.bh90.gbx.probe.ok += 1; }
+                self.line(format!("  {NAME} PROBE {} of {}: {}", j["i"].as_u64().unwrap_or(0) + 1, self.bh90.gbx.probe.n, if ok { format!("accepted for slot {} (sent in slot {}), bundle id {}, {} ms: now watching for its signature", j["slot"], j["sent_in_slot"], j["uuid"].as_str().unwrap_or(""), j["ms"]) }
+                    else { format!("NOT sent or not accepted ({}): {}", j["code"].as_str().unwrap_or(""), j["err"].as_str().unwrap_or("")) }));
             }
             self.rec(j);
         }
         if self.bh90.gbx.status_at.is_some_and(|t| t.elapsed() < STATUS_EVERY) { return; }
-        if self.bh90.gbx.eff.0 == M3::Off && self.bh90.gbx.status_at.is_some() { return; }
+        if self.bh90.gbx.eff == Mode::Off && self.bh90.gbx.status_at.is_some() { return; }
         self.bh90.gbx.status_at = Some(Instant::now());
+        // (the bundles sent since the last minute go into the caps file with the status)
+        if self.bh90.gbx.caps.is_some() { self.gbx_caps_save(); }
         let (j, l) = self.gbx_status();
         self.rec(j);
         self.line(l);
@@ -412,16 +768,20 @@ impl PsLive {
         let age = book.as_ref().filter(|b| b.fetched_ms > 0).map(|b| (now - b.fetched_ms) / 1_000);
         let fresh = book.as_ref().is_some_and(|b| b.fresh(now, g.max_age_ms.load(Ordering::Relaxed) as i64));
         let lanes: Vec<serde_json::Value> = g.lanes().iter().map(|l| serde_json::json!({"lane": l.name, "region": l.gbx.region(), "key": l.gbx.pubkey().chars().take(8).collect::<String>(), "per_sec": l.gbx.limiter.per_sec(),
-            "token_left_s": l.gbx.token_left_s(now), "may_call": l.gbx.may_call(), "calls": l.gbx.stats_json()})).collect();
+            "token_left_s": l.gbx.token_left_s(now), "may_call": l.gbx.may_call(), "local": l.gbx.local, "calls": l.gbx.stats_json()})).collect();
         let (built, sent, seen) = (g.built.load(Ordering::Relaxed), g.sent.load(Ordering::Relaxed), g.seen.load(Ordering::Relaxed));
-        let j = serde_json::json!({"ev": "gbx_status", "mode": x.eff.0.s(), "asked": x.k.mode.s(), "released": released(), "lanes": lanes,
+        let c = x.caps.clone();
+        let j = serde_json::json!({"ev": "gbx_status", "mode": x.eff.s(), "asked": x.k.mode.s(), "held": x.held, "why": x.said, "released": gbx::RELEASED, "lanes": lanes,
             "list": {"age_s": age, "fresh": fresh, "validators": book.as_ref().map(|b| b.validators.len()), "slots": book.as_ref().map(|b| b.n_slots()), "reads_ok": x.reads.0, "reads_failed": x.reads.1, "last_err": x.last_err},
-            "coin_slots": seen, "built": built, "sent": sent, "fee_asked": g.fee_sum.load(Ordering::Relaxed), "not_made": g.skips_json(),
-            "keys": {K_FEE: x.k.fee, K_CAP: x.k.cap, K_TRIES: x.k.tries, K_AGE: x.k.age_s, K_REFRESH: x.k.refresh_s, K_CROSS: if x.k.cross { "on" } else { "off" }}, "ctl_changes": x.ctl_changes, "ctl_errors": x.ctl_errors,
+            "coin_slots": seen, "built": built, "sent": sent, "answered": [x.answers.0, x.answers.1], "dropped": x.dropped, "fee_asked": g.fee_sum.load(Ordering::Relaxed), "not_made": g.skips_json(),
+            "caps": c.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "start": c.starts})), "limits": {K_MAXF: x.k.max_fills, K_RUNCAP: x.k.run_cap},
+            "keys": {K_FEE: x.k.fee, K_CAP: x.k.cap, K_TRIES: x.k.tries, K_AGE: x.k.age_s, K_REFRESH: x.k.refresh_s, K_CROSS: if x.k.cross { "on" } else { "off" }, K_PROBEN: x.k.probe_n}, "ctl_changes": x.ctl_changes, "ctl_errors": x.ctl_errors,
             "t": arbx::feeds::clock::now_ns()});
-        let l = format!("GBX status: {}{} | {} lane(s) | list {} | connected coin-slots with a try {seen}, GBX tries built {built}, sent {sent} | not made: {}",
-            x.eff.0.s().to_uppercase(), if x.refused_live { " (live REFUSED by this build)" } else { "" }, lanes.len(),
+        let l = format!("GBX status: {}{} | {} lane(s) | list {} | connected coin-slots with a try {seen}, copies built {built}, sent {sent} (accepted {}, not {}), dropped {}{} | not made: {}",
+            x.eff.s().to_uppercase(), if x.held && x.k.mode != x.eff { format!(" (\"{}\" HELD{})", x.k.mode.s(), x.said.as_ref().map_or(String::new(), |w| format!(": {w}"))) } else { String::new() }, lanes.len(),
             match age { Some(a) => format!("{} validators, {a} s old{}", book.as_ref().map_or(0, |b| b.validators.len()), if fresh { "" } else { " (TOO OLD: no GBX try)" }), None => "none yet".into() },
+            x.answers.0, x.answers.1, x.dropped,
+            c.as_ref().map_or(String::new(), |c| format!(" | this run: {} of {} fills, {:.6} of {:.6} SOL of priority fees{}", c.fills, x.k.max_fills, c.fees as f64 / 1e9, x.k.run_cap as f64 / 1e9, if c.failed > 0 { format!(", {} FAILED ON CHAIN", c.failed) } else { String::new() })),
             { let s = g.skips_json(); if s.as_object().is_some_and(|o| o.is_empty()) { "nothing".to_string() } else { s.to_string() } });
         (j, l)
     }
@@ -430,3 +790,6 @@ impl PsLive {
 #[cfg(test)]
 #[path = "dip105_gbx_tests.rs"]
 mod dip105_gbx_tests;
+#[cfg(test)]
+#[path = "dip107_gbxlive_tests.rs"]
+mod dip107_gbxlive_tests;

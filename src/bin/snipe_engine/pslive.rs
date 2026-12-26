@@ -2749,8 +2749,14 @@ fn warn_once(out: &crossbeam_channel::Sender<Out>, seen: &mut FxHashMap<String, 
     if *n == 1 || *n % 1000 == 0 { let _ = out.send(Out::Line(format!("  PRESEND LIVE attempt refused before sending ({k}, #{n}): {}", redact(e).chars().take(200).collect::<String>()))); }
 }
 
+/// dip107 tests: what `send_one` was handed (lane, the signed bytes)
+#[cfg(test)]
+pub static SEND_TAP: Mutex<Option<Vec<(String, Vec<u8>)>>> = Mutex::new(None);
 /// write one attempt: the path's own fast connection (one syscall, this thread), else the path's async send on the runtime
 fn send_one(r: &RouteP, raw: &[u8], tag: u64, handle: &tokio::runtime::Handle, body: &mut Vec<u8>, req: &mut Vec<u8>) -> &'static str {
+    // dip107 tests: every transaction handed to a normal lane (None: not kept)
+    #[cfg(test)]
+    if let Some(v) = SEND_TAP.lock().unwrap().as_mut() { v.push((r.path.name.clone(), raw.to_vec())); }
     if let Some((conn, json)) = &r.fast {
         if *json { arbx::fast::json_send_body(raw, body); conn.frame(&body[..], req); } else { conn.frame(raw, req); }
         if conn.write_req(req, tag).is_ok() { return "written"; }
@@ -3895,6 +3901,8 @@ impl PsLive {
         if self.sl1.tap.is_some() { self.sl1_rec(&mut v); }
         // dip94 (one branch without its keys): a fill / exit of a window the SEND PLAN's part knows says how its filling try was sent ("sp1")
         if self.bh90.sp1.used { self.sp1_rec(&mut v); }
+        // dip107 (one branch without its keys): a fill through a GBX copy says so ("gbx": lane, fee, the run's counts)
+        if self.bh90.gbx.used { self.gbx_rec(&mut v); }
         // dip98 (one branch without its keys): a T2 / RA fill / exit says its try's flags and size; the fill's trades are followed from here
         if self.bh90.fs98.used { self.fs98_rec(&mut v); }
         // dip104 (one branch without its keys): a landed try / a fill / a result of T2, RE-ARM or BOTH says the cell and size the on-chain table would have had
@@ -3946,8 +3954,11 @@ impl PsLive {
             // dip55: an MH1 try goes to MH1's own counts (the T2 per-path / per-client tables never see it)
             // dip57: a BT try to BT's own counts
             if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else if self.pf1_w(a.w) { self.pf1_att(&a); } else {
+            // dip107: a GBX copy is not in the lanes' and clients' tables (a dropped bundle is its normal end: GBX's own counts)
+            if a.wst != ps105_gbx::WST {
             cnt_add(&mut self.st.per_path, &a.path, 0);
             cnt_add(&mut self.st.per_client, &a.client, 0);
+            }
             }
             // dip37: the fee A/B's count (nothing with it off)
             if let (Some(fs), Some(f)) = (self.fab.as_mut(), a.fa.as_ref()) { fs.cell(f).att += 1; }
@@ -4061,6 +4072,8 @@ impl PsLive {
             self.drain_atts();
             self.setup_seen63(&a.tx.sig, a.slot, a.exec.as_ref().map_or(0, |x| x.index), a.t_rx);
         }
+        // dip107: while a GBX probe is watched, any transaction of our wallet in a block is looked at (one branch otherwise)
+        if self.bh90.gbx.probe.on && a.executed.is_some() && a.tx.keys.first() == Some(&self.user) { self.gbx_probe_seen(a); }
         if a.executed != Some(false) || a.tx.keys.first() != Some(&self.user) { return; }
         self.drain_atts();
         // dip62: a WF1 lane probe try's landing (its own book; nothing without the probe flags)
@@ -4098,6 +4111,9 @@ impl PsLive {
         let res = if of.is_some() { if wf || l1 { arbx::wf1_live::classify(&err, &att.roles).to_string() } else { pl::classify(&err, &att.roles) } } else { "failed_unknown".to_string() };
         // dip63: a lean try's result by its own instruction indices (every other try: unchanged)
         let res = if of.is_some() { Self::res63(&att, &err, res) } else { res };
+        // dip107 THE ALARM: a GBX copy seen FAILED in a block landed outside its bundle and paid its dear fee: GBX stops for the run (the fee
+        // itself is booked below as any failed try's)
+        if att.wst == ps105_gbx::WST { self.gbx_failed(&att, fee, &res, a.slot); }
         if wf {
             self.resolve(&att, &res);
             self.lands.push(Land { att, res, err, fee, slot: a.slot, idx, t_rx: a.t_rx, at: Instant::now() });
@@ -4205,6 +4221,8 @@ impl PsLive {
     pub fn fee_paused(&self) -> bool { self.fee_paused && self.sh.pause_fee.load(Ordering::SeqCst) }
 
     fn resolve(&mut self, att: &Att, res: &str) {
+        // dip107: a GBX copy: its window's count (the window can close) and GBX's own counts; never an unseen try of its window, lane or client
+        if att.wst == ps105_gbx::WST { return self.gbx_resolved(att, res); }
         if let Some(w) = self.wins.get_mut(&att.w) { w.resolved += 1; if res == "unseen" { w.unseen += 1; } }
         // dip55: an MH1 try's result goes to MH1's own counts
         if self.mh1_w(att.w) { return self.mh1_resolved(att, res); }
@@ -5074,6 +5092,8 @@ impl PsLive {
         *done = true;
         self.fills99.insert(t.sig);
         let att = att.clone();
+        // dip107: the fill came through a GBX copy: the run's GBX caps and its part of the record (everything else below is any fill's)
+        if first && att.wst == ps105_gbx::WST { self.gbx_fill(&att, fee, t.s); }
         if first { self.resolve(&att, "ok"); }
         self.lands.push(Land { att: att.clone(), res: "ok".into(), err: String::new(), fee, slot: t.s, idx: Some(t.i as u64), t_rx: t.t_rx, at: Instant::now() });
         // dip55: an MH1 fill counts in MH1's own totals (never toward --presend-live-max-fills / the run's fill fees and tips)
@@ -6091,6 +6111,9 @@ impl PsLive {
             *done = true;
             let att = att.clone();
             self.resolve(&att, "unseen");
+            // dip107: a GBX copy that never shows in a block is a dropped bundle (what it normally ends as): counted by GBX (resolve), never a
+            // fee booked for it, and no landing record (its records are gbx_request / gbx_answer)
+            if att.wst == ps105_gbx::WST { continue; }
             // dip43 A8 (--presend-live-acct on): its fee booked as a failed try's (the run's own records keep fee 0)
             self.acct_unseen43(&att);
             self.lands.push(Land { att, res: "unseen".into(), err: String::new(), fee: 0, slot: 0, idx: None, t_rx: 0, at: now });

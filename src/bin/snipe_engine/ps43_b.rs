@@ -234,6 +234,9 @@ pub fn pick_route(n: usize, ri0: usize, reroute: bool, mut take: impl FnMut(usiz
 
 /// B1 --presend-live-single-token on: `send_one` whose async send does not take a second rate token (the sender's fast_budget took it)
 pub(super) fn send_one_prepaid(r: &RouteP, raw: &[u8], tag: u64, handle: &tokio::runtime::Handle, body: &mut Vec<u8>, req: &mut Vec<u8>) -> &'static str {
+    // dip107 tests: every transaction handed to a normal lane (None: not kept)
+    #[cfg(test)]
+    if let Some(v) = super::SEND_TAP.lock().unwrap().as_mut() { v.push((r.path.name.clone(), raw.to_vec())); }
     if let Some((conn, json)) = &r.fast {
         if *json { arbx::fast::json_send_body(raw, body); conn.frame(&body[..], req); } else { conn.frame(raw, req); }
         if conn.write_req(req, tag).is_ok() { return "written"; }
