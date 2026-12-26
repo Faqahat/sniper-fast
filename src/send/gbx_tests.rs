@@ -332,6 +332,28 @@ async fn dip107_a_broken_connection_sends_no_bundle_after_its_slot() {
     acc.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip107_the_slot_is_looked_at_where_the_connection_takes_the_bundle() {
+    // the bundle's slot ends between the call and the moment the connection takes the bundle's message to write it (here: at the very
+    // next look at the slot after the call's own): the message is HELD BACK. The endpoint gets no bundle, the call counts as late
+    let m = mock::start(handler(600, Default::default(), |_| uuid("u"))).await;
+    let g = Gbx::new("gbx-test", &m.url, key(26), 50, None).unwrap();
+    g.login(false).await.unwrap();
+    assert!(g.send(request(&[7u8; 300], 1_000, &[[3; 32]]), || 1_000).await.is_ok(), "a first bundle: the connection stands");
+    let n0 = m.calls(SEND_BUNDLE).len();
+    let looks = Arc::new(AtomicU32::new(0));
+    let l2 = looks.clone();
+    let r = g.send(request(&[8u8; 300], 1_000, &[[3; 32]]), move || if l2.fetch_add(1, Relaxed) == 0 { 1_000 } else { 1_001 }).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(r.map_err(|e| e.code().to_string()), Err("slot_passed".to_string()));
+    // (the call itself may have reached the endpoint, with nothing in it: that is no bundle)
+    let with_a_bundle = m.calls(SEND_BUNDLE)[n0..].iter().filter(|s| !s.body.is_empty()).count();
+    assert_eq!((with_a_bundle, g.stats.late.load(Relaxed), g.stats.sent.load(Relaxed), looks.load(Relaxed) >= 2), (0, 1, 1, true), "a bundle whose slot was over was written");
+    // and the lane works on: the next bundle, in its slot, goes out
+    assert!(g.send(request(&[9u8; 300], 1_001, &[[3; 32]]), || 1_001).await.is_ok());
+    assert_eq!(m.calls(SEND_BUNDLE)[n0..].iter().filter(|s| !s.body.is_empty()).count(), 1);
+}
+
 #[test]
 fn dip107_the_auth_key_file() {
     // REVIEW (point 10): a path under sniper-keys is refused unread; no error ever carries what the file holds

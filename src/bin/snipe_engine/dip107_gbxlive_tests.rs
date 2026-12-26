@@ -1143,9 +1143,11 @@ async fn dip107_gbx_a_gap_of_the_feed_asks_the_chain() {
     // answered for them. Said aloud
     exec_at(&mut p, s0 + 2_000);
     let t0 = Instant::now();
-    while p.bh90.gbx.asks.1 == 0 { p.tick(s0 + 2_000, None); assert!(t0.elapsed() < Duration::from_secs(4)); std::thread::sleep(Duration::from_millis(2)); }
+    // (three reads that fail, one after the other: a read that fails is never taken for "the chain does not know it")
+    while p.bh90.gbx.asks.1 < 3 && !p.bh90.gbx.copies.is_empty() { p.bh90.gbx.ask_next = None; p.tick(s0 + 2_000, None); assert!(t0.elapsed() < Duration::from_secs(6)); std::thread::sleep(Duration::from_millis(2)); }
+    for _ in 0..3 { p.tick(s0 + 2_000, None); }
     let (r, l) = out(&orx);
-    assert_eq!((open(&p), room(&p), p.bh90.gbx.copies.len(), mode(&p)), ((2, 2, 4_400_000), false, 2, 2), "{l:?}");
+    assert_eq!((open(&p), room(&p), p.bh90.gbx.copies.len(), mode(&p)), ((2, 2, 4_400_000), false, 2, 2), "after reads that failed: {l:?}");
     assert!(l.iter().any(|x| x.contains("the chain could NOT be asked") && x.contains("their fees stay held")) && r.iter().any(|x| x["ev"] == "gbx_gap") && r.iter().any(|x| x["ev"] == "gbx_chain" && x["read_ok"] == false), "{l:?}");
     // ---- THE CHAIN ANSWERS: one of the two landed FAILED in the gap (the feed never showed it and does not replay), the other it does
     // not know. The alarm; the failed one's fee in the run's books and against the cap; the other one's fee given back
@@ -1190,6 +1192,14 @@ async fn dip107_gbx_a_gap_of_the_feed_asks_the_chain() {
     exec_at2(&mut p, s1 + 6_000, s1);
     for s in s1..s1 + 10 { p.tick(s, None); }
     assert_eq!((p.bh90.gbx.exec, open(&p), p.bh90.gbx.copies.len(), p.gbx_unlanded(&sig(0x73))), (s1 - 1, (1, 1, 2_200_000), 1, true));
+    // ---- THE WATCHDOG calls the executed feed blind, and later back: each is a gap for the book: the chain is asked for the copy
+    let g0 = p.bh90.gbx.gaps;
+    p.stall43(true, 5);
+    assert!(p.bh90.gbx.gaps == g0 + 1 && p.bh90.gbx.copies[&sig(0x73)].ask > 0);
+    settle(&mut p);
+    p.stall43(false, 6);
+    assert!(p.bh90.gbx.gaps == g0 + 2 && p.bh90.gbx.copies[&sig(0x73)].ask > 0);
+    settle(&mut p);
     // ---- BOTH SLOT CLOCKS WRONG (in the real engine the engine's clock is the newest slot of any arrival: the same wrong slot moves
     // both, for good). What is left is the book's floor in real time (here 5 ms a slot: 1.5 s for the 300 slots): nothing leaves the
     // book and no fee is given back before it, whatever the slot clocks and the chain say
