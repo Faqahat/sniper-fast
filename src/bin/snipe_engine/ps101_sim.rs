@@ -6,6 +6,8 @@
 //   A TRY CAN LAND     one built at least LEAD_MS before the moment (measured on r145 / r146: 160 .. 200 ms into slot S = S + 1 in 87 %)
 //   IT BUYS            in its slot, once the named holder's balance is <= B and our fixed number of tokens is there: `place` txs behind the tx that made
 //                      both true (the paper's place 40), if it still is there then
+//   A SLOT LATE (dip108)  --sl1-replay-late PCT (0, the default: never): in PCT % of the coin-slots whose tries are good for a slot longer ("sl1_deadline_slots": 1) and
+//                      that did not buy, the last try lands in the slot after (r148: 24.8 % of all tries did), by the same rule
 //   THE COIN AFTERWARDS (dip103) goes on from our buy: the tape's later trades of it are worked out again on the curve with our trades in it (a buy brings
 //                      the same SOL, a sale the same tokens), so its stream adds up for every arm; before, the coin was broken for them after our buy
 //   THE SELL           `place` txs behind the engine's order, on that curve, 1.25 % fee; the feed shows it; the round trip's fixed cost as the paper's
@@ -21,12 +23,14 @@ pub const CLOSE_SLOTS: u64 = 11;
 type Oq = crossbeam_channel::Receiver<Out>;
 #[derive(Clone)]
 struct Cs { w: u64, spend: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
-    tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str> }
+    tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str>, /// dip108: slots its tries are good for beyond their own; the slot it is worked out in
+    dl: u64, at: u64 }
 struct Pos { w: u64, spend: u64, tok: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
 #[derive(Default)]
 pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, close: Vec<(u64, Pk)>, /// the coins we traded: their curve with our trades in it
     own: FxHashMap<Pk, (u64, u64)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, /// the clock (unix ns) of a slot; 0: made up
-    pub epoch: (u64, u64), pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
+    pub epoch: (u64, u64), /// dip108: PCT, the coin-slots given a late try, the buys of it
+    pub late: (u64, u64, u64), pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64 }
 
 fn pk(v: &serde_json::Value) -> Pk { v.as_str().and_then(pk_b58).unwrap_or_default() }
 impl Sim {
@@ -37,7 +41,7 @@ impl Sim {
             Out::Rec(v) => {
                 *n += 1;
                 match v["ev"].as_str() {
-                    Some("sl1_slot") => self.cs.push(Cs { w: v["w"].as_u64().unwrap_or(0), spend: (v["size"].as_f64().unwrap_or(0.25) * 1e9).round() as u64, mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None }),
+                    Some("sl1_slot") => self.cs.push(Cs { w: v["w"].as_u64().unwrap_or(0), spend: (v["size"].as_f64().unwrap_or(0.25) * 1e9).round() as u64, mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None, dl: v["dl"].as_u64().unwrap_or(0), at: v["slot"].as_u64().unwrap_or(0) }),
                     Some("presend_attempt") => {
                         *self.n_tries.entry(v["kind"].as_str().unwrap_or("t2").to_string()).or_default() += 1;
                         if v["kind"] == "sl1" { if let Some(c) = self.cs.iter_mut().find(|c| Some(c.w) == v["w"].as_u64() && Some(c.slot) == v["sl1"]["for"].as_u64()) {
@@ -86,20 +90,21 @@ impl Sim {
         let now = now_ns();
         for i in 0..self.cs.len() {
             let c = self.cs[i].clone();
-            if c.over.is_some() || c.slot != s { continue; }
+            if c.over.is_some() || c.at != s { continue; }
             let Some(i0) = c.open else { continue };
             if i0.saturating_add(self.place) > idx { continue; }
-            let Some((_, sig)) = c.tries.iter().find(|t| t.0 + LEAD_MS * 1_000_000 <= now).copied() else { self.cs[i].over = Some("no try in time"); continue };
+            let Some((_, sig)) = (if s > c.slot { c.tries.last() } else { c.tries.iter().find(|t| t.0 + LEAD_MS * 1_000_000 <= now) }).copied() else { self.cs[i].over = Some("no try in time"); continue };
             if !self.can(&c, bal) { self.cs[i].over = Some("price back at our place"); continue; }
             if p.pos.values().any(|_| true) { self.cs[i].over = Some("a position is open"); continue; }
             self.cs[i].over = Some("filled");
+            if s > c.slot { self.late.2 += 1; }
             let (v, t) = self.cv[&c.mint];
             let (tok, vin) = (pl::buy_out(v, t, c.spend, 0.0125), (c.spend as f64 / 1.0125).round() as u64);
             let place = i0 + self.place;
             self.own.insert(c.mint, (v + vin, t - tok)); self.cv.insert(c.mint, (v + vin, t - tok));
             self.pos.insert(c.mint, Pos { w: c.w, spend: c.spend, tok, place, slot: s, sell_at: None, why: String::new() });
             self.seq += 1;
-            let _ = atx.send(Att { sp: None, w: c.w, n: self.seq, mint: c.mint, sig, tag: pl::PS_TAG | (0x5133 << 32) | self.seq as u64, path: "sim".into(), client: String::new(), slot: s, deadline: s, lim: 1.0, min_out: c.min_out, p_sign: 1.0, sign_pos: (s, 0, 0), t_send: now,
+            let _ = atx.send(Att { sp: None, w: c.w, n: self.seq, mint: c.mint, sig, tag: pl::PS_TAG | (0x5133 << 32) | self.seq as u64, path: "sim".into(), client: String::new(), slot: s, deadline: c.slot + c.dl, lim: 1.0, min_out: c.min_out, p_sign: 1.0, sign_pos: (s, 0, 0), t_send: now,
                 roles: pl::Roles { guard: Some(2), ata: Some(3), buy: Some(5), tip: Some(6) }, tip: 0, wst: "sim", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None });
             p.drain_atts();
             self.show(p, s, place, sig, TradeEvent { mint: c.mint, user: p.user, buy: true, sol: vin, tok, vsol: v + vin, vtok: t - tok, fbps: 95, cbps: 30 }, launch);
@@ -131,7 +136,7 @@ impl Sim {
         for t in tr.iter().filter(|t| t.vsol > 0) { self.cv.insert(t.mint, (t.vsol, t.vtok)); }
         for i in 0..self.cs.len() {
             let c = &self.cs[i];
-            if c.slot == s && c.open.is_none() && c.over.is_none() && tr.iter().any(|t| t.mint == c.mint) && self.can(c, bal) { self.cs[i].open = Some(idx); }
+            if c.at == s && c.open.is_none() && c.over.is_none() && tr.iter().any(|t| t.mint == c.mint) && self.can(c, bal) { self.cs[i].open = Some(idx); }
         }
     }
     /// the engine's orders
@@ -148,9 +153,11 @@ impl Sim {
     }
     /// the slot is over: what became of its coin-slots; the failed tries' fees
     pub fn end_slot(&mut self, p: &mut PsLive, s: u64) {
-        let (now, old): (Vec<Cs>, Vec<Cs>) = std::mem::take(&mut self.cs).into_iter().partition(|c| c.slot > s);
+        let (now, old): (Vec<Cs>, Vec<Cs>) = std::mem::take(&mut self.cs).into_iter().partition(|c| c.at > s);
         self.cs = now;
-        for c in old {
+        for mut c in old {
+            // (dip108: its last try is still on the way; open at the slot's end = open from the next one's first tx on)
+            if c.over.is_none() && c.dl > 0 && c.at == c.slot && !c.tries.is_empty() && (c.slot * 7_919 + c.mint[0] as u64) % 100 < self.late.0 { c.at += 1; c.open = c.open.map(|_| 0); self.late.1 += 1; self.cs.push(c); continue; }
             let why = c.over.unwrap_or(if c.tries.is_empty() { "no try built" } else { "not open" });
             *self.ends.entry(why).or_default() += 1;
             let failed = c.tries.len() as u64 - (why == "filled") as u64;
@@ -158,7 +165,8 @@ impl Sim {
             self.fees += failed as i64 * 10_500;
         }
     }
-    pub fn json(&self) -> serde_json::Value { serde_json::json!({"ev": "sl1_sim", "place": self.place, "lead_ms": LEAD_MS, "coin_slots": self.ends, "tries_built": self.n_tries, "fills": self.fills.len(), "open": self.pos.len(), "net": self.net as f64 / 1e9, "fees": self.fees as f64 / 1e9, "list": self.fills}) }
+    pub fn json(&self) -> serde_json::Value { let mut j = self.json0(); if self.late.0 > 0 { j["late"] = serde_json::json!({"pct": self.late.0, "coin_slots": self.late.1, "fills": self.late.2}); } j }
+    fn json0(&self) -> serde_json::Value { serde_json::json!({"ev": "sl1_sim", "place": self.place, "lead_ms": LEAD_MS, "coin_slots": self.ends, "tries_built": self.n_tries, "fills": self.fills.len(), "open": self.pos.len(), "net": self.net as f64 / 1e9, "fees": self.fees as f64 / 1e9, "list": self.fills}) }
 }
 
 /// the real sender thread, dry: one lane to nowhere, a made-up key, a made-up blockhash

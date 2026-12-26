@@ -119,6 +119,12 @@ pub struct Shot {
     /// ns: the first try leaves, one more every `gap`, `n` in all
     pub t0: u64, pub gap: u64, pub n: u32,
     pub sent: u32, pub stop: Option<&'static str>,
+    /// dip108 "sl1_deadline_slots": this many slots longer than `slot` the tries may still land (0: in `slot` at the latest)
+    pub dl: u64,
+}
+impl Shot {
+    /// the last slot a try of this coin-slot can land in: the guard's deadline
+    pub fn end(&self) -> u64 { self.slot + self.dl }
 }
 /// a live window's shots (slots follow each other: 4 are enough)
 #[derive(Debug, Default)]
@@ -168,6 +174,8 @@ impl Shots {
     }
     /// the newest coin-slot (the main loop's records)
     pub fn last(&self) -> Option<Shot> { self.r.read().unwrap_or_else(|e| e.into_inner()).0.iter().flatten().max_by_key(|s| s.slot).copied() }
+    /// dip108: the most slots a coin-slot's tries here are good for beyond their own
+    pub fn dl(&self) -> u64 { self.r.read().unwrap_or_else(|e| e.into_inner()).0.iter().flatten().map(|s| s.dl).max().unwrap_or(0) }
 }
 
 #[cfg(test)]
@@ -247,7 +255,7 @@ mod tests {
     }
     #[test]
     fn shots() {
-        let s = Shot { slot: 500, min_out: 9, acct: m(1), b: 5, lim: 0.0, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None };
+        let s = Shot { slot: 500, min_out: 9, acct: m(1), b: 5, lim: 0.0, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None, dl: 0 };
         let w = Shots::default();
         assert!(!w.put(Shot { b: 0, ..s }) && !w.put(Shot { min_out: 0, ..s }) && !w.put(Shot { acct: [0; 32], ..s }) && !w.put(Shot { n: 0, ..s }));
         assert!(w.take(499, 5_000).is_none());

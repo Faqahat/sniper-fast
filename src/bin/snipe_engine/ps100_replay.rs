@@ -9,6 +9,8 @@
 // comparison with the daily tool on, (3) memory and time of the arm inside the engine.
 // dip102: --sl1-replay-live = SELLER's sending part too, in a DRY run (the real sender thread builds and signs, nothing is sent; ps101_sim.rs works out
 // from the tape what the chain would have done); --sl1-replay-place N (40) = our place behind the tx that opens a coin-slot.
+// dip108: --sl1-replay-late PCT (0) = the share of the coin-slots with "sl1_deadline_slots": 1 whose last try lands a slot late (ps101_sim.rs).
+//         --sl1-replay-payers = every transaction has the fee payer the tape names (without it one made-up payer for all: BUNDLEBAIT then finds no launch run)
 // dip103: --sl1-replay-epoch NS = the clock (unix ns) at the first slot: SEER's inputs hold the hour of the day (0, the default: slot x 216 ms, as before).
 // With the record tap on (a "rec_*" / "sr1" key with its list) the listed rivals' tries of the tape go into it as well, by their kind: BOTH decides.
 // dip106: THE DRY RUN WITH A REAL RUN'S LANES AND LEADERS (only with these options; without them nothing changes):
@@ -25,7 +27,7 @@ use std::io::Write as _;
 #[path = "ps101_sim.rs"]
 mod sim;
 
-struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32 }
+struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32, pay: Pk }
 
 /// CPU seconds of the threads by name, resident MB, its high mark
 fn usage() -> serde_json::Value {
@@ -59,6 +61,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     // ---- the tape's rows of these slots
     let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap());
     let u8_ = |b: &[u8], o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+    let payers = argv.iter().any(|x| x == "--sl1-replay-payers");
     let keys: Vec<Pk> = std::fs::read(format!("{pre}.keys.bin"))?.chunks_exact(32).map(|c| c.try_into().unwrap()).collect();
     let by: FxHashMap<u64, u32> = keys.iter().enumerate().map(|(i, k)| (sl::id8(k), i as u32)).collect();
     let full = |h: u64| by.get(&h).map(|i| keys[*i as usize]).unwrap_or_else(|| { let mut k = [0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k });
@@ -77,14 +80,14 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let b = &r.3;
         let t = TradeEvent { mint: keys[u4(b, 8) as usize], user: keys[u4(b, 12) as usize], buy: b[7] & 1 != 0, sol: u8_(b, 20), tok: u8_(b, 28), vsol: u8_(b, 36), vtok: u8_(b, 44), fbps: 95, cbps: 30 };
         let v = &mut slots[(r.0 - from) as usize];
-        match v.last_mut() { Some(e) if e.idx == r.1 as u32 => e.t.push(t), _ => v.push(Ev { idx: r.1 as u32, t: vec![t], c: vec![], mayhem: false, fee: u4(b, 60) }) }
+        match v.last_mut() { Some(e) if e.idx == r.1 as u32 => e.t.push(t), _ => v.push(Ev { idx: r.1 as u32, t: vec![t], c: vec![], mayhem: false, fee: u4(b, 60), pay: if payers { keys[u4(b, 16) as usize] } else { [0xC1; 32] } }) }
     }
     drop(rows);
     for l in &launches {
         let v = &mut slots[(l.2 - from) as usize];
         let c = CreateEvent { mint: full(l.0), bonding_curve: [0; 32], user: full(l.1), creator: full(l.1) };
         // the create goes with the coin's first trade of that slot (the launch list has no place in the block)
-        match v.iter_mut().find(|e| e.t.iter().any(|t| t.mint == c.mint)) { Some(e) => { e.c.push(c); e.mayhem |= l.3; } None => v.insert(0, Ev { idx: 0, t: vec![], c: vec![c], mayhem: l.3, fee: 5_000 }) }
+        match v.iter_mut().find(|e| e.t.iter().any(|t| t.mint == c.mint)) { Some(e) => { e.c.push(c); e.mayhem |= l.3; } None => v.insert(0, Ev { idx: 0, t: vec![], c: vec![c], mayhem: l.3, fee: 5_000, pay: if payers { full(l.1) } else { [0xC1; 32] } }) }
     }
     // ---- the others' tries: (payer, coin) as often as the tape counted them
     let mut tries: Vec<Vec<(u64, u64)>> = (0..n).map(|_| Vec::new()).collect();
@@ -137,8 +140,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let (mut out, mut lg) = (std::io::BufWriter::new(std::fs::File::create(&outp)?), std::io::BufWriter::new(std::fs::File::create(format!("{outp}.log"))?));
     let mut n_rec = 0u64;
     let place: u32 = arg("--sl1-replay-place").map_or(Ok(40), |x| x.parse())?;
+    let late: u64 = arg("--sl1-replay-late").map_or(Ok(0), |x| x.parse())?;
     // dip102: the sending part, dry
-    let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s });
+    let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s.late.0 = late; s });
     let snd = if dry {
         p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
@@ -209,7 +213,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             let t = if epoch > 0 { epoch + i as u64 * 216_000_000 } else { s * 216_000_000 } + e.idx as u64 * 100_000;
             let idx = e.idx;
             let x = arbx::feeds::ExecInfo { index: e.idx as u64, fee: e.fee as u64, ok: true, trades: e.t, creates: e.c, mayhem: e.mayhem };
-            let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![[0xC1; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+            let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![e.pay], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
             let c1 = thread_cost();
             let t1 = Instant::now();
             p.on_exec(&a, &x, s, launch, &|_| false, None);

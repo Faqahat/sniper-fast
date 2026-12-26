@@ -4280,13 +4280,14 @@ impl PsLive {
     fn disarm(&mut self, id: u64, why: &'static str) {
         // dip57: a BT window's tries carry their own armed slot as the deadline: none can land after its last armed slot
         let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id)).or_else(|| self.sl1_hi(id));
-        let free = self.sl1_free(id);
+        let (free, late) = (self.sl1_free(id), self.sl1_dl(id));
         let Some(w) = self.wins.get_mut(&id) else { return };
         if w.disarmed.is_some() { return; }
         w.disarmed = Some(why);
         // dip19: an attempt the sender took before this disarm can still be registered after it; its deadline is at most the
         // sender's slot now + the deadline slots (the sender reads its slot before it takes the windows)
-        w.quiet = self.sh.cur_slot() + self.cfg.deadline_slots;
+        // (dip108: + the slot a SELLER try is good for beyond its own: 0 for every other window)
+        w.quiet = self.sh.cur_slot() + self.cfg.deadline_slots + late;
         if let Some(h) = bt_hi { w.quiet = w.quiet.min(h.max(w.last_deadline)); }
         // (dip102: not a SELLER window's with "sl1_inflight": "free")
         if !free { let q = self.quiet.entry(w.mint).or_default(); *q = (*q).max(w.quiet); }

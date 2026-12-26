@@ -103,9 +103,9 @@ fn dip102_keys() {
     assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), LKEYS.to_vec());
     let c = parse(r#"{"sl1": "live", "sl1_start_ms": 120, "sl1_gap_ms": 20, "sl1_quiet": 3, "sl1_cap": 20, "sl1_max_fills": 10, "sl1_fee_cap": 0.1, "sl1_loss_cap": 0.2, "sl1_cu_price": 90000, "sl1_ra_look": "try", "sl1_yield": "own", "sl1_inflight": "free"}"#).unwrap();
     assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Live), "{:?}", c.errs);
-    assert_eq!(c.k.l, LKeys { start_ms: 120, gap_ms: 20, quiet: 3, cap: 20, fills: 10, fees: 100_000_000, loss: 200_000_000, cu_price: 90_000, ra_try: true, yield_ra: false, free: true });
+    assert_eq!(c.k.l, LKeys { start_ms: 120, gap_ms: 20, quiet: 3, cap: 20, fills: 10, fees: 100_000_000, loss: 200_000_000, cu_price: 90_000, ra_try: true, yield_ra: false, free: true, ..d });
     // the caps are the first test's: a key can only lower them. Refused: the value in force stays
-    for (j, k) in [(r#""sl1_max_fills": 61"#, "sl1_max_fills"), (r#""sl1_fee_cap": 0.31"#, "sl1_fee_cap"), (r#""sl1_loss_cap": 0.51"#, "sl1_loss_cap"), (r#""sl1_quiet": 0"#, "sl1_quiet"), (r#""sl1_cap": 0"#, "sl1_cap"), (r#""sl1_ra_look": "no""#, "sl1_ra_look"),
+    for (j, k) in [(r#""sl1_max_fills": 61"#, "sl1_max_fills"), (r#""sl1_fee_cap": 0.31"#, "sl1_fee_cap"), (r#""sl1_loss_cap": 1.01"#, "sl1_loss_cap"), (r#""sl1_quiet": 0"#, "sl1_quiet"), (r#""sl1_cap": 0"#, "sl1_cap"), (r#""sl1_ra_look": "no""#, "sl1_ra_look"),
         (r#""sl1_yield": true"#, "sl1_yield"), (r#""sl1_start_ms": -1"#, "sl1_start_ms"), (r#""sl1_cu_price": 600000"#, "sl1_cu_price"), (r#""sl1_fill_cap": 5"#, "sl1_fill_cap")] {
         let e = ctl_parse(format!("{{{j}, \"sl1_place\": 7}}").as_bytes(), &c.k, S).unwrap();
         assert!(e.errs.len() == 1 && e.errs[0].0 == k && e.k.b.place == 7, "{j}: {:?}", e.errs);
@@ -132,7 +132,7 @@ fn dip103_no_defaults_for_money() {
         let e = err(&c); assert!(c.p.sl1.mode == M3::Log && !c.p.sl1.lv.held && e.contains("written in the control file"), "{e}");
         for i in 0..3 { assert_eq!(e.contains(K[i]), m >> i & 1 == 0, "{e}"); }
     }
-    for bad in [r#""sl1_size": null"#, r#""sl1_size": "0.15""#, r#""sl1_size": 0"#, r#""sl1_size": 1.5"#, r#""sl1_loss_cap": 0"#, r#""sl1_loss_cap": 0.501"#, r#""sl1_loss_cap": null"#, r#""sl1_fee_cap": 0.301"#, r#""sl1_fee_cap": true"#] {
+    for bad in [r#""sl1_size": null"#, r#""sl1_size": "0.15""#, r#""sl1_size": 0"#, r#""sl1_size": 1.5"#, r#""sl1_loss_cap": 0"#, r#""sl1_loss_cap": 1.001"#, r#""sl1_loss_cap": null"#, r#""sl1_fee_cap": 0.301"#, r#""sl1_fee_cap": true"#] {
         let j: Vec<&str> = std::iter::once(r#""sl1": "live""#).chain((0..3).map(|i| if bad.contains(K[i]) { bad } else { M[i] })).collect();
         raw(&mut c, r#""sl1": "log""#); raw(&mut c, &j.join(", "));
         assert!(c.p.sl1.mode == M3::Log && c.p.sl1.lv.unset.len() == 1 && bad.contains(c.p.sl1.lv.unset[0]) && c.p.sl1.lv.said.as_ref().unwrap().contains("written in the control file"), "{bad}: {:?}", c.p.sl1.lv.said);
@@ -742,7 +742,7 @@ fn meta(k: Pk) -> build::Meta { build::Meta { key: k, signer: false, writable: f
 #[test]
 fn dip102_the_check_is_in_the_transaction() {
     let g = guard(ps84_guardcfg::program(), None);
-    let s = Shot { slot: 1004, min_out: 9, acct: HA, b: 5_010, lim: 1.0, t0: 0, gap: 1, n: 8, sent: 0, stop: None };
+    let s = Shot { slot: 1004, min_out: 9, acct: HA, b: 5_010, lim: 1.0, t0: 0, gap: 1, n: 8, sent: 0, stop: None, dl: 0 };
     let none = ps43_guard::HSet::default();
     let mk = |slot: u64, h: Option<(Pk, u64)>| vec![g.ix(USER, slot, &none, 0, h), build::Ix { program: [9; 32], accounts: vec![meta(HA)], data: vec![1] }];
     let r = pl::Roles { guard: Some(0), ata: None, buy: Some(1), tip: None };
@@ -773,7 +773,7 @@ fn dip102_registry() {
     assert!(r.get(1).is_none());
     for i in 1..=70u64 { r.put(i, Arc::new(Wn { shots: Shots::default(), g: guard([1; 32], None), out: AtomicU64::new(0) })); if i < 70 { r.close(i); } }
     assert!(r.get(1).is_none() && r.get(6).is_none() && r.get(7).is_some_and(|w| w.shots.alive(5) == Some("sl1_ended")) && r.get(70).is_some());
-    let s = Shot { slot: 5, min_out: 1, acct: HA, b: 1, lim: 1.0, t0: 0, gap: 1, n: 1, sent: 0, stop: None };
+    let s = Shot { slot: 5, min_out: 1, acct: HA, b: 1, lim: 1.0, t0: 0, gap: 1, n: 1, sent: 0, stop: None, dl: 0 };
     assert!(r.get(70).unwrap().shots.put(s) && !r.get(69).unwrap().shots.put(s));
 }
 
@@ -783,7 +783,7 @@ const ID: u8 = SL1 as u8 + 2;
 fn locks() -> (std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) { (crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()), ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner())) }
 fn sk() -> SigningKey { SigningKey::from_bytes(&[0x63; 32]) }
 /// a coin-slot whose tries are due `ms` from now, `gap` ms apart
-fn shot(slot: u64, ms: u64, gap: u64) -> Shot { Shot { slot, min_out: 7_000_000_000 + slot, acct: HA, b: 25_050_000_000_001, lim: 3.1e-8, t0: arbx::fast::mono_ns() + ms * 1_000_000, gap: gap * 1_000_000, n: 8, sent: 0, stop: None } }
+fn shot(slot: u64, ms: u64, gap: u64) -> Shot { Shot { slot, min_out: 7_000_000_000 + slot, acct: HA, b: 25_050_000_000_001, lim: 3.1e-8, t0: arbx::fast::mono_ns() + ms * 1_000_000, gap: gap * 1_000_000, n: 8, sent: 0, stop: None, dl: 0 } }
 /// a SELLER window in the sender's hands: its part first, as the main loop does it
 fn sl_win(t: &mut t94::Th, id: u64, slot: u64) -> (SWin, Arc<Wn>) {
     let mut w = t.win(id, ID, slot, true);
@@ -796,7 +796,7 @@ fn sl_win(t: &mut t94::Th, id: u64, slot: u64) -> (SWin, Arc<Wn>) {
 /// account, the buy, the lane's tip (and the plan's Jito tip last)
 fn want(w: &SWin, s: &Shot, cu: u32, price: u64, lane: Pk, jito: Option<(Pk, u64)>) -> String {
     let user = sk().verifying_key().to_bytes();
-    let g = snipe_guard::client::Guard { deadline: Some(s.slot), curve: Some((s.acct, 0, s.b)), ..Default::default() };
+    let g = snipe_guard::client::Guard { deadline: Some(s.end()), curve: Some((s.acct, 0, s.b)), ..Default::default() };
     let gix = ps43_guard::guard_ix(ps84_guardcfg::program(), &g, user, None);
     let mut v = pl::attempt_ixs(user, &w.launch, w.spend, s.min_out, cu, price, gix, Some((lane, 1_000_000))).0;
     if let Some((to, l)) = jito { v.push(build::transfer_ix(user, to, l)); }
@@ -1010,10 +1010,10 @@ async fn dip103_a_try_leaves_on_a_lane() {
     sh.slot.store(slot, Ordering::Relaxed);
     let tips: Vec<Pk> = send::known_tip_accounts(paths.list[0].kind).iter().map(|a| bs58::decode(a).into_vec().unwrap().try_into().unwrap()).collect();
     let mut id = 10_600_000u64;
-    let mut one = |sc: &mut SCfg, ended: bool| -> (Option<Att>, Option<serde_json::Value>, SWin, Shot) {
+    let mut one = |sc: &mut SCfg, ended: bool, dl: u64| -> (Option<Att>, Option<serde_json::Value>, SWin, Shot) {
         id += 1;
         let (w, x) = sl_win(&mut t, id, slot);
-        let s = Shot { sent: 1, ..shot(slot + 1, 0, 1) };
+        let s = Shot { sent: 1, dl, ..shot(slot + 1, 0, 1) };
         assert!(x.shots.put(s));
         if ended { x.shots.close(); }
         let ((out, orx), (atx, arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
@@ -1025,7 +1025,7 @@ async fn dip103_a_try_leaves_on_a_lane() {
     };
     let mut read = || { let (mut got, mut b) = (Vec::new(), [0u8; 8192]); while let Ok(n) = lane.read(&mut b) { if n == 0 { break; } got.extend_from_slice(&b[..n]); if got.ends_with(b"}") { break; } } String::from_utf8(got).unwrap() };
     // ---- it leaves
-    let (a, r, w, s) = one(&mut sc, false);
+    let (a, r, w, s) = one(&mut sc, false, 0);
     let (a, r) = (a.expect("registered with the main loop"), r.expect("its record"));
     let sig = bs58::encode(&a.sig).into_string();
     assert_eq!((r["w_status"].as_str(), r["dry"].as_bool(), r["kind"].as_str(), r["sig"].as_str(), a.w, a.deadline), (Some("written"), Some(false), Some("sl1"), Some(sig.as_str()), w.id, slot + 1), "{r}");
@@ -1037,14 +1037,19 @@ async fn dip103_a_try_leaves_on_a_lane() {
     assert!(r["tip"] == 1_000_000 && tips.iter().any(|l| want(&w, &s, cu, price, *l, None) == sig), "and are the transaction composed here: guard (slot, his balance), account, buy, tip; {r}");
     assert_eq!((sh.f47.sl1.sent.load(Ordering::Relaxed), sh.f47.sl1.dry.load(Ordering::Relaxed)), (1, 0));
     // ---- the window ended before the last look: nothing on the lane, nothing registered
-    let (a, r, ..) = one(&mut sc, true);
+    let (a, r, ..) = one(&mut sc, true, 0);
     assert!(a.is_none() && r.is_none() && read().is_empty() && sh.f47.sl1.skips.lock().unwrap().get("sl1_ended").copied() == Some(1));
     // ---- the lane's connection is down: the same transaction by the slower way, registered all the same
     conn.up.store(false, Ordering::Release);
-    let (a, r, ..) = one(&mut sc, false);
+    let (a, r, ..) = one(&mut sc, false, 0);
     let (a, r) = (a.unwrap(), r.unwrap());
     assert_eq!((r["w_status"].as_str(), r["sig"].as_str()), (Some("conn_down_async"), Some(bs58::encode(&a.sig).into_string().as_str())));
     assert_eq!(sh.f47.sl1.sent.load(Ordering::Relaxed), 2);
+    // ---- dip108, good for a slot longer: the main loop books the deadline the chain checks (our token account is not closed, RA / BOTH do not come before it)
+    let (a, r, w, s) = one(&mut sc, false, 1);
+    let (a, r) = (a.unwrap(), r.unwrap());
+    assert_eq!((a.deadline, r["deadline"].as_u64(), r["sl1"]["for"].as_u64(), sh.f47.sl1.get(w.id).unwrap().out.load(Ordering::SeqCst)), (slot + 2, Some(slot + 2), Some(slot + 1), slot + 2));
+    assert!(tips.iter().any(|l| want(&w, &s, cu, price, *l, None) == bs58::encode(&a.sig).into_string()), "and the transaction carries it");
     stop.store(true, Ordering::Relaxed);
     t.end();
     lat::test_book(0, None);
@@ -1072,7 +1077,7 @@ fn dip102_dump_svm() {
     // he holds an odd balance; B = 50.1 % of it; the limit = 8 % under the recorded price
     let (real, b) = (29_629_431_818_181u64, (29_629_431_818_181f64 * 0.501).floor() as u64);
     let (min_out, lim, _) = pl::limit_min_out(vsol, vtok, w.spend, arbx::presend::fee_rate(95, 30), 0.08).unwrap();
-    let s = Shot { slot: 1_001, min_out, acct: HA, b, lim, t0: 0, gap: 1, n: 8, sent: 1, stop: None };
+    let s = Shot { slot: 1_001, min_out, acct: HA, b, lim, t0: 0, gap: 1, n: 8, sent: 1, stop: None, dl: 0 };
     // our wallet is on the guard's own list (its account: the seed as in program/snipe-guard)
     let g = guard(ps84_guardcfg::program(), Some(arbx::fast::find_pda_fast(&[&[0xce, 0xb5, 0xc3, 0xbb, 0x6e, 0x5a, 0x49, 0x90]], &ps84_guardcfg::program()).0));
     let enc = GuardEnc { disc: 15, op: 5, acct: false };
@@ -1091,3 +1096,7 @@ fn dip102_dump_svm() {
     std::fs::write(format!("{dir}/tx.txt"), out).unwrap();
     eprintln!("a SELLER try: {} bytes, with a Jito tip {}", raw(&gt.ixs).len(), raw(&tipped).len());
 }
+
+/// dip108: the tries that are good for a slot longer, the loss cap's upper limit, the launch run's record
+#[path = "dip108_sl1_tests.rs"]
+mod dip108_sl1_tests;
