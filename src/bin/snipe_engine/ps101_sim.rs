@@ -162,14 +162,27 @@ impl Sim {
 }
 
 /// the real sender thread, dry: one lane to nowhere, a made-up key, a made-up blockhash
-pub async fn sender_dry(p: &PsLive, key: SigningKey, cfg: Cfg) -> anyhow::Result<(std::thread::JoinHandle<()>, crossbeam_channel::Receiver<Att>)> {
-    let pc: arbx::config::SendPath = toml::from_str("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 1000000\n")?;
-    let (paths, _) = crate::send::Paths::new(&[pc], crate::send::PathsOpts::default(), arbx::rec::Rec::off(), false).await?;
+pub async fn sender_dry(p: &PsLive, key: SigningKey, cfg: Cfg, lanes: Option<Arc<crate::send::Paths>>) -> anyhow::Result<(std::thread::JoinHandle<()>, crossbeam_channel::Receiver<Att>)> {
     if !cfg.dry { anyhow::bail!("the replay's sender runs dry only"); }
     let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
-    let l = |cfg: &Cfg| RouteP { path: paths.list[0].clone(), fast: None, bucket: crate::send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) };
-    // (as many lanes as r146's route has: three)
-    routes.insert("default".into(), vec![l(&cfg), l(&cfg), l(&cfg)]);
+    let rp = |path: &Arc<crate::send::Path>, cfg: &Cfg| RouteP { path: path.clone(), fast: None, bucket: crate::send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) };
+    match lanes {
+        // dip106: a run's own lanes (--sl1-replay-paths) and the routes its flags name
+        Some(paths) => {
+            for (class, names) in ps62g::routes_of(&cfg.routes) {
+                let mut v = Vec::new();
+                for n in &names { v.push(rp(paths.list.iter().find(|p| p.name == *n).ok_or_else(|| anyhow::anyhow!("--presend-live-routes: no lane {n} in --sl1-replay-paths"))?, &cfg)); }
+                routes.insert(class, v);
+            }
+            if !routes.contains_key("default") { anyhow::bail!("--presend-live-routes has no default class"); }
+        }
+        None => {
+            let pc: arbx::config::SendPath = toml::from_str("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 1000000\n")?;
+            let (paths, _) = crate::send::Paths::new(&[pc], crate::send::PathsOpts::default(), arbx::rec::Rec::off(), false).await?;
+            // (as many lanes as r146's route has: three)
+            routes.insert("default".into(), vec![rp(&paths.list[0], &cfg), rp(&paths.list[0], &cfg), rp(&paths.list[0], &cfg)]);
+        }
+    }
     let sc = SCfg { user: key.verifying_key().to_bytes(), key, guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None, cfg };
     let (sh, out) = (p.sh.clone(), p.out.clone());
     let (atx, arx) = crossbeam_channel::unbounded::<Att>();

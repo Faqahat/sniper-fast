@@ -11,6 +11,12 @@
 // from the tape what the chain would have done); --sl1-replay-place N (40) = our place behind the tx that opens a coin-slot.
 // dip103: --sl1-replay-epoch NS = the clock (unix ns) at the first slot: SEER's inputs hold the hour of the day (0, the default: slot x 216 ms, as before).
 // With the record tap on (a "rec_*" / "sr1" key with its list) the listed rivals' tries of the tape go into it as well, by their kind: BOTH decides.
+// dip106: THE DRY RUN WITH A REAL RUN'S LANES AND LEADERS (only with these options; without them nothing changes):
+//   --sl1-replay-leaders FILE   who leads the tape's slots: lines "first_slot n_slots leader clientId". Fills the leader book a real start reads from the
+//                               RPC, so the send plan's cells by leader client, the routes by leader class and GBX's "is this our leader" work
+//   --sl1-replay-paths FILE     a config's [[send]] entries: the dry sender gets these lanes and the routes of --presend-live-routes (given in
+//                               --sl1-replay-flags) instead of its one built-in lane. Nothing is sent on any of them (dry). An entry of kind
+//                               gbx-bundle is a GBX lane: its list helper does ask its endpoint (a mock on this machine: examples/gbx_mock.rs)
 // A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
 // =====================================================================================================================
 use super::*;
@@ -95,14 +101,36 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     // ---- the engine, as --paper-replay makes it
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.49", "--presend-live-ledger-control", &ctl, "--presend-live-ms", "50",
         "--presend-live-tbal", "on", "--presend-live-fam-log"].iter().map(|s| s.to_string()).collect();
-    if let Some(f) = arg("--sl1-replay-flags") { a.extend(f.split_whitespace().map(String::from)); }
+    if let Some(f) = arg("--sl1-replay-flags") {
+        let fl: Vec<String> = f.split_whitespace().map(String::from).collect();
+        // dip106: the flags' own routes stand in the place of the one built-in lane
+        if fl.iter().any(|x| x == "--presend-live-routes") { if let Some(i) = a.iter().position(|x| x == "--presend-live-routes") { a.drain(i..i + 2); } }
+        a.extend(fl);
+    }
     let dry = argv.iter().any(|x| x == "--sl1-replay-live");
     if dry { a.push("--presend-live-dry".into()); }
     let whale: f64 = a.iter().position(|x| x == "--presend-whale-pct").and_then(|i| a.get(i + 1)).and_then(|x| x.parse().ok()).unwrap_or(6.0);
     let cfg = Cfg::from_argv(&a, &arbx::presend::Params { whale_pct: whale, tp: 0.20, sl: 0.20, ..Default::default() }, true, 1_000_000_000)?.ok_or_else(|| anyhow::anyhow!("no pre-send config"))?;
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+    // dip106: with a run's lanes the helpers (GBX's list keeper) need a runtime that runs by itself; without them: as before
+    let paths_f = arg("--sl1-replay-paths");
+    let rt = match &paths_f { Some(_) => tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?, None => tokio::runtime::Builder::new_current_thread().enable_all().build()? };
     let _g = rt.enter();
     let key = SigningKey::from_bytes(&[0x7A; 32]);
+    if let Some(f) = arg("--sl1-replay-leaders") { let n = crate::lat::replay_book(&std::fs::read_to_string(&f)?).map_err(|e| anyhow::anyhow!("--sl1-replay-leaders {f}: {e}"))?; eprintln!("sl1 replay: the leaders of {n} slots from {f}"); }
+    // the run's lanes are built before the engine (its parts look for their lanes at their first read of the control file)
+    let lanes = match &paths_f {
+        Some(f) => {
+            if !dry { anyhow::bail!("--sl1-replay-paths needs --sl1-replay-live (the dry sender)"); }
+            #[derive(serde::Deserialize)]
+            struct F { send: Vec<arbx::config::SendPath> }
+            let pcs = toml::from_str::<F>(&std::fs::read_to_string(f)?).map_err(|e| anyhow::anyhow!("--sl1-replay-paths {f}: {e}"))?.send;
+            let (paths, notes) = rt.block_on(crate::send::Paths::new(&pcs, crate::send::PathsOpts { payer: Some(key.verifying_key().to_bytes()), ..Default::default() }, arbx::rec::Rec::off(), false))?;
+            for n in notes { eprintln!("sl1 replay: {n}"); }
+            let _ = crate::ALL_PATHS.set(paths.clone());
+            Some(paths)
+        }
+        None => None,
+    };
     let (mut p, atx, orx) = PsLive::for_test(cfg.clone(), if dry { key.verifying_key().to_bytes() } else { [0x7A; 32] });
     // the book of real balances, as d43_start opens it at a real start with --presend-live-tbal on (for_test has none: no holder would have a balance)
     if p.cfg.c43.tbal { arbx::feeds::tbal_on(); p.d43.book = Some(arbx::ps43_book::TBook::new()); }
@@ -122,7 +150,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);
-        Some(rt.block_on(sim::sender_dry(&p, key, cfg))?)
+        Some(rt.block_on(sim::sender_dry(&p, key, cfg, lanes))?)
     } else { None };
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
         if let Some(m) = sm { return m.take(&orx, out, &mut lg, &mut n_rec); }

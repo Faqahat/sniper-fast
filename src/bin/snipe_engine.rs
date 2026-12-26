@@ -6225,6 +6225,29 @@ mod lat {
             client: cs.iter().enumerate().map(|(i, c)| (format!("L{i}"), c.to_string())).collect() });
     }
 
+    /// dip106 (the replay's --sl1-replay-leaders): the leader book from a file of lines "first_slot n_slots leader clientId"; the slots it fills
+    pub fn replay_book(text: &str) -> std::result::Result<usize, String> {
+        let mut rows: Vec<(u64, u64, String, String)> = Vec::new();
+        for (i, l) in text.lines().enumerate() {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.is_empty() || f[0].starts_with('#') { continue; }
+            let bad = || format!("line {}: first_slot n_slots leader clientId", i + 1);
+            if f.len() < 3 { return Err(bad()); }
+            rows.push((f[0].parse().map_err(|_| bad())?, f[1].parse().map_err(|_| bad())?, f[2].to_string(), f.get(3).unwrap_or(&"").to_string()));
+        }
+        let (base, end) = (rows.iter().map(|r| r.0).min().ok_or("no line")?, rows.iter().map(|r| r.0 + r.1).max().unwrap_or(0));
+        if end - base > 2_000_000 { return Err("more than 2,000,000 slots".into()); }
+        let (mut idx, mut names, mut pos, mut client) = (vec![u32::MAX; (end - base) as usize], Vec::new(), HashMap::new(), HashMap::new());
+        let mut n = 0;
+        for (s, k, l, c) in rows {
+            let id = *pos.entry(l.clone()).or_insert_with(|| { names.push(l.clone()); names.len() as u32 - 1 });
+            if !c.is_empty() { client.insert(l, c); }
+            for x in s..s + k { idx[(x - base) as usize] = id; n += 1; }
+        }
+        *BOOK.write().unwrap() = Some(Book { base, idx, names, client });
+        Ok(n)
+    }
+
     pub fn class(client: &str) -> &'static str {
         match client {
             "AgaveBam" | "FireBAM" => "bam",
