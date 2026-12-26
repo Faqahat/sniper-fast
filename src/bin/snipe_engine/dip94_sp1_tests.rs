@@ -616,7 +616,7 @@ pub fn t94(w: u64, n: u32, slot: u64, grp: u8, plan: &'static str, price: u64, s
 #[test]
 fn dip94_sp1_ctl_parse() {
     let sha = "a".repeat(64);
-    let c = ctl_parse(format!(r#"{{"sp1": "log", "sp1_plan": "/x/p.json", "sp1_plan_sha256": "{sha}", "sp1_ab": "ab", "sp1_plan_b": "/x/q.json", "sp1_plan_b_sha256": "{sha}", "sp1_fee_cap": 0.3, "sp1_dump_pct": 8.5, "sp1_near_slots": 0.04, "other": 1}}"#).as_bytes()).unwrap();
+    let c = ctl_parse(format!(r#"{{"sp1": "log", "sp1_plan": "/x/p.json", "sp1_plan_sha256": "{sha}", "sp1_ab": "ab", "sp1_plan_b": "/x/q.json", "sp1_plan_b_sha256": "{sha}", "sp1_fee_cap": 0.3, "sp1_dump_pct": 8.5, "sp1_near_slots": 0.04, "sp1_max_tries": 20, "other": 1}}"#).as_bytes()).unwrap();
     assert!(c.any && c.errs.is_empty() && c.vals.iter().all(|v| matches!(v.1, Kv::Val(_)) != v.0.starts_with("tip_"))); // (dip96's own keys: absent)
     let c = ctl_parse(br#"{"other": 1}"#).unwrap();
     assert!(!c.any && c.vals.iter().all(|v| matches!(v.1, Kv::Absent)));

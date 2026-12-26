@@ -1,0 +1,343 @@
+//! dip105: the GBX client against a mock endpoint on this machine, the request's bytes, the connected list, the rate limit, the GBX copy
+use super::mock::{self, Reply, Seen};
+use super::*;
+use crate::presend_lean as plean;
+use crate::presend_live as pl;
+use crate::snipe_build as sb;
+use prost::Message;
+use std::sync::atomic::{AtomicBool, AtomicU32};
+
+const U: Pk = [7; 32];
+const M: Pk = [9; 32];
+fn key(b: u8) -> SigningKey { SigningKey::from_bytes(&[b; 32]) }
+fn l() -> crate::snipe::Launch { sb::launch_from_target(M, [0xC1; 32]) }
+fn guard() -> Ix { let mut d = vec![15, 0, 0]; d.extend(5u64.to_le_bytes()); d.push(5); Ix { program: *plean::LIGHTHOUSE, accounts: vec![], data: d } }
+fn try_(min: u64, tip: Option<(Pk, u64)>) -> Vec<Ix> { pl::attempt_ixs(U, &l(), 490_000_000, min, 110_000, 1_000, guard(), tip).0 }
+const REGIONED: &[u8] = include_bytes!("../../testdata/dip105/gbx_regioned_20261225.bin");
+const REGIONS: &[u8] = include_bytes!("../../testdata/dip105/gbx_regions_20261225.bin");
+
+/// a mock that logs in any key whose challenge is signed right, and answers SendBundle with `send`
+fn handler(life_s: i64, logins: Arc<AtomicU32>, send: impl Fn(&Seen) -> Reply + Send + Sync + 'static) -> mock::Handler {
+    Arc::new(move |s: &Seen| match s.path.as_str() {
+        AUTH_CHALLENGE => {
+            let r = jito::GenerateAuthChallengeRequest::decode(&s.body[..]).unwrap();
+            assert_eq!((r.role, r.pubkey.len()), (jito::ROLE_SEARCHER, 32));
+            Reply::ok(jito::GenerateAuthChallengeResponse { challenge: "c-123".into() }.encode_to_vec())
+        }
+        AUTH_TOKENS => {
+            let r = jito::GenerateAuthTokensRequest::decode(&s.body[..]).unwrap();
+            let pk: [u8; 32] = r.client_pubkey[..].try_into().unwrap();
+            let want = format!("{}-c-123", bs58::encode(pk).into_string());
+            let ok = r.challenge == want && ed25519_dalek::VerifyingKey::from_bytes(&pk).unwrap().verify_strict(want.as_bytes(), &ed25519_dalek::Signature::from_slice(&r.signed_challenge).unwrap()).is_ok();
+            if !ok { return Reply::err(16, "bad signature"); }
+            let n = logins.fetch_add(1, Relaxed) + 1;
+            let exp = |s: i64| Some(jito::Timestamp { seconds: (now_ns() / 1_000_000_000) as i64 + s, nanos: 0 });
+            Reply::ok(jito::GenerateAuthTokensResponse { access_token: Some(jito::Token { value: format!("access-{n}"), expires_at_utc: exp(life_s) }),
+                refresh_token: Some(jito::Token { value: format!("refresh-{n}"), expires_at_utc: exp(1) }) }.encode_to_vec())
+        }
+        SEND_BUNDLE => send(s),
+        GET_REGIONS => Reply::ok(REGIONS.to_vec()),
+        GET_LEADERS_REGIONED => Reply::ok(REGIONED.to_vec()),
+        _ => Reply::err(12, "unimplemented"),
+    })
+}
+fn uuid(u: &str) -> Reply { Reply::ok(jito::SendBundleResponse { uuid: u.into() }.encode_to_vec()) }
+
+#[test]
+fn dip105_the_request_is_the_protos_bytes() {
+    // by hand from bundle.proto / searcher.proto: SendBundleRequest{1: Bundle{3: Packet{1: data}, 5: slot, 6: target}}
+    let tx = [0xAAu8; 3];
+    let r = request(&tx, 486_000_123, &[[0x11; 32]]);
+    let mut packet = vec![0x0a, 3]; packet.extend(tx);                         // Packet.data (1, bytes)
+    let mut b = vec![0x1a, packet.len() as u8]; b.extend(&packet);             // Bundle.packets (3)
+    b.push(0x28); b.extend([0xfb, 0x8b, 0xdf, 0xe7, 0x01]);                    // Bundle.slot (5, varint 486000123 = 0x1CF7C5FB)
+    b.extend([0x32, 32]); b.extend([0x11; 32]);                                // Bundle.target_accounts (6, bytes)
+    let mut want = vec![0x0a, b.len() as u8]; want.extend(&b);                 // SendBundleRequest.bundle (1)
+    assert_eq!(encode(&r), want);
+    // 486000123 really is that varint
+    let mut v = Vec::new(); prost::encoding::encode_varint(486_000_123, &mut v); assert_eq!(v, [0xfb, 0x8b, 0xdf, 0xe7, 0x01]);
+    // no header (2), no packet meta, no dropping index (4), no bundle id (7); at most 16 targets
+    let d = SendBundleRequest::decode(&want[..]).unwrap().bundle.unwrap();
+    assert_eq!((d.packets.len(), d.packets[0].meta.is_none(), d.dropping_indices.len(), d.slot, d.target_bundle_id.is_none()), (1, true, 0, Some(486_000_123), true));
+    assert_eq!(request(&tx, 1, &[[1; 32]; 20]).bundle.unwrap().target_accounts.len(), MAX_TARGETS);
+    // a Jito client's bundle (packets only) reads as a GBX bundle without the new fields: the wire is compatible
+    let j = jito::SendBundleRequest { bundle: Some(jito::Bundle { packets: vec![jito::Packet { data: tx.to_vec(), meta: None }] }) }.encode_to_vec();
+    let g = SendBundleRequest::decode(&j[..]).unwrap().bundle.unwrap();
+    assert_eq!((g.packets[0].data.clone(), g.slot, g.target_accounts.len()), (tx.to_vec(), None, 0));
+    assert_eq!(digest(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+#[test]
+fn dip105_the_real_answers_of_26_dec_decode() {
+    // the bytes ams-gbx.astralane.io:5064 answered on 25 Dec 2026 23:02 UTC (keyless calls; GBX_FACTS.md a)
+    let rg = GetRegionsResponse::decode(REGIONS).unwrap();
+    assert_eq!((rg.current_region.as_str(), rg.available_regions.join(",")), ("ams", "ams,fra,lon,nyo,tyo".to_string()));
+    let b = Book::from_regioned(&ConnectedLeadersRegionedResponse::decode(REGIONED).unwrap(), 1_000);
+    assert_eq!((b.validators.len(), b.n_slots(), b.regions.join(",")), (18, 36_124, "ams,fra,lon,tyo".to_string()));
+    let of = |p: &str| b.validators.iter().find(|v| v.0.starts_with(p)).map(|v| (b.regions[v.1 as usize].as_str(), v.2)).unwrap();
+    assert_eq!((of("AgasPtDa").0, of("E8fRwe9k").0, of("HH5dA42X").0, of("Ha1iade1").0, of("8pyp3vfV").0), ("fra", "fra", "ams", "tyo", "lon"));
+    // epoch 1125 (486,000,000 .. 486,431,999): the 33,920 slots of the facts file, by region
+    let ep: Vec<(String, usize)> = b.ahead(486_000_000);
+    assert_eq!(ep.iter().map(|x| x.1).sum::<usize>(), 33_920);
+    assert_eq!(ep, vec![("ams".to_string(), 2_304), ("fra".to_string(), 30_460), ("lon".to_string(), 204), ("tyo".to_string(), 952)]);
+    // a slot of the list and one that is not on it
+    let first = 485_972_780u64;
+    let (v, r) = b.at(first).unwrap();
+    assert!(b.validators.iter().any(|x| x.0 == v) && ["ams", "fra", "lon", "tyo"].contains(&r));
+    let free = (first..first + 2_000).find(|s| b.at(*s).is_none()).unwrap();
+    assert!(b.at(free).is_none() && b.at(0).is_none() && b.at(u64::MAX).is_none());
+    // leaders hold 4 slots in a row: a listed slot's neighbours inside its group of four are the same validator's
+    let g = first / 4 * 4;
+    assert!((g..g + 4).all(|s| b.at(s).map(|x| x.0) == Some(v)));
+}
+
+#[test]
+fn dip105_a_list_too_old_is_no_list() {
+    let mut r = ConnectedLeadersRegionedResponse::default();
+    r.connected_validators.insert("fra".into(), ConnectedLeadersResponse { connected_validators: [("V1".to_string(), SlotList { slots: vec![100, 101, 102, 103] })].into() });
+    r.connected_validators.insert("ams".into(), ConnectedLeadersResponse { connected_validators: [("V2".to_string(), SlotList { slots: vec![200, 201] }), ("V3".to_string(), SlotList { slots: vec![] })].into() });
+    let b = Book::from_regioned(&r, 50_000);
+    assert_eq!((b.at(100), b.at(103), b.at(104), b.at(201), b.at(99)), (Some(("V1", "fra")), Some(("V1", "fra")), None, Some(("V2", "ams")), None));
+    assert!(b.fresh(50_000, 0) && b.fresh(230_000, 180_000) && !b.fresh(230_001, 180_000));
+    // no list yet is never fresh, whatever the age allowed
+    assert!(!Book::default().fresh(1, i64::MAX) && Book::default().at(100).is_none());
+    let c = BookCell::default();
+    assert!(c.get().is_some_and(|b| b.fetched_ms == 0));
+    c.set(b.clone());
+    assert_eq!(*c.get().unwrap(), b);
+    // while a refresh holds the cell the sender gets nothing, at once (it never waits)
+    let g = c.0.lock().unwrap();
+    let t = std::time::Instant::now();
+    assert!(c.get().is_none() && t.elapsed() < Duration::from_millis(5));
+    drop(g);
+    assert!(c.get().is_some());
+}
+
+#[test]
+fn dip105_five_a_second_for_a_key_in_a_region() {
+    let l = Limiter::new(5);
+    let s = 1_000_000_000u64;
+    assert_eq!((0..8).filter(|i| l.try_take(10 * s + i * 1_000)).count(), 5);
+    // a rolling second: nothing until the first of the five is a second old
+    assert!(!l.try_take(10 * s + 999_999_999));
+    assert!(l.try_take(11 * s) && !l.try_take(11 * s + 500));
+    assert_eq!((0..8).filter(|i| l.try_take(11 * s + 7_000 + i)).count(), 4);
+    // over a minute: never more than 5 in any second, 300 in all
+    let l = Limiter::new(5);
+    let took: Vec<u64> = (0..60_000u64).map(|ms| 100 * s + ms * 1_000_000).filter(|t| l.try_take(*t)).collect();
+    assert_eq!(took.len(), 300);
+    assert!(took.windows(6).all(|w| w[5] - w[0] >= s));
+    // one limiter for a key and a host, whatever entry asks; the lower rate stands; another key or another region has its own
+    let (a, b) = (limiter(&[0xA1; 32], "fra-gbx.test", 5), limiter(&[0xA1; 32], "fra-gbx.test", 4));
+    assert!(Arc::ptr_eq(&a, &b) && a.per_sec() == 4);
+    assert_eq!((0..9).filter(|i| a.try_take(*i) || b.try_take(*i)).count(), 4);
+    let (c, d) = (limiter(&[0xA2; 32], "fra-gbx.test", 5), limiter(&[0xA1; 32], "ams-gbx.test", 5));
+    assert!(!Arc::ptr_eq(&a, &c) && !Arc::ptr_eq(&a, &d) && c.try_take(1) && d.try_take(1));
+    // a busy lock is "no room", at once
+    let g = c.recent.lock().unwrap();
+    assert!(!c.try_take(2));
+    drop(g);
+}
+
+#[test]
+fn dip105_the_gbx_copy_only_of_a_try_that_can_only_buy() {
+    let lane = Some(([0x55; 32], 1_000_000u64));
+    let n = try_(12_345, lane);
+    let (v, cu, price) = twin_ixs(&n, &U, 2_200_000, 0).unwrap();
+    // the price that pays 2.2 M lamports at 110,000 units; the lane's tip is gone; nothing else moved
+    assert_eq!((cu, price, fee_of(cu, price)), (110_000, 20_000_000, 2_200_000));
+    assert_eq!(v.len(), n.len() - 1);
+    assert_eq!(v[1].data, crate::build::cu_price_ix(20_000_000).data);
+    for i in [0usize, 2, 3, 4, 5] { assert_eq!(format!("{:?}", v[i]), format!("{:?}", n[i])); }
+    assert!(!v.iter().any(|x| x.program == *crate::pda::SYSTEM_PROGRAM));
+    // a planned Jito tip behind the lane's tip and a loaded-data limit behind both: both tips go, the limit stays last
+    let mut m = n.clone(); crate::jitotip::add(&mut m, U, crate::jitotip::account(3), 150_000).unwrap(); m.push(crate::build::loaded_data_limit_ix(16 << 20));
+    let (v2, _, _) = twin_ixs(&m, &U, 7_950_000, 0).unwrap();
+    assert_eq!((v2.len(), v2.last().unwrap().data[0], v2[1].data.clone()), (n.len(), 4, crate::build::cu_price_ix(72_272_727).data));
+    // a try without a lane tip: the same list but for the price
+    let (v3, _, _) = twin_ixs(&try_(12_345, None), &U, 5_000, 0).unwrap();
+    assert_eq!((v3.len(), v3[1].data.clone()), (6, crate::build::cu_price_ix(45_455).data));
+    // the slot's second and third copy: one micro-lamport step less each, so no two copies are the same bytes; the fee is the same to the lamport
+    let (b1, _, p1) = twin_ixs(&n, &U, 2_200_000, 1).unwrap();
+    assert_eq!((p1, fee_of(110_000, p1), b1.len(), twin_ixs(&n, &U, 2_200_000, 2).unwrap().2, twin_ixs(&n, &U, 2_200_000, 1_000).unwrap().2), (19_999_999, 2_200_000, v.len(), 19_999_998, 19_999_936));
+    // at GBX's minimum the step goes up instead: limit x price never falls under 5,000 lamports
+    assert_eq!((twin_ixs(&n, &U, 5_000, 0).unwrap().2, twin_ixs(&n, &U, 5_000, 2).unwrap().2, min_price(110_000)), (45_455, 45_457, 45_455));
+    // the fee's limits
+    for f in [0, 4_999, MAX_FEE + 1, u64::MAX] { assert_eq!(twin_ixs(&n, &U, f, 0).err(), Some(BAD_FEE)); }
+    assert!(twin_ixs(&n, &U, MIN_FEE, 0).is_ok() && twin_ixs(&n, &U, MAX_FEE, 0).is_ok());
+    // WHAT COULD SUCCEED WITHOUT A BUY, or is no try of ours: never a GBX copy (it would pay the dear fee for nothing)
+    assert_eq!(twin_ixs(&try_(u64::MAX, lane), &U, 2_200_000, 0).err(), Some(crate::jitotip::PROBE));
+    assert_eq!(twin_ixs(&try_(0, lane), &U, 2_200_000, 0).err(), Some(crate::jitotip::NO_MIN));
+    assert_eq!(twin_ixs(&plean::setup_tx_ixs(U, M, 1_000, guard(), lane), &U, 2_200_000, 0).err(), Some(crate::jitotip::NO_BUY));
+    assert_eq!(twin_ixs(&sb::sell_message_ixs(U, &l(), 5, 1, 90_000, 1_000, true), &U, 2_200_000, 0).err(), Some(crate::jitotip::NOT_BUY));
+    let mut x = n.clone(); x.remove(2); assert_eq!(twin_ixs(&x, &U, 2_200_000, 0).err(), Some(crate::jitotip::NO_GUARD));
+    let mut x = n.clone(); x[3].data = vec![1]; assert_eq!(twin_ixs(&x, &U, 2_200_000, 0).err(), Some(crate::jitotip::NO_CREATE));
+    let mut x = n.clone(); x.swap(0, 1); assert_eq!(twin_ixs(&x, &U, 2_200_000, 0).err(), Some(NO_BUDGET));
+    let mut x = n.clone(); x.remove(1); assert_eq!(twin_ixs(&x, &U, 2_200_000, 0).err(), Some(NO_BUDGET));
+    assert_eq!(twin_ixs(&[], &U, 2_200_000, 0).err(), Some(NO_BUDGET));
+    // THE FEE IS A CEILING: the price is rounded down and the chain rounds the fee up, so a fill pays exactly the fee asked for, never a lamport
+    // more (the cap holds to the lamport). Only at GBX's minimum it is rounded up: limit x price is then 5,000 lamports in full
+    for (fee, cu) in [(5_001u64, 110_000u32), (1_777_767, 63_966), (2_200_000, 97_000), (2_500_000, 110_000), (7_995_000, 113_400), (10_000_000, 200_000)] {
+        let p = price_for(fee, cu);
+        assert!(fee_of(cu, p) == fee && fee_of(cu, p + 1) >= fee && (cu as u128 * p as u128) <= fee as u128 * 1_000_000, "{fee} {cu} {p}");
+    }
+    for cu in [60_000u32, 97_000, 110_000, 113_400, 200_000] { let p = price_for(MIN_FEE, cu); assert!(cu as u128 * p as u128 >= 5_000_000_000 && fee_of(cu, p) <= MIN_FEE + 1 && p == min_price(cu), "{cu} {p}"); }
+    // our Jito-cell try today (110,000 x 1,000) pays 110 lamports: below GBX's minimum
+    assert!(fee_of(110_000, 1_000) < MIN_FEE && fee_of(110_000, 50_000) >= MIN_FEE);
+}
+
+#[tokio::test]
+async fn dip105_the_auth_key_is_never_the_trading_wallet() {
+    let pay = key(3).verifying_key().to_bytes();
+    let e = Gbx::new("gbx-fra", "http://127.0.0.1:9", key(3), 5, Some(&pay)).err().unwrap().to_string();
+    assert!(e.contains("auth keypair is the payer's"), "{e}");
+    assert!(Gbx::new("gbx-fra", "http://127.0.0.1:9", key(4), 5, Some(&pay)).is_ok());
+    for (url, n, why) in [("fra-gbx.astralane.io:5064", 5, "needs a scheme"), ("http://127.0.0.1:9", 0, "max_per_sec 0"), ("http://127.0.0.1:9", 51, "max_per_sec 51")] {
+        let e = Gbx::new("g", url, key(4), n, None).err().unwrap().to_string();
+        assert!(e.contains(why), "{e}");
+    }
+    assert_eq!((host_of("http://fra-gbx.astralane.io:5064"), host_of("http://127.0.0.1:5064/"), host_of("http://[::1]:5064"), host_of("https://localhost")),
+        (("fra-gbx.astralane.io".to_string(), false), ("127.0.0.1".to_string(), true), ("::1".to_string(), true), ("localhost".to_string(), true)));
+    assert_eq!((region_of_host("fra-gbx.astralane.io"), region_of_host("ams-gbx.astralane.io"), region_of_host("jp-gbx.astralane.io")), ("fra".to_string(), "ams".to_string(), "jp".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip105_this_build_calls_no_real_endpoint_with_a_key() {
+    // the real endpoint's name: nothing is resolved, nothing connects (the channel is lazy and no call is made)
+    assert!(!RELEASED);
+    let g = Gbx::new("gbx-fra", "http://fra-gbx.astralane.io:5064", key(5), 5, None).unwrap();
+    assert!(!g.may_call() && !g.local && g.region() == "fra");
+    let n0 = crate::netcount::total();
+    assert!(g.login(true).await.unwrap_err().to_string().contains("gbx_not_released"));
+    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
+    // with a token put there by hand too
+    *g.cached.lock().unwrap() = Some(CachedToken { value: "x".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
+    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
+    assert_eq!((g.stats.sent.load(Relaxed), crate::netcount::total()), (0, n0));
+    // its keeper sleeps: no login is tried
+    let stop = Arc::new(AtomicBool::new(false));
+    let h = tokio::spawn(g.clone().keep_token(stop.clone(), || true, |_, _| panic!("a login was tried")));
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    stop.store(true, Relaxed);
+    h.await.unwrap();
+    assert_eq!(g.stats.logins.load(Relaxed) + g.stats.login_errors.load(Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip105_login_and_bundle_reach_the_mock_byte_for_byte() {
+    let logins = Arc::new(AtomicU32::new(0));
+    let m = mock::start(handler(600, logins.clone(), |_| uuid("bundle-1"))).await;
+    let g = Gbx::new("gbx-test", &m.url, key(6), 5, Some(&key(1).verifying_key().to_bytes())).unwrap();
+    assert!(g.may_call() && g.local);
+    // no token yet: nothing is sent, nothing reaches the server
+    let req = request(&[9u8; 700], 486_000_500, &[[0x22; 32]]);
+    assert!(matches!(g.send(req.clone()).await, Err(GbxError::AuthStale)));
+    assert!(m.calls(SEND_BUNDLE).is_empty() && g.cached_token(unix_ms()).is_none());
+    // the Jito flow: challenge, the signed "<pubkey>-<challenge>", tokens
+    assert_eq!(g.login(false).await.unwrap(), "challenge");
+    assert_eq!((g.login(false).await.unwrap(), logins.load(Relaxed)), ("cached", 1));
+    assert_eq!((m.calls(AUTH_CHALLENGE).len(), m.calls(AUTH_TOKENS).len(), g.cached_token(unix_ms())), (1, 1, Some("access-1".to_string())));
+    assert!(g.token_left_s(unix_ms()).is_some_and(|s| (590..=600).contains(&s)));
+    // the bundle: the server got exactly the request's bytes, with the token as a Bearer header
+    assert_eq!(g.send(req.clone()).await.unwrap(), "bundle-1");
+    let c = m.calls(SEND_BUNDLE);
+    assert_eq!((c.len(), c[0].body.clone(), c[0].bearer.as_deref()), (1, encode(&req), Some("access-1")));
+    assert_eq!(digest(&c[0].body), digest(&encode(&req)));
+    let b = SendBundleRequest::decode(&c[0].body[..]).unwrap().bundle.unwrap();
+    assert_eq!((b.packets.len(), b.packets[0].data.len(), b.slot, b.target_accounts), (1, 700, Some(486_000_500), vec![vec![0x22u8; 32]]));
+    assert_eq!((g.stats.sent.load(Relaxed), g.stats.ok.load(Relaxed)), (1, 1));
+    // the keyless queries: the region the endpoint says, the list
+    assert_eq!((g.region().as_str(), g.regions().await.unwrap().available_regions.len(), g.region().as_str()), ("127", 5, "ams"));
+    let book = g.leaders().await.unwrap();
+    assert_eq!((book.validators.len(), book.n_slots()), (18, 36_124));
+    assert!(m.calls(GET_REGIONS)[0].bearer.is_none() && m.calls(GET_LEADERS_REGIONED)[0].bearer.is_none() && book.fresh(unix_ms(), 5_000));
+    // a key the server does not take: the login fails, the old token stays, nothing panics
+    let bad = mock::start(Arc::new(|s: &Seen| if s.path == AUTH_CHALLENGE { Reply::err(7, "not registered") } else { Reply::err(12, "") })).await;
+    let g2 = Gbx::new("gbx-bad", &bad.url, key(7), 5, None).unwrap();
+    let e = format!("{:#}", g2.login(true).await.unwrap_err());
+    assert!(e.contains("PermissionDenied") && g2.cached_token(unix_ms()).is_none(), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip105_what_the_endpoint_answers() {
+    let n = Arc::new(AtomicU32::new(0));
+    let n2 = n.clone();
+    // one answer after the other: over the rate, token not taken, a bad bundle, the endpoint down, then fine
+    let m = mock::start(handler(600, Default::default(), move |_| match n2.fetch_add(1, Relaxed) {
+        0 => Reply::err(8, "rate limit: 5 rps"), 1 => Reply::err(16, "token expired"), 2 => Reply::err(3, "bundle must contain at most 10 transactions"), 3 => Reply::err(14, "builder down"), _ => uuid("ok-5") })).await;
+    let g = Gbx::new("gbx-test", &m.url, key(8), 5, None).unwrap();
+    g.login(false).await.unwrap();
+    let req = request(&[1u8; 100], 77, &[[3; 32]]);
+    let mut got = Vec::new();
+    for _ in 0..5 { got.push(match g.send(req.clone()).await { Ok(u) => u, Err(e) => { assert!(!e.to_string().is_empty()); e.code().to_string() } }); }
+    assert_eq!(got, ["rate_limited", "unauthorised", "refused", "no_answer", "ok-5"]);
+    let s = &g.stats;
+    assert_eq!((s.sent.load(Relaxed), s.ok.load(Relaxed), s.rate_limited.load(Relaxed), s.refused.load(Relaxed), s.no_answer.load(Relaxed)), (5, 1, 1, 2, 1));
+    assert_eq!(g.stats_json()["sent"], 5);
+    // an endpoint that is not there at all: an error, never a panic, in bounded time
+    let dead = Gbx::new("gbx-dead", "http://127.0.0.1:9", key(8), 5, None).unwrap();
+    *dead.cached.lock().unwrap() = Some(CachedToken { value: "t".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
+    let t = std::time::Instant::now();
+    assert!(matches!(dead.send(req.clone()).await, Err(GbxError::Other(_))) && t.elapsed() < Duration::from_secs(4));
+    // an expired token is not used (5 s of life are the least)
+    *g.cached.lock().unwrap() = Some(CachedToken { value: "old".into(), exp_ms: unix_ms() + 4_000, issued_ms: unix_ms() - 600_000 });
+    assert!(matches!(g.send(req).await, Err(GbxError::AuthStale)) && m.calls(SEND_BUNDLE).len() == 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip105_a_slow_endpoint_costs_the_caller_nothing() {
+    // the endpoint answers after 4 s. The caller hands the bundle to the runtime and goes on at once; the call itself gives up after about 2 s
+    let m = mock::start(handler(600, Default::default(), |_| uuid("late").after(Duration::from_secs(4)))).await;
+    let g = Gbx::new("gbx-slow", &m.url, key(9), 5, None).unwrap();
+    g.login(false).await.unwrap();
+    let h = tokio::runtime::Handle::current();
+    let (g2, t0) = (g.clone(), std::time::Instant::now());
+    let mut worst = Duration::ZERO;
+    let mut tasks = Vec::new();
+    for i in 0..20u64 {
+        let t = std::time::Instant::now();
+        let (g3, req) = (g2.clone(), request(&[i as u8; 900], 1_000 + i, &[[4; 32]]));
+        tasks.push(h.spawn(async move { g3.send(req).await }));
+        worst = worst.max(t.elapsed());
+    }
+    // 20 bundles handed over in well under a millisecond each, while not one answer has come
+    assert!(worst < Duration::from_millis(2) && t0.elapsed() < Duration::from_millis(20), "{worst:?} {:?}", t0.elapsed());
+    assert_eq!(m.wait_calls(SEND_BUNDLE, 20, 1_500).await.len(), 20);
+    for t in tasks { assert!(matches!(t.await.unwrap(), Err(GbxError::Other(_)))); }
+    let el = t0.elapsed();
+    assert!(el > Duration::from_millis(1_900) && el < Duration::from_millis(3_500), "{el:?}");
+    assert_eq!((g.stats.sent.load(Relaxed), g.stats.no_answer.load(Relaxed), g.stats.ok.load(Relaxed)), (20, 20, 0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip105_the_token_is_kept_fresh_off_the_hot_path() {
+    // tokens that live 12 s: the keeper renews at half their life; the reader always finds one and never waits
+    let logins = Arc::new(AtomicU32::new(0));
+    let m = mock::start(handler(12, logins.clone(), |_| uuid("u"))).await;
+    let g = Gbx::new("gbx-keep", &m.url, key(10), 5, None).unwrap();
+    let (stop, on) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let notes: Arc<Mutex<Vec<(bool, String)>>> = Default::default();
+    let (on2, n2) = (on.clone(), notes.clone());
+    let k = tokio::spawn(g.clone().keep_token(stop.clone(), move || on2.load(Relaxed), move |ok, how| n2.lock().unwrap().push((ok, how))));
+    // while the part is off the keeper asks for nothing
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!((logins.load(Relaxed), g.cached_token(unix_ms())), (0, None));
+    on.store(true, Relaxed);
+    let t = std::time::Instant::now();
+    while g.cached_token(unix_ms()).is_none() && t.elapsed() < Duration::from_secs(3) { tokio::time::sleep(Duration::from_millis(20)).await; }
+    assert_eq!(g.cached_token(unix_ms()), Some("access-1".to_string()));
+    // the life is 12 s, the token is usable for 7 of them (5 s are kept back): the keeper renews at 6 s, so the reader never finds none
+    let mut gaps = 0;
+    let mut worst = Duration::ZERO;
+    while t.elapsed() < Duration::from_millis(9_500) {
+        let r = std::time::Instant::now();
+        if g.cached_token(unix_ms()).is_none() { gaps += 1; }
+        worst = worst.max(r.elapsed());
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    stop.store(true, Relaxed);
+    k.await.unwrap();
+    assert!(logins.load(Relaxed) >= 2 && gaps == 0 && worst < Duration::from_millis(2), "{} logins, {gaps} gaps, {worst:?}", logins.load(Relaxed));
+    assert_eq!(g.cached_token(unix_ms()), Some(format!("access-{}", logins.load(Relaxed))));
+    assert!(notes.lock().unwrap().iter().all(|n| n.0) && g.stats.login_errors.load(Relaxed) == 0);
+}

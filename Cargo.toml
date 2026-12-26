@@ -61,6 +61,9 @@ sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+# dip105: the tests' mock GBX endpoint (send/gbx_mock.rs): a plain HTTP/2 server; both already in Cargo.lock
+h2 = "0.4"
+bytes = "1"
 
 [profile.release]
 opt-level = 3

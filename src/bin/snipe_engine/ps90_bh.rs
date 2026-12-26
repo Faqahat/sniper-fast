@@ -35,6 +35,8 @@ pub struct Bh90 {
     pub rec: super::ps91_rec::Rec91,
     /// dip94: the SEND PLAN's main-loop state (ps94_sp1.rs; reset by bh90_start, then set by sp1_start; nothing until a key of it is there)
     pub sp1: super::ps94_sp1::Sp1,
+    /// dip105 GBX: its main-loop state (ps105_gbx.rs; reset by bh90_start, then set by gbx_start; nothing until a key of it is there)
+    pub gbx: super::ps105_gbx::Gbx105,
     /// dip94 "fd_sell_tip"'s (ps94_fdsell.rs; reset and set likewise)
     pub fd94: super::ps94_fdsell::FdSell,
     /// dip98 SIZE BY FLAGS and E1's log (ps98_fsz.rs; reset by bh90_start, then set by fs98_start; nothing until a key of it is there)

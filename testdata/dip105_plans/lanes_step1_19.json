@@ -1,0 +1,132 @@
+{
+ "name": "lanes1-19",
+ "note": "dip105 DRAFT for review: 19 tries a slot on Harmonic and Jito leaders at price 1,000: today's three lanes + helius-ps x5 + 0slot-ps. Needs no key (19 <= 20). BAM: no cell = today.",
+ "arms": {
+  "t2": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 19,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 19
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "astralane-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 19,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 19
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "astralane-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "ra": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 19,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 19
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "astralane-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 19,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 19
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "astralane-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  }
+ }
+}

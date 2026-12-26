@@ -482,6 +482,9 @@ pub mod ps93_both;
 /// for byte); src/sendplan.rs is the pure part
 #[path = "ps94_sp1.rs"]
 pub mod ps94_sp1;
+// dip105 GBX: a try's copy as a one-transaction bundle through Astralane's Gravity Block Exchange on connected leaders' slots (log only in
+// this build: live is refused; nothing without the key "gbx")
+pub mod ps105_gbx;
 #[path = "ps96_tip.rs"]
 pub mod ps96_tip;
 /// dip94 "fd_sell_tip": a position's first sell with one lane's tip or none at a plain Firedancer leader (absent or off = nothing)
@@ -1843,6 +1846,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut sp94 = ps94_sp1::Snd94::default();
     sp94.user = sc.user;
     let mut l94: ps94_sp1::Lanes = Vec::new();
+    // dip105 GBX: the windows' GBX tries of the slot (idle without the key "gbx": one relaxed load per sent try)
+    let mut g105 = ps105_gbx::Snd105::default();
     loop {
         if sh.stop.load(Ordering::Relaxed) && sh.wins.lock().unwrap().is_empty() { break; }
         psctl47::sender_sync(&sh.f47, &mut f47v, &mut sc.cfg);
@@ -2428,6 +2433,11 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 if let Some(k) = psprobe46::kind_of(p) { *sh.p46.by_kind.lock().unwrap().entry(k).or_default() += 1; }
             }
             let _ = out.send(Out::Rec(rec));
+            // dip105 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the
+            // try's copy as a one-transaction bundle, built and recorded (never sent by this build). Only a plain T2 / RE-ARM / state-arm try
+            if ps105_gbx::Snd105::on(&sh) && probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && w.pd7.is_none() && p1.is_none() && lc71.is_none() {
+                g105.twin(&sh, &sc, &out, &atx, ps105_gbx::Try { w: &w, att: &a, slot, leader: &leader, ixs, bh, alts: alts79, keep: keep79 }, |i| p94.as_ref().and_then(|t| sp94.gbx_fee(t, i)));
+            }
         }
         // dip78 MC2: its due tries LAST of the pass (lowest priority: the shared buckets only above their reserve, then its own cap)
         for (w, m) in due2 { ps78_mc2::send_try(&sh, &mut sc, &mut global, &mut tctr, &out, &atx, &w, m, slot, arbx::fast::mono_ns(), &bits62g, &mut body, &mut req, &mut warned); }
@@ -3816,6 +3826,8 @@ impl PsLive {
         p.rec1_start();
         p.b93_start();
         p.sp1_start();
+        // dip105 GBX: its first read of the control file (nothing without a "gbx" key in it; "live" is refused by this build)
+        p.gbx_start();
         p.fd94_start();
         p.fs98_start();
         p.sz1_start();
@@ -5979,6 +5991,8 @@ impl PsLive {
         if self.rec1.ctl.is_some() || self.rec1.used { self.rec1_tick(); }
         // dip94 SEND PLAN: its keys / file / results / cap / status (nothing without a control file)
         if self.bh90.sp1.ctl.is_some() || self.bh90.sp1.used { self.sp1_tick(); }
+        // dip105 GBX: its keys / the helpers' notes / its status (nothing without a control file)
+        if self.bh90.gbx.ctl.is_some() || self.bh90.gbx.used { self.gbx_tick(); }
         // dip95 THE POOL ARM: its keys, its threads' life (nothing without a control file)
         if self.pp1.ctl.is_some() || self.pp1.used { self.pp1_tick(); }
         // dip100 SELLER: its keys, its thread's life (nothing without a control file)
@@ -7045,6 +7059,8 @@ impl PsLive {
         p.rec1_start();
         p.b93_start();
         p.sp1_start();
+        // dip105 GBX: its first read of the control file (nothing without a "gbx" key in it; "live" is refused by this build)
+        p.gbx_start();
         p.fd94_start();
         p.fs98_start();
         p.sz1_start();

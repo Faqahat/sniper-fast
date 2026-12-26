@@ -1,0 +1,140 @@
+{
+ "name": "lanes2-22",
+ "note": "dip105 DRAFT for review: step 1 + glaive-ps (Jito 20, Harmonic 22 with nozomi-ps-fra and nozomi-ps-lon). Needs \"sp1_max_tries\": 22.",
+ "arms": {
+  "t2": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 22,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 22
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "0slot-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "nozomi-ps-fra",
+     "flashblock-ps",
+     "nozomi-ps-lon",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "glaive-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 20,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 20
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "0slot-ps",
+     "flashblock-ps",
+     "glaive-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "ra": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 22,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 22
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "0slot-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "nozomi-ps-fra",
+     "flashblock-ps",
+     "nozomi-ps-lon",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "glaive-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 20,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 20
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "0slot-ps",
+     "flashblock-ps",
+     "glaive-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  }
+ }
+}

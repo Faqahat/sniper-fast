@@ -1660,6 +1660,14 @@ pub enum SendKind {
     /// bytes); no length prefix, no reply ever (silent drops). Tip >= 0.001 SOL to one of the Fa1con1... accounts (Falcon's list).
     /// No rate feedback over UDP: max_per_sec at or below the key's 5 TPS. Retry = the same signed bytes (dedup by signature)
     FalconUdp,
+    /// dip105 (26 Dec; sniper-handoff/dip105/GBX_FACTS.md): Astralane's Gravity Block Exchange, a Jito-compatible searcher gRPC (send/gbx.rs):
+    /// url = "http://fra-gbx.astralane.io:5064" (also ams- / lon- / jp-; plain http only: the entry needs `no_tls_endpoint`). One entry = ONE
+    /// auth keypair (`auth_keypair`: any fresh keypair, never funded, NEVER the trading wallet) at ONE regional endpoint, with its own
+    /// `max_per_sec` (5 a second for each key in each region without registration). A one-transaction bundle for a target slot, paid by its
+    /// priority fee alone (no tip account); a bundle whose transaction would revert is dropped at no cost. Not a lane of a route: every
+    /// enabled entry serves the pre-send tries in slots whose leader is on GBX's connected list, by the control key "gbx" (ps105_gbx.rs).
+    /// THIS BUILD NEVER SENDS THROUGH IT (send::gbx::RELEASED)
+    GbxBundle,
 }
 
 impl SendKind {
@@ -1672,7 +1680,7 @@ impl SendKind {
             SendKind::Helius => 5_000,
             SendKind::Rpcfast | SendKind::Iris => 10_000,
             SendKind::Bolt | SendKind::Lunar => 1_000_000,
-            SendKind::Shyft | SendKind::Haan | SendKind::Tpu | SendKind::Rpc | SendKind::HarmonicBundle => 0,
+            SendKind::Shyft | SendKind::Haan | SendKind::Tpu | SendKind::Rpc | SendKind::HarmonicBundle | SendKind::GbxBundle => 0,
             SendKind::BlockRazor | SendKind::FlashBlock | SendKind::Glaive | SendKind::Solami => 100_000,
             SendKind::Nozomi | SendKind::ZeroSlot | SendKind::NodeOne | SendKind::Falcon | SendKind::Everstake | SendKind::NextBlock | SendKind::Bloxroute
             | SendKind::JupiterTx | SendKind::Landx | SendKind::SpeedLanding | SendKind::Soyas | SendKind::FalconUdp => 1_000_000,
@@ -2145,8 +2153,10 @@ pub fn cleartext_scheme(u: &str) -> bool {
 /// none is refused too (a stale claim hides the next mistake). A URL that is wholly `${...}` has no scheme until it is
 /// expanded: `Path::new` checks it then. Ok(Some(note)): the exception taken
 pub fn cleartext_check(s: &SendPath) -> Result<Option<String>> {
-    let headers: Vec<String> = [("token_env", &s.token_env), ("jito_auth_env", &s.jito_auth_env)].into_iter()
+    let mut headers: Vec<String> = [("token_env", &s.token_env), ("jito_auth_env", &s.jito_auth_env)].into_iter()
         .filter_map(|(k, v)| v.as_ref().map(|v| format!("{v} ({k}, a header)"))).collect();
+    // dip105: a gbx-bundle path's login token goes out as a Bearer header on every call (GBX publishes plain-http endpoints only)
+    if s.kind == SendKind::GbxBundle { headers.push("its auth token (a Bearer header)".to_string()); }
     let plain: Vec<(&str, String, Vec<String>)> = [("url", Some(s.url.as_str())), ("ping_url", s.ping_url.as_deref())].into_iter()
         .filter_map(|(k, u)| u.map(|u| (k, u)))
         .filter(|(_, u)| cleartext_scheme(u))
