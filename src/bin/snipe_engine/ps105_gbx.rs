@@ -409,7 +409,15 @@ pub struct Copy { pub w: u64, pub mint: Pk, pub slot: u64, pub deadline: u64, //
     /// was out, and ALWAYS once at its end (`fin`: that last question was put), before its fee is given back
     pub ask: u64, pub fin: bool,
     /// a copy of the ENGINE BEFORE A RESTART (from the caps file): its fee was counted as paid at this start; a landing of it is still looked for
-    pub ghost: bool }
+    pub ghost: bool,
+    /// when it came into the book, on the machine's own clock (no feed can move that one)
+    pub born: Instant }
+/// THE BOOK'S FLOOR IN REAL TIME, a slot: whatever any slot clock says, a copy's window place is not given back before its slots' worth
+/// of real time, and the copy does not leave the book (its fee is not given back) before HOLD slots' worth = 64.8 s. In the real engine
+/// the engine's slot clock is the newest slot of ANY arrival, the executed feed's included: one wrong slot far ahead moves both slot
+/// clocks for the rest of the run, and only this floor is left. (216 ms is the measured slot; at a slower chain the floor is shorter
+/// in slots, and 64.8 s is still longer than a blockhash's 150 blocks at 0.4 s)
+pub const SLOT_WALL_MS: u64 = 216;
 /// a silence of the executed feed of more than this many slots (about 1.7 s; it shows some 17 pump transactions a slot) is a GAP: a
 /// landing in it may never have been shown
 pub const GAP: u64 = 8;
@@ -458,6 +466,8 @@ pub struct Gbx105 {
     pub gaps: u64, gap_mark: Option<Instant>, ask_out: Option<(Instant, u64)>, ask_next: Option<Instant>, ask_fail: u32, pub asks: (u64, u64),
     /// the number of the newest question put to the chain (each marking of copies takes the next)
     ask_gen: u64,
+    /// the book's floor in real time, a slot (`SLOT_WALL_MS`; the tests, which walk slots without waiting, set their own)
+    pub slot_wall: Duration,
     /// THE CAPS FILE'S WRITER (its own thread, as SELLER's: the main loop never waits for a disk): the newest counts go to it; a write that
     /// failed is told here (flag + text). None: no thread (the tests): the file is written in place
     wr: Option<gbx::CapsWriter>,
@@ -466,7 +476,7 @@ pub struct Gbx105 {
 
 impl PsLive {
     pub(super) fn gbx_start(&mut self) {
-        self.bh90.gbx = Gbx105 { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), rt: tokio::runtime::Handle::try_current().ok(), ..Default::default() };
+        self.bh90.gbx = Gbx105 { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), rt: tokio::runtime::Handle::try_current().ok(), slot_wall: Duration::from_millis(if cfg!(test) { 0 } else { SLOT_WALL_MS }), ..Default::default() };
         self.gbx_ctl_check(true);
     }
     pub(super) fn gbx_ctl_check(&mut self, force: bool) {
@@ -510,7 +520,7 @@ impl PsLive {
             for o in &ghosts {
                 let slot = if o.slot > 0 { o.slot } else { c.last };
                 x.ask_gen += 1;
-                x.copies.insert(o.sig, Copy { w: o.w, mint: [0u8; 32], slot, deadline: slot, prio: o.prio, st: C_DROPPED, open: false, held: false, n: 0, path: "?".into(), ask: x.ask_gen, fin: false, ghost: true });
+                x.copies.insert(o.sig, Copy { w: o.w, mint: [0u8; 32], slot, deadline: slot, prio: o.prio, st: C_DROPPED, open: false, held: false, n: 0, path: "?".into(), ask: x.ask_gen, fin: false, ghost: true, born: Instant::now() });
                 x.cq_hold.push_back(o.sig);
             }
             let fees: u64 = ghosts.iter().map(|o| o.prio).sum();
@@ -744,13 +754,13 @@ impl PsLive {
         let k = &self.bh90.gbx.k;
         let prio = held.map_or_else(|| ps43_b::tier_fail_fee(&a.sig).map_or(k.fee.min(k.cap), |f| f.saturating_sub(5_000)), |h| h.1);
         if self.bh90.gbx.copies.is_empty() {
-            // (the book's own feed clock starts where the executed feed stands, never ahead of the engine's clock)
-            let e = self.sp63.exec_slot.min(self.sh.cur_slot());
+            // (the book's own feed clock starts where the executed feed stands, never ahead of the main loop's own slot)
+            let e = self.sp63.exec_slot.min(self.sh.slot.load(Ordering::Relaxed));
             let x = &mut self.bh90.gbx;
             if e > x.exec { x.exec = e; }
             x.feed_at = x.exec;
         }
-        self.bh90.gbx.copies.insert(a.sig, Copy { w: a.w, mint: a.mint, slot: a.slot, deadline: a.deadline, prio, st: C_OUT, open: held.is_some(), held: held.is_some(), n: a.n, path: a.path.clone(), ask: 0, fin: false, ghost: false });
+        self.bh90.gbx.copies.insert(a.sig, Copy { w: a.w, mint: a.mint, slot: a.slot, deadline: a.deadline, prio, st: C_OUT, open: held.is_some(), held: held.is_some(), n: a.n, path: a.path.clone(), ask: 0, fin: false, ghost: false, born: Instant::now() });
         self.bh90.gbx.cq_open.push_back(a.sig); self.bh90.gbx.cq_hold.push_back(a.sig);
         // (into the caps file: the newest copy's slot, and this copy among those that are out)
         if let Some(c) = self.bh90.gbx.caps.as_mut() { if a.slot > c.last { c.last = a.slot; } self.gbx_caps_save(); }
@@ -773,7 +783,8 @@ impl PsLive {
         if n > 0 { self.rec(serde_json::json!({"ev": "gbx_gap", "why": why, "n": g, "copies": n, "exec_slot": self.bh90.gbx.exec, "slot": self.sh.cur_slot(), "t": arbx::feeds::clock::now_ns()})); }
     }
     /// THE BOOK'S OWN SWEEP. Its clock is the SMALLER of the executed feed's own newest slot and the engine's slot clock: with the feed
-    /// late or down nothing is given back, so nothing new goes out; one wrong slot far ahead on either moves nothing. A copy whose
+    /// late or down nothing is given back, so nothing new goes out. Under both slot clocks stands a floor in real time (SLOT_WALL_MS):
+    /// a wrong slot far ahead, on one clock or on both, gives nothing back early. A copy whose
     /// deadline + 3 that clock has passed can no longer FILL unseen: its window's place is given back. A copy HOLD slots old can no
     /// longer land at all: THE CHAIN IS ASKED FOR IT, and only when the chain does not know its signature does it leave the book and
     /// give its fee back
@@ -787,9 +798,13 @@ impl PsLive {
         if jumped || (behind && self.bh90.gbx.gap_mark.is_none_or(|t| t.elapsed() > Duration::from_secs(10))) { self.gbx_gap(if jumped { "the executed feed skipped ahead" } else { "the executed feed is behind" }); }
         let (x, g) = (&mut self.bh90.gbx, &self.sh.f47.gbx);
         let mut moved = false;
+        // (the floor in real time: see SLOT_WALL_MS. Asked only for a copy whose slots have passed)
+        let wall = x.slot_wall;
+        let young = |c: &Copy, slots: u64| !wall.is_zero() && c.born.elapsed() < wall * slots.min(HOLD) as u32;
         while let Some(sig) = x.cq_open.front().copied() {
             match x.copies.get_mut(&sig) {
                 Some(c) if now <= c.deadline + 3 => break,
+                Some(c) if young(c, (c.deadline + 4).saturating_sub(c.slot.min(c.deadline))) => break,
                 // (the feed had a gap while it was out: its window may have filled unseen: the chain is asked first)
                 Some(c) if c.ask > 0 && (c.st == C_OUT || c.st == C_DROPPED) => break,
                 Some(c) => release(g, c, true, false),
@@ -803,12 +818,12 @@ impl PsLive {
         let mut q = 0u64;
         for sig in x.cq_hold.iter() {
             let Some(c) = x.copies.get_mut(sig) else { continue };
-            if now <= c.slot + HOLD { break; }
+            if now <= c.slot + HOLD || young(c, HOLD) { break; }
             if (c.st == C_OUT || c.st == C_DROPPED) && !c.fin { if q == 0 { x.ask_gen += 1; q = x.ask_gen; } c.fin = true; c.ask = q; }
         }
         while let Some(sig) = x.cq_hold.front().copied() {
             match x.copies.get_mut(&sig) {
-                Some(c) if now <= c.slot + HOLD => break,
+                Some(c) if now <= c.slot + HOLD || young(c, HOLD) => break,
                 Some(c) if c.ask > 0 && (c.st == C_OUT || c.st == C_DROPPED) => break,
                 Some(c) => { moved |= c.held; release(g, c, true, true) }
                 None => {}

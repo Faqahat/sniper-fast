@@ -227,7 +227,7 @@ async fn dip107_no_login_loop() {
     // REVIEW (point 5): an endpoint whose tokens carry no expiry, one in the past, or 4 s of life made the keeper log in about 20 times a
     // second. Now: never two logins within LOGIN_GAP (5 s), and such a token is a FAILED login, said so
     use crate::send::jito;
-    let run = |off: Option<i64>, secs: u64| async move {
+    let run = |off: Option<i64>, ms: u64| async move {
         let m = mock::start(Arc::new(move |s: &Seen| match s.path.as_str() {
             AUTH_CHALLENGE => Reply::ok(jito::GenerateAuthChallengeResponse { challenge: "c".into() }.encode_to_vec()),
             AUTH_TOKENS => { let exp = off.map(|o| jito::Timestamp { seconds: (now_ns() / 1_000_000_000) as i64 + o, nanos: 0 });
@@ -239,13 +239,13 @@ async fn dip107_no_login_loop() {
         let notes: Arc<Mutex<Vec<(bool, String)>>> = Default::default();
         let n2 = notes.clone();
         let h = tokio::spawn(g.clone().keep_token(stop.clone(), || true, move |ok, how| n2.lock().unwrap().push((ok, how))));
-        tokio::time::sleep(Duration::from_secs(secs)).await;
+        tokio::time::sleep(Duration::from_millis(ms)).await;
         stop.store(true, Relaxed);
         let _ = h.await;
         let n = notes.lock().unwrap().clone();
         (m.calls(AUTH_CHALLENGE).len(), m.calls(AUTH_TOKENS).len(), n, g.cached_token(unix_ms()))
     };
-    let (a, b, c) = tokio::join!(run(None, 3), run(Some(-2), 3), run(Some(4), 7));
+    let (a, b, c, d) = tokio::join!(run(None, 3_000), run(Some(-2), 3_000), run(Some(4), 7_000), run(Some(7), 7_500));
     for (what, (ch, tk, notes, tok)) in [("no expiry", &a), ("expired 2 s ago", &b)] {
         assert_eq!((*ch, *tk, notes.len(), tok.is_none()), (1, 1, 1, true), "{what}: {notes:?}");
         assert!(!notes[0].0 && notes[0].1.contains("no life"), "{what}: {notes:?}");
@@ -253,6 +253,10 @@ async fn dip107_no_login_loop() {
     // a token that lives 4 s (under the 5 s a bundle needs): one login at the start, the next one 5 s later, not before
     assert_eq!((c.0, c.1), (2, 2), "{:?}", c.2);
     assert!(c.2.iter().all(|x| !x.0));
+    // A GOOD token that lives 6 to 7 s: it is due again at half its life, about 3 s on; the next login is made 5 s after the first, not
+    // before (in 7.5 s: two logins, both good; without the 5 s between them it would be three)
+    assert_eq!((d.0, d.1, d.2.len()), (2, 2, 2), "{:?}", d.2);
+    assert!(d.2.iter().all(|x| x.0));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

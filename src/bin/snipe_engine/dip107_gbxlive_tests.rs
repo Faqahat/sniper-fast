@@ -1174,21 +1174,42 @@ async fn dip107_gbx_a_gap_of_the_feed_asks_the_chain() {
     let (r, _) = out(&orx);
     assert!(r.iter().any(|x| x["ev"] == "gbx_fill" && x["from"] == "chain_read" && x["fills"] == 1 && x["fee"] == 2_200_000) && r.iter().any(|x| x["ev"] == "gbx_gap" && x["why"] == "the executed feed skipped ahead"), "{r:?}");
     assert_eq!((p.bh90.gbx.caps.as_ref().unwrap().fees, open(&p), p.sh.f47.gbx.fills_left.load(Ordering::Relaxed), mode(&p)), (2_200_000, (0, 0, 0), 1, 2));
-    // ---- ONE WRONG SLOT FAR AHEAD ON THE FEED: the book does not move. A slot ahead of the engine's own clock is not taken as the feed's
+    // ---- ONE WRONG SLOT FAR AHEAD ON THE FEED (the reviewer's order: the wrong slot first, then a copy): the book does not move
     let s1 = s0 + 5_000;
     walk(&mut p, s0 + 3_100, s0 + 3_420);
+    settle(&mut p);
+    exec_at(&mut p, s0 + 3_421);
     assert!(p.bh90.gbx.copies.is_empty());
-    exec_at(&mut p, s1 - 1);
+    walk(&mut p, s0 + 3_421, s1 - 1);
+    p.tick(s1 - 1, None);
+    exec_at2(&mut p, s1 + 5_000, s1 - 1);
     book_copy(&mut p, &atx, 73, [0x73; 32], sig(0x73), s1, 2_200_000);
-    exec_at2(&mut p, s1 + 5_000, s1);
+    p.tick(s1, None);
     assert_eq!((p.bh90.gbx.exec, open(&p), p.bh90.gbx.copies.len()), (s1 - 1, (1, 1, 2_200_000), 1), "a slot 5,000 ahead of the engine's clock is not the feed's");
-    // (and when both clocks are wrong together for one transaction, the next pass with the engine's right clock moves nothing either)
-    exec_at(&mut p, s1 + 5_000);
-    for s in s1..s1 + 10 { p.tick(s, None); std::thread::sleep(Duration::from_millis(2)); }
-    assert_eq!((open(&p).0, open(&p).2, p.bh90.gbx.copies.len(), p.gbx_unlanded(&sig(0x73))), (1, 2_200_000, 1, true), "the book is not emptied: the copy is in it and holds its fee");
+    // (and after the copy: the same)
+    exec_at2(&mut p, s1 + 6_000, s1);
+    for s in s1..s1 + 10 { p.tick(s, None); }
+    assert_eq!((p.bh90.gbx.exec, open(&p), p.bh90.gbx.copies.len(), p.gbx_unlanded(&sig(0x73))), (s1 - 1, (1, 1, 2_200_000), 1, true));
+    // ---- BOTH SLOT CLOCKS WRONG (in the real engine the engine's clock is the newest slot of any arrival: the same wrong slot moves
+    // both, for good). What is left is the book's floor in real time (here 5 ms a slot: 1.5 s for the 300 slots): nothing leaves the
+    // book and no fee is given back before it, whatever the slot clocks and the chain say
+    p.bh90.gbx.slot_wall = Duration::from_millis(5);
+    book_copy(&mut p, &atx, 76, [0x76; 32], sig(0x76), s1 + 1, 2_200_000);
+    let born = Instant::now();
+    exec_at(&mut p, s1 + 9_000);
+    for k in 0..5 { p.tick(s1 + 9_000 + k, None); }
+    settle(&mut p);
+    for k in 5..10 { p.tick(s1 + 9_000 + k, None); }
+    assert!(born.elapsed() < Duration::from_millis(1_400), "the machine was too slow for this part: {:?}", born.elapsed());
+    assert_eq!((open(&p).0, open(&p).2, p.bh90.gbx.copies.len(), p.gbx_unlanded(&sig(0x73)), p.gbx_unlanded(&sig(0x76))), (2, 4_400_000, 2, true, true), "both slot clocks 9,000 slots ahead: the book is not emptied, both fees are held");
     let _ = out(&orx);
+    // that copy landing FAILED 10 slots after its slot is still the alarm
     failed(&mut p, sig(0x73), s1 + 10, 2_205_000);
-    assert_eq!((p.bh90.gbx.caps.as_ref().unwrap().failed, mode(&p)), (1, 1), "that copy landing FAILED 10 slots on is still the alarm");
+    assert_eq!((p.bh90.gbx.caps.as_ref().unwrap().failed, mode(&p), open(&p).0, open(&p).2), (1, 1, 1, 2_200_000));
+    // and when the real time of 300 slots is over, the other one is asked for on chain (not known) and leaves
+    let t0 = Instant::now();
+    while !p.bh90.gbx.copies.is_empty() { p.tick(s1 + 9_100, None); assert!(t0.elapsed() < Duration::from_secs(6)); std::thread::sleep(Duration::from_millis(5)); }
+    assert!(born.elapsed() >= Duration::from_millis(1_500) && open(&p) == (0, 0, 0), "{:?}", born.elapsed());
     let _ = std::fs::remove_dir_all(&d);
 }
 

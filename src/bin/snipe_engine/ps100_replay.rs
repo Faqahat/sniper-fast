@@ -151,6 +151,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let g = format!("{outp}.gbxcaps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
         p.bh90.gbx.caps_path = Some(g);
+        // dip107: in a replay no transaction of ours is on chain (the tape has none of them): what the chain says of a copy's signature,
+        // asked before its fee is given back, is "not known". (A real run asks its read RPC.)
+        p.bh90.gbx.probe.reader = Some(Arc::new(|s, _| (Some(0), Some(vec![None; s.len()]))));
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);
