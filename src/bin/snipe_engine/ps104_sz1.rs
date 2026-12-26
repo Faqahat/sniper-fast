@@ -22,12 +22,23 @@
 //                            the 75 %, the 0.75 and 1.5 SOL lines and the 1 SOL of push are the plan's frozen numbers: no key
 //   "sz1_ledger"             the paid-dumper list's file (sniper-mc3fix-1226 src/ledger_build.py). Without it, or when it is refused: no "paid" name
 //   "sz1_ledger_max_age_h"   1 .. 168, absent 36: a list older than this (its own "built_unix") is REFUSED ALOUD, also when it grows old while running
+//   "sz1_guard_sha256"       64 hex digits: THE GUARD PROGRAM'S CODE the owner expects on chain (the sha256 of its file; tool: guard_hash). WITHOUT IT, OR WHEN THE
+//                            CHAIN SAYS ANOTHER HASH, EVERY MODE ABOVE LOG IS REFUSED ALOUD (beside the build's own lock). The check (src/guardhash.rs):
+//                            the engine reads the program's two accounts through its read RPC, off the main loop (a task on the engine's runtime, as
+//                            CROWDEXIT's check; the answer is taken in the tick), hashes the code, and says the program's upgrade authority, or that it
+//                            has none. It then reads again every
+//                            "sz1_guard_poll_s" seconds: a change of the code, of the upgrade authority, of the deployment slot or of the data account, or
+//                            no good read for 3 polls (RPC down = never trusted) while live = back to LOG, HELD (write "log", then "live"), with a
+//                            record, a line and an alert. A poll cannot see an upgrade before the next try (an upgrade works from the slot after it): it
+//                            bounds the time a changed program can be used to the interval. Nothing is read at off, nor at log without this key
+//   "sz1_guard_poll_s"       5 .. 600, absent 20 (one getMultipleAccounts of about 35 KB a poll; a read has 10 s in all)
 // RECORDS (only with a key): "sz1" on presend_attempt_land (a landed try), presend_live_fill and presend_live_realized of a T2 / RE-ARM / BOTH window
 //   (with "in_floors": his account is one of the window's live CROWDEXIT floors, so a SIZE try would need no new key: it decides a floor);
 //   sz1_ledger (a list read or refused); sz1_status + a line each minute; run_end "dip104_sizer"; the filter state part "dip104_sizer".
 // =====================================================================================================================
 use super::*;
 use super::ps55_mh1::{Kv, M3};
+use arbx::guardhash as gh;
 use arbx::sizer::{self as sz, Ledger, Sizes, Who};
 
 pub const NAME: &str = "SIZER";
@@ -36,7 +47,14 @@ pub const K_WHO: &str = "sz1_who";
 pub const K_TOP: &str = "sz1_top";
 pub const K_LED: &str = "sz1_ledger";
 pub const K_AGE: &str = "sz1_ledger_max_age_h";
-pub const KEYS: [&str; 5] = [K_MODE, K_WHO, K_TOP, K_LED, K_AGE];
+pub const K_GSHA: &str = "sz1_guard_sha256";
+pub const K_GPOLL: &str = "sz1_guard_poll_s";
+pub const KEYS: [&str; 7] = [K_MODE, K_WHO, K_TOP, K_LED, K_AGE, K_GSHA, K_GPOLL];
+pub const POLL_DEF: u64 = 20;
+/// a good read older than this many polls is not trusted any more
+pub const POLL_TRUST: u64 = 3;
+/// one read of the program has this long in all
+pub const READ_MAX: Duration = Duration::from_secs(10);
 /// THE LOCK: false = "sz1": "live" is refused. This build has no sending part (a later release opens it, as dip102 -> dip103 did for SELLER)
 pub const RELEASED: bool = false;
 pub const AGE_DEF: f64 = 36.0;
@@ -47,8 +65,9 @@ const KEEP_W: usize = 8_192;
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
 #[derive(Clone, Debug, PartialEq)]
-pub struct Keys { pub mode: M3, pub who: Who, pub top: u64, pub led: String, pub age: f64 }
-impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, who: Who::Top, top: sz::TOP_DEF, led: String::new(), age: AGE_DEF } } }
+pub struct Keys { pub mode: M3, pub who: Who, pub top: u64, pub led: String, pub age: f64, /// the expected hash (64 hex, lower case; empty: none), the poll
+    pub gsha: String, pub gpoll: u64 }
+impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, who: Who::Top, top: sz::TOP_DEF, led: String::new(), age: AGE_DEF, gsha: String::new(), gpoll: POLL_DEF } } }
 #[derive(Debug, PartialEq)]
 pub struct Ctl { pub vals: Vec<(&'static str, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool }
 fn check(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<(), String> {
@@ -58,6 +77,8 @@ fn check(k: &str, x: &serde_json::Value, cap: u64) -> std::result::Result<(), St
         K_TOP => x.as_f64().filter(|v| v.is_finite() && *v > 0.0).map(|v| (v * 1e9).round() as u64).filter(|l| Sizes::fits(*l) && *l <= cap).map(|_| ())
             .ok_or_else(|| format!("SOL, 0.0001 .. {} (the run's per-buy cap, at most 6.5535), a whole number of 0.0001", cap as f64 / 1e9)),
         K_LED => x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(|_| ()).ok_or_else(|| "a path".into()),
+        K_GSHA => x.as_str().and_then(gh::unhex32).map(|_| ()).ok_or_else(|| "64 hex digits (the sha256 of the program's file)".into()),
+        K_GPOLL => x.as_u64().filter(|v| (5..=600).contains(v)).map(|_| ()).ok_or_else(|| "seconds, a whole number 5..600".into()),
         _ => x.as_f64().filter(|v| v.is_finite() && (1.0..=168.0).contains(v)).map(|_| ()).ok_or_else(|| "hours, 1..168".into()),
     }
 }
@@ -154,7 +175,26 @@ pub struct Sz1 {
     pub agree: [u64; 2], pub named: u64, pub no_name: u64, /// window-slots with a live floor set; of them the name's account is one of the floors: top, paid
     pub fl: [u64; 3],
     status_at: Option<Instant>, pub ctl_errors: u64, pub loads: u64,
+    /// the guard program's check; what the last change line said
+    pub gd: Gd, shown: Option<(M3, Who, u64, bool)>,
+    /// the build's lock lifted: THE TEST BUILD ONLY (the field does not exist in an engine that runs)
+    #[cfg(test)]
+    pub unlocked: bool,
 }
+/// the program check's verdict on "live"
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Gv { Yes, Wait, No(String) }
+/// the check's reader: the accounts of these keys as (owner, data), None = no such account. Err: the read failed
+pub type Reader = Arc<dyn Fn(&[Pk]) -> std::result::Result<Vec<Option<(Pk, Vec<u8>)>>, String> + Send + Sync>;
+/// THE GUARD PROGRAM'S CHECK
+#[derive(Default)]
+pub struct Gd { /// the expected hash (the key), the poll in seconds
+    pub want: Option<[u8; 32]>, pub poll: u64, /// the newest good read, when it came; the newest error
+    pub info: Option<gh::Info>, pub ok_at: Option<Instant>, pub err: Option<String>, err_said: String,
+    pub asked: Option<Instant>, pub loading: bool, rx: Arc<Mutex<Option<std::result::Result<gh::Info, String>>>>, pub eval: Option<Instant>, changed: bool,
+    /// live was taken back and stays at log until the key reads something else; why live was refused, as last said
+    pub held: bool, said: String, pub reads: u64, pub fails: u64, /// a real start: the engine's read RPC reads; a test's chain in its place
+    pub rpc: bool, pub reader: Option<Reader> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct M3x(pub M3);
 impl Default for M3x { fn default() -> M3x { M3x(M3::Off) } }
@@ -207,6 +247,8 @@ impl PsLive {
                 (K_WHO, Kv::Val(x)) => k.who = Who::parse(x.as_str().unwrap()).unwrap(), (K_WHO, Kv::Bad) => k.who = old.who,
                 (K_TOP, Kv::Val(x)) => k.top = (x.as_f64().unwrap() * 1e9).round() as u64, (K_TOP, Kv::Bad) => k.top = old.top,
                 (K_LED, Kv::Val(x)) => k.led = x.as_str().unwrap().trim().into(), (K_LED, Kv::Bad) => k.led = old.led.clone(),
+                (K_GSHA, Kv::Val(x)) => k.gsha = x.as_str().unwrap().trim().to_ascii_lowercase(), (K_GSHA, Kv::Bad) => k.gsha = old.gsha.clone(),
+                (K_GPOLL, Kv::Val(x)) => k.gpoll = x.as_u64().unwrap(), (K_GPOLL, Kv::Bad) => k.gpoll = old.gpoll,
                 (_, Kv::Val(x)) => k.age = x.as_f64().unwrap(), (_, Kv::Bad) => k.age = old.age,
             }
         }
@@ -216,27 +258,191 @@ impl PsLive {
             self.bh90.sz1.ctl_errors += 1;
             self.sz1_out(false, serde_json::json!({"key": key, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip104: \"{key}\" REFUSED ({e}): the old value stays"));
         }
-        // THE LOCK: this build cannot send by the table
-        let refused = k.mode == M3::Live && !RELEASED;
-        let eff = if k.mode == M3::Live && !RELEASED { M3::Log } else { k.mode };
-        let was = (self.bh90.sz1.eff.0, old.who, old.top, self.bh90.sz1.refused);
-        if refused && !self.bh90.sz1.refused {
+        if k.led != old.led || k.age != old.age || k.mode == M3::Off { self.bh90.sz1.asked = None; }
+        if k.mode == M3::Off { self.bh90.sz1.led = None; self.bh90.sz1.led_err = None; }
+        // the program check's keys; a hold ends when the key reads something else than live
+        let (watched, want_was) = (self.sz1_guard_watch(), self.bh90.sz1.gd.want);
+        { let g = &mut self.bh90.sz1.gd; g.want = gh::unhex32(&k.gsha); g.poll = k.gpoll; if k.mode != M3::Live { g.held = false; } }
+        self.bh90.sz1.k = k;
+        // another expected hash written: the program as last read, beside it
+        if let (true, Some(i)) = (want_was != self.bh90.sz1.gd.want && self.bh90.sz1.gd.want.is_some(), self.bh90.sz1.gd.info.clone()) {
+            if watched { self.line(format!("  {NAME} GUARD PROGRAM {}: {} (read {} s ago)", b58(&i.program), Self::sz1_guard_line(&i, self.bh90.sz1.gd.want), self.bh90.sz1.gd.ok_at.map_or(0, |t| t.elapsed().as_secs()))); }
+        }
+        // a watch that begins (again): an old read is not a fresh one, an old error is not this watch's
+        if !watched && self.sz1_guard_watch() { let g = &mut self.bh90.sz1.gd; g.ok_at = None; g.err = None; g.err_said = String::new(); g.asked = None; }
+        self.sz1_effect(path);
+        self.sz1_load();
+    }
+    /// THE LOCK of this build (a test may lift it for its own engine: the lock itself is the constant)
+    fn sz1_released(&self) -> bool {
+        #[cfg(test)]
+        if self.bh90.sz1.unlocked { return true; }
+        RELEASED
+    }
+    /// WHAT IS IN FORCE: the key, less the build's lock and the program check; said when it changes
+    pub(super) fn sz1_effect(&mut self, path: &str) {
+        let k = self.bh90.sz1.k.clone();
+        let lock = k.mode == M3::Live && !self.sz1_released();
+        // THE PROGRAM CHECK (asked whenever the file says live, also behind the build's lock: the owner sees both answers)
+        let gv = if k.mode == M3::Live { self.sz1_guard_v() } else { Gv::Yes };
+        let gno = match &gv { Gv::No(s) => Some(s.clone()), _ => None };
+        let was_live = self.bh90.sz1.eff.0 == M3::Live;
+        // live and the check fails now = back to log, HELD
+        if was_live && k.mode == M3::Live && gno.is_some() && !self.bh90.sz1.gd.held {
+            self.bh90.sz1.gd.held = true;
+            let why = gno.clone().unwrap_or_default();
+            self.rec(serde_json::json!({"ev": "sz1_guard_hold", "why": why, "program": b58(&self.cx68.program), "t": arbx::feeds::clock::now_ns()}));
+            self.line(format!("  {NAME} BACK TO LOG, HELD: the guard program is not what was verified ({why}); to go on: check the program, then write \"log\", then \"live\""));
+            self.alert(arbx::alerts::Level::Critical, "dip_sz1_guard", "hold", "🛑", "SIZER back to LOG: the guard program changed or cannot be read", arbx::alerts::format::Body::new().kv("why", why));
+        }
+        let eff = if k.mode == M3::Live && (lock || gv != Gv::Yes) { M3::Log } else { k.mode };
+        if lock && !self.bh90.sz1.refused {
             self.bh90.sz1.ctl_errors += 1;
             self.sz1_out(false, serde_json::json!({"key": K_MODE, "err": "live is refused by this build", "kept": "log", "path": path}),
                 format!("  PRESEND LIVE LEDGER MODES dip104: \"{K_MODE}\": \"live\" is REFUSED: this build has no sending part for the size table (it logs only); it runs as LOG"));
         }
-        if k.led != old.led || k.age != old.age || eff == M3::Off { self.bh90.sz1.asked = None; }
-        if eff == M3::Off { self.bh90.sz1.led = None; self.bh90.sz1.led_err = None; }
-        self.bh90.sz1.k = k.clone();
+        let gs = gno.unwrap_or_default();
+        if gs != self.bh90.sz1.gd.said {
+            if !gs.is_empty() {
+                self.bh90.sz1.ctl_errors += 1;
+                self.sz1_out(false, serde_json::json!({"key": K_MODE, "err": "the guard program is not verified", "why": gs, "kept": "log", "path": path}),
+                    format!("  PRESEND LIVE LEDGER MODES dip104: \"{K_MODE}\": \"live\" is REFUSED: THE GUARD PROGRAM IS NOT VERIFIED ({gs}); it runs as LOG"));
+                self.alert(arbx::alerts::Level::Warning, "dip_sz1_guard", "refused", "⏸️", "SIZER: live refused, the guard program is not verified", arbx::alerts::format::Body::new().kv("why", gs.clone()));
+            }
+            self.bh90.sz1.gd.said = gs;
+        }
+        let now = (eff, k.who, k.top, lock);
+        let was = self.bh90.sz1.shown.unwrap_or((M3::Off, Who::Top, sz::TOP_DEF, false));
         self.bh90.sz1.eff = M3x(eff);
-        self.bh90.sz1.refused = refused;
-        if (eff, k.who, k.top, refused) != was {
-            let how = match eff { M3::Off => "OFF".to_string(), _ => format!("LOG{}: every try as today; the cell and the size the table would have bought are written on every landed try and fill of T2 / RE-ARM / BOTH", if refused { " (live REFUSED by this build)" } else { "" }) };
+        self.bh90.sz1.refused = lock;
+        self.bh90.sz1.shown = Some(now);
+        if now != was {
+            let how = match eff { M3::Off => "OFF".to_string(), M3::Live => "LIVE (the build's lock is lifted: a test)".to_string(), M3::Log => format!("LOG{}: every try as today; the cell and the size the table would have bought are written on every landed try and fill of T2 / RE-ARM / BOTH", if lock { " (live REFUSED by this build)" } else if gv == Gv::Wait { " (live waits for the first read of the guard program)" } else if k.mode == M3::Live { " (live REFUSED: the guard program)" } else { "" }) };
             self.sz1_out(true, serde_json::json!({"dip104": {K_MODE: eff.s(), "asked": k.mode.s(), K_WHO: k.who.s(), K_TOP: k.top as f64 / 1e9, "sizes": [k.top as f64 / 1e9, sz::MID as f64 / 1e9, sz::LOW as f64 / 1e9]}, "was": {"dip104": {K_MODE: was.0.s()}}, "path": path}),
                 format!("  PRESEND LIVE LEDGER MODES dip104: {NAME} {how} | the one name: {} | sizes top {:.4} / middle {:.2} / low {:.2} SOL ({path})", if k.who == Who::Top { "the biggest holder" } else { "the biggest paid dumper (>= 1 SOL of push)" }, k.top as f64 / 1e9, sz::MID as f64 / 1e9, sz::LOW as f64 / 1e9));
         }
-        self.sz1_load();
     }
+
+    // ---- the guard program's check ----
+    /// A REAL START: the check reads through the engine's own read RPC (a test or a replay engine has none, and is then never trusted)
+    pub(super) fn sz1_reader_rpc(&mut self) { self.bh90.sz1.gd.rpc = true; }
+    /// does anything of the check run: never at off, never at log without the expected hash
+    fn sz1_guard_need(&self) -> bool { self.bh90.sz1.used && self.sz1_guard_watch() }
+    fn sz1_guard_watch(&self) -> bool { let g = &self.bh90.sz1; g.k.mode != M3::Off && (g.k.mode == M3::Live || g.gd.want.is_some()) }
+    /// why the program check does not allow "live" (None: it does, or its first answer is on the way)
+    pub(super) fn sz1_guard_no(&self) -> Option<String> { match self.sz1_guard_v() { Gv::No(s) => Some(s), _ => None } }
+    /// THE CHECK'S VERDICT. Yes only with an expected hash, a reader, and a good read younger than 3 polls that says this hash. Wait: only before
+    /// the first answer of a watch (never once a good read was there: then no fresh read = No)
+    pub(super) fn sz1_guard_v(&self) -> Gv {
+        let g = &self.bh90.sz1.gd;
+        let trust = Duration::from_secs(POLL_TRUST * g.poll.max(1));
+        let cut = |e: &str| e.chars().take(160).collect::<String>();
+        if g.held { return Gv::No("held since the program changed or could not be read: write \"log\", then \"live\"".into()); }
+        let Some(want) = g.want else { return Gv::No(format!("no expected hash: write \"{K_GSHA}\" (64 hex digits: the sha256 of the program's file)")) };
+        if g.reader.is_none() && !g.rpc { return Gv::No("this run has no read RPC: the program cannot be read".into()); }
+        match (&g.info, g.ok_at) {
+            (Some(i), Some(t)) if t.elapsed() <= trust => if i.sha256 == want { Gv::Yes } else { Gv::No(format!("the program's code on chain is {}, \"{K_GSHA}\" says {}", i.hex(), gh::hex32(&want))) },
+            (Some(_), Some(_)) => Gv::No(format!("no good read of the program for more than {} s{}", trust.as_secs(), g.err.as_ref().map_or(String::new(), |e| format!(" ({})", cut(e))))),
+            _ => match &g.err {
+                Some(e) => Gv::No(format!("the program could not be read: {}", cut(e))),
+                None if g.asked.is_none_or(|t| t.elapsed() <= trust) => Gv::Wait,
+                None => Gv::No(format!("no answer from the read RPC for more than {} s", trust.as_secs())),
+            },
+        }
+    }
+    /// the tick's part: a finished read is taken, the next one is asked for when it is due, the answer is looked at again once a second
+    fn sz1_guard_tick(&mut self) {
+        if !self.sz1_guard_need() { return; }
+        if self.bh90.sz1.gd.loading {
+            let got = self.bh90.sz1.gd.rx.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(r) = got { self.bh90.sz1.gd.loading = false; self.sz1_guard_set(r); }
+        }
+        // the program of the tries' guard instruction (the run's guard: --guard-program, the key "crowdexit_program")
+        let program = self.cx68.program;
+        let g = &mut self.bh90.sz1.gd;
+        if !g.loading && (g.rpc || g.reader.is_some()) && g.asked.is_none_or(|t| t.elapsed() >= Duration::from_secs(g.poll.max(1))) {
+            g.asked = Some(Instant::now());
+            g.loading = true;
+            let slot = g.rx.clone();
+            let put = move |r: std::result::Result<Vec<Option<(Pk, Vec<u8>)>>, String>| {
+                let r = r.and_then(|v| { let a = |i: usize| v.get(i).and_then(|x| x.as_ref()).map(|x| (&x.0, &x.1[..])); gh::info(program, a(0), a(1)) });
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
+            };
+            match g.reader.clone() {
+                // a test's chain: a thread of its own
+                Some(read) => { if std::thread::Builder::new().name("sz1-guard".into()).spawn(move || put(read(&gh::keys(&program)))).is_err() { g.loading = false; g.err = Some("no thread for the read".into()); } }
+                // THE ENGINE'S READ RPC, on its runtime (as CROWDEXIT's check: ps68_cx.rs cx68_verify); one read has READ_MAX in all
+                None => {
+                    let rpc = self.rpc.clone();
+                    match tokio::runtime::Handle::try_current() {
+                        Ok(h) => { h.spawn(async move {
+                            let r = match tokio::time::timeout(READ_MAX, rpc.accounts(&gh::keys(&program))).await {
+                                Ok(Ok((_, v))) => Ok(v.into_iter().map(|a| a.map(|a| (a.owner, a.data))).collect::<Vec<_>>()),
+                                Ok(Err(e)) => Err(format!("{e:#}")),
+                                Err(_) => Err(format!("no answer in {} s", READ_MAX.as_secs())),
+                            };
+                            put(r);
+                        }); }
+                        Err(_) => put(Err("no async runtime for the read".into())),
+                    }
+                }
+            }
+        }
+        let g = &mut self.bh90.sz1.gd;
+        if g.eval.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) { g.eval = Some(Instant::now()); self.sz1_effect("guard"); }
+    }
+    /// what a read says of the program: its code's hash, the deployment, WHO CAN UPGRADE IT, and the expected hash beside it
+    fn sz1_guard_line(i: &gh::Info, want: Option<[u8; 32]>) -> String {
+        let auth = match &i.authority { Some(a) => format!("UPGRADEABLE: its upgrade authority is {}", b58(a)), None => "NOT upgradeable (no upgrade authority: final)".to_string() };
+        let exp = match want { Some(w) if w == i.sha256 => "the expected hash: MATCH".to_string(), Some(w) => format!("the expected hash {} : DIFFERENT", gh::hex32(&w)), None => format!("no expected hash written (\"{K_GSHA}\")") };
+        format!("code sha256 {} ({} bytes), deployed in slot {}, {auth} | {exp}", i.hex(), i.code_len, i.slot)
+    }
+    /// one read's answer (the tests call it through the tick)
+    fn sz1_guard_set(&mut self, r: std::result::Result<gh::Info, String>) {
+        let t = arbx::feeds::clock::now_ns();
+        let want = self.bh90.sz1.gd.want;
+        match r {
+            Ok(i) => {
+                let old = self.bh90.sz1.gd.info.clone();
+                let ch = old.as_ref().map(|o| gh::changed(o, &i)).unwrap_or_default();
+                let g = &mut self.bh90.sz1.gd;
+                g.reads += 1; g.ok_at = Some(Instant::now()); g.err = None; g.err_said = String::new();
+                let m = want.map(|w| w == i.sha256);
+                let said = Self::sz1_guard_line(&i, want);
+                if old.is_none() || !ch.is_empty() {
+                    self.rec(serde_json::json!({"ev": "sz1_guard", "ok": true, "first": old.is_none(), "changed": ch, "program": b58(&i.program), "programdata": b58(&i.programdata), "slot": i.slot, "authority": i.authority.map(|a| b58(&a)),
+                        "upgradeable": i.upgradeable(), "code_len": i.code_len, "sha256": i.hex(), "want": want.map(|w| gh::hex32(&w)), "match": m, "t": t}));
+                    if old.is_none() { self.line(format!("  {NAME} GUARD PROGRAM {}: {said}", b58(&i.program))); }
+                    else {
+                        self.line(format!("  {NAME} GUARD PROGRAM {} CHANGED ({}): {said}", b58(&i.program), ch.join(", ")));
+                        self.alert(arbx::alerts::Level::Critical, "dip_sz1_guard", "changed", "🛑", "SIZER: the guard program CHANGED on chain", arbx::alerts::format::Body::new().kv("what", ch.join(", ")).kv("sha256", i.hex()));
+                        // a change is never trusted by itself: live goes to log, held, whatever the new hash is
+                        if self.bh90.sz1.eff.0 == M3::Live { self.bh90.sz1.gd.info = Some(i.clone()); self.bh90.sz1.gd.changed = true; }
+                    }
+                }
+                self.bh90.sz1.gd.info = Some(i);
+            }
+            Err(e) => {
+                let g = &mut self.bh90.sz1.gd;
+                g.fails += 1;
+                let said = g.err_said == e;
+                g.err = Some(e.clone()); g.err_said = e.clone();
+                if !said {
+                    self.rec(serde_json::json!({"ev": "sz1_guard", "ok": false, "err": e, "program": b58(&self.cx68.program), "t": t}));
+                    self.line(format!("  {NAME} GUARD PROGRAM {} COULD NOT BE READ ({}): not trusted until a good read", b58(&self.cx68.program), e.chars().take(200).collect::<String>()));
+                }
+            }
+        }
+        // a change while live: held at once
+        if std::mem::take(&mut self.bh90.sz1.gd.changed) && !self.bh90.sz1.gd.held {
+            self.bh90.sz1.gd.held = true;
+            self.rec(serde_json::json!({"ev": "sz1_guard_hold", "why": "the program changed on chain", "program": b58(&self.cx68.program), "t": t}));
+            self.line(format!("  {NAME} BACK TO LOG, HELD: the guard program changed on chain; to go on: check the program, then write \"log\", then \"live\""));
+        }
+        self.bh90.sz1.gd.eval = Some(Instant::now());
+        self.sz1_effect("guard");
+    }
+
     /// the list's file: a new path / a changed file: read on a loader thread
     fn sz1_load(&mut self) {
         let g = &mut self.bh90.sz1;
@@ -417,15 +623,24 @@ impl PsLive {
         if self.bh90.sz1.ctl.is_some() { self.sz1_ctl_check(false); }
         if !self.bh90.sz1.used { return; }
         self.sz1_load_take();
+        self.sz1_guard_tick();
         if self.bh90.sz1.eff.0 != M3::Off && self.bh90.sz1.status_at.is_none_or(|t| t.elapsed() >= STATUS_EVERY) { self.bh90.sz1.status_at = Some(Instant::now()); self.sz1_ledger_age(); self.sz1_status_rec(); }
     }
     pub(super) fn sz1_json(&self) -> serde_json::Value {
         let g = &self.bh90.sz1;
         let cells = |i: usize| ["TOP", "MIDDLE", "LOW", "NONE"].into_iter().enumerate().map(|(c, n)| (n.to_string(), g.cnt[i][c].json())).collect::<serde_json::Map<_, _>>();
-        serde_json::json!({"name": NAME, "mode": g.eff.0.s(), "asked": g.k.mode.s(), "live_refused": g.refused, "who": g.k.who.s(), "sizes": [g.k.top as f64 / 1e9, sz::MID as f64 / 1e9, sz::LOW as f64 / 1e9],
+        let mut j = serde_json::json!({"name": NAME, "mode": g.eff.0.s(), "asked": g.k.mode.s(), "live_refused": g.refused, "who": g.k.who.s(), "sizes": [g.k.top as f64 / 1e9, sz::MID as f64 / 1e9, sz::LOW as f64 / 1e9],
             "rule": {"left": sz::LEFT, "d1": sz::D1 as f64 / 1e9, "d2": sz::D2 as f64 / 1e9, "push": sz::PUSH, "holders": sz::TOP_N},
             "ledger": {"path": g.k.led, "max_age_h": g.k.age, "day": g.led.as_ref().map(|l| l.day.clone()), "paid": g.led.as_ref().map(|l| l.paid.len()), "age_h": g.led.as_ref().map(|l| r6(l.age_h(unix_now()))), "err": g.led_err},
-            "top": cells(0), "paid": cells(1), "plan_formula": {"same": g.agree[0], "other": g.agree[1]}, "window_slots": {"named": g.named, "no_name": g.no_name, "with_floors": g.fl[0], "top_is_a_floor": g.fl[1], "paid_is_a_floor": g.fl[2]}, "loads": g.loads, "ctl_errors": g.ctl_errors})
+            "top": cells(0), "paid": cells(1), "plan_formula": {"same": g.agree[0], "other": g.agree[1]}, "window_slots": {"named": g.named, "no_name": g.no_name, "with_floors": g.fl[0], "top_is_a_floor": g.fl[1], "paid_is_a_floor": g.fl[2]}, "loads": g.loads, "ctl_errors": g.ctl_errors});
+        // the program check: only when it runs (live asked for, or an expected hash written)
+        if self.sz1_guard_need() {
+            let d = &g.gd;
+            j["guard"] = serde_json::json!({"program": b58(&self.cx68.program), "want": d.want.map(|w| gh::hex32(&w)), "sha256": d.info.as_ref().map(|i| i.hex()), "match": d.want.zip(d.info.as_ref()).map(|(w, i)| w == i.sha256),
+                "authority": d.info.as_ref().and_then(|i| i.authority.map(|a| b58(&a))), "upgradeable": d.info.as_ref().map(|i| i.upgradeable()), "slot": d.info.as_ref().map(|i| i.slot), "age_s": d.ok_at.map(|t| t.elapsed().as_secs()),
+                "poll_s": d.poll, "held": d.held, "reads": d.reads, "fails": d.fails, "err": d.err, "live_no": self.sz1_guard_no()});
+        }
+        j
     }
     fn sz1_status_rec(&mut self) {
         let mut j = self.sz1_json();
@@ -443,7 +658,12 @@ impl PsLive {
     /// the filter state's part (None until a key of this part was used)
     pub(super) fn sz1_fs(&self) -> Option<serde_json::Value> {
         let g = &self.bh90.sz1;
-        g.used.then(|| serde_json::json!({K_MODE: g.eff.0.s(), K_WHO: g.k.who.s(), K_TOP: g.k.top as f64 / 1e9, "ledger": g.led.as_ref().map(|l| l.day.clone())}))
+        g.used.then(|| {
+            let mut j = serde_json::json!({K_MODE: g.eff.0.s(), K_WHO: g.k.who.s(), K_TOP: g.k.top as f64 / 1e9, "ledger": g.led.as_ref().map(|l| l.day.clone())});
+            // the expected guard program hash, when one is written (so a change of it moves the switches' fingerprint)
+            if let Some(w) = g.gd.want { j[K_GSHA] = serde_json::json!(gh::hex32(&w)); }
+            j
+        })
     }
     pub(super) fn sz1_finish(&mut self) -> Option<serde_json::Value> {
         if !self.bh90.sz1.used { return None; }

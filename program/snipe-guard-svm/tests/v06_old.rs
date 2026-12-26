@@ -399,13 +399,15 @@ fn v04_v05_same_answers_on_the_old_format() {
         // dip104: here "v0.4" is the shipped v0.5 and "v0.5" is v0.6. An old instruction costs exactly 2 units more (one compare behind the old code);
         // with more than 20 accounts nothing at all; an op nobody knows gets the same answer after SIZE's own walk over its accounts
         let unknown = o5.fail().is_some_and(|f| f.kind == K_DATA && f.idx == D_OP);
+        // DIP104_BASE=v04: the base is v0.4, THE PROGRAM ON CHAIN (26 Dec 2026): then v0.5's own differences are in it too (its test's -40..=120) plus the 2
+        if std::env::var("DIP104_BASE").as_deref() == Ok("v04") { assert!(unknown || (-40..=122).contains(&d), "case {case}: CU v0.4 {} -> v0.6 {}\n{ix:?}", o4.cu, o5.cu); continue; }
         assert!(if n_acc > MAX_ACCOUNTS { d == 0 } else { d == 2 || unknown }, "case {case}: CU v0.5 {} -> v0.6 {}\n{ix:?}", o4.cu, o5.cu);
     }
     let worst = per_floor.iter().map(|x| x.1).max().unwrap_or(0);
     println!("differential v0.4 / v0.5 on the old format: {n_cases} cases ({n_ok} pass on v0.5, {n_floors_abort} floors aborts, {n_wf1} WF1), {n_ref} compiled-wallet ASSERTs = the host reference; \
         the same answer on every one but {n_bit} with the flag bit 0x08 (v0.4: data / flags) and {n_more} with 13..=16 floors (v0.4: data / n); CU v0.5 - v0.4 (count by difference): {deltas:?}; \
         the largest difference on a passing floors check: {worst} CU");
-    assert!(n_ref > 200 && n_wf1 > 50 && n_ok > 30 && n_more == 0 && n_floors_abort > 5, "coverage: ref {n_ref} wf1 {n_wf1} ok {n_ok} more {n_more} floors {n_floors_abort}");
+    assert!(n_ref > 200 && n_wf1 > 50 && n_ok > 30 && (n_more == 0 || std::env::var("DIP104_BASE").as_deref() == Ok("v04")) && n_floors_abort > 5, "coverage: ref {n_ref} wf1 {n_wf1} ok {n_ok} more {n_more} floors {n_floors_abort}");
 }
 
 /// THE NEW FORMAT: the built program = the host reference on random instructions with the group byte (valid and not), 1..=17 floors

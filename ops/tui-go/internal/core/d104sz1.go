@@ -1,7 +1,8 @@
 // dip104: SIZER block (the engine's ps104_sz1.rs): the buy's size decided on chain at the landing, at LOG. The engine counts by itself; this block
 // shows its newest count: sz1_status (each minute) or run_end's "dip104_sizer": the mode (and that "live" is refused by the build), who the one name
 // is, the three sizes, and per cell (TOP / MIDDLE / LOW / no name): fills, the real money, the paper at the table's size (plain / cautious), landed
-// tries; the same cells under the other name; the paid-dumper list in force or why it was refused.
+// tries; the same cells under the other name; the paid-dumper list in force or why it was refused; the guard program's check when it runs (its
+// code's hash against the expected one, who can upgrade it, a hold).
 // A journal without these records = no block, no JSON key: dipmon-go-103's output.
 package core
 
@@ -106,6 +107,45 @@ func (D *D52Acc) secD104Sizer() *D43Section {
 		default:
 			s.Lines = append(s.Lines, "  no paid-dumper list (the biggest-holder name does not need one)")
 		}
+	}
+	// the guard program's check (only when it runs: "live" asked for, or an expected hash written)
+	if g := mapOf(S["guard"]); g != nil {
+		short := func(v any, n int) string {
+			x := d90S(v)
+			if len(x) > n {
+				return x[:n] + "…"
+			}
+			return x
+		}
+		auth := "NOT upgradeable (final)"
+		if g["upgradeable"] == true {
+			auth = "upgradeable by " + short(g["authority"], 8)
+		}
+		switch {
+		case g["sha256"] == nil:
+			warn("  guard program: NOT READ YET" + map[bool]string{true: " (" + d90S(g["err"]) + ")", false: ""}[g["err"] != nil])
+		case g["match"] == true:
+			s.Lines = append(s.Lines, fmt.Sprintf("  guard program: code %s = the expected hash%s%s%sread %d s ago, every %d s", short(g["sha256"], 12), sep, auth, sep, int64(d91F(g, "age_s")), int64(d91F(g, "poll_s"))))
+		case g["want"] == nil:
+			warn(fmt.Sprintf("  guard program: code %s, NO EXPECTED HASH written (\"sz1_guard_sha256\")%s%s", short(g["sha256"], 12), sep, auth))
+		default:
+			warn(fmt.Sprintf("  guard program: code %s IS NOT the expected %s%s%s", short(g["sha256"], 12), short(g["want"], 12), sep, auth))
+		}
+		if g["held"] == true {
+			warn("  HELD at log: the guard program changed or could not be read; write \"log\", then \"live\"")
+		} else if g["live_no"] != nil && d90S(S["asked"]) == "live" {
+			warn("  \"live\" REFUSED: " + d90S(g["live_no"]))
+		}
+		if d91F(g, "fails") > 0 {
+			s.Lines = append(s.Lines, fmt.Sprintf("  guard program reads: %d good, %d failed", int64(d91F(g, "reads")), int64(d91F(g, "fails"))))
+		}
+		j := &JObj{}
+		j.Set("sha256", d90S(g["sha256"]))
+		j.Set("match", g["match"] == true)
+		j.Set("upgradeable", g["upgradeable"] == true)
+		j.Set("authority", d90S(g["authority"]))
+		j.Set("held", g["held"] == true)
+		defer func() { s.JSON.Set("guard", j) }()
 	}
 	s.Lines = append(s.Lines, "  source: "+src)
 	s.JSON.Set("mode", d90S(S["mode"]))

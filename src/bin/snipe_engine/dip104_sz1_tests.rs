@@ -37,6 +37,15 @@ impl C {
     }
     fn drain(&mut self) { for o in self.orx.try_iter() { match o { POut::Rec(v) => self.recs.push(v), POut::Line(l) => self.lines.push(l) } } let _ = self.p.take_cmds(); }
     fn g(&self) -> &Sz1 { &self.p.bh90.sz1 }
+    /// the program check polls NOW and its answer is taken
+    fn poll(&mut self) {
+        self.p.bh90.sz1.gd.asked = None;
+        self.p.sz1_tick();
+        let t = Instant::now();
+        while self.p.bh90.sz1.gd.loading { self.p.sz1_tick(); std::thread::sleep(Duration::from_millis(1)); assert!(t.elapsed() < Duration::from_secs(5)); }
+        self.p.sz1_tick();
+        self.drain();
+    }
     fn ev(&self, k: &str) -> Vec<serde_json::Value> { self.recs.iter().filter(|r| r["ev"] == k).cloned().collect() }
     /// a list file of `paid` wallets built `age_h` hours ago; -> its key
     fn list(&self, name: &str, paid: &[Pk], age_h: f64) -> String {
@@ -96,12 +105,12 @@ fn g43() -> g43m::G43 { g43m::G43 { mode: g43m::Mode::Holders, program: arbx::tx
 #[test]
 fn dip104_sz1_ctl_parse() {
     let cap = 1_000_000_000;
-    let c = ctl_parse(br#"{"sz1": "log", "sz1_who": "paid", "sz1_top": 0.75, "sz1_ledger": "/x/l.json", "sz1_ledger_max_age_h": 30, "other": 1}"#, cap).unwrap();
+    let c = ctl_parse(format!(r#"{{"sz1": "log", "sz1_who": "paid", "sz1_top": 0.75, "sz1_ledger": "/x/l.json", "sz1_ledger_max_age_h": 30, "sz1_guard_sha256": "{}", "sz1_guard_poll_s": 30, "other": 1}}"#, "Ab".repeat(32)).as_bytes(), cap).unwrap();
     assert!(c.any && c.errs.is_empty() && c.vals.iter().all(|v| matches!(v.1, Kv::Val(_))));
     let c = ctl_parse(br#"{"other": 1, "sp1": "log"}"#, cap).unwrap();
     assert!(!c.any && c.vals.iter().all(|v| matches!(v.1, Kv::Absent)));
     for (k, v) in [("sz1", "\"on\""), ("sz1", "1"), ("sz1_who", "\"both\""), ("sz1_who", "1"), ("sz1_top", "0"), ("sz1_top", "1.01"), ("sz1_top", "0.75001"), ("sz1_top", "\"0.75\""), ("sz1_top", "-1"), ("sz1_ledger", "\"\""), ("sz1_ledger", "3"),
-        ("sz1_ledger_max_age_h", "0.5"), ("sz1_ledger_max_age_h", "169"), ("sz1_mid", "0.6"), ("sz1_low", "0.1"), ("sz1_left", "0.5"), ("sz1_mode", "\"live\""), ("sizer", "\"live\"")] {
+        ("sz1_ledger_max_age_h", "0.5"), ("sz1_ledger_max_age_h", "169"), ("sz1_guard_sha256", "\"abc\""), ("sz1_guard_sha256", "7"), ("sz1_guard_poll_s", "4"), ("sz1_guard_poll_s", "601"), ("sz1_guard_poll_s", "20.5"), ("sz1_guard", "\"x\""), ("sz1_mid", "0.6"), ("sz1_low", "0.1"), ("sz1_left", "0.5"), ("sz1_mode", "\"live\""), ("sizer", "\"live\"")] {
         let c = ctl_parse(format!("{{\"{k}\": {v}}}").as_bytes(), cap).unwrap();
         assert_eq!((c.any, c.errs.len(), c.errs[0].0.as_str()), (true, 1, k), "{k}: {v}");
     }
@@ -314,6 +323,260 @@ fn dip104_sz1_absent_is_silent() {
     for (x, y) in a.iter().zip(&b) { assert!(x.1 == y.1 || x.0 == "run_end", "{} differs:\n{}\n{}", x.0, x.1, y.1); }
     assert!(r2.iter().filter(|r| own(r)).all(|r| r["ev"] != "presend_live_filter_state" || r.to_string().contains("dip104_sizer")), "a filter state record only for this part's own switch");
     assert!(r2.iter().any(|r| r["ev"] == "presend_live_fill" && r["sz1"]["cell"].is_string()) && f2["dip104_sizer"]["mode"] == "log");
+}
+
+/// a chain for the check's reader: accounts by key; "down" = every read fails
+#[derive(Default)]
+struct Chain { accts: FxHashMap<Pk, (Pk, Vec<u8>)>, down: Option<String>, calls: u32 }
+fn mock(ch: &Arc<Mutex<Chain>>) -> Reader {
+    let c = ch.clone();
+    Arc::new(move |keys: &[Pk]| { let mut g = c.lock().unwrap(); g.calls += 1; if let Some(e) = &g.down { return Err(e.clone()); } Ok(keys.iter().map(|k| g.accts.get(k).cloned()).collect()) })
+}
+/// `so` is deployed at `program` in `slot` with this upgrade authority (None: final), in a data account with room behind the code
+fn deploy(ch: &Arc<Mutex<Chain>>, program: Pk, so: &[u8], slot: u64, auth: Option<Pk>) {
+    let (p, d) = gh::accounts_of(&program, so, slot, auth, 45 + 40_000);
+    let k = gh::keys(&program);
+    let mut g = ch.lock().unwrap();
+    g.accts.insert(k[0], (gh::LOADER_V3, p)); g.accts.insert(k[1], (gh::LOADER_V3, d));
+}
+
+/// THE GUARD PROGRAM'S CHECK with a mock read RPC: the right hash, a wrong one, none; a change while running (the code, the upgrade authority alone, the same
+/// code deployed again); the RPC down at the start and while live; a program nobody can upgrade; no reader at all. The build's lock is lifted for these
+/// engines only, so that "live" can be seen to come and go; the last part keeps the lock: both refusals stand side by side
+#[test]
+fn dip104_sz1_guard_program_check() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const V06: &[u8] = include_bytes!("../../../program/snipe-guard/release/snipe_guard_v06.so");
+    const V05: &[u8] = include_bytes!("../../../program/snipe-guard/release/snipe_guard_v05.so");
+    let (h6, h5) = ("d70fbd2084c4f37657af914cd7841879dd5f5670127db7b28904600a35841533", "b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce");
+    let (a1, a2) = ([0x11u8; 32], [0x12u8; 32]);
+    let new = |tag: &str, unlock: bool| { let mut c = C::new(tag); let ch = Arc::new(Mutex::new(Chain::default())); c.p.bh90.sz1.gd.reader = Some(mock(&ch)); c.p.bh90.sz1.unlocked = unlock; (c, ch) };
+    let key = |m: &str, h: &str| format!("\"sz1\": \"{m}\", \"sz1_guard_sha256\": \"{h}\"");
+    let has = |c: &C, n: usize, w: &str| c.lines[n..].iter().any(|l| l.contains(w));
+    let (mut c, ch) = new("guard", true);
+    let prog = c.p.cx68.program;
+    deploy(&ch, prog, V06, 485_000_000, Some(a1));
+    // ---- OFF, and LOG without the key: nothing is read, nothing is said
+    c.keys(&key("off", h6)); c.poll();
+    c.keys("\"sz1\": \"log\""); c.poll();
+    assert!(c.p.sz1_fs().unwrap().get("sz1_guard_sha256").is_none(), "no key = the switch list of the build before");
+    assert!(ch.lock().unwrap().calls == 0 && c.ev("sz1_guard").is_empty() && !has(&c, 0, "GUARD PROGRAM") && c.ev("sz1_status").iter().all(|s| s.get("guard").is_none()), "{:?}", c.lines);
+    // ---- LOG WITH THE KEY: the program is read and shown: its hash, who can upgrade it. Nothing else changes
+    let n = c.lines.len();
+    c.keys(&key("log", h6)); c.poll();
+    assert!(has(&c, n, &format!("SIZER GUARD PROGRAM {}: code sha256 {h6} (24200 bytes), deployed in slot 485000000, UPGRADEABLE: its upgrade authority is {} | the expected hash: MATCH", b58(&prog), b58(&a1))), "{:?}", &c.lines[n..]);
+    let r = c.ev("sz1_guard").pop().unwrap();
+    assert!(r["ok"] == true && r["first"] == true && r["match"] == true && r["upgradeable"] == true && r["sha256"] == h6 && r["authority"] == b58(&a1) && r["slot"] == 485_000_000u64 && r["code_len"] == 24_200, "{r}");
+    assert!(c.g().eff.0 == M3::Log && !c.g().gd.held);
+    assert_eq!(c.p.sz1_fs().unwrap()["sz1_guard_sha256"], h6, "the switch list names the expected hash");
+    // ---- LIVE with the right hash: live (this engine's lock is lifted)
+    c.keys(&key("live", h6)); c.poll();
+    assert!(c.g().eff.0 == M3::Live && c.p.sz1_guard_no().is_none(), "{:?}", c.lines.last());
+    // ---- CHANGED WHILE RUNNING: another code on chain: at the next poll back to log, HELD, with a record, a line and an alert's worth
+    let n = c.lines.len();
+    deploy(&ch, prog, V05, 485_000_500, Some(a1)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held);
+    assert!(has(&c, n, "CHANGED (code, deployment slot)") && has(&c, n, "SIZER BACK TO LOG, HELD: the guard program changed on chain") && has(&c, n, "\"live\" is REFUSED: THE GUARD PROGRAM IS NOT VERIFIED (held"), "{:?}", &c.lines[n..]);
+    assert!(c.ev("sz1_guard_hold").len() == 1 && c.ev("sz1_guard").pop().unwrap()["changed"] == serde_json::json!(["code", "deployment slot"]));
+    // the same file again: held. log, then live: the chain's code is not the expected one: refused. With the chain's hash written: live again
+    c.keys(&key("live", h6)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held);
+    let n = c.lines.len();
+    c.keys(&key("log", h6)); c.keys(&key("live", h6)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && !c.g().gd.held && has(&c, n, &format!("the program's code on chain is {h5}, \"sz1_guard_sha256\" says {h6}")), "{:?}", &c.lines[n..]);
+    let n = c.lines.len();
+    c.keys(&key("log", h5)); c.keys(&key("live", h5)); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    assert!(has(&c, n, &format!("code sha256 {h5} (20904 bytes), deployed in slot 485000500, UPGRADEABLE: its upgrade authority is {} | the expected hash: MATCH (read ", b58(&a1))), "another expected hash written: the program is said beside it: {:?}", &c.lines[n..]);
+    // ---- THE UPGRADE AUTHORITY ALONE CHANGES (the same code, the same slot): held
+    deploy(&ch, prog, V05, 485_000_500, Some(a2)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held && c.ev("sz1_guard").pop().unwrap()["changed"] == serde_json::json!(["upgrade authority"]) && c.ev("sz1_guard_hold").len() == 2);
+    // ---- THE SAME CODE DEPLOYED AGAIN (only the slot moves): held too: a change is never trusted by itself
+    c.keys(&key("log", h5)); c.keys(&key("live", h5)); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    deploy(&ch, prog, V05, 485_000_900, Some(a2)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held && c.ev("sz1_guard").pop().unwrap()["changed"] == serde_json::json!(["deployment slot"]));
+    // ---- THE RPC DOWN WHILE LIVE: one lost poll is said; no good read for more than 3 polls: back to log, held
+    c.keys(&key("log", h5)); c.keys(&key("live", h5)); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    let n = c.lines.len();
+    ch.lock().unwrap().down = Some("connection refused".into()); c.poll();
+    assert!(c.g().eff.0 == M3::Live && has(&c, n, "COULD NOT BE READ (connection refused): not trusted until a good read") && c.g().gd.fails == 1);
+    c.poll();
+    assert_eq!(c.lines[n..].iter().filter(|l| l.contains("COULD NOT BE READ")).count(), 1, "the same failure is said once");
+    c.p.bh90.sz1.gd.ok_at = Instant::now().checked_sub(Duration::from_secs(61));
+    c.p.bh90.sz1.gd.eval = None; c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held && has(&c, n, "no good read of the program for more than 60 s (connection refused)") && has(&c, n, "SIZER BACK TO LOG, HELD"), "{:?}", &c.lines[n..]);
+    c.p.bh90.sz1.status_at_zero(); c.p.sz1_tick(); c.drain();
+    let s = c.ev("sz1_status").pop().unwrap();
+    assert!(s["guard"]["held"] == true && s["guard"]["fails"].as_u64().unwrap() >= 2 && s["guard"]["poll_s"] == 20 && s["guard"]["live_no"].as_str().unwrap().contains("held") && s["mode"] == "log", "{s}");
+    // ---- THE RPC DOWN AT THE START: never trusted; when it answers with the right code: live (it never was live, so nothing is held)
+    let (mut c, ch) = new("guard2", true);
+    deploy(&ch, prog, V06, 485_000_000, Some(a1));
+    ch.lock().unwrap().down = Some("timed out".into());
+    c.keys(&key("live", h6)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && has(&c, 0, "THE GUARD PROGRAM IS NOT VERIFIED (the program could not be read: timed out)"), "{:?}", c.lines);
+    ch.lock().unwrap().down = None; c.poll();
+    assert!(c.g().eff.0 == M3::Live && !c.g().gd.held);
+    // ---- A WRONG HASH AT THE START; a program nobody can upgrade; no hash written; no program at the address
+    let (mut c, ch) = new("guard3", true);
+    deploy(&ch, prog, V06, 485_000_000, None);
+    c.keys(&key("live", h5)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && has(&c, 0, "NOT upgradeable (no upgrade authority: final)") && has(&c, 0, &format!("the expected hash {h5} : DIFFERENT")) && has(&c, 0, &format!("THE GUARD PROGRAM IS NOT VERIFIED (the program's code on chain is {h6}, \"sz1_guard_sha256\" says {h5})")), "{:?}", c.lines);
+    assert!(c.ev("presend_live_ledger_mode").iter().any(|r| r["ok"] == false && r["err"] == "the guard program is not verified" && r["kept"] == "log"));
+    let n = c.lines.len();
+    c.keys("\"sz1\": \"live\""); c.poll();
+    assert!(c.g().eff.0 == M3::Log && has(&c, n, "no expected hash: write \"sz1_guard_sha256\""), "{:?}", &c.lines[n..]);
+    ch.lock().unwrap().accts.clear();
+    let (mut c2, ch2) = new("guard4", true);
+    let _ = ch2;
+    c2.keys(&key("live", h6)); c2.poll();
+    assert!(c2.g().eff.0 == M3::Log && has(&c2, 0, "the program could not be read: no such program account"), "{:?}", c2.lines);
+    // ---- NO READER (a replay, a test engine): never trusted
+    let mut c3 = C::new("guard5"); c3.p.bh90.sz1.unlocked = true;
+    c3.keys(&key("live", h6)); c3.poll();
+    assert!(c3.g().eff.0 == M3::Log && has(&c3, 0, "this run has no read RPC: the program cannot be read"));
+    // ---- BEFORE THE FIRST ANSWER: log, waiting, no refusal said; a reader that never answers: said after 3 polls. A WATCH THAT BEGINS AGAIN (log without
+    // the key in between: nothing read) does not take its old read for a fresh one, and says no stale refusal either
+    let (mut c, ch) = new("guard7", true);
+    deploy(&ch, prog, V06, 485_000_000, Some(a1));
+    c.keys(&key("live", h6));
+    assert!(c.g().eff.0 == M3::Log && c.p.sz1_guard_v() == Gv::Wait && !has(&c, 0, "NOT VERIFIED") && has(&c, 0, "live waits for the first read of the guard program"), "{:?}", c.lines);
+    c.p.bh90.sz1.gd.asked = Instant::now().checked_sub(Duration::from_secs(61));
+    assert_eq!(c.p.sz1_guard_v(), Gv::No("no answer from the read RPC for more than 60 s".into()));
+    c.poll();
+    assert!(c.g().eff.0 == M3::Live && !has(&c, 0, "NOT VERIFIED"), "{:?}", c.lines);
+    c.keys("\"sz1\": \"log\"");
+    let calls = ch.lock().unwrap().calls;
+    c.poll(); c.poll();
+    assert_eq!(ch.lock().unwrap().calls, calls, "log without the key reads nothing");
+    c.p.bh90.sz1.gd.ok_at = Instant::now().checked_sub(Duration::from_secs(3_600));
+    let n = c.lines.len();
+    c.keys(&key("live", h6));
+    assert!(c.g().eff.0 == M3::Log && c.p.sz1_guard_v() == Gv::Wait && !has(&c, n, "NOT VERIFIED"), "{:?}", &c.lines[n..]);
+    c.poll();
+    assert!(c.g().eff.0 == M3::Live && !c.g().gd.held && !has(&c, n, "NOT VERIFIED"));
+    // the key's hash changed while live to one the chain does not have, or taken away: back to log, held
+    c.keys(&key("live", h5));
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held);
+    c.keys(&key("log", h6)); c.keys(&key("live", h6)); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    c.keys("\"sz1\": \"live\"");
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held);
+    // ---- THE TICK'S OWN COST while the watch runs (the main loop's share: no read is on it), measured
+    c.keys(&key("log", h6)); c.keys(&key("live", h6)); c.poll();
+    c.p.bh90.sz1.gd.asked = Some(Instant::now());
+    let t = Instant::now();
+    for _ in 0..200_000 { c.p.sz1_tick(); }
+    let ns = t.elapsed().as_nanos() as f64 / 200_000.0;
+    println!("dip104 guard watch: the tick's added work while watching, no read due: {ns:.0} ns a tick (200,000 ticks)");
+    assert!(ns < 20_000.0);
+    // ---- THE BUILD'S LOCK STANDS BEFORE IT: the right hash, a good read, and still log: this build has no sending part
+    let (mut c, ch) = new("guard6", false);
+    deploy(&ch, prog, V06, 485_000_000, Some(a1));
+    c.keys(&key("live", h6)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().refused && has(&c, 0, "\"live\" is REFUSED: this build has no sending part") && has(&c, 0, "the expected hash: MATCH") && c.p.sz1_guard_no().is_none() && !RELEASED);
+}
+
+/// a JSON-RPC server on this machine for the engine's own RPC object: getMultipleAccounts answers from the chain; "down": the connection is closed
+/// without an answer; `hang`: no answer at all
+fn serve(ch: &Arc<Mutex<Chain>>, hang: Arc<std::sync::atomic::AtomicBool>) -> String {
+    use std::io::{Read, Write};
+    use base64::Engine as _;
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let ch = ch.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let (ch, hang) = (ch.clone(), hang.clone());
+            std::thread::spawn(move || {
+                let mut buf: Vec<u8> = Vec::new();
+                let mut tmp = [0u8; 65536];
+                loop {
+                    let he = loop {
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") { break p; }
+                        match s.read(&mut tmp) { Ok(0) | Err(_) => return, Ok(n) => buf.extend_from_slice(&tmp[..n]) }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..he]).to_ascii_lowercase();
+                    let cl: usize = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse().unwrap_or(0))).unwrap_or(0);
+                    while buf.len() < he + 4 + cl { match s.read(&mut tmp) { Ok(0) | Err(_) => return, Ok(n) => buf.extend_from_slice(&tmp[..n]) } }
+                    let req: serde_json::Value = serde_json::from_slice(&buf[he + 4..he + 4 + cl]).unwrap_or_default();
+                    buf.drain(..he + 4 + cl);
+                    if hang.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(Duration::from_secs(30)); return; }
+                    let value: Vec<serde_json::Value> = {
+                        let mut g = ch.lock().unwrap();
+                        g.calls += 1;
+                        if g.down.is_some() || req["method"] != "getMultipleAccounts" { return; }
+                        req["params"][0].as_array().cloned().unwrap_or_default().iter().map(|k| match g.accts.get(&arbx::tx::pk(k.as_str().unwrap_or(""))) {
+                            Some((owner, data)) => serde_json::json!({"owner": b58(owner), "executable": data.len() == 36, "lamports": 1, "rentEpoch": 0, "space": data.len(), "data": [base64::engine::general_purpose::STANDARD.encode(data), "base64"]}),
+                            None => serde_json::Value::Null,
+                        }).collect()
+                    };
+                    let body = serde_json::json!({"jsonrpc": "2.0", "id": req["id"].clone(), "result": {"context": {"slot": 485_000_999u64}, "value": value}}).to_string();
+                    if s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).is_err() { return; }
+                }
+            });
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// THE SAME CHECK THROUGH THE ENGINE'S OWN RPC OBJECT (what a run does: Rpc::accounts on the engine's runtime) against a JSON-RPC server on this
+/// machine: the right hash = live; the program upgraded while running = back to log, held; the server down = one lost read is said, then no good read
+/// for more than 3 polls = held; a server that never answers = the read ends by itself and nothing is trusted
+#[test]
+fn dip104_sz1_guard_through_the_engines_rpc() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    const V06: &[u8] = include_bytes!("../../../program/snipe-guard/release/snipe_guard_v06.so");
+    const V05: &[u8] = include_bytes!("../../../program/snipe-guard/release/snipe_guard_v05.so");
+    let h6 = "d70fbd2084c4f37657af914cd7841879dd5f5670127db7b28904600a35841533";
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let _in = rt.enter();
+    let ch = Arc::new(Mutex::new(Chain::default()));
+    let hang = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let url = serve(&ch, hang.clone());
+    let mut c = C::new("guardrpc");
+    c.p.rpc = Arc::new(arbx::rpc::Rpc::new(url));
+    c.p.sz1_reader_rpc();
+    c.p.bh90.sz1.unlocked = true;
+    let prog = c.p.cx68.program;
+    let a1 = [0x11u8; 32];
+    deploy(&ch, prog, V06, 485_000_000, Some(a1));
+    let key = |m: &str| format!("\"sz1\": \"{m}\", \"sz1_guard_sha256\": \"{h6}\", \"sz1_guard_poll_s\": 5");
+    let has = |c: &C, n: usize, w: &str| c.lines[n..].iter().any(|l| l.contains(w));
+    c.keys(&key("live")); c.poll();
+    assert!(c.g().eff.0 == M3::Live && has(&c, 0, &format!("code sha256 {h6} (24200 bytes), deployed in slot 485000000, UPGRADEABLE: its upgrade authority is {} | the expected hash: MATCH", b58(&a1))), "{:?}", c.lines);
+    assert_eq!(ch.lock().unwrap().calls, 1, "one request a poll");
+    // upgraded while running
+    let n = c.lines.len();
+    deploy(&ch, prog, V05, 485_000_700, Some(a1)); c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held && has(&c, n, "CHANGED (code, deployment slot)") && has(&c, n, "SIZER BACK TO LOG, HELD"), "{:?}", &c.lines[n..]);
+    // back to the expected code, re-armed by the owner: live. Then the server goes down
+    deploy(&ch, prog, V06, 485_000_800, Some(a1)); c.poll();
+    c.keys(&key("log")); c.keys(&key("live")); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    let n = c.lines.len();
+    ch.lock().unwrap().down = Some("down".into()); c.poll();
+    assert!(c.g().eff.0 == M3::Live && c.g().gd.fails == 1 && has(&c, n, "COULD NOT BE READ"), "{:?}", &c.lines[n..]);
+    c.p.bh90.sz1.gd.ok_at = Instant::now().checked_sub(Duration::from_secs(16));
+    c.p.bh90.sz1.gd.eval = None; c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held && has(&c, n, "no good read of the program for more than 15 s"), "{:?}", &c.lines[n..]);
+    // the server answers again: still held (the owner re-arms); re-armed: live
+    ch.lock().unwrap().down = None; c.poll();
+    assert!(c.g().eff.0 == M3::Log && c.g().gd.held);
+    c.keys(&key("log")); c.keys(&key("live")); c.poll();
+    assert_eq!(c.g().eff.0, M3::Live);
+    // a server that takes the request and never answers: the read ends by itself (READ_MAX) with an error
+    hang.store(true, std::sync::atomic::Ordering::Relaxed);
+    let t = Instant::now();
+    c.p.bh90.sz1.gd.asked = None; c.p.sz1_tick();
+    assert!(c.g().gd.loading);
+    let f0 = c.g().gd.fails;
+    // (the next read starts in the tick that takes this one's end: the failure count says when it ended)
+    while c.g().gd.fails == f0 { c.p.sz1_tick(); std::thread::sleep(Duration::from_millis(20)); assert!(t.elapsed() < READ_MAX + Duration::from_secs(5)); }
+    c.drain();
+    assert!(t.elapsed() >= READ_MAX - Duration::from_secs(1) && c.g().gd.err.as_deref() == Some("no answer in 10 s"), "{:?} {:?}", t.elapsed(), c.g().gd.err);
 }
 
 /// THE ADDED WORK ON THE MAIN LOOP (measured, printed): a try's registration without the part and with it at log, for a coin with 2,000 holders: the first try

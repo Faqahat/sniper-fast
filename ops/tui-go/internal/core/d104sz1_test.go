@@ -28,6 +28,31 @@ func TestD104SizerBlock(t *testing.T) {
 	if !strings.Contains(txt2, "paid-dumper list REFUSED: the list of run_20261220_0405 is 140.2 h old") {
 		t.Errorf("the refused list is not said:\n%s", txt2)
 	}
+	// no "guard" in the record = no line of it (the first text above); with it: the hash, who can upgrade, a hold
+	if strings.Contains(txt, "guard program") {
+		t.Errorf("a guard line without a guard part")
+	}
+	gd := func(g string) string {
+		x, _, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, strings.Replace(st, `"loads":1,`, `"loads":1,"guard":`+g+`,`, 1)}, "d104sz1")
+		return x
+	}
+	h6, h5 := "d70fbd2084c4f37657af914cd7841879dd5f5670127db7b28904600a35841533", "b49c36f8d4dd4448585b30170804423f17c8db8264e5d27c960e15fc7f3934ce"
+	ok := gd(`{"program":"CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ","want":"` + h6 + `","sha256":"` + h6 + `","match":true,"authority":"7RbmHNNHMvByKUyzJAy8xSpo4Getk7iUDm4RW7H6Ln9T","upgradeable":true,"slot":485000000,"age_s":7,"poll_s":20,"held":false,"reads":40,"fails":0,"err":null,"live_no":null}`)
+	t.Log("\n" + ok)
+	if !strings.Contains(ok, "guard program: code d70fbd2084c4… = the expected hash") || !strings.Contains(ok, "upgradeable by 7RbmHNNH…") || !strings.Contains(ok, "read 7 s ago, every 20 s") || strings.Contains(ok, "HELD") {
+		t.Errorf("the matching guard is not said:\n%s", ok)
+	}
+	bad := gd(`{"program":"CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ","want":"` + h6 + `","sha256":"` + h5 + `","match":false,"authority":null,"upgradeable":false,"slot":485000500,"age_s":3,"poll_s":20,"held":true,"reads":41,"fails":2,"err":null,"live_no":"held since the program changed or could not be read"}`)
+	t.Log("\n" + bad)
+	for _, w := range []string{"guard program: code b49c36f8d4dd… IS NOT the expected d70fbd2084c4…", "NOT upgradeable (final)", "HELD at log", "guard program reads: 41 good, 2 failed"} {
+		if !strings.Contains(bad, w) {
+			t.Errorf("the guard block does not say %q:\n%s", w, bad)
+		}
+	}
+	none := gd(`{"program":"CYBERjpcrxMLkZyuvP3D3aEKpvuTKHiwwU8cvT5TudiZ","want":null,"sha256":null,"match":null,"authority":null,"upgradeable":null,"slot":null,"age_s":null,"poll_s":20,"held":false,"reads":0,"fails":3,"err":"connection refused","live_no":"no expected hash: write \"sz1_guard_sha256\""}`)
+	if !strings.Contains(none, "guard program: NOT READ YET (connection refused)") || !strings.Contains(none, `"live" REFUSED: no expected hash`) {
+		t.Errorf("the unread guard is not said:\n%s", none)
+	}
 	M := d52Model(t, []string{`{"ev":"run_start","t":1797957800000000000}`})
 	v, _ := d52View(M)
 	if d52Sec(M.D52.Report(v, M), "d104sz1") != nil {

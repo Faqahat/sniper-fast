@@ -3819,6 +3819,8 @@ impl PsLive {
         p.fd94_start();
         p.fs98_start();
         p.sz1_start();
+        // dip104: the guard program's check reads through this run's own read RPC (a test or a replay engine has no reader)
+        p.sz1_reader_rpc();
         p.pp1_start();
         p.sl1_start();
         p.sch69_start();
