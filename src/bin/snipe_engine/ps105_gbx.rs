@@ -290,6 +290,14 @@ impl Snd105 {
         let mut sig = [0u8; 64]; sig.copy_from_slice(&raw[1..65]);
         // ONE TRY, ONE SIGNATURE: a copy that is byte for byte one of the last 64 (it cannot be, by its bump) is not made a second time
         if self.sigs.contains(&sig) { g.skip(S_SAME); return; }
+        // THE COUNT THAT HOLDS (live): this copy is put among what is out (its window, its fee), or it is not made and nothing of it is
+        // counted or recorded. Only this thread puts copies out, so what the first look saw can only have got smaller; from here on only
+        // the main loop takes this one out again
+        if live {
+            let Ok(mut o) = g.open.try_lock() else { g.skip(S_OBUSY); return };
+            if !Self::fits(g, &o, t.w.id, this) { drop(o); g.skip(S_CAP); return; }
+            *o.wins.entry(t.w.id).or_insert(0) += 1; o.fees += this; o.copies += 1; o.new.insert(sig, (t.w.id, this));
+        }
         if self.sigs.len() >= 64 { self.sigs.pop_front(); }
         self.sigs.push_back(sig);
         let req = gbx::request(&raw, t.slot, &[t.w.launch.bonding_curve]);
@@ -307,11 +315,6 @@ impl Snd105 {
             // THE COPY IS REGISTERED AS A TRY OF ITS WINDOW BEFORE ITS BYTES LEAVE (the main loop knows the signature before a landing can come),
             // with its own try number; its failed fee is noted for the main loop (a failed landing is the alarm); then the bundle is handed to the
             // runtime and this thread goes on at once. `req` (the only place the signed bytes are) is moved into Gbx::send and dropped there
-            // THE COUNT THAT HOLDS: this copy is put among what is out (its window, its fee) or it is not made. From here on only the main
-            // loop takes it out again
-            { let Ok(mut o) = g.open.try_lock() else { g.skip(S_OBUSY); return };
-              if !Self::fits(g, &o, t.w.id, this) { drop(o); g.skip(S_CAP); return; }
-              *o.wins.entry(t.w.id).or_insert(0) += 1; o.fees += this; o.copies += 1; o.new.insert(sig, (t.w.id, this)); }
             let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
             let mut a = t.att.clone();
             (a.sig, a.tag, a.path, a.tip, a.t_send, a.wst, a.sp, a.n, a.fa) = (sig, pl::PS_TAG | seq, lane.name.clone(), 0, t_send, WST, None, t.att.n + N_BASE * (i + 1), None);
