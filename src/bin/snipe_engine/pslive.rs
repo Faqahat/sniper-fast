@@ -6020,8 +6020,10 @@ impl PsLive {
         if self.bh90.sp1.ctl.is_some() || self.bh90.sp1.used { self.sp1_tick(); }
         // dip105 GBX: its keys / the helpers' notes / its status (nothing without a control file)
         if self.bh90.gbx.ctl.is_some() || self.bh90.gbx.used { self.gbx_tick(); }
-        // dip107: GBX's book of copies, on the feed's slot clock (nothing while it is empty)
-        if !self.bh90.gbx.copies.is_empty() { self.gbx_sweep(slot_now); }
+        // dip107: GBX's book of copies, on THE EXECUTED FEED'S OWN SLOT (dip63's clock: the newest slot an executed transaction came
+        // from), never the engine's slot clock, which other sources move too: a late or dead executed feed gives nothing back, so nothing
+        // new goes out (nothing while the book is empty)
+        if !self.bh90.gbx.copies.is_empty() { self.gbx_sweep(self.sp63.exec_slot); }
         // dip95 THE POOL ARM: its keys, its threads' life (nothing without a control file)
         if self.pp1.ctl.is_some() || self.pp1.used { self.pp1_tick(); }
         // dip100 SELLER: its keys, its thread's life (nothing without a control file)

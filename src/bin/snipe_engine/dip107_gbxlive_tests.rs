@@ -52,6 +52,12 @@ pub(super) fn att(w: u64, n: u32, mint: Pk, s: [u8; 64], path: &str, copy: bool,
         ob6: 0.0, grd: pslive::Grd::default(), fa: None, bd: None, x46: Default::default(), rf: None, rg: None, rv7: None }
 }
 pub(super) fn buy(mint: Pk, s: [u8; 64], slot: u64) -> pl::Trade { pl::Trade { mint, s: slot, i: 7, j: 0, sig: s, user: USER, buy: true, sol: 490_000_000, tok: 10_000_000_000_000, vsol: 40_490_000_000, vtok: 790_000_000_000_000, fbps: 95, cbps: 30, t_rx: slot * 1_000_000 + 7 } }
+/// the executed feed shows a transaction of slot `slot` (somebody's, with nothing of ours in it): its own slot clock moves
+pub(super) fn exec_at(p: &mut PsLive, slot: u64) {
+    let x = arbx::feeds::ExecInfo { index: 1, fee: 5_000, ok: true, trades: vec![], creates: vec![], mayhem: false };
+    let a = arbx::feeds::Arrival { feed: 0, slot, t_rx: slot * 1_000_000, t_decoded: slot * 1_000_000, executed: Some(true), tx: arbx::tx::Tx { sig: [0xEE; 64], keys: vec![[0xEE; 32]], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
+    p.on_exec(&a, &x, slot, |_| None, &|_| false, None);
+}
 pub(super) fn failed(p: &mut PsLive, s: [u8; 64], slot: u64, fee: u64) {
     let x = arbx::feeds::ExecInfo { index: 9, fee, ok: false, trades: vec![], creates: vec![], mayhem: false };
     let a = arbx::feeds::Arrival { feed: 0, slot, t_rx: slot * 1_000_000 + 9, t_decoded: slot * 1_000_000 + 9, executed: Some(false), tx: arbx::tx::Tx { sig: s, keys: vec![USER], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x)) };
@@ -780,7 +786,10 @@ async fn dip107_gbx_a_copy_that_lands_failed_late() {
     go_live(&mut p);
     atx.send(att(49, 1, [0x49; 32], sig(0x49), "gbx-test", true, 90_000)).unwrap();
     p.drain_atts();
-    for s in [90_005, 90_000 + HOLD, 90_001 + HOLD] { p.tick(s, None); assert_eq!(p.bh90.gbx.copies.len(), (s <= 90_000 + HOLD) as usize, "{s}"); }
+    // (the engine's own slot clock alone moves nothing in the book: only a slot the EXECUTED feed has shown does)
+    p.tick(99_000, None);
+    assert!(p.bh90.gbx.copies.len() == 1 && p.gbx_unlanded(&sig(0x49)) && p.bh90.gbx.dropped == 1);
+    for s in [90_005, 90_000 + HOLD, 90_001 + HOLD] { exec_at(&mut p, s); assert_eq!(p.bh90.gbx.copies.len(), (s <= 90_000 + HOLD) as usize, "{s}"); }
     assert!(!p.gbx_unlanded(&sig(0x49)));
     let _ = std::fs::remove_dir_all(&d);
 }
@@ -986,11 +995,14 @@ async fn dip107_gbx_caps_count_what_is_out() {
     let k = skips(&sh, S_CAP);
     assert_eq!([(92u64, 0u64), (93, 4), (94, 8), (95, 9), (96, 18), (97, 27)].map(|(w, ds)| go(&mut th, w, ds)), [0; 6], "the feed's clock has not moved: nothing is given back");
     assert!(skips(&sh, S_CAP) >= k + 6);
-    // the main loop's slot clock: at 91's deadline + 3 still out; one slot later its window's place is free (its fee stays held)
+    // THE CLOCK THAT GIVES BACK is the executed feed's own newest slot. The engine's slot clock running far ahead (other sources move it)
+    // gives nothing back; nor does the executed feed at 91's deadline + 3; one slot later its window's place is free (its fee stays held)
     let dl = th.p.bh90.gbx.copies.values().next().unwrap().deadline;
-    th.p.gbx_sweep(dl + 3);
+    th.p.tick(dl + 200, None);
+    assert_eq!((open(&th.p), go(&mut th, 98, 29)), ((1, 1, fee), 0), "the feed that shows fills has not passed the deadline: nothing is given back");
+    exec_at(&mut th.p, dl + 3);
     assert_eq!((open(&th.p), go(&mut th, 98, 30)), ((1, 1, fee), 0));
-    th.p.gbx_sweep(dl + 4);
+    exec_at(&mut th.p, dl + 4);
     assert_eq!(open(&th.p), (1, 0, fee));
     assert_eq!(go(&mut th, 98, 31), 1);
     // ---- ONE FEE A COPY: 0.01 SOL holds four copies of 2.2 M. With the windows' places given back each time, the fifth does not fit

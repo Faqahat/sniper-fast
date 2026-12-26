@@ -42,7 +42,7 @@
 // or a token read (an orphan) shows, is counted in the caps.
 // THE CAPS COUNT WHAT IS STILL OUT (`GbxSh::open`, put there by the sender BEFORE a copy is registered, taken out by the main loop only):
 //   * "gbx_max_fills": every other window with a copy that could still fill takes one of the fills left (one fill a window; until the
-//     feed's own slot clock is past the copy's deadline + 3, or its landing);
+//     EXECUTED feed's own newest slot is past the copy's deadline + 3, or its landing);
 //   * "gbx_run_fee_cap": every copy that could still land takes its own fee (until its landing is booked, or it is HOLD slots old);
 //     a fill's fee AND a failed landing's fee count as paid.
 // So the fee cap is the most GBX can cost in the run whatever GBX does with our bundles, and it also limits how many copies are out at
@@ -688,9 +688,10 @@ impl PsLive {
         // (the newest copy's slot goes into the caps file: an engine started after it waits until that copy is surely dead)
         if let Some(c) = self.bh90.gbx.caps.as_mut() { if a.slot > c.last { c.last = a.slot; self.gbx_caps_save(); } }
     }
-    /// THE BOOK'S OWN SWEEP, on the feed's slot clock only (never the wall clock: with the feed down nothing is given back, so nothing new
-    /// goes out): a copy whose deadline + 3 slots have passed can no longer FILL: its window's place is given back. A copy HOLD slots old
-    /// can no longer land at all: it leaves the book and its fee is given back
+    /// THE BOOK'S OWN SWEEP. `slot_now` is THE EXECUTED FEED'S OWN NEWEST SLOT (the slot of the newest executed transaction it showed),
+    /// never the wall clock and never the engine's slot clock: with that feed late or down nothing is given back, so nothing new goes
+    /// out. A copy whose deadline + 3 slots that feed has passed can no longer FILL unseen: its window's place is given back. A copy
+    /// HOLD slots old can no longer land at all: it leaves the book and its fee is given back
     pub(super) fn gbx_sweep(&mut self, slot_now: u64) {
         let (x, g) = (&mut self.bh90.gbx, &self.sh.f47.gbx);
         while let Some(sig) = x.cq_open.front().copied() {
