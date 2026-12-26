@@ -210,9 +210,9 @@ async fn dip107_the_lock_of_tests_and_dry_runs() {
     assert!(!g.may_call() && !g.local && g.region() == "fra");
     let n0 = crate::netcount::total();
     assert!(g.login(true).await.unwrap_err().to_string().contains("gbx_not_released"));
-    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
+    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[]), || 0).await, Err(GbxError::NotReleased)));
     *g.cached.lock().unwrap() = Some(CachedToken { value: "x".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
-    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[])).await, Err(GbxError::NotReleased)));
+    assert!(matches!(g.send(request(&[1, 2, 3], 5, &[]), || 0).await, Err(GbxError::NotReleased)));
     assert_eq!((g.stats.sent.load(Relaxed), crate::netcount::total()), (0, n0));
     let stop = Arc::new(AtomicBool::new(false));
     let h = tokio::spawn(g.clone().keep_token(stop.clone(), || true, |_, _| panic!("a login was tried")));
@@ -220,6 +220,94 @@ async fn dip107_the_lock_of_tests_and_dry_runs() {
     stop.store(true, Relaxed);
     h.await.unwrap();
     assert_eq!(g.stats.logins.load(Relaxed) + g.stats.login_errors.load(Relaxed), 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip107_no_login_loop() {
+    // REVIEW (point 5): an endpoint whose tokens carry no expiry, one in the past, or 4 s of life made the keeper log in about 20 times a
+    // second. Now: never two logins within LOGIN_GAP (5 s), and such a token is a FAILED login, said so
+    use crate::send::jito;
+    let run = |off: Option<i64>, secs: u64| async move {
+        let m = mock::start(Arc::new(move |s: &Seen| match s.path.as_str() {
+            AUTH_CHALLENGE => Reply::ok(jito::GenerateAuthChallengeResponse { challenge: "c".into() }.encode_to_vec()),
+            AUTH_TOKENS => { let exp = off.map(|o| jito::Timestamp { seconds: (now_ns() / 1_000_000_000) as i64 + o, nanos: 0 });
+                Reply::ok(jito::GenerateAuthTokensResponse { access_token: Some(jito::Token { value: "a".into(), expires_at_utc: exp.clone() }), refresh_token: Some(jito::Token { value: "r".into(), expires_at_utc: exp }) }.encode_to_vec()) }
+            _ => Reply::err(12, "unimplemented"),
+        })).await;
+        let g = Gbx::new("gbx-test", &m.url, key(21), 5, None).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let notes: Arc<Mutex<Vec<(bool, String)>>> = Default::default();
+        let n2 = notes.clone();
+        let h = tokio::spawn(g.clone().keep_token(stop.clone(), || true, move |ok, how| n2.lock().unwrap().push((ok, how))));
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        stop.store(true, Relaxed);
+        let _ = h.await;
+        let n = notes.lock().unwrap().clone();
+        (m.calls(AUTH_CHALLENGE).len(), m.calls(AUTH_TOKENS).len(), n, g.cached_token(unix_ms()))
+    };
+    let (a, b, c) = tokio::join!(run(None, 3), run(Some(-2), 3), run(Some(4), 7));
+    for (what, (ch, tk, notes, tok)) in [("no expiry", &a), ("expired 2 s ago", &b)] {
+        assert_eq!((*ch, *tk, notes.len(), tok.is_none()), (1, 1, 1, true), "{what}: {notes:?}");
+        assert!(!notes[0].0 && notes[0].1.contains("no life"), "{what}: {notes:?}");
+    }
+    // a token that lives 4 s (under the 5 s a bundle needs): one login at the start, the next one 5 s later, not before
+    assert_eq!((c.0, c.1), (2, 2), "{:?}", c.2);
+    assert!(c.2.iter().all(|x| !x.0));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn dip107_a_bundle_whose_slot_has_passed_is_not_sent() {
+    // REVIEW (point 8): the newest slot is asked when the connection is READY (after a broken connection that can be seconds later): a bundle
+    // for a slot that is over is not sent; the endpoint sees nothing of it
+    let m = mock::start(handler(600, Default::default(), |_| uuid("ok"))).await;
+    let g = Gbx::new("gbx-test", &m.url, key(22), 5, None).unwrap();
+    g.login(false).await.unwrap();
+    let req = request(&[7u8; 300], 1_000, &[[3; 32]]);
+    let e = g.send(req.clone(), || 1_001).await.unwrap_err();
+    assert_eq!((e.code(), matches!(e, GbxError::Late), m.calls(SEND_BUNDLE).len(), g.stats.late.load(Relaxed), g.stats.sent.load(Relaxed)), ("slot_passed", true, 0, 1, 0));
+    // in its slot, and before it: sent
+    assert_eq!((g.send(req.clone(), || 1_000).await.unwrap(), g.send(req.clone(), || 998).await.unwrap(), m.calls(SEND_BUNDLE).len()), ("ok".to_string(), "ok".to_string(), 2));
+    // the slot is asked AFTER the connection is ready, not when the call is made: a client that has to connect first (here: a fresh one)
+    // sees the slot the clock shows then
+    let g2 = Gbx::new("gbx-test2", &m.url, key(23), 5, None).unwrap();
+    *g2.cached.lock().unwrap() = Some(CachedToken { value: "access-1".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
+    let t0 = std::time::Instant::now();
+    let asked_after = Arc::new(Mutex::new(None));
+    let a2 = asked_after.clone();
+    let _ = g2.send(req.clone(), move || { *a2.lock().unwrap() = Some(t0.elapsed()); 2_000 }).await;
+    assert!(asked_after.lock().unwrap().is_some() && m.calls(SEND_BUNDLE).len() == 2, "asked once the connection stood; not sent: its slot was over");
+    // a bundle without a slot (none of ours) is not held back
+    let mut free = req.clone(); free.bundle.as_mut().unwrap().slot = None;
+    assert!(g.send(free, || u64::MAX).await.is_ok());
+}
+
+#[test]
+fn dip107_the_auth_key_file() {
+    // REVIEW (point 10): a path under sniper-keys is refused unread; no error ever carries what the file holds
+    let e = format!("{:#}", load_auth_key("/home/it/sniper-keys/program-payer.json").unwrap_err());
+    assert!(e.contains("sniper-keys") && e.contains("refused unread"), "{e}");
+    assert!(load_auth_key("/tmp/x/Sniper-Keys/a.json").is_err() && load_auth_key("~/sniper-keys/k.json").is_err());
+    let dir = std::env::temp_dir().join(format!("dip107_key_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let f = |name: &str, text: &str| { let p = dir.join(name); std::fs::write(&p, text).unwrap(); p.display().to_string() };
+    const SECRET: &str = "5Kb8kLf9zgWQnogidDA76MzPL6TsZZY36hWXMssSzNydYXYB9KF";
+    // a key written as text, as a list of texts, as an object: the parser's own message would quote it
+    for (name, text) in [("a.json", format!("\"{SECRET}\"")), ("b.json", format!("[\"{SECRET}\", 1]")), ("c.json", format!("{{\"secretKey\": \"{SECRET}\"}}")), ("d.json", SECRET.to_string())] {
+        let p = f(name, &text);
+        assert!(serde_json::from_str::<Vec<u8>>(&text).is_err());
+        let e = format!("{:#} | {:?}", load_auth_key(&p).as_ref().unwrap_err(), load_auth_key(&p).unwrap_err());
+        assert!(!e.contains(SECRET) && !e.contains(&SECRET[..12]) && e.contains("never shown"), "{name}: {e}");
+    }
+    // (what this guards against: serde's message for the first of them does quote the text)
+    assert!(format!("{}", serde_json::from_str::<Vec<u8>>(&format!("\"{SECRET}\"")).unwrap_err()).contains(&SECRET[..12]));
+    let k = key(24);
+    let mut good: Vec<u8> = k.to_bytes().to_vec(); good.extend(k.verifying_key().to_bytes());
+    assert!(load_auth_key(&f("short.json", &serde_json::to_string(&good[..63]).unwrap())).unwrap_err().to_string().contains("63 bytes"));
+    let mut bad = good.clone(); bad[40] ^= 1;
+    assert!(load_auth_key(&f("bad.json", &serde_json::to_string(&bad).unwrap())).unwrap_err().to_string().contains("does not match"));
+    assert_eq!(load_auth_key(&f("good.json", &serde_json::to_string(&good).unwrap())).unwrap().to_bytes(), k.to_bytes());
+    assert!(format!("{:#}", load_auth_key(&dir.join("none.json").display().to_string()).unwrap_err()).contains("NotFound"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -255,7 +343,18 @@ fn dip107_the_caps_file_and_the_probe() {
     c2.save(&p).unwrap();
     assert_eq!((Caps::parse(&std::fs::read_to_string(&p).unwrap()).unwrap(), Caps::start(&p).unwrap()), (c2.clone(), Caps { starts: 2, ..c2.clone() }));
     let t = c2.text();
-    for bad in [t.replace("fills 3", "fills 4"), t[..t.len() - 9].to_string(), t.replace("gbxcaps 1", "sl1caps 1"), String::new(), t.replace("probes 2\n", "")] { assert!(Caps::parse(&bad).is_err(), "{bad}"); }
+    assert!(t.starts_with("gbxcaps 2\n") && t.contains("\nlast 0\n"));
+    for bad in [t.replace("fills 3", "fills 4"), t[..t.len() - 9].to_string(), t.replace("gbxcaps 2", "sl1caps 1"), t.replace("gbxcaps 2", "gbxcaps 1"), String::new(), t.replace("probes 2\n", ""), t.replace("last 0\n", "")] { assert!(Caps::parse(&bad).is_err(), "{bad}"); }
+    // the newest copy's slot is kept too
+    let c3 = Caps { last: 485_566_544, ..c2.clone() };
+    assert_eq!(Caps::parse(&c3.text()).unwrap(), c3);
+    // THE RUN'S JOURNAL AS THE WITNESS (review 12): a caps record in it = the file was opened in this run
+    let j = dir.join("run.jsonl").display().to_string();
+    std::fs::write(&j, "{\"ev\":\"run_start\",\"t\":1}\n{\"ev\":\"gbx_request\",\"sent\":false}\n{\"ev\":\"presend_attempt\",\"note\":\"\\\"ev\\\":\\\"gbx_caps\\\" far inside a line is not a record\",\"pad\":\"".to_string() + &"x".repeat(200) + "\"}\n").unwrap();
+    assert_eq!(journal_has_gbx(&j).unwrap(), false);
+    std::fs::write(&j, format!("{{\"ev\":\"run_start\"}}\n{}\n{{\"ev\":\"gbx_caps\",\"fills\":0,\"start\":1}}\n{{\"ev\":\"x\"}}\n", "y".repeat(3_000_000))).unwrap();
+    assert_eq!(journal_has_gbx(&j).unwrap(), true);
+    assert!(journal_has_gbx(&dir.join("none.jsonl").display().to_string()).is_err());
     std::fs::write(&p, "fills 0\n").unwrap();
     assert!(Caps::start(&p).is_err());
     assert!(Caps::start(&dir.join("no/such/dir/x.gbxcaps").display().to_string()).is_err());
@@ -304,7 +403,7 @@ async fn dip105_login_and_bundle_reach_the_mock_byte_for_byte() {
     assert!(g.may_call() && g.local);
     // no token yet: nothing is sent, nothing reaches the server
     let req = request(&[9u8; 700], 486_000_500, &[[0x22; 32]]);
-    assert!(matches!(g.send(req.clone()).await, Err(GbxError::AuthStale)));
+    assert!(matches!(g.send(req.clone(), || 0).await, Err(GbxError::AuthStale)));
     assert!(m.calls(SEND_BUNDLE).is_empty() && g.cached_token(unix_ms()).is_none());
     // the Jito flow: challenge, the signed "<pubkey>-<challenge>", tokens
     assert_eq!(g.login(false).await.unwrap(), "challenge");
@@ -312,7 +411,7 @@ async fn dip105_login_and_bundle_reach_the_mock_byte_for_byte() {
     assert_eq!((m.calls(AUTH_CHALLENGE).len(), m.calls(AUTH_TOKENS).len(), g.cached_token(unix_ms())), (1, 1, Some("access-1".to_string())));
     assert!(g.token_left_s(unix_ms()).is_some_and(|s| (590..=600).contains(&s)));
     // the bundle: the server got exactly the request's bytes, with the token as a Bearer header
-    assert_eq!(g.send(req.clone()).await.unwrap(), "bundle-1");
+    assert_eq!(g.send(req.clone(), || 0).await.unwrap(), "bundle-1");
     let c = m.calls(SEND_BUNDLE);
     assert_eq!((c.len(), c[0].body.clone(), c[0].bearer.as_deref()), (1, encode(&req), Some("access-1")));
     assert_eq!(digest(&c[0].body), digest(&encode(&req)));
@@ -342,7 +441,7 @@ async fn dip105_what_the_endpoint_answers() {
     g.login(false).await.unwrap();
     let req = request(&[1u8; 100], 77, &[[3; 32]]);
     let mut got = Vec::new();
-    for _ in 0..5 { got.push(match g.send(req.clone()).await { Ok(u) => u, Err(e) => { assert!(!e.to_string().is_empty()); e.code().to_string() } }); }
+    for _ in 0..5 { got.push(match g.send(req.clone(), || 0).await { Ok(u) => u, Err(e) => { assert!(!e.to_string().is_empty()); e.code().to_string() } }); }
     assert_eq!(got, ["rate_limited", "unauthorised", "refused", "no_answer", "ok-5"]);
     let s = &g.stats;
     assert_eq!((s.sent.load(Relaxed), s.ok.load(Relaxed), s.rate_limited.load(Relaxed), s.refused.load(Relaxed), s.no_answer.load(Relaxed)), (5, 1, 1, 2, 1));
@@ -351,10 +450,10 @@ async fn dip105_what_the_endpoint_answers() {
     let dead = Gbx::new("gbx-dead", "http://127.0.0.1:9", key(8), 5, None).unwrap();
     *dead.cached.lock().unwrap() = Some(CachedToken { value: "t".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
     let t = std::time::Instant::now();
-    assert!(matches!(dead.send(req.clone()).await, Err(GbxError::Other(_))) && t.elapsed() < Duration::from_secs(4));
+    assert!(matches!(dead.send(req.clone(), || 0).await, Err(GbxError::Other(_))) && t.elapsed() < Duration::from_secs(4));
     // an expired token is not used (5 s of life are the least)
     *g.cached.lock().unwrap() = Some(CachedToken { value: "old".into(), exp_ms: unix_ms() + 4_000, issued_ms: unix_ms() - 600_000 });
-    assert!(matches!(g.send(req).await, Err(GbxError::AuthStale)) && m.calls(SEND_BUNDLE).len() == 5);
+    assert!(matches!(g.send(req, || 0).await, Err(GbxError::AuthStale)) && m.calls(SEND_BUNDLE).len() == 5);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -370,7 +469,7 @@ async fn dip105_a_slow_endpoint_costs_the_caller_nothing() {
     for i in 0..20u64 {
         let t = std::time::Instant::now();
         let (g3, req) = (g2.clone(), request(&[i as u8; 900], 1_000 + i, &[[4; 32]]));
-        tasks.push(h.spawn(async move { g3.send(req).await }));
+        tasks.push(h.spawn(async move { g3.send(req, || 0).await }));
         worst = worst.max(t.elapsed());
     }
     // 20 bundles handed over in well under a millisecond each, while not one answer has come

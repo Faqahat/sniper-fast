@@ -22,7 +22,7 @@
 //! refused unless the provider has no TLS endpoint (`no_tls_endpoint`), and no provider key may be the payer's keypair
 //! (`check_key_material`).
 pub mod budget;
-/// dip105: Astralane's Gravity Block Exchange (one-transaction bundles for a target slot; never sent by this build)
+/// dip105 / dip107: Astralane's Gravity Block Exchange (one-transaction bundles for a target slot; sent only with the control key "gbx": "live" or "probe")
 pub mod gbx;
 pub mod jito;
 /// dip17: QUIC landing lanes (Soyas, Solami Beam)
@@ -639,7 +639,8 @@ pub fn check_key_material(c: &SendPath, payer: &Pk) -> Result<usize> {
     }
     if c.kind == SendKind::JitoBundle || ((c.kind == SendKind::HarmonicBundle || c.kind == SendKind::GbxBundle) && c.auth_keypair.is_some()) {
         let f = c.auth_keypair.as_deref().unwrap_or(jito::DEFAULT_AUTH_KEYPAIR);
-        if let Ok(k) = jito::load_keypair(f) {
+        // (a GBX key: its own loader, which refuses a path under sniper-keys unread)
+        if let Ok(k) = if c.kind == SendKind::GbxBundle { gbx::load_auth_key(f) } else { jito::load_keypair(f) } {
             n += 1;
             if k.verifying_key().to_bytes() == *payer { bail!("send path {}: its auth keypair is the payer's (the block engine key must never be the trading wallet)", c.name); }
         }
@@ -826,8 +827,8 @@ impl Path {
                 Err(e) => { eprintln!("  {what}: HARMONIC AUTH FAILED ({}) -> public JSON-RPC sendBundle", crate::rpc::scrub(&format!("{e:#}"))); None }
             }
         } else { None };
-        // dip105: the GBX client. Nothing is connected and nobody is asked here: the channel is lazy, the login is the keeper's (and in this
-        // build only for an endpoint on this machine). The auth keypair is REQUIRED (no default file) and never the payer's; plain http carries
+        // dip105: the GBX client. Nothing is connected and nobody is asked here: the channel is lazy, the login is the keeper's (dip107: only
+        // while "gbx" is live, or a probe's own). The auth keypair is REQUIRED (no default file) and never the payer's; plain http carries
         // the token in clear text, so the entry must say that the provider has no TLS endpoint (I-10)
         let gbx = if c.kind == SendKind::GbxBundle {
             let kp = c.auth_keypair.as_deref().with_context(|| format!("{what}: a gbx-bundle path needs auth_keypair (a keypair file of its own: any fresh keypair, never funded, never the trading wallet)"))?;
@@ -836,7 +837,8 @@ impl Path {
             }
             let n = c.max_per_sec.with_context(|| format!("{what}: a gbx-bundle path needs max_per_sec (GBX gives {} requests a second for each key in each region without registration)", gbx::FREE_PER_SEC))?;
             if c.tip_lamports > 0 || !c.tip_accounts.is_empty() { bail!("{what}: a gbx-bundle path has no tip (GBX is paid by the priority fee: the send plan's \"gbx_fee\")"); }
-            let key = jito::load_keypair(kp).with_context(|| format!("{what}: auth_keypair"))?;
+            // dip107: its own loader: a path under sniper-keys is refused unread, and no error ever carries the file's content
+            let key = gbx::load_auth_key(kp).with_context(|| format!("{what}: auth_keypair"))?;
             Some(gbx::Gbx::new(&c.name, &url, key, n, opts.payer.as_ref())?)
         } else { None };
         let tpu = if c.kind == SendKind::Tpu { Some(tpu::Tpu::new(url.clone(), tpu_bearer.clone()).await.with_context(|| format!("{what}: leader book"))?) } else { None };

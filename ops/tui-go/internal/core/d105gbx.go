@@ -1,5 +1,6 @@
 // dip107: the engine can run GBX LIVE (and a PROBE): the block says the mode that runs, a held "live" / "probe" with the engine's reason, and the
-// run's caps (fills through GBX, the priority fees they paid, bundles answered, dropped copies, a GBX-priced transaction seen failed on chain).
+// run's caps (fills through GBX, the priority fees GBX has cost, bundles answered, dropped copies, what is out and still counts against the caps, a
+// GBX-priced transaction seen failed on chain).
 // dip105 / dip106: GBX block (the engine's ps105_gbx.rs): a try's copy as a one-transaction bundle on connected leaders' slots, at LOG. The engine
 // counts by itself; this block shows its newest gbx_status (each minute): the mode (and that "live" is refused by the build), the lanes, the connected
 // list (how many validators and slots, how old, the reads that failed), the coin-slots on connected leaders that had a try, the GBX tries built and
@@ -85,6 +86,9 @@ func (D *D52Acc) secD105Gbx() *D43Section {
 		}
 		s.Lines = append(s.Lines, fmt.Sprintf("  this run (engine start %d): fills through GBX %d of %d%spriority fees %.6f of %.6f ◎%sbundles accepted %d, not %d%scopies dropped %d%sprobes %d", int64(d91F(C, "start")), int64(d91F(C, "fills")), int64(d91F(Lm, "gbx_max_fills")), sep,
 			d91F(C, "fees")/1e9, d91F(Lm, "gbx_run_fee_cap")/1e9, sep, int64(a0), int64(a1), sep, int64(d91F(S, "dropped")), sep, int64(d91F(C, "probes"))))
+		if O := mapOf(S["out"]); O != nil {
+			s.Lines = append(s.Lines, fmt.Sprintf("  out now and counted against the caps: %d copies holding %.6f ◎ of the fee cap%s%d window(s) that could still fill%s%d copies in the book (300 slots)", int64(d91F(O, "copies")), d91F(O, "fees")/1e9, sep, int64(d91F(O, "windows")), sep, int64(d91F(O, "book"))))
+		}
 		if d91F(C, "failed") > 0 {
 			warn(fmt.Sprintf("  A GBX-PRICED TRANSACTION WAS SEEN FAILED ON CHAIN (%d): GBX is stopped for this run", int64(d91F(C, "failed"))))
 		}

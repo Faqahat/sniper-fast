@@ -2434,7 +2434,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             }
             let _ = out.send(Out::Rec(rec));
             // dip105 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the
-            // try's copy as a one-transaction bundle, built and recorded (never sent by this build). Only a plain T2 / RE-ARM / state-arm try
+            // try's copy as a one-transaction bundle, built and recorded (dip107: and SENT while "gbx" is live). Only a plain T2 / RE-ARM / state-arm try
             if ps105_gbx::Snd105::on(&sh) && probe.is_none() && w.mh1.is_none() && w.bt.is_none() && w.wf1.is_none() && w.pd7.is_none() && p1.is_none() && lc71.is_none() {
                 g105.twin(&sh, &sc, &out, &atx, ps105_gbx::Try { w: &w, att: &a, slot, leader: &leader, ixs, bh, alts: alts79, keep: keep79 }, |i| p94.as_ref().and_then(|t| sp94.gbx_fee(t, i)));
             }
@@ -3954,8 +3954,9 @@ impl PsLive {
             // dip55: an MH1 try goes to MH1's own counts (the T2 per-path / per-client tables never see it)
             // dip57: a BT try to BT's own counts
             if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else if self.pf1_w(a.w) { self.pf1_att(&a); } else {
-            // dip107: a GBX copy is not in the lanes' and clients' tables (a dropped bundle is its normal end: GBX's own counts)
-            if a.wst != ps105_gbx::WST {
+            // dip107: a GBX copy is not in the lanes' and clients' tables (a dropped bundle is its normal end: GBX's own counts); it goes
+            // into GBX's own book, where it stays HOLD slots whatever the sweep below does with it
+            if a.wst == ps105_gbx::WST { self.gbx_reg(&a); } else {
             cnt_add(&mut self.st.per_path, &a.path, 0);
             cnt_add(&mut self.st.per_client, &a.client, 0);
             }
@@ -4084,8 +4085,11 @@ impl PsLive {
         if !self.lc1.catts.is_empty() && self.lc1_catch_arrival(a) { return; }
         // dip46: a probe's landing (its own book; nothing of the real tries' fees / budget / counts)
         if !self.p46.atts.is_empty() && self.p46_arrival(a) { return; }
+        // dip107 (review 1): a GBX copy that the sweep closed as dropped and that lands FAILED later (it can, for as long as its blockhash
+        // lives) is still a landing: GBX's own book knows it for HOLD slots (one map lookup, and only while a copy is in that book)
+        let late = !self.bh90.gbx.copies.is_empty() && self.gbx_unlanded(&a.tx.sig);
         let Some((att, done)) = self.atts.get_mut(&a.tx.sig) else { return };
-        if *done { return; }
+        if *done && !late { return; }
         // dip63: a failed setup (its own book)
         if att.sp.as_ref().is_some_and(|s| s.setup) { let of = arbx::feeds::own_fail_take(&a.tx.sig); self.setup_failed63(&a.tx.sig, of, a.slot, a.t_rx); return; }
         *done = true;
@@ -5092,8 +5096,9 @@ impl PsLive {
         *done = true;
         self.fills99.insert(t.sig);
         let att = att.clone();
-        // dip107: the fill came through a GBX copy: the run's GBX caps and its part of the record (everything else below is any fill's)
-        if first && att.wst == ps105_gbx::WST { self.gbx_fill(&att, fee, t.s); }
+        // dip107: the fill came through a GBX copy: the run's GBX caps and its part of the record (everything else below is any fill's).
+        // (review 3) Also when the tries' sweep closed the copy before the feed showed its fill: GBX's book counts each copy once
+        if att.wst == ps105_gbx::WST { self.gbx_fill(&att, fee, t.s); }
         if first { self.resolve(&att, "ok"); }
         self.lands.push(Land { att: att.clone(), res: "ok".into(), err: String::new(), fee, slot: t.s, idx: Some(t.i as u64), t_rx: t.t_rx, at: Instant::now() });
         // dip55: an MH1 fill counts in MH1's own totals (never toward --presend-live-max-fills / the run's fill fees and tips)
@@ -5706,6 +5711,8 @@ impl PsLive {
         if rearm { r["kind"] = "rearm".into(); }
         if dust { r["dust"] = true.into(); r["dust_line"] = dust_line(spend).into(); }
         self.rec(r);
+        // dip107 (review 3): a fill nobody saw, with a GBX copy of that window in the book: counted in GBX's caps (nothing while the book is empty)
+        if !dust && !self.bh90.gbx.copies.is_empty() { self.gbx_orphan(w, &mint, ctx); }
         if dust {
             self.alert(arbx::alerts::Level::Warning, "dip_presend_dust", &b58(&mint), "🧹", "PRESEND LIVE DUST: someone else's tokens in our account, sold at cost 0", arbx::alerts::format::Body::new()
                 .raw(format!("mint {}", tg::mint_link(&mint))).kv("tokens", tokens.to_string()).kv("found by", from).code("mint", b58(&mint)));
@@ -6013,6 +6020,8 @@ impl PsLive {
         if self.bh90.sp1.ctl.is_some() || self.bh90.sp1.used { self.sp1_tick(); }
         // dip105 GBX: its keys / the helpers' notes / its status (nothing without a control file)
         if self.bh90.gbx.ctl.is_some() || self.bh90.gbx.used { self.gbx_tick(); }
+        // dip107: GBX's book of copies, on the feed's slot clock (nothing while it is empty)
+        if !self.bh90.gbx.copies.is_empty() { self.gbx_sweep(slot_now); }
         // dip95 THE POOL ARM: its keys, its threads' life (nothing without a control file)
         if self.pp1.ctl.is_some() || self.pp1.used { self.pp1_tick(); }
         // dip100 SELLER: its keys, its thread's life (nothing without a control file)

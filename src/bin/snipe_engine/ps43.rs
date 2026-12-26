@@ -493,6 +493,8 @@ impl PsLive {
     pub(super) fn on_status43(&mut self, r: StatusRes) {
         let sig_s = bs58::encode(&r.req.sig).into_string();
         let seen = self.atts.get(&r.req.sig).is_none_or(|x| x.1);
+        // dip107 (review 1): a GBX copy the sweep closed as dropped was NOT seen by the feed: what the status read says of it still counts
+        let seen = seen && !(!self.bh90.gbx.copies.is_empty() && self.gbx_unlanded(&r.req.sig));
         let mut rec = serde_json::json!({"ev": "presend_live_blind", "sig": sig_s, "w": r.req.w, "mint": b58(&r.req.mint), "status": r.st.map(|x| serde_json::json!({"slot": x.0, "ok": x.1})),
             "tokens": r.tokens, "ms": r.ms, "feed_saw_it": seen, "t": arbx::feeds::clock::now_ns()});
         let act = match (r.st, seen) {

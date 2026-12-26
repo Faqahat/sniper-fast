@@ -47,6 +47,10 @@ pub const FREE_PER_SEC: u32 = 5;
 pub const MAX_PER_SEC: u32 = 50;
 /// the send path uses the cached token only while it has this much life left
 pub const SEND_MIN_LEFT_MS: i64 = 5_000;
+/// dip107: the least time between two logins of one key at one endpoint, whatever the endpoint answers (a token without an expiry, or
+/// one that is dead on arrival, must not become a login loop)
+pub const LOGIN_GAP: Duration = Duration::from_secs(5);
+const NOT_SENT: &str = "not sent";
 const RENEW_MARGIN_MS: i64 = 30_000;
 pub const SEND_BUNDLE: &str = "/searcher.SearcherService/SendBundle";
 pub const GET_REGIONS: &str = "/searcher.SearcherService/GetRegions";
@@ -146,6 +150,21 @@ pub fn twin_ixs(ixs: &[Ix], user: &Pk, fee: u64, bump: u64) -> std::result::Resu
     Ok((out, cu_limit, price))
 }
 
+// ---------------------------------------------------------------------------------------------------------------- the auth key's file
+/// THE GBX AUTH KEYPAIR from its file (a JSON array of the 64 secret-key bytes, as solana-keygen writes it). dip107:
+///   * a path that names `sniper-keys` is REFUSED unread: that is where the wallets and program keys live, never a login key;
+///   * NOTHING OF THE FILE'S CONTENT is ever in an error: a parser's message can quote what it read (a key written as text would be shown)
+pub fn load_auth_key(path: &str) -> Result<SigningKey> {
+    if path.to_ascii_lowercase().contains("sniper-keys") { bail!("gbx auth key: the path names sniper-keys: refused unread (a GBX login key is a fresh keypair file of its own, never kept with the wallets)"); }
+    let path = match path.strip_prefix("~/") { Some(rest) => format!("{}/{rest}", std::env::var("HOME").unwrap_or_default()), None => path.to_string() };
+    let text = std::fs::read_to_string(&path).map_err(|e| anyhow::anyhow!("gbx auth key {path}: {:?}", e.kind()))?;
+    let bytes: Vec<u8> = serde_json::from_str(&text).map_err(|_| anyhow::anyhow!("gbx auth key {path}: not a JSON array of 64 numbers (its content is never shown)"))?;
+    if bytes.len() != 64 { bail!("gbx auth key {path}: {} bytes, a keypair has 64", bytes.len()); }
+    let key = SigningKey::from_bytes(bytes[..32].try_into().unwrap());
+    if key.verifying_key().as_bytes()[..] != bytes[32..] { bail!("gbx auth key {path}: the public half does not match the secret half"); }
+    Ok(key)
+}
+
 // ---------------------------------------------------------------------------------------------------------------- the first contact's probe
 /// A PROBE BUNDLE'S INSTRUCTIONS: the compute budget (limit 100,000 + `k`, the price that pays GBX's minimum of 5,000 lamports) and `guard`,
 /// a slot-deadline check whose deadline is long past, so the transaction can only FAIL on chain. Nothing else: no pump instruction, no token
@@ -165,29 +184,47 @@ pub fn probe_ok(ixs: &[Ix]) -> bool {
 
 // ---------------------------------------------------------------------------------------------------------------- the run's caps (a file)
 /// What GBX has done in this RUN, kept in a file beside the journal so that a restart of the engine goes on with it: engine starts, fills
-/// through GBX, the priority fees those fills paid (lamports), bundles sent, GBX-priced transactions seen FAILED on chain, probes sent
+/// through GBX, the priority fees GBX has cost (lamports: every fill's AND every failed landing's), bundles sent, GBX-priced transactions
+/// seen FAILED on chain (a probe that landed counts as one), probes sent, and the slot of the newest copy sent (an engine started after
+/// it sends nothing until that copy is surely dead)
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64 }
+pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64, pub last: u64 }
+/// the first line of the caps file
+pub const CAPS_HEAD: &str = "gbxcaps 2";
+/// THE RUN'S JOURNAL, READ FOR A SIGN THAT GBX'S CAPS FILE WAS EVER OPENED IN THIS RUN (the record the engine writes each time it opens
+/// the file). true with the caps file missing = the file is gone: its counts must not start from zero
+pub fn journal_has_gbx(path: &str) -> std::io::Result<bool> {
+    use std::io::BufRead;
+    const NEEDLE: &[u8] = br#""ev":"gbx_caps""#;
+    let mut r = std::io::BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
+    let mut line = Vec::with_capacity(4_096);
+    loop {
+        line.clear();
+        if r.read_until(b'\n', &mut line)? == 0 { return Ok(false); }
+        // ("ev" is the record's first key: the line's first bytes are enough; a journal line can be long)
+        if line.len() >= NEEDLE.len() && line.windows(NEEDLE.len()).take(64).any(|w| w == NEEDLE) { return Ok(true); }
+    }
+}
 fn fnv(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 impl Caps {
     pub fn text(&self) -> String {
-        let s = format!("gbxcaps 1\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes);
+        let s = format!("{CAPS_HEAD}\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\nlast {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes, self.last);
         format!("{s}end {:016x}\n", fnv(&s))
     }
     pub fn parse(t: &str) -> std::result::Result<Caps, String> {
         let at = t.rfind("end ").ok_or("no end line: the file is cut off")?;
         if t[at..].trim() != format!("end {:016x}", fnv(&t[..at])) { return Err("damaged: its check sum is wrong".into()); }
         let mut l = t[..at].lines();
-        if l.next() != Some("gbxcaps 1") { return Err("not a GBX caps file".into()); }
+        if l.next() != Some(CAPS_HEAD) { return Err("not a GBX caps file of this build".into()); }
         let mut c = Caps::default();
         let mut seen = 0u32;
         for x in l {
             let (k, v) = x.split_once(' ').ok_or_else(|| format!("bad line: {x}"))?;
             let v: u64 = v.parse().map_err(|_| format!("bad number: {x}"))?;
-            match k { "starts" => c.starts = v, "fills" => c.fills = v, "fees" => c.fees = v, "sent" => c.sent = v, "failed" => c.failed = v, "probes" => c.probes = v, _ => return Err(format!("unknown line: {x}")) }
+            match k { "starts" => c.starts = v, "fills" => c.fills = v, "fees" => c.fees = v, "sent" => c.sent = v, "failed" => c.failed = v, "probes" => c.probes = v, "last" => c.last = v, _ => return Err(format!("unknown line: {x}")) }
             seen += 1;
         }
-        if seen != 6 { return Err("a line is missing".into()); }
+        if seen != 7 { return Err("a line is missing".into()); }
         Ok(c)
     }
     /// written whole beside the old one, then moved over it: a crash leaves the old file or the new one, never half of one
@@ -321,7 +358,7 @@ pub fn limiter(key: &Pk, host: &str, per_sec: u32) -> Arc<Limiter> {
 /// why a bundle was not sent / what the endpoint said
 #[derive(Debug)]
 pub enum GbxError {
-    /// this build makes no authenticated call to an endpoint that is not on this machine
+    /// the lock of tests and dry runs (GBX_LOCAL_ONLY) is set and the endpoint is not on this machine: no authenticated call
     NotReleased,
     /// no valid cached token (the send path never asks for one)
     AuthStale,
@@ -329,25 +366,29 @@ pub enum GbxError {
     Refused(tonic::Code, String),
     /// a timeout or a transport error: it may have reached the endpoint
     Other(String),
+    /// dip107: the connection was ready only after the bundle's slot had passed: the bundle was NOT sent
+    Late,
 }
 impl std::fmt::Display for GbxError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            GbxError::NotReleased => f.write_str("gbx_not_released: this build sends no bundle and makes no login outside this machine"),
+            GbxError::NotReleased => f.write_str("gbx_not_released: no bundle and no login leaves for an endpoint that is not on this machine (GBX_LOCAL_ONLY is set: the lock of tests and dry runs)"),
             GbxError::AuthStale => f.write_str("gbx_auth_stale: no valid cached auth token"),
             GbxError::Refused(c, m) => write!(f, "refused ({c:?}): {m}"),
             GbxError::Other(m) => f.write_str(m),
+            GbxError::Late => f.write_str("slot_passed: the connection was ready only after the bundle's slot: not sent"),
         }
     }
 }
 impl GbxError {
-    pub fn code(&self) -> &'static str { match self { GbxError::NotReleased => "not_released", GbxError::AuthStale => "auth_stale", GbxError::Refused(tonic::Code::ResourceExhausted, _) => "rate_limited", GbxError::Refused(tonic::Code::Unauthenticated | tonic::Code::PermissionDenied, _) => "unauthorised", GbxError::Refused(..) => "refused", GbxError::Other(_) => "no_answer" } }
+    pub fn code(&self) -> &'static str { match self { GbxError::NotReleased => "not_released", GbxError::AuthStale => "auth_stale", GbxError::Refused(tonic::Code::ResourceExhausted, _) => "rate_limited", GbxError::Refused(tonic::Code::Unauthenticated | tonic::Code::PermissionDenied, _) => "unauthorised", GbxError::Refused(..) => "refused", GbxError::Late => "slot_passed", GbxError::Other(_) => "no_answer" } }
 }
 
 #[derive(Default)]
 struct Tokens { access: Option<(String, i64)>, refresh: Option<(String, i64)> }
 #[derive(Default)]
-pub struct Stats { pub sent: AtomicU64, pub ok: AtomicU64, pub refused: AtomicU64, pub rate_limited: AtomicU64, pub no_answer: AtomicU64, pub logins: AtomicU64, pub login_errors: AtomicU64, pub send_us_sum: AtomicU64 }
+pub struct Stats { /// bundles not sent because their slot had passed when the connection was ready
+    pub late: AtomicU64, pub sent: AtomicU64, pub ok: AtomicU64, pub refused: AtomicU64, pub rate_limited: AtomicU64, pub no_answer: AtomicU64, pub logins: AtomicU64, pub login_errors: AtomicU64, pub send_us_sum: AtomicU64 }
 
 fn unix_ms() -> i64 { (now_ns() / 1_000_000) as i64 }
 fn token_of(t: Option<jito::Token>) -> Option<(String, i64)> {
@@ -407,11 +448,16 @@ impl Gbx {
     pub fn may_call(&self) -> bool { self.local || (RELEASED && !local_only()) }
 
     async fn unary<Req, Resp>(&self, path: &'static str, req: Req, bearer: Option<&str>, timeout: Duration) -> std::result::Result<Resp, GrpcStatus>
+    where Req: prost::Message + Send + Sync + 'static, Resp: prost::Message + Default + Send + Sync + 'static { self.unary_if(path, req, bearer, timeout, || true).await }
+    /// ... `go()` is asked when the connection is READY (a first connect or a reconnect can take seconds): false = the request is NOT sent
+    /// (code Cancelled, message "not sent")
+    async fn unary_if<Req, Resp>(&self, path: &'static str, req: Req, bearer: Option<&str>, timeout: Duration, go: impl FnOnce() -> bool) -> std::result::Result<Resp, GrpcStatus>
     where Req: prost::Message + Send + Sync + 'static, Resp: prost::Message + Default + Send + Sync + 'static {
         if path != SEND_BUNDLE { crate::netcount::note(); }
         let st = |code: tonic::Code, m: String| GrpcStatus { code, msg: format!("{path}: {m}") };
         let mut grpc = tonic::client::Grpc::new(self.channel.clone());
         tokio::time::timeout(timeout, grpc.ready()).await.map_err(|_| st(tonic::Code::DeadlineExceeded, "not ready in time".into()))?.map_err(|e| st(tonic::Code::Unavailable, format!("not ready: {e}")))?;
+        if !go() { return Err(st(tonic::Code::Cancelled, NOT_SENT.into())); }
         let mut r = tonic::Request::new(req);
         r.set_timeout(timeout);
         if let Some(b) = bearer { r.metadata_mut().insert("authorization", format!("Bearer {b}").parse().map_err(|_| st(tonic::Code::Internal, "token is not a header value".into()))?); }
@@ -470,20 +516,31 @@ impl Gbx {
     pub fn token_left_s(&self, now_ms: i64) -> Option<i64> { self.cached.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|c| (c.exp_ms - now_ms) / 1_000).filter(|s| *s > 0) }
     fn renew_due_ms(&self, now_ms: i64) -> i64 { self.cached.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(now_ms, |c| c.issued_ms + (c.exp_ms - c.issued_ms).max(0) / 2) }
 
-    /// THE TOKEN'S KEEPER (a background task): a new token at half the old one's life; a failure is tried again after 1 s, doubling to 30 s.
+    /// THE TOKEN'S KEEPER (a background task): a new token at half the old one's life; a failure is tried again after 5 s, doubling to 30 s.
+    /// NEVER TWO LOGINS WITHIN `LOGIN_GAP` (5 s), whatever the endpoint answers: a token without an expiry, or with one that is past or
+    /// under the 5 s a bundle needs, is a FAILED login (said so), not a reason to ask again at once.
     /// `want()` false (the part is off, or this build may not call there): it sleeps. `note`: (ok, how / why). Until `stop`
     pub async fn keep_token(self: Arc<Self>, stop: Arc<std::sync::atomic::AtomicBool>, want: impl Fn() -> bool + Send + 'static, note: impl Fn(bool, String) + Send + 'static) {
-        let mut backoff = Duration::from_secs(1);
+        let mut backoff = LOGIN_GAP;
+        let mut last: Option<std::time::Instant> = None;
         while !stop.load(Relaxed) {
             if !want() || !self.may_call() { tokio::time::sleep(Duration::from_millis(500)).await; continue; }
             let now = unix_ms();
             if now >= self.renew_due_ms(now) {
-                match self.login(true).await {
-                    Ok(how) => { backoff = Duration::from_secs(1); self.stats.logins.fetch_add(1, Relaxed); note(true, how.to_string()); }
+                if let Some(left) = last.and_then(|l| LOGIN_GAP.checked_sub(l.elapsed())) { tokio::time::sleep(left.min(Duration::from_millis(500))).await; continue; }
+                last = Some(std::time::Instant::now());
+                let r = match self.login(true).await {
+                    Ok(_) if self.cached_token(unix_ms()).is_none() => Err(anyhow::anyhow!("the token it gave has no life (no expiry, one that is past, or under {} s)", SEND_MIN_LEFT_MS / 1_000)),
+                    x => x,
+                };
+                match r {
+                    Ok(how) => { backoff = LOGIN_GAP; self.stats.logins.fetch_add(1, Relaxed); note(true, how.to_string()); }
                     Err(e) => {
                         self.stats.login_errors.fetch_add(1, Relaxed);
                         note(false, crate::rpc::scrub(&format!("{e:#}")));
-                        tokio::time::sleep(backoff).await;
+                        // (in steps, so that a stop or an off is seen)
+                        let t = std::time::Instant::now();
+                        while t.elapsed() < backoff && !stop.load(Relaxed) && want() { tokio::time::sleep(Duration::from_millis(200)).await; }
                         backoff = (backoff * 2).min(Duration::from_secs(30));
                         continue;
                     }
@@ -494,13 +551,18 @@ impl Gbx {
         }
     }
 
-    /// SEND ONE BUNDLE with the cached token. Never from the sender's own thread: it is spawned on the runtime. -> the bundle's uuid
-    pub async fn send(&self, req: SendBundleRequest) -> std::result::Result<String, GbxError> {
+    /// SEND ONE BUNDLE with the cached token. Never from the sender's own thread: it is spawned on the runtime. -> the bundle's uuid.
+    /// `slot_now`: the newest slot we know. It is asked when the connection is ready, which after a broken connection can be seconds
+    /// later: A BUNDLE WHOSE SLOT HAS PASSED BY THEN IS NOT SENT (`GbxError::Late`). One call, never repeated
+    pub async fn send(&self, req: SendBundleRequest, slot_now: impl FnOnce() -> u64) -> std::result::Result<String, GbxError> {
         if !self.may_call() { return Err(GbxError::NotReleased); }
         let token = self.cached_token(unix_ms()).ok_or(GbxError::AuthStale)?;
-        self.stats.sent.fetch_add(1, Relaxed);
+        let target = req.bundle.as_ref().and_then(|b| b.slot);
         let t = std::time::Instant::now();
-        let r: std::result::Result<jito::SendBundleResponse, GrpcStatus> = self.unary(SEND_BUNDLE, req, Some(&token), Duration::from_secs(2)).await;
+        let mut went = false;
+        let r: std::result::Result<jito::SendBundleResponse, GrpcStatus> = self.unary_if(SEND_BUNDLE, req, Some(&token), Duration::from_secs(2), || { went = target.is_none_or(|s| slot_now() <= s); went }).await;
+        if !went && r.as_ref().is_err_and(|s| s.code == tonic::Code::Cancelled && s.msg.ends_with(NOT_SENT)) { self.stats.late.fetch_add(1, Relaxed); return Err(GbxError::Late); }
+        self.stats.sent.fetch_add(1, Relaxed);
         self.stats.send_us_sum.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
         match r {
             Ok(x) => { self.stats.ok.fetch_add(1, Relaxed); Ok(x.uuid) }
@@ -513,7 +575,7 @@ impl Gbx {
     }
     pub fn stats_json(&self) -> serde_json::Value {
         let s = &self.stats;
-        serde_json::json!({"sent": s.sent.load(Relaxed), "ok": s.ok.load(Relaxed), "refused": s.refused.load(Relaxed), "rate_limited": s.rate_limited.load(Relaxed), "no_answer": s.no_answer.load(Relaxed),
+        serde_json::json!({"sent": s.sent.load(Relaxed), "late": s.late.load(Relaxed), "ok": s.ok.load(Relaxed), "refused": s.refused.load(Relaxed), "rate_limited": s.rate_limited.load(Relaxed), "no_answer": s.no_answer.load(Relaxed),
             "logins": s.logins.load(Relaxed), "login_errors": s.login_errors.load(Relaxed), "send_ms_avg": if s.sent.load(Relaxed) > 0 { serde_json::json!(s.send_us_sum.load(Relaxed) as f64 / 1e3 / s.sent.load(Relaxed) as f64) } else { serde_json::Value::Null }})
     }
 }

@@ -33,11 +33,21 @@
 //
 // THE MAIN LOOP WITH A COPY: it is in the tries' own book (`atts`), so a fill through it is a fill like any other: position, the normal
 // exit, the run's P&L, kill switch and profit lock, with its real cost (the chain's fee of that transaction, the priority fee in it). On
-// top: the fill's record says "path": the lane's name and "gbx" {lane, fee, the run's counts}, GBX's caps count it, and a copy that never
-// shows in a block is counted as "dropped" in GBX's own counts: not an unseen try of its window, not in the lanes' and clients' tables,
-// no landing record, never a fee booked. THE CAPS COUNT WHAT IS STILL OUT: the sender gives a window a copy only if, with every window's
-// copy of the last FLIGHT slots filled, a fill is still left and its fee still fits (one fill a window at most).
-//
+// top: the fill's record says "path": the lane's name and "gbx" {lane, fee, the run's counts}, GBX's caps count it, and a copy that does
+// not show in a block is counted as "dropped" in GBX's own counts: not an unseen try of its window, not in the lanes' and clients'
+// tables, no landing record, no fee booked.
+// GBX'S OWN BOOK OF COPIES (the review of 26 Dec): every registered copy stays in it HOLD = 300 slots, whatever the tries' sweep did with
+// it at its deadline + 3. A landing found there is handled HOWEVER LATE: a copy that lands FAILED 5 or 100 slots after its slot (it can,
+// while its blockhash lives) raises the alarm and its fee is booked; a fill the feed shows after the sweep, or that only a status read
+// or a token read (an orphan) shows, is counted in the caps.
+// THE CAPS COUNT WHAT IS STILL OUT (`GbxSh::open`, put there by the sender BEFORE a copy is registered, taken out by the main loop only):
+//   * "gbx_max_fills": every other window with a copy that could still fill takes one of the fills left (one fill a window; until the
+//     feed's own slot clock is past the copy's deadline + 3, or its landing);
+//   * "gbx_run_fee_cap": every copy that could still land takes its own fee (until its landing is booked, or it is HOLD slots old);
+//     a fill's fee AND a failed landing's fee count as paid.
+// So the fee cap is the most GBX can cost in the run whatever GBX does with our bundles, and it also limits how many copies are out at
+// one time: (what is left of the cap) / (the fee) in any 300 slots.
+// NOT BESIDE "flag_size" live or "rec_release" live: their own caps go by a try's number and would not count a fill through a copy.
 // THE EXPENSIVE MISTAKE (a transaction signed with a GBX fee landing the normal way: failed, it pays the fee): the copy's bytes exist in
 // `Snd105::twin` alone and are moved into `send::gbx::Gbx::send`, which has no retry. A gbx-bundle path cannot stand in a route (refused at
 // the start) and `send::Path::send` refuses the kind. If one is ever seen failed: see above.
@@ -55,7 +65,8 @@
 // KEYS (the ledger control file; none of them = the engine without this part byte for byte):
 //   "gbx"              off | log | live | probe   absent = off
 //   "gbx_fee"          5000..10000000 lamports: the priority fee of a GBX try where no plan cell names one. LIVE NEEDS IT WRITTEN
-//   "gbx_run_fee_cap"  0.0001..1 SOL, NO DEFAULT: the most priority fees GBX fills may pay in this run. LIVE NEEDS IT WRITTEN
+//   "gbx_run_fee_cap"  0.0001..1 SOL, NO DEFAULT: the most priority fees GBX may cost in this run (fills, failed landings, and the
+//                      fees of the copies still out). LIVE NEEDS IT WRITTEN
 //   "gbx_max_fills"    1..200, NO DEFAULT: the most fills through GBX in this run. LIVE NEEDS IT WRITTEN
 //   "gbx_fee_cap"      5000..10000000 lamports, absent 2500000: the most ONE GBX try pays (a fill pays it in full, a failed try nothing)
 //   "gbx_tries"        1..8, absent 1: GBX tries for one window in one slot (the slot's first normal tries get them)
@@ -140,9 +151,9 @@ pub fn ctl_parse(b: &[u8]) -> std::result::Result<Ctl, String> {
 
 // ---------------------------------------------------------------------------------------------------------------- what is shared
 /// why a GBX try was not made (counted; the status record says how often)
-pub const SKIPS: [&str; 13] = ["list_busy", "list_stale", "leader_mismatch", "no_fee", "no_lane", "rate", "auth_stale", "shape", "build_error", "too_big", "dry_run", "cap", "same_sig"];
+pub const SKIPS: [&str; 14] = ["list_busy", "list_stale", "leader_mismatch", "no_fee", "no_lane", "rate", "auth_stale", "shape", "build_error", "too_big", "dry_run", "cap", "same_sig", "caps_busy"];
 pub const S_BUSY: usize = 0; pub const S_STALE: usize = 1; pub const S_LEADER: usize = 2; pub const S_NOFEE: usize = 3; pub const S_NOLANE: usize = 4; pub const S_RATE: usize = 5;
-pub const S_AUTH: usize = 6; pub const S_SHAPE: usize = 7; pub const S_BUILD: usize = 8; pub const S_BIG: usize = 9; pub const S_DRY: usize = 10; pub const S_CAP: usize = 11; pub const S_SAME: usize = 12;
+pub const S_AUTH: usize = 6; pub const S_SHAPE: usize = 7; pub const S_BUILD: usize = 8; pub const S_BIG: usize = 9; pub const S_DRY: usize = 10; pub const S_CAP: usize = 11; pub const S_SAME: usize = 12; pub const S_OBUSY: usize = 13;
 
 /// one GBX lane: an enabled gbx-bundle [[send]] entry
 pub struct Lane { pub name: String, pub gbx: Arc<gbx::Gbx> }
@@ -156,7 +167,7 @@ pub struct GbxSh {
     pub fee: AtomicU64, pub cap: AtomicU64, pub tries: AtomicU32, pub max_age_ms: AtomicU64, pub refresh_ms: AtomicU64, pub cross: AtomicBool,
     pub book: gbx::BookCell,
     pub lanes: std::sync::OnceLock<Vec<Lane>>,
-    pub skips: [AtomicU64; 13],
+    pub skips: [AtomicU64; 14],
     /// GBX tries built / handed to the runtime; their fees asked (lamports); connected slots a window had a normal try in
     pub built: AtomicU64, pub sent: AtomicU64, pub fee_sum: AtomicU64, pub seen: AtomicU64,
     /// the helpers' notes for the main loop's records
@@ -165,17 +176,34 @@ pub struct GbxSh {
     pub stop: Arc<AtomicBool>,
     /// a probe run may go on (cleared when the key leaves "probe": no further bundle of it is sent)
     pub probe_go: Arc<AtomicBool>,
+    /// LIVE: WHAT IS OUT AND STILL COUNTS AGAINST THE RUN'S CAPS. The sender adds a copy here BEFORE it registers and sends it; only the
+    /// main loop takes one out again (ps105's book of copies). Read and written under its lock: the sender with try_lock (busy = no copy)
+    pub open: Mutex<Open>,
+    /// tests: a fixed bump for every copy (u64::MAX: the real one), to make two copies the same bytes on purpose
+    #[cfg(test)]
+    pub test_bump: AtomicU64,
     /// tests: the bytes of every request the sender built (None: not kept)
     #[cfg(test)]
     pub tap: Mutex<Option<Vec<Vec<u8>>>>,
 }
+/// the copies that still count against the caps:
+///   * `wins`: for each window, its copies that could still FILL (from the send until the main loop has seen the copy's deadline + 3 slots
+///     pass on the feed's own slot clock, or its landing). One window can fill once, so the fill cap counts WINDOWS;
+///   * `fees`: the priority fees of every copy that could still LAND AND PAY (from the send until its landing is booked, or until it is
+///     HOLD slots old and its blockhash is dead). Each copy could pay its own fee, so the fee cap counts COPIES
+#[derive(Default)]
+pub struct Open { pub wins: FxHashMap<u64, u32>, pub fees: u64, pub copies: u64, /// what each copy holds, by its signature, until the main loop has registered it: (its window, its priority fee)
+    pub new: FxHashMap<[u8; 64], (u64, u64)> }
+/// how long a copy that was never seen in a block stays in the book and holds its fee against the cap: 300 slots (a transaction's
+/// blockhash lives 150 blocks)
+pub const HOLD: u64 = 300;
 impl Default for GbxSh {
     fn default() -> GbxSh {
         let (ev_tx, ev_rx) = crossbeam_channel::unbounded();
         let k = Keys::default();
         GbxSh { mode: AtomicU8::new(0), fee_room: AtomicU64::new(0), fills_left: AtomicU64::new(0), fee: AtomicU64::new(k.fee), cap: AtomicU64::new(k.cap), tries: AtomicU32::new(k.tries), max_age_ms: AtomicU64::new(k.age_s * 1_000), refresh_ms: AtomicU64::new(k.refresh_s * 1_000),
             cross: AtomicBool::new(k.cross), book: Default::default(), lanes: Default::default(), skips: Default::default(), built: AtomicU64::new(0), sent: AtomicU64::new(0), fee_sum: AtomicU64::new(0), seen: AtomicU64::new(0),
-            ev_tx, ev_rx, stop: Arc::new(AtomicBool::new(false)), probe_go: Arc::new(AtomicBool::new(false)), #[cfg(test)] tap: Mutex::new(None) }
+            ev_tx, ev_rx, stop: Arc::new(AtomicBool::new(false)), probe_go: Arc::new(AtomicBool::new(false)), open: Default::default(), #[cfg(test)] test_bump: AtomicU64::new(u64::MAX), #[cfg(test)] tap: Mutex::new(None) }
     }
 }
 impl GbxSh {
@@ -198,19 +226,20 @@ pub(super) struct Try<'a> { pub(super) w: &'a SWin, pub(super) att: &'a Att, pub
 #[derive(Default)]
 pub struct Snd105 { /// window -> (the slot, its GBX tries in it, the slot was counted as seen)
     w: FxHashMap<u64, (u64, u32, bool)>,
-    /// live: the windows with a copy that may still fill: (the slot of its newest copy, the window, its dearest copy's fee)
-    out: Vec<(u64, u64, u64)>,
     /// the last 64 copies' signatures
     sigs: VecDeque<[u8; 64]> }
-/// how many slots a sent copy counts as "still out" for the run's caps (a copy can land in its own slot only; the main loop books a fill
-/// when the feed shows it: 8 slots = about 1.7 s is far more than that takes)
-pub const FLIGHT: u64 = 8;
 impl Snd105 {
     /// one relaxed load: the part runs (log or live)
     #[inline]
     pub(super) fn on(sh: &Shared) -> bool { sh.f47.gbx.mode.load(Ordering::Relaxed) != 0 }
+    /// does one more copy of window `w` with the priority fee `fee` fit under the run's caps, with everything that is out counted: every
+    /// OTHER window that could still fill takes one of the fills left; every copy that could still land takes its fee
+    fn fits(g: &GbxSh, o: &Open, w: u64, fee: u64) -> bool {
+        let others = o.wins.len() as u64 - o.wins.contains_key(&w) as u64;
+        others < g.fills_left.load(Ordering::Relaxed) && o.fees + fee <= g.fee_room.load(Ordering::Relaxed)
+    }
     /// THE GBX COPY of the normal try `t` (already with its lane). `plan_fee(i)`: the send plan's fee for the slot's i-th GBX try
-    pub(super) fn twin(&mut self, sh: &Shared, sc: &SCfg, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, t: Try, plan_fee: impl Fn(u32) -> Option<u64>) {
+    pub(super) fn twin(&mut self, sh: &Arc<Shared>, sc: &SCfg, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, t: Try, plan_fee: impl Fn(u32) -> Option<u64>) {
         let g = &sh.f47.gbx;
         let mode = g.mode.load(Ordering::Acquire);
         if mode == 0 { return; }
@@ -232,19 +261,15 @@ impl Snd105 {
         let Some(asked) = plan_fee(e.1).or((key_fee > 0).then_some(key_fee)) else { g.skip(S_NOFEE); return };
         let fee = asked.min(g.cap.load(Ordering::Relaxed)).clamp(gbx::MIN_FEE, gbx::MAX_FEE);
         // the copy's instructions: only of a list that can succeed by a buy alone
-        let (ixs, cu, price) = match gbx::twin_ixs(t.ixs, &sc.user, fee, gbx::bump_of(t.slot, e.1)) { Ok(v) => v, Err(_) => { g.skip(S_SHAPE); return } };
+        let bump = gbx::bump_of(t.slot, e.1);
+        #[cfg(test)]
+        let bump = match g.test_bump.load(Ordering::Relaxed) { u64::MAX => bump, b => b };
+        let (ixs, cu, price) = match gbx::twin_ixs(t.ixs, &sc.user, fee, bump) { Ok(v) => v, Err(_) => { g.skip(S_SHAPE); return } };
         // a lane with room in its second: the leader's region first
-        // live: UNDER THE RUN'S CAPS, COUNTING WHAT IS STILL OUT. Every window with a copy in the last FLIGHT slots could still fill (one fill a
-        // window at most: its tries make the same account), so this window gets a copy only if, with all of those filled, a fill is still left
-        // and its fee still fits. The main loop takes a fill out of the room when it books it; the entry here stays FLIGHT slots: counted twice
-        // for a moment, never too little
-        if mode == 2 {
-            self.out.retain(|x| x.0 + FLIGHT >= t.slot);
-            let this = gbx::fee_of(cu, price);
-            let (mut n, mut fees) = (0u64, 0u64);
-            for x in self.out.iter().filter(|x| x.1 != t.w.id) { n += 1; fees += x.2; }
-            if n + 1 > g.fills_left.load(Ordering::Relaxed) || fees + this.max(self.out.iter().find(|x| x.1 == t.w.id).map_or(0, |x| x.2)) > g.fee_room.load(Ordering::Relaxed) { g.skip(S_CAP); return; }
-        }
+        // live: UNDER THE RUN'S CAPS, COUNTING WHAT IS STILL OUT (a first look, so that a capped slot costs no signing; the count that
+        // holds is taken under the same lock right before the copy is registered)
+        let this = gbx::fee_of(cu, price);
+        if mode == 2 { match g.open.try_lock() { Ok(o) => if !Self::fits(g, &o, t.w.id, this) { g.skip(S_CAP); return; }, Err(_) => { g.skip(S_OBUSY); return; } } }
         let lanes = g.lanes();
         let (mut pick, mut stale, mut any) = (None, false, false);
         'lanes: for own in [true, false] {
@@ -282,19 +307,23 @@ impl Snd105 {
             // THE COPY IS REGISTERED AS A TRY OF ITS WINDOW BEFORE ITS BYTES LEAVE (the main loop knows the signature before a landing can come),
             // with its own try number; its failed fee is noted for the main loop (a failed landing is the alarm); then the bundle is handed to the
             // runtime and this thread goes on at once. `req` (the only place the signed bytes are) is moved into Gbx::send and dropped there
+            // THE COUNT THAT HOLDS: this copy is put among what is out (its window, its fee) or it is not made. From here on only the main
+            // loop takes it out again
+            { let Ok(mut o) = g.open.try_lock() else { g.skip(S_OBUSY); return };
+              if !Self::fits(g, &o, t.w.id, this) { drop(o); g.skip(S_CAP); return; }
+              *o.wins.entry(t.w.id).or_insert(0) += 1; o.fees += this; o.copies += 1; o.new.insert(sig, (t.w.id, this)); }
             let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
             let mut a = t.att.clone();
             (a.sig, a.tag, a.path, a.tip, a.t_send, a.wst, a.sp, a.n, a.fa) = (sig, pl::PS_TAG | seq, lane.name.clone(), 0, t_send, WST, None, t.att.n + N_BASE * (i + 1), None);
-            // (this window's place among the copies that are out: its dearest fee)
-            match self.out.iter_mut().find(|x| x.1 == t.w.id) { Some(x) => { x.0 = t.slot; x.2 = x.2.max(gbx::fee_of(cu, price)); } None => self.out.push((t.slot, t.w.id, gbx::fee_of(cu, price))) }
             ps43_b::tier_fee_note(&sig, psfeeab::fail_fee(cu, price));
             let _ = atx.send(a);
             g.sent.fetch_add(1, Ordering::Relaxed);
             let (cl, tx, s58) = (lane.gbx.clone(), g.ev_tx.clone(), bs58::encode(&sig).into_string());
-            let name = lane.name.clone();
+            let (name, shc) = (lane.name.clone(), sh.clone());
             sc.handle.spawn(async move {
                 let t = Instant::now();
-                let r = cl.send(req).await;
+                // (the newest slot is asked when the connection is ready: a bundle whose slot is over by then is not sent)
+                let r = cl.send(req, move || shc.cur_slot()).await;
                 let ms = t.elapsed().as_secs_f64() * 1e3;
                 let mut j = serde_json::json!({"ev": "gbx_answer", "sig": s58, "lane": name, "ms": (ms * 1e3).round() / 1e3, "t": arbx::feeds::clock::now_ns()});
                 match r { Ok(u) => { j["ok"] = true.into(); j["uuid"] = u.into(); } Err(e) => { j["ok"] = false.into(); j["code"] = e.code().into(); j["err"] = e.to_string().chars().take(200).collect::<String>().into(); } }
@@ -365,6 +394,18 @@ async fn probe_chain(rpc: &rpc::Rpc, user: &Pk, sigs: &[[u8; 64]]) -> ChainRead 
         .and_then(|v| v["value"].as_array().map(|a| a.iter().map(|x| if x.is_null() { None } else { Some((x["slot"].as_u64().unwrap_or(0), x["err"].is_null())) }).collect::<Vec<_>>())).filter(|a| a.len() == sigs.len());
     (bal, st)
 }
+/// a copy in the main loop's book
+pub struct Copy { pub w: u64, pub mint: Pk, pub slot: u64, pub deadline: u64, /// its priority fee (what it pays on top of 5,000 lamports if it lands)
+    pub prio: u64, pub st: u8, /// its window still counts as one that could fill / its fee is still held against the fee cap
+    pub open: bool, pub held: bool }
+pub const C_OUT: u8 = 0; pub const C_DROPPED: u8 = 1; pub const C_FILLED: u8 = 2; pub const C_FAILED: u8 = 3;
+/// give back what a copy holds among what is out (`fill`: its window's place; `fee`: its fee)
+fn release(g: &GbxSh, c: &mut Copy, fill: bool, fee: bool) {
+    if !(fill && c.open) && !(fee && c.held) { return; }
+    let mut o = g.open.lock().unwrap_or_else(|e| e.into_inner());
+    if fill && c.open { c.open = false; if let Some(n) = o.wins.get_mut(&c.w) { *n = n.saturating_sub(1); if *n == 0 { o.wins.remove(&c.w); } } }
+    if fee && c.held { c.held = false; o.fees = o.fees.saturating_sub(c.prio); o.copies = o.copies.saturating_sub(1); }
+}
 #[derive(Default)]
 pub struct Gbx105 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
@@ -383,6 +424,17 @@ pub struct Gbx105 {
     pub dropped: u64, pub answers: (u64, u64),
     /// a GBX fill's part of its record, by signature
     fills: FxHashMap<[u8; 64], serde_json::Value>,
+    /// THE BOOK OF COPIES (review 1, 3, 6, 7): every registered copy, from its registration until it is HOLD slots old, whatever the
+    /// tries' own sweep did with it meanwhile. A landing found here is handled however late it comes. In registration order: those whose
+    /// window still counts as one that could fill; those not yet HOLD slots old
+    pub copies: FxHashMap<[u8; 64], Copy>, cq_open: VecDeque<[u8; 64]>, cq_hold: VecDeque<[u8; 64]>,
+    /// the windows a GBX fill is counted for (a window fills once): the priority fee booked for it
+    wfill: FxHashMap<u64, u64>,
+    /// the run's journal (None: --dip-log), and what a read of it for earlier GBX records found when the caps file was not there
+    /// (0 not asked, 1 being read, 2 none, 3 FOUND: the file is gone though the run used GBX)
+    pub journal: Option<String>, jscan: Arc<AtomicU8>,
+    /// after a restart: live waits until the slot is past this (the last copy of the engine before it + HOLD); 0: no wait
+    pub restart_until: u64,
     /// THE CAPS FILE'S WRITER (its own thread, as SELLER's: the main loop never waits for a disk): the newest counts go to it; a write that
     /// failed is told here (flag + text). None: no thread (the tests): the file is written in place
     wr: Option<gbx::CapsWriter>,
@@ -414,6 +466,27 @@ impl PsLive {
     fn gbx_caps_open(&mut self) -> std::result::Result<(), String> {
         if self.bh90.gbx.caps.is_some() { return Ok(()); }
         let p = self.bh90.gbx.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.gbxcaps"))).ok_or("it needs --dip-log (its caps file is kept beside the journal)")?;
+        // (review 12) THE FILE IS NOT THERE: because this run never opened it, or because it is gone? The run's own journal says: every
+        // opening of the file wrote a record. Read off the main loop; until the answer is there, no live and no probe
+        if !std::path::Path::new(&p).exists() {
+            if let Some(j) = self.bh90.gbx.journal.clone().or_else(|| crate::arg("--dip-log")).filter(|j| std::fs::metadata(j).is_ok_and(|m| m.len() > 0)) {
+                let st = self.bh90.gbx.jscan.clone();
+                if st.load(Ordering::Acquire) == 0 {
+                    st.store(1, Ordering::Release);
+                    let read = move || st.store(match gbx::journal_has_gbx(&j) { Ok(false) => 2, Ok(true) => 3, Err(_) => 4 }, Ordering::Release);
+                    #[cfg(test)]
+                    read();
+                    #[cfg(not(test))]
+                    if std::thread::Builder::new().name("gbx-scan".into()).spawn(read).is_err() { self.bh90.gbx.jscan.store(4, Ordering::Release); }
+                }
+                match self.bh90.gbx.jscan.load(Ordering::Acquire) {
+                    2 => {}
+                    3 => return Err(format!("its caps file is GONE ({p}) though this run's journal has GBX records: the run's counts would start from zero. No live and no probe in this run (put the file back, or start a new run)")),
+                    4 => return Err("its caps file is not there and the run's journal could not be read for earlier GBX records".into()),
+                    _ => return Err("its caps file is not there yet: the run's journal is being read for earlier GBX records (write the mode again in a moment)".into()),
+                }
+            }
+        }
         let c = gbx::Caps::start(&p).map_err(|e| format!("its caps file: {e}"))?;
         self.rec(serde_json::json!({"ev": "gbx_caps", "path": p, "start": c.starts, "fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "t": arbx::feeds::clock::now_ns()}));
         self.line(format!("  {NAME} caps of this run (engine start {}): {} fills, {:.6} SOL of priority fees, {} bundles sent, {} probes{} | {p}", c.starts, c.fills, c.fees as f64 / 1e9, c.sent, c.probes,
@@ -421,6 +494,7 @@ impl PsLive {
         // the file's writer: its own thread (the newest counts win; who asked for an answer gets one after the write)
         #[cfg(not(test))]
         if self.bh90.gbx.wr.is_none() { self.bh90.gbx.wr = gbx::caps_writer(p.clone()).ok(); }
+        self.bh90.gbx.restart_until = if c.starts > 1 && c.last > 0 { c.last + HOLD } else { 0 };
         (self.bh90.gbx.caps, self.bh90.gbx.caps_path) = (Some(c), Some(p));
         Ok(())
     }
@@ -463,11 +537,23 @@ impl PsLive {
         if let Err(e) = self.gbx_caps_open() { return Some(e); }
         let c = self.bh90.gbx.caps.clone().unwrap_or_default();
         if c.failed > 0 { self.bh90.gbx.held = true; return Some(format!("{} GBX-priced transaction(s) were seen FAILED on chain in this run: no live in this run", c.failed)); }
+        if let Some(w) = self.gbx_beside() { return Some(w); }
+        // (a restart: the engine before it may have copies out that this one does not know)
+        let (now, until) = (self.sh.cur_slot(), self.bh90.gbx.restart_until);
+        if until > 0 && now <= until { return Some(format!("the engine before this restart sent a copy for slot {}: its copies are not known to this one; live only after slot {until} (slot {now} now: {} more)", until - HOLD, until + 1 - now)); }
         let hit = if c.fills >= k.max_fills { Some(format!("{} fills of {} (\"{K_MAXF}\")", c.fills, k.max_fills)) }
             else if c.fees + k.fee.min(k.cap) > k.run_cap { Some(format!("{:.6} SOL of fees paid, one more fill of {:.6} does not fit under {:.6} (\"{K_RUNCAP}\")", c.fees as f64 / 1e9, k.fee.min(k.cap) as f64 / 1e9, k.run_cap as f64 / 1e9)) } else { None };
         // (a cap set under what is spent already stops it like one that is reached: held until the key reads "log" once)
         if hit.is_some() { self.bh90.gbx.held = true; }
         hit.map(|w| format!("a cap of the run is reached: {w}"))
+    }
+    /// (review 11) FLAG SIZE and the record release keep their own caps by a try's number; a GBX copy has a number of its own, so a fill
+    /// through it would not be counted there: GBX live does not run beside either of them at live. -> why not
+    fn gbx_beside(&self) -> Option<String> {
+        use super::ps55_mh1::M3;
+        let fs = self.bh90.fs98.k.mode == M3::Live;
+        let rel = self.bh90.rec.k.rel == M3::Live;
+        (fs || rel).then(|| format!("{} is asked live: its own caps would not count a fill through a GBX copy: GBX live does not run beside it (set it to log, or GBX to log)", match (fs, rel) { (true, true) => "\"flag_size\" and \"rec_release\"", (true, false) => "\"flag_size\"", _ => "\"rec_release\"" }))
     }
     /// why a probe cannot run now (None: it can). Opens the caps file
     pub(super) fn gbx_probe_no(&mut self, k: &Keys) -> Option<String> {
@@ -476,6 +562,8 @@ impl PsLive {
         if self.cfg.dry && !lanes[0].gbx.local { return Some("a dry run probes only an endpoint on this machine".into()); }
         if !lanes[0].gbx.may_call() { return Some(format!("{} is set (the lock of tests and dry runs): the lane may not call its endpoint", gbx::LOCAL_ONLY_ENV)); }
         if self.bh90.gbx.probe.on { return Some("a probe is under way".into()); }
+        // (review 9) its balance reads and its verdict must be the probe's alone
+        if !self.pos.is_empty() { return Some(format!("{} position(s) are open: a probe runs only with none (its balance before and after must be its own)", self.pos.len())); }
         if self.bh90.gbx.rt.is_none() && tokio::runtime::Handle::try_current().is_err() { return Some("no runtime to send from".into()); }
         if self.bh90.gbx.probe.guard.is_none() && SLOT_GUARD.get().is_none() { return Some("it needs the slot guard (--buy-max-slot-delta): the probe's transaction is that guard with a deadline long past".into()); }
         if !(*BLOCKHASH_CACHE.lock().unwrap()).is_some_and(|(_, t, _)| t.elapsed() < Duration::from_secs(20)) { return Some("no fresh blockhash".into()); }
@@ -589,41 +677,111 @@ impl PsLive {
         self.alert(if critical { arbx::alerts::Level::Critical } else { arbx::alerts::Level::Warning }, "dip_gbx", why, if critical { "🛑" } else { "⏸️" },
             if critical { "GBX STOPPED: a GBX-priced transaction FAILED on chain" } else { "GBX back to LOG" }, arbx::alerts::format::Body::new().kv("why", why.to_string()).kv("what", what));
     }
-    /// A FILL THROUGH A GBX COPY (the fill itself is booked as any fill by the caller): the run's caps, its part of the fill's record
+    /// A COPY IS REGISTERED (the tries' drain hands every copy here): into the book, with what the sender put among what is out for it
+    pub(super) fn gbx_reg(&mut self, a: &Att) {
+        if self.bh90.gbx.copies.contains_key(&a.sig) { return; }
+        let held = self.sh.f47.gbx.open.lock().unwrap_or_else(|e| e.into_inner()).new.remove(&a.sig);
+        // (a copy the sender put nothing out for: a test's own; it holds nothing)
+        let prio = held.map_or_else(|| ps43_b::tier_fail_fee(&a.sig).unwrap_or(5_000).saturating_sub(5_000), |h| h.1);
+        self.bh90.gbx.copies.insert(a.sig, Copy { w: a.w, mint: a.mint, slot: a.slot, deadline: a.deadline, prio, st: C_OUT, open: held.is_some(), held: held.is_some() });
+        self.bh90.gbx.cq_open.push_back(a.sig); self.bh90.gbx.cq_hold.push_back(a.sig);
+        // (the newest copy's slot goes into the caps file: an engine started after it waits until that copy is surely dead)
+        if let Some(c) = self.bh90.gbx.caps.as_mut() { if a.slot > c.last { c.last = a.slot; self.gbx_caps_save(); } }
+    }
+    /// THE BOOK'S OWN SWEEP, on the feed's slot clock only (never the wall clock: with the feed down nothing is given back, so nothing new
+    /// goes out): a copy whose deadline + 3 slots have passed can no longer FILL: its window's place is given back. A copy HOLD slots old
+    /// can no longer land at all: it leaves the book and its fee is given back
+    pub(super) fn gbx_sweep(&mut self, slot_now: u64) {
+        let (x, g) = (&mut self.bh90.gbx, &self.sh.f47.gbx);
+        while let Some(sig) = x.cq_open.front().copied() {
+            match x.copies.get_mut(&sig) { Some(c) if slot_now <= c.deadline + 3 => break, Some(c) => release(g, c, true, false), None => {} }
+            x.cq_open.pop_front();
+        }
+        while let Some(sig) = x.cq_hold.front().copied() {
+            match x.copies.get_mut(&sig) { Some(c) if slot_now <= c.slot + HOLD => break, Some(c) => release(g, c, true, true), None => {} }
+            x.cq_hold.pop_front();
+            x.copies.remove(&sig);
+        }
+        if x.copies.is_empty() && x.wfill.len() > 4_096 { x.wfill.clear(); }
+    }
+    /// a copy the feed never showed landed is still in the book (out, or swept as dropped): a landing of it that comes NOW is new, however
+    /// late (the tries' own book calls it done since its sweep)
+    pub fn gbx_unlanded(&self, sig: &[u8; 64]) -> bool { self.bh90.gbx.copies.get(sig).is_some_and(|c| c.st == C_OUT || c.st == C_DROPPED) }
+    /// A FILL THROUGH A GBX COPY (the fill itself is booked as any fill by the caller): counted ONCE, whenever it is seen (in time, after
+    /// the tries' sweep, by a status read): the run's caps, its part of the fill's record
     pub(super) fn gbx_fill(&mut self, att: &Att, fee: u64, slot: u64) {
         // (the chain's fee of the transaction; a feed that gave none: the fee noted at its signing)
         let fee = if fee > 5_000 { fee } else { ps43_b::tier_fail_fee(&att.sig).unwrap_or(fee) };
         let prio = fee.saturating_sub(5_000);
-        let k = self.bh90.gbx.k.clone();
-        let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
-        c.fills += 1; c.fees += prio;
-        let (fills, fees) = (c.fills, c.fees);
-        self.gbx_caps_save();
-        self.gbx_room();
-        let j = serde_json::json!({"lane": att.path, "fee": prio, "n": fills, "fees": fees, "of": [k.max_fills, k.run_cap]});
+        match self.bh90.gbx.copies.get_mut(&att.sig) {
+            Some(c) if c.st == C_FILLED => return,
+            Some(c) => { if c.st == C_DROPPED { self.bh90.gbx.dropped = self.bh90.gbx.dropped.saturating_sub(1); } c.st = C_FILLED; release(&self.sh.f47.gbx, c, true, true); }
+            None => if self.bh90.gbx.fills.contains_key(&att.sig) { return; },
+        }
+        self.gbx_count_fill(att.w, prio);
+        let (k, c) = (self.bh90.gbx.k.clone(), self.bh90.gbx.caps.clone().unwrap_or_default());
+        let j = serde_json::json!({"lane": att.path, "fee": prio, "n": c.fills, "fees": c.fees, "of": [k.max_fills, k.run_cap]});
         self.bh90.gbx.fills.insert(att.sig, j.clone());
         self.rec(serde_json::json!({"ev": "gbx_fill", "w": att.w, "n": att.n, "mint": b58(&att.mint), "sig": bs58::encode(&att.sig).into_string(), "slot": slot, "lane": att.path, "fee": prio, "tx_fee": fee,
-            "fills": fills, "fees": fees, "limits": {K_MAXF: k.max_fills, K_RUNCAP: k.run_cap}, "t": arbx::feeds::clock::now_ns()}));
-        self.line(format!("  {NAME} FILL {} through {} (slot {slot}): priority fee {:.6} SOL | this run {fills} of {} fills, {:.6} of {:.6} SOL", b58(&att.mint), att.path, prio as f64 / 1e9, k.max_fills, fees as f64 / 1e9, k.run_cap as f64 / 1e9));
-        if self.bh90.gbx.eff == Mode::Live {
-            if fills >= k.max_fills { self.gbx_back(K_MAXF, format!("{fills} fills of {}", k.max_fills), false); }
-            else if fees + k.fee.min(k.cap) > k.run_cap { self.gbx_back(K_RUNCAP, format!("{:.6} SOL of fees paid: one more fill of {:.6} does not fit under {:.6}", fees as f64 / 1e9, k.fee.min(k.cap) as f64 / 1e9, k.run_cap as f64 / 1e9), false); }
-        }
+            "fills": c.fills, "fees": c.fees, "limits": {K_MAXF: k.max_fills, K_RUNCAP: k.run_cap}, "t": arbx::feeds::clock::now_ns()}));
+        self.line(format!("  {NAME} FILL {} through {} (slot {slot}): priority fee {:.6} SOL | this run {} of {} fills, {:.6} of {:.6} SOL", b58(&att.mint), att.path, prio as f64 / 1e9, c.fills, k.max_fills, c.fees as f64 / 1e9, k.run_cap as f64 / 1e9));
+        self.gbx_caps_check();
     }
-    /// THE ALARM: a GBX copy was seen FAILED in a block. It landed outside its bundle and paid its fee. GBX stops for the run
-    pub(super) fn gbx_failed(&mut self, att: &Att, fee: u64, res: &str, slot: u64) {
+    /// one fill of window `w` into the run's counts (a window fills once: a fill counted for it before, from an orphan read whose buy was
+    /// not known, becomes this one: its fee is put right, the count stays)
+    fn gbx_count_fill(&mut self, w: u64, prio: u64) {
+        let was = self.bh90.gbx.wfill.insert(w, prio);
         let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
-        c.failed += 1;
-        let n = c.failed;
+        match was { Some(old) => c.fees = c.fees.saturating_sub(old) + prio, None => { c.fills += 1; c.fees += prio; } }
         self.gbx_caps_save();
-        self.rec(serde_json::json!({"ev": "gbx_failed", "w": att.w, "n": att.n, "mint": b58(&att.mint), "sig": bs58::encode(&att.sig).into_string(), "slot": slot, "lane": att.path, "res": res, "tx_fee": fee, "failed": n, "t": arbx::feeds::clock::now_ns()}));
-        self.gbx_back("failed_on_chain", format!("{} landed FAILED in slot {slot} ({res}) and paid {:.6} SOL: a bundle's transaction outside its bundle", bs58::encode(&att.sig).into_string(), fee as f64 / 1e9), true);
+        self.gbx_room();
     }
-    /// A COPY'S END (`resolve` hands every copy here): its window's count, so the window can close; never the lanes' / clients' tables. A copy
-    /// that never showed in a block was dropped with its bundle (what a copy normally ends as): GBX's own count, not an unseen try
+    /// a cap reached while live: back to log, held
+    fn gbx_caps_check(&mut self) {
+        if self.bh90.gbx.eff != Mode::Live { return; }
+        let (k, c) = (self.bh90.gbx.k.clone(), self.bh90.gbx.caps.clone().unwrap_or_default());
+        if c.fills >= k.max_fills { self.gbx_back(K_MAXF, format!("{} fills of {}", c.fills, k.max_fills), false); }
+        else if c.fees + k.fee.min(k.cap) > k.run_cap { self.gbx_back(K_RUNCAP, format!("{:.6} SOL of fees paid: one more fill of {:.6} does not fit under {:.6}", c.fees as f64 / 1e9, k.fee.min(k.cap) as f64 / 1e9, k.run_cap as f64 / 1e9), false); }
+    }
+    /// A FILL NOBODY SAW (review 3): tokens in our account with no position, found by a read (`orphan`): its buy is not known. If a GBX
+    /// copy of that window (no window named: of that coin) could have been the buy (it is in the book and was never seen landed), the
+    /// fill IS COUNTED as GBX's, at the dearest such copy's fee: the caps may count one fill too many, never one too few
+    pub(super) fn gbx_orphan(&mut self, w: u64, mint: &Pk, slot: u64) {
+        let Some((sig, cw, prio)) = self.bh90.gbx.copies.iter().filter(|(_, c)| (c.st == C_OUT || c.st == C_DROPPED) && if w > 0 { c.w == w } else { c.mint == *mint })
+            .max_by_key(|(s, c)| (c.prio, **s)).map(|(s, c)| (*s, c.w, c.prio)) else { return };
+        if self.bh90.gbx.wfill.contains_key(&cw) { return; }
+        if let Some(c) = self.bh90.gbx.copies.get_mut(&sig) { if c.st == C_DROPPED { self.bh90.gbx.dropped = self.bh90.gbx.dropped.saturating_sub(1); } c.st = C_FILLED; release(&self.sh.f47.gbx, c, true, true); }
+        self.gbx_count_fill(cw, prio);
+        let (k, c) = (self.bh90.gbx.k.clone(), self.bh90.gbx.caps.clone().unwrap_or_default());
+        self.rec(serde_json::json!({"ev": "gbx_fill", "w": cw, "mint": b58(mint), "sig": bs58::encode(&sig).into_string(), "slot": slot, "assumed": true, "from": "orphan", "fee": prio, "tx_fee": prio + 5_000,
+            "fills": c.fills, "fees": c.fees, "limits": {K_MAXF: k.max_fills, K_RUNCAP: k.run_cap}, "t": arbx::feeds::clock::now_ns()}));
+        self.line(format!("  {NAME} FILL COUNTED for the orphan {} (w{cw}): its buy was not seen and a GBX copy of that window was out: counted as GBX's at {:.6} SOL | this run {} of {} fills, {:.6} of {:.6} SOL",
+            b58(mint), prio as f64 / 1e9, c.fills, k.max_fills, c.fees as f64 / 1e9, k.run_cap as f64 / 1e9));
+        self.gbx_caps_check();
+    }
+    /// THE ALARM: a GBX copy was seen FAILED in a block, at any time while it is in the book. It landed outside its bundle and paid its
+    /// fee, which counts against the run's fee cap. GBX stops for the run
+    pub(super) fn gbx_failed(&mut self, att: &Att, fee: u64, res: &str, slot: u64) {
+        match self.bh90.gbx.copies.get_mut(&att.sig) {
+            Some(c) if c.st == C_FAILED => return,
+            Some(c) => { if c.st == C_DROPPED { self.bh90.gbx.dropped = self.bh90.gbx.dropped.saturating_sub(1); } c.st = C_FAILED; release(&self.sh.f47.gbx, c, true, true); }
+            None => {}
+        }
+        let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
+        c.failed += 1; c.fees += fee.saturating_sub(5_000);
+        let (n, fees) = (c.failed, c.fees);
+        self.gbx_caps_save();
+        self.gbx_room();
+        self.rec(serde_json::json!({"ev": "gbx_failed", "w": att.w, "n": att.n, "mint": b58(&att.mint), "sig": bs58::encode(&att.sig).into_string(), "slot": slot, "sent_for_slot": att.slot, "lane": att.path, "res": res, "tx_fee": fee, "failed": n, "fees": fees, "t": arbx::feeds::clock::now_ns()}));
+        self.gbx_back("failed_on_chain", format!("{} landed FAILED in slot {slot} ({res}; it was for slot {}) and paid {:.6} SOL: a bundle's transaction outside its bundle", bs58::encode(&att.sig).into_string(), att.slot, fee as f64 / 1e9), true);
+    }
+    /// A COPY'S END IN THE TRIES' OWN BOOK (`resolve` hands every copy here): its window's count, so the window can close; never the lanes'
+    /// / clients' tables. A copy that did not show in a block by then counts as dropped with its bundle (what a copy normally ends as):
+    /// GBX's own count, not an unseen try. It stays in GBX's book: a landing that comes later is still handled
     pub(super) fn gbx_resolved(&mut self, att: &Att, res: &str) {
         if let Some(w) = self.wins.get_mut(&att.w) { w.resolved += 1; }
-        if res == "unseen" { self.bh90.gbx.dropped += 1; } else { *self.st.landed.entry(res.to_string()).or_default() += 1; }
+        if res != "unseen" { *self.st.landed.entry(res.to_string()).or_default() += 1; return; }
+        match self.bh90.gbx.copies.get_mut(&att.sig) { Some(c) if c.st == C_OUT => { c.st = C_DROPPED; self.bh90.gbx.dropped += 1; } Some(_) => {} None => self.bh90.gbx.dropped += 1 }
     }
     /// a fill's record gets its GBX part
     pub(super) fn gbx_rec(&mut self, v: &mut serde_json::Value) {
@@ -697,7 +855,7 @@ impl PsLive {
                 if !go.load(Ordering::Acquire) { let _ = tx.send(no("stopped")); continue; }
                 let Some((slot, val, reg, cur)) = target else { let _ = tx.send(no("no_connected_slot")); continue };
                 let t1 = Instant::now();
-                let r = cl.send(gbx::request(&raw, slot, &[])).await;
+                let r = cl.send(gbx::request(&raw, slot, &[]), || sh.cur_slot()).await;
                 let mut j = serde_json::json!({"ev": "gbx_probe", "i": i, "sig": s58, "slot": slot, "sent_in_slot": cur, "leader": val.chars().take(8).collect::<String>(), "region": reg, "lane": name, "bytes": raw.len(),
                     "ms": (t1.elapsed().as_secs_f64() * 1e6).round() / 1e3, "t": now()});
                 match r { Ok(u) => { accepted += 1; j["ok"] = true.into(); j["uuid"] = u.into(); }
@@ -741,6 +899,13 @@ impl PsLive {
             if !read { "could NOT be asked: look the signatures up by hand".to_string() } else if on_chain.is_empty() { format!("knows none of the {n} signature(s) after {} s", j["watched_s"]) } else { format!("HAS {} of them: {}", on_chain.len(), on_chain.iter().map(|x| format!("{} in slot {}", x.0, x.1)).collect::<Vec<_>>().join(", ")) },
             sol(b0), sol(b1)));
         if verdict == "LANDED" {
+            // (review 2) GBX put a failing transaction into a block: the same finding as a copy that landed failed. Counted in the caps
+            // file (waited for): no live in this run, also after a restart
+            let c = self.bh90.gbx.caps.get_or_insert_with(Default::default);
+            c.failed += (on_chain.len().max(feed) as u64).max(1);
+            c.fees += 5_000 * (on_chain.len().max(feed) as u64).max(1);
+            self.gbx_caps_write(true);
+            self.gbx_room();
             self.alert(arbx::alerts::Level::Critical, "dip_gbx", "probe_landed", "🛑", "GBX probe: a failing bundle LANDED in a block", arbx::alerts::format::Body::new().kv("on chain", on_chain.len().to_string()).kv("seen by the feed", feed.to_string()));
         }
         self.bh90.gbx.probe.on = false;
@@ -753,6 +918,7 @@ impl PsLive {
         self.gbx_ctl_check(false);
         if !self.bh90.gbx.used { return; }
         self.gbx_caps_bad();
+        if self.bh90.gbx.eff == Mode::Live { if let Some(w) = self.gbx_beside() { self.gbx_back("beside", w, false); } }
         while let Ok(j) = self.sh.f47.gbx.ev_rx.try_recv() {
             let ok = j["ok"] == true;
             if j["ev"] == "gbx_leaders" {
@@ -796,10 +962,12 @@ impl PsLive {
         let lanes: Vec<serde_json::Value> = g.lanes().iter().map(|l| serde_json::json!({"lane": l.name, "region": l.gbx.region(), "key": l.gbx.pubkey().chars().take(8).collect::<String>(), "per_sec": l.gbx.limiter.per_sec(),
             "token_left_s": l.gbx.token_left_s(now), "may_call": l.gbx.may_call(), "local": l.gbx.local, "calls": l.gbx.stats_json()})).collect();
         let (built, sent, seen) = (g.built.load(Ordering::Relaxed), g.sent.load(Ordering::Relaxed), g.seen.load(Ordering::Relaxed));
+        // what is out and counts against the caps now: (copies whose fee is held, windows that could still fill, the fees held)
+        let out = { let o = g.open.lock().unwrap_or_else(|e| e.into_inner()); (o.copies, o.wins.len(), o.fees) };
         let c = x.caps.clone();
         let j = serde_json::json!({"ev": "gbx_status", "mode": x.eff.s(), "asked": x.k.mode.s(), "held": x.held, "why": x.said, "released": gbx::RELEASED, "lanes": lanes,
             "list": {"age_s": age, "fresh": fresh, "validators": book.as_ref().map(|b| b.validators.len()), "slots": book.as_ref().map(|b| b.n_slots()), "reads_ok": x.reads.0, "reads_failed": x.reads.1, "last_err": x.last_err},
-            "coin_slots": seen, "built": built, "sent": sent, "answered": [x.answers.0, x.answers.1], "dropped": x.dropped, "fee_asked": g.fee_sum.load(Ordering::Relaxed), "not_made": g.skips_json(),
+            "coin_slots": seen, "built": built, "sent": sent, "answered": [x.answers.0, x.answers.1], "dropped": x.dropped, "out": {"copies": out.0, "windows": out.1, "fees": out.2, "book": x.copies.len()}, "fee_asked": g.fee_sum.load(Ordering::Relaxed), "not_made": g.skips_json(),
             "caps": c.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "start": c.starts})), "limits": {K_MAXF: x.k.max_fills, K_RUNCAP: x.k.run_cap},
             "keys": {K_FEE: x.k.fee, K_CAP: x.k.cap, K_TRIES: x.k.tries, K_AGE: x.k.age_s, K_REFRESH: x.k.refresh_s, K_CROSS: if x.k.cross { "on" } else { "off" }, K_PROBEN: x.k.probe_n}, "ctl_changes": x.ctl_changes, "ctl_errors": x.ctl_errors,
             "t": arbx::feeds::clock::now_ns()});
@@ -807,7 +975,7 @@ impl PsLive {
             x.eff.s().to_uppercase(), if x.held && x.k.mode != x.eff { format!(" (\"{}\" HELD{})", x.k.mode.s(), x.said.as_ref().map_or(String::new(), |w| format!(": {w}"))) } else { String::new() }, lanes.len(),
             match age { Some(a) => format!("{} validators, {a} s old{}", book.as_ref().map_or(0, |b| b.validators.len()), if fresh { "" } else { " (TOO OLD: no GBX try)" }), None => "none yet".into() },
             x.answers.0, x.answers.1, x.dropped,
-            c.as_ref().map_or(String::new(), |c| format!(" | this run: {} of {} fills, {:.6} of {:.6} SOL of priority fees{}", c.fills, x.k.max_fills, c.fees as f64 / 1e9, x.k.run_cap as f64 / 1e9, if c.failed > 0 { format!(", {} FAILED ON CHAIN", c.failed) } else { String::new() })),
+            c.as_ref().map_or(String::new(), |c| format!(" | this run: {} of {} fills, {:.6} of {:.6} SOL of priority fees, {} copies out holding {:.6}{}", c.fills, x.k.max_fills, c.fees as f64 / 1e9, x.k.run_cap as f64 / 1e9, out.0, out.2 as f64 / 1e9, if c.failed > 0 { format!(", {} FAILED ON CHAIN", c.failed) } else { String::new() })),
             { let s = g.skips_json(); if s.as_object().is_some_and(|o| o.is_empty()) { "nothing".to_string() } else { s.to_string() } });
         (j, l)
     }
