@@ -8,7 +8,7 @@
 //!                    "harmonic": {..}, "jito": {..}, "firedancer": {..}, "default": {..}},
 //!             "ra": {..}, "rec1": {..}, "sr1": {..}, "bn1": {..}}}
 //! A leader type without a cell uses "default"; without a "default" too: today's sending there. In a cell every part is optional:
-//!   tries    1..=20 tries a slot (absent: today's own pace)
+//!   tries    1..=20 tries a slot (absent: today's own pace). dip105: up to the control key "sp1_max_tries" (20 without it, at most 48)
 //!   prices   the CU price steps, how many tries of the slot each (their sum = tries; absent: today's price)
 //!   lanes    the lanes in order (a lane may stand there more than once; absent: today's route of the leader type)
 //! dip96, all absent = dip94 (evidence: LANDING2, 24 Dec 2026: Harmonic orders by (priority fee + Jito tip) / CU limit, also for tries that fail
@@ -20,6 +20,11 @@
 //!   cu_limit       the CU limit of the cell's tries, 60,000..200,000 (below 90,000 refused: the normal try creates two accounts). The engine adds
 //!                  1,500 for each step of our token account's address search
 //!   floors         the most holder floors the cell's tries carry, 6..16 (absent: as many as today): so two halves of a test carry the same
+//! dip105 (absent = dip96; sniper-handoff/dip105/GBX_FACTS.md):
+//!   gbx_fee        the PRIORITY FEE in lamports of the cell's GBX tries (send/gbx.rs: a one-transaction bundle in a slot whose leader is on
+//!                  GBX's connected list; a try that would fail is dropped there at no cost, a fill pays the fee in full): one number, or a list
+//!                  of 1..8 (the slot's first GBX try takes the first, the next the second ...). 5,000..10,000,000 each; the key "gbx_fee_cap"
+//!                  cuts them. It moves no normal try: its price steps stay what "prices" says
 //! "when": "pass" (the default) = only in slots that pass stack A; "first_slots": N > 0 = the dear steps only in the first N slots of a
 //! window, after that those tries go out at the cell's lowest price.
 
@@ -29,6 +34,10 @@ use serde_json::Value;
 pub const LT: [&str; 5] = ["bam", "harmonic", "jito", "firedancer", "default"];
 /// hard limits of the engine: whatever a file says
 pub const MAX_TRIES: u32 = 20;
+/// dip105: the most the key "sp1_max_tries" may lift it to
+pub const MAX_TRIES_HARD: u32 = 48;
+/// dip105: the most GBX fee steps a cell may name
+pub const MAX_GBX_STEPS: usize = 8;
 pub const MAX_PRICE: u64 = 500_000;
 pub const MAX_LANES: usize = 64;
 pub const MAX_FIRST: u32 = 1_000;
@@ -60,6 +69,8 @@ pub struct Cell {
     /// dip96: with "jito_tip": what the pattern's steps are: (CU price or today's, tip, tries). Empty without it (the steps are the prices)
     pub steps: Vec<(Option<u64>, u64, u32)>,
     pub cu_limit: Option<u32>, pub floors: Option<u8>, pub allow_elsewhere: bool,
+    /// dip105: the priority fee (lamports) of the slot's GBX tries, in their order; empty: the key "gbx_fee" decides
+    pub gbx_fee: Vec<u64>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Arm { /// true: only in slots that pass stack A
@@ -202,6 +213,7 @@ impl Plan {
                 if !c.tips.is_empty() { j[LT[i]]["jito_tip"] = c.tips.iter().map(|t| serde_json::json!([t.0, t.1])).collect::<Vec<_>>().into(); }
                 if let Some(l) = c.cu_limit { j[LT[i]]["cu_limit"] = l.into(); }
                 if let Some(f) = c.floors { j[LT[i]]["floors"] = f.into(); }
+                if !c.gbx_fee.is_empty() { j[LT[i]]["gbx_fee"] = c.gbx_fee.clone().into(); }
             }
             a[n.as_str()] = j;
         }
@@ -213,6 +225,7 @@ impl Plan {
             let t = match &c.tips[..] { [] => String::new(), [(l, 0)] => format!(", Jito tip {l} on every try"), t => format!(", Jito tip {}", t.iter().map(|t| format!("{} x {}", t.1, t.0)).collect::<Vec<_>>().join(" + ")) };
             let l = c.cu_limit.map_or(String::new(), |l| format!(", CU limit {l}{}", if l < CU_SEEN { format!(" (BELOW the most a fill was seen to use, {CU_SEEN}: some fills will fail)") } else { String::new() }));
             let f = c.floors.map_or(String::new(), |f| format!(", at most {f} floors"));
+            let f = if c.gbx_fee.is_empty() { f } else { format!("{f}, GBX fee {} lamports", c.gbx_fee.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" / ")) };
             format!("{} tries ({p}{}{t}{l}{f})", c.tries.map_or("today's".into(), |t| t.to_string()), if c.lanes.is_some() { ", own lanes" } else { "" })
         };
         self.arms.iter().map(|(n, a)| format!("{n} [{}{}] {}", if a.pass { "slots that pass" } else { "all slots" }, if a.first_slots > 0 { format!(", dear steps in the first {} slots", a.first_slots) } else { String::new() },
@@ -226,10 +239,22 @@ fn only(o: &serde_json::Map<String, Value>, known: &[&str], at: &str) -> Result<
 }
 fn int(x: &Value, lo: u64, hi: u64, at: &str) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("{at}: {x} (a whole number {lo}..{hi})")) }
 
-fn cell(v: &Value, at: &str, lt: usize, lanes: &[String]) -> Result<Cell, String> {
+fn cell(v: &Value, at: &str, lt: usize, lanes: &[String], max_tries: u32) -> Result<Cell, String> {
+    // dip105: the limit of tries a slot is the caller's (the key "sp1_max_tries"; `parse`: 20 as before), never above the hard one
+    let maxt = max_tries.clamp(1, MAX_TRIES_HARD);
     let o = v.as_object().ok_or_else(|| format!("{at}: not an object"))?;
-    only(o, &["tries", "prices", "lanes", "jito_tip", "cu_limit", "floors", "allow_elsewhere"], at)?;
-    let tries = match o.get("tries") { None => None, Some(x) => Some(int(x, 1, MAX_TRIES as u64, &format!("{at}.tries"))? as u32) };
+    only(o, &["tries", "prices", "lanes", "jito_tip", "cu_limit", "floors", "allow_elsewhere", "gbx_fee"], at)?;
+    // dip105
+    let mut gbx_fee: Vec<u64> = Vec::new();
+    if let Some(x) = o.get("gbx_fee") {
+        let (lo, hi) = (crate::send::gbx::MIN_FEE, crate::send::gbx::MAX_FEE);
+        if x.is_number() { gbx_fee.push(int(x, lo, hi, &format!("{at}.gbx_fee"))?); }
+        else {
+            let a = x.as_array().filter(|a| !a.is_empty() && a.len() <= MAX_GBX_STEPS).ok_or_else(|| format!("{at}.gbx_fee: lamports, or a list of 1..{MAX_GBX_STEPS} lamport amounts"))?;
+            for (i, f) in a.iter().enumerate() { gbx_fee.push(int(f, lo, hi, &format!("{at}.gbx_fee[{i}]"))?); }
+        }
+    }
+    let tries = match o.get("tries") { None => None, Some(x) => Some(int(x, 1, maxt as u64, &format!("{at}.tries"))? as u32) };
     let mut prices: Vec<(u64, u32)> = Vec::new();
     if let Some(x) = o.get("prices") {
         let a = x.as_array().filter(|a| !a.is_empty()).ok_or_else(|| format!("{at}.prices: a list of {{\"cu_price\": .., \"n\": ..}}"))?;
@@ -238,12 +263,12 @@ fn cell(v: &Value, at: &str, lt: usize, lanes: &[String]) -> Result<Cell, String
             let s = s.as_object().ok_or_else(|| format!("{at}: not an object"))?;
             only(s, &["cu_price", "n"], &at)?;
             let p = int(s.get("cu_price").ok_or_else(|| format!("{at}: no \"cu_price\""))?, 0, MAX_PRICE, &format!("{at}.cu_price"))?;
-            let n = int(s.get("n").ok_or_else(|| format!("{at}: no \"n\""))?, 1, MAX_TRIES as u64, &format!("{at}.n"))? as u32;
+            let n = int(s.get("n").ok_or_else(|| format!("{at}: no \"n\""))?, 1, maxt as u64, &format!("{at}.n"))? as u32;
             if prices.iter().any(|x| x.0 == p) { return Err(format!("{at}: price {p} stands there twice")); }
             prices.push((p, n));
         }
         let sum: u32 = prices.iter().map(|p| p.1).sum();
-        if sum > MAX_TRIES { return Err(format!("{at}.prices: {sum} tries (at most {MAX_TRIES} a slot)")); }
+        if sum > maxt { return Err(format!("{at}.prices: {sum} tries (at most {maxt} a slot)")); }
         if let Some(t) = tries { if t != sum { return Err(format!("{at}: tries {t}, but the price steps name {sum}")); } }
     }
     let lanes = match o.get("lanes") {
@@ -273,12 +298,12 @@ fn cell(v: &Value, at: &str, lt: usize, lanes: &[String]) -> Result<Cell, String
                 let s = s.as_object().ok_or_else(|| format!("{at}: not an object"))?;
                 only(s, &["lamports", "tries"], &at)?;
                 let l = lam(s.get("lamports").ok_or_else(|| format!("{at}: no \"lamports\""))?, &format!("{at}.lamports"))?;
-                let n = int(s.get("tries").ok_or_else(|| format!("{at}: no \"tries\""))?, 1, MAX_TRIES as u64, &format!("{at}.tries"))? as u32;
+                let n = int(s.get("tries").ok_or_else(|| format!("{at}: no \"tries\""))?, 1, maxt as u64, &format!("{at}.tries"))? as u32;
                 if tips.iter().any(|x| x.0 == l) { return Err(format!("{at}: {l} lamports stand there twice")); }
                 tips.push((l, n));
             }
             let sum: u32 = tips.iter().map(|t| t.1).sum();
-            if sum > MAX_TRIES { return Err(format!("{at}.jito_tip: {sum} tries (at most {MAX_TRIES} a slot)")); }
+            if sum > maxt { return Err(format!("{at}.jito_tip: {sum} tries (at most {maxt} a slot)")); }
             let want = tries.or_else(|| if prices.is_empty() { None } else { Some(prices.iter().map(|p| p.1).sum()) });
             if let Some(t) = want { if t != sum { return Err(format!("{at}: {t} tries, but the tip steps name {sum}")); } }
         }
@@ -295,16 +320,18 @@ fn cell(v: &Value, at: &str, lt: usize, lanes: &[String]) -> Result<Cell, String
     if tips.is_empty() {
         let pat = spread(&prices.iter().map(|p| p.1).collect::<Vec<_>>());
         let low = prices.iter().enumerate().min_by_key(|x| x.1.0).map_or(0, |x| x.0 as u8);
-        return Ok(Cell { tries, prices, pat, low, lanes, tips, steps: Vec::new(), cu_limit, floors, allow_elsewhere });
+        return Ok(Cell { tries, prices, pat, low, lanes, tips, steps: Vec::new(), cu_limit, floors, allow_elsewhere, gbx_fee });
     }
     let steps = merge(&prices, &tips);
     let pat = spread_own(&steps.iter().map(|s| s.2).collect::<Vec<_>>());
     let low = steps.iter().enumerate().min_by_key(|x| (x.1.0, x.1.1)).map_or(0, |x| x.0 as u8);
-    Ok(Cell { tries, prices, pat, low, lanes, tips, steps, cu_limit, floors, allow_elsewhere })
+    Ok(Cell { tries, prices, pat, low, lanes, tips, steps, cu_limit, floors, allow_elsewhere, gbx_fee })
 }
 
 /// the plan file's bytes. `arms`: the engine's arms; `lanes`: the lanes of the run's pre-send routes. Err: why it is refused
-pub fn parse(b: &[u8], arms: &[ArmDef], lanes: &[String]) -> Result<Plan, String> {
+pub fn parse(b: &[u8], arms: &[ArmDef], lanes: &[String]) -> Result<Plan, String> { parse_max(b, arms, lanes, MAX_TRIES) }
+/// dip105: `parse` with another limit of tries a slot (1..=MAX_TRIES_HARD; the control key "sp1_max_tries")
+pub fn parse_max(b: &[u8], arms: &[ArmDef], lanes: &[String], max_tries: u32) -> Result<Plan, String> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
     let o = v.as_object().ok_or("not an object")?;
     only(o, &["name", "note", "arms"], "the plan")?;
@@ -320,7 +347,7 @@ pub fn parse(b: &[u8], arms: &[ArmDef], lanes: &[String]) -> Result<Plan, String
         if pass && !d.pass { return Err(format!("{n}: \"when\": \"pass\" (also the default) has no meaning for this arm: stack A judges only {}; write \"when\": \"all\"", arms.iter().filter(|d| d.pass).map(|d| d.name).collect::<Vec<_>>().join(", "))); }
         let first_slots = match x.get("first_slots") { None => 0, Some(v) => int(v, 0, MAX_FIRST as u64, &format!("{n}.first_slots"))? as u32 };
         let mut cells: [Option<Cell>; 5] = Default::default();
-        for (i, t) in LT.iter().enumerate() { if let Some(c) = x.get(*t) { cells[i] = Some(cell(c, &format!("{n}.{t}"), i, lanes)?); } }
+        for (i, t) in LT.iter().enumerate() { if let Some(c) = x.get(*t) { cells[i] = Some(cell(c, &format!("{n}.{t}"), i, lanes, max_tries)?); } }
         if cells.iter().all(|c| c.is_none()) { return Err(format!("{n}: no leader type ({})", LT.join(", "))); }
         out.push((n.clone(), Arm { pass, first_slots, cells }));
     }
@@ -466,5 +493,43 @@ mod tests {
         assert!((extra(i12) - (309_800 - 126_000)).abs() < 20 && (extra(i6) - (309_800 - 63_000)).abs() < 20, "{} {}", extra(i12), extra(i6));
         assert_eq!(today_share(10_500, iv, iv), 10_500);
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+    /// dip105: the limit of tries a slot is the caller's: 20 as before through `parse`, up to 48 through `parse_max`; "gbx_fee"
+    #[test]
+    fn dip105_tries_up_to_the_key_and_the_gbx_fee() {
+        let plan = |n: u32, extra: &str| format!(r#"{{"name": "p", "arms": {{"t2": {{"jito": {{"tries": {n}, "prices": [{{"cu_price": 1000, "n": {n}}}]{extra}}}}}}}}}"#);
+        let cell = |p: &Plan| p.arms[0].1.cells[2].clone().unwrap();
+        // as before: 20 pass, 21 is refused, with the old words
+        assert_eq!(cell(&parse(plan(20, "").as_bytes(), &ARMS, &lanes()).unwrap()).tries, Some(20));
+        let e = parse(plan(21, "").as_bytes(), &ARMS, &lanes()).unwrap_err();
+        assert!(e.contains("t2.jito.tries: 21 (a whole number 1..20)"), "{e}");
+        // with the key's limit: 21..48 pass, the limit + 1 is refused; a limit above the hard one is the hard one; 0 is 1
+        for (max, n, ok) in [(21, 21, true), (21, 22, false), (36, 36, true), (48, 48, true), (48, 49, false), (500, 48, true), (500, 49, false), (0, 1, true), (0, 2, false), (13, 14, false)] {
+            let r = parse_max(plan(n, "").as_bytes(), &ARMS, &lanes(), max);
+            assert_eq!(r.is_ok(), ok, "{max} {n} {r:?}");
+            if let Ok(p) = r { let c = cell(&p); assert_eq!((c.tries, c.pat.len(), c.slot(n, true, 5).iter().map(|x| x.1).sum::<u32>()), (Some(n), n as usize, n)); }
+        }
+        // the steps' sum is held to the same limit; 48 tries in two steps spread without a block
+        let two = r#"{"name": "p", "arms": {"t2": {"jito": {"tries": 48, "prices": [{"cu_price": 1000, "n": 36}, {"cu_price": 50000, "n": 12}]}}}}"#;
+        assert!(parse(two.as_bytes(), &ARMS, &lanes()).is_err());
+        let c = cell(&parse_max(two.as_bytes(), &ARMS, &lanes(), 48).unwrap());
+        assert_eq!((c.pat.len(), c.pat.iter().filter(|x| **x == 1).count(), min_gap(&c.pat, 1)), (48, 12, 4));
+        assert_eq!(interval(216_000_000, 48), 4_500_000);
+        // a Jito tip ladder over more than 20 tries: every step still gets its tries
+        let tip = r#"{"name": "p", "arms": {"t2": {"harmonic": {"tries": 30, "jito_tip": [{"lamports": 0, "tries": 18}, {"lamports": 20000, "tries": 12}]}}}}"#;
+        let c = parse_max(tip.as_bytes(), &ARMS, &lanes(), 30).unwrap().arms[0].1.cells[1].clone().unwrap();
+        assert_eq!((0..30).filter(|i| c.step(*i, true).unwrap().2 == 20_000).count(), 12);
+        assert!(parse_max(tip.as_bytes(), &ARMS, &lanes(), 29).is_err());
+        // "gbx_fee": one number or a list; absent: empty (dip96's cell)
+        assert!(cell(&parse(plan(13, "").as_bytes(), &ARMS, &lanes()).unwrap()).gbx_fee.is_empty());
+        assert_eq!(cell(&parse(plan(13, r#", "gbx_fee": 2200000"#).as_bytes(), &ARMS, &lanes()).unwrap()).gbx_fee, [2_200_000]);
+        let p = parse(plan(13, r#", "gbx_fee": [1800000, 7950000, 5000]"#).as_bytes(), &ARMS, &lanes()).unwrap();
+        assert_eq!(cell(&p).gbx_fee, [1_800_000, 7_950_000, 5_000]);
+        assert!(p.desc().contains("GBX fee 1800000 / 7950000 / 5000 lamports") && p.json()["arms"]["t2"]["jito"]["gbx_fee"][1] == 7_950_000);
+        // it moves no price step of the normal tries
+        assert_eq!(cell(&p).slot(13, true, 9), cell(&parse(plan(13, "").as_bytes(), &ARMS, &lanes()).unwrap()).slot(13, true, 9));
+        for bad in [r#", "gbx_fee": 4999"#, r#", "gbx_fee": 10000001"#, r#", "gbx_fee": []"#, r#", "gbx_fee": [5000, 1]"#, r#", "gbx_fee": "2200000""#, r#", "gbx_fee": [1,2,3,4,5,6,7,8,9]"#, r#", "gbx_fee": 2.5"#, r#", "gbx_fees": 5000"#] {
+            assert!(parse(plan(13, bad).as_bytes(), &ARMS, &lanes()).is_err(), "{bad}");
+        }
     }
 }

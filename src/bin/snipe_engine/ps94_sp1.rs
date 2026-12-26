@@ -25,6 +25,9 @@
 //                      try's fee less what today's sending would have paid in its place; savings are counted apart and never raise the
 //                      cap). Reached: back to log, until the key reads something else, then live, AND the cap is above what was spent
 //   "tip_cap", "tip_ab", "tip_min_floors", "tip_lane_*"  dip96: the cells' Jito tips (ps96_tip.rs)
+//   "sp1_max_tries"    dip105: 1..48, absent 20: the most tries a slot a plan file may name and the sender sends for one window (before: the
+//                      fixed 20). A file that names more than the key allows is refused; the key lowered under a plan in force: the sender's
+//                      limit is the key's at once. More tries need the lanes' room (PATHS_FOR_PRESEND.md): over a lane's budget a try is not sent
 //   "sp1_dump_pct"     1..90, absent 8.5; "sp1_near_slots" 0.001..1, absent 0.04: THE REPORT ONLY: which sells count as "the dump" (their price
 //                      drop in %) and how close behind it, in its own slot, a landing counts as "near" (parts of the slot: places in the block / the slot's places)
 //
@@ -63,7 +66,9 @@ pub const K_PLANB: &str = "sp1_plan_b";
 pub const K_SHAB: &str = "sp1_plan_b_sha256";
 pub const K_DUMP: &str = "sp1_dump_pct";
 pub const K_NEAR: &str = "sp1_near_slots";
-pub const KEYS: [&str; 9] = [K_MODE, K_PLAN, K_SHA, K_PLANB, K_SHAB, K_AB, K_CAP, K_DUMP, K_NEAR];
+/// dip105: the limit of tries a slot (default sendplan::MAX_TRIES = 20, at most sendplan::MAX_TRIES_HARD = 48)
+pub const K_MAXT: &str = "sp1_max_tries";
+pub const KEYS: [&str; 10] = [K_MODE, K_PLAN, K_SHA, K_PLANB, K_SHAB, K_AB, K_CAP, K_DUMP, K_NEAR, K_MAXT];
 const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: Duration = Duration::from_secs(60);
 /// tries kept for their landings, windows' fills kept for their exits / realized results
@@ -95,8 +100,9 @@ impl Ab {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys { pub mode: M3, /// (path, sha256) of plan A / B
     pub plan: [(String, String); 2], pub ab: Ab, pub cap: u64, pub dump: f64, pub near: f64, /// dip96
-    pub tip: TipK }
-impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, plan: Default::default(), ab: Ab::Off, cap: CAP_DEF, dump: 8.5, near: 0.04, tip: TipK::default() } } }
+    pub tip: TipK, /// dip105
+    pub max_tries: u32 }
+impl Default for Keys { fn default() -> Keys { Keys { mode: M3::Off, plan: Default::default(), ab: Ab::Off, cap: CAP_DEF, dump: 8.5, near: 0.04, tip: TipK::default(), max_tries: sp::MAX_TRIES } } }
 #[derive(Debug, PartialEq)]
 pub struct Ctl { pub vals: Vec<(&'static str, Kv<serde_json::Value>)>, pub errs: Vec<(String, String)>, pub any: bool }
 fn check(k: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
@@ -108,6 +114,7 @@ fn check(k: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
         K_AB => x.as_str().and_then(Ab::parse).map(|_| ()).ok_or_else(|| "off | odd | ab".into()),
         K_DUMP => x.as_f64().filter(|v| v.is_finite() && (1.0..=90.0).contains(v)).map(|_| ()).ok_or_else(|| "a number 1..90".into()),
         K_NEAR => x.as_f64().filter(|v| v.is_finite() && (0.001..=1.0).contains(v)).map(|_| ()).ok_or_else(|| "a number 0.001..1".into()),
+        K_MAXT => x.as_u64().filter(|v| (1..=sp::MAX_TRIES_HARD as u64).contains(v)).map(|_| ()).ok_or_else(|| format!("a whole number 1..{}", sp::MAX_TRIES_HARD)),
         _ => x.as_f64().filter(|v| v.is_finite() && (0.001..=10.0).contains(v)).map(|_| ()).ok_or_else(|| "a number 0.001..10".into()),
     }
 }
@@ -171,8 +178,10 @@ pub struct Sp1Sh { /// moved at every change (the sender re-reads `st` then; one
     /// a planned / control window's result (the realized task -> the main loop)
     pub rz_tx: crossbeam_channel::Sender<(T94, i64)>, pub rz_rx: crossbeam_channel::Receiver<(T94, i64)>,
     /// dip96: the lanes that get no Jito tip any more (ps62g's bits)
-    pub tip_off: AtomicU64 }
-impl Default for Sp1Sh { fn default() -> Sp1Sh { let (tx, rx) = crossbeam_channel::unbounded(); let (rz_tx, rz_rx) = crossbeam_channel::unbounded(); Sp1Sh { ver: AtomicU64::new(0), st: Mutex::new(None), tx, rx, rz_tx, rz_rx, tip_off: AtomicU64::new(0) } } }
+    pub tip_off: AtomicU64,
+    /// dip105: "sp1_max_tries" as the sender reads it (20 without the key)
+    pub max_tries: std::sync::atomic::AtomicU32 }
+impl Default for Sp1Sh { fn default() -> Sp1Sh { let (tx, rx) = crossbeam_channel::unbounded(); let (rz_tx, rz_rx) = crossbeam_channel::unbounded(); Sp1Sh { ver: AtomicU64::new(0), st: Mutex::new(None), tx, rx, rz_tx, rz_rx, tip_off: AtomicU64::new(0), max_tries: std::sync::atomic::AtomicU32::new(sp::MAX_TRIES) } } }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's side
 /// who a window belongs to
@@ -323,9 +332,10 @@ impl Snd94 {
             if y { e.iv = iv; }
             return y;
         };
-        // the hard limit, whatever the file or a long slot says
-        if e.cnt >= sp::MAX_TRIES { return false; }
-        let iv = sp::interval(slot_ns(), n.min(sp::MAX_TRIES));
+        // the hard limit, whatever the file or a long slot says (dip105: the key "sp1_max_tries", 20 without it, never above 48)
+        let mt = sh.f47.sp1.max_tries.load(Ordering::Relaxed).clamp(1, sp::MAX_TRIES_HARD);
+        if e.cnt >= mt { return false; }
+        let iv = sp::interval(slot_ns(), n.min(mt));
         // the next time was set with a longer interval (the slot before was not the plan's): brought forward, once
         if e.iv > iv { w.pace.next = w.pace.next.saturating_sub(e.iv - iv); }
         e.iv = iv;
@@ -337,7 +347,15 @@ impl Snd94 {
     /// -> the plan's tries a slot (None: SELLER's own number)
     pub fn look(&mut self, sh: &Shared, w: &SWin, slot: u64, now: u64) -> Option<u32> {
         let d = self.decide(sh, w, slot, now).filter(|d| d.on)?;
-        self.st.as_ref()?.plans[d.p as usize].as_ref()?.0.arms[d.pa as usize].1.cells[d.cell as usize].as_ref()?.tries.map(|n| n.min(sp::MAX_TRIES))
+        let mt = sh.f47.sp1.max_tries.load(Ordering::Relaxed).clamp(1, sp::MAX_TRIES_HARD);
+        self.st.as_ref()?.plans[d.p as usize].as_ref()?.0.arms[d.pa as usize].1.cells[d.cell as usize].as_ref()?.tries.map(|n| n.min(mt))
+    }
+    /// dip105: the GBX fee (lamports) the plan gives the `i`-th GBX try of this try's slot (None: the plan does not send this slot, or its
+    /// cell names no "gbx_fee": the key "gbx_fee" decides)
+    pub fn gbx_fee(&self, tp: &Tp, i: u32) -> Option<u64> {
+        if tp.t.grp != G_PLAN { return None; }
+        let c = self.st.as_ref()?.plans[tp.p as usize].as_ref()?.0.arms.get(tp.pa as usize)?.1.cells.get(tp.cell as usize)?.as_ref()?;
+        if c.gbx_fee.is_empty() { None } else { Some(c.gbx_fee[i as usize % c.gbx_fee.len()]) }
     }
     /// dip96: "tip_min_floors"
     #[inline]
@@ -507,6 +525,7 @@ impl PsLive {
                 (K_DUMP, Kv::Val(x)) => k.dump = x.as_f64().unwrap(), (K_DUMP, Kv::Bad) => k.dump = old.dump,
                 (t, Kv::Val(x)) if t96::KEYS.contains(&t) => k.tip.put(t, x), (t, Kv::Bad) if t96::KEYS.contains(&t) => k.tip.keep(t, &old.tip),
                 (K_NEAR, Kv::Val(x)) => k.near = x.as_f64().unwrap(), (K_NEAR, Kv::Bad) => k.near = old.near,
+                (K_MAXT, Kv::Val(x)) => k.max_tries = x.as_u64().unwrap() as u32, (K_MAXT, Kv::Bad) => k.max_tries = old.max_tries,
                 (_, Kv::Val(x)) => k.cap = (x.as_f64().unwrap() * 1e9).round() as u64, (_, Kv::Bad) => k.cap = old.cap,
             }
         }
@@ -525,6 +544,15 @@ impl PsLive {
             self.bh90.sp1.ctl_errors += 1;
             let (key, how) = if i == 0 { (K_MODE, "every try stays today's") } else { (K_AB, "the even windows are sent as today") };
             self.sp1_out(false, serde_json::json!({"key": key, "err": if i == 0 { "no plan" } else { "no plan B" }, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip94: \"{key}\" needs \"{a}\" and \"{b}\": {how}"));
+        }
+        // dip105: the limit of tries a slot: the sender's at once; the plan files are read again under it (a file over it: refused, the plan
+        // in force stays, held to the key by the sender)
+        let was_mt = self.sh.f47.sp1.max_tries.load(Ordering::Relaxed);
+        if k.max_tries != was_mt {
+            self.sh.f47.sp1.max_tries.store(k.max_tries, Ordering::Relaxed);
+            for f in self.bh90.sp1.f.iter_mut() { f.asked = None; }
+            self.sp1_out(true, serde_json::json!({"dip94": {K_MAXT: k.max_tries}, "was": {"dip94": {K_MAXT: was_mt}}, "path": path}),
+                format!("  PRESEND LIVE LEDGER MODES dip94: {NAME} at most {} tries a slot for one window (was {was_mt}; plan files are read again) ({path})", k.max_tries));
         }
         self.bh90.sp1.k = k;
         if first && self.bh90.sp1.held {
@@ -585,8 +613,9 @@ impl PsLive {
             f.loading = true;
             let slot = f.rx.clone();
             let lanes = ps62g::names_of(&ps62g::routes_of(&self.cfg.routes));
+            let maxt = g.k.max_tries;
             let run = move || {
-                let r = std::fs::read(&path).map_err(|e| format!("{path}: {e}")).and_then(|b| plan_of(&b, &sha, &lanes).map_err(|e| format!("{path}: {e}")));
+                let r = std::fs::read(&path).map_err(|e| format!("{path}: {e}")).and_then(|b| plan_of_max(&b, &sha, &lanes, maxt).map_err(|e| format!("{path}: {e}")));
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((path, r));
             };
             if std::thread::Builder::new().name("sp1-plan".into()).spawn(run).is_err() { let f = &mut self.bh90.sp1.f[i]; f.loading = false; f.asked = None; }
@@ -793,10 +822,12 @@ fn step_key(t: &T94) -> StepKey { (t.grp, t.plan, t.lt, t.price, t.late, t.x.tip
 /// dip96: a plan in force has a Jito tip step
 fn tips_in(s: &State) -> bool { s.plans.iter().flatten().any(|p| p.0.arms.iter().any(|a| a.1.cells.iter().flatten().any(|c| c.tips.iter().any(|t| t.0 > 0)))) }
 /// the file's bytes against its sha256, then its rules
-pub fn plan_of(b: &[u8], sha: &str, lanes: &[String]) -> std::result::Result<(Plan, String), String> {
+pub fn plan_of(b: &[u8], sha: &str, lanes: &[String]) -> std::result::Result<(Plan, String), String> { plan_of_max(b, sha, lanes, sp::MAX_TRIES) }
+/// dip105: `plan_of` under the key "sp1_max_tries"
+pub fn plan_of_max(b: &[u8], sha: &str, lanes: &[String], max_tries: u32) -> std::result::Result<(Plan, String), String> {
     let got = sp::sha256_hex(b);
     if got != sha { return Err(format!("its sha256 is {got}, \"{K_SHA}\" says {sha}")); }
-    sp::parse(b, &arms(), lanes).map(|p| (p, got))
+    sp::parse_max(b, &arms(), lanes, max_tries).map(|p| (p, got))
 }
 /// THE REALIZED TASK's side: the filling try's part on the realized record, the result back to the main loop
 pub fn realized(t: &T94, rec: &mut serde_json::Value, sh: &Sp1Sh, pnl: i64) { rec["sp1"] = t.json(); let _ = sh.rz_tx.send((*t, pnl)); }

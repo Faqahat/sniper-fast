@@ -425,6 +425,8 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     pub rec1: super::ps92_rec1::Rec1Sh,
     /// dip94: the SEND PLAN's sender <-> main loop part (ps94_sp1.rs; idle without its keys: one load per pass)
     pub sp1: super::ps94_sp1::Sp1Sh,
+    /// dip105 GBX: the sender's and the helpers' part (ps105_gbx.rs; idle without its keys: one relaxed load per sent try)
+    pub gbx: super::ps105_gbx::GbxSh,
     /// dip93: SEER's approved slots with their numbers, the state arms' ended windows (ps93_both.rs)
     pub both: super::ps93_both::BothSh,
     /// dip98 SIZE BY FLAGS: the open windows' flags per slot, the sizes (ps98_fsz.rs; one load per due try without its keys)

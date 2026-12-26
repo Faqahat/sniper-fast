@@ -1,0 +1,152 @@
+{
+ "name": "lanes3-27",
+ "note": "dip105 DRAFT for review: step 2 + falcon-ps (Jito 21), + four soyas-ps relays and falcon-ps (Harmonic 27). Needs \"sp1_max_tries\": 27.",
+ "arms": {
+  "t2": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 27,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 27
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "0slot-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "nozomi-ps-fra",
+     "nozomi-ps-lon",
+     "flashblock-ps",
+     "glaive-ps",
+     "helius-ps",
+     "soyas-ps-fra",
+     "flashblock-ps",
+     "soyas-ps-fra2",
+     "speedlanding-ps",
+     "soyas-ps-ams",
+     "flashblock-ps",
+     "helius-ps",
+     "soyas-ps-lon",
+     "falcon-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 21,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 21
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "glaive-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "falcon-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  },
+  "ra": {
+   "when": "pass",
+   "harmonic": {
+    "tries": 27,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 27
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "0slot-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "nozomi-ps-fra",
+     "nozomi-ps-lon",
+     "flashblock-ps",
+     "glaive-ps",
+     "helius-ps",
+     "soyas-ps-fra",
+     "flashblock-ps",
+     "soyas-ps-fra2",
+     "speedlanding-ps",
+     "soyas-ps-ams",
+     "flashblock-ps",
+     "helius-ps",
+     "soyas-ps-lon",
+     "falcon-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   },
+   "jito": {
+    "tries": 21,
+    "prices": [
+     {
+      "cu_price": 1000,
+      "n": 21
+     }
+    ],
+    "lanes": [
+     "flashblock-ps",
+     "helius-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "astralane-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "0slot-ps",
+     "helius-ps",
+     "flashblock-ps",
+     "glaive-ps",
+     "speedlanding-ps",
+     "flashblock-ps",
+     "helius-ps",
+     "falcon-ps",
+     "flashblock-ps",
+     "speedlanding-ps",
+     "helius-ps",
+     "flashblock-ps"
+    ]
+   }
+  }
+ }
+}

@@ -22,6 +22,8 @@
 //! refused unless the provider has no TLS endpoint (`no_tls_endpoint`), and no provider key may be the payer's keypair
 //! (`check_key_material`).
 pub mod budget;
+/// dip105: Astralane's Gravity Block Exchange (one-transaction bundles for a target slot; never sent by this build)
+pub mod gbx;
 pub mod jito;
 /// dip17: QUIC landing lanes (Soyas, Solami Beam)
 pub mod quic_lane;
@@ -342,7 +344,7 @@ pub fn known_tip_accounts(kind: SendKind) -> &'static [&'static str] {
             "SqoKQKU5uwBxovq3R7yEBxFwptc4z7vwoghU3M9beam", "sV72TY66T1RfmDSeHPPbwX6wwJ3bBv5hd4ehJ8tbeam",
             "swf8MyEeLo7gtRUo27UuJj6naCASUrypU7dbteSbeam", "uiuaQsxA47JybQAVN4FTfYuoEDkMiXV1r591Aewbeam",
         ],
-        SendKind::Shyft | SendKind::Haan | SendKind::Tpu | SendKind::Rpc | SendKind::HarmonicBundle => &[],
+        SendKind::Shyft | SendKind::Haan | SendKind::Tpu | SendKind::Rpc | SendKind::HarmonicBundle | SendKind::GbxBundle => &[],
     }
 }
 
@@ -635,7 +637,7 @@ pub fn check_key_material(c: &SendPath, payer: &Pk) -> Result<usize> {
             bail!("send path {}: its {what} is the payer's keypair (PLAN-ADDENDUM I-10: a provider key that is a keypair must be a dedicated one)", c.name);
         }
     }
-    if c.kind == SendKind::JitoBundle || (c.kind == SendKind::HarmonicBundle && c.auth_keypair.is_some()) {
+    if c.kind == SendKind::JitoBundle || ((c.kind == SendKind::HarmonicBundle || c.kind == SendKind::GbxBundle) && c.auth_keypair.is_some()) {
         let f = c.auth_keypair.as_deref().unwrap_or(jito::DEFAULT_AUTH_KEYPAIR);
         if let Ok(k) = jito::load_keypair(f) {
             n += 1;
@@ -689,6 +691,9 @@ pub struct Path {
     /// FIX2: harmonic-bundle with `auth_keypair`: the authenticated SearcherService client (role 3), when the login worked
     /// (None: not configured, or not whitelisted yet -> the public JSON-RPC)
     pub hb: Option<Arc<jito::Jito>>,
+    /// dip105: a gbx-bundle path's client (its auth key, its endpoint, its rate limit). Bundles go out through it alone, by ps105_gbx.rs;
+    /// `Path::send` refuses this kind
+    pub gbx: Option<Arc<gbx::Gbx>>,
     pub tpu: Option<Arc<tpu::Tpu>>,
     /// dip17: a QUIC lane's persistent connection (kind soyas / solami)
     pub quic: Option<Arc<quic_lane::QuicLane>>,
@@ -772,6 +777,8 @@ impl Path {
             (None, SendKind::FalconUdp) => Ping::None,
             // FIX2: GET / (nginx 404, not rate limited: measured) keeps the TLS connection warm without touching /api/v1/bundles
             (None, SendKind::HarmonicBundle) => Ping::Get(base()?.join("/")?.to_string()),
+            // dip105: the gRPC channel keeps itself alive (HTTP/2 pings); nothing is asked of the endpoint here
+            (None, SendKind::GbxBundle) => Ping::None,
         };
         let known = known_tip_accounts(c.kind);
         let names: Vec<&str> = if c.tip_accounts.is_empty() { known.to_vec() } else { c.tip_accounts.iter().map(String::as_str).collect() };
@@ -782,7 +789,8 @@ impl Path {
         // LAT: the DNS cache (pre-resolved here, so neither the warm-up nor the first send waits on getaddrinfo), and TCP
         // keepalive probes so a silently dropped connection (NAT/LB idle reap) is noticed before a send needs it
         let dns = DnsCache::global();
-        if let Some(h) = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)) { let _ = dns.prime(&h).await; }
+        // (dip105: not for a gbx-bundle path: its gRPC channel resolves for itself at its first call, and building the path asks nobody anything)
+        if c.kind != SendKind::GbxBundle { if let Some(h) = reqwest::Url::parse(&url).ok().and_then(|u| u.host_str().map(String::from)) { let _ = dns.prime(&h).await; } }
         let http = std::sync::RwLock::new(build_http()?);
         let jito = if c.kind == SendKind::JitoBundle {
             if !url.starts_with("https://") && !url.starts_with("http://") { bail!("{what}: the block engine url needs a scheme (https://...)"); }
@@ -818,6 +826,19 @@ impl Path {
                 Err(e) => { eprintln!("  {what}: HARMONIC AUTH FAILED ({}) -> public JSON-RPC sendBundle", crate::rpc::scrub(&format!("{e:#}"))); None }
             }
         } else { None };
+        // dip105: the GBX client. Nothing is connected and nobody is asked here: the channel is lazy, the login is the keeper's (and in this
+        // build only for an endpoint on this machine). The auth keypair is REQUIRED (no default file) and never the payer's; plain http carries
+        // the token in clear text, so the entry must say that the provider has no TLS endpoint (I-10)
+        let gbx = if c.kind == SendKind::GbxBundle {
+            let kp = c.auth_keypair.as_deref().with_context(|| format!("{what}: a gbx-bundle path needs auth_keypair (a keypair file of its own: any fresh keypair, never funded, never the trading wallet)"))?;
+            if crate::config::cleartext_scheme(&url) && c.no_tls_endpoint.is_none() && !gbx::host_of(&url).1 {
+                bail!("{what}: its url is plain http:// and every call carries the auth token: set no_tls_endpoint (GBX publishes http endpoints only) or use https://");
+            }
+            let n = c.max_per_sec.with_context(|| format!("{what}: a gbx-bundle path needs max_per_sec (GBX gives {} requests a second for each key in each region without registration)", gbx::FREE_PER_SEC))?;
+            if c.tip_lamports > 0 || !c.tip_accounts.is_empty() { bail!("{what}: a gbx-bundle path has no tip (GBX is paid by the priority fee: the send plan's \"gbx_fee\")"); }
+            let key = jito::load_keypair(kp).with_context(|| format!("{what}: auth_keypair"))?;
+            Some(gbx::Gbx::new(&c.name, &url, key, n, opts.payer.as_ref())?)
+        } else { None };
         let tpu = if c.kind == SendKind::Tpu { Some(tpu::Tpu::new(url.clone(), tpu_bearer.clone()).await.with_context(|| format!("{what}: leader book"))?) } else { None };
         // dip17: the QUIC lane, connected and auth-checked now (a refusal or an unreachable lane is logged, not fatal: the
         // keep-alive tick reconnects with backoff, and a send meanwhile reconnects once)
@@ -851,7 +872,7 @@ impl Path {
         let host = host_of(&url);
         Ok(Path { name: c.name.clone(), kind: c.kind, tips, tip_lamports: c.tip_lamports, tip_share: c.tip_share,
             tip_max: c.tip_max_lamports.unwrap_or(u64::MAX), cursor: AtomicUsize::new(0), budget, url, host, ping, headers,
-            preflight: c.preflight, http, health: PathHealth::default(), jito, hb, tpu, quic, udp, stats: Default::default() })
+            preflight: c.preflight, http, health: PathHealth::default(), jito, hb, gbx, tpu, quic, udp, stats: Default::default() })
     }
 
     /// tests: a jito-bundle path on `jito` (e.g. `Jito::for_test` with an in-memory block engine), Jito's own tip
@@ -862,7 +883,7 @@ impl Path {
             tip_lamports: 1_000, tip_share: Some(0.7), tip_max: 100_000, cursor: AtomicUsize::new(0),
             budget: max_per_sec.map(|n| Budget::new(n, Duration::from_millis(queue_ms))), url: "https://127.0.0.1:9".into(), host: "127.0.0.1".into(), ping: Ping::Tips,
             headers: HeaderMap::new(),
-            preflight: false, http: std::sync::RwLock::new(reqwest::Client::new()), health: PathHealth::default(), jito: Some(jito), hb: None, tpu: None, quic: None, udp: None, stats: Default::default() }
+            preflight: false, http: std::sync::RwLock::new(reqwest::Client::new()), health: PathHealth::default(), jito: Some(jito), hb: None, gbx: None, tpu: None, quic: None, udp: None, stats: Default::default() }
     }
 
     /// the endpoint's host (never the full URL: keys live in some); a jito-bundle path: its block engine (copies.jsonl
@@ -1093,6 +1114,9 @@ impl Path {
                 let status = resp.status().as_u16();
                 lenient(status, &resp.bytes().await.map_err(net)?)
             }
+            // dip105: a GBX bundle needs its slot and its target account, and a transaction signed with a GBX fee has no other way out than
+            // `gbx::Gbx::send` (ps105_gbx.rs). Nothing that reaches a path by name (a route, a profile, a probe) can send through this kind
+            SendKind::GbxBundle => Err(refuse_code("gbx_not_a_lane", format!("{name}: a gbx-bundle path is not a lane: it carries one-transaction bundles for a target slot only (control key \"gbx\")"))),
             SendKind::HarmonicBundle => {
                 // FIX2: authenticated gRPC first (when the login worked); a stale token falls back to the public JSON-RPC
                 if let Some(h) = &self.hb {

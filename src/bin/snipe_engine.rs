@@ -6307,6 +6307,8 @@ mod lat {
             let mut v = Vec::new();
             for n in list.split(['+', ',']).map(str::trim).filter(|s| !s.is_empty()) {
                 let i = paths.index(n).with_context(|| format!("--route-by-client: no such [[send]] path '{n}' (or it failed to build: see send notes)"))?;
+                // dip105: a gbx-bundle path is no lane of any route (it carries bundles for a target slot only; send/gbx.rs)
+                if paths.list[i].kind == arbx::config::SendKind::GbxBundle { bail!("route '{c}': path '{n}' is a gbx-bundle path: it cannot stand in a route (every enabled gbx-bundle entry is a GBX lane by itself; the control key \"gbx\" switches them)"); }
                 v.push(paths.list[i].clone());
             }
             m.insert(c, v);
