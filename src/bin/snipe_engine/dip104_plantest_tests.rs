@@ -608,3 +608,6 @@ async fn dip104_plantest_lane_rates() {
     arbx::feeds::entries::set_slot_us(was);
     lat::test_book(0, None);
 }
+
+#[path = "dip104_best13_tests.rs"]
+mod dip104_best13_tests;
