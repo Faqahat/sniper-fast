@@ -337,5 +337,11 @@ mod tests {
         assert!(w.alive(504) == Some("sl1_ended") && w.take(503, 2_000).is_none() && !w.put(Shot { slot: 505, ..s }));
         // a busy lock: none this time
         let w = Shots::default(); w.put(s); let g = w.r.read().unwrap(); assert!(w.take(500, 2_000).is_none()); drop(g); assert!(w.take(500, 2_000).is_some());
+        // dip109 (review 108): tries good for a slot longer are still not taken in that slot: the clock in s + 1 = nothing leaves, with and without the longer deadline
+        for dl in [0u64, 1] {
+            let w = Shots::default(); let z = Shot { slot: 600, t0: 1_000, gap: 10, n: 8, sent: 0, stop: None, dl, ..s };
+            assert!(w.put(z)); assert!(w.take(599, 1_000).is_some() && w.take(600, 1_010).is_some()); assert_eq!((w.take(601, 1_020), w.take(602, 1_030)), (None, None), "dl {dl}");
+            assert!(w.take(600, 1_040).is_some(), "(it was the clock, nothing else)");
+        }
     }
 }

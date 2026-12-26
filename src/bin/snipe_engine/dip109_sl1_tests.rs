@@ -95,6 +95,8 @@ fn dip109_free_never_closes_the_account_early() {
         assert!(!c.p.quiet.contains_key(&t.mint) || c.p.quiet[&t.mint] == 0, "nothing in the engine's own marks says it");
         c.p.atas.insert(t.mint, Ata { st: AtaSt::Idle, not_before: None, min_slot: 1003, reads: 0, closes: 0 });
         assert_eq!(c.p.end_list().into_iter().find(|x| x.0 == t.mint).map(|x| x.1), Some(end), "the run's end reads it at a node that has seen the last try's slot");
+        // (the same when the window itself is settled and forgotten: then only SELLER's own mark says it)
+        { let k = c.p.wins.remove(&w).unwrap(); assert_eq!(c.p.end_list().into_iter().find(|x| x.0 == t.mint).map(|x| x.1), Some(end), "without the window"); c.p.wins.insert(w, k); }
         for s in 1004..=end + 2 { c.p.tick(s, None); c.drain(); assert_eq!(closes(&c, &t.mint), 0, "slot {s}: a try for {end} could still be told"); }
         c.p.tick(end + 3, None); c.drain(); assert_eq!(closes(&c, &t.mint), 1);
         assert!(c.cmds.iter().any(|x| matches!(x, Cmd::Read { mint, min_slot, why: Why::Close, .. } if *mint == t.mint && *min_slot == end)), "and that read must have reached the last slot too");
@@ -199,6 +201,11 @@ fn dip109_the_best_point_over_a_restart() {
     let mut c = live("br", sum); step(&mut c, 450); assert_eq!(step(&mut c, -240), M3::Live);
     key(&mut c, &format!(r#""sl1": "live", {peak}"#)); c.p.sl1_tick(); c.drain();
     assert_eq!((said(&c), c.p.sl1.mode), (Some((450, true, 1)), M3::Log), "0.24 given back: no further 0.49 under 0.70: {:?}", c.lines.last());
+    // asked for while it is back at log: in the file from then on, an engine that ends there leaves it to the next one
+    let _ = std::fs::remove_file(caps_file("br"));
+    let mut c = live("br", sum); step(&mut c, 450); step(&mut c, -100); key(&mut c, &format!(r#""sl1": "log", {sum}"#)); assert!(!std::fs::read_to_string(caps_file("br")).unwrap().contains("best"));
+    key(&mut c, &format!(r#""sl1": "log", {peak}"#)); assert_eq!((c.p.sl1.mode, said(&c)), (M3::Log, Some((450, true, 1))));
+    assert!(std::fs::read_to_string(caps_file("br")).unwrap().contains("\nbest 450000000\n"));
     let _ = std::fs::remove_file(caps_file("br"));
 }
 
