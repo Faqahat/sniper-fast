@@ -33,9 +33,9 @@
 // A PAUSE  (the run's stop, the pause window, the breaker): no new window and no further coin-slot for an open one
 // THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached, or no room for a further
 //          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held (dip108: "sl1_loss_cap" takes up to
-//          1.00, for a size of 0.49; its default stays 0.50). They are kept in
-//          (dip109: "sl1_loss_from": "sum", the default: the net loss of the run, so what it won makes room | "peak": what it gave back from the best point of the run's
-//          SELLER result; worked numbers in BUILD.md) <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+//          1.00, for a size of 0.49; its default stays 0.50). dip109 "sl1_loss_from": what counts against sl1_loss_cap: "sum", the default: the net loss of the run, so
+//          what it won makes room | "peak": what it gave back from the best point of the run's SELLER result (worked numbers in BUILD.md). They are kept in
+//          <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
 // A SLOT LONGER (dip108) "sl1_deadline_slots": 1 (0, the default: as above): the tries for slot s are good for s + 1 too (the guard's last valid slot); when and how many
 //          leave, the limit, B and what stops them stay s's own. Checked on chain in s + 1: his balance as it is THEN, the limit from the end of s-2. The window stays
 //          open for that slot (T2 / RA / BOTH end it as ever; BOTH waits for a try that is out to the end of s + 1). NOT where RA looks at the coin in s + 1 (a dump

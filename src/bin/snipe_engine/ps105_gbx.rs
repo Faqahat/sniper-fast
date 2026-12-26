@@ -45,6 +45,9 @@
 //     EXECUTED feed's own newest slot is past the copy's deadline + 3, or its landing);
 //   * "gbx_run_fee_cap": every copy that could still land takes its own fee (until its landing is booked, or it is HOLD slots old);
 //     a fill's fee AND a failed landing's fee count as paid.
+// (dip109, review 107) A copy HOLD slots old gives its fee back only when the chain, asked for its signature, does not know it, AND the node that says so stands at
+// the copy's slot + 150 or later (`final_no`): else it is asked again and everything stays held. Copies nobody has an answer for go into the caps file for the NEXT
+// start too ("ghost" lines), over any number of restarts: one of them landing failed is still the alarm.
 // So the fee cap is the most GBX can cost in the run whatever GBX does with our bundles, and it also limits how many copies are out at
 // one time: (what is left of the cap) / (the fee) in any 300 slots.
 // NOT BESIDE "flag_size" live or "rec_release" live: their own caps go by a try's number and would not count a fill through a copy.
