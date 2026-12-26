@@ -34,9 +34,9 @@ func TestD105GbxBlock(t *testing.T) {
 		t.Errorf("the empty part is not said:\n%s", txt3)
 	}
 	// dip107: live with the run's caps; a held live with the engine's reason; the alarm
-	lv := strings.Replace(strings.Replace(st, `"mode":"log","asked":"live","released":false`, `"mode":"live","asked":"live","held":false,"why":null,"released":true,"answered":[41,2],"dropped":38,"out":{"copies":3,"windows":1,"fees":6599990,"book":7},"caps":{"fills":1,"fees":2200000,"sent":43,"failed":0,"probes":2,"start":2},"limits":{"gbx_max_fills":3,"gbx_run_fee_cap":10000000}`, 1), `"sent":0`, `"sent":43`, 1)
+	lv := strings.Replace(strings.Replace(st, `"mode":"log","asked":"live","released":false`, `"mode":"live","asked":"live","held":false,"why":null,"released":true,"answered":[41,2],"dropped":38,"out":{"copies":3,"windows":1,"fees":6599990,"book":7,"to_ask":2},"feed":{"exec_slot":485566544,"gaps":1,"chain_reads":[9,1]},"caps":{"fills":1,"fees":2200000,"sent":43,"failed":0,"probes":2,"start":2},"limits":{"gbx_max_fills":3,"gbx_run_fee_cap":10000000}`, 1), `"sent":0`, `"sent":43`, 1)
 	txt4, sec4, _, _ := d90Text(t, []string{`{"ev":"run_start","t":1797957800000000000}`, lv}, "d105gbx")
-	for _, w := range []string{"LIVE: copies are SENT", "this run (engine start 2): fills through GBX 1 of 3", "priority fees 0.002200 of 0.010000", "bundles accepted 41, not 2", "copies dropped 38", "probes 2", "sent 43", "out now and counted against the caps: 3 copies holding 0.006600", "1 window(s) that could still fill", "7 copies in the book"} {
+	for _, w := range []string{"LIVE: copies are SENT", "this run (engine start 2): fills through GBX 1 of 3", "priority fees 0.002200 of 0.010000", "bundles accepted 41, not 2", "copies dropped 38", "probes 2", "sent 43", "out now and counted against the caps: 3 copies holding 0.006600", "1 window(s) that could still fill", "7 copies in the book", "the chain is asked for every copy before its fee is given back: 2 waiting", "reads 9 good, 1 failed", "gaps of the executed feed 1"} {
 		if !strings.Contains(txt4, w) {
 			t.Errorf("the live block does not say %q:\n%s", w, txt4)
 		}

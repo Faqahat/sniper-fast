@@ -267,18 +267,65 @@ async fn dip107_a_bundle_whose_slot_has_passed_is_not_sent() {
     assert_eq!((e.code(), matches!(e, GbxError::Late), m.calls(SEND_BUNDLE).len(), g.stats.late.load(Relaxed), g.stats.sent.load(Relaxed)), ("slot_passed", true, 0, 1, 0));
     // in its slot, and before it: sent
     assert_eq!((g.send(req.clone(), || 1_000).await.unwrap(), g.send(req.clone(), || 998).await.unwrap(), m.calls(SEND_BUNDLE).len()), ("ok".to_string(), "ok".to_string(), 2));
-    // the slot is asked AFTER the connection is ready, not when the call is made: a client that has to connect first (here: a fresh one)
-    // sees the slot the clock shows then
-    let g2 = Gbx::new("gbx-test2", &m.url, key(23), 5, None).unwrap();
-    *g2.cached.lock().unwrap() = Some(CachedToken { value: "access-1".into(), exp_ms: unix_ms() + 600_000, issued_ms: unix_ms() });
-    let t0 = std::time::Instant::now();
-    let asked_after = Arc::new(Mutex::new(None));
-    let a2 = asked_after.clone();
-    let _ = g2.send(req.clone(), move || { *a2.lock().unwrap() = Some(t0.elapsed()); 2_000 }).await;
-    assert!(asked_after.lock().unwrap().is_some() && m.calls(SEND_BUNDLE).len() == 2, "asked once the connection stood; not sent: its slot was over");
+    // A MESSAGE HANDED OVER IN ITS SLOT is waited for as any call, also when its answer comes after the slot's end (here 300 ms later)
+    let slow = mock::start(handler(600, Default::default(), |_| uuid("late-answer").after(Duration::from_millis(300)))).await;
+    let g2 = Gbx::new("gbx-test2", &slow.url, key(23), 5, None).unwrap();
+    g2.login(false).await.unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let c2 = clock.clone();
+    let h = tokio::spawn({ let (g2, req) = (g2.clone(), req.clone()); async move { g2.send(req, move || c2.load(Relaxed)).await } });
+    slow.wait_calls(SEND_BUNDLE, 1, 2_000).await;
+    clock.store(1_001, Relaxed);
+    assert_eq!((h.await.unwrap().unwrap(), g2.stats.late.load(Relaxed), g2.stats.ok.load(Relaxed)), ("late-answer".to_string(), 0, 1));
     // a bundle without a slot (none of ours) is not held back
     let mut free = req.clone(); free.bundle.as_mut().unwrap().slot = None;
     assert!(g.send(free, || u64::MAX).await.is_ok());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dip107_a_broken_connection_sends_no_bundle_after_its_slot() {
+    // SECOND REVIEW 1 (its own test, made to assert): tonic's ready() says nothing about a connection. A bundle handed over while the
+    // connection is BROKEN waits in the channel; before, it was sent 1.1 s later, long after its slot. Now the slot is watched while
+    // the call waits and looked at again when a connection takes the message: the call is given up and NOTHING arrives later
+    let m = mock::start(handler(600, Default::default(), |_| uuid("u"))).await;
+    let target = m.url.trim_start_matches("http://").to_string();
+    // a proxy with an accept queue of one: while it does not accept, a new connection hangs (a real broken path)
+    let sk = tokio::net::TcpSocket::new_v4().unwrap(); sk.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let l = sk.listen(1).unwrap(); let addr = l.local_addr().unwrap();
+    let pump = |c: tokio::net::TcpStream, t: String| tokio::spawn(async move { let mut c = c; let mut s = tokio::net::TcpStream::connect(t).await.unwrap(); let _ = tokio::io::copy_bidirectional(&mut c, &mut s).await; });
+    let g = Gbx::new("gbx-test", &format!("http://{addr}"), key(25), 50, None).unwrap();
+    let g2 = g.clone();
+    let login = tokio::spawn(async move { g2.login(false).await.map(|x| x.to_string()).map_err(|e| e.to_string()) });
+    let (c, _) = l.accept().await.unwrap();
+    let h = pump(c, target.clone());
+    assert!(login.await.unwrap().is_ok());
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let c2 = clock.clone();
+    assert!(g.send(request(&[7u8; 300], 1_000, &[[3; 32]]), move || c2.load(Relaxed)).await.is_ok(), "the good connection");
+    // the connection breaks; new ones hang
+    h.abort(); let _ = h.await;
+    let mut fill = Vec::new();
+    for _ in 0..4 { let f = tokio::time::timeout(Duration::from_millis(150), tokio::net::TcpStream::connect(addr)).await; if let Ok(Ok(s)) = f { fill.push(s); } }
+    let n0 = m.calls(SEND_BUNDLE).len();
+    let t0 = std::time::Instant::now();
+    let (c3, c4, g3) = (clock.clone(), clock.clone(), g.clone());
+    let snd = tokio::spawn(async move { let r = g3.send(request(&[8u8; 300], 1_000, &[[3; 32]]), move || c3.load(Relaxed)).await; (r.map_err(|e| e.code().to_string()), t0.elapsed()) });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    c4.store(1_001, Relaxed);                                                 // the bundle's slot is over
+    let (r, took) = snd.await.unwrap();
+    assert_eq!(r, Err("slot_passed".to_string()));
+    assert!(took >= Duration::from_millis(240) && took < Duration::from_millis(400), "given up when its slot was over, not when a connection came: {took:?}");
+    // the path heals 250 ms later: NOTHING of that bundle arrives
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    drop(fill);
+    let acc = tokio::spawn(async move { loop { let Ok((c, _)) = l.accept().await else { return }; let t = target.clone(); tokio::spawn(async move { let mut c = c; let mut s = tokio::net::TcpStream::connect(t).await.unwrap(); let _ = tokio::io::copy_bidirectional(&mut c, &mut s).await; }); } });
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert_eq!((m.calls(SEND_BUNDLE).len() - n0, g.stats.late.load(Relaxed), g.stats.sent.load(Relaxed)), (0, 1, 1), "a bundle of a passed slot reached the endpoint");
+    // and the client works again on the healed path, for a slot that is not over
+    let c5 = clock.clone();
+    assert!(g.send(request(&[9u8; 300], 1_001, &[[3; 32]]), move || c5.load(Relaxed)).await.is_ok());
+    assert_eq!(m.calls(SEND_BUNDLE).len() - n0, 1);
+    acc.abort();
 }
 
 #[test]
@@ -337,17 +384,34 @@ fn dip107_the_caps_file_and_the_probe() {
     let dir = std::env::temp_dir().join(format!("dip107_caps_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let p = dir.join("run.jsonl.gbxcaps").display().to_string();
-    let c = Caps::start(&p).unwrap();
-    assert_eq!(c, Caps { starts: 1, ..Default::default() });
+    let (c, ghosts) = Caps::start(&p).unwrap();
+    assert_eq!((c.clone(), ghosts.len()), (Caps { starts: 1, ..Default::default() }, 0));
     let c2 = Caps { fills: 3, fees: 6_600_000, sent: 412, failed: 0, probes: 2, ..c };
     c2.save(&p).unwrap();
-    assert_eq!((Caps::parse(&std::fs::read_to_string(&p).unwrap()).unwrap(), Caps::start(&p).unwrap()), (c2.clone(), Caps { starts: 2, ..c2.clone() }));
+    assert_eq!((Caps::parse(&std::fs::read_to_string(&p).unwrap()).unwrap(), Caps::start(&p).unwrap().0), (c2.clone(), Caps { starts: 2, ..c2.clone() }));
     let t = c2.text();
     assert!(t.starts_with("gbxcaps 2\n") && t.contains("\nlast 0\n"));
     for bad in [t.replace("fills 3", "fills 4"), t[..t.len() - 9].to_string(), t.replace("gbxcaps 2", "sl1caps 1"), t.replace("gbxcaps 2", "gbxcaps 1"), String::new(), t.replace("probes 2\n", ""), t.replace("last 0\n", "")] { assert!(Caps::parse(&bad).is_err(), "{bad}"); }
     // the newest copy's slot is kept too
     let c3 = Caps { last: 485_566_544, ..c2.clone() };
     assert_eq!(Caps::parse(&c3.text()).unwrap(), c3);
+    // (2nd review, 2) EVERY COPY THAT IS OUT is in the file with its fee. The engine started next counts those fees as PAID, gets the
+    // copies back as ghosts, and writes the file without them
+    let out = vec![OutCopy { sig: [0x81; 64], prio: 2_200_000, slot: 485_566_544, w: 81 }, OutCopy { sig: [0x82; 64], prio: 1_000_000, slot: 485_566_545, w: 82 }];
+    let c4 = Caps { out: out.clone(), ..c3.clone() };
+    let t4 = c4.text();
+    assert!(t4.matches("\nout ").count() == 2 && Caps::parse(&t4).unwrap() == c4);
+    // a changed line fails the check sum; a line of the wrong shape is refused even under a right check sum
+    assert!(Caps::parse(&t4.replace(" 2200000 ", " 2200001 ")).is_err());
+    let body = &t4[..t4.rfind("end ").unwrap()];
+    let signed = |b: String| format!("{b}end {:016x}\n", fnv(&b));
+    assert_eq!(Caps::parse(&signed(body.to_string())).unwrap(), c4);
+    for bad in [body.replacen(" 81\n", "\n", 1), body.replacen("out ", "out !", 1), body.replacen(" 2200000 ", " x ", 1), format!("{body}out 11111111 1 2 3\n")] { assert!(Caps::parse(&signed(bad.clone())).is_err(), "{bad}"); }
+    let p4 = dir.join("out.gbxcaps").display().to_string();
+    c4.save(&p4).unwrap();
+    let (c5, ghosts) = Caps::start(&p4).unwrap();
+    assert_eq!((c5.fees, c5.starts, c5.out.len(), ghosts.clone(), Caps::parse(&std::fs::read_to_string(&p4).unwrap()).unwrap()), (c4.fees + 3_200_000, c4.starts + 1, 0, out, c5.clone()));
+    assert_eq!(Caps::start(&p4).unwrap().1.len(), 0, "counted once");
     // THE RUN'S JOURNAL AS THE WITNESS (review 12): a caps record in it = the file was opened in this run
     let j = dir.join("run.jsonl").display().to_string();
     std::fs::write(&j, "{\"ev\":\"run_start\",\"t\":1}\n{\"ev\":\"gbx_request\",\"sent\":false}\n{\"ev\":\"presend_attempt\",\"note\":\"\\\"ev\\\":\\\"gbx_caps\\\" far inside a line is not a record\",\"pad\":\"".to_string() + &"x".repeat(200) + "\"}\n").unwrap();

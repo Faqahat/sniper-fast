@@ -3832,7 +3832,7 @@ impl PsLive {
         p.rec1_start();
         p.b93_start();
         p.sp1_start();
-        // dip105 GBX: its first read of the control file (nothing without a "gbx" key in it; "live" is refused by this build)
+        // dip105 / dip107 GBX: its first read of the control file (nothing without a "gbx" key in it; a "live" or "probe" at this first read is HELD at log)
         p.gbx_start();
         p.fd94_start();
         p.fs98_start();
@@ -4088,6 +4088,15 @@ impl PsLive {
         // dip107 (review 1): a GBX copy that the sweep closed as dropped and that lands FAILED later (it can, for as long as its blockhash
         // lives) is still a landing: GBX's own book knows it for HOLD slots (one map lookup, and only while a copy is in that book)
         let late = !self.bh90.gbx.copies.is_empty() && self.gbx_unlanded(&a.tx.sig);
+        // (a copy of the engine before a restart, known from the caps file: no try of this engine, but its failed landing is the alarm
+        // all the same, and its fee goes into the run's books)
+        if late && !self.atts.contains_key(&a.tx.sig) {
+            let fee = arbx::feeds::own_fail_take(&a.tx.sig).map(|f| f.fee).or_else(|| a.exec.as_ref().map(|x| x.fee)).unwrap_or(5_000);
+            self.st.fees += fee;
+            self.gbx_failed_sig(a.tx.sig, None, fee, "failed", a.slot);
+            self.fee_add(a.t_rx, fee);
+            return;
+        }
         let Some((att, done)) = self.atts.get_mut(&a.tx.sig) else { return };
         if *done && !late { return; }
         // dip63: a failed setup (its own book)
@@ -4357,6 +4366,8 @@ impl PsLive {
         let t0 = Instant::now();
         // dip63: the executed feed's slot (an RPC-landed setup flips once the feed passed its slot; nothing while none waits)
         if a.slot > self.sp63.exec_slot { self.exec_slot63(a.slot); }
+        // dip107: the same for GBX's book of copies, guarded (one branch while the book is empty)
+        if !self.bh90.gbx.copies.is_empty() { self.gbx_feed(a.slot, slot_now); }
         // dip45 (log-only): the watched tokens' trades to the fleet shadow, before anything decides on this tx (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.exec(a, x); }
         self.sh.slot.store(slot_now, Ordering::Relaxed);
@@ -6020,10 +6031,10 @@ impl PsLive {
         if self.bh90.sp1.ctl.is_some() || self.bh90.sp1.used { self.sp1_tick(); }
         // dip105 GBX: its keys / the helpers' notes / its status (nothing without a control file)
         if self.bh90.gbx.ctl.is_some() || self.bh90.gbx.used { self.gbx_tick(); }
-        // dip107: GBX's book of copies, on THE EXECUTED FEED'S OWN SLOT (dip63's clock: the newest slot an executed transaction came
-        // from), never the engine's slot clock, which other sources move too: a late or dead executed feed gives nothing back, so nothing
-        // new goes out (nothing while the book is empty)
-        if !self.bh90.gbx.copies.is_empty() { self.gbx_sweep(self.sp63.exec_slot); }
+        // dip107: GBX's book of copies. Its clock is the SMALLER of the executed feed's own newest slot (kept by the book) and the engine's
+        // slot clock: a late or dead executed feed gives nothing back, so nothing new goes out; a wrong slot far ahead moves nothing
+        // (nothing while the book is empty)
+        if !self.bh90.gbx.copies.is_empty() { self.gbx_sweep(slot_now); }
         // dip95 THE POOL ARM: its keys, its threads' life (nothing without a control file)
         if self.pp1.ctl.is_some() || self.pp1.used { self.pp1_tick(); }
         // dip100 SELLER: its keys, its thread's life (nothing without a control file)
@@ -7093,7 +7104,7 @@ impl PsLive {
         p.rec1_start();
         p.b93_start();
         p.sp1_start();
-        // dip105 GBX: its first read of the control file (nothing without a "gbx" key in it; "live" is refused by this build)
+        // dip105 / dip107 GBX: its first read of the control file (nothing without a "gbx" key in it; a "live" or "probe" at this first read is HELD at log)
         p.gbx_start();
         p.fd94_start();
         p.fs98_start();

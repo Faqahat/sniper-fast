@@ -50,7 +50,6 @@ pub const SEND_MIN_LEFT_MS: i64 = 5_000;
 /// dip107: the least time between two logins of one key at one endpoint, whatever the endpoint answers (a token without an expiry, or
 /// one that is dead on arrival, must not become a login loop)
 pub const LOGIN_GAP: Duration = Duration::from_secs(5);
-const NOT_SENT: &str = "not sent";
 const RENEW_MARGIN_MS: i64 = 30_000;
 pub const SEND_BUNDLE: &str = "/searcher.SearcherService/SendBundle";
 pub const GET_REGIONS: &str = "/searcher.SearcherService/GetRegions";
@@ -185,10 +184,14 @@ pub fn probe_ok(ixs: &[Ix]) -> bool {
 // ---------------------------------------------------------------------------------------------------------------- the run's caps (a file)
 /// What GBX has done in this RUN, kept in a file beside the journal so that a restart of the engine goes on with it: engine starts, fills
 /// through GBX, the priority fees GBX has cost (lamports: every fill's AND every failed landing's), bundles sent, GBX-priced transactions
-/// seen FAILED on chain (a probe that landed counts as one), probes sent, and the slot of the newest copy sent (an engine started after
-/// it sends nothing until that copy is surely dead)
+/// seen FAILED on chain (a probe that landed counts as one), probes sent, the slot of the newest copy sent (an engine started after
+/// it sends nothing until that copy is surely dead), and EVERY COPY THAT IS STILL OUT with its fee (`out`): an engine started after
+/// this file was written counts those fees as PAID and knows those signatures, so that one of them landing failed still raises the alarm
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64, pub last: u64 }
+pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64, pub last: u64, pub out: Vec<OutCopy> }
+/// a copy that is out: its signature, its priority fee, the slot it was for, its window
+#[derive(Clone, Debug, PartialEq)]
+pub struct OutCopy { pub sig: [u8; 64], pub prio: u64, pub slot: u64, pub w: u64 }
 /// the first line of the caps file
 pub const CAPS_HEAD: &str = "gbxcaps 2";
 /// THE RUN'S JOURNAL, READ FOR A SIGN THAT GBX'S CAPS FILE WAS EVER OPENED IN THIS RUN (the record the engine writes each time it opens
@@ -208,7 +211,8 @@ pub fn journal_has_gbx(path: &str) -> std::io::Result<bool> {
 fn fnv(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 impl Caps {
     pub fn text(&self) -> String {
-        let s = format!("{CAPS_HEAD}\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\nlast {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes, self.last);
+        let mut s = format!("{CAPS_HEAD}\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\nlast {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes, self.last);
+        for o in &self.out { s += &format!("out {} {} {} {}\n", bs58::encode(&o.sig).into_string(), o.prio, o.slot, o.w); }
         format!("{s}end {:016x}\n", fnv(&s))
     }
     pub fn parse(t: &str) -> std::result::Result<Caps, String> {
@@ -219,6 +223,13 @@ impl Caps {
         let mut c = Caps::default();
         let mut seen = 0u32;
         for x in l {
+            if let Some(o) = x.strip_prefix("out ") {
+                let f: Vec<&str> = o.split(' ').collect();
+                let sig = f.first().and_then(|b| bs58::decode(b).into_vec().ok()).and_then(|b| <[u8; 64]>::try_from(b).ok());
+                let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
+                match (f.len(), sig, n(1), n(2), n(3)) { (4, Some(sig), Some(prio), Some(slot), Some(w)) => c.out.push(OutCopy { sig, prio, slot, w }), _ => return Err(format!("bad line: {x}")) }
+                continue;
+            }
             let (k, v) = x.split_once(' ').ok_or_else(|| format!("bad line: {x}"))?;
             let v: u64 = v.parse().map_err(|_| format!("bad number: {x}"))?;
             match k { "starts" => c.starts = v, "fills" => c.fills = v, "fees" => c.fees = v, "sent" => c.sent = v, "failed" => c.failed = v, "probes" => c.probes = v, "last" => c.last = v, _ => return Err(format!("unknown line: {x}")) }
@@ -233,12 +244,15 @@ impl Caps {
         std::fs::write(&tmp, self.text()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{path}: {e}"))
     }
     /// the run's file at an engine start: read (none yet: a new one), one more start counted, written back. Err: it cannot be read or written
-    /// (then there is no live)
-    pub fn start(path: &str) -> std::result::Result<Caps, String> {
+    /// (then there is no live). THE COPIES THE ENGINE BEFORE THIS START STILL HAD OUT: their fees are counted as PAID now (this engine
+    /// cannot know what became of them: the cap must not be spent a second time), and they are given back as `ghosts`, for the book
+    pub fn start(path: &str) -> std::result::Result<(Caps, Vec<OutCopy>), String> {
         let mut c = match std::fs::read_to_string(path) { Ok(t) => Caps::parse(&t).map_err(|e| format!("{path}: {e}"))?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => Caps::default(), Err(e) => return Err(format!("{path}: {e}")) };
         c.starts += 1;
+        let ghosts = std::mem::take(&mut c.out);
+        c.fees += ghosts.iter().map(|o| o.prio).sum::<u64>();
         c.save(path)?;
-        Ok(c)
+        Ok((c, ghosts))
     }
 }
 
@@ -366,7 +380,7 @@ pub enum GbxError {
     Refused(tonic::Code, String),
     /// a timeout or a transport error: it may have reached the endpoint
     Other(String),
-    /// dip107: the connection was ready only after the bundle's slot had passed: the bundle was NOT sent
+    /// dip107: the bundle's slot passed before a connection could take it: the bundle was NOT written
     Late,
 }
 impl std::fmt::Display for GbxError {
@@ -376,7 +390,7 @@ impl std::fmt::Display for GbxError {
             GbxError::AuthStale => f.write_str("gbx_auth_stale: no valid cached auth token"),
             GbxError::Refused(c, m) => write!(f, "refused ({c:?}): {m}"),
             GbxError::Other(m) => f.write_str(m),
-            GbxError::Late => f.write_str("slot_passed: the connection was ready only after the bundle's slot: not sent"),
+            GbxError::Late => f.write_str("slot_passed: no connection took the bundle before its slot was over: not sent"),
         }
     }
 }
@@ -384,6 +398,18 @@ impl GbxError {
     pub fn code(&self) -> &'static str { match self { GbxError::NotReleased => "not_released", GbxError::AuthStale => "auth_stale", GbxError::Refused(tonic::Code::ResourceExhausted, _) => "rate_limited", GbxError::Refused(tonic::Code::Unauthenticated | tonic::Code::PermissionDenied, _) => "unauthorised", GbxError::Refused(..) => "refused", GbxError::Late => "slot_passed", GbxError::Other(_) => "no_answer" } }
 }
 
+/// THE REQUEST OF ONE CALL AS A STREAM OF ONE MESSAGE WITH A GATE: the connection asks for the message when it is about to write it (the
+/// connection stands, the call's stream is open). THEN `go()` is asked: true = the message is handed over (state 1: it is on its way);
+/// false = the stream ends without a message (state 2): the endpoint gets a call with nothing in it, which is no bundle
+pub struct Gate<M> { msg: Option<M>, go: Box<dyn FnMut() -> bool + Send>, state: Arc<std::sync::atomic::AtomicU8> }
+pub const G_WAITING: u8 = 0; pub const G_HANDED: u8 = 1; pub const G_HELD_BACK: u8 = 2;
+impl<M: Unpin> tokio_stream::Stream for Gate<M> {
+    type Item = M;
+    fn poll_next(mut self: std::pin::Pin<&mut Self>, _: &mut std::task::Context<'_>) -> std::task::Poll<Option<M>> {
+        let Some(m) = self.msg.take() else { return std::task::Poll::Ready(None) };
+        if (self.go)() { self.state.store(G_HANDED, Relaxed); std::task::Poll::Ready(Some(m)) } else { self.state.store(G_HELD_BACK, Relaxed); std::task::Poll::Ready(None) }
+    }
+}
 #[derive(Default)]
 struct Tokens { access: Option<(String, i64)>, refresh: Option<(String, i64)> }
 #[derive(Default)]
@@ -448,22 +474,25 @@ impl Gbx {
     pub fn may_call(&self) -> bool { self.local || (RELEASED && !local_only()) }
 
     async fn unary<Req, Resp>(&self, path: &'static str, req: Req, bearer: Option<&str>, timeout: Duration) -> std::result::Result<Resp, GrpcStatus>
-    where Req: prost::Message + Send + Sync + 'static, Resp: prost::Message + Default + Send + Sync + 'static { self.unary_if(path, req, bearer, timeout, || true).await }
-    /// ... `go()` is asked when the connection is READY (a first connect or a reconnect can take seconds): false = the request is NOT sent
-    /// (code Cancelled, message "not sent")
-    async fn unary_if<Req, Resp>(&self, path: &'static str, req: Req, bearer: Option<&str>, timeout: Duration, go: impl FnOnce() -> bool) -> std::result::Result<Resp, GrpcStatus>
-    where Req: prost::Message + Send + Sync + 'static, Resp: prost::Message + Default + Send + Sync + 'static {
+    where Req: prost::Message + Send + Sync + Unpin + 'static, Resp: prost::Message + Default + Send + Sync + 'static {
+        self.unary_gated(path, Gate { msg: Some(req), go: Box::new(|| true), state: Arc::new(std::sync::atomic::AtomicU8::new(0)) }, bearer, timeout).await
+    }
+    /// One call whose request message passes a GATE AT THE MOMENT IT IS HANDED TO THE CONNECTION (`Gate`). (tonic's `ready()` says nothing
+    /// about a connection: its channel is "ready" as soon as its queue has room, and the request then WAITS in that queue until a
+    /// connection stands, which after a break can be seconds later. A check after `ready()` is therefore a check at call time.)
+    async fn unary_gated<Req, Resp>(&self, path: &'static str, gate: Gate<Req>, bearer: Option<&str>, timeout: Duration) -> std::result::Result<Resp, GrpcStatus>
+    where Req: prost::Message + Send + Sync + Unpin + 'static, Resp: prost::Message + Default + Send + Sync + 'static {
         if path != SEND_BUNDLE { crate::netcount::note(); }
         let st = |code: tonic::Code, m: String| GrpcStatus { code, msg: format!("{path}: {m}") };
         let mut grpc = tonic::client::Grpc::new(self.channel.clone());
         tokio::time::timeout(timeout, grpc.ready()).await.map_err(|_| st(tonic::Code::DeadlineExceeded, "not ready in time".into()))?.map_err(|e| st(tonic::Code::Unavailable, format!("not ready: {e}")))?;
-        if !go() { return Err(st(tonic::Code::Cancelled, NOT_SENT.into())); }
-        let mut r = tonic::Request::new(req);
+        let mut r = tonic::Request::new(gate);
         r.set_timeout(timeout);
         if let Some(b) = bearer { r.metadata_mut().insert("authorization", format!("Bearer {b}").parse().map_err(|_| st(tonic::Code::Internal, "token is not a header value".into()))?); }
         let codec: ProstCodec<Req, Resp> = ProstCodec::default();
-        // (the request's own timeout is the server's deadline; ours stands too, for a server that never answers)
-        let resp = tokio::time::timeout(timeout + Duration::from_millis(250), grpc.unary(r, http::uri::PathAndQuery::from_static(path), codec)).await
+        // (the request's own timeout is the server's deadline; ours stands too, for a server that never answers. A unary call IS a
+        // client stream of one message: tonic's own `unary` is this call with a ready-made stream)
+        let resp = tokio::time::timeout(timeout + Duration::from_millis(250), grpc.client_streaming(r, http::uri::PathAndQuery::from_static(path), codec)).await
             .map_err(|_| st(tonic::Code::DeadlineExceeded, "no answer in time".into()))?.map_err(|s| st(s.code(), format!("{:?} {}", s.code(), s.message())))?;
         Ok(resp.into_inner())
     }
@@ -552,16 +581,34 @@ impl Gbx {
     }
 
     /// SEND ONE BUNDLE with the cached token. Never from the sender's own thread: it is spawned on the runtime. -> the bundle's uuid.
-    /// `slot_now`: the newest slot we know. It is asked when the connection is ready, which after a broken connection can be seconds
-    /// later: A BUNDLE WHOSE SLOT HAS PASSED BY THEN IS NOT SENT (`GbxError::Late`). One call, never repeated
-    pub async fn send(&self, req: SendBundleRequest, slot_now: impl FnOnce() -> u64) -> std::result::Result<String, GbxError> {
+    /// `slot_now`: the newest slot we know. A BUNDLE IS NEVER WRITTEN AFTER ITS SLOT HAS PASSED (`GbxError::Late`), in two ways:
+    ///   * while the call WAITS for a connection (a first connect, or a reconnect after a break: seconds), the slot is looked at every
+    ///     5 ms; once it has passed the call is given up and dropped: a request still in the channel's queue is cancelled there;
+    ///   * at the moment the connection takes the message to write it, the slot is looked at once more (`Gate`): passed = no message.
+    /// A message that WAS handed over in its slot is then waited for as any call (its answer may come after the slot's end).
+    /// One call, never repeated
+    pub async fn send(&self, req: SendBundleRequest, slot_now: impl Fn() -> u64 + Send + Sync + 'static) -> std::result::Result<String, GbxError> {
         if !self.may_call() { return Err(GbxError::NotReleased); }
         let token = self.cached_token(unix_ms()).ok_or(GbxError::AuthStale)?;
         let target = req.bundle.as_ref().and_then(|b| b.slot);
         let t = std::time::Instant::now();
-        let mut went = false;
-        let r: std::result::Result<jito::SendBundleResponse, GrpcStatus> = self.unary_if(SEND_BUNDLE, req, Some(&token), Duration::from_secs(2), || { went = target.is_none_or(|s| slot_now() <= s); went }).await;
-        if !went && r.as_ref().is_err_and(|s| s.code == tonic::Code::Cancelled && s.msg.ends_with(NOT_SENT)) { self.stats.late.fetch_add(1, Relaxed); return Err(GbxError::Late); }
+        let slot_now = Arc::new(slot_now);
+        let in_time = { let s = slot_now.clone(); move || target.is_none_or(|x| s() <= x) };
+        let late = |me: &Gbx| { me.stats.late.fetch_add(1, Relaxed); Err(GbxError::Late) };
+        if !in_time() { return late(self); }
+        let state = Arc::new(std::sync::atomic::AtomicU8::new(G_WAITING));
+        let gate = Gate { msg: Some(req), go: Box::new(in_time.clone()), state: state.clone() };
+        let r: std::result::Result<jito::SendBundleResponse, GrpcStatus> = {
+            let call = self.unary_gated(SEND_BUNDLE, gate, Some(&token), Duration::from_secs(2));
+            tokio::pin!(call);
+            loop {
+                tokio::select! {
+                    r = &mut call => break r,
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => if state.load(Relaxed) == G_WAITING && !in_time() { return late(self); },
+                }
+            }
+        };
+        if state.load(Relaxed) != G_HANDED { return if state.load(Relaxed) == G_HELD_BACK { late(self) } else { self.stats.no_answer.fetch_add(1, Relaxed); Err(GbxError::Other(crate::rpc::scrub(&r.err().map_or_else(|| "the message was never handed to a connection".to_string(), |s| s.msg)))) }; }
         self.stats.sent.fetch_add(1, Relaxed);
         self.stats.send_us_sum.fetch_add(t.elapsed().as_micros() as u64, Relaxed);
         match r {

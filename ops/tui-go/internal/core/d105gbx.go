@@ -88,6 +88,20 @@ func (D *D52Acc) secD105Gbx() *D43Section {
 			d91F(C, "fees")/1e9, d91F(Lm, "gbx_run_fee_cap")/1e9, sep, int64(a0), int64(a1), sep, int64(d91F(S, "dropped")), sep, int64(d91F(C, "probes"))))
 		if O := mapOf(S["out"]); O != nil {
 			s.Lines = append(s.Lines, fmt.Sprintf("  out now and counted against the caps: %d copies holding %.6f ◎ of the fee cap%s%d window(s) that could still fill%s%d copies in the book (300 slots)", int64(d91F(O, "copies")), d91F(O, "fees")/1e9, sep, int64(d91F(O, "windows")), sep, int64(d91F(O, "book"))))
+			if F := mapOf(S["feed"]); F != nil {
+				rd, _ := F["chain_reads"].([]any)
+				r0, r1 := 0.0, 0.0
+				if len(rd) == 2 {
+					r0, _ = numOf(rd[0])
+					r1, _ = numOf(rd[1])
+				}
+				l := fmt.Sprintf("  the chain is asked for every copy before its fee is given back: %d waiting%sreads %d good, %d failed%sgaps of the executed feed %d", int64(d91F(O, "to_ask")), sep, int64(r0), int64(r1), sep, int64(d91F(F, "gaps")))
+				if r1 > 0 || d91F(F, "gaps") > 0 {
+					warn(l)
+				} else {
+					s.Lines = append(s.Lines, l)
+				}
+			}
 		}
 		if d91F(C, "failed") > 0 {
 			warn(fmt.Sprintf("  A GBX-PRICED TRANSACTION WAS SEEN FAILED ON CHAIN (%d): GBX is stopped for this run", int64(d91F(C, "failed"))))

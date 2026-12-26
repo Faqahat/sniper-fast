@@ -445,13 +445,17 @@ impl PsLive {
 
     // ---- A1 / A2 --------------------------------------------------------------------------------------------------------
     /// the watchdog's view of a signature: one of our tries, not resolved yet
-    pub fn unresolved43(&self, sig: &[u8; 64]) -> bool { self.atts.get(sig).is_some_and(|x| !x.1) }
+    /// (dip107: also a GBX copy that the sweep closed as dropped and that was never seen landed: a blind episode asks for it too)
+    pub fn unresolved43(&self, sig: &[u8; 64]) -> bool { self.atts.get(sig).is_some_and(|x| !x.1) || (!self.bh90.gbx.copies.is_empty() && self.gbx_unlanded(sig)) }
 
     /// an episode's start / end (dipmode's watchdog): the pause (live) and the blind clock
     pub fn stall43(&mut self, start: bool, now_ns: u64) {
         // dip47 re-arm fleet rule: fail open while the executed feed is blind
         self.sh.rf.blind.store(start, Ordering::Relaxed);
         self.sh.rg.blind.store(start, Ordering::Relaxed);
+        // dip107: the executed feed is blind / was blind: a GAP for GBX's book of copies: the chain is asked for every copy that is out,
+        // at the start and again at the end (nothing while the book is empty)
+        if !self.bh90.gbx.copies.is_empty() { self.gbx_gap(if start { "the watchdog: the executed feed is blind" } else { "the watchdog: the executed feed is back" }); }
         if start {
             self.d43.blind = Some(now_ns);
             if self.d43.stall_live { self.sh.g43.pause_stall.store(true, Ordering::SeqCst); }
