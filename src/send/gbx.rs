@@ -24,7 +24,7 @@ use crate::tx::Pk;
 use anyhow::{bail, Context, Result};
 use ed25519_dalek::{Signer, SigningKey};
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tonic::codec::ProstCodec;
@@ -203,6 +203,24 @@ impl Caps {
         c.save(path)?;
         Ok(c)
     }
+}
+
+/// THE CAPS FILE'S WRITER: a thread of its own (as SELLER's caps: the engine's main loop never waits for a disk). The newest counts sent to
+/// it win; whoever sent an answer channel with its counts gets `true` after a write that took them in, `false` after one that failed; a
+/// failed write is also told in `bad` (the flag, the error's text). The thread ends when the sender is dropped
+pub struct CapsWriter { pub tx: crossbeam_channel::Sender<(Caps, Option<crossbeam_channel::Sender<bool>>)>, pub bad: Arc<(AtomicBool, Mutex<Option<String>>)> }
+pub fn caps_writer(path: String) -> std::io::Result<CapsWriter> {
+    let (tx, rx) = crossbeam_channel::unbounded::<(Caps, Option<crossbeam_channel::Sender<bool>>)>();
+    let bad: Arc<(AtomicBool, Mutex<Option<String>>)> = Default::default();
+    let b = bad.clone();
+    std::thread::Builder::new().name("gbx-caps".into()).spawn(move || while let Ok((mut c, a)) = rx.recv() {
+        let mut acks: Vec<crossbeam_channel::Sender<bool>> = a.into_iter().collect();
+        while let Ok((n, a)) = rx.try_recv() { c = n; acks.extend(a); }
+        let r = c.save(&path);
+        if let Err(e) = &r { *b.1.lock().unwrap_or_else(|e| e.into_inner()) = Some(e.clone()); b.0.store(true, Relaxed); }
+        for a in acks { let _ = a.send(r.is_ok()); }
+    })?;
+    Ok(CapsWriter { tx, bad })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the connected list

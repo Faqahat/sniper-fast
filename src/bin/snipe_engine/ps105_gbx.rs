@@ -7,7 +7,8 @@
 //   * live comes from a running log only: a "live" (or "probe") at the run's FIRST read, or after "off", is HELD at log (write log, then live);
 //   * live is refused aloud without ALL of "gbx_fee", "gbx_run_fee_cap", "gbx_max_fills" written in the control file (no defaults for money);
 //   * the run's counts (fills through GBX, the priority fees they paid, bundles sent, failures, probes) are in <journal>.gbxcaps and a restart
-//     of the engine goes on with them; a file that cannot be read or written = no live;
+//     of the engine goes on with them; a file that cannot be read or written = no live (written by a thread of its own, as SELLER's: the
+//     main loop never waits for a disk; the counts that decide are the ones in memory);
 //   * a reached cap = back to log, held, with a record, a line and an alert;
 //   * A GBX-PRICED TRANSACTION SEEN FAILED ON CHAIN (it landed outside its bundle and paid its dear fee) = back to log at once, an alert, and NO
 //     live for the rest of the run (it is in the caps file);
@@ -382,6 +383,9 @@ pub struct Gbx105 {
     pub dropped: u64, pub answers: (u64, u64),
     /// a GBX fill's part of its record, by signature
     fills: FxHashMap<[u8; 64], serde_json::Value>,
+    /// THE CAPS FILE'S WRITER (its own thread, as SELLER's: the main loop never waits for a disk): the newest counts go to it; a write that
+    /// failed is told here (flag + text). None: no thread (the tests): the file is written in place
+    wr: Option<gbx::CapsWriter>,
     pub probe: Probe,
 }
 
@@ -414,12 +418,32 @@ impl PsLive {
         self.rec(serde_json::json!({"ev": "gbx_caps", "path": p, "start": c.starts, "fills": c.fills, "fees": c.fees, "sent": c.sent, "failed": c.failed, "probes": c.probes, "t": arbx::feeds::clock::now_ns()}));
         self.line(format!("  {NAME} caps of this run (engine start {}): {} fills, {:.6} SOL of priority fees, {} bundles sent, {} probes{} | {p}", c.starts, c.fills, c.fees as f64 / 1e9, c.sent, c.probes,
             if c.failed > 0 { format!(", {} GBX-PRICED TRANSACTION(S) SEEN FAILED: no live in this run", c.failed) } else { String::new() }));
+        // the file's writer: its own thread (the newest counts win; who asked for an answer gets one after the write)
+        #[cfg(not(test))]
+        if self.bh90.gbx.wr.is_none() { self.bh90.gbx.wr = gbx::caps_writer(p.clone()).ok(); }
         (self.bh90.gbx.caps, self.bh90.gbx.caps_path) = (Some(c), Some(p));
         Ok(())
     }
-    fn gbx_caps_save(&mut self) -> bool {
-        let (Some(c), Some(p)) = (self.bh90.gbx.caps.as_ref(), self.bh90.gbx.caps_path.as_ref()) else { return false };
-        match c.save(p) { Ok(()) => true, Err(e) => { let p = p.clone(); self.line(format!("  {NAME} caps file NOT written ({e}): {p}")); false } }
+    /// the counts go to the file: handed to the writer's thread (`wait`: and its answer is waited for, at most 2 s: before a probe's bundles
+    /// leave, their count must be in the file). Without the thread the file is written in place. false: it was not written
+    fn gbx_caps_write(&mut self, wait: bool) -> bool {
+        let (Some(c), Some(p)) = (self.bh90.gbx.caps.clone(), self.bh90.gbx.caps_path.clone()) else { return false };
+        let ok = match &self.bh90.gbx.wr {
+            Some(w) if wait => { let (a, b) = crossbeam_channel::bounded(1); w.tx.send((c, Some(a))).is_ok() && b.recv_timeout(Duration::from_secs(2)).unwrap_or(false) }
+            Some(w) => w.tx.send((c, None)).is_ok(),
+            None => c.save(&p).is_ok(),
+        };
+        if !ok { self.line(format!("  {NAME} caps file NOT written: {p}")); }
+        ok
+    }
+    fn gbx_caps_save(&mut self) -> bool { self.gbx_caps_write(false) }
+    /// a write the writer's thread could not make (told at the next pass): said, and a live goes back to log, held
+    fn gbx_caps_bad(&mut self) {
+        let Some(bad) = self.bh90.gbx.wr.as_ref().map(|w| w.bad.clone()) else { return };
+        if !bad.0.swap(false, Ordering::AcqRel) { return; }
+        let e = bad.1.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap_or_default();
+        self.line(format!("  {NAME} caps file NOT written ({e})"));
+        if self.bh90.gbx.eff == Mode::Live { self.gbx_back("caps_file", format!("the run's counts could not be written: {e}"), false); }
     }
     /// what is still free under the run's caps, for the sender
     fn gbx_room(&self) {
@@ -639,7 +663,8 @@ impl PsLive {
             }
         };
         if let Some(c) = self.bh90.gbx.caps.as_mut() { c.probes += k.probe_n as u64; }
-        if !self.gbx_caps_save() { self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true; return; }
+        // (the probes' count is in the file BEFORE a bundle leaves: this one write is waited for)
+        if !self.gbx_caps_write(true) { self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true; return; }
         let p = &mut self.bh90.gbx.probe;
         (p.on, p.sigs, p.n, p.ok, p.at, p.runs) = (true, txs.iter().map(|t| (t.1, 0)).collect(), k.probe_n, 0, Some(Instant::now()), p.runs + 1);
         let (watch, reader) = (p.watch.unwrap_or(PROBE_WATCH), p.reader.clone());
@@ -727,6 +752,7 @@ impl PsLive {
     pub(super) fn gbx_tick(&mut self) {
         self.gbx_ctl_check(false);
         if !self.bh90.gbx.used { return; }
+        self.gbx_caps_bad();
         while let Ok(j) = self.sh.f47.gbx.ev_rx.try_recv() {
             let ok = j["ok"] == true;
             if j["ev"] == "gbx_leaders" {

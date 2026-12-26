@@ -259,6 +259,20 @@ fn dip107_the_caps_file_and_the_probe() {
     std::fs::write(&p, "fills 0\n").unwrap();
     assert!(Caps::start(&p).is_err());
     assert!(Caps::start(&dir.join("no/such/dir/x.gbxcaps").display().to_string()).is_err());
+    // THE FILE'S WRITER (its own thread): of counts sent in a row the newest is in the file; a write that is waited for says so; a path
+    // that cannot be written is told (flag, text) and answers false
+    let p2 = dir.join("w.gbxcaps").display().to_string();
+    let w = caps_writer(p2.clone()).unwrap();
+    for f in 1..=50u64 { w.tx.send((Caps { fills: f, ..Default::default() }, None)).unwrap(); }
+    let (a, b) = crossbeam_channel::bounded(1);
+    w.tx.send((Caps { fills: 51, fees: 7, ..Default::default() }, Some(a))).unwrap();
+    assert_eq!(b.recv_timeout(Duration::from_secs(3)), Ok(true));
+    assert_eq!((Caps::parse(&std::fs::read_to_string(&p2).unwrap()).unwrap(), w.bad.0.load(Relaxed)), (Caps { fills: 51, fees: 7, ..Default::default() }, false));
+    let w2 = caps_writer(dir.join("no/such/dir/x.gbxcaps").display().to_string()).unwrap();
+    let (a, b) = crossbeam_channel::bounded(1);
+    w2.tx.send((Caps::default(), Some(a))).unwrap();
+    assert_eq!(b.recv_timeout(Duration::from_secs(3)), Ok(false));
+    assert!(w2.bad.0.load(Relaxed) && w2.bad.1.lock().unwrap().as_ref().is_some_and(|e| e.contains("x.gbxcaps")));
     let _ = std::fs::remove_dir_all(&dir);
     // THE PROBE: two compute-budget instructions and the guard, nothing else; each probe its own bytes; the smallest fee GBX takes
     let v = probe_ixs(guard(), 0);
