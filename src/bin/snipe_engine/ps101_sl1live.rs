@@ -30,8 +30,16 @@
 //          (the limit, the room under the loss cap) takes the spend its tries are signed with
 // A PAUSE  (the run's stop, the pause window, the breaker): no new window and no further coin-slot for an open one
 // THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached, or no room for a further
-//          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held. They are kept in
+//          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held (dip108: "sl1_loss_cap" takes up to
+//          1.00, for a size of 0.49; its default stays 0.50). They are kept in
 //          <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+// A SLOT LONGER (dip108) "sl1_deadline_slots": 1 (0, the default: as above): the tries for slot s are good for s + 1 too (the guard's last valid slot); when and how many
+//          leave, the limit, B and what stops them stay s's own. Checked on chain in s + 1: his balance as it is THEN, the limit from the end of s-2. The window stays
+//          open for that slot (T2 / RA / BOTH end it as ever; BOTH waits for a try that is out to the end of s + 1). NOT where RA looks at the coin in s + 1 (a dump
+//          of s-2: known at the pick): RA waits for a coin whose tries can still land, so those tries stay s's alone. The fill of one of two neighbouring slots' tries
+//          makes the other fail (our token account exists)
+// THE GROUP (dip108) "sl1_group_log": "log" ("off", the default): records only: who bought right behind the coin's create (BUNDLEBAIT's launch run; it must be log or live)
+//          and, while we hold, the first sale of one of them or of the launcher, with our open result at that moment: sl1_group, sl1_group_sale
 // RECORDS  presend_live_arm (kind "sl1"), sl1_slot (each coin-slot given to the sender), sl1_skip, presend_attempt / _fill / _exit / _realized of kind
 //          "sl1", sl1_budget, sl1_live_status each minute; run_end dip100_seller.live
 // =====================================================================================================================
@@ -57,26 +65,35 @@ pub struct LKeys { pub start_ms: u64, /// 0: a slot / the tries
     pub cu_price: u64, /// a coin-slot in which RA looks at the coin: false = no try
     pub ra_try: bool, /// true: sold as soon as RA waits for the coin
     pub yield_ra: bool, /// true: RA / BOTH do not wait for a SELLER window's tries that are still out
-    pub free: bool }
-impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false } } }
+    pub free: bool, /// dip108: a coin-slot's tries are good for this many slots more
+    pub dl: u64, /// dip108: the launch run's first sale while we hold is recorded
+    pub grp: bool }
+impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false, dl: 0, grp: false } } }
 /// NO DEFAULTS FOR MONEY: "live" is refused until the control file itself says a buy's size and both caps (a value that was refused is not said)
 pub const MONEY: [&str; 3] = ["sl1_size", "sl1_loss_cap", "sl1_fee_cap"];
 pub const LKEYS: [&str; 11] = ["sl1_start_ms", "sl1_gap_ms", "sl1_quiet", "sl1_cap", "sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_cu_price", "sl1_ra_look", "sl1_yield", "sl1_inflight"];
+/// dip108: these stand in the state and the records only while they are not at their default (without them every record is dip106's)
+pub const LKEYS2: [&str; 2] = ["sl1_deadline_slots", "sl1_group_log"];
 impl LKeys {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         LKEYS.into_iter().zip([self.start_ms.into(), self.gap_ms.into(), self.quiet.into(), self.cap.into(), self.fills.into(), (self.fees as f64 / 1e9).into(), (self.loss as f64 / 1e9).into(), self.cu_price.into(),
-            if self.ra_try { "try" } else { "skip" }.into(), if self.yield_ra { "ra" } else { "own" }.into(), if self.free { "free" } else { "wait" }.into()]).collect()
+            if self.ra_try { "try" } else { "skip" }.into(), if self.yield_ra { "ra" } else { "own" }.into(), if self.free { "free" } else { "wait" }.into()])
+            .chain(self.state2().into_iter().zip(LKeys::default().state2()).filter(|(a, d)| a != d).map(|x| x.0)).collect()
     }
+    /// dip108: the new keys, at their default too
+    pub fn state2(&self) -> [(&'static str, serde_json::Value); 2] { [(LKEYS2[0], self.dl.into()), (LKEYS2[1], if self.grp { "log" } else { "off" }.into())] }
     /// one key (Err: refused, unchanged)
     pub fn set(&mut self, key: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
         let i = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}"));
         let f = |lo: f64, hi: f64| x.as_f64().filter(|v| *v >= lo && *v <= hi).map(|v| (v * 1e9).round() as u64).ok_or_else(|| format!("a number {lo}..{hi}"));
         match key {
             "sl1_start_ms" => self.start_ms = i(0, 400)?, "sl1_gap_ms" => self.gap_ms = i(0, 200)?, "sl1_quiet" => self.quiet = i(1, 25)?, "sl1_cap" => self.cap = i(1, 60)?,
-            "sl1_max_fills" => self.fills = i(1, 60)?, "sl1_fee_cap" => self.fees = f(0.001, 0.30)?, "sl1_loss_cap" => self.loss = f(0.001, 0.50)?, "sl1_cu_price" => self.cu_price = i(0, 500_000)?,
+            "sl1_max_fills" => self.fills = i(1, 60)?, "sl1_fee_cap" => self.fees = f(0.001, 0.30)?, "sl1_loss_cap" => self.loss = f(0.001, 1.00)?, "sl1_cu_price" => self.cu_price = i(0, 500_000)?,
             "sl1_ra_look" => self.ra_try = match x.as_str() { Some("skip") => false, Some("try") => true, _ => return Err("skip | try".into()) },
             "sl1_yield" => self.yield_ra = match x.as_str() { Some("own") => false, Some("ra") => true, _ => return Err("own | ra".into()) },
             "sl1_inflight" => self.free = match x.as_str() { Some("wait") => false, Some("free") => true, _ => return Err("wait | free".into()) },
+            "sl1_deadline_slots" => self.dl = i(0, 1)?,
+            "sl1_group_log" => self.grp = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
             _ => return Err("unknown sl1 key".into()),
         }
         Ok(())
@@ -91,6 +108,8 @@ pub struct Wn { pub shots: Shots, pub g: ps43_guard::G43, /// the last slot a tr
 /// main loop <-> sender (in Sh47; one relaxed load per window per pass while SELLER has had no window)
 #[derive(Default)]
 pub struct ShS { wins: RwLock<FxHashMap<u64, Arc<Wn>>>, n: AtomicUsize, pub cu_price: AtomicU64, pub sent: AtomicU64, pub dry: AtomicU64, pub skips: Mutex<BTreeMap<&'static str, u64>> }
+/// 0.5 % of a pump coin's supply (10^15 units)
+const GRP_BIG: u64 = 5_000_000_000_000;
 /// ended windows kept closed (a window the sender still holds in its hands must be found here, and closed)
 const KEEP: usize = 64;
 impl ShS {
@@ -122,20 +141,20 @@ pub fn guard(program: Pk, allowlist: Option<Pk>) -> ps43_guard::G43 {
 /// THE HOLDER CHECK IS IN THE BUILT INSTRUCTIONS: the guard's place holds exactly our guard with this slot, his token account and B
 pub fn has_check(ixs: &[build::Ix], roles: &pl::Roles, g: &ps43_guard::G43, user: Pk, s: &Shot) -> bool {
     if s.b == 0 || s.acct == [0u8; 32] { return false; }
-    let want = g.ix(user, s.slot, &ps43_guard::HSet::default(), 0, Some((s.acct, s.b)));
+    let want = g.ix(user, s.end(), &ps43_guard::HSet::default(), 0, Some((s.acct, s.b)));
     let m = |v: &[build::Meta]| v.iter().map(|a| (a.key, a.signer, a.writable)).collect::<Vec<_>>();
     roles.guard.and_then(|i| ixs.get(i as usize)).is_some_and(|x| x.program == want.program && x.data == want.data && m(&x.accounts) == m(&want.accounts) && x.accounts.iter().any(|a| a.key == s.acct))
         && roles.buy.is_some_and(|b| roles.guard.is_some_and(|g| g < b))
 }
 
-/// THE TRY'S INSTRUCTIONS: the guard (last valid slot = the coin-slot's, his token account holds at most B), the token account, the buy with the fixed
+/// THE TRY'S INSTRUCTIONS: the guard (last valid slot = the coin-slot's, or the next with "sl1_deadline_slots"; his token account holds at most B), the token account, the buy with the fixed
 /// smallest amount of tokens, the lane's tip; with a send plan its CU limit and tip. `cu`: (limit, price, the lane's tip)
 #[allow(clippy::too_many_arguments)]
 fn try_tx(user: Pk, enc: GuardEnc, w: &SWin, g: &ps43_guard::G43, s: &Shot, bh: [u8; 32], cu: (u32, u64, Option<(Pk, u64)>), p94: Option<&mut ps94_sp1::Tp>, tip96: Option<(Pk, u64)>, floors: u8) -> ps43_guard::GTry {
     let (no96, memo96) = (std::cell::Cell::new(""), ps96_tip::Memo::default());
     let now = arbx::fast::mono_ns();
     ps96_tip::build(p94, usize::MAX, tip96, floors, &no96, |g| build::compile_v0(user, &g.ixs, bh, &[], &[]).is_ok_and(|m| m.bytes.len() + 65 <= 1232), |cap, tip96|
-        ps43_guard::try_ixs_k79(Some(g), w.id, true, false, &ps43_guard::HSet::default(), now, user, s.slot, bh, Some((s.acct, s.b)), cap, None, &[], &[], |d| guard_ix_enc(enc, d), |gix| {
+        ps43_guard::try_ixs_k79(Some(g), w.id, true, false, &ps43_guard::HSet::default(), now, user, s.end(), bh, Some((s.acct, s.b)), cap, None, &[], &[], |d| guard_ix_enc(enc, d), |gix| {
             let (mut ixs, roles) = ps96_tip::body(&memo96, tip96.is_some(), gix, |gix| {
                 let (mut ixs, roles) = att_ixs_fee(user, w, s.min_out, cu.0, cu.1, gix, cu.2);
                 speed16::add_ll(&mut ixs, speed16::loaded_limit());
@@ -168,7 +187,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     if slot > s.slot { skip("sl1_slot_over"); return false; }
     // the window ended, his sale was seen: asked again right here (it left the sender's list a moment ago). FIRST the mark, then the question: a main
     // loop that closes the window and then reads the mark misses no try that can still land (`sl1_hi`)
-    j.x.out.fetch_max(s.slot, Ordering::SeqCst);
+    j.x.out.fetch_max(s.end(), Ordering::SeqCst);
     if let Some(why) = j.x.shots.alive(s.slot) { skip(why); return false; }
     // the run's own gate, as every arm's try: the stop, a position open anywhere, the fee budget, the breaker, the feed, the balance
     if let Some(why) = send_gate(sh, sc.cfg.one_position, w.spend) { skip(why); return false; }
@@ -222,7 +241,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let t_send = now_ns();
     let t1 = arbx::fast::mono_ns();
     let x46 = psprobe46::X46 { probe: None, ab: 0, spend: w.spend, fr: w.fr, sv: w.vsol, st: w.vtok, min: s.min_out };
-    let mut a = Att { sp: None, w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline: s.slot, lim: s.lim, min_out: s.min_out, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
+    let mut a = Att { sp: None, w: w.id, n: w.n, mint: w.mint, sig, tag, path: r.path.name.clone(), client: client.clone(), slot, deadline: s.end(), lim: s.lim, min_out: s.min_out, p_sign: w.vsol as f64 / w.vtok.max(1) as f64,
         sign_pos: w.pos, t_send, roles, tip: tip.map_or(0, |t| t.1) + p94.as_ref().map_or(0, |t| t.t.x.tip), wst: "dry", ob6: 0.0, grd: Grd::default(), fa: None, bd: None, x46, rf: None, rg: None, rv7: None };
     if let Some(t) = &p94 { let _ = sh.f47.sp1.tx.send(t.t); }
     // a failed try's fee on its own CU values (the main loop's fallback when the feed gave none)
@@ -235,7 +254,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     } else { own.dry.fetch_add(1, Ordering::Relaxed); }
     let t2 = arbx::fast::mono_ns();
     let mut rec = serde_json::json!({"ev": "presend_attempt", "w": a.w, "n": a.n, "mint": b58(&a.mint), "sig": bs58::encode(&a.sig).into_string(), "tag": seq, "path": a.path, "client": a.client,
-        "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": s.slot, "en_slot": w.en_slot, "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": s.lim, "min_out": s.min_out, "spend": w.spend,
+        "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": s.end(), "en_slot": w.en_slot, "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": s.lim, "min_out": s.min_out, "spend": w.spend,
         "tip": a.tip, "cu": cu_limit, "cu_price": cu_price, "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t0) as f64 / 1e3,
         "write_us": (t2 - t1) as f64 / 1e3, "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len(), "kind": "sl1",
         "sl1": {"for": s.slot, "try": s.sent, "of": s.n, "acct": b58(&s.acct), "b": s.b, "late_ms": t0.saturating_sub(s.t0 + (s.sent.max(1) - 1) as u64 * s.gap) as f64 / 1e6}});
@@ -251,6 +270,9 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
 struct Cv { v: u64, t: u64, fr: f64, pos: (u64, u32, i32) }
 /// the open window: the coin, and who is watched for which slot (the last four)
 struct Wm { id: u64, mint: Pk, sh: Arc<Wn>, who: VecDeque<(u64, Pk, Pk, u64)> }
+/// dip108, a position's launch run: its coin, the wallets that bought right behind the create, the launcher's own; whether a member's sale was recorded, and
+/// one of 0.5 % of the supply or more
+struct Grp { w: u64, mint: Pk, land: u64, run: Vec<Pk>, own: [Pk; 3], any: bool, big: bool }
 #[derive(Clone, Debug, Default)]
 pub struct Cnt { pub picks: u64, pub slots: u64, pub skips: BTreeMap<&'static str, u64>, pub sales: u64, pub yields: u64, pub cap_errs: u64 }
 #[derive(Default)]
@@ -263,7 +285,8 @@ pub struct Lv {
     q: BTreeMap<u64, (Pk, Quiet)>, /// a coin BOTH asked for while we hold it
     wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, /// MONEY's keys the control file does not say
     pub unset: Vec<&'static str>, /// windows whose fill a read found: the caps have it, the feed's copy of it is not a second one
-    read: VecDeque<u64>,
+    read: VecDeque<u64>, /// dip108: the last window's named holders (slot, he, his account, B); position -> its coin's launch run
+    who: VecDeque<(u64, Pk, Pk, u64)>, grp: BTreeMap<u64, Grp>,
 }
 
 impl PsLive {
@@ -335,8 +358,8 @@ impl PsLive {
     }
     pub(super) fn sl1_lv_meaning(&self) -> String {
         let (k, l, x) = (&self.sl1.k.b, &self.sl1.k.l, &self.x90.arms[SL1]);
-        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, l.quiet, l.cap, l.fills, l.fees as f64 / 1e9, l.loss as f64 / 1e9)
+        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot{}; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, if l.dl > 0 { ", good for the next slot too" } else { "" }, l.quiet, l.cap, l.fills, l.fees as f64 / 1e9, l.loss as f64 / 1e9)
     }
 
     // ---- the caps ----
@@ -440,16 +463,19 @@ impl PsLive {
         if p.v >= START_MAX { return no("near_end"); }
         let vt = (c.v as f64 * c.t as f64 / p.v) as u64;
         let Some((min_out, lim, lim_v)) = pl::limit_min_out(p.v as u64, vt, spend, c.fr, k.drop) else { return no("untradeable") };
-        let shot = Shot { slot: p.slot, min_out, acct: p.acct, b, lim, t0, gap, n: k.tries, sent: 0, stop: None };
-        let j = serde_json::json!({"slot": p.slot, "holder": b58(&p.holder), "acct": b58(&p.acct), "real": p.bal, "b": b, "ev": [p.ev.0, p.ev.1], "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k.tries, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
+        // dip108: a slot longer, but never into a slot where RA looks at the coin (it would find our tries in its way: "inflight")
+        let dl = if l.ra_try || !self.sl1_lv_ra(&p.mint, p.slot + l.dl) { l.dl } else { 0 };
+        let shot = Shot { slot: p.slot, min_out, acct: p.acct, b, lim, t0, gap, n: k.tries, sent: 0, stop: None, dl };
+        let mut j = serde_json::json!({"slot": p.slot, "holder": b58(&p.holder), "acct": b58(&p.acct), "real": p.bal, "b": b, "ev": [p.ev.0, p.ev.1], "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k.tries, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
             "ms_left": t0 as f64 / 1e6 - arbx::fast::mono_ns() as f64 / 1e6});
+        if l.dl > 0 { j["dl"] = dl.into(); }
         // ---- the window is there: one more coin-slot; else it opens
         let id = if let Some(w) = self.sl1.lv.win.as_mut() {
             if !w.sh.shots.put(shot) { return no("window_over"); }
             w.who.push_back((p.slot, p.holder, p.acct, b));
             while w.who.len() > 4 { w.who.pop_front(); }
             let id = w.id;
-            self.x90_extend(SL1, id, p.slot);
+            self.x90_extend(SL1, id, shot.end());
             id
         } else {
             let launch = self.x90_gate(SL1, &p.mint, cs, c.v, true, launch_of, reactive_open).map_err(|e| (e.0, e.2))?;
@@ -460,7 +486,7 @@ impl PsLive {
             self.sh.f47.sl1.put(id, w.clone());
             self.sl1.lv.win = Some(Wm { id, mint: p.mint, sh: w, who: VecDeque::from([(p.slot, p.holder, p.acct, b)]) });
             let cw = self.sl1.lv.n.slots;
-            if self.x90_arm_live(SL1, p.mint, launch, cw, p.holder, p.slot - 2, p.slot, (c.v, c.t, c.fr, c.pos), None, j.clone(), serde_json::json!({"seller": j.clone()})) != Some(id) { self.sh.f47.sl1.close(id); self.sl1.lv.win = None; return no("not_armed"); }
+            if self.x90_arm_live(SL1, p.mint, launch, cw, p.holder, p.slot - 2, shot.end(), (c.v, c.t, c.fr, c.pos), None, j.clone(), serde_json::json!({"seller": j.clone()})) != Some(id) { self.sh.f47.sl1.close(id); self.sl1.lv.win = None; return no("not_armed"); }
             self.bl_send_refresh(&p.mint, None);
             id
         };
@@ -470,7 +496,7 @@ impl PsLive {
         self.sl1.lv.n.slots += 1;
         Ok(())
     }
-    /// disarm(): the last slot a try of this window can still land in: its tries carry their own coin-slot as the last valid one, so RA / BOTH do not wait
+    /// disarm(): the last slot a try of this window can still land in: its tries carry their own last valid slot (`Shot::end`), so RA / BOTH do not wait
     /// for more than what really is out (None: not a SELLER window; Some(0): no try went out)
     pub(super) fn sl1_hi(&self, id: u64) -> Option<u64> {
         if !self.sl1.lv.run { return None; }
@@ -481,9 +507,11 @@ impl PsLive {
     /// "sl1_inflight": "free": a SELLER window that ends keeps nobody waiting for its tries (as T2 / RA taking a state arm's coin over: the second fill of a
     /// coin fails on chain, our token account exists). "wait" (the default): the engine's rule for every ended window
     pub(super) fn sl1_free(&self, id: u64) -> bool { self.sl1.lv.run && self.sl1.k.l.free && self.sh.f47.sl1.get(id).is_some() }
+    /// dip108, disarm(): how many slots later than its own a try of this window can land (0: every other window, and without "sl1_deadline_slots")
+    pub(super) fn sl1_dl(&self, id: u64) -> u64 { if !self.sl1.lv.run { return 0; } self.sh.f47.sl1.get(id).map_or(0, |w| w.shots.dl()) }
     /// SELLER's window ended (disarm)
     pub(super) fn sl1_live_ended(&mut self, mint: &Pk, id: u64, _why: &'static str) {
-        if let Some(w) = self.sl1.lv.win.take_if(|w| w.id == id) { let d = w.sh.shots.last().map_or(0, |s| s.slot); self.sl1.lv.last = Some((*mint, d)); }
+        if let Some(w) = self.sl1.lv.win.take_if(|w| w.id == id) { let d = w.sh.shots.last().map_or(0, |s| s.end()); self.sl1.lv.last = Some((*mint, d)); self.sl1.lv.who = w.who; }
     }
     /// ONE EXECUTED TX, the very END of on_exec: the curves, his sale, the buys behind our position, the exits, the picks
     pub(super) fn sl1_lv_exec(&mut self, slot: u64, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) {
@@ -492,6 +520,8 @@ impl PsLive {
             l.cur.insert(e.mint, Cv { v: e.vsol, t: e.vtok, fr: arbx::presend::fee_rate(e.fbps, e.cbps), pos: (slot, x.index as u32, i as i32) });
             if e.user == self.user { continue; }
             if e.buy { for q in l.q.values_mut().filter(|q| q.0 == e.mint) { q.1.buy(slot); } continue; }
+            if !l.grp.is_empty() { self.sl1_grp_sale(slot, x.index as u64, e); }
+            let l = &mut self.sl1.lv;
             // HIS SALE: his account is at or under B now (or we do not know it any more): nothing more for this slot and the next
             if let Some(w) = l.win.as_ref().filter(|w| w.mint == e.mint) {
                 let mut n = 0;
@@ -525,9 +555,11 @@ impl PsLive {
         let new: Vec<(u64, Pk, u64)> = self.pos.values().filter(|p| p.exit.is_none() && !self.sl1.lv.q.contains_key(&p.pid) && self.x90_arm_of(p.w) == Some(SL1)).map(|p| (p.pid, p.mint, p.land.0)).collect();
         for (pid, m, land) in new {
             self.sl1.lv.q.insert(pid, (m, Quiet::new(land, q, c)));
+            if self.sl1.k.l.grp { self.sl1_grp_open(pid, m, land); }
         }
         let pos = &self.pos;
         self.sl1.lv.q.retain(|pid, x| pos.get(&x.0).is_some_and(|p| p.pid == *pid && p.exit.is_none()));
+        if !self.sl1.lv.grp.is_empty() { let l = &mut self.sl1.lv; l.grp.retain(|pid, _| l.q.contains_key(pid)); }
         let next = slot > self.sl1.lv.clock;
         self.sl1.lv.clock = self.sl1.lv.clock.max(slot);
         let y = self.sl1.k.l.yield_ra;
@@ -539,6 +571,35 @@ impl PsLive {
         }).collect();
         self.sl1.lv.wanted = None;
         for (m, why) in due { if why == "sl1-yield" { self.sl1.lv.n.yields += 1; } self.exit(&m, why, slot, f64::NAN, now_ns()); }
+    }
+    // ---- dip108 "sl1_group_log": "log": records only, nothing reads them ----
+    /// a position of ours began: who bought in the launch run right behind its coin's create (BUNDLEBAIT's own book of it), without the holder we waited for
+    fn sl1_grp_open(&mut self, pid: u64, mint: Pk, land: u64) {
+        let w = self.pos.get(&mint).map_or(0, |p| p.w);
+        let named: Vec<Pk> = self.sl1.lv.who.iter().filter(|x| x.0 <= land).map(|x| x.1).next_back().into_iter().collect();
+        let st = self.bb89.core.m.get(&mint);
+        let mut run: Vec<Pk> = Vec::new();
+        if let Some(st) = st {
+            let pay: Vec<Pk> = st.run().iter().map(|r| r.0).collect();
+            for k in st.cs.iter().filter(|e| e.buy && pay.contains(&e.payer)).flat_map(|e| [e.payer, e.user]) { if !named.contains(&k) && !run.contains(&k) && !st.is_own(&k) { run.push(k); } }
+        }
+        let own = st.map(|s| s.own.map(|k| if named.contains(&k) { [0; 32] } else { k }));
+        let r = serde_json::json!({"ev": "sl1_group", "w": w, "pid": pid, "mint": b58(&mint), "land": land, "known": st.is_some(), "whole": st.is_some_and(|s| !s.ovf), "bundlebait": self.bb89.on(), "created": st.map(|s| s.cslot), "launcher": st.map(|s| b58(&s.own[1])),
+            "named": named.iter().map(b58).collect::<Vec<_>>(), "run": run.iter().map(b58).collect::<Vec<_>>(), "t": now_ns()});
+        self.rec(r);
+        if let Some(own) = own { self.sl1.lv.grp.insert(pid, Grp { w, mint, land, run, own, any: false, big: false }); }
+    }
+    /// a sale of a coin we hold: the first one of a member, and the first of 0.5 % of the supply or more: its place and what our tokens were worth right behind it
+    fn sl1_grp_sale(&mut self, slot: u64, idx: u64, e: &arbx::dip::TradeEvent) {
+        let big = e.tok >= GRP_BIG;
+        let Some((pid, g)) = self.sl1.lv.grp.iter_mut().find(|(_, g)| g.mint == e.mint && (g.run.contains(&e.user) || g.own.contains(&e.user)) && (!g.any || (big && !g.big))) else { return };
+        let Some(p) = self.pos.get(&e.mint).filter(|p| p.pid == *pid && p.exit.is_none()) else { return };
+        let first = !std::mem::replace(&mut g.any, true); g.big |= big;
+        // sold in full right behind it, after pump's fee, against what the buy took (without its tip, fees and the account's rent)
+        let out = (p.tokens as u128 * e.vsol as u128 / (e.vtok as u128 + p.tokens as u128).max(1)) as f64 * (1.0 - arbx::presend::fee_rate(e.fbps, e.cbps));
+        let r = serde_json::json!({"ev": "sl1_group_sale", "w": g.w, "pid": pid, "mint": b58(&e.mint), "slot": slot, "idx": idx, "land": g.land, "held": slot.saturating_sub(g.land), "first": first, "user": b58(&e.user), "launcher": g.own.contains(&e.user),
+            "sol": e.sol, "tok": e.tok, "pct": e.tok as f64 / 1e13, "vsol": e.vsol, "vtok": e.vtok, "tokens": p.tokens, "spend": p.spend, "open": (out - p.spend as f64) / 1e9, "t": now_ns()});
+        self.rec(r);
     }
     pub(super) fn sl1_lv_json(&self) -> serde_json::Value {
         let (l, s, o) = (&self.sl1.lv, &self.sh.f47.sl1, Ordering::Relaxed);

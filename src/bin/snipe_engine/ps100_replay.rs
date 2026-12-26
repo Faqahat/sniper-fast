@@ -9,6 +9,7 @@
 // comparison with the daily tool on, (3) memory and time of the arm inside the engine.
 // dip102: --sl1-replay-live = SELLER's sending part too, in a DRY run (the real sender thread builds and signs, nothing is sent; ps101_sim.rs works out
 // from the tape what the chain would have done); --sl1-replay-place N (40) = our place behind the tx that opens a coin-slot.
+// dip108: --sl1-replay-late PCT (0) = the share of the coin-slots with "sl1_deadline_slots": 1 whose last try lands a slot late (ps101_sim.rs).
 // dip103: --sl1-replay-epoch NS = the clock (unix ns) at the first slot: SEER's inputs hold the hour of the day (0, the default: slot x 216 ms, as before).
 // With the record tap on (a "rec_*" / "sr1" key with its list) the listed rivals' tries of the tape go into it as well, by their kind: BOTH decides.
 // dip106: THE DRY RUN WITH A REAL RUN'S LANES AND LEADERS (only with these options; without them nothing changes):
@@ -137,8 +138,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let (mut out, mut lg) = (std::io::BufWriter::new(std::fs::File::create(&outp)?), std::io::BufWriter::new(std::fs::File::create(format!("{outp}.log"))?));
     let mut n_rec = 0u64;
     let place: u32 = arg("--sl1-replay-place").map_or(Ok(40), |x| x.parse())?;
+    let late: u64 = arg("--sl1-replay-late").map_or(Ok(0), |x| x.parse())?;
     // dip102: the sending part, dry
-    let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s });
+    let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s.late.0 = late; s });
     let snd = if dry {
         p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));

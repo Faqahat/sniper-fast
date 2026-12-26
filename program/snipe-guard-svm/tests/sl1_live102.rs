@@ -151,3 +151,48 @@ fn sl1_live102_the_engines_own_try() {
     assert!(cu_buy < 110_000);
 }
 fn stop_() -> R { R::Guard(K_CURVE_DEEP) }
+
+/// dip108 "sl1_deadline_slots": 1. THE TRIES OF TWO NEIGHBOURING COIN-SLOTS (1,001 = S and 1,002 = S + 1), each good for a slot longer ("dl1") and not ("dl0"),
+/// the engine's own bytes (dip108_dump_svm: "$DIP96_SVM/late108.txt"): where each may buy, that TWO NEVER DO, what the older limit lets through
+#[test]
+fn sl1_late108_two_neighbours() {
+    let Ok(dir) = std::env::var("DIP96_SVM") else { eprintln!("no DIP96_SVM: not run"); return };
+    let Ok(t) = std::fs::read_to_string(format!("{dir}/late108.txt")) else { eprintln!("no late108.txt: not run"); return };
+    let mut w = W::new(&dir);
+    for l in t.lines() { let f: Vec<&str> = l.split(' ').collect(); w.tx.insert(f[1].into(), hex(f[3])); }
+    const FEE: i64 = 10_500;
+    let twice = || R::Other("InstructionError(3, IllegalOwner)".into());
+    let mut n = 0;
+    let mut go = |w: &mut W, tx: &str, what: &str, want: R| {
+        let had = w.tokens(); let r = w.run(tx); n += 1;
+        println!("{tx:11} {what:92} {:36} wallet {:>12} tokens {}", format!("{:?}", r.0), r.2[0], r.3);
+        assert_eq!(r.0, want, "{tx}: {what}");
+        if want == R::Bought { assert!(had == 0 && r.3 > 0 && r.2[0] < -250_000_000); } else { assert!(r.2 == [-FEE, 0, 0] && r.3 == had, "only the fee, no more tokens: {r:?}"); }
+    };
+    let (b, real) = (w.b, w.real);
+    // where each may buy (he sold all, the price is 15 % lower)
+    for (tx, first, last) in [("s1_dl0", 1_000, 1_001), ("s1_dl1", 1_000, 1_002), ("s2_dl0", 1_000, 1_002), ("s2_dl1", 1_000, 1_003)] {
+        for s in first..=last + 1 { w.state(Some(0), 0.85); w.svm.warp_to_slot(s); go(&mut w, tx, &format!("alone, executed in slot {s}"), if s <= last { R::Bought } else { R::Guard(K_DEADLINE) }); }
+    }
+    // BOTH SLOTS' TRIES IN S + 1, either order, and in every number: one buys, every other one fails on our token account
+    for order in [["s1_dl1", "s2_dl1", "s1_dl1", "s2_dl0"], ["s2_dl1", "s1_dl1", "s2_dl1", "s1_dl1"], ["s2_dl0", "s1_dl1", "s1_dl1", "s2_dl1"]] {
+        w.state(Some(0), 0.80); w.svm.warp_to_slot(1_002);
+        for (i, tx) in order.into_iter().enumerate() { go(&mut w, tx, &format!("S and S + 1 in the same slot: number {}", i + 1), if i == 0 { R::Bought } else { twice() }); }
+    }
+    // bought in S already: the late tries of S and those of S + 1 fail, in S, S + 1 and S + 2
+    w.state(Some(0), 0.80); w.svm.warp_to_slot(1_001); go(&mut w, "s1_dl1", "S: bought", R::Bought);
+    for s in [1_001, 1_002] { w.svm.warp_to_slot(s); for tx in ["s1_dl1", "s2_dl1"] { go(&mut w, tx, &format!("we hold it: slot {s}"), twice()); } }
+    w.svm.warp_to_slot(1_003); go(&mut w, "s2_dl1", "we hold it: slot 1003", twice()); go(&mut w, "s1_dl1", "slot 1003: too late for S's", R::Guard(K_DEADLINE));
+    // what the check says is as of S + 1: he holds more than B then (he did not sell, or sold and bought back)
+    w.state(Some(real), 0.80); w.svm.warp_to_slot(1_002); go(&mut w, "s1_dl1", "in S + 1 he still holds all, somebody else sold", stop_());
+    w.state(Some(b + 1), 0.80); w.svm.warp_to_slot(1_002); go(&mut w, "s1_dl1", "in S + 1 he holds one unit over B", stop_());
+    w.state(Some(0), 0.95); w.svm.warp_to_slot(1_002); go(&mut w, "s1_dl1", "he sold, by S + 1 it was bought up to 5 % under the end of S-2", R::Price);
+    // THE LIMIT IS A SLOT OLDER: the price fell 10 % in S-1 without him; then he moves his tokens (or sells next to nothing). S + 1's own try wants 8 % under THAT price
+    w.state(Some(0), 0.90); w.svm.warp_to_slot(1_002); go(&mut w, "s2_dl1_low", "S + 1's own limit (8 % under the end of S-1): not low enough", R::Price);
+    go(&mut w, "s1_dl1", "S's older limit (8 % under the end of S-2): IT BUYS", R::Bought);
+    // our account is what stops the second buy: gone (we sold and closed it) = the second one buys too. The engine closes it 3 slots behind the last slot a try can land in
+    w.state(Some(0), 0.80); w.svm.warp_to_slot(1_002); go(&mut w, "s1_dl1", "S + 1: bought", R::Bought);
+    let k = w.ata; w.svm.set_account(k, Account::default()).unwrap();
+    go(&mut w, "s2_dl1", "our account closed in the same slot (the engine never does that): buys again", R::Bought);
+    println!("{n} cases as expected");
+}

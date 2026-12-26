@@ -40,7 +40,7 @@ use arbx::seller::{self as sl, Core, Named, T1};
 use arbx::seller_both::{self as sb, Arm, Both, Would};
 use arbx::seller_model::{Model, SHA256, SHA256_N89};
 use arbx::{seller_n89 as sn, seller_paper as sp, seller_pre};
-use super::ps101_sl1live::{MONEY, LKeys, Lv, LKEYS};
+use super::ps101_sl1live::{MONEY, LKeys, Lv, LKEYS, LKEYS2};
 use std::collections::BTreeMap;
 
 pub const K_MODE: &str = "sl1";
@@ -130,14 +130,14 @@ pub fn ctl_parse(b: &[u8], cur: &Keys, cap: u64) -> std::result::Result<Ctl, Str
     let mut k = Keys::default();
     if k.b.size * 1e9 > cap as f64 { k.b.size = cap as f64 / 1e9; }
     let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS.into_iter().chain([KEY_ONE]).chain(LKEYS) {
+    for key in KEYS.into_iter().chain([KEY_ONE]).chain(LKEYS).chain(LKEYS2) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x, cap) {
             errs.push((key.to_string(), format!("\"{key}\": {x} ({w})")));
             if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v, cap); }
         }
     }
-    for key in o.keys() { if key.starts_with("sl1") && key != K_MODE && key != KEY_ONE && !KEYS.contains(&key.as_str()) && !LKEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl1 key"))); } }
+    for key in o.keys() { if key.starts_with("sl1") && key != K_MODE && key != KEY_ONE && !KEYS.contains(&key.as_str()) && !LKEYS.contains(&key.as_str()) && !LKEYS2.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl1 key"))); } }
     let any = o.keys().any(|k| k.starts_with("sl1"));
     let unset = MONEY.into_iter().filter(|k| o.get(*k).is_none_or(|x| x.is_null()) || errs.iter().any(|e| e.0 == *k)).collect();
     Ok(Ctl { mode, k, errs, any, unset })
@@ -499,8 +499,10 @@ impl PsLive {
         // dip102: one branch until it is live once
         if self.sl1.lv.run || want == M3::Live { self.sl1_lv_sync(); }
         self.sl1_lv_say();
-        let now_s = self.sl1_state();
+        let mut now_s = self.sl1_state();
         if now_s != was {
+            // (dip108: a new key that went back to its default is named once more)
+            for (k, v) in self.sl1.k.l.state2() { if now_s.get(k).is_none() && was.get(k).is_some() { now_s[k] = v; } }
             self.sl1.ctl_changes += 1;
             let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
             for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
