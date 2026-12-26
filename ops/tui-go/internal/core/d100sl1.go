@@ -382,11 +382,19 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		add(false, "  money: no status of the live part yet")
 	} else {
 		lost := n(c, "orphan") - n(c, "realized")
+		// (dip109 "sl1_loss_from": "peak": the engine's status says it: the cap counts from the run's best point; without it the lines are as they were)
+		peak := lim != nil && lim["loss_from"] == "peak"
+		if peak {
+			lost += n(c, "best")
+		}
 		w := n(c, "fills") >= nf || n(c, "fees") >= fee || lost+size > loss // (what it won makes room: the engine's rule)
 		if lost < 0 {
 			lost = 0
 		}
 		l := "  money (all starts of this run): fills " + d90IC(c, "fills") + " of at most " + IC(nf) + sep + "failed-try fees " + sol(n(c, "fees")) + " of " + sol(fee) + sep + "realized " + lamU(n(c, "realized"), 4) + ", lost " + sol(lost) + " of " + sol(loss) + " (one buy: " + sol(size) + ")"
+		if peak {
+			l += sep + "counted from the best point " + lamU(n(c, "best"), 4)
+		}
 		if o := n(c, "orphan"); o > 0 {
 			l += sep + sol(o) + " in positions an earlier start left open (count as lost)"
 		}
@@ -394,8 +402,12 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 			l += sep + "A CAP IS REACHED"
 		}
 		add(w, l)
-		s.JSON.Set("live_money", (&JObj{}).Set("fills", n(c, "fills")).Set("fees", n(c, "fees")).Set("realized", n(c, "realized")).Set("orphan", n(c, "orphan")).Set("lost", lost).
-			Set("limits", (&JObj{}).Set("fills", nf).Set("fees", fee).Set("loss", loss).Set("size", size)).Set("source", src))
+		m := (&JObj{}).Set("fills", n(c, "fills")).Set("fees", n(c, "fees")).Set("realized", n(c, "realized")).Set("orphan", n(c, "orphan")).Set("lost", lost).
+			Set("limits", (&JObj{}).Set("fills", nf).Set("fees", fee).Set("loss", loss).Set("size", size)).Set("source", src)
+		if peak {
+			m.Set("loss_from", "peak").Set("best", n(c, "best"))
+		}
+		s.JSON.Set("live_money", m)
 	}
 	if S == nil {
 		return

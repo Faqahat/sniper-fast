@@ -222,6 +222,8 @@ impl PsLive {
             if live && a != SL1 { self.sl1_lv_wanted(mint); }
             return Err((match b { "ata_open" => "blocked_ata_open", "inflight" => "blocked_inflight", _ => "blocked_position" }, true, Some(b)));
         }
+        // dip109: "sl1_inflight": "free" lets the others in, never a second SELLER window behind the first one's tries
+        if a == SL1 && self.sl1_own_out(mint) { return Err(("blocked_inflight", true, Some("inflight"))); }
         if reactive_open(mint) { return Err(("blocked_reactive", true, None)); }
         let launch = launch_of(mint).or_else(|| self.launches.get(mint).cloned());
         if let Some(w) = psrearm::launch_refusal(launch.as_ref(), self.allow_holder) { return Err(("blocked_launch", false, Some(w))); }

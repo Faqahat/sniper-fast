@@ -262,7 +262,7 @@ async fn dip108_sender_thread() {
 /// THE CAPS IN NUMBERS (BUILD.md): what is left before the arm goes back to log, for a size of 0.30 and 0.49 under a loss cap of 0.50 and 1.00
 #[test]
 fn dip108_the_caps_in_numbers() {
-    let k = |loss: u64| CapKeys { fills: 60, fees: 300_000_000, loss };
+    let k = |loss: u64| CapKeys { fills: 60, fees: 300_000_000, loss, ..Default::default() };
     const M: i64 = 1_000_000;
     for (size, loss, most) in [(300_000_000u64, 500_000_000u64, 200i64), (490_000_000, 500_000_000, 10), (300_000_000, 1_000_000_000, 700), (490_000_000, 1_000_000_000, 510)] {
         let k = k(loss); let m: Pk = [7; 32];
@@ -332,20 +332,7 @@ fn dip108_group_log() {
     let _ = std::fs::remove_file(caps_file("grp"));
 }
 
-/// "sl1_inflight": "free" AS IT IS SINCE dip102 (found here, not changed): it frees BOTH only from a try the main loop has not heard of; one that is registered still
-/// holds the coin to the end of its last slot. No way around the longer wait of BOTH with "sl1_deadline_slots": 1
-#[test]
-fn dip108_free_does_not_free_a_registered_try() {
-    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
-    for dl in [0u64, 1] {
-        let mut c = live("free", &format!(r#""sl1_inflight": "free", "sl1_deadline_slots": {dl}"#));
-        let mut z = c.token(90, 1000, &[]); let t = coin(&mut c, 1, 1000, 5.0, &[]);
-        give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]); let w = c.p.armed[&t.mint]; try_out(&mut c, w, t.mint, 1003, 1004 + dl); c.p.drain_atts();
-        let l = c.launches.clone(); let lo = move |m: &Pk| l.get(m).cloned();
-        assert_eq!(c.p.x90_gate(SR1, &t.mint, 1003, t.v, true, &lo, &|_| false).err().map(|e| e.0), Some("blocked_inflight"));
-        let _ = std::fs::remove_file(caps_file("free"));
-    }
-}
+// (dip109: what "sl1_inflight": "free" does with a registered try was tested here as dip102..dip108 had it; it is changed now: dip109_sl1_tests.rs)
 
 /// FOR THE SIMULATOR (by hand; program/snipe-guard-svm/tests/sl1_late108.rs): tries of the neighbouring coin-slots 1,001 and 1,002, each good for a slot longer
 /// and not, built by the sender's own `try_tx`. DIP96_SVM = the folder with dip102_dump_svm's tx.txt, DIP96_FIX as there
@@ -378,3 +365,7 @@ fn dip108_dump_svm() {
     }
     std::fs::write(format!("{dir}/late108.txt"), out).unwrap();
 }
+
+/// dip109: the loss cap from the run's best point, "free" as it says, no try in the slot after its own
+#[path = "dip109_sl1_tests.rs"]
+mod dip109_sl1_tests;

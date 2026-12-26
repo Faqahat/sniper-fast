@@ -186,9 +186,11 @@ pub fn probe_ok(ixs: &[Ix]) -> bool {
 /// through GBX, the priority fees GBX has cost (lamports: every fill's AND every failed landing's), bundles sent, GBX-priced transactions
 /// seen FAILED on chain (a probe that landed counts as one), probes sent, the slot of the newest copy sent (an engine started after
 /// it sends nothing until that copy is surely dead), and EVERY COPY THAT IS STILL OUT with its fee (`out`): an engine started after
-/// this file was written counts those fees as PAID and knows those signatures, so that one of them landing failed still raises the alarm
+/// this file was written counts those fees as PAID and knows those signatures, so that one of them landing failed still raises the alarm.
+/// dip109: `ghosts` = the copies of the engines BEFORE this start that nobody has an answer for yet (their fees are in `fees` already): they stay
+/// in the file until they are answered, so a second and a third restart know them too. A file without one is dip107's, letter for letter
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64, pub last: u64, pub out: Vec<OutCopy> }
+pub struct Caps { pub starts: u64, pub fills: u64, pub fees: u64, pub sent: u64, pub failed: u64, pub probes: u64, pub last: u64, pub out: Vec<OutCopy>, pub ghosts: Vec<OutCopy> }
 /// a copy that is out: its signature, its priority fee, the slot it was for, its window
 #[derive(Clone, Debug, PartialEq)]
 pub struct OutCopy { pub sig: [u8; 64], pub prio: u64, pub slot: u64, pub w: u64 }
@@ -212,7 +214,7 @@ fn fnv(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as 
 impl Caps {
     pub fn text(&self) -> String {
         let mut s = format!("{CAPS_HEAD}\nstarts {}\nfills {}\nfees {}\nsent {}\nfailed {}\nprobes {}\nlast {}\n", self.starts, self.fills, self.fees, self.sent, self.failed, self.probes, self.last);
-        for o in &self.out { s += &format!("out {} {} {} {}\n", bs58::encode(&o.sig).into_string(), o.prio, o.slot, o.w); }
+        for (k, v) in [("out", &self.out), ("ghost", &self.ghosts)] { for o in v { s += &format!("{k} {} {} {} {}\n", bs58::encode(&o.sig).into_string(), o.prio, o.slot, o.w); } }
         format!("{s}end {:016x}\n", fnv(&s))
     }
     pub fn parse(t: &str) -> std::result::Result<Caps, String> {
@@ -223,11 +225,11 @@ impl Caps {
         let mut c = Caps::default();
         let mut seen = 0u32;
         for x in l {
-            if let Some(o) = x.strip_prefix("out ") {
+            if let Some((o, ghost)) = x.strip_prefix("out ").map(|o| (o, false)).or_else(|| x.strip_prefix("ghost ").map(|o| (o, true))) {
                 let f: Vec<&str> = o.split(' ').collect();
                 let sig = f.first().and_then(|b| bs58::decode(b).into_vec().ok()).and_then(|b| <[u8; 64]>::try_from(b).ok());
                 let n = |i: usize| f.get(i).and_then(|v| v.parse::<u64>().ok());
-                match (f.len(), sig, n(1), n(2), n(3)) { (4, Some(sig), Some(prio), Some(slot), Some(w)) => c.out.push(OutCopy { sig, prio, slot, w }), _ => return Err(format!("bad line: {x}")) }
+                match (f.len(), sig, n(1), n(2), n(3)) { (4, Some(sig), Some(prio), Some(slot), Some(w)) => if ghost { &mut c.ghosts } else { &mut c.out }.push(OutCopy { sig, prio, slot, w }), _ => return Err(format!("bad line: {x}")) }
                 continue;
             }
             let (k, v) = x.split_once(' ').ok_or_else(|| format!("bad line: {x}"))?;
@@ -245,13 +247,18 @@ impl Caps {
     }
     /// the run's file at an engine start: read (none yet: a new one), one more start counted, written back. Err: it cannot be read or written
     /// (then there is no live). THE COPIES THE ENGINE BEFORE THIS START STILL HAD OUT: their fees are counted as PAID now (this engine
-    /// cannot know what became of them: the cap must not be spent a second time), and they are given back as `ghosts`, for the book
+    /// cannot know what became of them: the cap must not be spent a second time), and they are given back as `ghosts`, for the book. dip109: those of
+    /// the starts before that one with them (counted as paid ONCE, at the first start after theirs), and all of them stay in the file
     pub fn start(path: &str) -> std::result::Result<(Caps, Vec<OutCopy>), String> {
         let mut c = match std::fs::read_to_string(path) { Ok(t) => Caps::parse(&t).map_err(|e| format!("{path}: {e}"))?, Err(e) if e.kind() == std::io::ErrorKind::NotFound => Caps::default(), Err(e) => return Err(format!("{path}: {e}")) };
         c.starts += 1;
-        let ghosts = std::mem::take(&mut c.out);
-        c.fees += ghosts.iter().map(|o| o.prio).sum::<u64>();
+        let out = std::mem::take(&mut c.out);
+        c.fees += out.iter().map(|o| o.prio).sum::<u64>();
+        // (a copy that was not registered yet has no slot of its own in the file: the newest one known then, not a later engine's)
+        let last = c.last;
+        c.ghosts.extend(out.into_iter().map(|o| OutCopy { slot: if o.slot > 0 { o.slot } else { last }, ..o }));
         c.save(path)?;
+        let ghosts = c.ghosts.clone();
         Ok((c, ghosts))
     }
 }

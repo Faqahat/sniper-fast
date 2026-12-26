@@ -437,7 +437,24 @@ fn dip107_the_caps_file_and_the_probe() {
     c4.save(&p4).unwrap();
     let (c5, ghosts) = Caps::start(&p4).unwrap();
     assert_eq!((c5.fees, c5.starts, c5.out.len(), ghosts.clone(), Caps::parse(&std::fs::read_to_string(&p4).unwrap()).unwrap()), (c4.fees + 3_200_000, c4.starts + 1, 0, out, c5.clone()));
-    assert_eq!(Caps::start(&p4).unwrap().1.len(), 0, "counted once");
+    // dip109: A SECOND AND A THIRD RESTART: nobody has answered for them yet: they come back again, and their fees are NOT counted again
+    for n in 2..=3 { let (c6, g6) = Caps::start(&p4).unwrap(); assert_eq!((c6.fees, c6.starts, c6.out.len(), g6), (c4.fees + 3_200_000, c4.starts + n, 0, ghosts.clone()), "counted once"); }
+    // ... with what that engine had out itself: its own fees once, the older ones not again; a copy the file knows no slot of (it was not registered yet)
+    // takes the newest slot known THEN, for good (a later engine's newest slot is not it). The older ones stand in the file as "ghost" lines
+    let new = OutCopy { sig: [0x83; 64], prio: 500_000, slot: 0, w: 83 };
+    let c7 = Caps { out: vec![new.clone()], ghosts: ghosts.clone(), last: 485_567_000, ..c3.clone() };
+    let t7 = c7.text();
+    assert!(t7.matches("\nout ").count() == 1 && t7.matches("\nghost ").count() == 2 && t7.matches("\nend ").count() == 1 && Caps::parse(&t7).unwrap() == c7);
+    let b7 = t7[..t7.rfind("end ").unwrap()].to_string();
+    assert_eq!(Caps::parse(&signed(b7.clone())).unwrap(), c7);
+    for bad in [b7.replacen("ghost ", "ghost !", 1), b7.replacen("ghost ", "ghosts ", 1), b7.replacen(" 81\n", "\n", 1)] { assert!(Caps::parse(&signed(bad.clone())).is_err(), "{bad}"); }
+    c7.save(&p4).unwrap();
+    let (c8, g8) = Caps::start(&p4).unwrap();
+    assert_eq!((c8.fees, c8.out.len(), g8.iter().map(|o| (o.sig[0], o.slot, o.prio, o.w)).collect::<Vec<_>>()), (c3.fees + 500_000, 0, vec![(0x81, 485_566_544, 2_200_000, 81), (0x82, 485_566_545, 1_000_000, 82), (0x83, 485_567_000, 500_000, 83)]));
+    Caps { last: 485_999_999, ..c8.clone() }.save(&p4).unwrap();
+    assert_eq!(Caps::start(&p4).unwrap().1, g8);
+    // without any of them the file is dip107's, letter for letter
+    assert_eq!(c3.text(), signed(format!("gbxcaps 2\nstarts {}\nfills 3\nfees 6600000\nsent 412\nfailed 0\nprobes 2\nlast 485566544\n", c3.starts)));
     // THE RUN'S JOURNAL AS THE WITNESS (review 12): a caps record in it = the file was opened in this run
     let j = dir.join("run.jsonl").display().to_string();
     std::fs::write(&j, "{\"ev\":\"run_start\",\"t\":1}\n{\"ev\":\"gbx_request\",\"sent\":false}\n{\"ev\":\"presend_attempt\",\"note\":\"\\\"ev\\\":\\\"gbx_caps\\\" far inside a line is not a record\",\"pad\":\"".to_string() + &"x".repeat(200) + "\"}\n").unwrap();

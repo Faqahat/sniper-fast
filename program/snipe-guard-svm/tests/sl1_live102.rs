@@ -196,3 +196,63 @@ fn sl1_late108_two_neighbours() {
     go(&mut w, "s2_dl1", "our account closed in the same slot (the engine never does that): buys again", R::Bought);
     println!("{n} cases as expected");
 }
+
+/// dip109 "sl1_inflight": "free": TWO ARMS' TRIES ON ONE COIN AT THE SAME TIME, SELLER's (S = 1,001: good for S, "dl1" for S + 1; dip108_dump_svm) and BOTH's
+/// (dip109_dump_svm: "$DIP96_SVM/free109.txt": sent in 1,001 or 1,002, good a slot longer; the slot alone, or with 8 holder floors), the engine's own bytes: in
+/// every order one buys and every other one fails at our token account, for its fee; also while the account is empty and kept open (sold); closed once the last
+/// slot of BOTH arms' tries is over none can buy; and what stops them is the account alone (closed too early, the next one buys: the engine must never do that)
+#[test]
+fn sl1_free109_two_arms_one_account() {
+    let Ok(dir) = std::env::var("DIP96_SVM") else { eprintln!("no DIP96_SVM: not run"); return };
+    let (Ok(t), Ok(t8)) = (std::fs::read_to_string(format!("{dir}/free109.txt")), std::fs::read_to_string(format!("{dir}/late108.txt"))) else { eprintln!("no free109.txt / late108.txt: not run"); return };
+    let mut w = W::new(&dir);
+    let mut holders: Vec<(Address, u64)> = vec![];
+    for l in t8.lines().chain(t.lines()) { let f: Vec<&str> = l.split(' ').collect(); if f[0] == "holder" { holders.push((a(f[1]), f[2].parse().unwrap())); } else { w.tx.insert(f[1].into(), hex(f[3])); } }
+    assert_eq!(holders.len(), 8);
+    // he sold all, the price 20 % lower: SELLER's check and both arms' limits let a buy through; the holders of BOTH's floors hold
+    let fresh = |w: &mut W, slot: u64| {
+        w.state(Some(0), 0.80);
+        for (k, f) in &holders { let mut d = vec![0u8; 170]; d[64..72].copy_from_slice(&(f * 1_000_000 * 12 / 10).to_le_bytes()); d[108] = 1; d[165] = 2; w.svm.set_account(*k, Account { lamports: 2_000_000, data: d, owner: a(T22), executable: false, rent_epoch: u64::MAX }).unwrap(); }
+        w.svm.warp_to_slot(slot);
+    };
+    let fee = |tx: &str| if tx.starts_with('s') { 10_500i64 } else { 5_000 + 7_500 };
+    let spend = |tx: &str| if tx.starts_with('s') { 250_000_000i64 } else { 490_000_000 };
+    let mut n = 0;
+    let mut go = |w: &mut W, tx: &str, what: &str, want: Option<R>| {
+        let had = w.tokens(); let r = w.run(tx); n += 1;
+        println!("{tx:8} {what:84} {:36} wallet {:>12} tokens {}", format!("{:?}", r.0), r.2[0], r.3);
+        match want {
+            Some(R::Bought) => assert!(r.0 == R::Bought && had == 0 && r.3 > 0 && r.2[0] < -spend(tx), "{tx}: {what}: {r:?}"),
+            Some(x) => { assert_eq!(r.0, x, "{tx}: {what}"); assert!(r.2 == [-fee(tx), 0, 0] && r.3 == had, "only the fee: {r:?}"); }
+            // (the create of our token account: it is there already)
+            None => { assert!(matches!(&r.0, R::Other(e) if e.contains("IllegalOwner")), "{tx}: {what}: {r:?}"); assert!(r.2 == [-fee(tx), 0, 0] && r.3 == had, "only the fee, no more tokens: {r:?}"); }
+        }
+    };
+    let (sellers, boths) = (["s1_dl0", "s1_dl1", "s2_dl0", "s2_dl1"], ["b1_dl", "b1_fl", "b2_dl", "b2_fl"]);
+    // each alone buys: nothing else stops them in slot 1,001 (S-2's tries of the next slot too: a guard's slot is a last slot)
+    for tx in sellers.iter().chain(&boths) { fresh(&mut w, 1_001); go(&mut w, tx, "alone", Some(R::Bought)); }
+    // EVERY PAIR, BOTH ORDERS, in the same slot and with the second one a slot later
+    for s in sellers { for b in boths { for (x, y) in [(s, b), (b, s)] { for later in [0u64, 1] {
+        if later == 1 && y == "s1_dl0" { continue; }          // (its slot is over then)
+        fresh(&mut w, 1_001); go(&mut w, x, "first", Some(R::Bought));
+        w.svm.warp_to_slot(1_001 + later); go(&mut w, y, &format!("behind {x}, {later} slot(s) later"), None);
+    } } } }
+    // all of them, four orders: one buys
+    let all = ["s1_dl1", "b1_fl", "s2_dl1", "b2_dl", "s2_dl0", "b1_dl", "s1_dl1", "b2_fl"];
+    for k in [0usize, 1, 3, 6] { fresh(&mut w, 1_002); for i in 0..8 { let tx = all[(i + k) % 8]; go(&mut w, tx, &format!("eight tries of two arms in slot 1002: number {}", i + 1), if i == 0 { Some(R::Bought) } else { None }); } }
+    // SOLD, THE ACCOUNT KEPT OPEN AND EMPTY (as the engine leaves it while a try can land): no one buys again
+    for (x, rest) in [("s1_dl1", &boths[..]), ("b1_fl", &sellers[..])] {
+        fresh(&mut w, 1_001); go(&mut w, x, "first", Some(R::Bought));
+        let k = w.ata; let mut e = w.svm.get_account(&k).unwrap(); e.data[64..72].copy_from_slice(&0u64.to_le_bytes()); w.svm.set_account(k, e).unwrap();
+        for tx in rest { if *tx != "s1_dl0" { w.svm.warp_to_slot(1_002); go(&mut w, tx, &format!("{x}'s tokens are sold, the account is empty and open"), None); } }
+        // CLOSED AT ONCE (never done): the next one buys. The account is all that stops it
+        w.svm.set_account(k, Account::default()).unwrap(); go(&mut w, rest[3], "the account closed while tries can land (the engine never does that): BUYS AGAIN", Some(R::Bought));
+    }
+    // CLOSED BEHIND THE LAST SLOT OF EITHER ARM'S TRIES: every one of them is too late by its guard
+    for x in ["s1_dl1", "b1_fl"] {
+        fresh(&mut w, 1_001); go(&mut w, x, "first", Some(R::Bought));
+        let k = w.ata; w.svm.set_account(k, Account::default()).unwrap(); w.svm.warp_to_slot(1_004);
+        for tx in sellers.iter().chain(&boths) { go(&mut w, tx, "slot 1004: the account is closed, the last slot of every try is over", Some(R::Guard(K_DEADLINE))); }
+    }
+    println!("{n} cases as expected");
+}

@@ -386,20 +386,29 @@ pub struct Probe { pub on: bool, /// (signature, the slot the FEED showed it in:
     pub sigs: Vec<([u8; 64], u64)>, n: u32, ok: u32, at: Option<Instant>, pub runs: u64,
     /// tests: how long the signatures are watched (None: PROBE_WATCH); the guard's encoding when the engine's own (SLOT_GUARD, set at a real
     /// start) is not there; the chain's answers (None: the engine's read RPC)
-    pub watch: Option<Duration>, pub guard: Option<GuardEnc>, pub reader: Option<Arc<dyn Fn(&[[u8; 64]], bool) -> ChainRead + Send + Sync>> }
+    pub watch: Option<Duration>, pub guard: Option<GuardEnc>, pub reader: Option<Arc<dyn Fn(&[[u8; 64]], bool) -> ChainRead + Send + Sync>>,
+    /// tests and replays: the slot the node behind `reader` has reached (None: far ahead of every copy)
+    pub ctx: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>> }
 /// THE CHAIN, ASKED (two reads of the engine's read RPC, nothing is sent): the wallet's balance, and with `sigs` their statuses with history
-async fn probe_chain(rpc: &rpc::Rpc, user: &Pk, sigs: &[[u8; 64]]) -> ChainRead {
+async fn probe_chain(rpc: &rpc::Rpc, user: &Pk, sigs: &[[u8; 64]]) -> (Option<u64>, Option<Status>) {
     let t = Duration::from_secs(8);
     let bal = tokio::time::timeout(t, rpc.call("getBalance", serde_json::json!([b58(user), {"commitment": "confirmed"}]))).await.ok().and_then(|r| r.ok()).and_then(|v| v["value"].as_u64());
     if sigs.is_empty() { return (bal, None); }
     (bal, chain_status(rpc, sigs).await)
 }
-/// what the chain says of each signature (asked with history; a read, nothing is sent): (slot, succeeded) or None = it does not know it.
-/// None for the whole = the read failed
-async fn chain_status(rpc: &rpc::Rpc, sigs: &[[u8; 64]]) -> Option<Vec<Option<(u64, bool)>>> {
+/// THE CHAIN'S ANSWER: the slot the node that answered had reached (the answer's own context.slot; None: it did not say), and for each signature
+/// (slot, succeeded) or None = that node does not know it
+type Status = (Option<u64>, Vec<Option<(u64, bool)>>);
+/// dip109 (review 107, a): "NOT KNOWN" COUNTS ONLY FROM A NODE THAT HAS REACHED THE COPY'S SLOT + THIS (a blockhash lives 150 blocks): a node that is
+/// behind says the same of a copy that landed long ago. An answer without its slot is not such an answer
+pub const BH_LIFE: u64 = 150;
+#[inline]
+fn final_no(ctx: Option<u64>, slot: u64) -> bool { ctx.is_some_and(|c| c >= slot + BH_LIFE) }
+/// what the chain says of each signature (asked with history; a read, nothing is sent). None = the read failed
+async fn chain_status(rpc: &rpc::Rpc, sigs: &[[u8; 64]]) -> Option<Status> {
     let ss: Vec<String> = sigs.iter().map(|s| bs58::encode(s).into_string()).collect();
     tokio::time::timeout(Duration::from_secs(8), rpc.call("getSignatureStatuses", serde_json::json!([ss, {"searchTransactionHistory": true}]))).await.ok().and_then(|r| r.ok())
-        .and_then(|v| v["value"].as_array().map(|a| a.iter().map(|x| if x.is_null() { None } else { Some((x["slot"].as_u64().unwrap_or(0), x["err"].is_null())) }).collect::<Vec<_>>())).filter(|a| a.len() == sigs.len())
+        .and_then(|v| v["value"].as_array().map(|a| (v["context"]["slot"].as_u64(), a.iter().map(|x| if x.is_null() { None } else { Some((x["slot"].as_u64().unwrap_or(0), x["err"].is_null())) }).collect::<Vec<_>>()))).filter(|a| a.1.len() == sigs.len())
 }
 /// a copy in the main loop's book
 pub struct Copy { pub w: u64, pub mint: Pk, pub slot: u64, pub deadline: u64, /// its priority fee (what it pays on top of 5,000 lamports if it lands)
@@ -464,6 +473,8 @@ pub struct Gbx105 {
     /// the feed's gaps so far; when the copies were last marked for one; the chain read under way (since, the gap number it answers);
     /// not before; reads that failed in a row; reads done, failed
     pub gaps: u64, gap_mark: Option<Instant>, ask_out: Option<(Instant, u64)>, ask_next: Option<Instant>, ask_fail: u32, pub asks: (u64, u64),
+    /// dip109: answers in a row whose "not known" could not be taken for a copy HOLD slots old: the node was behind that copy's slot + BH_LIFE
+    pub ask_old: u32,
     /// the number of the newest question put to the chain (each marking of copies takes the next)
     ask_gen: u64,
     /// the book's floor in real time, a slot (`SLOT_WALL_MS`; the tests, which walk slots without waiting, set their own)
@@ -513,7 +524,7 @@ impl PsLive {
         let (c, ghosts) = gbx::Caps::start(&p).map_err(|e| format!("its caps file: {e}"))?;
         // (2nd review, 2) WHAT THE ENGINE BEFORE THIS START STILL HAD OUT: counted as paid (in the file already), and kept in the book as
         // ghosts: this engine was not watching while it was down, so the chain is asked for each at once, and a failed landing the feed
-        // shows later still raises the alarm
+        // shows later still raises the alarm. dip109: also what engines before THAT one had out and nobody has an answer for
         if !ghosts.is_empty() {
             let x = &mut self.bh90.gbx;
             x.gaps += 1;
@@ -553,7 +564,10 @@ impl PsLive {
     /// fees as paid and knows those signatures
     fn gbx_caps_now(&self) -> Option<gbx::Caps> {
         let mut c = self.bh90.gbx.caps.clone()?;
-        c.out = self.bh90.gbx.copies.iter().filter(|(_, x)| x.held && !x.ghost).map(|(s, x)| gbx::OutCopy { sig: *s, prio: x.prio, slot: x.slot, w: x.w }).collect();
+        let of = |f: &dyn Fn(&Copy) -> bool| { let mut v: Vec<gbx::OutCopy> = self.bh90.gbx.copies.iter().filter(|(_, x)| f(x)).map(|(s, x)| gbx::OutCopy { sig: *s, prio: x.prio, slot: x.slot, w: x.w }).collect(); v.sort_by(|a, b| (a.slot, a.sig).cmp(&(b.slot, b.sig))); v };
+        c.out = of(&|x| x.held && !x.ghost);
+        // dip109 (review 107, b): and the copies of the engines before a restart that nobody has an answer for yet: the next start must know them too
+        c.ghosts = of(&|x| x.ghost && (x.st == C_OUT || x.st == C_DROPPED));
         // (and what the sender has put out but the main loop has not registered yet)
         c.out.extend(self.sh.f47.gbx.open.lock().unwrap_or_else(|e| e.into_inner()).new.iter().map(|(s, h)| gbx::OutCopy { sig: *s, prio: h.1, slot: 0, w: h.0 }));
         c.out.sort_by(|a, b| (a.slot, a.sig).cmp(&(b.slot, b.sig)));
@@ -825,7 +839,7 @@ impl PsLive {
             match x.copies.get_mut(&sig) {
                 Some(c) if now <= c.slot + HOLD || young(c, HOLD) => break,
                 Some(c) if c.ask > 0 && (c.st == C_OUT || c.st == C_DROPPED) => break,
-                Some(c) => { moved |= c.held; release(g, c, true, true) }
+                Some(c) => { moved |= c.held || c.ghost; release(g, c, true, true) }
                 None => {}
             }
             x.cq_hold.pop_front();
@@ -842,12 +856,12 @@ impl PsLive {
         let sigs: Vec<[u8; 64]> = x.copies.iter().filter(|(_, c)| c.ask > 0 && (c.st == C_OUT || c.st == C_DROPPED)).map(|(s, _)| *s).take(200).collect();
         if sigs.is_empty() { return; }
         let Some(h) = x.rt.clone().or_else(|| tokio::runtime::Handle::try_current().ok()) else { return };
-        let (reader, rpc, tx, gap) = (x.probe.reader.clone(), self.rpc.clone(), self.sh.f47.gbx.ev_tx.clone(), x.ask_gen);
+        let (reader, ctx, rpc, tx, gap) = (x.probe.reader.clone(), x.probe.ctx.clone(), self.rpc.clone(), self.sh.f47.gbx.ev_tx.clone(), x.ask_gen);
         self.bh90.gbx.ask_out = Some((Instant::now(), gap));
         h.spawn(async move {
-            let st = match reader { Some(r) => r(&sigs, true).1, None => chain_status(&rpc, &sigs).await };
-            let _ = tx.send(serde_json::json!({"ev": "gbx_chain", "gap": gap, "n": sigs.len(), "read_ok": st.is_some(),
-                "status": st.map(|v| v.iter().zip(&sigs).map(|(x, s)| serde_json::json!({"sig": bs58::encode(s).into_string(), "slot": x.map(|x| x.0), "succeeded": x.map(|x| x.1)})).collect::<Vec<_>>()), "t": arbx::feeds::clock::now_ns()}));
+            let st = match reader { Some(r) => r(&sigs, true).1.map(|v| (ctx.map_or(Some(u64::MAX), |f| f()), v)), None => chain_status(&rpc, &sigs).await };
+            let _ = tx.send(serde_json::json!({"ev": "gbx_chain", "gap": gap, "n": sigs.len(), "read_ok": st.is_some(), "ctx_slot": st.as_ref().and_then(|v| v.0),
+                "status": st.map(|v| v.1.iter().zip(&sigs).map(|(x, s)| serde_json::json!({"sig": bs58::encode(s).into_string(), "slot": x.map(|x| x.0), "succeeded": x.map(|x| x.1)})).collect::<Vec<_>>()), "t": arbx::feeds::clock::now_ns()}));
         });
     }
     /// the chain's answer for the copies asked for
@@ -860,11 +874,14 @@ impl PsLive {
             return;
         };
         { let x = &mut self.bh90.gbx; x.asks.0 += 1; x.ask_fail = 0; x.ask_next = Some(Instant::now() + Duration::from_secs(2)); }
+        // (the slot of the node that answered, and a copy HOLD slots old whose "not known" it could not vouch for)
+        let (ctx, mut old) = (j["ctx_slot"].as_u64(), None::<u64>);
         for e in st {
             let Some(sig) = e["sig"].as_str().and_then(|s| bs58::decode(s).into_vec().ok()).and_then(|b| <[u8; 64]>::try_from(b).ok()) else { continue };
             match (e["slot"].as_u64(), e["succeeded"].as_bool()) {
-                // the chain does not know it: as of now it has not landed (a gap that came after this question asks again)
-                (None, _) => if let Some(c) = self.bh90.gbx.copies.get_mut(&sig) { if c.ask <= gap { c.ask = 0; } },
+                // the chain does not know it: it has not landed (a gap that came after this question asks again). dip109: ONLY FROM A NODE THAT IS
+                // FAR ENOUGH (`final_no`): else the question stands, everything of the copy stays held, and it is put again in 2 s
+                (None, _) => if let Some(c) = self.bh90.gbx.copies.get_mut(&sig) { if c.ask <= gap { if final_no(ctx, c.slot) { c.ask = 0; } else if c.fin { old = old.max(Some(c.slot)); } } },
                 (Some(slot), Some(true)) => self.gbx_chain_fill(sig, slot),
                 (Some(slot), _) => {
                     // IT LANDED FAILED AND THE FEED NEVER SHOWED IT: the alarm; its fee into the run's own books too
@@ -874,6 +891,12 @@ impl PsLive {
                     self.gbx_failed_sig(sig, None, fee, "chain_read", slot);
                 }
             }
+        }
+        // a copy past its life and a node that is not there yet: OUR READ NODE IS BEHIND: said, and again every 30 answers
+        let x = &mut self.bh90.gbx;
+        x.ask_old = if old.is_some() { x.ask_old + 1 } else { 0 };
+        if let Some(s) = old.filter(|_| x.ask_old % 30 == 1) {
+            self.line(format!("  {NAME}: the node that answers our reads is BEHIND (it stands at slot {}; a copy of slot {s} needs {}): its \"not known\" is not taken; the fees stay held against the cap and it is asked again", ctx.map_or("?".into(), |c| c.to_string()), s + BH_LIFE));
         }
     }
     /// a copy the feed never showed landed is still in the book (out, or swept as dropped): a landing of it that comes NOW is new, however
@@ -1024,7 +1047,7 @@ impl PsLive {
         let Ok(written) = self.gbx_caps_put() else { self.bh90.gbx.eff = Mode::Log; self.bh90.gbx.held = true; return };
         let p = &mut self.bh90.gbx.probe;
         (p.on, p.sigs, p.n, p.ok, p.at, p.runs) = (true, txs.iter().map(|t| (t.1, 0)).collect(), k.probe_n, 0, Some(Instant::now()), p.runs + 1);
-        let (watch, reader) = (p.watch.unwrap_or(PROBE_WATCH), p.reader.clone());
+        let (watch, reader, ctx) = (p.watch.unwrap_or(PROBE_WATCH), p.reader.clone(), p.ctx.clone());
         let lane = &self.sh.f47.gbx.lanes()[0];
         let (cl, name, sh, tx, rpc, user) = (lane.gbx.clone(), lane.name.clone(), self.sh.clone(), self.sh.f47.gbx.ev_tx.clone(), self.rpc.clone(), self.user);
         let go = self.sh.f47.gbx.probe_go.clone();
@@ -1033,7 +1056,7 @@ impl PsLive {
         h.spawn(async move {
             let now = || arbx::feeds::clock::now_ns();
             let sigs: Vec<[u8; 64]> = txs.iter().map(|t| t.1).collect();
-            let chain = |s: Vec<[u8; 64]>, end: bool| { let (reader, rpc) = (reader.clone(), rpc.clone()); async move { match reader { Some(r) => r(&s, end), None => probe_chain(&rpc, &user, &s).await } } };
+            let chain = |s: Vec<[u8; 64]>, end: bool| { let (reader, ctx, rpc) = (reader.clone(), ctx.clone(), rpc.clone()); async move { match reader { Some(r) => { let x = r(&s, end); (x.0, x.1.map(|v| (ctx.map_or(Some(u64::MAX), |f| f()), v))) } None => probe_chain(&rpc, &user, &s).await } } };
             // (the write of the probes' count: waited for HERE, off the main loop, at most 2 s; not written = nothing is sent)
             let counted = match written { None => true, Some(rx) => tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false)).await.unwrap_or(false) };
             let bal0 = chain(Vec::new(), false).await.0;
@@ -1042,7 +1065,7 @@ impl PsLive {
                 else if go.load(Ordering::Acquire) { cl.login(false).await.map_err(|e| arbx::rpc::scrub(&format!("{e:#}")).chars().take(300).collect::<String>()) } else { Err("stopped".into()) };
             let _ = tx.send(serde_json::json!({"ev": "gbx_probe_login", "ok": login.is_ok(), "how": login.as_ref().ok(), "err": login.as_ref().err(), "ms": (t.elapsed().as_secs_f64() * 1e6).round() / 1e3,
                 "token_left_s": cl.token_left_s(unix_ms()), "lane": name, "key": cl.pubkey(), "host": cl.host, "balance_before": bal0, "t": now()}));
-            let mut accepted = 0u32;
+            let (mut accepted, mut last) = (0u32, 0u64);
             for (i, (raw, sig)) in txs.into_iter().enumerate() {
                 let s58 = bs58::encode(&sig).into_string();
                 let no = |code: &str| serde_json::json!({"ev": "gbx_probe", "i": i, "sig": s58, "ok": false, "code": code, "t": now()});
@@ -1057,6 +1080,7 @@ impl PsLive {
                 if !go.load(Ordering::Acquire) { let _ = tx.send(no("stopped")); continue; }
                 let Some((slot, val, reg, cur)) = target else { let _ = tx.send(no("no_connected_slot")); continue };
                 let t1 = Instant::now();
+                last = last.max(slot);
                 let r = cl.send(gbx::request(&raw, slot, &[]), { let s = sh.clone(); move || s.cur_slot() }).await;
                 let mut j = serde_json::json!({"ev": "gbx_probe", "i": i, "sig": s58, "slot": slot, "sent_in_slot": cur, "leader": val.chars().take(8).collect::<String>(), "region": reg, "lane": name, "bytes": raw.len(),
                     "ms": (t1.elapsed().as_secs_f64() * 1e6).round() / 1e3, "t": now()});
@@ -1069,8 +1093,11 @@ impl PsLive {
             let t2 = Instant::now();
             if login.is_ok() { tokio::time::sleep(watch).await; }
             let (bal1, st) = chain(sigs.clone(), true).await;
-            let _ = tx.send(serde_json::json!({"ev": "gbx_probe_chain", "accepted": accepted, "watched_s": t2.elapsed().as_secs(), "balance_before": bal0, "balance_after": bal1, "read_ok": st.is_some(),
-                "status": st.map(|v| v.iter().zip(&sigs).map(|(x, s)| serde_json::json!({"sig": bs58::encode(s).into_string(), "slot": x.map(|x| x.0), "succeeded": x.map(|x| x.1)})).collect::<Vec<_>>()), "t": now()}));
+            // (dip109: a "not known" of a node that has not reached the newest probe's slot + BH_LIFE is no answer: the verdict is then "unconfirmed", never "pass")
+            let ctx = st.as_ref().and_then(|v| v.0);
+            let read_ok = st.as_ref().is_some_and(|v| v.1.iter().all(|x| x.is_some()) || final_no(ctx, last));
+            let _ = tx.send(serde_json::json!({"ev": "gbx_probe_chain", "accepted": accepted, "watched_s": t2.elapsed().as_secs(), "balance_before": bal0, "balance_after": bal1, "read_ok": read_ok, "ctx_slot": ctx,
+                "status": st.map(|v| v.1.iter().zip(&sigs).map(|(x, s)| serde_json::json!({"sig": bs58::encode(s).into_string(), "slot": x.map(|x| x.0), "succeeded": x.map(|x| x.1)})).collect::<Vec<_>>()), "t": now()}));
         });
     }
     /// a transaction of our wallet on the FEED while a probe is watched: is it a probe's? (The feed shows a probe only if it carries every
@@ -1194,3 +1221,6 @@ mod dip105_gbx_tests;
 #[cfg(test)]
 #[path = "dip107_gbxlive_tests.rs"]
 mod dip107_gbxlive_tests;
+#[cfg(test)]
+#[path = "dip109_gbx_tests.rs"]
+mod dip109_gbx_tests;

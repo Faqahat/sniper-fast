@@ -3950,7 +3950,8 @@ impl PsLive {
             let bt_att = self.bt_w(a.w) || self.wf1l_w(a.w) || self.pf1_w(a.w);
             if self.cfg.grpsign && !bt_att { self.g47_att(&a); }
             let e = self.last_deadline.entry(a.mint).or_default(); *e = (*e).max(a.deadline);
-            let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline);
+            // (dip109: a SELLER try with "sl1_inflight": "free" is marked apart: it keeps no window waiting, only our account's close)
+            if !self.sl1_mark(a.w, &a.mint, a.deadline) { let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline); }
             // dip55: an MH1 try goes to MH1's own counts (the T2 per-path / per-client tables never see it)
             // dip57: a BT try to BT's own counts
             if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else if self.pf1_w(a.w) { self.pf1_att(&a); } else {
@@ -4280,7 +4281,7 @@ impl PsLive {
     fn disarm(&mut self, id: u64, why: &'static str) {
         // dip57: a BT window's tries carry their own armed slot as the deadline: none can land after its last armed slot
         let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id)).or_else(|| self.sl1_hi(id));
-        let (free, late) = (self.sl1_free(id), self.sl1_dl(id));
+        let late = self.sl1_dl(id);
         let Some(w) = self.wins.get_mut(&id) else { return };
         if w.disarmed.is_some() { return; }
         w.disarmed = Some(why);
@@ -4289,8 +4290,10 @@ impl PsLive {
         // (dip108: + the slot a SELLER try is good for beyond its own: 0 for every other window)
         w.quiet = self.sh.cur_slot() + self.cfg.deadline_slots + late;
         if let Some(h) = bt_hi { w.quiet = w.quiet.min(h.max(w.last_deadline)); }
-        // (dip102: not a SELLER window's with "sl1_inflight": "free")
-        if !free { let q = self.quiet.entry(w.mint).or_default(); *q = (*q).max(w.quiet); }
+        // (dip102: not a SELLER window's with "sl1_inflight": "free"; dip109: that one's mark goes apart, for our account's close)
+        let (m, q) = (w.mint, w.quiet);
+        if !self.sl1_mark(id, &m, q) { let x = self.quiet.entry(m).or_default(); *x = (*x).max(q); }
+        let Some(w) = self.wins.get_mut(&id) else { return };
         if self.armed.get(&w.mint) == Some(&id) { self.armed.remove(&w.mint); }
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
         if self.bh90.rec.on { self.rec91_end(id); }
@@ -6176,10 +6179,11 @@ impl PsLive {
         // dip19 (fix 1): our kept-open token accounts: a CONFIRMED read once no attempt of the mint can land any more, with no window
         // armed and no position on it (close_due); on_msg closes the account on a 0, sells a balance (an ORPHAN)
         if !self.atas.is_empty() && !self.cfg.dry {
-            let (quiet, armed, pos) = (&self.quiet, &self.armed, &self.pos);
+            // (dip109: `sl1_last_out` = `quiet` and SELLER's own mark with "sl1_inflight": "free")
+            let (armed, pos) = (&self.armed, &self.pos);
             let due: Vec<(Pk, u64)> = self.atas.iter().filter(|(m, a)| a.st == AtaSt::Idle && a.not_before.is_none_or(|t| now >= t)
-                && close_due(slot_now, quiet.get(*m).copied().unwrap_or(0), armed.contains_key(*m), pos.contains_key(*m)))
-                .map(|(m, a)| (*m, a.min_slot.max(quiet.get(m).copied().unwrap_or(0)))).collect();
+                && close_due(slot_now, self.sl1_last_out(m), armed.contains_key(*m), pos.contains_key(*m)))
+                .map(|(m, a)| (*m, a.min_slot.max(self.sl1_last_out(m)))).collect();
             for (m, min_slot) in due {
                 if let Some(a) = self.atas.get_mut(&m) { a.st = AtaSt::Busy; a.reads += 1; }
                 self.st.ata_reads += 1;
@@ -6247,6 +6251,7 @@ impl PsLive {
             self.last_deadline.retain(|_, d| *d + 300 >= slot_now);
             let atas = &self.atas;
             self.quiet.retain(|m, d| *d + 300 >= slot_now || atas.contains_key(m));
+            self.sl1_out_sweep(slot_now);
             self.free_at.retain(|_, t| now < *t);
             let (armed, pos) = (&self.armed, &self.pos);
             self.det.retire(slot_now, |m| armed.contains_key(m) || pos.contains_key(m));
@@ -6899,7 +6904,7 @@ impl PsLive {
         // a window read whose answer never came, a window that never settled (the run stopped first): a fill the feed missed there
         for (k, s) in &self.reading { let e = m.entry(*k).or_default(); *e = (*e).max(*s); }
         for w in self.wins.values().filter(|w| w.sent > 0) { let e = m.entry(w.mint).or_default(); *e = (*e).max(w.last_deadline.max(w.quiet)); }
-        let mut v: Vec<(Pk, u64, Option<Launch>)> = m.into_iter().map(|(k, s)| (k, s.max(self.quiet.get(&k).copied().unwrap_or(0)), self.launches.get(&k).cloned())).collect();
+        let mut v: Vec<(Pk, u64, Option<Launch>)> = m.into_iter().map(|(k, s)| (k, s.max(self.sl1_last_out(&k)), self.launches.get(&k).cloned())).collect();
         v.sort_by_key(|x| x.0);
         v
     }

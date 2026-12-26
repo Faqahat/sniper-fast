@@ -11,7 +11,9 @@
 //   T2 / RA / BOTH FIRST any window on the coin, a position on it, our token account of it still open: nothing (the state arms' own gate, x90_gate). RA
 //                        looks at the coin in slot s (its own list of dumps: exact) or waits for it: nothing ("sl1_ra_look": skip). One of them
 //                        arms: SELLER's window ends at that moment ("superseded") and the sender sends nothing more of it. T2 and RA never wait for its
-//                        tries; BOTH waits for one that is still out, to the end of that slot at most ("sl1_inflight": "free": it does not either)
+//                        tries; BOTH waits for one that is still out, to the end of that slot at most ("sl1_inflight": "free": it does not either, dip109: not for
+//                        one the main loop knows either. Two buys of one coin stay impossible: the second one's create of our token account fails; and that account
+//                        is not closed before the last slot ANY try of the coin can land in, SELLER's too: `sl1_last_out`)
 //   HIS BALANCE          B = sl1_b_share of what his token account really held at the end of s-2; not known, several accounts, 0 = no try. His sale
 //                        already seen (his balance now <= B) = no try
 //   THE LISTS, THE CAPS  he or a holder on the blocklist; the pause window, the breaker, the kill switch; the caps below
@@ -32,7 +34,8 @@
 // THE CAPS sl1_max_fills 60, sl1_fee_cap 0.30 (failed tries), sl1_loss_cap 0.50 (every open position counts as lost): one reached, or no room for a further
 //          buy under the loss cap (asked once the open position has its result: a win makes room again) = back to log, held (dip108: "sl1_loss_cap" takes up to
 //          1.00, for a size of 0.49; its default stays 0.50). They are kept in
-//          <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
+//          (dip109: "sl1_loss_from": "sum", the default: the net loss of the run, so what it won makes room | "peak": what it gave back from the best point of the run's
+//          SELLER result; worked numbers in BUILD.md) <journal>.sl1caps (fills only a read found, the feed did not show, are in them too): a restart of the engine within the run goes on with them. A file that cannot be read or written = no live
 // A SLOT LONGER (dip108) "sl1_deadline_slots": 1 (0, the default: as above): the tries for slot s are good for s + 1 too (the guard's last valid slot); when and how many
 //          leave, the limit, B and what stops them stay s's own. Checked on chain in s + 1: his balance as it is THEN, the limit from the end of s-2. The window stays
 //          open for that slot (T2 / RA / BOTH end it as ever; BOTH waits for a try that is out to the end of s + 1). NOT where RA looks at the coin in s + 1 (a dump
@@ -65,15 +68,16 @@ pub struct LKeys { pub start_ms: u64, /// 0: a slot / the tries
     pub cu_price: u64, /// a coin-slot in which RA looks at the coin: false = no try
     pub ra_try: bool, /// true: sold as soon as RA waits for the coin
     pub yield_ra: bool, /// true: RA / BOTH do not wait for a SELLER window's tries that are still out
-    pub free: bool, /// dip108: a coin-slot's tries are good for this many slots more
+    pub free: bool, /// dip109 "sl1_loss_from": true = "peak"
+    pub peak: bool, /// dip108: a coin-slot's tries are good for this many slots more
     pub dl: u64, /// dip108: the launch run's first sale while we hold is recorded
     pub grp: bool }
-impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false, dl: 0, grp: false } } }
+impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false, peak: false, dl: 0, grp: false } } }
 /// NO DEFAULTS FOR MONEY: "live" is refused until the control file itself says a buy's size and both caps (a value that was refused is not said)
 pub const MONEY: [&str; 3] = ["sl1_size", "sl1_loss_cap", "sl1_fee_cap"];
 pub const LKEYS: [&str; 11] = ["sl1_start_ms", "sl1_gap_ms", "sl1_quiet", "sl1_cap", "sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_cu_price", "sl1_ra_look", "sl1_yield", "sl1_inflight"];
-/// dip108: these stand in the state and the records only while they are not at their default (without them every record is dip106's)
-pub const LKEYS2: [&str; 2] = ["sl1_deadline_slots", "sl1_group_log"];
+/// dip108 / dip109: these stand in the state and the records only while they are not at their default (without them every record is dip106's)
+pub const LKEYS2: [&str; 3] = ["sl1_deadline_slots", "sl1_group_log", "sl1_loss_from"];
 impl LKeys {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         LKEYS.into_iter().zip([self.start_ms.into(), self.gap_ms.into(), self.quiet.into(), self.cap.into(), self.fills.into(), (self.fees as f64 / 1e9).into(), (self.loss as f64 / 1e9).into(), self.cu_price.into(),
@@ -81,7 +85,7 @@ impl LKeys {
             .chain(self.state2().into_iter().zip(LKeys::default().state2()).filter(|(a, d)| a != d).map(|x| x.0)).collect()
     }
     /// dip108: the new keys, at their default too
-    pub fn state2(&self) -> [(&'static str, serde_json::Value); 2] { [(LKEYS2[0], self.dl.into()), (LKEYS2[1], if self.grp { "log" } else { "off" }.into())] }
+    pub fn state2(&self) -> [(&'static str, serde_json::Value); 3] { [(LKEYS2[0], self.dl.into()), (LKEYS2[1], if self.grp { "log" } else { "off" }.into()), (LKEYS2[2], if self.peak { "peak" } else { "sum" }.into())] }
     /// one key (Err: refused, unchanged)
     pub fn set(&mut self, key: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
         let i = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}"));
@@ -94,11 +98,12 @@ impl LKeys {
             "sl1_inflight" => self.free = match x.as_str() { Some("wait") => false, Some("free") => true, _ => return Err("wait | free".into()) },
             "sl1_deadline_slots" => self.dl = i(0, 1)?,
             "sl1_group_log" => self.grp = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
+            "sl1_loss_from" => self.peak = match x.as_str() { Some("sum") => false, Some("peak") => true, _ => return Err("sum | peak".into()) },
             _ => return Err("unknown sl1 key".into()),
         }
         Ok(())
     }
-    pub fn caps(&self) -> CapKeys { CapKeys { fills: self.fills, fees: self.fees, loss: self.loss } }
+    pub fn caps(&self) -> CapKeys { CapKeys { fills: self.fills, fees: self.fees, loss: self.loss, peak: self.peak } }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the sender's side
@@ -286,7 +291,10 @@ pub struct Lv {
     wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, /// MONEY's keys the control file does not say
     pub unset: Vec<&'static str>, /// windows whose fill a read found: the caps have it, the feed's copy of it is not a second one
     read: VecDeque<u64>, /// dip108: the last window's named holders (slot, he, his account, B); position -> its coin's launch run
-    who: VecDeque<(u64, Pk, Pk, u64)>, grp: BTreeMap<u64, Grp>,
+    who: VecDeque<(u64, Pk, Pk, u64)>, grp: BTreeMap<u64, Grp>, /// dip109 "sl1_inflight": "free": a coin's last slot a SELLER try can still land in, kept apart from the engine's `quiet`: it keeps no window
+    /// waiting, but our token account of the coin is not closed before it (`sl1_last_out`). Empty with "wait"
+    out: FxHashMap<Pk, u64>, /// dip109: the peak rule's best point was asked for in this engine (said once)
+    peak_said: bool,
 }
 
 impl PsLive {
@@ -303,12 +311,24 @@ impl PsLive {
             let Some(p) = self.sl1.lv.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.sl1caps"))) else { return Some("live needs --dip-log (its caps file is kept beside it)".into()) };
             match Caps::start(&p) { Ok(c) => { self.sl1_lv_say_caps(&c, &p); self.sl1.lv.caps = Some(c); self.sl1.lv.caps_path = Some(p); } Err(e) => return Some(format!("its caps file: {e}")) }
         }
+        self.sl1_lv_peak();
         let k = self.sl1.k.l.caps();
         let size = (self.sl1.k.b.size * 1e9).round() as u64;
         let hit = self.sl1.lv.caps.as_ref().and_then(|c| c.over(&k, size));
         // (a cap set under what is spent already stops it like one that is reached: held until the file says "log" once)
         if hit.is_some() { self.sl1.lv.held = true; }
         hit.map(|(_, what)| format!("a cap of the run is reached: {what}"))
+    }
+    /// dip109 "sl1_loss_from": "peak": from here on the run's best point is in the caps file (a restart goes on with it); one that is not known is said
+    fn sl1_lv_peak(&mut self) {
+        if !self.sl1.k.l.peak || self.sl1.lv.peak_said { return; }
+        let Some(c) = self.sl1.lv.caps.as_mut() else { return };
+        let (had, best, starts) = (std::mem::replace(&mut c.keep, true), c.best, c.starts);
+        self.sl1.lv.peak_said = true;
+        if !had { self.sl1_lv_save(); }
+        self.rec(serde_json::json!({"ev": "sl1_loss_from", "from": "peak", "best": best, "known": had || starts <= 1, "start": starts, "t": now_ns()}));
+        self.line(format!("  SELLER loss cap counts from the run's best point: {:+.4} SOL now{}", best as f64 / 1e9,
+            if had || starts <= 1 { "" } else { " (NOT KNOWN before this engine start: \"sl1_loss_from\" was not \"peak\" then; counted from the result at this start, or 0)" }));
     }
     fn sl1_lv_say_caps(&mut self, c: &Caps, p: &str) {
         self.rec(serde_json::json!({"ev": "sl1_caps", "path": p, "start": c.starts, "fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "t": now_ns()}));
@@ -348,6 +368,8 @@ impl PsLive {
         if live { self.sl1.lv.run = true; }
         self.sl1.sh.want.store(live, Ordering::Release);
         if live && !was { self.sl1_lv_writer(); }
+        // (dip109: the rule may be asked for while it is live)
+        self.sl1_lv_peak();
         if was && !live { self.x90_end_live(SL1, "mode"); } else if was && changed { self.x90_end_live(SL1, "keys"); }
     }
     /// the truth about the mode, for the minute status and the monitor: live / log / a live that is held or refused, and why
@@ -358,8 +380,8 @@ impl PsLive {
     }
     pub(super) fn sl1_lv_meaning(&self) -> String {
         let (k, l, x) = (&self.sl1.k.b, &self.sl1.k.l, &self.x90.arms[SL1]);
-        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot{}; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, if l.dl > 0 { ", good for the next slot too" } else { "" }, l.quiet, l.cap, l.fills, l.fees as f64 / 1e9, l.loss as f64 / 1e9)
+        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot{}; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {} fills / {:.3} SOL fees / {:.3} SOL loss{}",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, if l.dl > 0 { ", good for the next slot too" } else { "" }, l.quiet, l.cap, l.fills, l.fees as f64 / 1e9, l.loss as f64 / 1e9, if l.peak { " from the run's best point" } else { "" })
     }
 
     // ---- the caps ----
@@ -507,6 +529,24 @@ impl PsLive {
     /// "sl1_inflight": "free": a SELLER window that ends keeps nobody waiting for its tries (as T2 / RA taking a state arm's coin over: the second fill of a
     /// coin fails on chain, our token account exists). "wait" (the default): the engine's rule for every ended window
     pub(super) fn sl1_free(&self, id: u64) -> bool { self.sl1.lv.run && self.sl1.k.l.free && self.sh.f47.sl1.get(id).is_some() }
+    /// dip109 THE MARK "a try of window `id` on `mint` can land until slot `d`" (disarm(), drain_atts(): each writes it here first). -> true: a SELLER window with
+    /// "free": the mark is SELLER's own and keeps NOBODY WAITING; false: the engine's `quiet` takes it, as ever (every other window; "wait")
+    pub(super) fn sl1_mark(&mut self, id: u64, mint: &Pk, d: u64) -> bool {
+        if !self.sl1_free(id) { return false; }
+        let q = self.sl1.lv.out.entry(*mint).or_default(); *q = (*q).max(d);
+        true
+    }
+    /// dip109: the last slot ANY try on `mint` can land in, SELLER's "free" ones too (0: none known). OUR TOKEN ACCOUNT IS NOT CLOSED BEFORE IT: the account is what
+    /// makes a second buy fail; closed while a try is out, that try would buy again
+    pub(super) fn sl1_last_out(&self, mint: &Pk) -> u64 { self.quiet.get(mint).copied().unwrap_or(0).max(if self.sl1.lv.out.is_empty() { 0 } else { self.sl1.lv.out.get(mint).copied().unwrap_or(0) }) }
+    /// dip109: SELLER's own next window on a coin does wait for its own last tries, with "free" too
+    pub(super) fn sl1_own_out(&self, mint: &Pk) -> bool { self.sl1.lv.out.get(mint).is_some_and(|q| *q >= self.sh.cur_slot()) }
+    /// dip109: tick's housekeeping, beside `quiet`'s: marks of long ago go, except where our account of the coin is open
+    pub(super) fn sl1_out_sweep(&mut self, slot_now: u64) {
+        if self.sl1.lv.out.is_empty() { return; }
+        let atas = &self.atas;
+        self.sl1.lv.out.retain(|m, d| *d + 300 >= slot_now || atas.contains_key(m));
+    }
     /// dip108, disarm(): how many slots later than its own a try of this window can land (0: every other window, and without "sl1_deadline_slots")
     pub(super) fn sl1_dl(&self, id: u64) -> u64 { if !self.sl1.lv.run { return 0; } self.sh.f47.sl1.get(id).map_or(0, |w| w.shots.dl()) }
     /// SELLER's window ended (disarm)
@@ -604,9 +644,12 @@ impl PsLive {
     pub(super) fn sl1_lv_json(&self) -> serde_json::Value {
         let (l, s, o) = (&self.sl1.lv, &self.sh.f47.sl1, Ordering::Relaxed);
         let k = self.sl1.k.l;
-        serde_json::json!({"on": l.on, "held": !l.on && (l.held || l.said.is_some()), "why": l.said, "limits": {"size": self.x90.arms[SL1].k.size, "fills": k.fills, "fees": k.fees, "loss": k.loss}, "dry": self.cfg.dry, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields, "built_dry": s.dry.load(o), "sent": s.sent.load(o),
+        let mut j = serde_json::json!({"on": l.on, "held": !l.on && (l.held || l.said.is_some()), "why": l.said, "limits": {"size": self.x90.arms[SL1].k.size, "fills": k.fills, "fees": k.fees, "loss": k.loss}, "dry": self.cfg.dry, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields, "built_dry": s.dry.load(o), "sent": s.sent.load(o),
             "not_sent": *s.skips.lock().unwrap_or_else(|e| e.into_inner()), "arm": self.x90.arms[SL1].live_json(), "budget": self.x90.arms[SL1].budget,
-            "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))})
+            "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))});
+        // (dip109: only while the cap counts from the best point)
+        if k.peak { j["limits"]["loss_from"] = "peak".into(); if let Some(c) = l.caps.as_ref() { j["caps"]["best"] = c.best.into(); } }
+        j
     }
     /// tick (only once it was live): the results, the caps, its status each minute
     pub(super) fn sl1_lv_tick(&mut self) {

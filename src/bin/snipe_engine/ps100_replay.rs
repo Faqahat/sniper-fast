@@ -158,6 +158,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // dip107: in a replay no transaction of ours is on chain (the tape has none of them): what the chain says of a copy's signature,
         // asked before its fee is given back, is "not known". (A real run asks its read RPC.)
         p.bh90.gbx.probe.reader = Some(Arc::new(|s, _| (Some(0), Some(vec![None; s.len()]))));
+        // (dip109: that node stands where the tape stands: "not known" counts from a copy's slot + 150 on)
+        { let sh = p.sh.clone(); p.bh90.gbx.probe.ctx = Some(Arc::new(move || Some(sh.cur_slot()))); }
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);

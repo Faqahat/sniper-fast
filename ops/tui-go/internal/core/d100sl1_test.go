@@ -177,6 +177,18 @@ func TestD100SellerLive(t *testing.T) {
 	if len(sec.Tones) < 2 {
 		t.Errorf("a reached cap does not warn: %v", sec.Tones)
 	}
+	// dip109: the loss cap from the run's best point (the engine's status says so): +0.30 won, +0.11 left: 0.19 given back, a further 0.10 does not fit under 0.20
+	pk := func(rec, best string) string {
+		return strings.Replace(strings.Replace(rec, `"loss":200000000}`, `"loss":200000000,"loss_from":"peak"}`, 1), `"starts":2}`, `"starts":2,"best":`+best+`}`, 1)
+	}
+	_, sec, _ = see("from the peak", append(append([]string{}, a...), pk(ls(255, true, false, "", "", 9, 7000000, 110000000, 0), "300000000")), []string{"realized +0.1100", "lost 0.1900 of 0.2000 (one buy: 0.1000)", "counted from the best point +0.3000", "A CAP IS REACHED"}, nil)
+	if x, _ := sec.JSON.Get("live_money"); x == nil {
+		t.Error("no live_money")
+	} else if from, _ := x.(*JObj).Get("loss_from"); from != "peak" {
+		t.Errorf("json: %v", x)
+	}
+	see("from the peak, room left", append(append([]string{}, a...), pk(ls(255, true, false, "", "", 9, 7000000, 200000000, 0), "300000000")), []string{"lost 0.1000 of 0.2000", "counted from the best point +0.3000"}, []string{"CAP IS REACHED"})
+	see("the same numbers without the key", append(append([]string{}, a...), ls(255, true, false, "", "", 9, 7000000, 110000000, 0)), []string{"lost 0.0000 of 0.2000"}, []string{"CAP IS REACHED", "best point"})
 	see("positions of an earlier start", append(append([]string{}, a...), ls(260, true, false, "", "", 4, 7000000, 0, 50000000)), []string{"0.0500 in positions an earlier start left open", "lost 0.0500 of 0.2000"}, nil)
 	// its real money is in the RUN P&L, under its own name
 	_, _, v := see("a result", append(append([]string{}, a...), `{"ev":"presend_live_fill","w":9,"mint":"Fn2GtTHQqVDa3isDeGGDGLE6CfANE5WuzS5j3RqAQ7nu","sig":"S1","slot":485000500,"kind":"sl1","spend":100000000,"sol_in":100000000,"tokens":5,"t":`+at(195)+`}`,

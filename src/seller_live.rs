@@ -3,6 +3,7 @@
 //   Caps     what the arm spent in this RUN: fills, fees of failed tries, realized money, positions still open. One small file beside the run's journal,
 //            written whole and renamed: a restart of the engine within the run goes on with the same counts. FAIL CLOSED: a file that is there but cannot be
 //            read = no live. A position that was open when the engine died and whose result never came counts as lost in full.
+//            dip109 `CapKeys::peak`: the loss cap counts from the best point of the run's result instead of from its start
 //   Quiet    the exit: sold when 2 whole slots passed without a buy of somebody else, `cap` slots after our own buy at the latest
 //   Shots    the coin-slots the arm may try, each with its fixed limit, the holder's token account, B, and the times of its tries. The sender reads it:
 //            no entry, a stopped entry, a closed window or a lock that is busy = no try
@@ -12,16 +13,20 @@ use std::sync::RwLock;
 
 // ---------------------------------------------------------------------------------------------------------------- the caps
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CapKeys { pub fills: u64, pub fees: u64, pub loss: u64 }
-impl Default for CapKeys { fn default() -> CapKeys { CapKeys { fills: 60, fees: 300_000_000, loss: 500_000_000 } } }
+pub struct CapKeys { pub fills: u64, pub fees: u64, pub loss: u64, /// dip109 "sl1_loss_from": false = "sum" (the net loss since the run's start: what it won makes room), true = "peak" (what it gave back from its best point)
+    pub peak: bool }
+impl Default for CapKeys { fn default() -> CapKeys { CapKeys { fills: 60, fees: 300_000_000, loss: 500_000_000, peak: false } } }
 /// lamports, except `fills` and `starts` (engines that went on with this file)
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Caps { pub fills: u64, pub fees: u64, pub realized: i64, pub starts: u64, pub open: Vec<(Pk, u64)>, /// spent on positions an engine before this one left open: counted as lost
-    pub orphan: u64 }
+    pub orphan: u64, /// dip109: THE BEST POINT of the run's result (realized less what an earlier engine left open), 0 at the start: kept in memory always, in the file
+    /// only while `keep` (the key "sl1_loss_from" was "peak" in this run): without it the file is the one it always was
+    pub best: i64, pub keep: bool }
 fn sum(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 impl Caps {
     pub fn text(&self) -> String {
         let mut s = format!("sl1caps 1\nfills {}\nfees {}\nrealized {}\nstarts {}\norphan {}\n", self.fills, self.fees, self.realized, self.starts, self.orphan);
+        if self.keep { s.push_str(&format!("best {}\n", self.best)); }
         for (m, x) in &self.open { s.push_str(&format!("open {} {x}\n", bs58::encode(m).into_string())); }
         let e = sum(&s);
         s.push_str(&format!("end {e:016x}\n"));
@@ -43,11 +48,14 @@ impl Caps {
                 ["realized", n] => { c.realized = n.parse().map_err(|_| bad())?; seen |= 4; }
                 ["starts", n] => { c.starts = n.parse().map_err(|_| bad())?; seen |= 8; }
                 ["orphan", n] => { c.orphan = n.parse().map_err(|_| bad())?; seen |= 16; }
+                ["best", n] if !c.keep => { c.best = n.parse().ok().filter(|b| *b >= 0).ok_or_else(bad)?; c.keep = true; }
                 ["open", m, n] => c.open.push((bs58::decode(m).into_vec().ok().and_then(|b| b.try_into().ok()).ok_or_else(bad)?, n.parse().map_err(|_| bad())?)),
                 _ => return Err(bad()),
             }
         }
         if seen != 31 { return Err("a count is missing".into()); }
+        // (a file without the line: the best point known is where the run stands now, or its start)
+        c.best = c.best.max(c.now());
         Ok(c)
     }
     /// an engine starts: no file = a new run; a file = its counts, whatever was open counts as lost. Err: no live on this file
@@ -74,26 +82,33 @@ impl Caps {
         let i = self.open.iter().position(|x| x.0 == *mint);
         if let Some(i) = i { self.open.remove(i); } else { self.fills += 1; }
         self.realized += pnl;
+        self.best = self.best.max(self.now());
         i.is_some()
     }
-    /// money gone as far as we know (a position left open by an earlier engine: all of it)
-    pub fn lost(&self) -> i64 { self.orphan as i64 - self.realized }
+    /// the run's result as far as we know (a position left open by an earlier engine: all of it lost)
+    pub fn now(&self) -> i64 { self.realized - self.orphan as i64 }
+    /// money gone as far as we know since the run's start (below zero: won)
+    pub fn lost(&self) -> i64 { -self.now() }
+    /// what counts against the loss cap: `lost`, or (dip109 "peak") what the run gave back from its best point. Never below `lost`
+    pub fn gone(&self, k: &CapKeys) -> i64 { if k.peak { self.best.max(0) + self.lost() } else { self.lost() } }
+    /// the words behind an amount that counts from the best point ("" with "sum")
+    fn from(&self, k: &CapKeys) -> String { if k.peak { format!(" from the run's best point {:+.4}", self.best.max(0) as f64 / 1e9) } else { String::new() } }
     /// the cap that is reached
     pub fn hit(&self, k: &CapKeys) -> Option<(&'static str, String)> {
         let sol = |x: i64| x as f64 / 1e9;
         if self.fills >= k.fills { return Some(("sl1_max_fills", format!("{} fills >= {}", self.fills, k.fills))); }
         if self.fees >= k.fees { return Some(("sl1_fee_cap", format!("fees of failed tries {:.4} >= {:.4} SOL", sol(self.fees as i64), sol(k.fees as i64)))); }
-        if self.lost() >= k.loss as i64 { return Some(("sl1_loss_cap", format!("lost {:.4} >= {:.4} SOL ({:.4} of it: positions an earlier engine left open)", sol(self.lost()), sol(k.loss as i64), sol(self.orphan as i64)))); }
+        if self.gone(k) >= k.loss as i64 { return Some(("sl1_loss_cap", format!("lost {:.4}{} >= {:.4} SOL ({:.4} of it: positions an earlier engine left open)", sol(self.gone(k)), self.from(k), sol(k.loss as i64), sol(self.orphan as i64)))); }
         None
     }
     /// the run is over for the arm: a cap is reached, or no further position of `spend` fits under the loss cap. While one is open its result can make
     /// room again: waited for
     pub fn over(&self, k: &CapKeys, spend: u64) -> Option<(&'static str, String)> {
         let sol = |x: i64| x as f64 / 1e9;
-        self.hit(k).or_else(|| (self.open.is_empty() && !self.room(k, spend)).then(|| ("sl1_loss_cap", format!("lost {:.4} of {:.4} SOL: a further buy of {:.4} does not fit under it", sol(self.lost()), sol(k.loss as i64), sol(spend as i64)))))
+        self.hit(k).or_else(|| (self.open.is_empty() && !self.room(k, spend)).then(|| ("sl1_loss_cap", format!("lost {:.4}{} of {:.4} SOL: a further buy of {:.4} does not fit under it", sol(self.gone(k)), self.from(k), sol(k.loss as i64), sol(spend as i64)))))
     }
     /// may one more position of `spend` open? Every open one is taken as lost: the loss cap holds also when all of them go to nothing
-    pub fn room(&self, k: &CapKeys, spend: u64) -> bool { self.hit(k).is_none() && self.fills < k.fills && self.lost() + (self.open.iter().map(|x| x.1).sum::<u64>() + spend) as i64 <= k.loss as i64 }
+    pub fn room(&self, k: &CapKeys, spend: u64) -> bool { self.hit(k).is_none() && self.fills < k.fills && self.gone(k) + (self.open.iter().map(|x| x.1).sum::<u64>() + spend) as i64 <= k.loss as i64 }
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the exit
@@ -229,10 +244,46 @@ mod tests {
         assert_eq!(Caps { orphan: 260_000_000, ..Default::default() }.over(&k, x).unwrap().0, "sl1_loss_cap");
         assert_eq!(Caps::default().over(&CapKeys { loss: 200_000_000, ..k }, x).unwrap().0, "sl1_loss_cap", "a buy larger than the cap: never");
     }
+    /// dip109 THE LOSS CAP IN NUMBERS (BUILD.md), 0.49 a buy under a cap of 0.70: how far down one more buy still fits, and the worst the run can end at
+    #[test]
+    fn the_loss_cap_from_the_sum_and_from_the_peak() {
+        const M: i64 = 1_000_000;
+        let (sum, peak) = (CapKeys { loss: 700_000_000, ..Default::default() }, CapKeys { loss: 700_000_000, peak: true, ..Default::default() });
+        // (won first, the rule) -> the last result at which one more buy fits; that buy lost whole
+        for (top, k, last, worst) in [(0i64, &sum, -210i64, -700i64), (0, &peak, -210, -700), (450, &sum, -210, -700), (450, &peak, 240, -250)] {
+            let x = 490_000_000u64;
+            let mut c = Caps::default(); if top > 0 { c.fill(&m(1), x); c.result(&m(1), top * M); }
+            c.fill(&m(2), x); c.result(&m(2), (last - top) * M);
+            assert!(c.realized == last * M && c.best == top * M && c.room(k, x) && c.over(k, x).is_none(), "{top} {}: one more fits at {last}", k.peak);
+            let mut d = c.clone(); d.fill(&m(3), 0); d.result(&m(3), -1); assert!(!d.room(k, x) && d.over(k, x).unwrap().0 == "sl1_loss_cap" && d.hit(k).is_none(), "a lamport less: over");
+            c.fill(&m(4), x); assert!(c.over(k, x).is_none() && !c.room(k, 1)); c.result(&m(4), -(x as i64));
+            assert_eq!((c.realized, c.hit(k).unwrap().0, c.gone(k)), (worst * M, "sl1_loss_cap", 700 * M), "the cap to the lamport, never more");
+        }
+        // the best point never goes down, never under zero; what an engine before left open is a loss, not a lower best point; "peak" is never looser than "sum"
+        let mut c = Caps { orphan: 100, ..Default::default() }; c.result(&m(9), 60); assert_eq!((c.best, c.now(), c.gone(&peak)), (0, -40, 40));
+        c.result(&m(9), 90); assert_eq!((c.best, c.gone(&peak), c.gone(&sum)), (50, 0, -50)); c.result(&m(9), -70); assert_eq!((c.best, c.gone(&peak), c.gone(&sum)), (50, 70, 20));
+        for r in [-300i64, 0, 200, 700] { for b in [0i64, 200, 900] { let c = Caps { realized: r * M, best: b * M, ..Default::default() }; assert!(c.gone(&peak) >= c.gone(&sum)); } }
+    }
+    /// the best point in the file: only once the rule was asked for; a file without it is the old one to the letter; a damaged one is refused
+    #[test]
+    fn the_best_point_in_the_file() {
+        let mut c = Caps { fills: 7, fees: 12, realized: 300, starts: 1, best: 450, ..Default::default() };
+        let old = c.text(); assert!(!old.contains("best"));
+        let p = Caps::parse(&old).unwrap(); assert_eq!((p.best, p.keep, p.text() == old), (300, false, true), "not known: where the run stands is the best that is known");
+        assert_eq!(Caps::parse(&Caps { realized: -300, ..c.clone() }.text()).unwrap().best, 0);
+        c.keep = true; let t = c.text(); assert!(t.contains("\nbest 450\n") && Caps::parse(&t).unwrap() == c);
+        let end = |b: String| { let e = sum(&b); format!("{b}end {e:016x}\n") }; let body = t[..t.rfind("end ").unwrap()].to_string();
+        assert_eq!(Caps::parse(&end(body.clone())).unwrap(), c);
+        for bad in [body.replace("best 450", "best -1"), body.replace("best 450", "best x"), body.replace("best 450\n", "best 450\nbest 451\n")] { assert!(Caps::parse(&end(bad.clone())).is_err(), "{bad}"); }
+        // a best point under the run's own result cannot be: the result is taken
+        assert_eq!(Caps::parse(&end(body.replace("best 450", "best 10"))).unwrap().best, 300);
+        let f = std::env::temp_dir().join(format!("sl1caps_b{}", std::process::id())); let f = f.to_str().unwrap();
+        c.open.push((m(4), 100)); c.save(f).unwrap(); let d = Caps::start(f).unwrap(); assert_eq!((d.best, d.keep, d.now(), d.starts), (450, true, 200, 2)); std::fs::remove_file(f).unwrap();
+    }
     /// a file that is there but not whole never starts at zero
     #[test]
     fn caps_damaged_is_refused() {
-        let mut c = Caps { fills: 7, fees: 12, realized: -3, starts: 1, open: vec![(m(4), 9)], orphan: 0 };
+        let mut c = Caps { fills: 7, fees: 12, realized: -3, starts: 1, open: vec![(m(4), 9)], orphan: 0, ..Default::default() };
         assert_eq!(Caps::parse(&c.text()).unwrap(), c);
         c.realized = 5; let t = c.text();
         for n in 0..t.len() - 1 { assert!(Caps::parse(&t[..n]).is_err(), "cut at {n}"); }
