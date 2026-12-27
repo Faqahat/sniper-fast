@@ -234,7 +234,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
-        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.as_ref().is_some_and(|t| !t.is_empty() || !trx.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
+        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
         keep(&mut out, &mut sm)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }

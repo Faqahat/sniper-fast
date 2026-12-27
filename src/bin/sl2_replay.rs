@@ -7,6 +7,11 @@
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
 //   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
+//   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
+//        [--gold ROWS.bin GOLD12.bin] [--k 8,8,8,8] [--lanes 1,1,1,1] [--rates 130,40] [--cap SOL] [--csv OUT_PREFIX]
+//        THE ENGINE'S OWN DESK over one tape (`Desk::score_all`, `offers`, `done`), a desk for each --v: its picks against the study's list (PICKS.csv: every offer), with
+//        SELLER's own picks from that list; the golden rows' twelve outputs, score, limit and size; the time a slot; the paper of both ways and the load. LEADS: u32 slot,
+//        u32 leader kind
 //   picks TABLE.json CANDS.bin OUT.bin          the ranking of every slot (CANDS: rows of `picks_in`)
 use arbx::seller::two::{self, model::Model2, pick, Two, Wt, Wts, NF2};
 use arbx::seller::{self as sl, Core, Named};
@@ -28,7 +33,8 @@ fn main() -> anyhow::Result<()> {
         Some("run") => run(&a[1..]),
         Some("rule") => rule(&a[1..]),
         Some("picks") => picks(&a[1..]),
-        _ => anyhow::bail!("pack | run | rule | picks (see the head of src/bin/sl2_replay.rs)"),
+        Some("desk") => desk(&a[1..]),
+        _ => anyhow::bail!("pack | run | desk | rule | picks (see the head of src/bin/sl2_replay.rs)"),
     }
 }
 fn lines(p: &str) -> anyhow::Result<Vec<String>> { Ok(std::fs::read_to_string(p)?.lines().filter_map(|l| l.split_whitespace().last().map(String::from)).collect()) }
@@ -39,7 +45,7 @@ fn pack(a: &[String]) -> anyhow::Result<()> {
     let b = two::model::pack(&std::fs::read(&a[0])?, &std::fs::read(&a[1])?, &names, &outs, more).map_err(e)?;
     let m = Model2::from_bytes(&b, None, &two::input_names2()).map_err(e)?;
     let t: Vec<_> = two::input_names2().into_iter().enumerate().filter(|(i, _)| ((two::FIRST_TRY..two::FIRST_TRY + two::NT).contains(i) || *i == NF2 - 1) && m.uses(*i)).map(|x| x.1).collect();
-    println!("inputs of others' tries it may read: {}", if t.is_empty() { "none".into() } else { t.join(" ") });
+    println!("inputs of others' tries its trees ask for: {}", if t.is_empty() { "none".into() } else { t.join(" ") });
     std::fs::write(&a[4], &b)?;
     println!("{} sha256 {} | {} inputs, {} edges each | {}", a[4], m.sha256, m.at.len(), m.edges, m.outs.iter().map(|o| format!("{} {} trees x {} nodes", o.name, o.trees, o.nodes)).collect::<Vec<_>>().join(", "));
     Ok(())
@@ -353,7 +359,7 @@ fn rule(a: &[String]) -> anyhow::Result<()> {
 /// CANDS: rows of 40 bytes (u32 slot, u32 leader kind, u64 coin, u64 holder, f32 p, f32 money, u32 SELLER's own pick, u32 0), sorted by slot; OUT: 56 bytes an offer
 /// (u32 slot, u32 place in the slot's order, u64 coin, u64 holder, u32 own, u32 1 = the one tried when nothing fills, f64 score, limit, size)
 fn picks(a: &[String]) -> anyhow::Result<()> {
-    let t = pick::Table::load(&a[0], None).map_err(e)?;
+    let t = pick::Table::load(&a[0], None).map_err(e)?.with(&pick::Rules { size_max: arg(a, "--size-max").map_or(Ok(2.0), |x| x.parse())?, ..Default::default() });
     let b = std::fs::read(&a[1])?;
     let mut f = std::io::BufWriter::new(std::fs::File::create(&a[2])?);
     let r: Vec<&[u8]> = b.chunks_exact(40).collect();
@@ -363,9 +369,9 @@ fn picks(a: &[String]) -> anyhow::Result<()> {
         let s = u4(r[i], 0);
         let mut j = i;
         while j < r.len() && u4(r[j], 0) == s { j += 1; }
-        let c: Vec<pick::Cand> = r[i..j].iter().filter(|x| f4(x, 24) > 0.0).map(|x| pick::Cand { mint: mk(u8_(x, 8)), holder: u8_(x, 16), score: t.score(f4(x, 24), f4(x, 28), u4(x, 4) as usize) }).collect();
+        let c: Vec<pick::Cand> = r[i..j].iter().filter(|x| f4(x, 24) > 0.0).map(|x| { let mut v = [f32::NAN; pick::OUTS]; v[0] = f4(x, 24); v[1] = f4(x, 28); let q = t.answer(&v, u4(x, 4) as usize); pick::Cand { mint: mk(u8_(x, 8)), holder: u8_(x, 16), score: q.score, at: q.at, big: false } }).collect();
         let own: Vec<_> = r[i..j].iter().filter(|x| u4(x, 32) == 1).map(|x| (mk(u8_(x, 8)), u8_(x, 16))).collect();
-        let o = pick::rank(&t, &c, &own, arg(a, "--size-max").map_or(Ok(2.0), |x| x.parse())?);
+        let o = pick::rank(&t, &c, &own, false);
         let w = book.choose(s, &o);
         for (k, o) in o.iter().enumerate() {
             n += 1;
@@ -377,5 +383,145 @@ fn picks(a: &[String]) -> anyhow::Result<()> {
         i = j;
     }
     println!("table {} ({}): {n} offers", t.name, &t.sha256[..12]);
+    Ok(())
+}
+
+/// one version of the arm over the tape
+struct Ver { name: String, m: Model2, t: pick::Table, at: Vec<usize>, k: pick::Rules, d: two::book::Desk, load: [two::load::Load; 2], /// the study's offers: (slot, coin) -> (own, holder, limit, size, score in m)
+    want: FxHashMap<(u32, u64), (bool, u64, f64, f64, f64)>, own: FxHashMap<u32, Vec<(u64, u64)>>, us: Vec<f32>, csv: Option<std::io::BufWriter<std::fs::File>>,
+    /// both have it / of them the same holder, limit, size; the largest gap of the score (m); only ours; own / of the study's found; fees of the tried slots
+    both: usize, same: [usize; 4], gap: f64, only: usize, own_n: usize, ex: Vec<String>, first: [usize; 2], only_first: usize }
+/// THE ENGINE'S DESK over one tape
+fn desk(a: &[String]) -> anyhow::Result<()> {
+    let run = arg(a, "--run").unwrap_or_default();
+    let rl = seller_tape::runs(&a[0])?;
+    let r = rl.iter().find(|r| r.run == run).ok_or(e(format!("no {run} in {}", a[0])))?;
+    let gt = std::fs::read_to_string(&a[0])?.lines().map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>()).find(|p| p[0] == run).unwrap()[2].clone();
+    let (live, no_tries) = (has(a, "--live"), has(a, "--no-tries"));
+    let (w, t2) = match (arg(a, "--in"), arg(a, "--wallets")) {
+        (Some(p), _) => { let (w, h) = seller_pre::load(&format!("{p}.sl1s"), 1 << 20).map_err(e)?; let (t, _, _) = two::pre::load(&format!("{p}.sl2s"), 1 << 19).map_err(e)?; println!("start files {p}: slot {}, {} wallets, {} triers", h.slot, h.n, t.len()); (w, t) }
+        (_, Some(p)) => { let (w, t) = study_wallets(&p)?; println!("the study's records {p}: {} wallets, {} triers", w.len(), t.len()); (w, t) }
+        _ => anyhow::bail!("--in or --wallets"),
+    };
+    let four = |k: &str, d: [u32; 4]| -> anyhow::Result<[u32; 4]> { match arg(a, k) { None => Ok(d), Some(x) => { let v: Vec<u32> = x.split(',').map(|x| x.parse()).collect::<Result<_, _>>()?; v.try_into().map_err(|_| e(format!("{k}: four numbers"))) } } };
+    let rates: Vec<f64> = arg(a, "--rates").unwrap_or("130,40".into()).split(',').map(|x| x.parse()).collect::<Result<_, _>>()?;
+    let cap = two::load::Cap { k: four("--k", [8; 4])?, lanes: four("--lanes", [1; 4])?, rate: rates[0], lane_rate: rates[1], give_way: true, fee_cap: arg(a, "--cap").map_or(Ok(f64::INFINITY), |x| x.parse())? };
+    let mut vs: Vec<Ver> = Vec::new();
+    for (i, _) in a.iter().enumerate().filter(|x| x.1 == "--v") {
+        let (n, f) = a[i + 1].split_once('=').ok_or(e("--v NAME=MODEL,TABLE,..".into()))?;
+        let f: Vec<&str> = f.split(',').collect();
+        let k = pick::Rules { size_max: f.get(2).map_or(Ok(2.0), |x| x.parse())?, ..Default::default() };
+        let (m, t) = (Model2::load(f[0], None, &two::input_names2()).map_err(e)?, pick::Table::load(f[1], None).map_err(e)?);
+        let at = t.fit(&m).map_err(e)?;
+        let t = t.with(&k);
+        let (mut want, mut own): (FxHashMap<_, _>, FxHashMap<u32, Vec<(u64, u64)>>) = Default::default();
+        if let Some(p) = f.get(3) { for l in std::fs::read_to_string(p)?.lines().skip(1) {
+            let c: Vec<&str> = l.split(',').collect();
+            let (o, s, mi, h) = (c[0] == "SELLER", c[1].parse::<u32>()?, c[2].parse::<u64>()?, c[3].parse::<u64>()?);
+            want.insert((s, mi), (o, h, c[5].parse::<f64>()? / 100.0, c[6].parse()?, c[4].parse().unwrap_or(f64::NAN)));
+            if o { own.entry(s).or_default().push((mi, h)); }
+        } }
+        println!("{n}: model {} ({} trees in {} outputs), table {}: {} outputs asked for = {} trees, {} ways to buy, size at most {} | the tries inputs it reads: {} | the study's offers {} ({} SELLER's own)", m.name, m.trees(), m.outs.len(), t.name, at.len(), at.iter().map(|i| m.outs[*i].trees).sum::<usize>(), t.ways(), k.size_max,
+            m.tries_read(), want.len(), own.values().map(|v| v.len()).sum::<usize>());
+        let mut load = [two::load::Load::default(), two::load::Load::default()]; for l in &mut load { l.cap(cap); }
+        let csv = match arg(a, "--csv") { Some(p) => { let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{p}_{n}.csv"))?); writeln!(f, "who,slot,mint8,holder8,score_m,limit,size,leader")?; Some(f) } None => None };
+        vs.push(Ver { name: n.into(), m, t, at, k, d: Default::default(), load, want, own, us: Vec::new(), csv, both: 0, same: [0; 4], gap: 0.0, only: 0, own_n: 0, ex: Vec::new(), first: [0; 2], only_first: 0 });
+    }
+    let gold = match a.iter().position(|x| x == "--gold") { Some(i) => Some((std::fs::read(&a[i + 1])?, std::fs::read(&a[i + 2])?)), None => None };
+    const GR: usize = UM + 20 + NF2 * 5; const G12: usize = 172;
+    let gi_ = gold.as_ref().map(|g| { assert_eq!(g.0.len() / GR, g.1.len() / G12); index(&g.0, GR) });
+    // (golden: rows met; outputs compared / over 1e-6 apart / the largest gap; rows to buy: ours, theirs, the same answer, of those limit and size the same; the score's largest gap)
+    let mut gn = vec![(0usize, 0usize, 0usize, 0f64, [0usize; 5], 0f64); vs.len()];
+    let leads: FxHashMap<u32, u8> = match arg(a, "--leads") { Some(p) => std::fs::read(p)?.chunks_exact(8).map(|b| (u4(b, 0), u4(b, 4) as u8)).collect(), None => Default::default() };
+    let own_w: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect();
+    let mut c = Core::new(None, w, &own_w, live);
+    let mut t2 = Two::new(t2, &own_w);
+    t2.each_row = has(a, "--each-row");
+    let t = seller_tape::load(r, !live)?;
+    c.new_tape(); t2.forget(); c.last_slot = t.s1; c.keep_x = Some(Vec::new());
+    let by: FxHashMap<u64, usize> = t.keys.iter().enumerate().map(|(i, k)| (sl::id8(k), i)).collect();
+    let born = |c: &mut Core, l: &seller_tape::Launch| if let Some(&i) = by.get(&l.0) { let mut u = [0u8; 32]; u[..8].copy_from_slice(&l.1.to_le_bytes()); c.create(&t.keys[i], l.2, &u, l.3); };
+    let mut la = t.launches.clone(); la.sort_by_key(|l| l.2);
+    if !live { for l in &t.launches { born(&mut c, l); } }
+    let g = if no_tries { Vec::new() } else { match arg(a, "--tries") { Some(d) => tries(&format!("{d}/A_{run}.bin"))?, None => tries(&gt)? } };
+    let s0 = t.s0.max(arg(a, "--start").map_or(Ok(0), |x| x.parse())?);
+    let (mut z, mut gi, mut li) = (t.rows.partition_point(|x| x.slot < s0), g.partition_point(|x| x.0 < s0), if live { la.partition_point(|l| l.2 < s0) } else { 0 });
+    let (mut out, mut done): (Vec<Named>, Vec<two::book::Would2>) = Default::default();
+    let t0 = Instant::now();
+    for s in s0..=t.s1 {
+        if live { while li < la.len() && la[li].2 <= s { let l = la[li]; li += 1; born(&mut c, &l); } }
+        while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
+        out.clear(); c.keep_x.as_mut().unwrap().clear();
+        c.close(s, &mut out);
+        while gi < g.len() && g[gi].0 <= s { let x = g[gi]; t2.tries_n(x.0, x.2, x.3, x.1); gi += 1; }
+        t2.close(s, &c);
+        let (slot, lead) = (s + 2, leads.get(&(s + 2)).copied().unwrap_or(3));
+        for v in vs.iter_mut() {
+            let own: Vec<two::book::OwnPick> = v.own.get(&slot).into_iter().flatten().filter_map(|(mi, h)| { let n = out.iter().find(|n| u8_(&n.mint, 0) == *mi && n.holder == *h)?; Some(two::book::OwnPick { mint: n.mint, holder: *h, holder_pk: n.holder_pk, bag: n.bag, v: n.v, age: n.age, xd: n.xd, broken: n.broken }) }).collect();
+            let t1 = Instant::now();
+            v.d.score_all(&t2, &c, &out, &v.m, &v.at, &v.t, lead, &own);
+            let o = v.d.offers(&t2, &c, &out, &own, &v.t, &v.k, lead, false, slot, None);
+            v.us.push(t1.elapsed().as_secs_f32() * 1e6);
+            for (i, p) in o.iter().enumerate() {
+                v.own_n += p.own as usize;
+                let mi = u8_(&p.mint, 0);
+                if let Some(f) = v.csv.as_mut() { writeln!(f, "{},{slot},{mi},{},{:.3},{},{},{lead}", if p.own { "SELLER" } else { "score" }, p.holder, p.sc * 1e3, p.limit * 100.0, p.size)?; }
+                match v.want.remove(&(slot, mi)) {
+                    Some((w, h, l, z, sc)) => {
+                        v.both += 1;
+                        let q = [h == p.holder, (l - p.limit).abs() < 1e-9, (z - p.size).abs() < 1e-6, w == p.own];
+                        for (n, x) in v.same.iter_mut().zip(q) { *n += x as usize; }
+                        if h == p.holder && !w { v.gap = v.gap.max((sc - p.sc * 1e3).abs()); }
+                        if q.contains(&false) && v.ex.len() < 6 { v.ex.push(format!("slot {slot} coin {mi:x}: study holder {h} limit {l} size {z} score {sc}, ours {} {} {} {:.3}", p.holder, p.limit, p.size, p.sc * 1e3)); }
+                        if i == 0 { v.first[0] += 1; }
+                    }
+                    None => { v.only += 1; if i == 0 { v.only_first += 1; } if v.ex.len() < 6 { v.ex.push(format!("slot {slot} coin {mi:x}: ours only, holder {} limit {} size {} score {:.3}", p.holder, p.limit, p.size, p.sc * 1e3)); } }
+                }
+            }
+            v.first[1] += !o.is_empty() as usize;
+            v.d.put(o, v.k.place);
+            v.d.done(s, &c, |l| v.t.try_fee[l.min(3) as usize], v.t.cost, &mut done);
+            for w in v.d.went.drain(..) { for y in 0..2 { let no = w.no[y].map(|n| match n { pick::No::Busy => 0, pick::No::Tries => 1, pick::No::Same => 2 }); v.load[y].slot(w.slot, w.lead, no, 0.216, 0, false, v.t.try_fee[w.lead.min(3) as usize]); } }
+        }
+        if let (Some(ix), Some(gb)) = (gi_.as_ref(), gold.as_ref()) {
+            for (o, x) in out.iter().zip(c.keep_x.as_ref().unwrap()) {
+                let Some(&i) = ix.get(&(u8_(&o.mint, 0), o.slot, o.rank)) else { continue };
+                let (mut row, mut b) = ([0f32; NF2], [0u8; NF2]);
+                t2.row(&c, o, x, &mut row);
+                let y = &gb.1[i * G12..(i + 1) * G12];
+                for (v, n) in vs.iter().zip(gn.iter_mut()) {
+                    // the version's columns: its model's twelve outputs, its score, limit, size
+                    let (o12, at) = match v.name.as_str() { "V1" => (25, 73), "V3" => (25, 83), "V2" => (93, 141), "V2_49" => (93, 151), _ => continue };
+                    v.m.bins(&row, &mut b);
+                    n.0 += 1;
+                    let q: Vec<f32> = v.m.outs.iter().map(|o| o.eval(&b)).collect();
+                    for (k, q) in q.iter().enumerate() { let d = (f4(y, o12 + 4 * k) as f64 - *q as f64).abs(); n.1 += 1; n.2 += (d > 1e-6) as usize; n.3 = n.3.max(d); }
+                    let mut u = [f32::NAN; pick::OUTS]; for (k, a) in v.at.iter().enumerate() { u[k] = q[*a]; }
+                    let r = v.t.answer(&u, y[20] as usize);
+                    let (sc, l, z) = (f4(y, at), y[at + 4], f4(y, at + 5));
+                    n.4[0] += r.at.is_some() as usize; n.4[1] += (l > 0) as usize; n.4[2] += (r.at.is_some() == (l > 0)) as usize;
+                    if let (Some(q), true) = (r.at, l > 0) { n.4[3] += 1; n.4[4] += ((q.0 * 100.0 - l as f64).abs() < 1e-6 && (q.1 - z as f64).abs() < 1e-6) as usize; n.5 = n.5.max((r.score - sc as f64).abs()); }
+                }
+            }
+        }
+    }
+    let days = (t.s1 - s0) as f64 * 0.216 / 86400.0;
+    println!("{run}: slots {} ({days:.2} days), {:.0} s", t.s1 - s0 + 1, t0.elapsed().as_secs_f64());
+    for (v, n) in vs.iter_mut().zip(&gn) {
+        println!("{}:", v.name);
+        if n.0 > 0 { println!("  golden rows {}: outputs compared {}, over 1e-6 apart {}, largest gap {:.1e} | rows to buy ours {} theirs {}, the same answer on {} rows | bought by both {}, of them limit and size the same {}, largest gap of the score {:.1e}", n.0, n.1, n.2, n.3, n.4[0], n.4[1], n.4[2], n.4[3], n.4[4], n.5); }
+        let miss = v.want.len();
+        let early = v.want.keys().filter(|k| k.0 < s0 + 302).count();
+        println!("  picks: ours {} ({} SELLER's own) in {} slots | in both {} : same holder {} limit {} size {} own {} , largest gap of the score {:.1e} m | only the study's {miss} ({early} in the first 300 slots), only ours {} | slots whose first offer is in the study's list {} of {}", v.both + v.only, v.own_n, v.first[1], v.both, v.same[0], v.same[1], v.same[2], v.same[3], v.gap, v.only, v.first[0], v.first[1]);
+        for x in &v.ex { println!("     {x}"); }
+        for (k, x) in v.want.iter().filter(|k| k.0.0 >= s0 + 302).take(4) { println!("     slot {} coin {:x}: the study's only {x:?}", k.0, k.1); }
+        println!("  microseconds a slot, score + rank: {} | rows {}", pct(&mut v.us), v.d.cnt.rows);
+        for (y, w) in v.d.way.iter().enumerate() {
+            let q = &w.money.all;
+            println!("  paper, tries good for {}: tried slots {} fills {} wins {} plain {:+.3} cautious {:+.3} fees {:.3} -> net {:+.3} / {:+.3} | SELLER's own {} slots {} fills {:+.3} | not tried {:?}", ["S only", "S and S+1"][y], q.slots, q.fills, q.wins, q.plain, q.cautious, q.fees, q.plain - q.fees, q.cautious - q.fees, w.money.own.slots, w.money.own.fills, w.money.own.plain - w.money.own.fees, w.no);
+            let l = &v.load[y].sum;
+            println!("    load a day: wanted {:.0} tried {:.0} (open {:.0}, another coin's tries {:.0}, just sold {:.0}, over the lanes {:.0} slots / {:.0} tries, over the fee cap {:.0}) tries {:.0} fees {:.3}", l.wanted as f64 / days, l.sent as f64 / days, l.open as f64 / days, l.other as f64 / days, l.sold as f64 / days, l.lanes as f64 / days, l.dropped as f64 / days, l.fee_cap as f64 / days, l.tries as f64 / days, l.fees / days);
+        }
+    }
     Ok(())
 }

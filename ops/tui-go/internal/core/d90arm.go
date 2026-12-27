@@ -241,6 +241,8 @@ func (D *D52Acc) d90Feed(ev, line []byte) bool {
 		return D.d98Feed(string(ev), line)
 	case "sl1_status", "sl1_file", "sl1_arm", "sl1_would_fill", "sl1_slot", "sl1_skip", "sl1_live_status", "sl1_budget", "sl1_caps": // dip100, dip102 (d100sl1.go): consumed
 		return D.d100Feed(string(ev), line)
+	case "sl2_status", "sl2_file", "sl2_pick", "sl2_row", "sl2_would_fill", "sl2_tries", "sl2_load", "sl2_slot", "sl2_skip", "sl2_live_status", "sl2_budget", "sl2_caps": // dip111 (d111sl2.go): consumed
+		return D.d111Feed(string(ev), line)
 	case "sz1_status", "sz1_ledger", "sz1_guard", "sz1_guard_hold": // dip104 (d104sz1.go): consumed
 		return D.d104Feed(string(ev), line)
 	case "gbx_status", "gbx_request", "gbx_leaders", "gbx_token", "gbx_answer": // dip105 (d105gbx.go): consumed

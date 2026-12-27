@@ -65,20 +65,7 @@ pub fn eval(a: &[Tx], q: &Ask, h4: &[[f64; NQ]; 3]) -> Paper {
     let Some((dz, di, dfee, dv)) = d else { return r };
     r.trig = Some((di, dfee, 1.0 - (dv / q.v_ref).powi(2)));
     if q.ends && q.v_ref >= START_MAX { return r; }
-    // his bag at the place (he may have bought again)
-    let bag_at = |e: usize| { let mut b = q.bag; for x in &a[lo..=e.min(a.len() - 1)] { if x.g == q.g && x.s >= q.s - 1 { b -= x.dt; } } b };
-    let at = |sl: u32, iq: u32| -> Option<Fill> {
-        let (mut e, mut v) = (dz, dv);
-        while e + 1 < a.len() && (a[e + 1].s < sl || (a[e + 1].s == sl && a[e + 1].i <= iq)) {
-            e += 1;
-            if a[e].own { continue; }
-            if a[e].ds > 0.0 { v += a[e].ds; } else if a[e].dt > 0.0 { v = KC / (KC / v + a[e].dt); }
-        }
-        if !ok(v, 1e-9) || (!q.fresh_only && bag_at(e) > q.b_max) { return None; }
-        let (p, x, f) = hold(a, e, v, sl, iq, q.size, false, q.ends);
-        let (c, ..) = hold(a, e, v, sl, iq, q.size, true, q.ends);
-        Some(Fill { v_in: v, pnl: p - q.cost, cautious: c - q.cost, exit: x, stuck: f })
-    };
+    let at = |sl: u32, iq: u32| fill_at(a, q, lo, (dz, dv), sl, iq);
     r.at = at(q.s, di + q.place);
     let cl = if dfee > 400_000 { 2 } else if dfee > 80_000 { 1 } else { 0 };
     for (k, w) in h4[cl].iter().enumerate() {
@@ -86,6 +73,42 @@ pub fn eval(a: &[Tx], q: &Ask, h4: &[[f64; NQ]; 3]) -> Paper {
         if let Some(f) = at(sl, iq) { addf64(&mut r.f, *w); r.pnl += w * f.pnl; r.cautious += w * f.cautious; }
     }
     r
+}
+/// a try that stands at place `iq` of slot `sl`, its check open since tx `d` (its number in `a`, the coin's SOL there); `lo`: the first trade of slot s-1
+fn fill_at(a: &[Tx], q: &Ask, lo: usize, d: (usize, f64), sl: u32, iq: u32) -> Option<Fill> {
+    // his bag at the place (he may have bought again)
+    let bag_at = |e: usize| { let mut b = q.bag; for x in &a[lo..=e.min(a.len() - 1)] { if x.g == q.g && x.s >= q.s - 1 { b -= x.dt; } } b };
+    let (mut e, mut v) = d;
+    while e + 1 < a.len() && (a[e + 1].s < sl || (a[e + 1].s == sl && a[e + 1].i <= iq)) {
+        e += 1;
+        if a[e].own { continue; }
+        if a[e].ds > 0.0 { v += a[e].ds; } else if a[e].dt > 0.0 { v = KC / (KC / v + a[e].dt); }
+    }
+    if !low(q, v, 1e-9) || (!q.fresh_only && bag_at(e) > q.b_max) { return None; }
+    let (p, x, f) = hold(a, e, v, sl, iq, q.size, false, q.ends);
+    let (c, ..) = hold(a, e, v, sl, iq, q.size, true, q.ends);
+    Some(Fill { v_in: v, pnl: p - q.cost, cautious: c - q.cost, exit: x, stuck: f })
+}
+/// the price stands low enough
+fn low(q: &Ask, v: f64, e: f64) -> bool { 1.0 - (v / q.v_ref) * (v / q.v_ref) >= q.drop - e }
+/// dip111, THE SLOT BEHIND: the tries of slot s are good for s+1 too ("sl2_deadline_slots": 1) and none was filled in s. The first moment of s+1 at which his bag and the
+/// price pass the check (from its start: true), the tx's place there, the fill `place` behind it. It asks for a try of ours at that place: how many of the tries of s
+/// really land that late is not in it
+pub fn next(a: &[Tx], q: &Ask) -> Option<(bool, u32, Fill)> {
+    if q.ends && q.v_ref >= START_MAX { return None; }
+    let n = q.s + 1;
+    let lo = a.partition_point(|x| x.s < q.s - 1);
+    let (pp, pe) = (a.partition_point(|x| x.s < n), a.partition_point(|x| x.s <= n));
+    let mut bal = q.bag;
+    for x in &a[lo..pp] { if x.g == q.g { bal -= x.dt; } }
+    let mut d = (bal <= q.b_max && pp > 0 && low(q, a[pp - 1].va, 1e-12)).then(|| (pp - 1, 0, a[pp - 1].va, true));
+    for (z, x) in a.iter().enumerate().take(pe).skip(pp) {
+        if d.is_some() { break; }
+        if x.g == q.g { bal -= x.dt; }
+        if !x.own && bal <= q.b_max && low(q, x.va, 1e-12) { d = Some((z, x.i, x.va, false)); }
+    }
+    let (z, i, v, open) = d?;
+    fill_at(a, q, lo, (z, v), n, i + q.place).map(|f| (open, i, f))
 }
 /// buy `spend` lamports right behind trade e (state v), sold when 2 slots passed without a buy; `ends`: a slot behind the tx that brought the curve to SELL_AT,
 /// and never when it is full by then: (SOL made, the slot of the sale, full)
@@ -126,6 +149,27 @@ mod tests {
         let a = txs(v, &x);
         let bag = a[1].dt;
         eval(&a, &Ask { s: 102, g: 7, bag, b_max: (bag * 0.501).floor(), v_ref: v, drop: 0.08, size: 0.25 * SOL, place: 40, cost: 0.0021, fresh_only: false, ends }, &[[0.0; NQ]; 3])
+    }
+    /// tries good for one slot more: a sale in s+1 fills them there, and a check that stands open when s+1 begins does too; what filled in s, and what is over, is no matter of it
+    #[test]
+    fn sl2_the_slot_behind() {
+        let go = |sale: (u32, u32), more: &[(u32, u32, u32, f64)], b: f64, drop: f64| {
+            let mut x = vec![(sale.0, sale.1, 7, -B * SOL)]; x.extend(more.iter().map(|q| (q.0, q.1, q.2, q.3 * SOL)));
+            let a = txs(50.0 * SOL, &x); let bag = a[1].dt;
+            let q = Ask { s: 102, g: 7, bag, b_max: (bag * b).floor(), v_ref: 50.0 * SOL, drop, size: 0.49 * SOL, place: 40, cost: 0.0023, fresh_only: false, ends: true };
+            (eval(&a, &q, &[[0.0; NQ]; 3]).at, next(&a, &q))
+        };
+        // he sells in s+1 at place 5: never a fill in s, one in s+1 at place 45, sold 3 slots later
+        let (s, n) = go((103, 5), &[(104, 9, 9, 2.0)], 0.99, 0.08); assert!(s.is_none()); let (open, i, f) = n.unwrap(); assert_eq!((open, i, f.exit), (false, 5, 107)); assert!((f.v_in - 44.0 * SOL).abs() < 1.0 && f.pnl > 0.0);
+        // in s+2: too late for both
+        assert_eq!(go((104, 5), &[], 0.99, 0.08), (None, None));
+        // he sells in s, a buy puts the price back up at once, a sale of somebody else in s+1 brings it down again: open only in s+1 (his bag is gone since s)
+        let (s, n) = go((102, 5), &[(102, 20, 9, 5.0), (103, 30, 9, -4.0), (104, 9, 9, 2.0)], 0.99, 0.08); assert!(s.is_none(), "{s:?}"); assert_eq!((n.unwrap().0, n.unwrap().1), (false, 30));
+        // his sale opens it in s and it still stands open when s+1 begins: the place counts from the slot's start
+        let (s, n) = go((102, 5), &[], 0.99, 0.08); assert!(s.is_some()); assert_eq!((n.unwrap().0, n.unwrap().1), (true, 0));
+        // the limit and his share are asked in s+1 as in s
+        assert_eq!(go((103, 5), &[], 0.99, 0.30), (None, None));
+        let (_, n) = go((103, 5), &[(104, 1, 7, 6.0)], 0.99, 0.08); assert!(n.is_some(), "he buys again behind our place"); assert!(go((103, 5), &[(103, 30, 7, 6.0)], 0.99, 0.001).1.is_none(), "he bought again before it");
     }
     /// a coin at 80 SOL or more is no pick; one lamport under it is
     #[test]

@@ -172,12 +172,12 @@ impl Shots {
     pub fn take(&self, clock: u64, now: u64) -> Option<Shot> { self.take_n(clock, now, |_| None) }
     /// `take` with another number of tries for a slot (`n`: a send plan's, asked once, before the slot's first try; None: the shot's own), over the
     /// same stretch of time
-    pub fn take_n(&self, clock: u64, now: u64, mut n: impl FnMut(u64) -> Option<u32>) -> Option<Shot> {
+    pub fn take_n(&self, clock: u64, now: u64, mut n: impl FnMut(&Shot) -> Option<u32>) -> Option<Shot> {
         let mut g = self.r.try_write().ok()?;
         if g.1 { return None; }
         for s in g.0.iter_mut().flatten() {
             if s.stop.is_some() || !(s.slot == clock || s.slot == clock + 1) || now < s.t0 { continue; }
-            if s.sent == 0 { if let Some(k) = n(s.slot).filter(|k| *k > 0 && *k != s.n) { s.gap = s.gap * s.n as u64 / k as u64; s.n = k; } }
+            if s.sent == 0 { if let Some(k) = n(s).filter(|k| *k > 0 && *k != s.n) { s.gap = s.gap * s.n as u64 / k as u64; s.n = k; } }
             let due = ((now - s.t0) / s.gap.max(1)).min(u32::MAX as u64 - 1) as u32 + 1; // how many should be out by now
             if s.sent >= s.n || due <= s.sent { continue; }
             s.sent = s.sent.max((due - 1).min(s.n - 1)) + 1;
@@ -325,10 +325,10 @@ mod tests {
         assert!(w.take(500, 9_000).is_some_and(|x| x.sent == 8) && w.take(500, 9_999).is_none());
         // a plan's number of tries: the same stretch of time, another step; a plan that asks for the shot's own number changes nothing
         assert!(w.put(Shot { slot: 506, ..s }) && w.put(Shot { slot: 507, ..s }));
-        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(505, *t, |s| (s == 506).then_some(16)).is_some()).collect();
+        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(505, *t, |s| (s.slot == 506).then_some(16)).is_some()).collect();
         assert_eq!(t, (0..16).map(|i| 1_000 + 5 * i).collect::<Vec<_>>());
         assert!(w.take_n(505, 5_000, |_| panic!("asked once a slot, before its first try")).is_none());
-        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(506, *t, |s| (s == 507).then_some(8)).is_some_and(|x| x.slot == 507)).collect();
+        let t: Vec<u64> = (990..1_200).filter(|t| w.take_n(506, *t, |s| (s.slot == 507).then_some(8)).is_some_and(|x| x.slot == 507)).collect();
         assert_eq!(t, (0..8).map(|i| 1_000 + 10 * i).collect::<Vec<_>>());
         assert_eq!((w.alive(507), w.alive(508), w.last().unwrap().slot), (None, Some("sl1_ended"), 507));
         let w = Shots::default();

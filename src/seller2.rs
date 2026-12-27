@@ -24,6 +24,8 @@ pub mod pick;
 pub mod pre;
 #[path = "seller2_book.rs"]
 pub mod book;
+#[path = "seller2_load.rs"]
+pub mod load;
 
 /// the inputs of the coin that come from others' tries; the whole row: YOUNG's 118 of the coin, these 12, YOUNG's 25 of the holder, his try record
 pub const NT: usize = 12;

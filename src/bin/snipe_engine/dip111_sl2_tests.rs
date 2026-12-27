@@ -21,23 +21,32 @@ pub const S: u64 = 1_000_000_000;
 pub const MS: u64 = 1_000_000;
 pub const T0: u64 = 1_798_100_000 * S;
 pub const SMALL: &str = include_str!("../../sl2_tables/small.json");
+pub const V3: &str = include_str!("../../sl2_tables/v3.json");
+pub const V1: &str = include_str!("../../sl2_tables/v1.json");
 pub fn w(k: u8) -> Pk { [k; 32] }
 pub fn parse(j: &str) -> std::result::Result<Ctl2, String> { ctl_parse(j.as_bytes(), &Keys2::default(), S) }
 pub fn recs(rx: &crossbeam_channel::Receiver<POut>) -> Vec<serde_json::Value> { rx.try_iter().filter_map(|o| o.rec()).collect() }
 pub fn at(slot: u32, ms: u64) -> u64 { T0 + slot as u64 % 1_000_000 * 216 * MS + ms * MS }
 
 // ---- small files: a model of one input (the coin's age): the chance 0.5, the money `lo` up to `cut` slots old, `hi` over it
-pub fn model_bytes(name: &str, cut: f32, lo: f32, hi: f32, outs: [&str; 2], input: &str) -> Vec<u8> {
+pub fn model_bytes(name: &str, cut: f32, lo: f32, hi: f32, outs: [&str; 2], input: &str) -> Vec<u8> { model_of(name, cut, &[(outs[0], true, 0.0, 0.0), (outs[1], false, lo, hi)], input) }
+/// any number of outputs, each one tree: (name, a chance?, its value up to `cut` slots old, over it)
+pub fn model_of(name: &str, cut: f32, outs: &[(&str, bool, f32, f32)], input: &str) -> Vec<u8> {
     let e: Vec<u8> = [cut, 1e9].iter().flat_map(|x: &f32| x.to_le_bytes()).collect();
-    let mut m = 2i32.to_le_bytes().to_vec();
-    for (lg, l, r) in [(1i32, 0.0f32, 0.0f32), (0, lo, hi)] {
-        for x in [lg, 1, 3] { m.extend(x.to_le_bytes()); }
+    let mut m = (outs.len() as i32).to_le_bytes().to_vec();
+    for (_, lg, l, r) in outs {
+        for x in [*lg as i32, 1, 3] { m.extend(x.to_le_bytes()); }
         m.extend(0f32.to_le_bytes());
         for a in [[0i16, -1, -1], [1, 0, 0], [2, 0, 0]] { for x in a { m.extend(x.to_le_bytes()); } }
         m.extend([0u8, 0, 0]);
-        for x in [0f32, l, r] { m.extend(x.to_le_bytes()); }
+        for x in [0f32, *l, *r] { m.extend(x.to_le_bytes()); }
     }
-    pack(&e, &m, &[input.to_string()], &outs.map(String::from), serde_json::json!({"name": name, "slot": 1_000_000})).unwrap()
+    pack(&e, &m, &[input.to_string()], &outs.iter().map(|o| o.0.to_string()).collect::<Vec<_>>(), serde_json::json!({"name": name, "slot": 1_000_000})).unwrap()
+}
+/// the study's twelve outputs: every chance 0.5; the money of (limit, size) over 20 slots old: `v`, 0 up to then
+pub fn model12(name: &str, v: [f32; 8]) -> Vec<u8> {
+    let n: Vec<String> = [5, 8, 10, 15].iter().map(|l| format!("chance_limit{l}")).chain([5, 8, 10, 15].iter().flat_map(|l| ["0.49", "1"].map(|z| format!("cautious_limit{l}_size{z}")))).collect();
+    model_of(name, 20.5, &n.iter().enumerate().map(|(i, n)| if i < 4 { (n.as_str(), true, 0.0, 0.0) } else { (n.as_str(), false, 0.0, v[i - 4]) }).collect::<Vec<_>>(), "age")
 }
 pub struct Files { pub d: std::path::PathBuf }
 impl Files {
@@ -109,11 +118,14 @@ fn dip111_sl2_keys() {
     let c = parse(r#"{"size_rearm": 0.3, "sl": 1, "sl1": "log"}"#).unwrap();
     assert!(!c.any && c.mode == Kv::Absent && c.errs.is_empty() && c.k == Keys2::default());
     let d = Keys2::default();
-    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.to_vec(), "every key has its value in the state");
+    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain(LKEYS2).collect::<Vec<_>>(), "every key has its value in the state");
+    assert_eq!((d.by_score, d.log_mb, d.own_save, d.l.dl, d.l.give_way, d.l.k, d.l.max_tries, d.l.bl_live), (false, 120.0, true, 0, true, 8, 20, true), "late tries are off, giving way is on");
     assert_eq!((d.size_max, d.own, d.bar, d.size, d.log_bar, d.log_share, d.age_h, d.grace_ms, d.grace2_ms), (0.49, OwnM::Leave, None, None, 0.010, 0.0625, 24.0, 10, 25));
     let h = "Ab".repeat(32);
     let full = format!(r#"{{"sl2": "log", "sl2_model": " /a ", "sl2_model_sha256": "{h}", "sl2_table": "/b", "sl2_table_sha256": "{h}", "sl2_state": "/c", "sl2_state_sha256": "{h}", "sl2_state_y": "seller", "sl2_state_y_sha256": "{h}", "sl2_max_age_h": 12, "sl2_model_age_h": 48,
-        "sl2_save": "/e", "sl2_save_min": 5, "sl2_grace_ms": 0, "sl2_grace2_ms": 9, "sl2_ours": ["{}"], "sl2_bar": 0.03, "sl2_limit": 0.07, "sl2_share": 0.5, "sl2_size": 0.2, "sl2_size_max": 0.3, "sl2_own": "take", "sl2_place": 12, "sl2_log_bar": 0.02, "sl2_log_share": 0.5}}"#, b58(&w(7)));
+        "sl2_save": "/e", "sl2_save_min": 5, "sl2_grace_ms": 0, "sl2_grace2_ms": 9, "sl2_ours": ["{}"], "sl2_bar": 0.03, "sl2_limit": 0.07, "sl2_share": 0.5, "sl2_size": 0.2, "sl2_size_max": 0.3, "sl2_own": "take", "sl2_place": 12, "sl2_log_bar": 0.02, "sl2_log_share": 0.5,
+        "sl2_order": "score", "sl2_log_mb": 5, "sl2_state_from": "files", "sl2_k": 13, "sl2_max_tries": 26, "sl2_start_ms": 150, "sl2_gap_ms": 9, "sl2_deadline_slots": 1, "sl2_quiet": 3, "sl2_hold": 20, "sl2_max_fills": "off", "sl2_fee_cap": 2.5, "sl2_loss_cap": 1.5, "sl2_loss_from": "peak",
+        "sl2_cu_price": 100, "sl2_ra_look": "try", "sl2_yield": "own", "sl2_inflight": "wait", "sl2_give_way": false, "sl2_plan_cell": "sl1", "sl2_blocklist": "log"}}"#, b58(&w(7)));
     let c = parse(&full).unwrap();
     assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Log), "{:?}", c.errs);
     assert!(c.k.state().iter().zip(d.state()).all(|(a, b)| a.1 != b.1), "every key took its value: {:?}", c.k.state());
@@ -121,13 +133,16 @@ fn dip111_sl2_keys() {
     // refused: the value in force stays, the rest is taken; a misspelled key is refused aloud; back to the table's number by the word
     let cur = c.k.clone();
     for (j, key) in [(r#""sl2": "on""#, "sl2"), (r#""sl2_size": 1.5"#, "sl2_size"), (r#""sl2_size": "all""#, "sl2_size"), (r#""sl2_size_max": 2"#, "sl2_size_max"), (r#""sl2_bar": -1"#, "sl2_bar"), (r#""sl2_limit": 0"#, "sl2_limit"), (r#""sl2_share": 1"#, "sl2_share"), (r#""sl2_own": "yes""#, "sl2_own"),
-        (r#""sl2_model_sha256": "12""#, "sl2_model_sha256"), (r#""sl2_table": 3"#, "sl2_table"), (r#""sl2_ours": ["x"]"#, "sl2_ours"), (r#""sl2_log_share": 2"#, "sl2_log_share"), (r#""sl2-size": 0.1"#, "sl2-size"), (r#""sl2_sise": 0.1"#, "sl2_sise")] {
+        (r#""sl2_model_sha256": "12""#, "sl2_model_sha256"), (r#""sl2_table": 3"#, "sl2_table"), (r#""sl2_ours": ["x"]"#, "sl2_ours"), (r#""sl2_log_share": 2"#, "sl2_log_share"), (r#""sl2_order": "ours""#, "sl2_order"), (r#""sl2_deadline_slots": 2"#, "sl2_deadline_slots"), (r#""sl2_max_tries": 49"#, "sl2_max_tries"), (r#""sl2_fee_cap": 11"#, "sl2_fee_cap"), (r#""sl2_loss_cap": "OFF""#, "sl2_loss_cap"), (r#""sl2_give_way": "yes""#, "sl2_give_way"), (r#""sl2_plan_cell": "t2""#, "sl2_plan_cell"),
+        (r#""sl2_max_fills": 0"#, "sl2_max_fills"), (r#""sl2-size": 0.1"#, "sl2-size"), (r#""sl2_sise": 0.1"#, "sl2_sise")] {
         let c = ctl_parse(format!("{{{j}, \"sl2_place\": 7}}").as_bytes(), &cur, S).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == key && c.k.place == 7, "{j}: {:?}", c.errs);
-        if KEYS.contains(&key) { let v = |k: &Keys2| k.state().into_iter().find(|x| x.0 == key).unwrap().1; assert_eq!(v(&c.k), v(&cur), "{key} keeps the value in force"); }
+        if KEYS.contains(&key) || LKEYS2.contains(&key) { let v = |k: &Keys2| k.state().into_iter().find(|x| x.0 == key).unwrap().1; assert_eq!(v(&c.k), v(&cur), "{key} keeps the value in force"); }
     }
     let c = ctl_parse(br#"{"sl2_size": "table", "sl2_bar": "table"}"#, &cur, S).unwrap(); assert!(c.errs.is_empty() && c.k.size.is_none() && c.k.bar.is_none());
     for b in ["[]", "{", "", r#"{"sl2": "log", "sl2_si"#] { assert!(parse(b).is_err(), "a half-written file is no control file: {b}"); }
+    // NO DEFAULTS FOR MONEY: what the file does not say itself, or said wrongly, is unset
+    assert_eq!(parse(r#"{"sl2": "live", "sl2_size": "table", "sl2_loss_cap": "off", "sl2_fee_cap": 99}"#).unwrap().unset, vec!["sl2_fee_cap"]); assert_eq!(parse(r#"{"sl2": "live"}"#).unwrap().unset, MONEY2.to_vec());
     // the run's per-buy cap is under the default bound: the bound follows it
     assert_eq!(ctl_parse(b"{}", &d, 100_000_000).unwrap().k.size_max, 0.1);
 }
@@ -194,11 +209,11 @@ fn dip111_sl2_files() {
     assert!(seen[0] >= 1 && seen[1] >= 5 && c.k.n.swaps == 1, "{seen:?}");
     // ---- a table that asks for outputs the model has not: refused; with a model that has them: both in one
     c.set(&keys_of(&f, "b.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_251, 1_000_255);
-    assert!(c.l.iter().any(|l| l.contains("table NOT loaded (the model B has no output \"c100\"") && l.contains("the old one stays")) && c.k.t.as_ref().unwrap().0.money == "c49");
+    assert!(c.l.iter().any(|l| l.contains("table NOT loaded (the model B has no output \"c100\"") && l.contains("the old one stays")) && c.k.t.as_ref().unwrap().0.outs[1] == "c49");
     c.set(&keys_of(&f, "other_outs.sl2m", "small.json", "")); c.play(&mut coins, 1_000_256, 1_000_260);
     assert!(c.k.m.as_ref().unwrap().0.name == "B" && c.l.iter().any(|l| l.contains("model NOT loaded (the model O has no output \"c49\"")));
     c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_261, 1_000_265);
-    assert!(c.k.m.as_ref().unwrap().0.name == "O" && c.k.t.as_ref().unwrap().0.money == "c100" && c.k.ready() && c.of("sl2_pick").last().unwrap()["slot"] == 1_000_266);
+    assert!(c.k.m.as_ref().unwrap().0.name == "O" && c.k.t.as_ref().unwrap().0.outs[1] == "c100" && c.k.ready() && c.of("sl2_pick").last().unwrap()["slot"] == 1_000_266);
     // ---- other start files count at the next start only
     f.start(999_500); c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_266, 1_000_267);
     assert!(c.k.s.as_ref().unwrap().slot == (999_000, 999_000) && c.l.last().unwrap().contains("they count from the next start"), "{:?}", c.l.last());
@@ -235,6 +250,7 @@ fn dip111_sl2_clock_and_late_tries() {
     // ---- the tries: told once; in time or late; of a young coin or of another
     let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", ""));
     let (m2, m3) = (w(0x62), w(0x63));
+    c.k.tick(at(q, 0), q as u64 - 1, None); assert!(c.k.ready(), "the start files are there before the coins are born");
     c.k.tx(&STx { slot: q, idx: 1, fee: 1, cr: [m, m2, m3].iter().map(|m| (*m, w(2), false)).collect(), tr: b(q, 1).tr }, at(q, 1)); c.k.tick(at(q, 2), q as u64, None);
     let h = |k: &Pk| sl::id8(k);
     c.play(&mut [], q + 1, q + 1);
@@ -254,7 +270,7 @@ fn dip111_sl2_clock_and_late_tries() {
     let b = c.of("sl2_tries"); assert_eq!((b.len(), b[0]["from"].as_u64(), b[0]["in"].as_array().unwrap().len()), (1, Some(q as u64), 256));
     assert_eq!((b[0]["in"][1].as_u64(), b[0]["late"][1].as_u64(), b[0]["late_other"][1].as_u64(), b[0]["late"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).sum::<u64>()), (Some(4), Some(4), Some(1), 4));
     // a status each minute, with the tries that came without logs
-    c.k.tick(at(q + 281, 0) + 61 * S, q as u64 + 281, None); c.pump(); assert!(c.n("sl2_status") >= 1 && c.of("sl2_status")[0]["tries"].get("feed_nologs").is_some() && c.l.iter().any(|l| l.starts_with("SL2 status: LOG |") && l.contains("no logs")));
+    c.k.tick(at(q + 281, 0) + 61 * S, q as u64 + 281, None); c.pump(); assert!(c.n("sl2_status") >= 1 && c.of("sl2_status")[0]["tries"].get("feed_nologs").is_some() && c.l.iter().any(|l| l.starts_with("SL2 status: LOG |") && l.contains("no logs")), "{:?} {:?}", c.l, c.of("sl2_status"));
 }
 
 /// WHAT A PICK'S RECORD SAYS: the 156 inputs themselves (bit for bit), their hash, the bar, the limit, his real balance and B; 26 slots later what it would have made;
@@ -276,8 +292,10 @@ fn dip111_sl2_records() {
     assert_eq!((p["bar"].as_f64(), p["limit"].as_f64(), p["size"].as_f64(), p["share"].as_f64(), p["own"].as_bool(), p["own_before"].as_bool(), p["acct"].as_str().map(String::from), p["b"].as_f64(), p["no"].is_null()), (Some(0.02), Some(0.05), Some(0.49), Some(0.99), Some(false), Some(false), Some(b58(&w(0xAA))), Some((real as f64 * 0.99).floor()), true));
     assert!(p["vsol"].as_f64().unwrap() > 46e9 && (p["lim_vsol"].as_f64().unwrap() - p["vsol"].as_f64().unwrap() * 0.95f64.sqrt()).abs() < 2.0 && p["warm"] == false && p["lead"] == "rest");
     // the sale of slot 40: filled once, the record says from which pick
-    let fl = c.of("sl2_would_fill"); assert_eq!(fl.len(), 1, "{fl:?}");
-    assert!(fl[0]["slot"] == 1_000_040 && fl[0]["early"] == false && fl[0]["plain"].as_f64().unwrap() > 0.0 && c.of("sl2_pick").iter().any(|p| p["h"] == fl[0]["h"] && p["slot"] == 1_000_040));
+    // (tries good for the next slot too: those of slot 39 had it a slot later, at the same place)
+    let fl = c.of("sl2_would_fill"); assert_eq!(fl.iter().map(|f| (f["slot"].as_u64().unwrap(), f["tried_by"].clone(), f["pays"]["s"].is_null(), f["pays"]["s1"].is_null())).collect::<Vec<_>>(), vec![(1_000_039, serde_json::json!(["s", "s1"]), true, false), (1_000_040, serde_json::json!(["s"]), false, true)], "{fl:?}");
+    assert_eq!((fl[0]["next"]["open"].as_bool(), fl[0]["next"]["trig"].as_u64(), &fl[0]["pays"]["s1"]), (Some(false), Some(30), &fl[1]["pays"]["s"]));
+    let fl = &fl[1..]; assert!(fl[0]["early"] == false && fl[0]["pays"]["s"][0].as_f64().unwrap() > 0.0 && c.of("sl2_pick").iter().any(|p| p["h"] == fl[0]["h"] && p["slot"] == 1_000_040));
     // the rows that are no offers (the coin's other holders): every one at share 1, none twice, none of a pick
     let rows = c.of("sl2_row"); assert!(rows.len() > 20 && rows.iter().all(|r| r["x"].is_string() && r["score"].as_f64().unwrap() > 0.0 && !c.of("sl2_pick").iter().any(|p| p["slot"] == r["slot"] && p["holder"] == r["holder"])));
     let bytes: usize = c.of("sl2_pick").iter().map(|p| p.to_string().len()).sum::<usize>() / c.n("sl2_pick");
@@ -286,6 +304,87 @@ fn dip111_sl2_records() {
     // the share is a share, the same rows every time
     let some = |sh: f64| { let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", &format!(r#""sl2_log_share": {sh}, "sl2_log_bar": 0.0"#))); c.play(&mut [Coin::new(w(0x71), 1_000_002, 1_000_040)], 1_000_000, 1_000_110); c.of("sl2_row").iter().map(|r| r["h"].as_str().unwrap().to_string()).collect::<Vec<_>>() };
     let (a, b) = (some(0.3), some(0.3)); assert!(a == b && !a.is_empty() && a.len() < rows.len()); assert!(some(0.0).is_empty());
+}
+
+/// THE BEST CHOICE of a model with twelve outputs; a change of version = a model and a table in ONE step: both, or, when one of them is refused, neither
+#[test]
+fn dip111_sl2_versions_as_a_pair() {
+    let f = files("pair");
+    let (p, q) = (0.0023 + 8.148e-5 / 0.5, |x: f32| x as f64);
+    // P: 8 % at 0.49 is the best of 0.49, 10 % at 1.0 the best of all; Q: 15 % at 0.49
+    f.put("p.sl2m", &model12("P", [0.02, 0.03, 0.04, 0.05, 0.03, 0.09, 0.01, 0.02])); f.put("q.sl2m", &model12("Q", [0.02, 0.03, 0.01, 0.05, 0.03, 0.04, 0.07, 0.02]));
+    f.put("v3.json", V3.as_bytes()); f.put("v1.json", V1.as_bytes());
+    let last = |c: &K| { let p = *c.of("sl2_pick").last().unwrap(); (p["model"].as_str().unwrap().to_string(), p["table"].as_str().unwrap().to_string(), p["limit"].as_f64().unwrap(), p["size"].as_f64().unwrap(), p["score"].as_f64().unwrap()) };
+    let h = |n: &str| f.sha(n).1[..8].to_string();
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-7, "{a} {b}");
+    let mut c = K::new(&keys_of(&f, "p.sl2m", "v3.json", ""));
+    let mut coins = [Coin::new(w(0x71), 1_000_002, 0)];
+    c.play(&mut coins, 1_000_000, 1_000_040);
+    let a = last(&c); assert_eq!((a.0, a.1, a.2, a.3), (h("p.sl2m"), h("v3.json"), 0.08, 0.49)); near(a.4, q(0.04) - p);
+    assert_eq!(c.of("sl2_pick").last().unwrap()["bar"].as_f64(), Some(0.006));
+    let r = c.of("sl2_file"); assert!(r.iter().any(|r| r["what"] == "model" && r["tries_inputs"] == 0) && r.iter().any(|r| r["what"] == "table" && r["ways"] == 4 && r["outputs"].as_array().unwrap().len() == 8), "{r:?}");
+    // V1's table needs the upper bound of the size: under 0.49 it is V3's
+    c.set(&keys_of(&f, "p.sl2m", "v1.json", "")); c.play(&mut coins, 1_000_041, 1_000_045);
+    let a = last(&c); assert_eq!((a.1, a.2, a.3), (h("v1.json"), 0.08, 0.49));
+    c.set(&keys_of(&f, "p.sl2m", "v1.json", r#""sl2_size_max": 1.0"#)); c.play(&mut coins, 1_000_046, 1_000_050);
+    let a = last(&c); assert_eq!((a.2, a.3), (0.10, 1.0)); near(a.4, q(0.09) - p);
+    // ---- both changed, the model's sha256 wrong: the table alone would fit the old model: it is NOT taken
+    let both = keys_of(&f, "q.sl2m", "v3.json", r#""sl2_size_max": 1.0"#);
+    c.set(&both.replace(&f.sha("q.sl2m").1, &"0".repeat(64))); c.play(&mut coins, 1_000_051, 1_000_055);
+    let a = last(&c); assert_eq!((a.0, a.1, a.3), (h("p.sl2m"), h("v1.json"), 1.0)); assert!(c.l.iter().any(|l| l.contains("SL2 table: changed together with the one that was refused: not taken either")), "{:?}", c.l);
+    // ---- the table's wrong: the model neither
+    c.set(&both.replace(&f.sha("v3.json").1, &"0".repeat(64))); c.play(&mut coins, 1_000_056, 1_000_060);
+    let a = last(&c); assert_eq!((a.0, a.1), (h("p.sl2m"), h("v1.json")));
+    // ---- both right: from one slot on, no slot between with one new and one old
+    let n = c.r.len();
+    c.set(&both); c.play(&mut coins, 1_000_061, 1_000_070);
+    let seen: Vec<(String, String)> = c.r[n..].iter().filter(|r| r["ev"] == "sl2_pick").map(|p| (p["model"].as_str().unwrap().into(), p["table"].as_str().unwrap().into())).collect();
+    assert!(seen.len() > 5 && seen.iter().all(|x| *x == (h("p.sl2m"), h("v1.json")) || *x == (h("q.sl2m"), h("v3.json"))) && seen.last().unwrap().0 == h("q.sl2m"), "{seen:?}");
+    let a = last(&c); assert_eq!((a.2, a.3), (0.15, 0.49));
+    // ---- the older kind of version beside it: another model AND another table, one step
+    c.set(&keys_of(&f, "a.sl2m", "small.json", "")); c.play(&mut coins, 1_000_071, 1_000_075);
+    let a = last(&c); assert_eq!((a.0, a.1, a.2), (h("a.sl2m"), h("small.json"), 0.05));
+    // the same twelve outputs without the table's names: refused as a pair, said for both
+    c.set(&keys_of(&f, "p.sl2m", "small.json", "")); c.play(&mut coins, 1_000_076, 1_000_080);
+    assert!(last(&c).0 == h("a.sl2m") && c.l.iter().any(|l| l.contains("the model P has no output \"p_c\"")));
+    // the numbers of the control file on this kind: one limit = the choices that have it; a bar moves the choice
+    c.set(&keys_of(&f, "p.sl2m", "v3.json", r#""sl2_limit": 0.10, "sl2_bar": 0.02"#)); c.play(&mut coins, 1_000_081, 1_000_085);
+    let a = last(&c); assert_eq!((a.0, a.2), (h("p.sl2m"), 0.10)); assert_eq!(c.of("sl2_pick").last().unwrap()["bar"].as_f64(), Some(0.02));
+}
+
+/// THE LOAD: what a live arm would have sent, each minute and in all: one coin-slot in a slot, held back by the open position, the lanes, the fee cap, the give-way
+/// rule; and the journal's room for inputs
+#[test]
+fn dip111_sl2_load_and_room() {
+    let f = files("load");
+    let run = |cap: Cap, more: &str, armed: bool| {
+        let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", more));
+        *c.k.sh.cap.lock().unwrap() = Some(cap); c.k.sh.cap_new.store(true, Ordering::Relaxed);
+        (c, armed)
+    };
+    let cap = Cap { k: [20; 4], lanes: [2; 4], rate: 130.0, lane_rate: 40.0, give_way: true, fee_cap: f64::INFINITY };
+    let go = |(mut c, armed): (K, bool)| { let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_060), Coin::new(w(0x72), 1_000_050, 0)]; for s in 1_000_000..=1_000_400u32 { if armed { c.k.sh.others.add(s as u64, 3); if s % 2 == 0 { c.k.sh.armed.add(s as u64, 1); } } c.play(&mut coins, s, s); } c };
+    let c = go(run(cap, "", false));
+    let j = c.k.json();
+    let (a, m) = (&j["paper"]["s"]["load"], &j["paper"]["s"]["all"]);
+    assert!(a["wanted"].as_u64().unwrap() > 200 && a["sent"] == m["slots"] && (a["fees"].as_f64().unwrap() - m["fees"].as_f64().unwrap()).abs() < 1e-9 && a["open"].as_u64().unwrap() >= 1, "{j}");
+    // 20 tries a slot over two lanes of 40 a second: 80 of 93 fit
+    assert!(a["lane_limit"].as_u64().unwrap() > 50 && a["tries_dropped"].as_u64().unwrap() > 300 && a["give_way"] == 0, "{a}");
+    assert_eq!(a["tries"].as_u64().unwrap() + a["tries_dropped"].as_u64().unwrap(), 20 * a["sent"].as_u64().unwrap());
+    let r = c.of("sl2_load"); assert!(r.len() == 1 && r[0]["main"] == "s" && r[0]["s"]["wanted"].as_u64().unwrap() > 0, "a minute: {r:?}");
+    assert!(c.l.iter().any(|l| l.contains("this minute wanted ") && l.contains("start files 0.1 h old at the start")), "{:?}", c.l.last());
+    let c = go(run(cap, "", true)); let j = c.k.json(); let l = &j["paper"]["s"]["load"]; let g = l["give_way"].as_u64().unwrap(); assert!(g > 200 && l["sent"] == g && l["tries"] == 8 * g, "while another arm is armed: {l}");
+    let c = go(run(Cap { fee_cap: 0.002, ..cap }, r#""sl2_deadline_slots": 1"#, false)); let j = c.k.json(); assert!(j["paper"]["main"] == "s1" && j["paper"]["s1"]["load"]["fee_cap"].as_u64().unwrap() > 100 && j["paper"]["s1"]["load"]["fees"].as_f64().unwrap() < 0.0021, "{j}");
+    // the journal: 0.05 MB a day = 5 kB at once: a few picks with their inputs, every pick's record without them
+    let c = go(run(cap, r#""sl2_log_mb": 0.05, "sl2_log_share": 1.0, "sl2_log_bar": 0.0"#, false)); let p = c.of("sl2_pick");
+    let x = p.iter().filter(|p| p["x"].is_string()).count(); assert!(x >= 1 && x < 8 && p.len() > 200 && c.n("sl2_row") < 5 && c.k.json()["log_mb"]["left_out"].as_u64().unwrap() > 200, "{x} of {}", p.len());
+    // the main loop's side: the send plan is off here: the arm's own number of tries, the run's one route
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, _rx) = engine(&[]);
+    p.sl2_apply(parse(r#"{"sl2": "log", "sl2_k": 13, "sl2_max_tries": 10, "sl2_fee_cap": 2.5}"#), "t"); p.sl2_tick();
+    let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert_eq!((c.k, c.lanes, c.rate, c.lane_rate, c.give_way, c.fee_cap), ([10; 4], [1; 4], 20.0, 10.0, true, 2.5));
+    p.sl2_apply(ctl_parse(br#"{"sl2": "log", "sl2_fee_cap": "off"}"#, &p.sl2.k.clone(), S), "t"); p.sl2_tick(); let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert!(c.fee_cap.is_infinite() && c.k == [8; 4]);
+    p.sl2_other_try(77); p.sl2_other_try(77); assert_eq!((p.sl2.sh.others.get(77), p.sl2.sh.others.get(77 + 64)), (2, 0));
 }
 
 /// SELLER's own picks stand first: taken from the SELLER on the same thread for the slot they are for; "off" leaves them out; without a SELLER there are none
@@ -334,6 +433,26 @@ fn dip111_sl2_save_and_load() {
     f.put("y.sl1s", &std::fs::read(f.p("kept.sl1s")).unwrap()); f.put("t.sl2s", &std::fs::read(f.p("kept.sl2s")).unwrap());
     let mut d = K::new(&keys_of(&f, "a.sl2m", "small.json", "")); d.play(&mut [], 1_000_291, 1_000_293);
     assert!(d.k.ready() && d.k.s.as_ref().unwrap().slot == (1_000_289, 1_000_289), "{:?}", d.l);
+
+    // ---- THE NEWEST FILE OF EACH KIND: the control file names older ones, the arm's own save is newer: it is taken, and said
+    f.start(999_000);
+    let with = |more: &str| keys_of(&f, "a.sl2m", "small.json", &format!(r#""sl2_save": "{}"{more}"#, f.p("kept")));
+    let start = |k: &str, at: u32| { let mut d = K::new(k); d.play(&mut [], at, at + 2); let r = d.of("sl2_file").into_iter().find(|r| r["what"] == "start").cloned().unwrap_or_default(); (d, r) };
+    let (d, r) = start(&with(""), 1_000_300); assert!(r["from"] == serde_json::json!(["own save", "own save"]) && r["slot"] == 1_000_289 && r["slot_y"] == 1_000_289 && r["state"] == f.p("kept.sl2s"), "{r}");
+    assert!(d.l.iter().any(|l| l.contains("start files loaded") && l.contains("own save")) && !d.l.iter().any(|l| l.contains("WARNING")));
+    // "files": only the control file's; without the keys of any start file its own save is enough
+    let (_, r) = start(&with(r#", "sl2_state_from": "files""#), 1_000_300); assert!(r["from"] == serde_json::json!(["control file", "control file"]) && r["slot"] == 999_000);
+    let cut = |k: String| { let mut j: serde_json::Value = serde_json::from_str(&k).unwrap(); for x in ["sl2_state", "sl2_state_sha256", "sl2_state_y", "sl2_state_y_sha256"] { j.as_object_mut().unwrap().remove(x); } j.to_string() };
+    let (_, r) = start(&cut(with("")), 1_000_300); assert_eq!(r["from"], serde_json::json!(["own save", "own save"]));
+    // the control file's are the newer ones
+    f.start(1_000_295); let (_, r) = start(&with(""), 1_000_300); assert_eq!(r["from"], serde_json::json!(["control file", "control file"])); f.start(999_000);
+    // over 2 h old: a clear warning, and every status line says it
+    let (d, r) = start(&with(""), 1_060_000); assert!((r["gap_h"].as_f64().unwrap() - 3.6).abs() < 0.1 && d.l.iter().any(|l| l.contains("SL2 WARNING: THE START FILES ARE 3.6 h OLD")), "{:?}", d.l);
+    let mut d = d; d.k.tick(at(1_060_300, 0) + 61 * S, 1_060_300, None); d.pump(); assert!(d.l.iter().any(|l| l.contains("3.6 h old at the start (OVER 2 h")) && d.of("sl2_status")[0]["start_age_h"].as_f64().unwrap() > 3.5);
+    // one of its two files is damaged (a save cut short): said, that one is the control file's
+    let b = std::fs::read(f.p("kept.sl2s")).unwrap(); std::fs::write(f.p("kept.sl2s"), &b[..b.len() - 1]).unwrap();
+    let (d, r) = start(&with(""), 1_000_300); assert!(r["from"] == serde_json::json!(["own save", "control file"]) && r["slot"] == 999_000 && r["slot_y"] == 1_000_289 && d.l.iter().any(|l| l.contains("its own save is NOT taken")), "{r} {:?}", d.l);
+    std::fs::write(f.p("kept.json"), "{").unwrap(); let (_, r) = start(&with(""), 1_000_300); assert_eq!(r["from"], serde_json::json!(["control file", "control file"]));
 }
 
 fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {

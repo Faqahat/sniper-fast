@@ -500,6 +500,8 @@ pub mod ps100_sl1;
 #[path = "ps101_sl1live.rs"]
 pub mod ps101_sl1live;
 /// dip111 SELLER2 (sl2): the second score's arm beside SELLER, on SELLER's thread; scores and logs ("sl2" absent or off = nothing)
+#[path = "ps111_keys.rs"]
+pub mod ps111_keys;
 #[path = "ps111_sl2.rs"]
 pub mod ps111_sl2;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
@@ -1913,7 +1915,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip102 SELLER: its own due rule (a coin-slot's tries), its own sender function, never any other path (one relaxed load while it has no window)
                 if let Some(x) = sh.f47.sl1.get(w.id) {
-                    if let Some(s) = x.shots.take_n(slot, now, |s| if act94 { sp94.look(&sh, w, s, now) } else { None }) { w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s }); }
+                    if let Some(s) = x.shots.take_n(slot, now, |s| if act94 { sp94.look(&sh, w, s.slot, now) } else { None }) { w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s }); }
                     continue;
                 }
                 // dip103: a SELLER window without its own part is never sent by the path below (it knows neither his balance nor the coin-slot)
@@ -3956,6 +3958,8 @@ impl PsLive {
             if a.x46.probe.is_some() { self.p46_reg(a); continue; }
             if a.x46.ab != 0 { self.p46_ab_send(a.w, a.x46.ab); }
             if let Some(w) = self.wins.get_mut(&a.w) { w.sent += 1; w.last_deadline = w.last_deadline.max(a.deadline); }
+            // dip111: the load SELLER2 counts on log (nothing without its key)
+            self.sl2_other_try(a.slot);
             // dip47 (log only): the window's first try's group at its signing (nothing with the flag off)
             // dip57: a BT try (about 100,000 a day when live) takes none of the T2 / re-arm per-try logs below
             let bt_att = self.bt_w(a.w) || self.wf1l_w(a.w) || self.pf1_w(a.w);

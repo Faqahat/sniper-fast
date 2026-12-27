@@ -29,112 +29,45 @@
 // time, told after the slot was judged, by slot), sl2_status + "SL2 status:" each minute; run_end "dip111_seller2"; the filter state part "dip111_seller2".
 // =====================================================================================================================
 use super::ps100_sl1::{Ker, SIn, STx};
+pub use super::ps111_keys::*;
 use super::ps55_mh1::{Kv, M3};
 use super::*;
 use arbx::feeds::clock::now_ns;
 use arbx::feeds::TryTx;
-use arbx::seller::two::book::{Desk, OwnPick, Pick2, Rules, Would2};
-use arbx::seller::two::{self, model::Model2, pick::Table, Two, Wts, NF2};
+use arbx::seller::two::book::{Desk, OwnPick, Pick2, Would2};
+use arbx::seller::two::load::{Cap, Load};
+use arbx::seller::two::{self, model::Model2, pick::{No, Table}, Two, Wts, NF2};
 use arbx::seller::{self as sl, Core, Named, Wallets};
 use arbx::seller_both::Real;
 use arbx::seller_pre;
 use base64::Engine as _;
 use std::collections::BTreeMap;
 
-pub const K_MODE: &str = "sl2";
-pub const KEYS: [&str; 24] = ["sl2_model", "sl2_model_sha256", "sl2_table", "sl2_table_sha256", "sl2_state", "sl2_state_sha256", "sl2_state_y", "sl2_state_y_sha256", "sl2_max_age_h", "sl2_model_age_h", "sl2_save", "sl2_save_min", "sl2_grace_ms", "sl2_grace2_ms", "sl2_ours",
-    "sl2_bar", "sl2_limit", "sl2_share", "sl2_size", "sl2_size_max", "sl2_own", "sl2_place", "sl2_log_bar", "sl2_log_share"];
 const CTL_EVERY: Duration = Duration::from_secs(10);
 const STATUS_EVERY: u64 = 60_000_000_000;
 const FILES_EVERY: u64 = 30_000_000_000;
 const AHEAD: u32 = 150;
 const SILENT: u32 = 25;
 const SLOT_H: f64 = 0.216 / 3600.0;
+/// a slot's length as the run's start read it from the chain (400 ms = the word it has before that: then 216)
+pub fn slot_us() -> u64 { match arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) { 0 | 400_000 => 216_000, u => u } }
+/// start files older than this at the start: said aloud (REPLAY, 26 Dec: 20 minutes old 97 % of the picks are the same, 2 h 95 %, 11 h 88 %)
+pub const START_OLD_H: f64 = 2.0;
+/// a pick's inputs in the journal, a sampled row's record (bytes)
+const X_BYTES: f64 = 840.0;
+const ROW_BYTES: f64 = 1_100.0;
 /// the coins of this many slots must have been seen from their birth before a pick is worth money (the inputs look that far back)
 pub const WARM: u32 = 300;
 /// the others' tries are told slot by slot in blocks of this many, this many slots after the block's last one
 const BLOCK: u32 = 256;
 const BLOCK_WAIT: u32 = 16;
 
-/// a file: where, its sha256 (each as the control file says it)
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Fl { pub path: Option<String>, pub sha: Option<String> }
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum OwnM { Leave, Take, Off }
-impl OwnM { pub fn s(self) -> &'static str { match self { OwnM::Leave => "leave", OwnM::Take => "take", OwnM::Off => "off" } } }
-#[derive(Clone, Debug, PartialEq)]
-pub struct Keys2 {
-    pub model: Fl, pub table: Fl, pub state: Fl, pub state_y: Fl, pub age_h: f64, pub model_age_h: f64, pub save: Option<String>, pub save_min: u64, pub grace_ms: u64, pub grace2_ms: u64, pub ours: Vec<Pk>,
-    pub bar: Option<f64>, pub limit: Option<f64>, pub share: Option<f64>, pub size: Option<f64>, pub size_max: f64, pub own: OwnM, pub place: u32, pub log_bar: f64, pub log_share: f64,
-}
-impl Default for Keys2 {
-    fn default() -> Keys2 {
-        Keys2 { model: Fl::default(), table: Fl::default(), state: Fl::default(), state_y: Fl::default(), age_h: 24.0, model_age_h: 0.0, save: None, save_min: 30, grace_ms: 10, grace2_ms: 25, ours: Vec::new(),
-            bar: None, limit: None, share: None, size: None, size_max: 0.49, own: OwnM::Leave, place: 40, log_bar: 0.010, log_share: 0.0625 }
-    }
-}
-impl Keys2 {
-    pub fn rules(&self) -> Rules { Rules { bar: self.bar, limit: self.limit, share: self.share, size: self.size, size_max: self.size_max, place: self.place, own: self.own != OwnM::Off } }
-    /// every key's value in force
-    pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
-        let t = |x: Option<f64>| x.map_or_else(|| "table".into(), serde_json::Value::from);
-        let f = |x: &Fl| [x.path.clone().into(), x.sha.clone().into()];
-        let [a, b] = f(&self.model); let [c, d] = f(&self.table); let [e, g] = f(&self.state); let [h, i] = f(&self.state_y);
-        KEYS.into_iter().zip([a, b, c, d, e, g, h, i, self.age_h.into(), self.model_age_h.into(), self.save.clone().into(), self.save_min.into(), self.grace_ms.into(), self.grace2_ms.into(), serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>()),
-            t(self.bar), t(self.limit), t(self.share), t(self.size), self.size_max.into(), self.own.s().into(), self.place.into(), self.log_bar.into(), self.log_share.into()]).collect()
-    }
-}
-fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}")) }
-fn flt(x: &serde_json::Value, lo: f64, hi: f64) -> Result<f64, String> { x.as_f64().filter(|v| *v >= lo && *v <= hi).ok_or_else(|| format!("a number {lo}..{hi}")) }
-fn tab(x: &serde_json::Value, lo: f64, hi: f64) -> Result<Option<f64>, String> { if x.as_str() == Some("table") { Ok(None) } else { flt(x, lo, hi).map(Some).map_err(|e| format!("{e}, or \"table\"")) } }
-fn txt(x: &serde_json::Value) -> Result<String, String> { x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "a text".into()) }
-fn sha(x: &serde_json::Value) -> Result<String, String> { txt(x)?.to_ascii_lowercase().parse::<String>().ok().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(|| "64 hex digits".into()) }
-/// one key into `k` (Err: refused, `k` unchanged). `cap`: the run's per-buy cap (lamports)
-fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<(), String> {
-    let top = cap as f64 / 1e9;
-    match key {
-        "sl2_model" => k.model.path = Some(txt(x)?), "sl2_model_sha256" => k.model.sha = Some(sha(x)?), "sl2_table" => k.table.path = Some(txt(x)?), "sl2_table_sha256" => k.table.sha = Some(sha(x)?),
-        "sl2_state" => k.state.path = Some(txt(x)?), "sl2_state_sha256" => k.state.sha = Some(sha(x)?), "sl2_state_y" => k.state_y.path = Some(txt(x)?), "sl2_state_y_sha256" => k.state_y.sha = Some(sha(x)?),
-        "sl2_max_age_h" => k.age_h = flt(x, 0.1, 240.0)?, "sl2_model_age_h" => k.model_age_h = flt(x, 0.0, 2_400.0)?,
-        "sl2_save" => k.save = Some(txt(x)?), "sl2_save_min" => k.save_min = int(x, 1, 1_440)?, "sl2_grace_ms" => k.grace_ms = int(x, 0, 200)?, "sl2_grace2_ms" => k.grace2_ms = int(x, 0, 200)?,
-        "sl2_ours" => {
-            const W: &str = "a list of up to 32 base58 addresses";
-            k.ours = x.as_array().filter(|a| a.len() <= 32).ok_or(W)?.iter().map(|s| s.as_str().and_then(|s| bs58::decode(s.trim()).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok()).ok_or_else(|| W.to_string())).collect::<Result<_, _>>()?
-        }
-        "sl2_bar" => k.bar = tab(x, 0.0, 1.0)?, "sl2_limit" => k.limit = tab(x, 0.01, 0.9)?, "sl2_share" => k.share = tab(x, 0.01, 0.99)?, "sl2_size" => k.size = tab(x, 0.001, top)?, "sl2_size_max" => k.size_max = flt(x, 0.001, top)?,
-        "sl2_own" => k.own = match x.as_str() { Some("leave") => OwnM::Leave, Some("take") => OwnM::Take, Some("off") => OwnM::Off, _ => return Err("leave | take | off".into()) },
-        "sl2_place" => k.place = int(x, 0, 2_000)? as u32, "sl2_log_bar" => k.log_bar = flt(x, 0.0, 1.0)?, "sl2_log_share" => k.log_share = flt(x, 0.0, 1.0)?,
-        _ => return Err("unknown sl2 key".into()),
-    }
-    Ok(())
-}
-#[derive(Debug, PartialEq)]
-pub struct Ctl2 { pub mode: Kv<M3>, pub k: Keys2, pub errs: Vec<(String, String)>, pub any: bool }
-/// the control file's sl2 keys (pure): absent = the default, refused = the value in force (`cur`'s). Err: not a JSON object: nothing changes
-pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, String> {
-    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
-    let o = v.as_object().ok_or("not an object")?;
-    let mut errs = Vec::new();
-    let mode = match o.get(K_MODE).filter(|x| !x.is_null()) { None => Kv::Absent, Some(x) => match x.as_str().and_then(M3::parse) { Some(m) => Kv::Val(m), None => { errs.push((K_MODE.to_string(), format!("\"{K_MODE}\": {x} (off | log | live)"))); Kv::Bad } } };
-    let mut k = Keys2::default();
-    if k.size_max * 1e9 > cap as f64 { k.size_max = cap as f64 / 1e9; }
-    let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS {
-        let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
-        if let Err(w) = set_key(&mut k, key, x, cap) {
-            errs.push((key.to_string(), format!("\"{key}\": {x} ({w})")));
-            if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v, cap); }
-        }
-    }
-    for key in o.keys() { if key.starts_with("sl2") && key != K_MODE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl2 key"))); } }
-    let any = o.keys().any(|k| k.starts_with("sl2"));
-    Ok(Ctl2 { mode, k, errs, any })
-}
-
 // ---------------------------------------------------------------------------------------------------------------- the files
 /// what the loader is asked for: the files that are to change, and the start files with (if "seller") the running SELLER's records and their last slot
-struct Want { model: Option<Fl>, table: Option<Fl>, start: Option<(Fl, Fl, Option<(Wallets, u32)>)>, own: Vec<Pk>, at: u32, age_h: f64, model_age_h: f64 }
-pub struct Start { pub core: Core, pub two: Two, pub slot: (u32, u32), pub n: (usize, usize), pub mb: usize }
+struct Want { model: Option<Fl>, table: Option<Fl>, start: Option<(Fl, Fl, Option<(Wallets, u32)>)>, /// the arm's own save (its path prefix), if it may be a start file
+    save: Option<String>, own: Vec<Pk>, at: u32, age_h: f64, model_age_h: f64 }
+pub struct Start { pub core: Core, pub two: Two, pub slot: (u32, u32), pub n: (usize, usize), pub mb: usize, /// where the two came from: (word, path); what of the own save was refused
+    pub from: [(&'static str, String); 2], pub not: Vec<String> }
 #[derive(Default)]
 struct Got { model: Option<(Fl, Result<Model2, String>)>, table: Option<(Fl, Result<Table, String>)>, start: Option<(&'static str, Result<Box<Start>, String>)>, ms: f64 }
 fn gap_h(at: u32, slot: u32) -> f64 { (at.saturating_sub(slot) as f64 * SLOT_H * 1e4).round() / 1e4 }
@@ -153,6 +86,25 @@ fn read_sha(f: &Fl, key: &str) -> Result<(String, Vec<u8>), String> {
     if h != *want { return Err(format!("{p}: sha256 {}.., the control file says {}..", &h[..12], &want[..12])); }
     Ok((p, b))
 }
+/// the last slot a start file says in its head (both kinds are laid out alike)
+fn head_slot(p: &str) -> Option<u32> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(p).ok()?;
+    let mut b = [0u8; 12]; f.read_exact(&mut b).ok()?;
+    let n = u32::from_le_bytes(b[8..].try_into().unwrap()) as usize;
+    if n > 1 << 20 { return None; }
+    let mut h = vec![0u8; n]; f.read_exact(&mut h).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&h).ok()?["slot"].as_u64().map(|s| s as u32)
+}
+/// THE ARM'S OWN SAVE: "<sl2_save>.json", written behind both files: [traders, triers] with their last slots. None: there is none
+#[allow(clippy::type_complexity)]
+fn own_save(p: &str) -> Result<Option<[(Fl, u32); 2]>, String> {
+    let l = format!("{p}.json");
+    let b = match std::fs::read(&l) { Ok(b) => b, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), Err(e) => return Err(format!("{l}: {e}")) };
+    let j: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("{l}: {e}"))?;
+    let g = |k: &str, e: &str| -> Result<(Fl, u32), String> { let x = &j[k]; Ok((Fl { path: Some(format!("{p}.{e}")), sha: Some(x["sha256"].as_str().ok_or(format!("{l}: no sha256 of {k}"))?.to_string()) }, x["slot"].as_u64().ok_or(format!("{l}: no slot of {k}"))? as u32)) };
+    Ok(Some([g("traders", "sl1s")?, g("triers", "sl2s")?]))
+}
 fn load(w: Want) -> Got {
     let t0 = Instant::now();
     let model = w.model.map(|f| {
@@ -165,15 +117,24 @@ fn load(w: Want) -> Got {
     let table = w.table.map(|f| { let r = read_sha(&f, "sl2_table").and_then(|(p, b)| Table::from_bytes(&b, f.sha.as_deref()).map_err(|e| format!("{p}: {e}"))); (f, r) });
     let start = w.start.map(|(s, y, seller)| {
         let two = |what: &'static str, r: Result<Box<Start>, String>| (what, r);
-        let (wts, s2) = match read_sha(&s, "sl2_state").and_then(|(p, b)| { drop(b); two::pre::load(&p, 1 << 18) }).and_then(|(w2, slot, _)| match age_err(w.at, slot, w.age_h, "sl2_max_age_h") { Some(e) => Err(e), None => Ok((w2, slot)) }) { Ok(x) => x, Err(e) => return two("state", Err(e)) };
-        let (wl, s1) = match seller {
-            Some(x) => x,
-            None => match read_sha(&y, "sl2_state_y").and_then(|(p, b)| { drop(b); seller_pre::load(&p, 1 << 20) }).and_then(|(w1, h)| match age_err(w.at, h.slot, w.age_h, "sl2_max_age_h") { Some(e) => Err(e), None => Ok((w1, h.slot)) }) { Ok(x) => x, Err(e) => return two("state_y", Err(e)) },
+        // THE NEWEST FILE OF EACH KIND: the control file's, or the arm's own save (its list says the slot and the sha256 of both)
+        let mut not = Vec::new();
+        let own = w.save.as_ref().and_then(|p| match own_save(p) { Ok(x) => x, Err(e) => { not.push(e); None } });
+        let pick = |k: usize, f: &Fl| -> (&'static str, Fl) { match own.as_ref() { Some(o) if f.path.as_ref().and_then(|p| head_slot(p)).is_none_or(|s| o[k].1 > s) => ("own save", o[k].0.clone()), _ => ("control file", f.clone()) } };
+        let get = |k: usize, f: &Fl, key: &str| { let (word, g) = pick(k, f); let r = read_sha(&g, key).map(|(p, _)| p); match (word, r) {
+            // (its own save is damaged: the control file's)
+            ("own save", Err(e)) => (Some(e), "control file", read_sha(f, key).map(|x| x.0)), (w, r) => (None, w, r) } };
+        let (bad, word2, p2) = get(1, &s, "sl2_state"); not.extend(bad);
+        let (wts, s2, p2) = match p2.and_then(|p| two::pre::load(&p, 1 << 18).map(|x| (x, p))).and_then(|((w2, slot, _), p)| match age_err(w.at, slot, w.age_h, "sl2_max_age_h") { Some(e) => Err(e), None => Ok((w2, slot, p)) }) { Ok(x) => x, Err(e) => return two("state", Err(e)) };
+        let (wl, s1, from1) = match seller {
+            Some(x) => (x.0, x.1, ("seller", "seller".to_string())),
+            None => { let (bad, word1, p1) = get(0, &y, "sl2_state_y"); not.extend(bad);
+                match p1.and_then(|p| seller_pre::load(&p, 1 << 20).map(|x| (x, p))).and_then(|((w1, h), p)| match age_err(w.at, h.slot, w.age_h, "sl2_max_age_h") { Some(e) => Err(e), None => Ok((w1, h.slot, (word1, p))) }) { Ok(x) => x, Err(e) => return two("state_y", Err(e)) } }
         };
         let (n, mb) = ((wl.len(), wts.len()), (wl.bytes() + wts.bytes()) >> 20);
         let mut core = Core::new(None, wl, &w.own, true);
         core.keep_x = Some(Vec::new());
-        two("start", Ok(Box::new(Start { core, two: Two::new(wts, &w.own), slot: (s1, s2), n, mb })))
+        two("start", Ok(Box::new(Start { core, two: Two::new(wts, &w.own), slot: (s1, s2), n, mb, from: [from1, (word2, p2)], not })))
     });
     Got { model, table, start, ms: t0.elapsed().as_secs_f64() * 1e3 }
 }
@@ -185,9 +146,17 @@ pub struct Said2 { pub live: bool, pub held: bool, pub why: Option<String> }
 #[derive(Default)]
 pub struct Sh2 { pub tap_drop: AtomicU64, pub closed: AtomicU64, /// from this slot on the picks count (0: the files are not there yet)
     pub warm: AtomicU64, pub ready: AtomicBool, pub dead: AtomicBool, /// the sending part wants the offers; they wait here for the main loop: a slot's, best first
-    pub want: AtomicBool, pub picks: Mutex<Vec<(Vec<Pick2>, u64)>>, pub n_picks: std::sync::atomic::AtomicUsize, pub state: Mutex<Said2> }
+    pub want: AtomicBool, /// THE LOAD: what the sender has now (the main loop writes it); the slots in which another arm had an armed window; the others' tries by slot (slot << 16 | tries)
+    pub cap: Mutex<Option<Cap>>, pub cap_new: AtomicBool, pub armed: Ring64, pub others: Ring64, pub picks: Mutex<Vec<(Vec<Pick2>, u64)>>, pub n_picks: std::sync::atomic::AtomicUsize, pub state: Mutex<Said2> }
+/// 64 slots of numbers the main loop leaves for the arm's thread (slot << 16 | n; 27 slots later they are still there)
+pub struct Ring64([AtomicU64; 64]);
+impl Default for Ring64 { fn default() -> Ring64 { Ring64(std::array::from_fn(|_| AtomicU64::new(0))) } }
+impl Ring64 {
+    pub fn add(&self, slot: u64, n: u64) { let c = &self.0[slot as usize % 64]; let v = c.load(Ordering::Relaxed); c.store(if v >> 16 == slot { v + n } else { slot << 16 | n }, Ordering::Relaxed); }
+    pub fn get(&self, slot: u64) -> u64 { let v = self.0[slot as usize % 64].load(Ordering::Relaxed); if v >> 16 == slot { v & 0xffff } else { 0 } }
+}
 #[derive(Clone, Debug, Default)]
-pub struct Cnt { pub tx: u64, pub trades: u64, pub creates: u64, pub tries: u64, pub tries_twice: u64, pub tries_other: u64, pub tries_many: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64, pub swaps: u64, pub refused: u64, pub rows_logged: u64,
+pub struct Cnt { pub tx: u64, pub trades: u64, pub creates: u64, pub tries: u64, pub tries_twice: u64, pub tries_other: u64, pub tries_many: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64, pub swaps: u64, pub refused: u64, pub rows_logged: u64, pub no_room: u64,
     /// others' tries on a coin 0 to 300 slots old / on anything else: told in time, told after the slot was judged; those by how late (`LATE_MS`)
     pub in_time: [u64; 2], pub late: [u64; 2], pub late_ms: [[u64; 7]; 2] }
 pub const LATE_MS: [u64; 6] = [10, 25, 50, 100, 200, 500];
@@ -199,7 +168,8 @@ pub fn lead_kind(slot: u64) -> u8 { match crate::lat::leader_of(slot).map(|l| cr
 
 /// THE KERNEL (its tests drive it without a thread)
 pub struct Ker2 {
-    pub s: Option<Box<Start>>, pub m: Option<(Model2, Fl)>, pub t: Option<(Table, Fl)>, at_out: (usize, usize), pub d: Desk, pub real: Real, pub k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, pub sh: Arc<Sh2>,
+    pub s: Option<Box<Start>>, pub m: Option<(Model2, Fl)>, pub t: Option<(Table, Fl)>, at_out: Vec<usize>, /// the table under the control file's numbers
+    pub eff: Option<Table>, pub d: Desk, pub load: [Load; 2], mb: f64, mb_at: u64, start_at: u32, pub real: Real, pub k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, pub sh: Arc<Sh2>,
     /// true: files are read where they are asked for (the tests)
     pub inline: bool, job: Option<crossbeam_channel::Receiver<Got>>, asked_at: u64, errs: BTreeMap<&'static str, String>,
     seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, pub closed: u32, pub clock: u32, drops: u64, t_clock: u64,
@@ -210,7 +180,7 @@ pub struct Ker2 {
 }
 impl Ker2 {
     pub fn new(k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh2>) -> Ker2 {
-        let mut s = Ker2 { s: None, m: None, t: None, at_out: (0, 0), d: Desk::default(), real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
+        let mut s = Ker2 { s: None, m: None, t: None, at_out: Vec::new(), eff: None, d: Desk::default(), load: Default::default(), mb: 0.0, mb_at: 0, start_at: 0, real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
             born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
             last_status: 0, last_save: 0, save_step: None, named: Vec::new(), done: Vec::new(), own: Vec::new(),
             #[cfg(test)]
@@ -227,7 +197,10 @@ impl Ker2 {
         else if self.s.is_some() && (&k.state, &k.state_y) != (&self.k.state, &self.k.state_y) { self.line("  SL2: the start files changed: they count from the next start of the arm".into()); }
         if k.ours != self.k.ours { self.line("  SL2: sl2_ours changed: it counts from the next start of the arm".into()); }
         self.k = k;
+        self.table_now();
     }
+    /// the table in force under the control file's numbers
+    fn table_now(&mut self) { let k = self.k.rules(); self.eff = self.t.as_ref().map(|t| t.0.with(&k)); }
     pub fn ready(&self) -> bool { self.s.is_some() && self.m.is_some() && self.t.is_some() }
 
     /// THE FILES: what is missing or was changed is asked for; what came is taken over (called between two slots). `ker`: the running SELLER
@@ -245,7 +218,7 @@ impl Ker2 {
             } else { None };
             if give.is_none() && self.k.state_y.path.as_deref() == Some("seller") { None } else { Some((self.k.state.clone(), self.k.state_y.clone(), give)) }
         };
-        let w = Want { model: m.then(|| self.k.model.clone()), table: t.then(|| self.k.table.clone()), start, own: self.own_wallets(), at: self.at(), age_h: self.k.age_h, model_age_h: self.k.model_age_h };
+        let w = Want { model: m.then(|| self.k.model.clone()), table: t.then(|| self.k.table.clone()), start, save: self.k.save.clone().filter(|_| self.k.own_save), own: self.own_wallets(), at: self.at(), age_h: self.k.age_h, model_age_h: self.k.model_age_h };
         if self.inline { let g = load(w); self.take(g, now); return; }
         let (tx, rx) = crossbeam_channel::bounded(1);
         match std::thread::Builder::new().name("sl2-load".into()).spawn(move || { arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE); let _ = tx.send(load(w)); }) { Ok(_) => self.job = Some(rx), Err(e) => self.say("loader", None, format!("no thread: {e}"), now) }
@@ -265,20 +238,27 @@ impl Ker2 {
             Err(e) => { let f = if what == "state" { self.k.state.clone() } else { self.k.state_y.clone() }; self.say(what, Some(&f), e, now) }
             Ok(s) => {
                 let (g1, g2) = (gap_h(self.at(), s.slot.0), gap_h(self.at(), s.slot.1));
-                self.rec(serde_json::json!({"ev": "sl2_file", "what": "start", "ok": true, "state": self.k.state.path, "state_y": self.k.state_y.path, "wallets": s.n.0, "triers": s.n.1, "mb": s.mb, "slot_y": s.slot.0, "slot": s.slot.1, "gap_h_y": g1, "gap_h": g2, "ms": ms}), now);
-                self.line(format!("  SL2 start files loaded: {} wallets as traders up to slot {} ({g1:.1} h ago), {} as triers up to slot {} ({g2:.1} h ago), {} MB in {ms:.0} ms", s.n.0, s.slot.0, s.n.1, s.slot.1, s.mb));
+                for e in &s.not { self.rec(serde_json::json!({"ev": "sl2_file", "what": "own save", "ok": false, "err": e}), now); self.line(format!("  SL2 its own save is NOT taken as a start file ({e}): the control file's")); }
+                self.start_at = self.at();
+                self.rec(serde_json::json!({"ev": "sl2_file", "what": "start", "ok": true, "from": [s.from[0].0, s.from[1].0], "state": s.from[1].1, "state_y": s.from[0].1, "wallets": s.n.0, "triers": s.n.1, "mb": s.mb, "slot_y": s.slot.0, "slot": s.slot.1, "gap_h_y": g1, "gap_h": g2, "ms": ms}), now);
+                self.line(format!("  SL2 start files loaded: {} wallets as traders up to slot {} ({g1:.1} h ago, {}), {} as triers up to slot {} ({g2:.1} h ago, {}), {} MB in {ms:.0} ms", s.n.0, s.slot.0, s.from[0].0, s.n.1, s.slot.1, s.from[1].0, s.mb));
+                if g1.max(g2) > START_OLD_H { self.line(format!("  SL2 WARNING: THE START FILES ARE {:.1} h OLD: what the wallets did since then is missing in their records, about 5 % of the picks differ at 2 h, 12 % at 11 h (REPLAY). Build them again right before a start, or let \"sl2_save\" write the arm's own", g1.max(g2))); }
                 self.errs.remove("state"); self.errs.remove("state_y"); self.s = Some(s); self.warm_from(0);
             }
         } }
+        let pair = g.model.is_some() && g.table.is_some();
         let (mut nm, mut nt) = (None, None);
         if let Some((f, r)) = g.model { match r { Ok(m) => nm = Some((m, f)), Err(e) => self.say("model", Some(&f), e, now) } }
         if let Some((f, r)) = g.table { match r { Ok(t) => nt = Some((t, f)), Err(e) => self.say("table", Some(&f), e, now) } }
-        // (a pair that was asked for together and of which one failed: the other one waits for it, if the old partner does not fit)
-        let at = { let (Some(m), Some(t)) = (nm.as_ref().or(self.m.as_ref()), nt.as_ref().or(self.t.as_ref())) else { if nm.is_some() { self.m = nm; } if nt.is_some() { self.t = nt; } return };
-            match (m.0.out(&t.0.p), m.0.out(&t.0.money)) { (Some(a), Some(b)) => Ok((a, b)), (a, _) => Err(format!("the model {} has no output \"{}\" the table {} asks for", m.0.name, if a.is_none() { &t.0.p } else { &t.0.money }, t.0.name)) } };
+        // A PAIR: changed together, taken together: one of the two refused = the old pair goes on whole
+        if pair && (nm.is_none() || nt.is_none()) && self.m.is_some() && self.t.is_some() {
+            if let Some(what) = if nm.is_some() { Some("model") } else if nt.is_some() { Some("table") } else { None } { self.line(format!("  SL2 {what}: changed together with the one that was refused: not taken either, the old pair goes on")); }
+            return;
+        }
+        let at = { let (Some(m), Some(t)) = (nm.as_ref().or(self.m.as_ref()), nt.as_ref().or(self.t.as_ref())) else { if nm.is_some() { self.m = nm; } if nt.is_some() { self.t = nt; self.table_now(); } return }; t.0.fit(&m.0) };
         let at = match at { Ok(x) => x, Err(e) => { if let Some((_, f)) = nm { self.say("model", Some(&f), e.clone(), now); } if let Some((_, f)) = nt { self.say("table", Some(&f), e, now); } return } };
-        for (what, n) in [("model", nm.as_ref().map(|m| (m.0.name.clone(), m.0.sha256.clone(), m.1.path.clone(), serde_json::json!({"trees": m.0.trees(), "inputs": m.0.at.len(), "outputs": m.0.outs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), "slot": m.0.head["slot"], "train": m.0.head["train"]})))),
-            ("table", nt.as_ref().map(|t| (t.0.name.clone(), t.0.sha256.clone(), t.1.path.clone(), serde_json::json!({"bands": t.0.bands.len(), "p": t.0.p, "money": t.0.money}))))] {
+        for (what, n) in [("model", nm.as_ref().map(|m| (m.0.name.clone(), m.0.sha256.clone(), m.1.path.clone(), serde_json::json!({"trees": m.0.trees(), "inputs": m.0.at.len(), "tries_inputs": m.0.tries_read(), "outputs": m.0.outs.iter().map(|o| o.name.clone()).collect::<Vec<_>>(), "slot": m.0.head["slot"], "train": m.0.head["train"]})))),
+            ("table", nt.as_ref().map(|t| (t.0.name.clone(), t.0.sha256.clone(), t.1.path.clone(), serde_json::json!({"ways": t.0.ways(), "bar": t.0.bar(), "outputs": t.0.outs}))))] {
             let Some((name, sh, path, more)) = n else { continue };
             let old = match what { "model" => self.m.as_ref().map(|m| m.0.sha256.clone()), _ => self.t.as_ref().map(|t| t.0.sha256.clone()) };
             let mut j = serde_json::json!({"ev": "sl2_file", "what": what, "ok": true, "name": name, "sha256": sh, "was": old, "path": path, "ms": ms});
@@ -289,6 +269,7 @@ impl Ker2 {
         }
         if nm.is_some() { self.m = nm; } if nt.is_some() { self.t = nt; }
         self.at_out = at;
+        self.table_now();
         self.sh.ready.store(self.ready(), Ordering::Release);
     }
     /// the picks count from WARM slots after the first slot that is seen whole
@@ -388,12 +369,12 @@ impl Ker2 {
         self.real.upto(t);
         if t % 1024 == 0 { let c = &s.core; self.real.retain(|m| c.knows(m)); }
         self.done.clear();
-        if let (Some(m), Some(tb)) = (self.m.as_ref(), self.t.as_ref()) {
+        if let (Some(m), Some(tb)) = (self.m.as_ref(), self.eff.as_ref()) {
             let (slot, lead) = (t + 2, lead_kind(t as u64 + 2));
-            self.d.score_all(&s.two, &s.core, &self.named, &m.0, self.at_out.0, self.at_out.1, &tb.0, lead);
             self.own.clear();
             if let Some(k) = ker { k.own_of(slot, &mut self.own); }
-            let v = self.d.offers(&s.two, &s.core, &self.named, &self.own, &tb.0, &self.k.rules(), lead, late, slot, Some(&self.real));
+            self.d.score_all(&s.two, &s.core, &self.named, &m.0, &self.at_out, tb, lead, &self.own);
+            let v = self.d.offers(&s.two, &s.core, &self.named, &self.own, tb, &self.k.rules(), lead, late, slot, Some(&self.real));
             if self.sh.want.load(Ordering::Acquire) && !late && v.iter().any(|p| p.no.is_none()) {
                 let mut g = self.sh.picks.lock().unwrap_or_else(|e| e.into_inner());
                 // (a main loop that stands still: what is older than this slot is of no use any more)
@@ -404,8 +385,12 @@ impl Ker2 {
             let us = t0.elapsed().as_nanos() as f32 / 1e3;
             self.us_slot.add(us); self.us_max = self.us_max.max(us);
             // ---- the offers are out: the records
-            let bar = self.k.bar.unwrap_or(tb.0.bands[0].over);
-            for (i, p) in v.iter().enumerate() { let j = self.pick_json(p, i, v.len(), v[0].own, bar, now); self.rec(j, now); }
+            let bar = tb.bar();
+            self.mb_now(now);
+            for (i, p) in v.iter().enumerate() {
+                let x = p.x.is_some() && self.room(X_BYTES);
+                let j = self.pick_json(p, i, v.len(), v[0].own, bar, x, now); self.rec(j, now);
+            }
             if self.k.log_share > 0.0 {
                 let s = self.s.as_ref().unwrap();
                 for q in self.d.scored().iter().filter(|q| q.score > self.k.log_bar) {
@@ -414,6 +399,8 @@ impl Ker2 {
                     let r = self.d.row_of(&s.two, &s.core, &self.named, q);
                     let h = two::row_hash(&r);
                     if (h % 1_000_000) as f64 >= self.k.log_share * 1e6 { continue; }
+                    if self.mb < ROW_BYTES { self.n.no_room += 1; continue; }
+                    self.mb -= ROW_BYTES;
                     self.n.rows_logged += 1;
                     let _ = self.out.send(Out::Rec(serde_json::json!({"ev": "sl2_row", "slot": slot, "mint": b58(&n.mint), "holder": b58(&n.holder_pk), "score": r9(q.score), "p": q.p, "money": q.money, "lead": LEAD[lead as usize], "h": format!("{h:016x}"), "x": b64(&r), "t": now})));
                 }
@@ -422,8 +409,18 @@ impl Ker2 {
             self.d.put(v, place);
         }
         let s = self.s.as_ref().unwrap();
-        if let Some((tb, _)) = self.t.as_ref() { let mut w = std::mem::take(&mut self.done); self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, &mut w); self.done = w; }
-        for w in self.done.iter().filter(|w| w.paper.f > 0.0) { let j = self.would_json(w); self.rec(j, now); }
+        if let Some(tb) = self.eff.as_ref() {
+            let mut w = std::mem::take(&mut self.done); self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, &mut w); self.done = w;
+            // ---- what a live arm would have sent of it
+            if self.sh.cap_new.swap(false, Ordering::AcqRel) { if let Some(c) = *self.sh.cap.lock().unwrap_or_else(|e| e.into_inner()) { for l in &mut self.load { l.cap(c); } } }
+            let slot_s = slot_us() as f64 / 1e6;
+            for w in self.d.went.drain(..) {
+                let s = w.slot as u64;
+                let (o, a) = (self.sh.others.get(s) as u32, self.sh.armed.get(s) + self.sh.armed.get(s - 1) > 0);
+                for (y, l) in self.load.iter_mut().enumerate() { l.slot(w.slot, w.lead, w.no[y].map(|n| match n { No::Busy => 0, No::Tries => 1, No::Same => 2 }), slot_s, o, a, tb.try_fee[w.lead.min(3) as usize]); }
+            }
+        }
+        for w in self.done.iter().filter(|w| w.paper.f > 0.0 || w.next.is_some()) { let j = self.would_json(w); self.rec(j, now); }
         if t % 8192 == 0 { self.born.retain(|_, s| *s + 1_200_000 > t); }
         self.sh.closed.store(t as u64, Ordering::Release);
         // the records' copies, right behind a slot's work: the traders first, the triers behind the next slot
@@ -431,6 +428,13 @@ impl Ker2 {
         else if self.k.save.is_some() && self.last_save != 0 && now > self.last_save + self.k.save_min * 60_000_000_000 { self.last_save = now; self.save_step = Some(self.s.as_ref().unwrap().core.w.clone()); }
         if self.last_save == 0 { self.last_save = now; }
     }
+    /// room in the journal for the inputs: "sl2_log_mb" a day, a tenth of it at once at most
+    fn mb_now(&mut self, now: u64) {
+        let d = self.k.log_mb * 1e6;
+        self.mb = if self.mb_at == 0 { d / 10.0 } else { (self.mb + d * now.saturating_sub(self.mb_at) as f64 / 86_400e9).min(d / 10.0) };
+        self.mb_at = now;
+    }
+    fn room(&mut self, b: f64) -> bool { if self.mb < b { self.n.no_room += 1; return false; } self.mb -= b; true }
     /// the others' tries slot by slot, a block behind the clock: [told in time on a coin 0-300 slots old, on others, told late on such a coin, on others]
     fn block_out(&mut self, t: u32, now: u64) {
         while self.block != 0 && t >= self.block + BLOCK - 1 + BLOCK_WAIT {
@@ -442,22 +446,25 @@ impl Ker2 {
         }
         let b = self.block; while self.by_slot.first_key_value().is_some_and(|x| *x.0 < b) { self.by_slot.pop_first(); }
     }
-    fn pick_json(&self, p: &Pick2, nth: usize, of: usize, own_first: bool, bar: f64, now: u64) -> serde_json::Value {
+    fn pick_json(&self, p: &Pick2, nth: usize, of: usize, own_first: bool, bar: f64, x: bool, now: u64) -> serde_json::Value {
         let (m, t) = (self.m.as_ref(), self.t.as_ref());
         let f = |x: f64| if x.is_finite() { serde_json::json!(r9(x)) } else { serde_json::Value::Null };
         let mut j = serde_json::json!({"ev": "sl2_pick", "slot": p.slot, "mint": b58(&p.mint), "nth": nth, "of": of, "own": p.own, "own_before": own_first && !p.own, "score": r9(p.score), "sc": f(p.sc), "p": f(p.p as f64), "money": f(p.money as f64), "bar": bar, "limit": p.limit, "size": p.size, "share": p.share,
             "holder": b58(&p.holder_pk), "acct": p.real.map(|r| b58(&r.0)), "real": p.real.map(|r| r.1), "b": p.b_max(), "bag": p.bag, "vsol": p.v, "lim_vsol": (p.v * (1.0 - p.limit).sqrt()).floor(), "age": p.age, "drop": r4(p.xd), "lead": LEAD[p.lead.min(3) as usize], "late": p.late, "broken": p.broken, "no": p.no,
             "clock": self.clock, "warm": self.closed as u64 >= self.sh.warm.load(Ordering::Relaxed), "model": m.map(|m| m.0.sha256[..8].to_string()), "table": t.map(|t| t.0.sha256[..8].to_string()), "h": format!("{:016x}", p.hash)});
-        if let Some(x) = p.x.as_ref() { j["x"] = b64(x).into(); }
+        if let Some(x) = p.x.as_ref().filter(|_| x) { j["x"] = b64(x).into(); }
         let _ = now;
         j
     }
     fn would_json(&self, w: &Would2) -> serde_json::Value {
-        let (p, q, m) = (&w.pick, &w.paper, &self.d.money);
+        let (p, q) = (&w.pick, &w.paper);
+        let at = |f: &arbx::seller_paper::Fill| { let mut j = serde_json::json!({"vsol": f.v_in, "plain": r9(f.pnl), "cautious": r9(f.cautious), "exit": f.exit}); if f.stuck { j["stuck"] = true.into(); } j };
+        let net = |y: usize| { let m = &self.d.way[y].money; serde_json::json!({"plain": r4(m.all.plain - m.all.fees), "cautious": r4(m.all.cautious - m.all.fees), "fills": m.all.fills, "own_plain": r4(m.own.plain - m.own.fees), "own_fills": m.own.fills}) };
         serde_json::json!({"ev": "sl2_would_fill", "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder_pk), "own": p.own, "nth": w.nth, "of": w.of, "score": r9(p.score), "size": p.size, "limit": p.limit, "b": p.b_max(), "early": q.early, "h": format!("{:016x}", p.hash),
-            "chain": {"f": r4(q.f), "plain": r9(q.pnl), "cautious": r9(q.cautious), "sold": r4(q.sold), "sold1": r4(q.sold1), "drop": r4(q.drop_end), "trig": q.trig.map(|t| (t.0, t.1, r4(t.2))),
-                "at": q.at.map(|f| { let mut j = serde_json::json!({"vsol": f.v_in, "plain": r9(f.pnl), "cautious": r9(f.cautious), "exit": f.exit}); if f.stuck { j["stuck"] = true.into(); } j })},
-            "fee": r9(w.fee), "plain": r9(w.plain), "cautious": r9(w.cautious), "net": {"plain": r4(m.all.plain - m.all.fees), "cautious": r4(m.all.cautious - m.all.fees), "fills": m.all.fills, "own_plain": r4(m.own.plain - m.own.fees), "own_fills": m.own.fills}})
+            "chain": {"f": r4(q.f), "plain": r9(q.pnl), "cautious": r9(q.cautious), "sold": r4(q.sold), "sold1": r4(q.sold1), "drop": r4(q.drop_end), "trig": q.trig.map(|t| (t.0, t.1, r4(t.2))), "at": q.at.as_ref().map(at)},
+            // good for s + 1 too: nothing filled in s, this in s + 1
+            "next": w.next.as_ref().map(|(open, i, f)| serde_json::json!({"open": open, "trig": i, "at": at(f)})), "tried_by": two::book::WAYS.iter().enumerate().filter(|x| w.ways >> x.0 & 1 == 1).map(|x| x.1).collect::<Vec<_>>(),
+            "fee": r9(w.fee), "pays": {"s": w.fill(0).map(|f| [r9(f.pnl), r9(f.cautious)]), "s1": w.fill(1).map(|f| [r9(f.pnl), r9(f.cautious)])}, "net": {"s": net(0), "s1": net(1)}})
     }
     /// the two record files, by a thread of their own (`inline`: here)
     fn save_files(&mut self, w: Wallets, tw: u32, tr: Wts, t: u32, now: u64) {
@@ -468,7 +475,10 @@ impl Ker2 {
             let (t0, more) = (Instant::now(), serde_json::json!({"by": "engine"}));
             let a = seller_pre::save(&format!("{p}.sl1s"), &w, tw, now / 1_000_000_000, more.clone()).map_err(|e| e.to_string());
             let b = two::pre::save(&format!("{p}.sl2s"), &tr, t, now / 1_000_000_000, more).map_err(|e| e.to_string());
-            let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl2_file", "what": "saved", "ok": a.is_ok() && b.is_ok(), "path": p, "slot": t, "traders": a.as_ref().ok().map(|x| [x.0, x.1]), "triers": b.as_ref().ok().map(|x| [x.0, x.1]), "err": a.err().or(b.err()), "ms": r4(t0.elapsed().as_secs_f64() * 1e3), "t": now_ns()})));
+            // (the list goes last: a save that was cut short leaves the old list, whose sha256 then fit nothing)
+            let l = if a.is_ok() && b.is_ok() { let h = |e: &str| std::fs::read(format!("{p}.{e}")).map(|b| two::model::sha_hex(&b)).map_err(|e| e.to_string());
+                h("sl1s").and_then(|x| h("sl2s").map(|y| (x, y))).and_then(|(x, y)| { let q = format!("{p}.json.tmp"); std::fs::write(&q, serde_json::json!({"traders": {"slot": tw, "sha256": x}, "triers": {"slot": t, "sha256": y}, "t": now / 1_000_000_000}).to_string()).and_then(|_| std::fs::rename(&q, format!("{p}.json"))).map_err(|e| e.to_string()) }) } else { Ok(()) };
+            let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl2_file", "what": "saved", "ok": a.is_ok() && b.is_ok() && l.is_ok(), "path": p, "slot": t, "traders": a.as_ref().ok().map(|x| [x.0, x.1]), "triers": b.as_ref().ok().map(|x| [x.0, x.1]), "err": a.err().or(b.err()).or(l.err()), "ms": r4(t0.elapsed().as_secs_f64() * 1e3), "t": now_ns()})));
         };
         if self.inline { run(); } else if std::thread::Builder::new().name("sl2-save".into()).spawn(move || { arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE); run() }).is_err() { self.n.save_errs += 1; }
     }
@@ -485,23 +495,35 @@ impl Ker2 {
             j["records"] = serde_json::json!({"traders": s.core.w.len(), "triers": s.two.w.len(), "mb": (s.core.w.bytes() + s.two.w.bytes()) >> 20, "slot_y": s.slot.0, "slot": s.slot.1, "coins": s.core.live_coins(), "in_memory": s.core.mem_coins(), "unborn": s.core.n.unborn, "late_trades": s.core.n.late, "breaks": s.core.n.breaks, "gaps": s.core.n.gaps, "balances": self.real.len(),
                 "tries": s.two.n.tries, "tries_late": s.two.n.late, "tries_too_late": s.two.n.too_late, "tries_no_coin": s.two.n.no_coin, "written": s.two.n.written});
         }
-        let (c, m) = (&self.d.cnt, &self.d.money);
+        let c = &self.d.cnt;
         let q = |s: &two::book::Sum| serde_json::json!({"slots": s.slots, "fills": s.fills, "early": s.early, "wins": s.wins, "fees": r9(s.fees), "plain": r9(s.plain), "cautious": r9(s.cautious), "net": r9(s.plain - s.fees), "net_cautious": r9(s.cautious - s.fees)});
         j["picks"] = serde_json::json!({"slots": c.slots, "rows": c.rows, "over": c.over, "offers": c.offers, "own": c.own, "slots_with": c.slots_offer, "slots_more": c.slots_more, "not_tried": c.no, "bal_diff": c.bal_diff});
-        j["paper"] = q(&m.all); j["paper_own"] = q(&m.own); j["paper"]["lost"] = m.lost.into(); j["paper"]["waiting"] = self.d.waiting().into();
+        // (two ways: tries good for their slot only, for the next one too; "main": what "sl2_deadline_slots" says)
+        let mut z = serde_json::json!({"main": two::book::WAYS[self.main()], "waiting": self.d.waiting()});
+        for (n, (w, l)) in two::book::WAYS.iter().zip(self.d.way.iter().zip(&self.load)) { z[*n] = serde_json::json!({"all": q(&w.money.all), "own": q(&w.money.own), "lost": w.money.lost, "not_tried": w.no, "load": l.sum.json()}); }
+        j["paper"] = z;
+        j["log_mb"] = serde_json::json!({"a_day": self.k.log_mb, "left_out": n.no_room});
         j
     }
+    fn main(&self) -> usize { self.k.l.dl.min(1) as usize }
+    /// how old the oldest of the two start files was at the arm's start, hours (None: not loaded)
+    fn start_age(&self) -> Option<f64> { self.s.as_ref().map(|s| gap_h(self.start_at, s.slot.0.min(s.slot.1))) }
     fn status(&mut self, now: u64) {
         let mut j = self.json();
+        let y = self.main();
+        let part = [self.load[0].take(), self.load[1].take()];
+        self.rec(serde_json::json!({"ev": "sl2_load", "s": part[0].json(), "s1": part[1].json(), "main": two::book::WAYS[y]}), now);
+        if let Some(a) = self.start_age() { j["start_age_h"] = a.into(); }
         let z = self.sh.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         j["ev"] = "sl2_status".into(); j["mode"] = if z.live { "live" } else { "log" }.into();
         if z.held { j["held"] = true.into(); j["why"] = z.why.clone().into(); }
-        let (c, m, n) = (&self.d.cnt, &self.d.money.all, &self.n);
+        let (c, m, n) = (&self.d.cnt, &self.d.way[y].money.all, &self.n);
         let warm = self.sh.warm.load(Ordering::Relaxed);
-        self.line(format!("SL2 status: {} | {} | slot {} | rows {} over 20 m {} offers {} (SELLER's own {}) in {} slots | paper {} slots {} fills ({} early) net {:+.3} / {:+.3} ◎ | dropped {} holes {} late {} | others' tries {} in time, {} late, no logs {} | slot {:.0} / {:.0} us, {:.0} ms after its end",
+        self.line(format!("SL2 status: {} | {} | start files {} | slot {} | rows {} offers {} (SELLER's own {}) in {} slots | paper (tries good for {}) {} slots {} fills ({} early) net {:+.3} / {:+.3} ◎ | this minute wanted {} sent {}, held back: position open {} lanes {} fee cap {} gave way {} | dropped {} holes {} late {} | others' tries {} in time, {} late, no logs {} | slot {:.0} / {:.0} us, {:.0} ms after its end",
             if z.live { "LIVE" } else if z.held { "LOG (live HELD)" } else { "LOG" },
             if !self.ready() { format!("NOT READY: {}", self.errs.iter().map(|(k, e)| format!("{k}: {e}")).collect::<Vec<_>>().join("; ")) } else if (self.closed as u64) < warm { format!("warming up, {} slots left", warm - self.closed as u64) } else { format!("{} + {}", self.m.as_ref().unwrap().0.name, self.t.as_ref().unwrap().0.name) },
-            self.closed, c.rows, c.over[2], c.offers, c.own, c.slots_offer, m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees, self.sh.tap_drop.load(Ordering::Relaxed) + arbx::feeds::TRY_TAP_DROPPED.load(Ordering::Relaxed), n.holes, n.closed_late, n.in_time[0], n.late[0], arbx::feeds::TRY_TAP_NOLOGS.load(Ordering::Relaxed),
+            self.start_age().map_or("not loaded".into(), |a| format!("{a:.1} h old at the start{}", if a > START_OLD_H { " (OVER 2 h: picks differ)" } else { "" })),
+            self.closed, c.rows, c.offers, c.own, c.slots_offer, ["s", "s and s + 1"][y], m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees, part[y].wanted, part[y].sent, part[y].open, part[y].lanes, part[y].fee_cap, part[y].give_way, self.sh.tap_drop.load(Ordering::Relaxed) + arbx::feeds::TRY_TAP_DROPPED.load(Ordering::Relaxed), n.holes, n.closed_late, n.in_time[0], n.late[0], arbx::feeds::TRY_TAP_NOLOGS.load(Ordering::Relaxed),
             self.us_slot.pct().0, self.us_slot.pct().1, self.lag.pct().0));
         self.rec(j, now);
     }
@@ -619,12 +641,13 @@ impl Slt {
 pub struct Sl2 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>, pub used: bool, pub mode: M3, pub k: Keys2,
     /// the arm's queue: Some = it runs
-    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh2>, dead: bool, set_due: bool, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
+    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh2>, dead: bool, set_due: bool, /// what the load is counted with; when it was last looked at; the slot the armed windows were last looked at for
+    cap: Option<Cap>, cap_at: Option<Instant>, armed_at: u64, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
     #[cfg(test)]
     pub parked: Option<(Box<Ker2>, crossbeam_channel::Receiver<SIn>)>,
 }
 impl Default for Sl2 {
-    fn default() -> Sl2 { Sl2 { ctl: None, used: false, mode: M3::Off, k: Keys2::default(), tap: None, sh: Arc::new(Sh2::default()), dead: false, set_due: false, ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
+    fn default() -> Sl2 { Sl2 { ctl: None, used: false, mode: M3::Off, k: Keys2::default(), tap: None, sh: Arc::new(Sh2::default()), dead: false, set_due: false, cap: None, cap_at: None, armed_at: 0, ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
         #[cfg(test)]
         parked: None } }
 }
@@ -666,6 +689,7 @@ impl PsLive {
         let was = self.sl2_state();
         let ch = self.sl2.k != c.k;
         self.sl2.k = c.k;
+        if ch { self.sl2.cap_at = None; }
         let want = match c.mode { Kv::Absent => M3::Off, Kv::Val(M3::Live) => { self.sl2_out(false, serde_json::json!({"key": K_MODE, "err": "no sending part in this build", "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip111: \"{K_MODE}\" \"live\" REFUSED: log")); M3::Log } Kv::Val(m) => m, Kv::Bad => self.sl2.mode };
         self.sl2.mode = want;
         if want == M3::Off { self.sl2_thread_stop(); } else if self.sl2.tap.is_none() { self.sl2_thread_start(); } else if ch { self.sl2.set_due = true; self.sl2_set(); }
@@ -687,7 +711,7 @@ impl PsLive {
     fn sl2_thread_start(&mut self) {
         let sh = Arc::new(Sh2::default());
         let ker = Box::new(Ker2::new(self.sl2.k.clone(), self.user, self.out.clone(), sh.clone()));
-        self.sl2.sh = sh; self.sl2.dead = false;
+        self.sl2.sh = sh; self.sl2.dead = false; self.sl2.cap = None; self.sl2.cap_at = None;
         #[cfg(test)]
         if self.sl2.no_threads { let (tx, rx) = crossbeam_channel::bounded::<SIn>(super::ps100_sl1::Q_TAP); self.sl2.tap = Some(tx); self.sl2.parked = Some((ker, rx)); return; }
         match self.slt.on(SIn::On2(ker), &self.sh) {
@@ -699,9 +723,44 @@ impl PsLive {
         if self.sl2.tap.take().is_none() || self.sl2.no_threads { return; }
         self.slt.off(SIn::Off2, self.sl1.tap.is_none());
     }
+    /// THE LOAD (log only): what the sender could take now: tries and lanes by the leader's kind (the send plan's cell "sl2", else "sl1", else today's route), the rate
+    /// limits, the arm's own fee cap; and once a slot whether T2, RA or BOTH has an armed window
+    pub(super) fn sl2_cap(&self) -> Cap {
+        let l = &self.sl2.k.l;
+        let sp = &self.bh90.sp1;
+        let arm = (sp.eff.0 == M3::Live && l.cell != 2).then_some(()).and_then(|_| sp.f[0].plan.as_ref()).and_then(|p| if l.cell == 0 { p.arm("sl2").or_else(|| p.arm("sl1")) } else { p.arm("sl1") });
+        let routes = ps62g::routes_of(&self.cfg.routes);
+        let route = |c: &str| routes.iter().find(|r| r.0 == c).or_else(|| routes.iter().find(|r| r.0 == "default")).map_or(1, |r| r.1.len() as u32);
+        let mut c = Cap { rate: self.cfg.max_per_sec as f64, lane_rate: self.cfg.path_max_per_sec as f64, give_way: l.give_way, fee_cap: if l.fees == arbx::seller_live::OFF { f64::INFINITY } else { l.fees as f64 / 1e9 }, ..Cap::default() };
+        for (i, (lt, class)) in [(0, "bam"), (1, "harmonic"), (2, "jito"), (4, "default")].into_iter().enumerate() {
+            let cell = arm.and_then(|a| a.cells[lt].as_ref());
+            c.k[i] = cell.and_then(|c| c.tries).unwrap_or(l.k).min(l.max_tries);
+            c.lanes[i] = cell.and_then(|c| c.lanes.as_ref()).map_or_else(|| route(class), |v| { let mut v = v.clone(); v.sort(); v.dedup(); v.len() as u32 }).max(1);
+        }
+        c
+    }
+    fn sl2_load_feed(&mut self) {
+        if self.sl2.tap.is_none() { return; }
+        let s = self.sh.cur_slot();
+        if s != self.sl2.armed_at {
+            self.sl2.armed_at = s;
+            if self.wins.values().any(|w| w.disarmed.is_none() && matches!(self.x90_kind_name(w.id), "t2" | "rearm" | "sr1")) { self.sl2.sh.armed.add(s, 1); }
+        }
+        if self.sl2.cap_at.is_some_and(|t| t.elapsed() < CTL_EVERY) { return; }
+        self.sl2.cap_at = Some(Instant::now());
+        let c = self.sl2_cap();
+        if self.sl2.cap == Some(c) { return; }
+        self.sl2.cap = Some(c);
+        *self.sl2.sh.cap.lock().unwrap_or_else(|e| e.into_inner()) = Some(c);
+        self.sl2.sh.cap_new.store(true, Ordering::Release);
+    }
+    /// a try of any other arm went out for `slot` (drain_atts)
+    #[inline]
+    pub(super) fn sl2_other_try(&self, slot: u64) { if self.sl2.tap.is_some() { self.sl2.sh.others.add(slot, 1); } }
     pub(super) fn sl2_tick(&mut self) {
         self.sl2_ctl_check(false);
         self.sl2_set();
+        self.sl2_load_feed();
         self.slt.flush();
         if self.sl2.tap.is_some() && !self.sl2.dead && (self.slt.ended() || self.sl2.sh.dead.load(Ordering::Acquire)) {
             let whole = self.slt.ended();

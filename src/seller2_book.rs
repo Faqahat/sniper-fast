@@ -2,23 +2,19 @@
 // dip111 SELLER2 (sl2): A SLOT'S PICKS AND THEIR PAPER, pure (the engine's thread and the tests run this very code; the table and the ranking: seller2_pick.rs).
 //   THE PICKS    at the end of slot s-2 every scored holder of every coin and SELLER's own picks for landing slot s become the slot's offers, best first
 //                (`Desk::offers`), under the control file's numbers: lowest score, limit, his share, size, the upper bound of the size (it wins over all).
-//   THE PAPER    26 slots after s, when what happened is known: ONE position in all, one coin a slot, the first offer the slots before allow is "tried" (the study's
+//   THE PAPER    27 slots after s, when what happened is known: ONE position in all, one coin a slot, the first offer the slots before allow is "tried" (the study's
 //                order: seller2_pick.rs `Book`); it costs the table's failed tries' fee of the slot's leader, filled or not; it fills by the check on chain (his bag
 //                at most `share` of what it was, whenever he sold) `place` transactions behind the one that opened it (src/seller_paper.rs, as SELLER's).
+//                TWICE, each with its own position: tries good for slot s only (as SELLER sends today), and for s and s+1 ("sl2_deadline_slots": 1): there a slot
+//                that did not fill is asked again in s+1, `place` behind the tx that opens the check there (or behind the slot's start when it is open).
 //   NOT TRIED    `no`: "late" (the landing slot had begun), "broken" (a hole in the coin's trades), "near_end" (80 SOL or more), "no_balance" (his real balance is
 //                not known or 0). `why_not` counts them and the book's reasons.
 // =====================================================================================================================
-use super::pick::{rank, Book, Cand, No, Offer, Table};
+use super::pick::{rank, Book, Cand, No, Offer, Table, OUTS};
+pub use super::pick::Rules;
 use super::*;
-use crate::seller_paper::{Ask, Paper, START_MAX};
+use crate::seller_paper::{Ask, Fill, Paper, START_MAX};
 use std::collections::{BTreeMap, VecDeque};
-
-/// what the control file says about the picks (None: the table's)
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rules { pub bar: Option<f64>, pub limit: Option<f64>, pub share: Option<f64>, pub size: Option<f64>, pub size_max: f64, /// our place behind the tx that opened the check (the paper's)
-    pub place: u32, /// SELLER's own picks stand in the ranking
-    pub own: bool }
-impl Default for Rules { fn default() -> Rules { Rules { bar: None, limit: None, share: None, size: None, size_max: 0.49, place: 40, own: true } } }
 
 /// a pick of SELLER's own for the slot
 #[derive(Clone, Debug)]
@@ -38,14 +34,23 @@ impl Pick2 {
     /// B: at most this may be left in his account
     pub fn b_max(&self) -> f64 { (self.real.map_or(self.bag, |r| r.1 as f64) * self.share).floor() }
 }
-/// one scored holder: his number in the core's list of the slot
+/// one scored holder: his number in the core's list of the slot, the chance and the money he was scored with, what is bought at it (None: nothing): limit, size,
+/// share; `big`: as SELLER's own pick he gets the larger size
 #[derive(Clone, Copy, Debug)]
-pub struct Sc2 { pub at: u32, pub p: f32, pub money: f32, pub score: f64 }
+pub struct Sc2 { pub at: u32, pub p: f32, pub money: f32, pub score: f64, pub buy: Option<(f64, f64, f64)>, pub big: bool }
+/// the two ways of the paper: tries good for their slot, for the next one too
+pub const WAYS: [&str; 2] = ["s", "s1"];
 
 /// what became of a slot's tried offer
 #[derive(Clone, Debug)]
 pub struct Would2 { pub pick: Pick2, /// how many offers the slot had, which of them was tried
-    pub of: usize, pub nth: usize, pub paper: Paper, pub fee: f64, pub plain: f64, pub cautious: f64 }
+    pub of: usize, pub nth: usize, pub paper: Paper, pub fee: f64, /// which ways tried it (bit 0: slot s only, bit 1: s and s + 1); filled in s + 1 only: (the check was open when it began, the tx's place, the fill)
+    pub ways: u8, pub next: Option<(bool, u32, Fill)> }
+impl Would2 { /// what it paid in way `w` (None: not filled, or not tried)
+    pub fn fill(&self, w: usize) -> Option<Fill> { if self.ways >> w & 1 == 0 { None } else if w == 0 { self.paper.at } else { self.paper.at.or(self.next.map(|n| n.2)) } } }
+/// a slot that had something to try: its leader kind, and per way why nothing was tried (None: tried)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Went { pub slot: u32, pub lead: u8, pub no: [Option<No>; 2] }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sum { pub slots: u64, pub fills: u64, pub early: u64, pub wins: u64, pub fees: f64, pub plain: f64, pub cautious: f64 }
 /// the arm's paper: all of it, the part of SELLER's own picks
@@ -58,42 +63,58 @@ pub struct Cnt3 { pub slots: u64, pub rows: u64, /// rows whose score is over 0 
     pub over: [u64; 3], pub offers: u64, pub own: u64, pub slots_offer: u64, /// slots without any, with a second offer
     pub slots_more: u64, pub no: BTreeMap<&'static str, u64>, pub bal_diff: u64 }
 
+/// one way of the paper: its position, its money, why a slot's offers were not tried
+#[derive(Clone, Debug, Default)]
+pub struct Way { pub book: Book, pub money: Money2, pub no: BTreeMap<&'static str, u64> }
 /// THE ARM'S DESK: offers and paper
-pub struct Desk { pub book: Book, pub cnt: Cnt3, pub money: Money2, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2> }
-impl Default for Desk { fn default() -> Desk { Desk { book: Book::default(), cnt: Cnt3::default(), money: Money2::default(), wait: VecDeque::new(), sc: Vec::new() } } }
+#[derive(Default)]
+pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
+    pub went: Vec<Went> }
 impl Desk {
     pub fn waiting(&self) -> usize { self.wait.len() }
     /// a hole in the stream: what is open is not known any more
-    pub fn forget(&mut self) { self.money.lost += self.wait.len() as u64; self.wait.clear(); self.book = Book::default(); }
+    pub fn forget(&mut self) { for w in &mut self.way { w.money.lost += self.wait.len() as u64; w.book = Book::default(); } self.wait.clear(); }
     /// the scored holders of the slot just closed (`score_all` wrote them)
     pub fn scored(&self) -> &[Sc2] { &self.sc }
 
-    /// every holder the core named at the end of slot t, scored. `p` / `money`: the outputs' numbers in the model
+    /// every holder the core named at the end of slot t, scored. `at`: where in the model each output of the table stands; `t`: the table under the control file's
+    /// numbers. Only outputs the table names are worked out: the chances of every row, a money only where it can matter (`Table::needs`), and the two that
+    /// decide the size of SELLER's own picks (`own`: their coins and holders)
     #[allow(clippy::too_many_arguments)]
-    pub fn score_all(&mut self, two: &Two, core: &Core, named: &[Named], m: &model::Model2, p: usize, money: usize, t: &Table, lead: u8) {
+    pub fn score_all(&mut self, two: &Two, core: &Core, named: &[Named], m: &model::Model2, at: &[usize], t: &Table, lead: u8, own: &[OwnPick]) {
         self.sc.clear();
         let Some(xs) = core.keep_x.as_ref() else { return };
-        let (mut r, mut b) = ([0f32; NF2], [0u8; NF2]);
-        for (i, (n, x)) in named.iter().zip(xs).enumerate() {
-            two.row(core, n, x, &mut r);
-            m.bins(&r, &mut b);
-            let q = m.outs[p].eval(&b);
-            // (under a chance of 1e-4 the failed tries' fee alone is more than any buy pays: its money is not worked out)
-            let v = if q > 1e-4 { m.outs[money].eval(&b) } else { 0.0 };
-            let s = t.score(q, v, lead as usize);
+        let n = named.len().min(xs.len());
+        if n == 0 { return; }
+        self.bins.resize(n.max(self.bins.len()), [0; NF2]);
+        let mut r = [0f32; NF2];
+        for (i, (q, x)) in named.iter().zip(xs).enumerate() { two.row(core, q, x, &mut r); m.bins(&r, &mut self.bins[i]); }
+        let mut v = vec![[f32::NAN; OUTS]; n];
+        let mut run = |o: usize, who: &[u32], v: &mut [[f32; OUTS]]| { if who.is_empty() { return; } m.outs[at[o]].eval_many(&self.bins, who, &mut self.ev); for (w, e) in who.iter().zip(&self.ev) { v[*w as usize][o] = *e; } };
+        let all: Vec<u32> = (0..n as u32).collect();
+        for o in t.chances() { run(o, &all, &mut v); }
+        let hi: Vec<f32> = at.iter().map(|a| m.outs[*a].hi).collect();
+        let (mut need, mut who) = (Vec::new(), vec![Vec::<u32>::new(); at.len()]);
+        for i in 0..n {
+            t.needs(&v[i], &hi, lead as usize, &mut need);
+            if let Some(b) = t.own.big { if own.iter().any(|w| w.mint == named[i].mint && w.holder == named[i].holder) { for o in [b.over, b.under] { if !need.contains(&o) { need.push(o); } } } }
+            for o in &need { who[*o].push(i as u32); }
+        }
+        for (o, w) in who.iter().enumerate() { run(o, w, &mut v); }
+        for (i, v) in v.iter().enumerate() {
+            let a = t.answer(v, lead as usize);
             self.cnt.rows += 1;
-            for (k, z) in [0.0, 0.010, 0.020].into_iter().enumerate() { self.cnt.over[k] += (s > z) as u64; }
-            self.sc.push(Sc2 { at: i as u32, p: q, money: v, score: s });
+            for (k, z) in [0.0, 0.010, 0.020].into_iter().enumerate() { self.cnt.over[k] += (a.score > z) as u64; }
+            self.sc.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) });
         }
     }
-    /// THE SLOT'S OFFERS, best first. `real`: his token account (None: balances are not followed: the bag of the inputs stands in)
+    /// THE SLOT'S OFFERS, best first. `t`: the table `score_all` had; `real`: his token account (None: balances are not followed: the bag of the inputs stands in)
     #[allow(clippy::too_many_arguments)]
     pub fn offers(&mut self, two: &Two, core: &Core, named: &[Named], own: &[OwnPick], t: &Table, k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {
         self.cnt.slots += 1;
-        let tb = t.with(k.bar, k.limit, k.share, k.size);
         let own: &[OwnPick] = if k.own { own } else { &[] };
-        let c: Vec<Cand> = self.sc.iter().filter(|s| k.bar.is_none_or(|b| s.score > b) || own.iter().any(|o| o.mint == named[s.at as usize].mint)).map(|s| { let n = &named[s.at as usize]; Cand { mint: n.mint, holder: n.holder, score: s.score } }).collect();
-        let o: Vec<Offer> = rank(&tb, &c, &own.iter().map(|o| (o.mint, o.holder)).collect::<Vec<_>>(), k.size_max);
+        let c: Vec<Cand> = self.sc.iter().filter(|s| s.buy.is_some() || own.iter().any(|o| o.mint == named[s.at as usize].mint)).map(|s| { let n = &named[s.at as usize]; Cand { mint: n.mint, holder: n.holder, score: s.score, at: s.buy, big: s.big } }).collect();
+        let o: Vec<Offer> = rank(t, &c, &own.iter().map(|o| (o.mint, o.holder)).collect::<Vec<_>>(), k.by_score);
         let v: Vec<Pick2> = o.iter().map(|o| {
             let s = self.sc.iter().find(|s| { let n = &named[s.at as usize]; n.mint == o.mint && n.holder == o.holder });
             let n = s.map(|s| &named[s.at as usize]);
@@ -114,32 +135,44 @@ impl Desk {
     /// the row of scored holder `s` (the records of rows that were not picked)
     pub fn row_of(&self, two: &Two, core: &Core, named: &[Named], s: &Sc2) -> Box<[f32; NF2]> { let mut r = Box::new([0f32; NF2]); two.row(core, &named[s.at as usize], &core.keep_x.as_ref().unwrap()[s.at as usize], &mut r); r }
     /// the slot's offers wait for what will have happened
-    pub fn put(&mut self, v: Vec<Pick2>, place: u32) { if let Some(p) = v.first() { let due = p.slot + 26; self.wait.push_back((due, v, place)); } }
-    /// the end of slot t: every slot whose 26 are over
+    pub fn put(&mut self, v: Vec<Pick2>, place: u32) { if let Some(p) = v.first() { let due = p.slot + 27; self.wait.push_back((due, v, place)); } }
+    /// the end of slot t: every slot whose 27 are over
     pub fn done(&mut self, t: u32, core: &Core, table_fee: impl Fn(u8) -> f64, cost: f64, out: &mut Vec<Would2>) {
         out.clear();
         while self.wait.front().is_some_and(|w| w.0 <= t) {
             let (_, v, place) = self.wait.pop_front().unwrap();
             let slot = v[0].slot;
-            let mut hit = None;
-            for (i, p) in v.iter().enumerate() {
-                if p.no.is_some() { continue; }
-                match self.book.why(slot, &p.mint) { None => { hit = Some(i); break; } Some(w) => *self.cnt.no.entry(match w { No::Busy => "position_open", No::Tries => "tries_on_another_coin", No::Same => "just_sold" }).or_default() += 1 }
+            let mut hit = [None; 2];
+            let mut w = Went { slot, lead: v[0].lead, no: [None; 2] };
+            for (y, way) in self.way.iter_mut().enumerate() {
+                for (i, p) in v.iter().enumerate() {
+                    if p.no.is_some() { continue; }
+                    match way.book.why(slot, &p.mint) { None => { hit[y] = Some(i); w.no[y] = None; break; } Some(o) => { if w.no[y].is_none() { w.no[y] = Some(o); } *way.no.entry(match o { No::Busy => "position_open", No::Tries => "tries_on_another_coin", No::Same => "just_sold" }).or_default() += 1 } }
+                }
             }
-            let Some(i) = hit else { continue };
-            let p = &v[i];
-            self.book.tried = Some((p.mint, slot));
-            let bag = p.real.map_or(p.bag, |r| r.1 as f64);
-            let Some(g) = core.wallet(p.holder) else { self.money.lost += 1; continue };
-            let Some(r) = core.paper(&p.mint, &Ask { s: slot, g, bag, b_max: p.b_max(), v_ref: p.v, drop: p.limit, size: p.size * 1e9, place, cost, fresh_only: false, ends: true }) else { self.money.lost += 1; continue };
-            let fee = table_fee(p.lead);
-            let (mut plain, mut cautious) = (0.0, 0.0);
-            if let Some(f) = r.at { (plain, cautious) = (f.pnl, f.cautious); self.book.pos = Some((p.mint, f.exit)); }
-            for s in [Some(&mut self.money.all), p.own.then_some(&mut self.money.own)].into_iter().flatten() {
-                s.slots += 1; s.fees += fee;
-                if r.at.is_some() { s.fills += 1; s.early += r.early as u64; s.wins += (plain > 0.0) as u64; s.plain += plain; s.cautious += cautious; }
+            if v.iter().any(|p| p.no.is_none()) { self.went.push(w); }
+            for i in 0..v.len() {
+                let ways = hit.iter().enumerate().fold(0u8, |a, (y, h)| a | ((*h == Some(i)) as u8) << y);
+                if ways == 0 { continue; }
+                let p = &v[i];
+                let bag = p.real.map_or(p.bag, |r| r.1 as f64);
+                let q = core.wallet(p.holder).map(|g| Ask { s: slot, g, bag, b_max: p.b_max(), v_ref: p.v, drop: p.limit, size: p.size * 1e9, place, cost, fresh_only: false, ends: true });
+                let r = q.and_then(|q| core.paper(&p.mint, &q).map(|r| (q, r)));
+                let fee = table_fee(p.lead);
+                let Some((q, r)) = r else { for (y, way) in self.way.iter_mut().enumerate() { if ways >> y & 1 == 1 { way.book.tried = Some((p.mint, slot)); way.money.lost += 1; } } continue };
+                let next = if ways & 2 != 0 && r.at.is_none() { core.paper_next(&p.mint, &q) } else { None };
+                let u = Would2 { of: v.len(), nth: i, pick: p.clone(), paper: r, fee, ways, next };
+                for (y, way) in self.way.iter_mut().enumerate().filter(|x| ways >> x.0 & 1 == 1) {
+                    let f = u.fill(y);
+                    way.book.tried = Some((p.mint, slot));
+                    if let Some(f) = f { way.book.pos = Some((p.mint, f.exit)); }
+                    for s in [Some(&mut way.money.all), p.own.then_some(&mut way.money.own)].into_iter().flatten() {
+                        s.slots += 1; s.fees += fee;
+                        if let Some(f) = f { s.fills += 1; s.early += (if u.paper.at.is_some() { u.paper.early } else { u.next.is_some_and(|n| n.0) }) as u64; s.wins += (f.pnl > 0.0) as u64; s.plain += f.pnl; s.cautious += f.cautious; }
+                    }
+                }
+                out.push(u);
             }
-            out.push(Would2 { of: v.len(), nth: i, pick: v.into_iter().nth(i).unwrap(), paper: r, fee, plain, cautious });
         }
     }
 }

@@ -258,6 +258,8 @@ impl Core {
         let co = self.coins[*self.by.get(mint)? as usize].as_ref()?;
         Some(crate::seller_paper::eval(&co.a, q, &self.h4))
     }
+    /// dip111: the same try, one slot later (`seller_paper::next`)
+    pub fn paper_next(&self, mint: &Pk, q: &crate::seller_paper::Ask) -> Option<(bool, u32, crate::seller_paper::Fill)> { crate::seller_paper::next(&self.coins[*self.by.get(mint)? as usize].as_ref()?.a, q) }
     /// the number of a wallet, a holder's bag now
     pub fn wallet(&self, k: u64) -> Option<u32> { self.w.find(k) }
     pub fn bag(&self, mint: &Pk, g: u32) -> Option<(f64, f64)> { let co = self.coins[*self.by.get(mint)? as usize].as_ref()?; Some((co.h[*co.hx.get(&g)? as usize].tok, co.v)) }

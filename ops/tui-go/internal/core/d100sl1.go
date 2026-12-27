@@ -37,6 +37,7 @@ type d100Said struct {
 }
 
 type d100Acc struct {
+	key        string // the arm's control key ("sl1"; dip111: SELLER2's "sl2": only the sending part's records and lines)
 	st, end    map[string]any
 	nSt        int64
 	bad        map[string]string // a file's / the thread's last trouble ("" = loaded)
@@ -64,9 +65,39 @@ func d100B(o map[string]any, k string) bool { b, _ := o[k].(bool); return b }
 
 func (D *D52Acc) d100() *d100Acc {
 	if D.d100s == nil {
-		D.d100s = &d100Acc{bad: map[string]string{}}
+		D.d100s = &d100Acc{key: "sl1", bad: map[string]string{}}
 	}
 	return D.d100s
+}
+
+// fed: one record of the sending part ("live_status", "budget", "caps", "slot", "skip")
+func (A *d100Acc) fed(what string, line []byte) {
+	if what == "slot" {
+		A.nSlot++
+		return
+	}
+	o := d90Decode(line)
+	if o == nil {
+		return
+	}
+	switch what {
+	case "live_status":
+		A.lst = o
+		x := d100Said{live: d100B(o, "on"), held: d100B(o, "held"), why: d90S(o["why"])}
+		if o["why"] == nil {
+			x.why = d90S(o["budget"])
+		}
+		A.say(o, x)
+	case "budget":
+		A.say(o, d100Said{held: true, why: d90S(o["what"]), cap: true})
+	case "caps":
+		A.caps = o
+	case "skip":
+		if A.skips == nil {
+			A.skips = map[string]int64{}
+		}
+		A.skips[orQ(d90S(o["why"]))]++
+	}
 }
 
 func (D *D52Acc) d100Feed(ev string, line []byte) bool {
@@ -81,34 +112,8 @@ func (D *D52Acc) d100Feed(ev string, line []byte) bool {
 				A.say(o, d100Said{live: m == "live", held: d100B(o, "held"), why: d90S(o["why"])})
 			}
 		}
-	case "sl1_live_status":
-		if o := d90Decode(line); o != nil {
-			A := D.d100()
-			A.lst = o
-			x := d100Said{live: d100B(o, "on"), held: d100B(o, "held"), why: d90S(o["why"])}
-			if o["why"] == nil {
-				x.why = d90S(o["budget"])
-			}
-			A.say(o, x)
-		}
-	case "sl1_budget":
-		if o := d90Decode(line); o != nil {
-			D.d100().say(o, d100Said{held: true, why: d90S(o["what"]), cap: true})
-		}
-	case "sl1_caps":
-		if o := d90Decode(line); o != nil {
-			D.d100().caps = o
-		}
-	case "sl1_slot":
-		D.d100().nSlot++
-	case "sl1_skip":
-		A := D.d100()
-		if o := d90Decode(line); o != nil {
-			if A.skips == nil {
-				A.skips = map[string]int64{}
-			}
-			A.skips[orQ(d90S(o["why"]))]++
-		}
+	case "sl1_live_status", "sl1_budget", "sl1_caps", "sl1_slot", "sl1_skip":
+		D.d100().fed(ev[4:], line)
 	case "sl1_arm":
 		A := D.d100()
 		if strings.Contains(string(line), `"agree":true`) {
@@ -324,10 +329,10 @@ func (D *D52Acc) secD100Seller() *D43Section {
 func (A *d100Acc) mode(D *D52Acc) (live, held bool, why string, hot bool) {
 	const near = int64(1e9) // a refusal / a cap and the mode change it makes are written one after the other
 	x := A.said
-	if c, ok := D.ctl["sl1"]; ok && c.T > x.t && !(x.cap && c.Val == "log" && c.T-x.t < near) {
+	if c, ok := D.ctl[A.key]; ok && c.T > x.t && !(x.cap && c.Val == "log" && c.T-x.t < near) {
 		x = d100Said{t: c.T, live: c.Val == "live"}
 	}
-	if B := D.d90["sl1"]; B != nil && B.refKey == "sl1" && !x.cap && B.refT+near > x.t {
+	if B := D.d90[A.key]; B != nil && B.refKey == A.key && !x.cap && B.refT+near > x.t {
 		x = d100Said{t: B.refT, held: true, why: B.refErr}
 	}
 	if A.end != nil {
@@ -395,7 +400,7 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		}
 		return int64(d*1e9 + 0.5)
 	}
-	nf, fee, loss, size := get("fills", "sl1_max_fills", 60), get("fees", "sl1_fee_cap", 0.30), get("loss", "sl1_loss_cap", 0.50), get("size", "sl1_size", 0.25)
+	nf, fee, loss, size := get("fills", A.key+"_max_fills", 60), get("fees", A.key+"_fee_cap", 0.30), get("loss", A.key+"_loss_cap", 0.50), get("size", A.key+"_size", 0.25)
 	if c == nil {
 		add(false, "  money: no status of the live part yet")
 	} else {

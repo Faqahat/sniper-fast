@@ -19,8 +19,29 @@ const MAX: [usize; 3] = [64, 20_000, 8_192];
 #[repr(C)]
 struct Node { v: f32, f: u16, l: u16, r: u16, b: u8, leaf: u8 }
 #[derive(Clone, Debug)]
-pub struct Out { pub name: String, pub logistic: bool, pub base: f32, pub trees: usize, pub nodes: usize, n: Vec<Node> }
+pub struct Out { pub name: String, pub logistic: bool, pub base: f32, pub trees: usize, pub nodes: usize, /// no row can get more (the largest leaf of every tree; logistic: 1)
+    pub hi: f32, n: Vec<Node> }
+/// rows walked side by side
+const SIDE: usize = 8;
 impl Out {
+    /// `eval` of every row of `x` that `who` names, SIDE of them side by side through each tree (a leaf leads to itself): the same sums in the same order, bit for bit,
+    /// in a third of the time
+    pub fn eval_many(&self, x: &[[u8; super::NF2]], who: &[u32], o: &mut Vec<f32>) {
+        o.clear();
+        for w in who.chunks(SIDE) {
+            let mut s = [self.base; SIDE];
+            for t in self.n.chunks_exact(self.nodes) {
+                let mut i = [0u16; SIDE];
+                loop {
+                    let mut open = 0u8;
+                    for (i, w) in i.iter_mut().zip(w) { let n = &t[*i as usize]; *i = if x[*w as usize][n.f as usize] <= n.b { n.l } else { n.r }; open |= 1 ^ n.leaf; }
+                    if open == 0 { break; }
+                }
+                for (s, i) in s.iter_mut().zip(&i).take(w.len()) { *s += t[*i as usize].v; }
+            }
+            o.extend(s[..w.len()].iter().map(|s| if self.logistic { 1.0 / (1.0 + (-*s).exp()) } else { *s }));
+        }
+    }
     #[inline]
     pub fn eval(&self, x: &[u8]) -> f32 {
         let mut s = self.base;
@@ -52,9 +73,12 @@ fn arrays(b: &[u8], name: &str, logistic: bool, base: f32, t: usize, k: usize, n
         let leaf = f < 0;
         if !leaf && (f as usize >= nf || l < 0 || r < 0 || l as usize >= k || r as usize >= k || l as usize <= i % k || r as usize <= i % k) { return Err(format!("{name}: tree {} node {}: bad split", i / k, i % k)); }
         if leaf && !v.is_finite() { return Err(format!("{name}: tree {} node {}: no number", i / k, i % k)); }
-        n.push(Node { v, f: f.max(0) as u16, l: l.max(0) as u16, r: r.max(0) as u16, b: b[6 * c + i], leaf: leaf as u8 });
+        let me = (i % k) as u16;
+        n.push(if leaf { Node { v, f: 0, l: me, r: me, b: 0, leaf: 1 } } else { Node { v, f: f as u16, l: l as u16, r: r as u16, b: b[6 * c + i], leaf: 0 } });
     }
-    Ok(Out { name: name.into(), logistic, base, trees: t, nodes: k, n })
+    // (a tree's unused places hold a leaf of value 0 or none at all: they only make the bound wider)
+    let hi = if logistic { 1.0 } else { base + n.chunks_exact(k).map(|t| t.iter().filter(|n| n.leaf != 0).fold(f32::NEG_INFINITY, |a, n| a.max(n.v)) as f64).sum::<f64>() as f32 + 1e-3 };
+    Ok(Out { name: name.into(), logistic, base, trees: t, nodes: k, hi, n })
 }
 fn sizes(name: &str, t: usize, k: usize) -> Result<usize, String> { if t == 0 || k == 0 || t > MAX[1] || k > MAX[2] { return Err(format!("{name}: {t} trees of {k} nodes")); } Ok(t * k * 11) }
 
@@ -121,8 +145,10 @@ impl Model2 {
         Ok(Model2 { name: h["name"].as_str().unwrap_or("?").into(), sha256: sha, at, edges: ne, e, outs, head: h })
     }
     pub fn load(path: &str, want: Option<&str>, inputs: &[&str]) -> Result<Model2, String> { Model2::from_bytes(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?, want, inputs).map_err(|e| format!("{path}: {e}")) }
-    /// does it read this input of the engine's row at all?
-    pub fn uses(&self, i: usize) -> bool { self.at.contains(&i) }
+    /// does any of its trees ask for this input of the engine's row?
+    pub fn uses(&self, i: usize) -> bool { self.at.iter().position(|a| *a == i).is_some_and(|k| self.outs.iter().any(|o| o.n.iter().any(|n| n.leaf == 0 && n.f as usize == k))) }
+    /// how many of the inputs that come from others' tries it reads (0: the arm scores the same with a dead tries feed)
+    pub fn tries_read(&self) -> usize { (super::FIRST_TRY..super::FIRST_TRY + super::NT).chain([super::NF2 - 1]).filter(|i| self.uses(*i)).count() }
     /// an output's number by its name
     pub fn out(&self, name: &str) -> Option<usize> { self.outs.iter().position(|o| o.name == name) }
     #[inline]
@@ -164,6 +190,17 @@ mod tests {
         assert_eq!((m.outs[0].eval(&b), m.outs[1].eval(&b)), (1.0 / (1.0 + (-1.0f32).exp()), 0.75));
         assert_eq!(m.outs[0].eval(&[2, 0]), 1.0 / (1.0 + 3.0f32.exp()));
         assert_eq!(m.outs[1].eval(&[0, 255]), 9.5);
+    }
+    /// rows side by side: the same bits as one by one, whatever their number and which of them are asked for; no row gets more than `hi`
+    #[test]
+    fn sl2_model_rows_side_by_side() {
+        let m = Model2::from_bytes(&file(), None, &["a", "b"]).unwrap();
+        let x: Vec<[u8; crate::seller::two::NF2]> = (0..41u32).map(|i| { let mut r = [0u8; crate::seller::two::NF2]; r[0] = (i * 7 % 4) as u8; r[1] = if i % 5 == 0 { 255 } else { (i * 3 % 4) as u8 }; r }).collect();
+        let mut o = vec![9.0];
+        for who in [vec![], vec![3], (0..8).collect::<Vec<u32>>(), (0..41).collect(), (0..41).filter(|i| i % 3 == 1).collect()] {
+            for q in &m.outs { q.eval_many(&x, &who, &mut o); assert_eq!(o.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), who.iter().map(|i| q.eval(&x[*i as usize]).to_bits()).collect::<Vec<_>>()); assert!(o.iter().all(|v| *v <= q.hi)); }
+        }
+        assert!(m.outs[0].hi == 1.0 && m.outs[1].hi >= 9.5 && m.outs[1].hi < 9.6);
     }
     /// a model of fewer inputs than the engine's row: each is read where the engine has it
     #[test]
