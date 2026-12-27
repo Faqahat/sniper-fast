@@ -104,7 +104,7 @@ fn both(a: &[String]) -> anyhow::Result<()> {
     let mut picks = arg(a, "--picks").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
     if let Some(f) = picks.as_mut() { writeln!(f, "slot\tmint\tholder\tsame_holder\tage\tyoung_ev\tn89_ev\tbag\tvsol\tsold_before\tsold\tearly\twhy_not_counted\tfee\tfilled\tplain\tcautious\texit_slot\tchance\tchance_plain\tchance_cautious\tstudy_filled\tstudy_plain")?; }
     let mut armf = arg(a, "--arms").map(|d| std::fs::File::create(d).map(std::io::BufWriter::new)).transpose()?;
-    if let Some(f) = armf.as_mut() { writeln!(f, "slot\tmint\tyoung\tn89\tyoung_ev\tn89_ev\tyoung_holder\tn89_holder")?; }
+    if let Some(f) = armf.as_mut() { writeln!(f, "slot\tmint\tyoung\tn89\tyoung_ev\tn89_ev\tyoung_holder\tn89_holder\typ\tyv\tybag\tydrop\tyvsol\tyage\tybroken")?; }
     let (mut start, stop): (u32, u32) = (arg(a, "--start").map_or(Ok(0), |x| x.parse())?, arg(a, "--stop").map_or(Ok(u32::MAX), |x| x.parse())?);
     let saves: Vec<(u32, String)> = a.iter().enumerate().filter(|x| x.1 == "--save").map(|(i, _)| { let (s, p) = a[i + 1].split_once(':').unwrap(); (s.parse().unwrap(), p.to_string()) }).collect();
     // --ours W,W: more wallets of ours (after a wallet change)
@@ -156,7 +156,8 @@ fn both(a: &[String]) -> anyhow::Result<()> {
             us.push(t1.elapsed().as_secs_f32() * 1e6);
             if let Some(f) = armf.as_mut() {
                 let h = |x: &Option<Named>| x.as_ref().map_or("-".to_string(), |x| bs58::encode(x.holder_pk).into_string());
-                for a in out.iter().filter(|a| a.ya || a.na) { writeln!(f, "{}\t{}\t{}\t{}\t{:.9}\t{:.9}\t{}\t{}", a.slot, bs58::encode(a.mint).into_string(), a.ya as u8, a.na as u8, a.y_ev(), a.n_ev(), h(&a.y), h(&a.n))?; }
+                for a in out.iter().filter(|a| a.ya || a.na) { let y = a.y.as_ref(); let q = |f: &dyn Fn(&Named) -> f64| y.map_or(0.0, f);
+                    writeln!(f, "{}\t{}\t{}\t{}\t{:.9}\t{:.9}\t{}\t{}\t{:.6}\t{:.9}\t{:.0}\t{:.6}\t{:.0}\t{}\t{}", a.slot, bs58::encode(a.mint).into_string(), a.ya as u8, a.na as u8, a.y_ev(), a.n_ev(), h(&a.y), h(&a.n), q(&|y| y.pv.p), q(&|y| y.pv.v), q(&|y| y.bag), q(&|y| y.xd as f64), q(&|y| y.v as f64), y.map_or(0, |y| y.age), y.is_some_and(|y| y.broken) as u8)?; }
             }
             for (_, p) in saves.iter().filter(|x| x.0 == s) {
                 let (a1, _) = seller_pre::save(&format!("{p}.sl1s"), &c.y.w, s, 0, serde_json::json!({}))?;

@@ -67,7 +67,11 @@ pub struct Cnt { pub coin_slots: u64, pub y: u64, pub n: u64, pub agree: u64, pu
 #[derive(Default)]
 pub struct Real { m: FxHashMap<Pk, FxHashMap<Pk, Option<(Pk, u64)>>>, pend: Vec<(u32, Pk, Pk, Option<(Pk, u64)>)> }
 impl Real {
-    fn upto(&mut self, t: u32) { let m = &mut self.m; self.pend.retain(|x| if x.0 <= t { m.entry(x.1).or_default().insert(x.2, x.3); false } else { true }); }
+    /// his token account after a tx of slot `slot` (None: not known); taken up when that slot is closed
+    pub fn note(&mut self, slot: u32, mint: &Pk, w: &Pk, b: Option<(Pk, u64)>) { self.pend.push((slot, *mint, *w, b)); }
+    /// only the coins `keep` names
+    pub fn retain(&mut self, keep: impl Fn(&Pk) -> bool) { self.m.retain(|m, _| keep(m)); }
+    pub fn upto(&mut self, t: u32) { let m = &mut self.m; self.pend.retain(|x| if x.0 <= t { m.entry(x.1).or_default().insert(x.2, x.3); false } else { true }); }
     pub fn get(&self, mint: &Pk, w: &Pk) -> Option<(Pk, u64)> { *self.m.get(mint)?.get(w)? }
     pub fn len(&self) -> usize { self.m.values().map(|x| x.len()).sum() }
     pub fn is_empty(&self) -> bool { self.m.is_empty() }
@@ -88,7 +92,7 @@ impl Both {
     pub fn trade(&mut self, r: &Row) { self.y.trade(r); if let Some(n) = self.n.as_mut() { crate::seller::Scorer::trade(n, r); } }
     pub fn try_(&mut self, slot: u32, mint: u64, payer: u64) { if let Some(n) = self.n.as_mut() { n.try_(slot, mint, payer); } }
     /// his token account after a tx of slot `slot` (None: not known); taken up when that slot is closed
-    pub fn real_note(&mut self, slot: u32, mint: &Pk, w: &Pk, b: Option<(Pk, u64)>) { if let Some(r) = self.real.as_mut() { r.pend.push((slot, *mint, *w, b)); } }
+    pub fn real_note(&mut self, slot: u32, mint: &Pk, w: &Pk, b: Option<(Pk, u64)>) { if let Some(r) = self.real.as_mut() { r.note(slot, mint, w, b); } }
     /// a hole in the stream: the coins and everything open are forgotten, the wallets' records stay
     pub fn forget(&mut self) { self.y.forget(); if let Some(n) = self.n.as_mut() { n.forget(); } self.money.lost += self.wait.len() as u64; self.wait.clear(); if let Some(r) = self.real.as_mut() { *r = Real::default(); } }
     pub fn waiting(&self) -> usize { self.wait.len() }

@@ -1,7 +1,7 @@
 // dip111 SELLER2 (sl2): the offline tool. The engine's own second score (src/seller2*.rs) over the study's tapes. Reads files, sends nothing, no RPC.
 //   pack EDGES.f32 RUN.mod INPUTS.txt OUTS(comma) OUT.sl2m [NAME] [FIRST_TAPE LAST_TAPE]        the study's fit -> one model file
 //   run RUNS.txt [--from RUN] [--to RUN] [--check-from RUN] [--in PREFIX | --wallets WS.bin] [--out PREFIX] [--mods DIR --edges F --inputs F --outs LIST]
-//        [--ux DIR] [--f DIR] [--gold FILE] [--dump DIR] [--full RUN,RUN] [--each-row] [--records WS.bin] [--live [--tries DIR]] [--late SHARE] [--time --model FILE --p NAME --money NAME]
+//        [--ux DIR] [--f DIR] [--gold FILE] [--dump DIR] [--full RUN,RUN] [--each-row] [--records WS.bin] [--live [--tries DIR]] [--late SHARE] [--start SLOT] [--time --model FILE --p NAME --money NAME]
 //        the tapes in order. From --check-from on every row is compared: --ux the study's raw inputs of its thinned rows (UM_ / UX_), --f its complete rows'
 //        chance and values (F_<run>.bin; the models from --mods), --gold the hand-over's golden rows (inputs, bins, outputs). --dump: every row with a chance.
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
@@ -157,11 +157,13 @@ fn run(a: &[String]) -> anyhow::Result<()> {
         let mut dump = match arg(a, "--dump") { Some(d) if chk && full => Some(std::io::BufWriter::new(std::fs::File::create(format!("{d}/D_{}.bin", r.run))?)), _ => None };
         let work = m.is_some();
         c.keep_x = (work || time).then(Vec::new);
-        let (mut z, mut gi, mut li) = (0usize, g.partition_point(|x| x.0 < t.s0), 0usize);
+        // --start SLOT: an engine that starts there: nothing before it is seen (the records stand as the start files left them)
+        let s0 = t.s0.max(arg(a, "--start").map_or(Ok(0), |x| x.parse())?);
+        let (mut z, mut gi, mut li) = (t.rows.partition_point(|x| x.slot < s0), g.partition_point(|x| x.0 < s0), if live { la.partition_point(|l| l.2 < s0) } else { 0 });
         let (mut out, mut us, mut us1, mut us2, mut sc): (Vec<Named>, Vec<f32>, Vec<f32>, Vec<f32>, Vec<two::Scored>) = Default::default();
         let (mut nrow, mut nval) = (0u64, 0u64);
         let (n0, k0, t0) = (t2.n.clone(), c.n.clone(), Instant::now());
-        for s in t.s0..=t.s1 {
+        for s in s0..=t.s1 {
             let t1 = Instant::now();
             if live { while li < la.len() && la[li].2 <= s { let l = la[li]; li += 1; born(&mut c, &l); } }
             while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }

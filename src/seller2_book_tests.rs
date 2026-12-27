@@ -1,0 +1,124 @@
+use super::*;
+use crate::seller_both::Real;
+const SMALL: &str = include_str!("sl2_tables/small.json");
+const SIMPLE: &str = include_str!("sl2_tables/simple.json");
+const H: Pk = [0x11; 32];
+fn w(k: u8) -> Pk { [k; 32] }
+fn table(s: &str) -> Table { Table::from_bytes(s.as_bytes(), None).unwrap() }
+struct Coin { m: Pk, v: f64 }
+impl Coin {
+    fn row(&mut self, slot: u32, idx: u32, user: Pk, dv: f64) -> Row { let pre = self.v; self.v += dv; Row { slot, idx, mint: self.m, user, fee: 5_000, vsol: self.v as u64, vtok: (KC / self.v) as u64, pre, std: true } }
+    fn sale(&mut self, slot: u32, idx: u32, user: Pk, tok: f64) -> Row { let d = KC / (KC / self.v + tok) - self.v; self.row(slot, idx, user, d.round()) }
+}
+struct Rig { c: Core, t: Two, d: Desk, named: Vec<Named>, out: Vec<Would2>, all: Vec<Would2>, offers: Vec<(u32, Vec<Pick2>)> }
+/// `n` coins born in slot 100, H holds 8 SOL of each from slot 103 on and sells all of coin k in slot `sale[k]` (a 5 SOL buy behind it). In slot s the scores are
+/// `score(s, coin)` for H (NaN: none); every slot up to `to`
+fn play(sale: &[u32], to: u32, tb: &Table, k: &Rules, real: Option<&dyn Fn(u32, f64) -> Option<(Pk, u64)>>, own: &dyn Fn(u32, u8) -> bool, score: &dyn Fn(u32, u8) -> f64) -> Rig {
+    let mut c = Core::new(None, Wallets::new(1 << 10), &[], true); c.keep_x = Some(Vec::new());
+    let mut r = Rig { c, t: Two::new(Wts::default(), &[]), d: Desk::default(), named: vec![], out: vec![], all: vec![], offers: vec![] };
+    let mut coins: Vec<Coin> = (0..sale.len()).map(|i| Coin { m: w(0x71 + i as u8), v: 30e9 }).collect();
+    let mut bags = vec![0.0; sale.len()];
+    let mut bal = Real::default();
+    for s in 100..=to {
+        for (i, k) in coins.iter_mut().enumerate() {
+            let b = i as u32 * 200;
+            if s == 100 { r.c.create(&k.m, s, &w(0xC0), false); let x = k.row(s, b + 1, w(0xC0), 1e9); r.c.trade(&x); }
+            if s == 101 { for (z, v) in [(1, 4e9), (9, 3e9)] { let x = k.row(s, b + z, w(0xC1 + z as u8), v); r.c.trade(&x); } }
+            if s == 103 { let t = KC / k.v; let x = k.row(s, b + 4, H, 8e9); r.c.trade(&x); bags[i] = t - KC / k.v; if let Some(f) = real { bal.note(s, &k.m, &H, f(i as u32, bags[i])); } }
+            if s == sale[i] { let x = k.sale(s, b + 5, H, bags[i]); r.c.trade(&x); let x = k.row(s, b + 90, w(0xC5), 5e9); r.c.trade(&x); }
+        }
+        r.named.clear(); r.c.keep_x.as_mut().unwrap().clear();
+        r.c.close(s, &mut r.named); r.t.close(s, &r.c); bal.upto(s);
+        let ix = |m: &Pk| m[0] - 0x71;
+        r.d.sc = r.named.iter().enumerate().filter(|(_, n)| n.holder_pk == H && !score(s, ix(&n.mint)).is_nan()).map(|(i, n)| Sc2 { at: i as u32, p: 0.2, money: 0.05, score: score(s, ix(&n.mint)) }).collect();
+        let o: Vec<OwnPick> = r.named.iter().filter(|n| n.holder_pk == H && own(s, ix(&n.mint))).map(|n| OwnPick { mint: n.mint, holder: n.holder, holder_pk: n.holder_pk, bag: n.bag, v: n.v, age: n.age, xd: n.xd, broken: n.broken }).collect();
+        let v = r.d.offers(&r.t, &r.c, &r.named, &o, tb, k, 2, false, s + 2, real.map(|_| &bal));
+        if !v.is_empty() { r.offers.push((s + 2, v.clone())); }
+        r.d.put(v, k.place);
+        r.d.done(s, &r.c, |l| tb.try_fee[l as usize], tb.cost, &mut r.out);
+        r.all.append(&mut r.out);
+    }
+    r
+}
+const NO: &dyn Fn(u32, u8) -> bool = &|_, _| false;
+
+/// a pick over the bar is tried in its slot and pays its tries whether it fills or not; the holder's sale fills it and the position blocks what comes until it is sold
+#[test]
+fn sl2_paper_of_one_coin() {
+    let t = table(SMALL);
+    let r = play(&[112], 160, &t, &Rules::default(), None, NO, &|s, _| if s >= 104 { 0.030 } else { f64::NAN });
+    assert_eq!(r.offers[0].0, 106);
+    let o = &r.offers[0].1[0];
+    assert_eq!((o.own, o.limit, o.size, o.share, o.score, o.sc, o.lead, o.no), (false, 0.05, 0.49, 0.99, 0.030, 0.030, 2, None));
+    assert_eq!((o.x.as_ref().unwrap()[0], o.hash), (6.0, row_hash(o.x.as_ref().unwrap())), "the row stands beside the pick (the age counts to the landing slot)");
+    let f: Vec<_> = r.all.iter().filter(|w| w.paper.at.is_some()).collect();
+    assert_eq!(f.len(), 1); assert_eq!((f[0].pick.slot, f[0].paper.trig.unwrap().0), (112, 5)); assert!(f[0].plain > 0.0);
+    let (e, m) = (f[0].paper.at.unwrap().exit, &r.d.money);
+    assert!(r.all.iter().all(|w| w.pick.slot <= 112 || w.pick.slot > e + 12), "nothing while it is held, and not the same coin for 12 slots");
+    assert!((m.all.fees - m.all.slots as f64 * 3.9673e-05).abs() < 1e-12 && m.all.slots == r.all.len() as u64 && m.all.fills == 1 && m.own == Sum::default());
+    assert!(r.d.cnt.no["position_open"] >= 1 && r.d.cnt.no["just_sold"] == 12, "{:?}", r.d.cnt.no);
+    assert_eq!(r.d.waiting(), 26);
+}
+/// two coins: the better score first; another coin only when the last one's tries cannot land any more
+#[test]
+fn sl2_paper_of_two_coins() {
+    let t = table(SMALL);
+    let r = play(&[150, 150], 145, &t, &Rules::default(), None, NO, &|s, c| match (s, c) { (108, 0) => 0.030, (108, 1) => 0.040, (109, 0) | (110, 0) | (111, 0) => 0.025, _ => f64::NAN });
+    assert_eq!(r.offers[0].1.iter().map(|p| (p.mint[0], p.score)).collect::<Vec<_>>(), vec![(0x72, 0.040), (0x71, 0.030)]);
+    assert_eq!(r.all.iter().map(|w| (w.pick.slot, w.pick.mint[0], w.of, w.nth)).collect::<Vec<_>>(), vec![(110, 0x72, 2, 0), (113, 0x71, 1, 0)]);
+    assert_eq!((r.d.cnt.no["tries_on_another_coin"], r.d.cnt.slots_offer, r.d.cnt.slots_more), (2, 4, 1));
+}
+/// SELLER's own pick stands first with its own settings, whatever its score; off in the ranking it does not
+#[test]
+fn sl2_own_picks_first() {
+    let t = table(SMALL);
+    let go = |k: &Rules| play(&[112, 150], 140, &t, k, None, &|s, c| s == 110 && c == 0, &|s, c| match (s, c) { (110, 0) => -0.2, (110, 1) => 0.045, _ => f64::NAN });
+    let r = go(&Rules::default());
+    let v = &r.offers[0].1;
+    assert_eq!(v.iter().map(|p| (p.mint[0], p.own, p.limit, p.share, p.score, p.sc)).collect::<Vec<_>>(), vec![(0x71, true, 0.08, 0.501, 0.015, -0.2), (0x72, false, 0.05, 0.99, 0.045, 0.045)]);
+    assert_eq!((r.d.money.own.slots, r.d.money.own.fills, r.d.money.all.fills, r.d.cnt.own), (1, 1, 1, 1));
+    let r = go(&Rules { own: false, ..Rules::default() });
+    assert_eq!((r.offers[0].1.len(), r.offers[0].1[0].mint[0], r.d.cnt.own), (1, 0x72, 0));
+    // an own pick this arm has no row of still stands there: no score, no row
+    let r = play(&[112], 140, &t, &Rules::default(), None, &|s, _| s == 110, &|_, _| f64::NAN);
+    let p = &r.offers[0].1[0]; assert!(p.own && p.sc.is_nan() && p.x.is_none() && p.hash == 0 && p.score == 0.015 && p.bag > 0.0 && r.d.money.own.fills == 1);
+}
+/// the control file's numbers: a higher bar cuts, a lower one opens the lowest band, one limit / share / size for all, and the upper bound of the size wins over all
+#[test]
+fn sl2_the_control_files_numbers() {
+    let s = |x: f64| move |s: u32, _: u8| if s == 110 { x } else { f64::NAN };
+    let one = |tb: &str, k: Rules, x: f64| { let r = play(&[150], 112, &table(tb), &k, None, NO, &s(x)); r.offers.first().map(|o| { let p = &o.1[0]; (p.limit, p.share, p.size) }) };
+    let d = Rules::default();
+    assert_eq!((one(SMALL, d, 0.020), one(SMALL, d, 0.021)), (None, Some((0.05, 0.99, 0.49))));
+    assert_eq!((one(SMALL, Rules { bar: Some(0.030), ..d }, 0.030), one(SMALL, Rules { bar: Some(0.030), ..d }, 0.031)), (None, Some((0.05, 0.99, 0.49))));
+    assert_eq!((one(SMALL, Rules { bar: Some(0.010), ..d }, 0.010), one(SMALL, Rules { bar: Some(0.010), ..d }, 0.011)), (None, Some((0.05, 0.99, 0.49))));
+    assert_eq!(one(SMALL, Rules { limit: Some(0.07), share: Some(0.5), size: Some(0.1), ..d }, 0.021), Some((0.07, 0.5, 0.1)));
+    assert_eq!(one(SMALL, Rules { size: Some(0.9), size_max: 0.3, ..d }, 0.021), Some((0.05, 0.99, 0.3)));
+    assert_eq!((one(SIMPLE, d, 0.06), one(SIMPLE, Rules { size_max: 2.0, ..d }, 0.06)), (Some((0.05, 0.99, 0.49)), Some((0.05, 0.99, 1.0))));
+    // the bar never cuts SELLER's own; its limit and share stay its own, a size for all is its size too
+    let r = play(&[150], 112, &table(SMALL), &Rules { bar: Some(0.5), limit: Some(0.03), share: Some(0.9), size: Some(0.2), ..d }, None, &|s, _| s == 110, &s(0.1));
+    let p = &r.offers[0].1[0]; assert_eq!((p.own, p.limit, p.share, p.size), (true, 0.08, 0.501, 0.2));
+}
+/// what keeps an offer from being tried, counted by its name: no real balance, the landing slot had begun, near the curve's end
+#[test]
+fn sl2_not_tried() {
+    let t = table(SMALL);
+    let s = |s: u32, _: u8| if s >= 104 { 0.030 } else { f64::NAN };
+    let r = play(&[112], 150, &t, &Rules::default(), Some(&|_, _| None), NO, &s);
+    assert!(r.all.is_empty() && r.offers.iter().all(|o| o.1[0].no == Some("no_balance")) && r.d.cnt.no["no_balance"] == r.offers.len() as u64);
+    // his real balance is what the check reads: half of what the inputs say, sold whole -> it fills, B from the real one
+    let r = play(&[112], 150, &t, &Rules::default(), Some(&|_, b| Some((w(0xAA), (b * 1.01) as u64))), NO, &s);
+    let p = &r.offers[0].1[0]; let q = p.real.unwrap(); assert_eq!((q.0, p.b_max(), p.no), (w(0xAA), (q.1 as f64 * 0.99).floor(), None)); assert!(r.d.cnt.bal_diff > 0 && r.d.money.all.fills == 1);
+    let mut d = Desk::default(); d.sc = r.d.sc.clone();
+    let mut rr = play(&[150], 110, &t, &Rules::default(), None, NO, &s);
+    let v = rr.d.offers(&rr.t, &rr.c, &rr.named, &[], &t, &Rules::default(), 3, true, 112, None); assert_eq!(v[0].no, Some("late"));
+    for n in rr.named.iter_mut() { n.v = START_MAX; }
+    let v = rr.d.offers(&rr.t, &rr.c, &rr.named, &[], &t, &Rules::default(), 3, false, 112, None); assert_eq!(v[0].no, Some("near_end"));
+}
+/// a hole in the stream: what waits is lost and said so, no position is remembered
+#[test]
+fn sl2_a_hole_in_the_paper() {
+    let mut r = play(&[150], 120, &table(SMALL), &Rules::default(), None, NO, &|s, _| if s >= 110 { 0.03 } else { f64::NAN });
+    let n = r.d.waiting(); assert!(n > 5); r.d.book.pos = Some((w(1), u32::MAX));
+    r.d.forget(); assert_eq!((r.d.waiting(), r.d.money.lost, r.d.book.pos), (0, n as u64, None));
+}

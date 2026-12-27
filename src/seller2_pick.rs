@@ -58,6 +58,15 @@ impl Table {
         Ok(t)
     }
     pub fn load(path: &str, want: Option<&str>) -> Result<Table, String> { Table::from_bytes(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?, want).map_err(|e| format!("{path}: {e}")) }
+    /// the table under the control file's own numbers (None: the table's): a lowest score, one limit / share / size for every score. A lowest score UNDER the table's
+    /// lowest bound opens its lowest band down to there; one over it is asked by the caller (`rank`'s `bar`). SELLER's own picks keep the limit and share of their own
+    pub fn with(&self, bar: Option<f64>, limit: Option<f64>, share: Option<f64>, size: Option<f64>) -> Table {
+        let mut t = self.clone();
+        if let Some(b) = bar { if b < t.bands[0].over { t.bands[0].over = b; } }
+        for b in &mut t.bands { if let Some(x) = limit { b.limit = x; } if let Some(x) = share { b.share = x; } if let Some(x) = size { b.size = x; } }
+        if let (Some(x), Some(_)) = (size, t.own.size) { t.own.size = Some(x); }
+        t
+    }
     #[inline]
     pub fn score(&self, p: f32, money: f32, leader: usize) -> f64 { money as f64 - self.cost - self.try_fee[leader.min(3)] / (p as f64).max(1e-6) }
     pub fn band(&self, score: f64) -> Option<&Band> { self.bands.iter().rev().find(|b| score > b.over) }
