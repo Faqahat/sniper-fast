@@ -97,9 +97,9 @@ pub fn core(d: &str, model: Option<Model>) -> std::io::Result<Core> {
         // the trades before the slice are not in the files: one stands for them (the curve they left)
         let a = vec![Tx { s: u[2].min(t0), i: 0, g: 0, fee: 0, own: false, va: v[0], ds: 0.0, dt: 0.0 }];
         let co = Coin { mint, cs: u[0], act, creg, v: v[0], lt: u[2], pk: v[1], pks: u[3], rs, rv, rb, rsl, rq, rmax, rnb, rns, rnw, nbt: u[6] as i32, nst: u[7] as i32, h, hx, nd: u[4] as i32, sb1, nb1: u[9] as i32, ld: u[5], lds,
-            ldv: v[2], bun0: v[3], nbun: u[8] as i32, cresold: v[4], a, keys, broken: false };
+            ldv: v[2], bun0: v[3], nbun: u[8] as i32, cresold: v[4], a, keys, broken: false, stop: 0 };
         let n = c.coins.len() as u32;
-        ids.insert(id, n); c.by.insert(mint, n);
+        ids.insert(id, n); c.by.insert(mint, n); c.by8.insert(id8(&mint), n);
         c.coins.push(Some(Box::new(co)));
         if act { c.act.push(n); } else { c.stop_coin(n, t0); }
     }

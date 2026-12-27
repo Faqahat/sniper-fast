@@ -60,6 +60,9 @@ pub fn input_names() -> Vec<&'static str> {
 
 #[path = "seller_golden.rs"]
 pub mod golden;
+/// dip111: SELLER2's inputs on top of this core (the others' tries, the second score)
+#[path = "seller2.rs"]
+pub mod two;
 
 // ---------------------------------------------------------------------------------------------------------------- the wallets' records
 /// what a wallet did on young coins (the C++'s WS without the tries; `nfr` there is always `nsold`)
@@ -168,7 +171,8 @@ struct Coin {
     nbt: i32, nst: i32, h: Vec<Hd>, hx: FxHashMap<u32, u32>, nd: i32, sb1: f32, nb1: i32, ld: u32, lds: f32, ldv: f64, bun0: f64, nbun: i32, cresold: f64,
     a: Vec<Tx>, /// the buyers' full addresses, as `h`
     keys: Vec<Pk>, /// a trade is missing in memory
-    broken: bool,
+    broken: bool, /// dip111: the slot whose end stopped it (0: it is followed)
+    stop: u32,
 }
 #[derive(Clone, Copy, Debug)]
 struct Pend { ty: u8, c: u32, g: u32, v: f64 }
@@ -217,7 +221,8 @@ pub struct Core {
     pub model: Option<Model>, pub w: Wallets, own: Vec<u64>, own_g: Vec<u32>, h4: [[f64; NQ]; 3],
     /// only coins whose create this run saw (live); false: the tape tool's (the first trade then says creator and slot, as the C++)
     pub need_create: bool,
-    coins: Vec<Option<Box<Coin>>>, free: Vec<u32>, by: FxHashMap<Pk, u32>, done: FxHashSet<u64>, born: FxHashMap<Pk, Born>, born_q: std::collections::VecDeque<(u32, Pk)>,
+    coins: Vec<Option<Box<Coin>>>, free: Vec<u32>, by: FxHashMap<Pk, u32>, /// dip111: the same by the coin's first 8 bytes (what the try tap gives)
+    by8: FxHashMap<u64, u32>, done: FxHashSet<u64>, born: FxHashMap<Pk, Born>, born_q: std::collections::VecDeque<(u32, Pk)>,
     act: Vec<u32>, ring: Vec<Vec<Pend>>, ring6: Vec<Vec<Pend6>>, over: Vec<Vec<u32>>, buf: Vec<Row>,
     /// outcomes worked out before the state was written (the golden files only): due slot, wallet, (chance filled, after 1 slot, after 10), no-buy exit
     known6: Vec<(u32, u32, [f32; 3], f64)>,
@@ -240,7 +245,7 @@ fn addf(a: &mut f32, x: f64) { *a = (*a as f64 + x) as f32; }
 
 impl Core {
     pub fn new(model: Option<Model>, w: Wallets, own: &[Pk], need_create: bool) -> Core {
-        let mut c = Core { model, w, own: own.iter().map(id8).collect(), own_g: Vec::new(), h4: h4(), need_create, coins: Vec::new(), free: Vec::new(), by: FxHashMap::default(), done: FxHashSet::default(), born: FxHashMap::default(),
+        let mut c = Core { model, w, own: own.iter().map(id8).collect(), own_g: Vec::new(), h4: h4(), need_create, coins: Vec::new(), free: Vec::new(), by: FxHashMap::default(), by8: FxHashMap::default(), done: FxHashSet::default(), born: FxHashMap::default(),
             born_q: Default::default(), act: Vec::new(), ring: vec![Vec::new(); RINGN], ring6: vec![Vec::new(); 64], over: vec![Vec::new(); RINGN], buf: Vec::new(), known6: Vec::new(), clock: 0, last_slot: u32::MAX, n: Cnt::default(), keep_x: None };
         for k in c.own.clone() { let g = c.w.id(k); c.own_g.push(g); }
         c
@@ -259,7 +264,7 @@ impl Core {
     pub fn knows(&self, mint: &Pk) -> bool { self.by.contains_key(mint) }
     /// forget every coin and every open outcome (a hole in the stream, a new tape); the wallets' records stay
     pub fn forget(&mut self) {
-        self.coins.clear(); self.free.clear(); self.by.clear(); self.act.clear(); self.buf.clear();
+        self.coins.clear(); self.free.clear(); self.by.clear(); self.by8.clear(); self.act.clear(); self.buf.clear();
         for r in &mut self.ring { r.clear(); }
         for r in &mut self.ring6 { r.clear(); }
         for r in &mut self.over { r.clear(); }
@@ -295,9 +300,9 @@ impl Core {
                 let g = self.w.id(b.map_or_else(|| id8(&x.user), |b| if b.user == 0 { 1 } else { b.user }));
                 self.w.mt(g).ncre += 1.0;
                 let co = Box::new(Coin { mint: x.mint, cs, act: true, creg: g, v: 30e9, lt: 0, pk: 30e9, pks: 0, rs: [0; 32], rv: [0.0; 32], rb: [0.0; 32], rsl: [0.0; 32], rq: [0.0; 32], rmax: [0.0; 32], rnb: [0; 32], rns: [0; 32],
-                    rnw: [0; 32], nbt: 0, nst: 0, h: Vec::with_capacity(32), hx: FxHashMap::default(), nd: 0, sb1: 0.0, nb1: 0, ld: 0, lds: 0.0, ldv: 0.0, bun0: 0.0, nbun: 0, cresold: 0.0, a: Vec::with_capacity(64), keys: Vec::new(), broken: false });
+                    rnw: [0; 32], nbt: 0, nst: 0, h: Vec::with_capacity(32), hx: FxHashMap::default(), nd: 0, sb1: 0.0, nb1: 0, ld: 0, lds: 0.0, ldv: 0.0, bun0: 0.0, nbun: 0, cresold: 0.0, a: Vec::with_capacity(64), keys: Vec::new(), broken: false, stop: 0 });
                 let c = match self.free.pop() { Some(c) => { self.coins[c as usize] = Some(co); c } None => { self.coins.push(Some(co)); (self.coins.len() - 1) as u32 } };
-                self.by.insert(x.mint, c);
+                self.by.insert(x.mint, c); self.by8.insert(mk, c);
                 self.act.push(c);
                 self.n.coins += 1;
                 if cs + 100 < self.last_slot && cs + 100 > t { self.ring[(cs + 100) as usize & (RINGN - 1)].push(Pend { ty: 5, c, g, v: 0.0 }); }
@@ -367,7 +372,7 @@ impl Core {
     /// a coin stops being followed at slot t (too old, too high, off the curve); it leaves the memory once nothing waits for it
     fn stop_coin(&mut self, c: u32, t: u32) {
         let co = self.coins[c as usize].as_mut().unwrap();
-        co.act = false; co.h = Vec::new(); co.keys = Vec::new(); co.hx = FxHashMap::default();
+        co.act = false; co.stop = t; co.h = Vec::new(); co.keys = Vec::new(); co.hx = FxHashMap::default();
         let e = (t + D6 + 1).max(co.cs + 101).min(t + RINGN as u32 - 1);
         self.over[e as usize & (RINGN - 1)].push(c);
     }
@@ -434,7 +439,7 @@ impl Core {
             self.ring[k] = r;
         }
         if !self.over[k].is_empty() {
-            for c in std::mem::take(&mut self.over[k]) { if let Some(co) = self.coins[c as usize].take() { self.by.remove(&co.mint); self.born.remove(&co.mint); self.done.insert(id8(&co.mint)); self.free.push(c); } }
+            for c in std::mem::take(&mut self.over[k]) { if let Some(co) = self.coins[c as usize].take() { self.by.remove(&co.mint); self.by8.remove(&id8(&co.mint)); self.born.remove(&co.mint); self.done.insert(id8(&co.mint)); self.free.push(c); } }
         }
     }
     fn rows(&mut self, t: u32, out: &mut Vec<Named>) {
