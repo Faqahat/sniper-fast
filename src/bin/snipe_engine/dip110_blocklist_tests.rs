@@ -121,5 +121,9 @@ fn dip110_what_tells_them_apart() {
     let mut t = c.token(2, 1010, &[(G, 8.0)]);
     let id = both(&mut c, &t, 1012); let w = listed(&mut c, &mut t, 1012);
     assert!(w.id == id && w.rearm && x90::get(id).is_some_and(|x| x.arm as usize == SR1) && w.blk.is_some_and(|b| b.0 == LISTED), "BOTH's");
+    // (as in dip109: a listed wallet that held BEFORE BOTH's window opened and sits still is not in it: only his next trade, or the list read again, writes it)
+    let mut t = c.token(3, 1020, &[(G, 8.0), (LISTED, 4.0)]); assert!(c.p.bl_send_hit(&t.mint).is_some_and(|b| b.0 == LISTED), "he holds it");
+    let id = both(&mut c, &t, 1022); let w = sw(&c, &t.mint); assert!(w.id == id && w.blk.is_none(), "{:?}", w.blk);
+    let e = t.buy_tok(LISTED, pct(0.1)); c.tx(1022, 7, vec![e], vec![]); assert!(sw(&c, &t.mint).blk.is_some_and(|b| b.0 == LISTED), "his next trade");
     let _ = std::fs::remove_file(bl);
 }
