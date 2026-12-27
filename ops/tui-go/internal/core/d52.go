@@ -1483,6 +1483,11 @@ func (D *D52Acc) secControl(v *View, M *Model) *D43Section {
 			s.Lines = append(s.Lines, "RA blocklist (live|log) (key \"blocklist_rearm\"): "+strings.ToUpper(rawStr(r))+" (log = a listed wallet no longer skips the re-arm check: the window arms, bl_would recorded)")
 			J.Set("blocklist_rearm", rawStr(r))
 		}
+		// dip110: RE-ARM's own mode of the per-order blocklist (only once "blocklist_send_ra" was set)
+		if r, ok := A.fsCur["blocklist_send_ra"]; ok {
+			s.Lines = append(s.Lines, "RA per-order blocklist (key \"blocklist_send_ra\"): "+strings.ToUpper(rawStr(r))+" (live = no order of RE-ARM's while a listed wallet holds the coin, log = counted, sent; T2, BOTH and SELLER keep \"blocklist_send\")")
+			J.Set("blocklist_send_ra", rawStr(r))
+		}
 	}
 	// every paper kind's mode (predl7: off | log | live): the newest of the filter state, the ledger-mode record, the kind's
 	// own records

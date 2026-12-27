@@ -255,7 +255,7 @@ fn dip38_blocklist_launcher() {
     c.p.tick(1006, None);
     let sw = c.p.sh.wins.lock().unwrap().iter().find(|x| x.id == id).cloned().unwrap();
     assert_eq!(sw.blk, Some((l, 0.0)));
-    assert_eq!(bl_send_check(&c.p.sh, &sw), Some((l, 0.0, true)), "live: withheld");
+    assert_eq!(bl_send_check(&c.p.sh, &sw, false), Some((l, 0.0, true)), "live: withheld");
     // re-arm: the launcher listed -> "rearm_blocklist" role launcher
     let rearm = |extra: &[&str]| {
         let mut x = vec!["--presend-live-rearm", "on"]; x.extend_from_slice(extra);

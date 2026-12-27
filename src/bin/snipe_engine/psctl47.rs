@@ -417,6 +417,8 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     pub lanes_moved: AtomicU64,
     /// dip62m: the drop and the deep drop once a hot key moved one ("t2_drop" / "t2_deep_drop"; None: the start flags')
     pub drops: Mutex<Option<(f64, f64)>>,
+    /// dip110 "blocklist_send_ra": the per-order blocklist's mode for RE-ARM's own windows: 0 = absent (as "blocklist_send" says), 1 = log, 2 = live
+    pub bl_send_ra: std::sync::atomic::AtomicU8,
     /// dip90 part 3: the GATE TAP's sender <-> main loop part (ps90_gate.rs; idle with the tap off: one relaxed load per attempt record)
     pub gate: super::ps90_gate::GateSh,
     /// dip91: the RECORD rules' sender <-> main loop part (ps91_rec.rs; idle with every rec key absent: one relaxed load per try)
@@ -433,6 +435,12 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     pub fs98: super::ps98_fsz::Fs98Sh,
     /// dip102 SELLER: its live window's coin-slots (ps101_sl1live.rs; empty while it has none: one relaxed load per window per pass)
     pub sl1: super::ps101_sl1live::ShS }
+
+impl Sh47 {
+    /// dip110 "blocklist_send_ra" (None: absent, RE-ARM follows "blocklist_send")
+    #[inline]
+    pub fn bl_send_ra(&self) -> Option<bool> { match self.bl_send_ra.load(Ordering::Relaxed) { 0 => None, x => Some(x == 2) } }
+}
 
 /// the sender's check, at the top of its loop: the botdepth gate, the CURVE band's D, floors on re-arm windows
 pub fn sender_sync(sh: &Sh47, seen: &mut u64, cfg: &mut Cfg) {
@@ -747,6 +755,8 @@ impl PsLive {
         put("holder", if self.cfg.hl_on() { s(self.hls.live[1]) } else { off() });
         put("mint_ledger", if self.cfg.c43.ml.is_some() { s(self.cfg.c43.ml_live) } else { off() });
         put("blocklist_send", if self.cfg.blocklist_send { s(self.sh.bl_send_live.load(Ordering::Relaxed)) } else { off() });
+        // dip110: RE-ARM's own mode of it, only once "blocklist_send_ra" was set
+        if let (true, Some(x)) = (self.cfg.blocklist_send, self.sh.f47.bl_send_ra()) { put("blocklist_send_ra", s(x)); }
         // dip62m: the bot depth gate's MODE under its own name (before: written as "botdepth" here and overwritten by the spec below,
         // so the mode never showed); only with the gate on
         if self.cfg.bd.is_some() { put("botdepth_mode", s(self.sh.bd.live.load(Ordering::Relaxed))); }

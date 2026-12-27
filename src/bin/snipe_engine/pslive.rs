@@ -2081,7 +2081,10 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip37c PER-SEND BLOCKLIST: a listed wallet holds >= the threshold now (the main loop's cache: no work here) -> withheld (live) or
                 // counted (log); the window stays armed (nothing without the blocklist)
-                if let Some((bw, bp, live)) = bl_send_check(&sh, &w) {
+                // dip110: `ra` = RE-ARM's own window: a state arm's (BOTH's, BOUNCER's, RECON's) has `rearm` too, and its arm in `x90` (read above, once: a window
+                // that ended since is no RE-ARM's)
+                let ra = w.rearm && x90.is_none();
+                if let Some((bw, bp, live)) = bl_send_check(&sh, &w, ra) {
                     // dip46 A/B (blocklist_send A/B'd): odd windows send anyway, counted as would (not withheld)
                     let byp = live && psprobe46::Send46::bypass(&sh.p46, psprobe46::AB_BLS, w.id);
                     if byp { let k = w.rearm as usize; sh.bl_withheld[k].fetch_sub(1, Ordering::Relaxed); sh.bl_would[k].fetch_add(1, Ordering::Relaxed); }
@@ -2089,6 +2092,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                         "kind": if w.rearm { "rearm" } else { "T2" }, "wallet": b58(&bw), "pct": ((bp as f64) * 1000.0).round() / 1000.0, "t": arbx::feeds::clock::now_ns()});
                     if !live { r["log"] = true.into(); }
                     if byp { r["log"] = true.into(); r["ab46"] = "bypass".into(); }
+                    if ra && sh.f47.bl_send_ra().is_some() { r["key"] = "blocklist_send_ra".into(); }
                     let _ = out.send(Out::Rec(r));
                     if byp { ab46 |= psprobe46::AB_BLS; s46.ab_rec(&out, &sh.p46, psprobe46::AB_BLS, &w, slot, true); }
                     else if live {
@@ -2460,11 +2464,12 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
 fn skp(sh: &Shared, probe: Option<&'static str>, why: &'static str) { if probe.is_none() { sh.skip(why) } else { psprobe46::refused(&sh.p46, why) } }
 
 /// dip37c the per-send blocklist's check of a due send (the window's cached listed holder; counted): Some((wallet, %, live)) = withhold when
-/// live, log only otherwise; None = no listed holder (or the blocklist / its per-send check off)
+/// live, log only otherwise; None = no listed holder (or the blocklist / its per-send check off). dip110 `ra`: RE-ARM's own window (no state arm's): its own key
+/// "blocklist_send_ra" decides once it is set
 #[inline]
-fn bl_send_check(sh: &Shared, w: &SWin) -> Option<(Pk, f32, bool)> {
+fn bl_send_check(sh: &Shared, w: &SWin, ra: bool) -> Option<(Pk, f32, bool)> {
     let (bw, bp) = w.blk?;
-    let live = sh.bl_send_live.load(Ordering::Relaxed);
+    let live = sh.f47.bl_send_ra().filter(|_| ra).unwrap_or_else(|| sh.bl_send_live.load(Ordering::Relaxed));
     let k = w.rearm as usize;
     if live { sh.bl_withheld[k].fetch_add(1, Ordering::Relaxed); } else { sh.bl_would[k].fetch_add(1, Ordering::Relaxed); }
     Some((bw, bp, live))
@@ -6774,6 +6779,8 @@ impl PsLive {
             if self.cfg.blocklist_send {
                 let a = |x: &[AtomicU64; 2]| serde_json::json!({"t2": x[0].load(Ordering::Relaxed), "rearm": x[1].load(Ordering::Relaxed)});
                 fin["blocklist"]["send"] = serde_json::json!({"live": self.sh.bl_send_live.load(Ordering::Relaxed), "withheld": a(&self.sh.bl_withheld), "would": a(&self.sh.bl_would)});
+                // dip110: only while "blocklist_send_ra" is set
+                if let Some(x) = self.sh.f47.bl_send_ra() { fin["blocklist"]["send"]["ra"] = if x { "live" } else { "log" }.into(); }
             }
         }
         // dip37: only with the fee A/B on (its realized part is completed in run_end once the realized lookups are in: dipmode)

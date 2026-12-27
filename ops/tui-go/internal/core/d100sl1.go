@@ -12,6 +12,7 @@
 package core
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -345,6 +346,17 @@ func (A *d100Acc) mode(D *D52Acc) (live, held bool, why string, hot bool) {
 	return x.live, x.held, x.why, x.live || A.lst != nil || A.caps != nil || A.nSlot > 0
 }
 
+// d110None: a cap of SELLER's that is "off" (dip110): more than any count
+const d110None = int64(math.MaxInt64)
+
+// d110J: a cap in the JSON: its number, or "off" as the engine says it
+func d110J(x int64) any {
+	if x == d110None {
+		return "off"
+	}
+	return x
+}
+
 // live: what the sending part did (nothing before it was live once)
 func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43Section) {
 	if !hot {
@@ -361,13 +373,19 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 	if c == nil {
 		c, src = A.caps, "its caps file at the start"
 	}
-	// the caps in force: the status says them (dip103), else the control file, else the engine's defaults
+	// the caps in force: the status says them (dip103), else the control file, else the engine's defaults. dip110: "off" = no such cap (d110None: no count reaches it)
 	lim := mapOf(S["limits"])
 	get := func(k, key string, d float64) int64 {
 		if lim != nil {
+			if lim[k] == "off" {
+				return d110None
+			}
 			return n(lim, k)
 		}
 		if v, ok := D.ctl[key]; ok {
+			if v.Val == "off" {
+				return d110None
+			}
 			if x, err := strconv.ParseFloat(v.Val, 64); err == nil {
 				d = x
 			}
@@ -391,7 +409,17 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		if lost < 0 {
 			lost = 0
 		}
-		l := "  money (all starts of this run): fills " + d90IC(c, "fills") + " of at most " + IC(nf) + sep + "failed-try fees " + sol(n(c, "fees")) + " of " + sol(fee) + sep + "realized " + lamU(n(c, "realized"), 4) + ", lost " + sol(lost) + " of " + sol(loss) + " (one buy: " + sol(size) + ")"
+		of := func(x int64, s string) string { // " of <the cap>", or that there is none
+			if x == d110None {
+				return " (no cap)"
+			}
+			return s
+		}
+		end := " of " + sol(loss) + " (one buy: " + sol(size) + ")"
+		if loss == d110None {
+			end = " (no cap; one buy: " + sol(size) + ")"
+		}
+		l := "  money (all starts of this run): fills " + d90IC(c, "fills") + of(nf, " of at most "+IC(nf)) + sep + "failed-try fees " + sol(n(c, "fees")) + of(fee, " of "+sol(fee)) + sep + "realized " + lamU(n(c, "realized"), 4) + ", lost " + sol(lost) + end
 		if peak {
 			l += sep + "counted from the best point " + lamU(n(c, "best"), 4)
 		}
@@ -401,9 +429,12 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		if w {
 			l += sep + "A CAP IS REACHED"
 		}
+		if nf == d110None && fee == d110None && loss == d110None {
+			l += sep + "none of its own caps: only the run's limits stop it (kill switch, profit lock, breaker, fee budget)"
+		}
 		add(w, l)
 		m := (&JObj{}).Set("fills", n(c, "fills")).Set("fees", n(c, "fees")).Set("realized", n(c, "realized")).Set("orphan", n(c, "orphan")).Set("lost", lost).
-			Set("limits", (&JObj{}).Set("fills", nf).Set("fees", fee).Set("loss", loss).Set("size", size)).Set("source", src)
+			Set("limits", (&JObj{}).Set("fills", d110J(nf)).Set("fees", d110J(fee)).Set("loss", d110J(loss)).Set("size", size)).Set("source", src)
 		if peak {
 			m.Set("loss_from", "peak").Set("best", n(c, "best"))
 		}

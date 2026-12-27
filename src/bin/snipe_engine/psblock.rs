@@ -169,8 +169,10 @@ impl PsLive {
     pub(super) fn bl_send_status(&self) -> String {
         if !self.cfg.blocklist_send { return String::new(); }
         let l = |a: &[AtomicU64; 2]| format!("{}/{}", a[0].load(Ordering::Relaxed), a[1].load(Ordering::Relaxed));
-        format!(" | BLOCKLIST PER-SEND {} T2/re-arm: withheld {} would (log) {}", if self.sh.bl_send_live.load(Ordering::Relaxed) { "live" } else { "LOG" },
-            l(&self.sh.bl_withheld), l(&self.sh.bl_would))
+        let m = |x: bool| if x { "live" } else { "LOG" };
+        format!(" | BLOCKLIST PER-SEND {} T2/re-arm: withheld {} would (log) {}", m(self.sh.bl_send_live.load(Ordering::Relaxed)), l(&self.sh.bl_withheld), l(&self.sh.bl_would))
+            // dip110: only once "blocklist_send_ra" was set
+            + &self.sh.f47.bl_send_ra().map(|x| format!(" (RE-ARM alone {}: \"blocklist_send_ra\")", m(x))).unwrap_or_default()
     }
 
     /// dip36: the skip record's fields

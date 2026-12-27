@@ -295,3 +295,10 @@ fn dip109_dump_svm() {
     }
     std::fs::write(format!("{dir}/free109.txt"), out).unwrap();
 }
+
+/// dip110: SELLER without its own caps ("off"), and the run's limits that then hold it alone
+#[path = "dip110_sl1_tests.rs"]
+mod dip110_sl1_tests;
+/// dip110: the per-order blocklist for RE-ARM alone ("blocklist_send_ra")
+#[path = "dip110_blocklist_tests.rs"]
+mod dip110_blocklist_tests;
