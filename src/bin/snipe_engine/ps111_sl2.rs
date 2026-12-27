@@ -15,17 +15,19 @@
 //   sl2 off | log | live (ps112_sl2live.rs says what live needs)
 //   sl2_model + sl2_model_sha256 (SL2M: trees and bin edges) · sl2_table + sl2_table_sha256 (JSON: which outputs, the bands, SELLER's own picks) ·
 //   sl2_state + sl2_state_sha256 (SL2S: the wallets as triers) · sl2_state_y + sl2_state_y_sha256 (SL1S: the wallets as traders; or the word "seller": taken from the
-//   running SELLER, no gap) · sl2_max_age_h 24 (of the two start files) · sl2_model_age_h 0 (0: not asked; else the model's head must say its last slot)
+//   running SELLER, no gap) · sl2_state_from newest | files (newest, the default: the arm's own save if it is newer than the control file's) · sl2_max_age_h 24 (of the
+//   two start files; over 2 h old: a warning) · sl2_model_age_h 0 (0: not asked; else the model's head must say its last slot)
 //     every file needs its sha256; one with another content, too old or with other inputs is refused aloud and THE OLD ONE STAYS; a model and a table that are changed
 //     together are taken together or not at all; the start files count at the arm's next start
 //   sl2_save (a path prefix: .sl1s and .sl2s are written every sl2_save_min 30 and at the end; absent = never) · sl2_grace_ms 10 · sl2_grace2_ms 25 · sl2_ours [..]
 //   THE NUMBERS THAT MAY STAND OVER THE TABLE'S: sl2_bar · sl2_limit · sl2_share · sl2_size (each a number, or "table", the default) · sl2_size_max 0.49 (wins over all)
+//   sl2_order seller | score: SELLER's own picks stand first (the default) or by their score beside the others
 //   sl2_own leave | take | off: SELLER's own picks in the ranking: leave (the default) = they keep their place and SELLER buys them (on log: nobody does); take = this
 //     arm buys them, with SELLER's settings, while SELLER is not live; off = they are not in the ranking
 //   sl2_place 40 (the paper's place behind the sale) · sl2_log_bar 0.010 and sl2_log_share 0.0625: this share of the rows over that score which were not picked is
-//     written with its inputs too
-// RECORDS: sl2_file (a file loaded / refused / written, a hole), sl2_pick (every offer: its 156 inputs as "x", base64 of f32 little endian, their hash, score, bar,
-// limit, size, whether SELLER's own pick stands before it), sl2_row (the sample), sl2_would_fill (26 slots later), sl2_tries (each 256 slots: others' tries told in
+//     written with its inputs too · sl2_log_mb 120: MB a day of such inputs at most (0: none), the rest is counted
+// RECORDS: sl2_file (a file loaded / refused / written, a hole), sl2_load (each minute: what a live arm wanted, would have sent, was held back by), sl2_pick (every offer: its 156 inputs as "x", base64 of f32 little endian, their hash, score, bar,
+// limit, size, whether SELLER's own pick stands before it), sl2_row (the sample), sl2_would_fill (27 slots later), sl2_tries (each 256 slots: others' tries told in
 // time, told after the slot was judged, by slot), sl2_status + "SL2 status:" each minute; run_end "dip111_seller2"; the filter state part "dip111_seller2".
 // =====================================================================================================================
 use super::ps100_sl1::{Ker, SIn, STx};

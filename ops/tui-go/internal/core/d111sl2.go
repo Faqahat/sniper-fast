@@ -251,11 +251,6 @@ func (D *D52Acc) secD111Sl2() *D43Section {
 					sum[k] = x + y
 				}
 			}
-			for k, v := range sum {
-				if k != "fees" {
-					sum[k] = int64(v.(float64))
-				}
-			}
 			add(false, "    last "+IC(int64(n))+" minutes: "+say(sum))
 		}
 	}
