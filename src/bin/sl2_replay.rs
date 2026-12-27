@@ -1,7 +1,7 @@
 // dip111 SELLER2 (sl2): the offline tool. The engine's own second score (src/seller2*.rs) over the study's tapes. Reads files, sends nothing, no RPC.
 //   pack EDGES.f32 RUN.mod INPUTS.txt OUTS(comma) OUT.sl2m [NAME] [FIRST_TAPE LAST_TAPE]        the study's fit -> one model file
 //   run RUNS.txt [--from RUN] [--to RUN] [--check-from RUN] [--in PREFIX | --wallets WS.bin] [--out PREFIX] [--mods DIR --edges F --inputs F --outs LIST]
-//        [--ux DIR] [--f DIR] [--gold FILE] [--dump DIR] [--full RUN,RUN] [--each-row] [--records WS.bin] [--live [--tries DIR]] [--time --model FILE --p NAME --money NAME]
+//        [--ux DIR] [--f DIR] [--gold FILE] [--dump DIR] [--full RUN,RUN] [--each-row] [--records WS.bin] [--live [--tries DIR]] [--late SHARE] [--time --model FILE --p NAME --money NAME]
 //        the tapes in order. From --check-from on every row is compared: --ux the study's raw inputs of its thinned rows (UM_ / UX_), --f its complete rows'
 //        chance and values (F_<run>.bin; the models from --mods), --gold the hand-over's golden rows (inputs, bins, outputs). --dump: every row with a chance.
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
@@ -136,6 +136,7 @@ fn run(a: &[String]) -> anyhow::Result<()> {
         let born = |c: &mut Core, l: &seller_tape::Launch| if let Some(&i) = by.get(&l.0) { let mut u = [0u8; 32]; u[..8].copy_from_slice(&l.1.to_le_bytes()); c.create(&t.keys[i], l.2, &u, l.3); };
         let mut la = t.launches.clone(); la.sort_by_key(|l| l.2);
         if !live { for l in &t.launches { born(&mut c, l); } }
+        let late: f64 = arg(a, "--late").map_or(Ok(0.0), |x| x.parse())?;
         let g = match arg(a, "--tries") { Some(d) => tries(&format!("{d}/A_{}.bin", r.run))?, None => tries(&gts[&r.run])? };
         let load_s = tl.elapsed().as_secs_f64();
         let chk = r.run >= chk_from;
@@ -168,8 +169,15 @@ fn run(a: &[String]) -> anyhow::Result<()> {
             if let Some(k) = c.keep_x.as_mut() { k.clear(); }
             c.close(s, &mut out);
             let d1 = t1.elapsed();
-            while gi < g.len() && g[gi].0 <= s { let x = g[gi]; t2.tries_n(x.0, x.2, x.3, x.1); gi += 1; }
+            // (--late SHARE: a random share of the closing slot's tries is told only after the slot was judged, as those that reach us late)
+            let mut held: Vec<(u32, u32, u64, u64)> = Vec::new();
+            while gi < g.len() && g[gi].0 <= s {
+                let x = g[gi];
+                if late > 0.0 && x.0 == s && ((x.2 ^ x.3.rotate_left(21) ^ x.0 as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as f64 / (1u64 << 24) as f64 <= late { held.push((x.0, x.1, x.2, x.3)); } else { t2.tries_n(x.0, x.2, x.3, x.1); }
+                gi += 1;
+            }
             t2.close(s, &c);
+            for x in held { t2.tries_n(x.0, x.2, x.3, x.1); }
             let d2 = t1.elapsed();
             if let Some((m, p, v)) = &tm { sc.clear(); two::score(&t2, &c, &out, c.keep_x.as_ref().unwrap(), m, *p, *v, 1e-4, &mut sc); nrow += sc.len() as u64; }
             let d3 = t1.elapsed();
