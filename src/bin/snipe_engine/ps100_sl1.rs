@@ -25,7 +25,7 @@
 // sl1_try_fee 0.0000105 (SOL a failed try) · sl1_cost 0.0021 (SOL a round trip) · sl1_place 40 · sl1_max_open 2 · sl1_grace_ms 10 · sl1_grace2_ms 25 ·
 // sl1_ours [more wallets of ours] · sl1_log_one true (false: no records for a coin-slot only one model arms)
 // of the sending part (they do nothing at off and at log): sl1_start_ms 160 (the first try of slot s leaves this long after our clock entered s-1) ·
-// sl1_gap_ms 0 (0: a slot / sl1_k) · sl1_quiet 2 · sl1_cap 25 · sl1_max_fills 60 · sl1_fee_cap 0.30 · sl1_loss_cap 0.50 · sl1_cu_price 0 (0: the run's) ·
+// sl1_gap_ms 0 (0: a slot / sl1_k) · sl1_quiet 2 · sl1_cap 25 · sl1_max_fills 60 · sl1_fee_cap 0.30 · sl1_loss_cap 0.50 (dip110: each of these three also "off" = no such cap) · sl1_cu_price 0 (0: the run's) ·
 // sl1_ra_look skip | try (a coin-slot in which RA looks at the coin) · sl1_yield ra | own (sold at once when RA or BOTH waits for the coin) ·
 // sl1_inflight wait | free (BOTH waits for a SELLER try that is still out, at most to the end of its slot, or does not)
 // RECORDS: sl1_file (a file loaded / refused / written), sl1_arm (a coin-slot a model arms), sl1_would_fill (26 slots later: a buy there would have

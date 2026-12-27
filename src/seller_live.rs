@@ -4,6 +4,7 @@
 //            written whole and renamed: a restart of the engine within the run goes on with the same counts. FAIL CLOSED: a file that is there but cannot be
 //            read = no live. A position that was open when the engine died and whose result never came counts as lost in full.
 //            dip109 `CapKeys::peak`: the loss cap counts from the best point of the run's result instead of from its start
+//            dip110 `OFF`: a cap that never stops the arm. Everything is counted on as before: a number put back counts from the true totals
 //   Quiet    the exit: sold when 2 whole slots passed without a buy of somebody else, `cap` slots after our own buy at the latest
 //   Shots    the coin-slots the arm may try, each with its fixed limit, the holder's token account, B, and the times of its tries. The sender reads it:
 //            no entry, a stopped entry, a closed window or a lock that is busy = no try
@@ -12,6 +13,9 @@ use crate::tx::Pk;
 use std::sync::RwLock;
 
 // ---------------------------------------------------------------------------------------------------------------- the caps
+/// dip110 "off": this cap never stops the arm. More than any count can reach, and it fits the signed sums below (u64::MAX would be -1 in them: a loss cap
+/// that is always reached)
+pub const OFF: u64 = i64::MAX as u64;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CapKeys { pub fills: u64, pub fees: u64, pub loss: u64, /// dip109 "sl1_loss_from": false = "sum" (the net loss since the run's start: what it won makes room), true = "peak" (what it gave back from its best point)
     pub peak: bool }

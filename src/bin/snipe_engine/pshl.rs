@@ -92,6 +92,13 @@ pub fn ctl_parse_bls(b: &[u8]) -> std::result::Result<Option<bool>, String> {
         Some("log") => Ok(Some(false)), _ => Err(format!("blocklist_send: '{}' (live | log)", v["blocklist_send"])) }
 }
 
+/// dip110: the control file's "blocklist_send_ra" key: Ok(None) absent / null (RE-ARM's windows follow "blocklist_send"), Ok(Some(live)), Err (refused)
+pub fn ctl_parse_blsr(b: &[u8]) -> std::result::Result<Option<bool>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
+    match v["blocklist_send_ra"].as_str() { None if v.get("blocklist_send_ra").is_none_or(|x| x.is_null()) => Ok(None), Some("live") => Ok(Some(true)), Some("log") => Ok(Some(false)),
+        _ => Err(format!("blocklist_send_ra: '{}' (live | log)", v["blocklist_send_ra"])) }
+}
+
 /// dip73: the control file's "holder_rearm" key: Ok(None) absent / null (the re-arm follows "holder"), Ok(Some(live)), Err (refused)
 pub fn ctl_parse_hr(b: &[u8]) -> std::result::Result<Option<bool>, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?;
@@ -194,6 +201,7 @@ impl PsLive {
         let hr0 = self.hls.rearm;
         let bdr0 = self.sh.bd.rearm_mode();
         let blr0 = self.hls.bl_rearm;
+        let bra0 = self.sh.f47.bl_send_ra();
         let parsed = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| {
             let v: serde_json::Value = serde_json::from_slice(&b).map_err(|e| format!("bad JSON: {e}"))?;
             if !v.is_object() { return Err("not an object".to_string()); }
@@ -214,10 +222,12 @@ impl PsLive {
             let bdr = match psbd::ctl_parse_bdr(&b) { Ok(x) => x, Err(e) => { bad.push(("botdepth_rearm", e)); bdr0 } };
             // dip78 "blocklist_rearm": absent = None (= live, dip77); a bad value keeps the old one
             let blr = match ctl_parse_blr(&b) { Ok(x) => x, Err(e) => { bad.push(("blocklist_rearm", e)); blr0 } };
-            Ok(((t, hr, bdr, blr), bad))
+            // dip110 "blocklist_send_ra": absent = None (RE-ARM follows "blocklist_send"); a bad value keeps the old one
+            let bra = match ctl_parse_blsr(&b) { Ok(x) => x, Err(e) => { bad.push(("blocklist_send_ra", e)); bra0 } };
+            Ok(((t, hr, bdr, blr, bra), bad))
         });
         match parsed {
-            Ok((((m, s2, bls, s1, bd, wdk, qfk), hr_new, bdr, blr_new), bad)) => {
+            Ok((((m, s2, bls, s1, bd, wdk, qfk), hr_new, bdr, blr_new, bra_new), bad)) => {
                 for (k, e) in bad {
                     self.hls.ctl_errors += 1;
                     self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": false, "key": k, "err": e, "path": path, "t": arbx::feeds::clock::now_ns()}));
@@ -265,7 +275,7 @@ impl PsLive {
                     self.line(format!("  PRESEND LIVE LEDGER control file {path}: \"botdepth_rearm\": \"log\" REFUSED (bot depth is locked to live; start with --presend-live-botdepth-allow-log to allow it)"));
                 }
                 let blr_old = blr0;
-                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old && hr_new == hr_old && bdr_new == bdr_old && blr_new == blr_old { return; }
+                if old == m && s2_new == s2_old && bl_new == bl_old && s1_new == s1_old && bd_new == bd_old && wd_new == wd_old && qf_new == qf_old && hr_new == hr_old && bdr_new == bdr_old && blr_new == blr_old && bra_new == bra0 { return; }
                 self.hls.rearm = hr_new;
                 self.hls.bl_rearm = blr_new;
                 self.sh.bd.live.store(bd_new, Ordering::SeqCst);
@@ -275,6 +285,7 @@ impl PsLive {
                 self.hls.live = m;
                 if s1_new != s1_old { self.s1.mode = s1_new; self.s1.ctl_changes += 1; }
                 self.sh.bl_send_live.store(bl_new, Ordering::SeqCst);
+                self.sh.f47.bl_send_ra.store(match bra_new { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::SeqCst);
                 if let (Some(g), Some(n)) = (&gs, s2_new) { g.s2_mode.store(n, Ordering::SeqCst); }
                 self.hls.ctl_changes += 1;
                 let s = |x: bool| if x { "live" } else { "log" };
@@ -302,6 +313,10 @@ impl PsLive {
                 let blrs = |x: Option<bool>| s(x != Some(false));
                 if blr_new.is_some() || blr_old.is_some() { r["blocklist_rearm"] = blrs(blr_new).into(); r["was"]["blocklist_rearm"] = blrs(blr_old).into(); }
                 if blr_new.is_some() && self.bl.is_none() { r["blocklist_rearm_ignored"] = "needs --presend-live-blocklist".into(); }
+                // dip110: only once "blocklist_send_ra" was set (None = "blocklist_send": RE-ARM follows it)
+                let bras = |x: Option<bool>| x.map_or("blocklist_send", s);
+                if bra_new.is_some() || bra0.is_some() { r["blocklist_send_ra"] = bras(bra_new).into(); r["was"]["blocklist_send_ra"] = bras(bra0).into(); }
+                if bra_new.is_some() && !self.cfg.blocklist_send { r["blocklist_send_ra_ignored"] = "needs --presend-live-blocklist-send".into(); }
                 self.rec(r);
                 self.line(format!("  PRESEND LIVE LEDGER MODES: whale {} -> {}, holder {} -> {}{}{} ({path})", s(old[0]), s(m[0]), s(old[1]), s(m[1]),
                     match (s2_old, s2_new) { (Some(o), Some(n)) => format!(", skip2 gate {} -> {}", pslog36::mode_str(o), pslog36::mode_str(n)), _ => String::new() },
@@ -311,7 +326,8 @@ impl PsLive {
                     + &match (qf_old, qf_new) { (Some(o), Some(n)) => format!(", qf2 {} -> {}", s(o), s(n)), _ => String::new() }
                     + &if hr_new.is_some() || hr_old.is_some() { format!(", holder_rearm {} -> {}", hr(hr_old), hr(hr_new)) } else { String::new() }
                     + &if bdr_new.is_some() || bdr_old.is_some() { format!(", botdepth_rearm {} -> {} (the re-arm's own bot-depth mode: log = its tries are sent, the would-withhold verdict stays on the records; T2 keeps the run's mode)", br(bdr_old), br(bdr_new)) } else { String::new() }
-                    + &if blr_new.is_some() || blr_old.is_some() { format!(", RA blocklist {} -> {} (log = a listed dumper / holder / launcher no longer skips the re-arm check: the window arms, the hit is recorded as bl_would)", blrs(blr_old), blrs(blr_new)) } else { String::new() });
+                    + &if blr_new.is_some() || blr_old.is_some() { format!(", RA blocklist {} -> {} (log = a listed dumper / holder / launcher no longer skips the re-arm check: the window arms, the hit is recorded as bl_would)", blrs(blr_old), blrs(blr_new)) } else { String::new() }
+                    + &if bra_new.is_some() || bra0.is_some() { format!(", RA per-send blocklist {} -> {} (\"blocklist_send_ra\": RE-ARM's own windows alone; T2, BOTH and SELLER keep \"blocklist_send\")", bras(bra0), bras(bra_new)) } else { String::new() });
             }
             Err(e) => {
                 self.hls.ctl_errors += 1;

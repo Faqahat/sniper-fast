@@ -238,13 +238,13 @@ fn dip37c_blocklist_per_send() {
     let b = c.blk(&tk.mint).expect("exactly 3.0%: a hit");
     assert!(b.0 == bad && (b.1 - 3.0).abs() < 1e-4, "{b:?}");
     let sw = c.swin(&tk.mint);
-    assert_eq!(bl_send_check(&c.p.sh, &sw), Some((bad, b.1, true)), "live: withheld");
+    assert_eq!(bl_send_check(&c.p.sh, &sw, false), Some((bad, b.1, true)), "live: withheld");
     assert!(c.p.armed.contains_key(&tk.mint), "the window stays armed");
     assert!(c.p.status().contains("BLOCKLIST PER-SEND live T2/re-arm: withheld 1/0"), "{}", c.p.status());
     // it sells under 3%: the sends resume
     let e = tk.sell_tok(bad, pct(1.0)); c.tx(1007, 2, vec![e], vec![]);
     assert_eq!(c.blk(&tk.mint), None);
-    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint)), None);
+    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint), false), None);
     // the run's end counts
     let end = c.p.finish(1010, None);
     assert!(end["blocklist"]["send"]["withheld"]["t2"] == 1 && end["blocklist"]["send"]["live"] == true, "{}", end["blocklist"]);
@@ -279,12 +279,12 @@ fn dip37c_blocklist_per_send_reload_and_control() {
     c.p.bl.as_mut().unwrap().mtime_reset_for_test();
     c.p.tick(1006, None);
     assert_eq!(c.blk(&tk.mint).map(|b| b.0), Some(bad));
-    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint)).map(|x| x.2), Some(false), "log mode: counted, sent");
+    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint), false).map(|x| x.2), Some(false), "log mode: counted, sent");
     // flip to live
     std::fs::write(&ctl, r#"{"blocklist_send": "live"}"#).unwrap();
     c.p.ledger_ctl_check(true);
     assert!(c.p.sh.bl_send_live.load(Ordering::SeqCst));
-    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint)).map(|x| x.2), Some(true));
+    assert_eq!(bl_send_check(&c.p.sh, &c.swin(&tk.mint), false).map(|x| x.2), Some(true));
     std::fs::write(&ctl, r#"{"blocklist_send": "maybe"}"#).unwrap();
     c.p.ledger_ctl_check(true);
     assert!(c.p.sh.bl_send_live.load(Ordering::SeqCst), "a bad value keeps it");

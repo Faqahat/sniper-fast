@@ -1279,7 +1279,7 @@ var fsGroups = []struct {
 	name string
 	keys []string
 }{
-	{"ledgers", []string{"whale", "wh_kinds", "wh_loss", "holder", "holder_loss", "mint_ledger", "mint_ledger_sol", "blocklist_send", "blocklist_arm", "botdepth"}},
+	{"ledgers", []string{"whale", "wh_kinds", "wh_loss", "holder", "holder_loss", "mint_ledger", "mint_ledger_sol", "blocklist_send", "blocklist_send_ra", "blocklist_arm", "botdepth"}},
 	{"arm gates", []string{"quiet", "quiet3a", "create_slot", "young_age", "min_age_slots", "lone_whale", "cr_loss", "breaker", "s1", "grp_t2", "grp_t2_pct", "grp_t2_whale", "grpsign_log",
 		"fresh_skip", "fresh_skip_spec", "fresh_skip_ra_def"}},
 	{"re-arm", []string{"rearm", "rearm_r5", "size_rearm", "rearm_max_per_mint", "rearm_fleet", "rearm_fleet_spec", "fleet_log"}},
