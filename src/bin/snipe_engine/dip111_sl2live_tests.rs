@@ -563,8 +563,12 @@ async fn dip111_sender_the_others_are_the_same() {
         for i in [b + 10, b + 20] { x90::del(i); } t.end();
     }
     let (a, b) = (&n[0], &n[1]); assert_eq!(a.1, b.1, "SELLER's eight");
-    // (their pace is by the clock: what every try is made of is compared, and that there are as many, one more or less at the end)
-    for i in 0..2 { let m = a.0[i].len().min(b.0[i].len()); assert!(m > 5 && a.0[i].len().abs_diff(b.0[i].len()) <= 1 && a.0[i][..m] == b.0[i][..m], "{} and {} tries", a.0[i].len(), b.0[i].len()); }
+    // (their pace is by the clock, and a slot's first try starts the count again: what the n-th try of a slot is made of is compared, and that there are as many, one or two more or less)
+    for i in 0..2 {
+        let by = |v: &[(serde_json::Value, serde_json::Value, serde_json::Value, serde_json::Value, u64, serde_json::Value)]| v.iter().map(|x| (x.5.to_string(), (x.0.clone(), x.1.clone(), x.2.clone(), x.3.clone(), x.4))).collect::<std::collections::BTreeMap<_, _>>();
+        let (x, y) = (by(&a.0[i]), by(&b.0[i])); let both = x.keys().filter(|k| y.contains_key(*k)).count();
+        assert!(both >= 2 && a.0[i].len() > 5 && a.0[i].len().abs_diff(b.0[i].len()) <= 2 && x.iter().all(|(k, v)| y.get(k).is_none_or(|z| z == v)), "{:?} and {:?}", a.0[i], b.0[i]);
+    }
     lat::test_book(0, None);
 }
 /// THE RUN'S LIMITS A SECOND ALWAYS WIN: a 20-try cell on two lanes under r149's limits (40 a lane, 130 in all): what does not fit is dropped and counted, never sent

@@ -149,7 +149,7 @@ pub type Cr = (Pk, Pk, bool);
 /// one executed tx with pump events: its creates, its trades each with the trader's token account after it (None: not known)
 #[derive(Clone, Debug)]
 pub struct STx { pub slot: u32, pub idx: u32, pub fee: u32, pub cr: Vec<Cr>, pub tr: Vec<(T1, Option<(Pk, u64)>)> }
-/// (dip111: SELLER2 may share the thread: On / Off put SELLER onto / off a thread that runs already; ..2 are SELLER2's own: ps111_sl2.rs)
+/// (dip111: SELLER2's feed comes over this thread: On / Off put SELLER onto / off a thread that runs already; ..2 are SELLER2's own: ps111_sl2.rs)
 pub enum SIn { Tx(STx), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop, On(Box<Ker>), Off, On2(Box<super::ps111_sl2::Ker2>), Set2(Box<super::ps111_sl2::Keys2>), Off2, Finish2(crossbeam_channel::Sender<serde_json::Value>) }
 /// a coin's newest scores, for the T2 / RA / BOTH arm records
 #[derive(Clone, Debug, PartialEq)]
@@ -253,7 +253,7 @@ impl Ker {
         self.rec(serde_json::json!({"ev": "sl1_file", "what": "hole", "ok": false, "why": why, "slot": self.seen}), now);
     }
 
-    // ---- dip111: what SELLER2 asks of a SELLER on the same thread
+    // ---- dip111: what SELLER2 is told of a SELLER
     pub fn closed(&self) -> u32 { self.closed }
     pub fn give(&mut self, on: bool) { if on != self.own2.is_some() { self.own2 = on.then(Default::default); } }
     pub fn own_of(&self, slot: u32, out: &mut Vec<arbx::seller::two::book::OwnPick>) { if let Some(v) = self.own2.as_ref().and_then(|q| q.iter().find(|x| x.0 == slot)) { out.extend(v.1.iter().cloned()); } }
@@ -432,7 +432,7 @@ impl Ker {
     pub fn finish(&mut self) -> serde_json::Value { if self.k.save.is_some() { self.save(now_ns()); } self.json() }
 }
 
-/// THE CORE THREAD (dip111: ps111_sl2.rs `pair_thread`, SELLER2 may run on it too)
+/// THE CORE THREAD (dip111: ps111_sl2.rs `pair_thread`: it hands the feed on to SELLER2's thread)
 /// dip103: its priority is this much below the main loop's. The main loop wakes it at every tx; with no core free and the same priority it took the main loop's own core for
 /// its scoring (1 to 3 ms)
 pub const CORE_NICE: i32 = 10;

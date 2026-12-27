@@ -4,7 +4,7 @@
 //  * the files: sha256, age, other inputs: refused aloud, the old one stays; a swap between two slots; a model and a table as a pair
 //  * the kernel without a thread: the slot clock, SELLER always first, late tries, holes, warming up, the records and what stands in them, the saved records
 //  * THE GOLDEN: absent / off = the engine without the key; log = the same once its own records are cut, with SELLER off and with SELLER on log
-//  * the common thread: every order of switching the two arms; a panic in SELLER2 ends SELLER2 alone
+//  * the threads: every order of switching the two arms; SELLER never waits for SELLER2; a full queue; a panic in SELLER2 ends SELLER2 alone
 // =====================================================================================================================
 use super::super::dip26_tests::golden_pass;
 use super::super::dip65_tests::{ctl_file, cut_key, norm_wall, ra_digest, ra_flags, CTL_R124ISH};
@@ -214,8 +214,19 @@ fn dip111_sl2_files() {
     assert!(c.k.m.as_ref().unwrap().0.name == "B" && c.l.iter().any(|l| l.contains("model NOT loaded (the model O has no output \"c49\"")));
     c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_261, 1_000_265);
     assert!(c.k.m.as_ref().unwrap().0.name == "O" && c.k.t.as_ref().unwrap().0.outs[1] == "c100" && c.k.ready() && c.of("sl2_pick").last().unwrap()["slot"] == 1_000_266);
+    // ---- back to the files in force after others were refused: said, one line for each that was asked for (the switch script waits for it), nothing left standing as an error
+    let back = |c: &K, what: &str| c.l.iter().filter(|l| l.contains(&format!("SL2 {what} ")) && l.contains("in force again")).count();
+    let r0 = c.k.n.swaps;
+    assert_eq!((back(&c, "table"), back(&c, "model")), (1, 0), "(the table small, asked for again after t100 did not fit B)");
+    c.set(&keys_of(&f, "other_outs.sl2m", "small.json", "")); c.play(&mut coins, 1_000_266, 1_000_270); assert_eq!((back(&c, "table"), back(&c, "model"), c.k.json()["err"]["table"].is_string()), (1, 0, true));
+    c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_271, 1_000_275); assert_eq!((back(&c, "table"), back(&c, "model"), c.k.json()["err"].as_object().unwrap().len()), (2, 0, 0), "{:?}", c.l);
+    // (a pair of which one is refused: neither is taken; both are said when the old pair is asked for again)
+    let bad = keys_of(&f, "b.sl2m", "small.json", "").replace(&sha("small.json"), &"2".repeat(64));
+    c.set(&bad); c.play(&mut coins, 1_000_276, 1_000_280); c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_281, 1_000_285);
+    assert_eq!((back(&c, "table"), back(&c, "model"), c.k.n.swaps, c.k.json()["err"].as_object().unwrap().len()), (3, 1, r0, 0), "{:?}", c.l);
+    assert_eq!(c.r.iter().filter(|r| r["ev"] == "sl2_file" && r["ok"] == true && r["again"] == true).count(), 4);
     // ---- other start files count at the next start only
-    f.start(999_500); c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_266, 1_000_267);
+    f.start(999_500); c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_286, 1_000_287);
     assert!(c.k.s.as_ref().unwrap().slot == (999_000, 999_000) && c.l.last().unwrap().contains("they count from the next start"), "{:?}", c.l.last());
 }
 
@@ -238,7 +249,7 @@ fn dip111_sl2_clock_and_late_tries() {
     // SELLER beside it: never past the slot SELLER has closed
     let (tx, _rx) = crossbeam_channel::unbounded();
     let sel = Ker::new(super::super::ps100_sl1::Keys::default(), USER, tx, Default::default());
-    c.k.tx(&b(q + 8, 1), at(q + 8, 40)); c.k.tick(at(q + 8, 200), q as u64 + 8, Some(&sel)); assert_eq!((sel.closed(), c.k.closed), (0, q + 2), "SELLER has not closed them");
+    c.k.tx(&b(q + 8, 1), at(q + 8, 40)); c.k.tick(at(q + 8, 200), q as u64 + 8, Some(&Side { closed: sel.closed(), ..Default::default() })); assert_eq!((sel.closed(), c.k.closed), (0, q + 2), "SELLER has not closed them");
     c.k.tick(at(q + 8, 200), q as u64 + 8, None); assert_eq!(c.k.closed, q + 7);
     // warming up counts from the start files; a hole starts it again
     let warm = |c: &K| c.k.sh.warm.load(Ordering::Relaxed) as u32;
@@ -387,7 +398,7 @@ fn dip111_sl2_load_and_room() {
     p.sl2_other_try(5, 77); p.sl2_other_try(6, 77); assert_eq!((p.sl2.sh.others.get(77), p.sl2.sh.others.get(77 + 64)), (2, 0));
 }
 
-/// SELLER's own picks stand first: taken from the SELLER on the same thread for the slot they are for; "off" leaves them out; without a SELLER there are none
+/// SELLER's own picks stand first: told by SELLER's thread for the slot they are for; "off" leaves them out; without a SELLER there are none
 #[test]
 fn dip111_sl2_sellers_own_first() {
     let f = files("own");
@@ -396,6 +407,7 @@ fn dip111_sl2_sellers_own_first() {
         let (tx, _rx) = crossbeam_channel::unbounded();
         let mut s = Ker::new(super::super::ps100_sl1::Keys::default(), USER, tx, Default::default());
         s.give(true);
+        let (mut side, mut was) = (Side::default(), 0);
         let (mut a, mut b) = (Coin::new(w(0x71), 1_000_002, 0), Coin::new(w(0x72), 1_000_010, 0));
         for q in 1_000_000..1_000_030u32 {
             let t = TryTx { slot: q as u64, idx: 0, payer: 1, keys: vec![] };
@@ -404,7 +416,8 @@ fn dip111_sl2_sellers_own_first() {
             s.tick(at(q, 60), q as u64);
             // (what both of SELLER's models armed at the end of q - 1, for q + 1: the young coin 0x72, which SELLER2's own model pays nothing for)
             if q == 1_000_022 { s.own_put(q + 1, vec![OwnPick { mint: w(0x72), holder: sl::id8(&H), holder_pk: H, bag: 1e12, v: 46e9, age: 13, xd: 0.0, broken: false }]); }
-            c.k.tick(at(q, 60), q as u64, sel.then_some(&s));
+            side.hear(told(&s, was)); was = s.closed();
+            c.k.tick(at(q, 60), q as u64, sel.then_some(&side));
         }
         c.pump(); c
     };
@@ -559,13 +572,13 @@ fn dip111_sl2_tap() {
 fn wait(what: &str, mut f: impl FnMut() -> bool) { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(10), "{what}: not within 10 s"); std::thread::sleep(Duration::from_millis(3)); } }
 fn threads(name: &str) -> usize { std::fs::read_dir("/proc/self/task").unwrap().filter_map(|t| t.ok()).filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name)).count() }
 
-/// EVERY ORDER OF SWITCHING THE TWO ARMS on the real thread: one thread while either is on, each arm fed while it is on, the other one never touched, none after the last
+/// EVERY ORDER OF SWITCHING THE TWO ARMS on the real threads: SELLER's while either is on, SELLER2's own while it is on, each arm fed while it is on, the other one never touched, none after the last
 #[test]
 fn dip111_two_arms_one_thread() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut p, rx) = engine(&[]);
     p.sl1.no_threads = false; p.sl2.no_threads = false;
-    let base = threads("sl1-core");
+    let (base, base2) = (threads("sl1-core"), threads("sl2-core"));
     let (s1, s0) = (r#"{"sl1": "log", "sl1_model": "/nonexistent/m"}"#, r#"{"sl1": "off"}"#);
     let mut slot = 700u64;
     let sh1 = |p: &PsLive| p.sl1.sh.closed.load(Ordering::Relaxed);
@@ -583,7 +596,7 @@ fn dip111_two_arms_one_thread() {
             let s = feed(&mut p, 12);
             if on1 { wait("SELLER closes its slots", || sh1(&p) + 4 > s); }
             if on2 { wait("SELLER2 loads its files", || p.sl2.sh.ready.load(Ordering::Relaxed)); let s = feed(&mut p, 12); wait("SELLER2 closes its slots", || sh2(&p) + 4 > s); if on1 { assert!(sh2(&p) <= sh1(&p) + 1, "SELLER first"); } }
-            wait("one thread while either is on", || threads("sl1-core") == base + (on1 || on2) as usize);
+            wait("one thread while either is on, SELLER2's own beside it while it is on", || threads("sl1-core") == base + (on1 || on2) as usize && threads("sl2-core") == base2 + on2 as usize);
         }
     }
     assert!(!p.sl1.dead && !p.sl2.dead);
@@ -593,27 +606,103 @@ fn dip111_two_arms_one_thread() {
         wait("ready", || p.sl2.sh.ready.load(Ordering::Relaxed));
         let (a, b) = if first == 1 { let a = p.sl1_finish().unwrap(); (a, p.sl2_finish().unwrap()) } else { let b = p.sl2_finish().unwrap(); (p.sl1_finish().unwrap(), b) };
         assert!(a["tx"].as_u64().unwrap() >= 12 && a["mode"] == "log" && b["tx"].as_u64().unwrap() >= 12 && b["ready"] == true && b["mode"] == "log", "{a} {b}");
-        assert!(!arbx::feeds::try_tap_on()); wait("no thread any more", || threads("sl1-core") == base);
+        assert!(!arbx::feeds::try_tap_on()); wait("no thread any more", || threads("sl1-core") == base && threads("sl2-core") == base2);
         p.sl1_apply(sl1_ctl(s0), "t"); p.sl2_apply(parse(r#"{"sl2": "off"}"#), "t");
     }
     assert!(recs(&rx).iter().any(|r| r["ev"] == "sl2_file" && r["what"] == "start" && r["ok"] == true));
 }
 
-/// a panic in SELLER2's part ends SELLER2 alone: SELLER goes on on the same thread, the main loop says it once and stops feeding it
+/// SELLER's thread with a SELLER whose slots end at once, SELLER2 beside it on its own thread. -> (the pair, the clock both read, SELLER2's shared part)
+fn pair_of(f: &Files, tx: &crossbeam_channel::Sender<POut>, more: impl FnOnce(&mut Ker2)) -> (Pair, Arc<AtomicU64>, Arc<Sh2>) {
+    let sh = Arc::new(Sh2::default());
+    let mut k = Box::new(Ker2::new(parse(&keys_of(f, "a.sl2m", "small.json", r#""sl2_grace_ms": 0, "sl2_grace2_ms": 0"#)).unwrap().k, USER, tx.clone(), sh.clone())); k.inline = true; more(&mut k);
+    let s = Box::new(Ker::new(super::super::ps100_sl1::Keys { grace_ms: 0, grace2_ms: 0, ..Default::default() }, USER, tx.clone(), Default::default()));
+    let clock = Arc::new(AtomicU64::new(0));
+    let c = clock.clone();
+    let mut p = Pair::new(Arc::new(move || c.load(Ordering::Relaxed)));
+    assert!(p.msg(SIn::On(s)) && p.msg(SIn::On2(k)));
+    (p, clock, sh)
+}
+/// the first slot: SELLER2's thread runs and has its files
+fn first(p: &mut Pair, clock: &AtomicU64, sh: &Sh2, q: u32) { clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); let t0 = Instant::now(); while !sh.ready.load(Ordering::Relaxed) { assert!(t0.elapsed() < Duration::from_secs(5)); p.tick(); std::thread::sleep(Duration::from_millis(1)); } }
+fn empty(q: u32) -> SIn { SIn::Tx(STx { slot: q, idx: 1, fee: 1, cr: vec![], tr: vec![] }) }
+
+/// SELLER NEVER WAITS FOR SELLER2: while SELLER2 stands still in one slot's work SELLER takes its txs and closes its slots; SELLER2 comes behind it, no slot left out, none ahead of SELLER's
+#[test]
+fn dip111_sl2_seller_never_waits() {
+    let _one = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let f = files("waits");
+    let (mut p, clock, sh) = pair_of(&f, &tx, |k| k.nap = (1_000_004, 1_500));
+    let t0 = Instant::now();
+    let mut seen = 0;
+    first(&mut p, &clock, &sh, 1_000_000); p.try_(TryTx { slot: 1_000_000, idx: 3, payer: 1, keys: vec![9] });
+    for q in 1_000_001..1_000_040u32 {
+        clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.try_(TryTx { slot: q as u64, idx: 3, payer: 1, keys: vec![9] }); p.tick();
+        assert!(sh.closed.load(Ordering::Relaxed) <= p.k.as_ref().unwrap().closed() as u64, "never ahead of SELLER");
+        if q == 1_000_010 { while sh.closed.load(Ordering::Relaxed) < 1_000_003 { assert!(t0.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(1)); } seen = 1; }
+    }
+    assert!(seen == 1 && p.k.as_ref().unwrap().closed() == 1_000_038 && sh.closed.load(Ordering::Relaxed) <= 1_000_004, "SELLER is through, SELLER2 stands: {} {}", p.k.as_ref().unwrap().closed(), sh.closed.load(Ordering::Relaxed));
+    while sh.closed.load(Ordering::Relaxed) < 1_000_038 { assert!(t0.elapsed() < Duration::from_secs(8), "{}", sh.closed.load(Ordering::Relaxed)); p.tick(); std::thread::sleep(Duration::from_millis(1)); }
+    // the run's end: SELLER2 answers with everything it was given
+    let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a)), "SELLER stays");
+    let j = b.recv_timeout(Duration::from_secs(5)).unwrap(); assert!(j["tx"] == 40 && j["closed"] == 39 && j["tries"]["other"] == 40 && j["holes"] == 0 && j["tap_drop"] == 0, "{j}");
+    let _ = recs(&rx);
+}
+
+/// "sl2_state_y": "seller": SELLER2 starts from the running SELLER's records as they are, copied by SELLER's thread behind a slot; SELLER goes on with its own
+#[test]
+fn dip111_sl2_starts_from_sellers_records() {
+    let _one = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let f = files("records");
+    let (y, _) = f.sha("y.sl1s");
+    let keys = keys_of(&f, "a.sl2m", "small.json", r#""sl2_grace_ms": 0, "sl2_grace2_ms": 0"#).replace(&y, "seller");
+    let wl = |n: u64| { let mut wl = Wallets::new(1 << 10); for i in 1..=n { let g = wl.id(i * 7_919); let mut a = [0f32; sl::WSN]; a[0] = i as f32; *wl.mt(g) = sl::Ws::from_arr(&a); } wl };
+    let (mut p, clock, sh) = pair_of(&f, &tx, |k| { let c = parse(&keys).unwrap(); assert!(c.errs.is_empty(), "{:?}", c.errs); k.set(c.k); });
+    for q in 1_000_000..1_000_006u32 { clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.tick(); std::thread::sleep(Duration::from_millis(20)); }
+    assert!(!sh.ready.load(Ordering::Relaxed) && recs(&rx).iter().any(|r| r["what"] == "state_y" && r["err"].as_str().is_some_and(|e| e.contains("has no records yet"))), "said, and asked for again");
+    p.k.as_mut().unwrap().b = Some(sb::Both::new(Core::new(None, wl(123), &[], true), None, sb::Keys::default()));
+    let t0 = Instant::now(); let mut q = 1_000_006u32;
+    while !sh.ready.load(Ordering::Relaxed) { assert!(t0.elapsed() < Duration::from_secs(8)); clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.tick(); q += 1; std::thread::sleep(Duration::from_millis(50)); }
+    let r = recs(&rx); let s = r.iter().find(|r| r["what"] == "start").unwrap();
+    assert!(s["ok"] == true && s["wallets"] == 123 && s["state_y"] == "seller" && s["slot_y"].as_u64().unwrap() >= 1_000_004 && s["gap_h_y"].as_f64().unwrap() < 0.01, "{s}");
+    assert!(p.k.as_ref().unwrap().b.as_ref().unwrap().y.w.len() == 123, "SELLER keeps its own");
+}
+
+/// a full queue to SELLER2's thread: SELLER goes on, what was lost is counted and SELLER2 forgets the coins (a hole); the control words are never lost
+#[test]
+fn dip111_sl2_a_full_queue_is_a_hole() {
+    let _one = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let f = files("full");
+    let (mut p, clock, sh) = pair_of(&f, &tx, |k| k.nap = (1_000_002, 2_000));
+    first(&mut p, &clock, &sh, 1_000_000);
+    for q in 1_000_001..1_000_004u32 { clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.tick(); }
+    let t0 = Instant::now(); while sh.closed.load(Ordering::Relaxed) < 1_000_001 { assert!(t0.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(1)); }
+    for _ in 0..Q_TWO + 500 { assert!(p.msg(empty(1_000_003))); }
+    assert!(sh.tap_drop.load(Ordering::Relaxed) >= 400 && p.k.as_ref().unwrap().json()["tx"].as_u64().unwrap() >= Q_TWO as u64 + 504);
+    let k = parse(&keys_of(&f, "a.sl2m", "small.json", r#""sl2_log_mb": 7, "sl2_grace_ms": 0, "sl2_grace2_ms": 0"#)).unwrap().k;
+    assert!(p.msg(SIn::Set2(Box::new(k))));
+    for q in 1_000_004..1_000_010u32 { clock.store(q as u64, Ordering::Relaxed); std::thread::sleep(Duration::from_millis(400)); assert!(p.msg(empty(q))); p.tick(); }
+    let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a)));
+    let j = b.recv_timeout(Duration::from_secs(5)).unwrap(); assert!(j["holes"].as_u64().unwrap() >= 1 && j["log_mb"]["a_day"] == 7.0, "{j}");
+}
+
+/// a panic in SELLER2's part ends SELLER2 alone: SELLER goes on, the main loop says it once and stops feeding it
 #[test]
 fn dip111_sl2_dies_alone() {
     let (tx, rx) = crossbeam_channel::unbounded();
     let f = files("dies");
-    let sh = Arc::new(Sh2::default());
-    let mut k = Box::new(Ker2::new(parse(&keys_of(&f, "a.sl2m", "small.json", "")).unwrap().k, USER, tx.clone(), sh.clone())); k.inline = true; k.panic_at = 1_000_005;
-    let s = Box::new(Ker::new(super::super::ps100_sl1::Keys { grace_ms: 0, grace2_ms: 0, ..Default::default() }, USER, tx, Default::default()));
-    let mut p = Pair { k: Some(s), h: Half::new(Some(k)) };
-    for q in 1_000_000..1_000_012u32 { assert!(p.msg(SIn::Tx(STx { slot: q, idx: 1, fee: 1, cr: vec![], tr: vec![] }))); p.tick(q as u64 + 2); }
-    assert!(!p.h.on() && p.k.as_ref().unwrap().closed() == 1_000_011 && sh.dead.load(Ordering::Relaxed) && !sh.ready.load(Ordering::Relaxed));
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, clock, sh) = pair_of(&f, &tx, |k| k.panic_at = 1_000_005);
+    let t0 = Instant::now();
+    first(&mut p, &clock, &sh, 1_000_000);
+    for q in 1_000_001..1_000_012u32 { clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.tick(); if q == 1_000_008 { while !sh.dead.load(Ordering::Relaxed) { assert!(t0.elapsed() < Duration::from_secs(5)); std::thread::sleep(Duration::from_millis(1)); } } }
+    assert!(p.k.as_ref().unwrap().closed() == 1_000_010 && !sh.ready.load(Ordering::Relaxed));
     let r = recs(&rx); assert_eq!(r.iter().filter(|r| r["ev"] == "sl2_file" && r["what"] == "arm died" && r["err"] == "asked for by a test").count(), 1, "{r:?}");
     let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a)) && b.recv().unwrap()["err"] == "it died", "SELLER stays");
     // the main loop's side
-    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut p, rx) = engine(&[]);
     p.sl2.no_threads = false; p.sl2_apply(parse(r#"{"sl2": "log"}"#), "t"); recs(&rx);
     p.sl2.sh.dead.store(true, Ordering::Relaxed); p.sl2_tick(); p.sl2_tick();

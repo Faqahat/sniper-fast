@@ -499,7 +499,7 @@ pub mod ps100_sl1;
 /// dip102 SELLER, the sending part ("sl1": "live" is refused in every run that sends): its windows, tries, exit and caps
 #[path = "ps101_sl1live.rs"]
 pub mod ps101_sl1live;
-/// dip111 SELLER2 (sl2): the second score's arm beside SELLER, on SELLER's thread; scores and logs ("sl2" absent or off = nothing)
+/// dip111 SELLER2 (sl2): the second score's arm beside SELLER, on a thread of its own behind SELLER's; scores and logs ("sl2" absent or off = nothing)
 #[path = "ps111_keys.rs"]
 pub mod ps111_keys;
 #[path = "ps111_sl2.rs"]

@@ -6,8 +6,10 @@
 // The pure core (it runs in the tape tool too, src/bin/sl2_replay.rs): src/seller.rs (143 inputs, wallets' records), src/seller2.rs (the 13 of others' tries),
 // src/seller2_model.rs (the model file), src/seller2_pick.rs (the table file, the ranking), src/seller2_book.rs (a slot's offers, the paper), src/seller2_pre.rs.
 //
-// ONE THREAD WITH SELLER ("sl1-core", below the main loop's priority): SELLER's work on a tx, a try, a slot always comes first, its picks of the slot are out before
-// this arm starts on it. Each arm has its own coins, records, balances and clock state; either runs without the other. A panic in here ends this arm alone.
+// ITS OWN THREAD ("sl2-core", below the main loop's priority). The feed comes over SELLER's thread ("sl1-core", there while either arm is on): SELLER works on a tx, a
+// try, a slot first, then it is handed on, and SELLER never waits for this arm: a full queue loses the tx for this arm alone (counted; a hole). This arm judges a slot
+// only once SELLER has closed it (its own picks come with that word). Each arm has its own coins, records, balances and clock state; either runs without the other.
+// A panic in here ends this arm alone.
 // Files are read by a thread of their own ("sl2-load") and taken over between two slots; the copies for a save are made right behind a slot and written there too.
 //
 // KEYS (the ledger control file; no "sl2" key = the engine without it, byte for byte). A value that is refused leaves the one in force; a file that is no JSON changes
@@ -148,7 +150,8 @@ pub struct Said2 { pub live: bool, pub held: bool, pub why: Option<String> }
 pub struct Sh2 { pub tap_drop: AtomicU64, pub closed: AtomicU64, /// from this slot on the picks count (0: the files are not there yet)
     pub warm: AtomicU64, pub ready: AtomicBool, pub dead: AtomicBool, /// the sending part wants the offers; they wait here for the main loop: a slot's, best first
     pub want: AtomicBool, /// THE LOAD: what the sender has now (the main loop writes it); the slots in which another arm had an armed window; the others' tries by slot (slot << 16 | tries)
-    pub cap: Mutex<Option<Cap>>, pub cap_new: AtomicBool, pub armed: Ring64, pub others: Ring64, pub picks: Mutex<Vec<(Vec<Pick2>, u64)>>, pub n_picks: std::sync::atomic::AtomicUsize, pub state: Mutex<Said2> }
+    /// (want_y: the arm waits for a copy of SELLER's records)
+    pub want_y: AtomicBool, pub cap: Mutex<Option<Cap>>, pub cap_new: AtomicBool, pub armed: Ring64, pub others: Ring64, pub picks: Mutex<Vec<(Vec<Pick2>, u64)>>, pub n_picks: std::sync::atomic::AtomicUsize, pub state: Mutex<Said2> }
 /// 64 slots of numbers the main loop leaves for the arm's thread (slot << 16 | n; 27 slots later they are still there)
 pub struct Ring64([AtomicU64; 64]);
 impl Default for Ring64 { fn default() -> Ring64 { Ring64(std::array::from_fn(|_| AtomicU64::new(0))) } }
@@ -167,6 +170,19 @@ pub const LEAD: [&str; 4] = ["bam", "harmonic", "jito", "rest"];
 /// the study's four kinds of leader (its fees are by them)
 pub fn lead_kind(slot: u64) -> u8 { match crate::lat::leader_of(slot).map(|l| crate::lat::class(&l.1)) { Some("bam") => 0, Some("harmonic") => 1, Some("jito") => 2, _ => 3 } }
 
+/// SELLER AS SELLER2'S THREAD KNOWS IT: the last slot SELLER has closed, and SELLER's own picks by the slot they are for. None: SELLER does not run
+#[derive(Clone, Debug, Default)]
+pub struct Side { pub closed: u32, pub own: std::collections::VecDeque<(u32, Vec<OwnPick>)> }
+pub type Told = (u32, Vec<(u32, Vec<OwnPick>)>);
+impl Side {
+    pub fn hear(&mut self, t: Told) { self.closed = t.0; self.own.extend(t.1); while self.own.front().is_some_and(|x| x.0 + 8 < t.0) { self.own.pop_front(); } }
+}
+/// what SELLER's thread tells once SELLER is done with slots: the picks of every slot closed since `was`
+pub fn told(k: &Ker, was: u32) -> Told {
+    let c = k.closed();
+    let own = (was.max(c.saturating_sub(8)) + 1..=c).filter_map(|t| { let mut v = Vec::new(); k.own_of(t + 2, &mut v); (!v.is_empty()).then_some((t + 2, v)) }).collect();
+    (c, own)
+}
 /// THE KERNEL (its tests drive it without a thread)
 pub struct Ker2 {
     pub s: Option<Box<Start>>, pub m: Option<(Model2, Fl)>, pub t: Option<(Table, Fl)>, at_out: Vec<usize>, /// the table under the control file's numbers
@@ -175,17 +191,24 @@ pub struct Ker2 {
     pub inline: bool, job: Option<crossbeam_channel::Receiver<Got>>, asked_at: u64, errs: BTreeMap<&'static str, String>,
     seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, pub closed: u32, pub clock: u32, drops: u64, t_clock: u64,
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>, t_closed: Vec<(u32, u64)>, by_slot: BTreeMap<u32, [u16; 4]>, block: u32,
-    pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, save_step: Option<Wallets>, named: Vec<Named>, done: Vec<Would2>, own: Vec<OwnPick>,
+    pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, save_step: Option<Wallets>, named: Vec<Named>, done: Vec<Would2>, own: Vec<OwnPick>, /// what was asked for and not taken: a file that is back in force is said once
+    not_taken: std::collections::BTreeSet<&'static str>, /// SELLER's records for the start ("seller"): asked for with `Sh2::want_y`, they come from SELLER's thread. Some(None): it has none yet
+    pub y: Option<Option<(Wallets, u32)>>,
     #[cfg(test)]
-    pub panic_at: u32,
+    pub panic_at: u32, /// the tests: (this slot, stands still for so many ms)
+    #[cfg(test)]
+    pub nap: (u32, u64),
 }
 impl Ker2 {
     pub fn new(k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh2>) -> Ker2 {
         let mut s = Ker2 { s: None, m: None, t: None, at_out: Vec::new(), eff: None, d: Desk::default(), load: Default::default(), mb: 0.0, mb_at: 0, start_at: 0, real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
             born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
             last_status: 0, last_save: 0, save_step: None, named: Vec::new(), done: Vec::new(), own: Vec::new(),
+            not_taken: Default::default(), y: None,
             #[cfg(test)]
-            panic_at: 0 };
+            panic_at: 0,
+            #[cfg(test)]
+            nap: (0, 0) };
         s.ours = s.own_wallets().iter().map(sl::id8).collect();
         s
     }
@@ -204,25 +227,34 @@ impl Ker2 {
     fn table_now(&mut self) { let k = self.k.rules(); self.eff = self.t.as_ref().map(|t| t.0.with(&k)); }
     pub fn ready(&self) -> bool { self.s.is_some() && self.m.is_some() && self.t.is_some() }
 
-    /// THE FILES: what is missing or was changed is asked for; what came is taken over (called between two slots). `ker`: the running SELLER
-    fn files(&mut self, now: u64, ker: Option<&Ker>, behind: bool) {
+    /// THE FILES: what is missing or was changed is asked for; what came is taken over (called between two slots). `sel`: SELLER runs
+    fn files(&mut self, now: u64, sel: bool) {
         if let Some(r) = self.job.as_ref() { match r.try_recv() { Ok(g) => { self.job = None; self.take(g, now); } Err(crossbeam_channel::TryRecvError::Empty) => return, Err(_) => { self.job = None; self.say("loader", None, "its thread died".into(), now); } } }
         if self.at() == 0 || (self.asked_at != 0 && now < self.asked_at + FILES_EVERY) { return; }
         let (m, t) = (self.m.as_ref().map(|x| &x.1) != Some(&self.k.model), self.t.as_ref().map(|x| &x.1) != Some(&self.k.table));
+        for (what, here) in [("model", !m), ("table", !t)] { if here && self.not_taken.remove(what) { self.again(what, now); } }
         if !m && !t && self.s.is_some() { return; }
-        // (SELLER's records are copied right behind a slot's work: some 50 ms in which this thread does nothing else)
-        if self.s.is_none() && self.k.state_y.path.as_deref() == Some("seller") && !behind && ker.is_some() { return; }
+        // (SELLER's thread copies its records, right behind a slot's work)
+        let seller = self.s.is_none() && self.k.state_y.path.as_deref() == Some("seller");
+        if seller && sel && self.y.is_none() { self.sh.want_y.store(true, Ordering::Release); return; }
         self.asked_at = now.max(1);
         let start = if self.s.is_some() { None } else {
-            let give = if self.k.state_y.path.as_deref() == Some("seller") {
-                match ker.and_then(|k| k.b.as_ref().map(|b| (b.y.w.clone(), k.closed()))) { Some(x) => Some(x), None => { self.say("state_y", None, "\"seller\": SELLER does not run or has no records yet".into(), now); self.asked_at = now.saturating_sub(FILES_EVERY - 1_000_000_000).max(1); None } }
+            let give = if seller {
+                match self.y.take().flatten() { Some(x) => Some(x), None => { self.say("state_y", None, "\"seller\": SELLER does not run or has no records yet".into(), now); self.asked_at = now.saturating_sub(FILES_EVERY - 1_000_000_000).max(1); None } }
             } else { None };
-            if give.is_none() && self.k.state_y.path.as_deref() == Some("seller") { None } else { Some((self.k.state.clone(), self.k.state_y.clone(), give)) }
+            if give.is_none() && seller { None } else { Some((self.k.state.clone(), self.k.state_y.clone(), give)) }
         };
         let w = Want { model: m.then(|| self.k.model.clone()), table: t.then(|| self.k.table.clone()), start, save: self.k.save.clone().filter(|_| self.k.own_save), own: self.own_wallets(), at: self.at(), age_h: self.k.age_h, model_age_h: self.k.model_age_h };
         if self.inline { let g = load(w); self.take(g, now); return; }
         let (tx, rx) = crossbeam_channel::bounded(1);
         match std::thread::Builder::new().name("sl2-load".into()).spawn(move || { arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE); let _ = tx.send(load(w)); }) { Ok(_) => self.job = Some(rx), Err(e) => self.say("loader", None, format!("no thread: {e}"), now) }
+    }
+    /// the control file asks for the file in force again after another one was refused (the switch script waits for this line)
+    fn again(&mut self, what: &'static str, now: u64) {
+        self.errs.remove(what);
+        let Some((name, sh)) = (match what { "model" => self.m.as_ref().map(|m| (m.0.name.clone(), m.0.sha256.clone())), _ => self.t.as_ref().map(|t| (t.0.name.clone(), t.0.sha256.clone())) }) else { return };
+        self.line(format!("  SL2 {what} {name} ({}..) is in force again: it never left, the one asked for after it was not taken", &sh[..8]));
+        self.rec(serde_json::json!({"ev": "sl2_file", "what": what, "ok": true, "again": true, "name": name, "sha256": sh}), now);
     }
     fn say(&mut self, what: &'static str, f: Option<&Fl>, e: String, now: u64) {
         if self.errs.get(what) == Some(&e) { return; }
@@ -248,6 +280,7 @@ impl Ker2 {
             }
         } }
         let pair = g.model.is_some() && g.table.is_some();
+        for (what, y) in [("model", g.model.is_some()), ("table", g.table.is_some())] { if y { self.not_taken.insert(what); } }
         let (mut nm, mut nt) = (None, None);
         if let Some((f, r)) = g.model { match r { Ok(m) => nm = Some((m, f)), Err(e) => self.say("model", Some(&f), e, now) } }
         if let Some((f, r)) = g.table { match r { Ok(t) => nt = Some((t, f)), Err(e) => self.say("table", Some(&f), e, now) } }
@@ -266,7 +299,7 @@ impl Ker2 {
             for (k, v) in more.as_object().unwrap() { j[k] = v.clone(); }
             self.rec(j, now);
             self.line(format!("  SL2 {what} {} -> {name} ({}..), in force from the end of slot {} on", old.as_ref().map_or("none".into(), |o| format!("{}..", &o[..8])), &sh[..8], self.closed + 1));
-            self.n.swaps += old.is_some() as u64; self.errs.remove(what);
+            self.n.swaps += old.is_some() as u64; self.errs.remove(what); self.not_taken.remove(what);
         }
         if nm.is_some() { self.m = nm; } if nt.is_some() { self.t = nt; }
         self.at_out = at;
@@ -332,12 +365,11 @@ impl Ker2 {
     }
 
     /// the clock: every slot that is over is scored, SELLER first (`ker`: it runs; only up to the slot it has closed)
-    pub fn tick(&mut self, now: u64, clock: u64, ker: Option<&Ker>) {
+    pub fn tick(&mut self, now: u64, clock: u64, ker: Option<&Side>) {
         let c = clock.min(u32::MAX as u64) as u32;
         if c > self.clock { self.clock = c; self.t_clock = now; }
-        let was = self.closed;
         if self.closed != 0 {
-            let top = ker.map_or(u32::MAX, |k| k.closed());
+            let top = ker.map_or(u32::MAX, |k| k.closed);
             while self.closed < top {
                 let t = self.closed + 1;
                 let first = |m: &BTreeMap<u32, u64>, g: u64| m.range(t + 1..).next().is_some_and(|x| now >= *x.1 + g * 1_000_000);
@@ -346,12 +378,14 @@ impl Ker2 {
                 self.close(t, now, ker);
             }
         }
-        self.files(now, ker, self.closed != was);
+        self.files(now, ker.is_some());
         if now > self.last_status + STATUS_EVERY { if self.last_status != 0 { self.status(now); } self.last_status = now; }
     }
-    fn close(&mut self, t: u32, now: u64, ker: Option<&Ker>) {
+    fn close(&mut self, t: u32, now: u64, ker: Option<&Side>) {
         #[cfg(test)]
         if self.panic_at == t { panic!("asked for by a test"); }
+        #[cfg(test)]
+        if self.nap.0 == t { std::thread::sleep(Duration::from_millis(self.nap.1)); }
         self.closed = t; self.n.closed += 1; self.t_closed[t as usize % 64] = (t, now_ns().max(now));
         if let Some(x) = self.t_seen.range(t + 1..).next().into_iter().chain(self.t_seen2.range(t + 1..).next()).map(|x| *x.1).min() { self.lag.add(now.saturating_sub(x) as f32 / 1e6); }
         // slot t + 1 began when our clock came to it, or when its first tx was seen if that was earlier
@@ -373,7 +407,7 @@ impl Ker2 {
         if let (Some(m), Some(tb)) = (self.m.as_ref(), self.eff.as_ref()) {
             let (slot, lead) = (t + 2, lead_kind(t as u64 + 2));
             self.own.clear();
-            if let Some(k) = ker { k.own_of(slot, &mut self.own); }
+            if let Some(v) = ker.and_then(|k| k.own.iter().find(|x| x.0 == slot)) { self.own.extend(v.1.iter().cloned()); }
             self.d.score_all(&s.two, &s.core, &self.named, &m.0, &self.at_out, tb, lead, &self.own);
             let v = self.d.offers(&s.two, &s.core, &self.named, &self.own, tb, &self.k.rules(), lead, late, slot, Some(&self.real));
             if self.sh.want.load(Ordering::Acquire) && !late && v.iter().any(|p| p.no.is_none()) {
@@ -535,70 +569,138 @@ impl Ker2 {
 }
 fn b64(x: &[f32; NF2]) -> String { let mut b = [0u8; NF2 * 4]; for (o, v) in b.chunks_exact_mut(4).zip(x) { o.copy_from_slice(&v.to_le_bytes()); } base64::engine::general_purpose::STANDARD_NO_PAD.encode(b) }
 
-/// the arm's half of the common thread: a panic in here ends this arm alone (SELLER goes on)
-pub struct Half { k: Option<Box<Ker2>> }
+/// what SELLER2's thread is told
+pub enum X2 { Tx(STx, u64), Try(TryTx, u64), Set(Box<Keys2>), Side(Option<Told>), /// SELLER's records (None: it has none yet)
+    Y(Option<Box<(Wallets, u32)>>), Finish(crossbeam_channel::Sender<serde_json::Value>) }
+/// the queue to SELLER2's thread
+pub const Q_TWO: usize = 65_536;
+type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+
+/// ON SELLER2'S OWN THREAD: a panic in here ends this arm alone
+struct Half { k: Option<Box<Ker2>>, /// None: SELLER's thread has not said yet whether SELLER runs: nothing is judged before
+    side: Option<Option<Side>> }
 impl Half {
-    pub fn new(k: Option<Box<Ker2>>) -> Half { Half { k } }
-    pub fn on(&self) -> bool { self.k.is_some() }
-    pub fn put(&mut self, k: Box<Ker2>) { self.off(); self.k = Some(k); }
-    /// the memory goes back on a thread of its own: SELLER does not wait for it
-    pub fn off(&mut self) { if let Some(k) = self.k.take() { let _ = std::thread::Builder::new().name("sl2-drop".into()).spawn(move || drop(k)); } }
-    pub fn with<R>(&mut self, f: impl FnOnce(&mut Ker2) -> R) -> Option<R> {
-        let k = self.k.as_mut()?;
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(k))) {
+    fn with<R>(&mut self, f: impl FnOnce(&mut Ker2, Option<&Side>) -> R) -> Option<R> {
+        let (k, side) = (self.k.as_mut()?, self.side.as_ref().and_then(|s| s.as_ref()));
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(k, side))) {
             Ok(r) => Some(r),
             Err(e) => {
                 let k = self.k.take().unwrap();
                 let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
                 k.sh.dead.store(true, Ordering::Release); k.sh.ready.store(false, Ordering::Release);
                 k.rec(serde_json::json!({"ev": "sl2_file", "ok": false, "what": "arm died", "err": why, "slot": k.closed}), now_ns());
-                k.line(format!("  SL2: its part of the thread DIED ({why}): SELLER2 is off for this run (SELLER goes on, nothing else is touched)"));
+                k.line(format!("  SL2: its thread DIED ({why}): SELLER2 is off for this run (SELLER goes on, nothing else is touched)"));
                 std::mem::forget(k);
                 None
             }
         }
     }
+    /// -> false: the thread ends
+    fn msg(&mut self, m: X2) -> bool {
+        match m {
+            X2::Tx(x, now) => { self.with(|z, _| z.tx(&x, now)); }
+            X2::Try(x, now) => { self.with(|z, _| z.try_(&x, now)); }
+            X2::Set(k) => { self.with(|z, _| z.set(*k)); }
+            X2::Side(None) => self.side = Some(None),
+            X2::Side(Some(t)) => self.side.get_or_insert_with(Default::default).get_or_insert_with(Side::default).hear(t),
+            X2::Y(y) => { self.with(|z, _| if z.s.is_none() { z.y = Some(y.map(|y| *y)); }); }
+            X2::Finish(r) => { let j = self.with(|z, _| z.finish()); let _ = r.send(j.unwrap_or_else(|| serde_json::json!({"err": "it died"}))); return false; }
+        }
+        self.k.is_some()
+    }
+}
+fn two_thread(k: Box<Ker2>, q: crossbeam_channel::Receiver<X2>, clock: Clock) {
+    arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE);
+    let mut h = Half { k: Some(k), side: None };
+    loop {
+        match q.recv_timeout(Duration::from_millis(2)) {
+            Ok(m) => if !h.msg(m) { return; },
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
+            Err(_) => return,
+        }
+        if h.side.is_none() { continue; }
+        let c = clock();
+        if h.with(|z, s| z.tick(now_ns(), c, s)).is_none() { return; }
+    }
+}
+/// THE WAY FROM SELLER'S THREAD TO SELLER2'S: SELLER's thread never waits for it. A full queue: the tx is lost for SELLER2 and counted (it forgets the coins: a hole);
+/// everything that is no tx and no try waits in `due` and is never lost
+struct Fwd { q: crossbeam_channel::Sender<X2>, due: std::collections::VecDeque<X2>, sh: Arc<Sh2>, /// what it was told last: None: nothing yet; Some(None): SELLER does not run
+    told: Option<Option<u32>> }
+impl Fwd {
+    fn start(k: Box<Ker2>, clock: Clock) -> Option<Fwd> {
+        let (q, rx) = crossbeam_channel::bounded(Q_TWO);
+        let (sh, out) = (k.sh.clone(), k.out.clone());
+        match std::thread::Builder::new().name("sl2-core".into()).spawn(move || two_thread(k, rx, clock)) {
+            Ok(_) => Some(Fwd { q, due: Default::default(), sh, told: None }),
+            Err(e) => { sh.dead.store(true, Ordering::Release); let _ = out.send(Out::Line(format!("  SL2: no thread ({e}): SELLER2 is off"))); None }
+        }
+    }
+    fn flush(&mut self) -> bool {
+        while let Some(m) = self.due.pop_front() { if let Err(crossbeam_channel::TrySendError::Full(m)) = self.q.try_send(m) { self.due.push_front(m); return false; } }
+        true
+    }
+    fn word(&mut self, m: X2) { self.due.push_back(m); self.flush(); }
+    fn feed(&mut self, m: X2) { if !self.flush() || matches!(self.q.try_send(m), Err(crossbeam_channel::TrySendError::Full(_))) { self.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } }
+    /// the run's end: everything still in the queue is worked off first
+    fn finish(mut self, r: crossbeam_channel::Sender<serde_json::Value>) {
+        for m in self.due.drain(..).chain([X2::Finish(r)]) { if let Err(e) = self.q.send_timeout(m, Duration::from_secs(1)) { if let X2::Finish(r) = e.into_inner() { let _ = r.send(serde_json::json!({"err": "it died"})); } } }
+    }
 }
 
-/// WHAT THE COMMON THREAD RUNS: SELLER first, SELLER2 behind it
-pub struct Pair { pub k: Option<Box<Ker>>, pub h: Half }
+/// WHAT SELLER'S THREAD RUNS: SELLER, and what SELLER2's thread needs is passed on to it (dip111: that thread is there only while SELLER2 is on)
+pub struct Pair { pub k: Option<Box<Ker>>, two: Option<Fwd>, clock: Clock }
 impl Pair {
+    pub fn new(clock: Clock) -> Pair { Pair { k: None, two: None, clock } }
     /// one message of the main loop -> false: the thread ends
     pub fn msg(&mut self, m: SIn) -> bool {
         match m {
-            SIn::Tx(x) => { if let Some(k) = self.k.as_mut() { k.tx_ref(&x, now_ns()); } self.h.with(|z| z.tx(&x, now_ns())); }
+            SIn::Tx(x) => { let now = now_ns(); if let Some(k) = self.k.as_mut() { k.tx_ref(&x, now); } if let Some(z) = self.two.as_mut() { z.feed(X2::Tx(x, now)); } }
             SIn::Set(x) => if let Some(k) = self.k.as_mut() { k.set(*x); },
-            SIn::Finish(r) => { let j = self.k.take().map(|mut k| k.finish()); let _ = r.send(j.unwrap_or_else(|| serde_json::json!({}))); return self.h.on(); }
+            SIn::Finish(r) => { let j = self.k.take().map(|mut k| k.finish()); let _ = r.send(j.unwrap_or_else(|| serde_json::json!({}))); return self.two.is_some(); }
             SIn::Stop => return false,
             SIn::On(k) => { self.off(); self.k = Some(k); }
             SIn::Off => self.off(),
-            SIn::On2(k) => self.h.put(k),
-            SIn::Set2(x) => { self.h.with(|z| z.set(*x)); }
-            SIn::Off2 => self.h.off(),
-            SIn::Finish2(r) => { let j = self.h.with(|z| z.finish()); let _ = r.send(j.unwrap_or_else(|| serde_json::json!({"err": "it died"}))); self.h.off(); return self.k.is_some(); }
+            // (the old one's thread ends when its queue goes, and gives its memory back itself)
+            SIn::On2(k) => self.two = Fwd::start(k, self.clock.clone()),
+            SIn::Set2(x) => if let Some(z) = self.two.as_mut() { z.word(X2::Set(x)); },
+            SIn::Off2 => self.two = None,
+            SIn::Finish2(r) => { match self.two.take() { Some(z) => z.finish(r), None => { let _ = r.send(serde_json::json!({"err": "it died"})); } } return self.k.is_some(); }
         }
         true
     }
     fn off(&mut self) { if let Some(k) = self.k.take() { let _ = std::thread::Builder::new().name("sl1-drop".into()).spawn(move || drop(k)); } }
-    pub fn try_(&mut self, x: TryTx) { if let Some(k) = self.k.as_mut() { k.try_ref(&x, now_ns()); } self.h.with(|z| z.try_(&x, now_ns())); }
-    pub fn tick(&mut self, clock: u64) {
-        if let Some(k) = self.k.as_mut() { k.give(self.h.on()); k.tick(now_ns(), clock); }
-        let k = self.k.as_deref();
-        self.h.with(|z| z.tick(now_ns(), clock, k));
+    pub fn try_(&mut self, x: TryTx) { let now = now_ns(); if let Some(k) = self.k.as_mut() { k.try_ref(&x, now); } if let Some(z) = self.two.as_mut() { z.feed(X2::Try(x, now)); } }
+    pub fn tick(&mut self) {
+        let Some(k) = self.k.as_mut() else {
+            if let Some(z) = self.two.as_mut() { if z.told != Some(None) { z.told = Some(None); z.word(X2::Side(None)); } z.flush(); }
+            return;
+        };
+        k.give(self.two.is_some()); k.tick(now_ns(), (self.clock)());
+        let Some(z) = self.two.as_mut() else { return };
+        let was = z.told.flatten();
+        if was != Some(k.closed()) || z.told.is_none() {
+            z.told = Some(Some(k.closed())); z.word(X2::Side(Some(told(k, was.unwrap_or(0)))));
+            // (SELLER's records are copied right behind a slot's work: some 50 ms in which this thread does nothing else, once, when SELLER2 starts from them)
+            if z.sh.want_y.swap(false, Ordering::AcqRel) { z.word(X2::Y(k.b.as_ref().map(|b| Box::new((b.y.w.clone(), k.closed()))))); }
+        }
+        z.flush();
     }
 }
-fn pair_thread(mut p: Pair, q: crossbeam_channel::Receiver<SIn>, tries: crossbeam_channel::Receiver<TryTx>, clock: Arc<Shared>) {
+fn pair_thread(first: SIn, q: crossbeam_channel::Receiver<SIn>, tries: crossbeam_channel::Receiver<TryTx>, clock: Arc<Shared>) {
     arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE);
+    let mut p = Pair::new(Arc::new(move || clock.cur_slot()));
+    p.msg(first);
     loop {
         crossbeam_channel::select! {
             recv(q) -> m => match m { Ok(m) => if !p.msg(m) { return; }, Err(_) => return },
             recv(tries) -> m => if let Ok(x) = m { p.try_(x) },
             default(Duration::from_millis(2)) => {}
         }
-        p.tick(clock.cur_slot());
+        p.tick();
     }
 }
-/// the common thread as the main loop holds it: there while either arm is on
+/// SELLER's thread as the main loop holds it: there while either arm is on
 #[derive(Default)]
 pub struct Slt { q: Option<crossbeam_channel::Sender<SIn>>, h: Option<std::thread::JoinHandle<()>>, due: std::collections::VecDeque<SIn> }
 impl Slt {
@@ -611,12 +713,12 @@ impl Slt {
     /// an arm goes on: onto the running thread, or onto a new one. -> its queue
     pub(super) fn on(&mut self, m: SIn, clock: &Arc<Shared>) -> std::result::Result<crossbeam_channel::Sender<SIn>, String> {
         if let (Some(q), false) = (self.q.clone(), self.ended()) { self.put(m); return Ok(q); }
-        let p = match m { SIn::On(k) => Pair { k: Some(k), h: Half::new(None) }, SIn::On2(k) => Pair { k: None, h: Half::new(Some(k)) }, _ => return Err("not a start".into()) };
+        if !matches!(m, SIn::On(_) | SIn::On2(_)) { return Err("not a start".into()); }
         let (tx, rx) = crossbeam_channel::bounded::<SIn>(super::ps100_sl1::Q_TAP);
         let (tries, clock) = (arbx::feeds::try_tap_rx(), clock.clone());
         // what an earlier start left in there is old
         while tries.try_recv().is_ok() {}
-        let h = std::thread::Builder::new().name("sl1-core".into()).spawn(move || pair_thread(p, rx, tries, clock)).map_err(|e| e.to_string())?;
+        let h = std::thread::Builder::new().name("sl1-core".into()).spawn(move || pair_thread(m, rx, tries, clock)).map_err(|e| e.to_string())?;
         self.h = Some(h); self.q = Some(tx.clone()); self.due.clear();
         arbx::feeds::try_tap_set(true);
         Ok(tx)
