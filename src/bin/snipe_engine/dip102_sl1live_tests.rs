@@ -81,7 +81,8 @@ fn shots(c: &Ctx, w: u64) -> Arc<Wn> { c.p.sh.f47.sl1.get(w).expect("the sender'
 #[test]
 fn dip102_the_others_values_are_unchanged() {
     assert_eq!((BN1, SR1, REC1, SL1), (0, 1, 2, 3));
-    assert_eq!((KINDS, NAMES, TAGS), (["bn1", "sr1", "rec1", "sl1"], ["BOUNCER", "SEER", "RECON", "SELLER"], [" [bn1]", " [sr1]", " [rec1]", " [sl1]"]));
+    // (dip111 put SELLER2 behind them)
+    assert_eq!((&KINDS[..4], &NAMES[..4], &TAGS[..4]), (&["bn1", "sr1", "rec1", "sl1"][..], &["BOUNCER", "SEER", "RECON", "SELLER"][..], &[" [bn1]", " [sr1]", " [rec1]", " [sl1]"][..]));
     let d = |cap: u64| XKeys { cap, limit: 0.12, size: 250_000_000, k: None, max_windows: 4, cooldown: 2, exit_slots: None, exit_ms: None, bd_run: false, rg_run: true, max_fills: 100, fee_cap: 300_000_000, loss_cap: 300_000_000, max_vsol: None, max_age: None };
     let x = x90::X90::default();
     assert_eq!((&x.arms[BN1].k, &x.arms[SR1].k, x.any), (&d(10), &d(3), false));
@@ -93,7 +94,7 @@ fn dip102_the_others_values_are_unchanged() {
     assert!(x.arms.iter().all(|a| a.mode == M3::Off && !a.held && a.budget.is_none()));
     // the send plan's arms: the state arms' order and which of them wait for a rival's "yes" are as before; SELLER needs none
     let a: Vec<(&str, bool)> = ps94_sp1::arms().iter().map(|a| (a.name, a.pass)).collect();
-    assert_eq!(a[2..], [("bn1", false), ("sr1", true), ("rec1", true), ("sl1", false)]);
+    assert_eq!(a[2..6], [("bn1", false), ("sr1", true), ("rec1", true), ("sl1", false)]);
 }
 
 #[test]
@@ -958,7 +959,7 @@ async fn dip102_the_last_look() {
         let (w, x) = sl_win(&mut t, id, slot);
         let s = shot(slot + 1, 0, 1);
         assert!(x.shots.put(s), "{what}");
-        let mut j = ps101_sl1live::Job { w, x, s: Shot { sent: 1, ..s } };
+        let mut j = ps101_sl1live::Job { w, x, s: Shot { sent: 1, ..s }, two: false };
         spoil(&j.x, &mut j.s);
         let ((out, orx), (atx, arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
         let (mut q, mut global) = (vec![j], send::TokenBucket::new(400.0, 100));
@@ -1017,7 +1018,7 @@ async fn dip103_a_try_leaves_on_a_lane() {
         assert!(x.shots.put(s));
         if ended { x.shots.close(); }
         let ((out, orx), (atx, arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
-        let (mut q, mut global) = (vec![Job { w: w.clone(), x, s }], send::TokenBucket::new(400.0, 100));
+        let (mut q, mut global) = (vec![Job { w: w.clone(), x, s, two: false }], send::TokenBucket::new(400.0, 100));
         send_pass(&sh, sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default());
         x90::del(id);
         let r = orx.try_iter().filter_map(POut::rec).find(|r| r["ev"] == "presend_attempt");

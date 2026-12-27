@@ -434,7 +434,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip98 SIZE BY FLAGS: the open windows' flags per slot, the sizes (ps98_fsz.rs; one load per due try without its keys)
     pub fs98: super::ps98_fsz::Fs98Sh,
     /// dip102 SELLER: its live window's coin-slots (ps101_sl1live.rs; empty while it has none: one relaxed load per window per pass)
-    pub sl1: super::ps101_sl1live::ShS }
+    pub sl1: super::ps101_sl1live::ShS,
+    /// dip111 SELLER2: its live window's coin-slots, as SELLER's; its keys the sender reads (ps112_sl2live.rs)
+    pub sl2: super::ps101_sl1live::ShS, pub sw2: super::ps112_sl2live::Sw2 }
 
 impl Sh47 {
     /// dip110 "blocklist_send_ra" (None: absent, RE-ARM follows "blocklist_send")

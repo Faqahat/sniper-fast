@@ -151,6 +151,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // --sl1-replay-caps-on: a second start in the same run (the caps file is there and goes on)
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f); }
         p.sl1.lv.caps_path = Some(f);
+        // dip111: SELLER2's beside it
+        let f2 = format!("{outp}.sl2caps");
+        if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f2); }
+        p.sl2.lv.caps_path = Some(f2);
         // dip107: GBX's caps file likewise, beside the replay's journal (a dry run with "gbx": "live" against an endpoint on this machine)
         let g = format!("{outp}.gbxcaps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
@@ -163,6 +167,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // the slot time a real start reads from the RPC
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);
+        p.sl2_ctl_check(true);
         Some(rt.block_on(sim::sender_dry(&p, key, cfg, lanes))?)
     } else { None };
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
@@ -250,7 +255,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if n_gbx > 0 { eprintln!("sl1 replay: {n_gbx} GBX copies were registered as tries (their bundles went to an endpoint on this machine)"); }
     }
     keep(&mut out, &mut sm)?;
-    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), m.fills.len(), j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); writeln!(out, "{j}")?; }
+    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), j["fills"], j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); if let Some(t) = j.get("sl2") { eprintln!("sl1 replay, SELLER2 dry: {t}"); } writeln!(out, "{j}")?; }
     let z = us.len().max(1);
     us.sort_by(|a, b| a.total_cmp(b)); cpu.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);

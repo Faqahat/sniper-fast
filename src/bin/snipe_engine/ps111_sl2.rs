@@ -40,7 +40,6 @@ use arbx::seller::two::{self, model::Model2, pick::{No, Table}, Two, Wts, NF2};
 use arbx::seller::{self as sl, Core, Named, Wallets};
 use arbx::seller_both::Real;
 use arbx::seller_pre;
-use base64::Engine as _;
 use std::collections::BTreeMap;
 
 const CTL_EVERY: Duration = Duration::from_secs(10);
@@ -641,13 +640,14 @@ impl Slt {
 pub struct Sl2 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>, pub used: bool, pub mode: M3, pub k: Keys2,
     /// the arm's queue: Some = it runs
-    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh2>, dead: bool, set_due: bool, /// what the load is counted with; when it was last looked at; the slot the armed windows were last looked at for
-    cap: Option<Cap>, cap_at: Option<Instant>, armed_at: u64, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
+    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh2>, pub(super) dead: bool, set_due: bool, /// what the load is counted with; when it was last looked at; the slot the armed windows were last looked at for
+    cap: Option<Cap>, cap_at: Option<Instant>, armed_at: u64, /// the sending part (ps112_sl2live.rs)
+    pub lv: super::ps112_sl2live::Lv2, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
     #[cfg(test)]
     pub parked: Option<(Box<Ker2>, crossbeam_channel::Receiver<SIn>)>,
 }
 impl Default for Sl2 {
-    fn default() -> Sl2 { Sl2 { ctl: None, used: false, mode: M3::Off, k: Keys2::default(), tap: None, sh: Arc::new(Sh2::default()), dead: false, set_due: false, cap: None, cap_at: None, armed_at: 0, ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
+    fn default() -> Sl2 { Sl2 { ctl: None, used: false, mode: M3::Off, k: Keys2::default(), tap: None, sh: Arc::new(Sh2::default()), dead: false, set_due: false, cap: None, cap_at: None, armed_at: 0, lv: Default::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
         #[cfg(test)]
         parked: None } }
 }
@@ -690,17 +690,34 @@ impl PsLive {
         let ch = self.sl2.k != c.k;
         self.sl2.k = c.k;
         if ch { self.sl2.cap_at = None; }
-        let want = match c.mode { Kv::Absent => M3::Off, Kv::Val(M3::Live) => { self.sl2_out(false, serde_json::json!({"key": K_MODE, "err": "no sending part in this build", "kept": "log", "path": path}), format!("  PRESEND LIVE LEDGER MODES dip111: \"{K_MODE}\" \"live\" REFUSED: log")); M3::Log } Kv::Val(m) => m, Kv::Bad => self.sl2.mode };
+        // "live" is the sending part's word
+        self.sl2.lv.unset = c.unset;
+        let (want, no) = self.sl2_lv_want(match c.mode { Kv::Absent => Some(M3::Off), Kv::Val(m) => Some(m), Kv::Bad => None });
+        // (said once for as long as the reason is the same)
+        if let Some(e) = no { self.sl2_no(&e, path); }
         self.sl2.mode = want;
         if want == M3::Off { self.sl2_thread_stop(); } else if self.sl2.tap.is_none() { self.sl2_thread_start(); } else if ch { self.sl2.set_due = true; self.sl2_set(); }
+        self.sl2_moved(was, path);
+    }
+    /// a "live" that does not run now, and why
+pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
+        // (nobody has to write anything: it goes live by itself)
+        let waits = e.starts_with("warming up") || e.starts_with("its files are not loaded");
+        let mut j = serde_json::json!({"key": K_MODE, "err": e, "kept": self.sl2.mode.s(), "path": path}); if waits { j["waits"] = true.into(); }
+        self.sl2_out(false, j, format!("  PRESEND LIVE LEDGER MODES dip111: \"{K_MODE}\" \"live\" {} ({e}): log", if waits { "WAITS and goes live by itself" } else { "REFUSED" }));
+    }
+    /// the mode and the keys are what they are now: to the sending part, and one line old -> new for every one that changed
+    fn sl2_moved(&mut self, was: serde_json::Value, path: &str) {
+        // (one branch until it is live once)
+        if self.sl2.lv.run || self.sl2.mode == M3::Live { self.sl2_lv_sync(); }
+        self.sl2_lv_say();
         let now_s = self.sl2_state();
-        if now_s != was {
-            self.sl2.ctl_changes += 1;
-            let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
-            for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
-            let m = match self.sl2.mode { M3::Off => "SELLER2 OFF: nothing".to_string(), _ => format!("SELLER2 LOG: scores the three largest holders of every young coin for slot s at the end of s-2, SELLER's own picks {}, one position; size at most {} SOL | paper only, nothing is sent", match self.sl2.k.own { OwnM::Off => "left out", _ => "first" }, self.sl2.k.size_max) };
-            self.sl2_out(true, serde_json::json!({"dip111": ch, "was": {"dip111": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip111: {} ({path}) | {m}", txt.join(", ")));
-        }
+        if now_s == was { return; }
+        self.sl2.ctl_changes += 1;
+        let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
+        for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
+        let m = match self.sl2.mode { M3::Off => "SELLER2 OFF: nothing".to_string(), M3::Live => self.sl2_lv_meaning(), _ => format!("SELLER2 LOG: scores the three largest holders of every young coin for slot s at the end of s-2, SELLER's own picks {}, one position; size at most {} SOL | paper only, nothing is sent", match self.sl2.k.own { OwnM::Off => "left out", _ => "first" }, self.sl2.k.size_max) };
+        self.sl2_out(true, serde_json::json!({"dip111": ch, "was": {"dip111": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip111: {} ({path}) | {m}", txt.join(", ")));
     }
     /// the new keys to the thread; a full queue: again at the next tick
     fn sl2_set(&mut self) {
@@ -756,7 +773,7 @@ impl PsLive {
     }
     /// a try of any other arm went out for `slot` (drain_atts)
     #[inline]
-    pub(super) fn sl2_other_try(&self, slot: u64) { if self.sl2.tap.is_some() { self.sl2.sh.others.add(slot, 1); } }
+    pub(super) fn sl2_other_try(&self, w: u64, slot: u64) { if self.sl2.tap.is_some() && self.sh.f47.sl2.get(w).is_none() { self.sl2.sh.others.add(slot, 1); } }
     pub(super) fn sl2_tick(&mut self) {
         self.sl2_ctl_check(false);
         self.sl2_set();
@@ -768,7 +785,12 @@ impl PsLive {
             self.sl2_thread_stop();
             self.rec(serde_json::json!({"ev": "sl2_file", "ok": false, "what": "thread died", "whole": whole, "t": now_ns()}));
             self.line("  SL2: its thread DIED: the SELLER2 arm is off for this run (nothing else is touched)".into());
+            // (a coin it holds is sold by its rules all the same: they run on the main loop)
+            if self.sl2.mode == M3::Live { let was = self.sl2_state(); self.sl2.mode = M3::Log; self.sl2.lv.held = true; self.sl2_moved(was, "its thread died"); }
         }
+        // a "live" that waited for the files or for the coins of the last 300 slots
+        if self.sl2.lv.asked && self.sl2.mode == M3::Log { let was = self.sl2_state(); let path = self.sl2.ctl.as_ref().map_or(String::new(), |c| c.0.clone()); if self.sl2_lv_again(&path) { self.sl2_moved(was, &path); } }
+        if self.sl2.lv.run { self.sl2_lv_tick(); }
     }
     pub(super) fn sl2_fs(&self) -> Option<serde_json::Value> { self.sl2.used.then(|| self.sl2_state()) }
     /// run_end: the arm's numbers; None: "sl2" never on
@@ -781,10 +803,10 @@ impl PsLive {
             Some(_) => { let last = self.sl1.tap.is_none(); if last { arbx::feeds::try_tap_set(false); } self.slt.finish(SIn::Finish2(tx), rx, last) }
             None => serde_json::json!({}),
         };
-        j["mode"] = self.sl2.mode.s().into(); j["dead"] = self.sl2.dead.into(); j["ctl_changes"] = self.sl2.ctl_changes.into(); j["ctl_errors"] = self.sl2.ctl_errors.into(); j["keys"] = self.sl2_state();
+        j["mode"] = self.sl2.mode.s().into(); j["dead"] = self.sl2.dead.into(); j["ctl_changes"] = self.sl2.ctl_changes.into(); j["ctl_errors"] = self.sl2.ctl_errors.into(); if self.sl2.lv.run { j["live"] = self.sl2_lv_json(); } j["keys"] = self.sl2_state();
         Some(j)
     }
 }
 #[cfg(test)]
 #[path = "dip111_sl2_tests.rs"]
-mod dip111_sl2_tests;
+pub(super) mod dip111_sl2_tests;

@@ -1,5 +1,5 @@
 // dip111 SELLER2 (sl2): the offline tool. The engine's own second score (src/seller2*.rs) over the study's tapes. Reads files, sends nothing, no RPC.
-//   pack EDGES.f32 RUN.mod INPUTS.txt OUTS(comma) OUT.sl2m [NAME] [FIRST_TAPE LAST_TAPE]        the study's fit -> one model file
+//   pack EDGES.f32 RUN.mod INPUTS.txt OUTS(comma) OUT.sl2m [NAME] [FIRST_TAPE LAST_TAPE [LAST_SLOT]]        the study's fit -> one model file
 //   run RUNS.txt [--from RUN] [--to RUN] [--check-from RUN] [--in PREFIX | --wallets WS.bin] [--out PREFIX] [--mods DIR --edges F --inputs F --outs LIST]
 //        [--ux DIR] [--f DIR] [--gold FILE] [--dump DIR] [--full RUN,RUN] [--each-row] [--records WS.bin] [--live [--tries DIR]] [--late SHARE] [--start SLOT] [--time --model FILE --p NAME --money NAME]
 //        the tapes in order. From --check-from on every row is compared: --ux the study's raw inputs of its thinned rows (UM_ / UX_), --f its complete rows'
@@ -41,7 +41,9 @@ fn lines(p: &str) -> anyhow::Result<Vec<String>> { Ok(std::fs::read_to_string(p)
 fn pack(a: &[String]) -> anyhow::Result<()> {
     let names = lines(&a[2])?;
     let outs: Vec<String> = a[3].split(',').map(String::from).collect();
-    let more = serde_json::json!({"name": a.get(5), "train": a.get(6..8)});
+    let mut more = serde_json::json!({"name": a.get(5), "train": a.get(6..8)});
+    // the last slot it was trained on: "sl2_model_age_h" counts from it
+    if let Some(x) = a.get(8) { more["slot"] = x.parse::<u32>()?.into(); }
     let b = two::model::pack(&std::fs::read(&a[0])?, &std::fs::read(&a[1])?, &names, &outs, more).map_err(e)?;
     let m = Model2::from_bytes(&b, None, &two::input_names2()).map_err(e)?;
     let t: Vec<_> = two::input_names2().into_iter().enumerate().filter(|(i, _)| ((two::FIRST_TRY..two::FIRST_TRY + two::NT).contains(i) || *i == NF2 - 1) && m.uses(*i)).map(|x| x.1).collect();

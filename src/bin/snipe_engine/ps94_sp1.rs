@@ -295,7 +295,13 @@ impl Snd94 {
         let (p, on) = match st.ab.of(w.id) { (1, _) if st.plans[1].is_none() => (0, false), x => x };
         let mut d = Dec { arm, lt, p: p as u8, pa: 255, cell: 255, would: false, on: false, why: "" };
         let Some((plan, _)) = st.plans[p].as_ref() else { return None };
-        let pa = self.pa[p].get(arm as usize).copied().unwrap_or(255);
+        let mut pa = self.pa[p].get(arm as usize).copied().unwrap_or(255);
+        // dip111 SELLER2: the plan's cell "sl2" for this kind of leader, else "sl1", else today's ("sl2_plan_cell": auto; "sl1": never its own; "off": today's)
+        if arm as usize == 2 + x90::SL2 {
+            let has = |i: u8| i != 255 && plan.arms[i as usize].1.cell(lt as usize).is_some();
+            let one = self.pa[p].get(2 + x90::SL1).copied().unwrap_or(255);
+            pa = match sh.f47.sw2.cell.load(Ordering::Relaxed) { 2 => 255, 0 if has(pa) => pa, _ if has(one) => one, 0 => pa, _ => 255 };
+        }
         d.why = if pa == 255 { "no_arm" } else if self.lt.is_none() { "no_leader" } else if w.fab.is_some() { "fee_ab" } else {
             let a = &plan.arms[pa as usize].1;
             match a.cell(lt as usize) {

@@ -384,7 +384,7 @@ fn dip111_sl2_load_and_room() {
     p.sl2_apply(parse(r#"{"sl2": "log", "sl2_k": 13, "sl2_max_tries": 10, "sl2_fee_cap": 2.5}"#), "t"); p.sl2_tick();
     let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert_eq!((c.k, c.lanes, c.rate, c.lane_rate, c.give_way, c.fee_cap), ([10; 4], [1; 4], 20.0, 10.0, true, 2.5));
     p.sl2_apply(ctl_parse(br#"{"sl2": "log", "sl2_fee_cap": "off"}"#, &p.sl2.k.clone(), S), "t"); p.sl2_tick(); let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert!(c.fee_cap.is_infinite() && c.k == [8; 4]);
-    p.sl2_other_try(77); p.sl2_other_try(77); assert_eq!((p.sl2.sh.others.get(77), p.sl2.sh.others.get(77 + 64)), (2, 0));
+    p.sl2_other_try(5, 77); p.sl2_other_try(6, 77); assert_eq!((p.sl2.sh.others.get(77), p.sl2.sh.others.get(77 + 64)), (2, 0));
 }
 
 /// SELLER's own picks stand first: taken from the SELLER on the same thread for the slot they are for; "off" leaves them out; without a SELLER there are none

@@ -107,7 +107,7 @@ fn arm_s(a: u8) -> &'static str { arm_name(a) }
 fn dip104_plantest_reader() {
     let lanes = lanes148();
     assert_eq!(lanes, ["astralane-ps", "flashblock-ps", "speedlanding-ps"]);
-    assert_eq!(arms().iter().map(|a| (a.name, a.pass)).collect::<Vec<_>>(), vec![("t2", true), ("ra", true), ("bn1", false), ("sr1", true), ("rec1", true), ("sl1", false)], "the arms dip103 knows");
+    assert_eq!(arms().iter().map(|a| (a.name, a.pass)).collect::<Vec<_>>(), vec![("t2", true), ("ra", true), ("bn1", false), ("sr1", true), ("rec1", true), ("sl1", false), ("sl2", false)], "the arms dip103 knows, and SELLER2 (dip111) behind them");
     for (f, sha, name) in FILES {
         let b = bytes_of(f);
         assert_eq!(sp::sha256_hex(&b), sha, "{f}: the copy in testdata is the plan's file");
