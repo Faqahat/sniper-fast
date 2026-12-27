@@ -2,7 +2,8 @@
 // dip111 SELLER2 (sl2): THE SECOND SCORE'S MODEL FILE, the pure part. The study's daily fit (LightGBM trees on 8-bit bins, exported by its own expf.py
 // as <run>.mod, with the stored bin edges edges.f32) packed into ONE flat file, SL2M, by `sl2_replay pack`: what a refit or a better model of the same
 // 156 inputs changes is this file only. How many outputs, trees and nodes there are is read from it; which output is the chance and which the money is
-// named in the TABLE file (src/seller2_pick.rs). The engine refuses another sha256 than the control file's, other inputs or another order.
+// named in the TABLE file (src/seller2_pick.rs). The engine refuses another sha256 than the control file's, an input it does not know or another order. A model may
+// use FEWER inputs than the engine makes (one taught without the 13 of others' tries): its head names only those, in the engine's order.
 //   b"SL2M\x01\0\0\0", u32 length of the JSON head, the head {name, names[156], edges, models [{name, kind, base, trees, nodes}], train, source}, the edges
 //   (inputs x edges f32), then per model, trees x nodes each: feature i16, left i16, right i16, cut u8, value f32. Little endian. base = the f32's bits.
 // THE WALK is the study's (yxf.cpp `Mod::ev`): bin = how many edges lie under the value (no number: 255); feature < 0 = a leaf; bin <= cut goes left; the sum in f32,
@@ -35,7 +36,8 @@ impl Out {
     }
 }
 #[derive(Clone, Debug)]
-pub struct Model2 { pub name: String, pub sha256: String, pub head: serde_json::Value, pub inputs: usize, pub edges: usize, e: Vec<f32>, pub outs: Vec<Out> }
+pub struct Model2 { pub name: String, pub sha256: String, pub head: serde_json::Value, /// where in the engine's row each of the file's inputs stands
+    pub at: Vec<usize>, pub edges: usize, e: Vec<f32>, pub outs: Vec<Out> }
 
 pub fn sha_hex(b: &[u8]) -> String { sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 fn f32s(b: &[u8]) -> Vec<f32> { b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() }
@@ -83,7 +85,7 @@ pub fn pack(edges: &[u8], md: &[u8], names: &[String], outs: &[String], more: se
 }
 
 impl Model2 {
-    /// the file's bytes; `want`: the sha256 it must have (None: tools only); `inputs`: the names and the order its reader fills in
+    /// the file's bytes; `want`: the sha256 it must have (None: tools only); `inputs`: the names and the order its reader fills in (the file may leave some out)
     pub fn from_bytes(b: &[u8], want: Option<&str>, inputs: &[&str]) -> Result<Model2, String> {
         let sha = sha_hex(b);
         if let Some(w) = want { if !w.eq_ignore_ascii_case(&sha) { return Err(format!("sha256 {sha}, wanted {w}")); } }
@@ -93,8 +95,13 @@ impl Model2 {
         let hl = u32::from_le_bytes(take(4)?.try_into().unwrap()) as usize;
         let h: serde_json::Value = serde_json::from_slice(take(hl)?).map_err(|e| format!("head: {e}"))?;
         let names: Vec<&str> = h["names"].as_array().ok_or("no names")?.iter().map(|x| x.as_str().unwrap_or("?")).collect();
-        if names.len() != inputs.len() { return Err(format!("{} inputs, wanted {}", names.len(), inputs.len())); }
-        for (i, (a, b)) in names.iter().zip(inputs).enumerate() { if a != b { return Err(format!("input {i} is \"{a}\", wanted \"{b}\"")); } }
+        if names.is_empty() { return Err("no names".into()); }
+        let mut at: Vec<usize> = Vec::with_capacity(names.len());
+        for (i, a) in names.iter().enumerate() {
+            let k = inputs.iter().position(|b| a == b).ok_or(format!("input {i} \"{a}\" is none of this engine's {}", inputs.len()))?;
+            if at.last().is_some_and(|l| *l >= k) { return Err(format!("input {i} \"{a}\" stands in another order than the engine's")); }
+            at.push(k);
+        }
         let nf = names.len();
         let ne = h["edges"].as_u64().filter(|n| (1..=254).contains(n)).ok_or("the edges' number")? as usize;
         let e = f32s(take(nf * ne * 4)?);
@@ -111,15 +118,18 @@ impl Model2 {
             outs.push(arrays(take(sizes(name, t, k)?)?, name, lg, base, t, k, nf)?);
         }
         if o != b.len() { return Err("bytes left over".into()); }
-        Ok(Model2 { name: h["name"].as_str().unwrap_or("?").into(), sha256: sha, inputs: nf, edges: ne, e, outs, head: h })
+        Ok(Model2 { name: h["name"].as_str().unwrap_or("?").into(), sha256: sha, at, edges: ne, e, outs, head: h })
     }
     pub fn load(path: &str, want: Option<&str>, inputs: &[&str]) -> Result<Model2, String> { Model2::from_bytes(&std::fs::read(path).map_err(|e| format!("{path}: {e}"))?, want, inputs).map_err(|e| format!("{path}: {e}")) }
+    /// does it read this input of the engine's row at all?
+    pub fn uses(&self, i: usize) -> bool { self.at.contains(&i) }
     /// an output's number by its name
     pub fn out(&self, name: &str) -> Option<usize> { self.outs.iter().position(|o| o.name == name) }
     #[inline]
     pub fn bin(&self, i: usize, x: f32) -> u8 { if !x.is_finite() { return 255; } self.e[i * self.edges..(i + 1) * self.edges].partition_point(|e| *e < x) as u8 }
+    /// the engine's row -> the file's bins (as many as the file has inputs)
     #[inline]
-    pub fn bins(&self, x: &[f32], o: &mut [u8]) { for (i, (x, o)) in x.iter().zip(o.iter_mut()).enumerate() { *o = self.bin(i, *x); } }
+    pub fn bins(&self, x: &[f32], o: &mut [u8]) { for (i, (k, o)) in self.at.iter().zip(o.iter_mut()).enumerate() { *o = self.bin(i, x[*k]); } }
     pub fn trees(&self) -> usize { self.outs.iter().map(|o| o.trees).sum() }
     pub fn bytes(&self) -> usize { self.e.len() * 4 + self.outs.iter().map(|o| o.n.len() * std::mem::size_of::<Node>()).sum::<usize>() }
 }
@@ -155,14 +165,23 @@ mod tests {
         assert_eq!(m.outs[0].eval(&[2, 0]), 1.0 / (1.0 + 3.0f32.exp()));
         assert_eq!(m.outs[1].eval(&[0, 255]), 9.5);
     }
+    /// a model of fewer inputs than the engine's row: each is read where the engine has it
+    #[test]
+    fn sl2_model_with_fewer_inputs() {
+        let m = Model2::from_bytes(&file(), None, &["x", "a", "y", "b", "z"]).unwrap();
+        assert_eq!((m.at.clone(), m.uses(0), m.uses(3)), (vec![1, 3], false, true));
+        let mut b = [0u8; 2];
+        m.bins(&[9.0, 1.5, 9.0, 0.0, 9.0], &mut b); assert_eq!(b, [1, 1]);
+        assert_eq!(m.outs[1].eval(&b), 0.75);
+    }
     #[test]
     fn sl2_model_refuses() {
         let b = file();
         let no = |b: &[u8], w: Option<&str>, n: &[&str]| Model2::from_bytes(b, w, n).unwrap_err();
         assert!(Model2::from_bytes(&b, Some(&sha_hex(&b).to_uppercase()), &["a", "b"]).is_ok());
         assert!(no(&b, Some("00"), &["a", "b"]).contains("wanted 00"));
-        assert!(no(&b, None, &["b", "a"]).contains("input 0 is \"a\", wanted \"b\""));
-        assert!(no(&b, None, &["a"]).contains("2 inputs, wanted 1"));
+        assert!(no(&b, None, &["b", "a"]).contains("input 1 \"b\" stands in another order"));
+        assert!(no(&b, None, &["a"]).contains("input 1 \"b\" is none of this engine's 1"));
         assert!(no(&b[..b.len() - 1], None, &["a", "b"]).contains("too early"));
         let mut c = b.clone(); c.push(0); assert!(no(&c, None, &["a", "b"]).contains("left over"));
         assert!(no(b"SL1M\x01\0\0\0", None, &["a"]).contains("not an SL2M"));

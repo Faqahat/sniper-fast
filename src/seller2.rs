@@ -26,6 +26,8 @@ pub mod pre;
 /// the inputs of the coin that come from others' tries; the whole row: YOUNG's 118 of the coin, these 12, YOUNG's 25 of the holder, his try record
 pub const NT: usize = 12;
 pub const NF2: usize = NF + NT + 1;
+/// where the coin's 12 stand in the row
+pub const FIRST_TRY: usize = NC;
 const HL: f64 = 2.0 * 86400.0 / 0.2165;
 const RS: usize = 16;
 

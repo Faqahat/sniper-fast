@@ -6,7 +6,7 @@
 //        chance and values (F_<run>.bin; the models from --mods), --gold the hand-over's golden rows (inputs, bins, outputs). --dump: every row with a chance.
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
-//   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
+//   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
 //   picks TABLE.json CANDS.bin OUT.bin          the ranking of every slot (CANDS: rows of `picks_in`)
 use arbx::seller::two::{self, model::Model2, pick, Two, Wt, Wts, NF2};
 use arbx::seller::{self as sl, Core, Named};
@@ -38,8 +38,10 @@ fn pack(a: &[String]) -> anyhow::Result<()> {
     let more = serde_json::json!({"name": a.get(5), "train": a.get(6..8)});
     let b = two::model::pack(&std::fs::read(&a[0])?, &std::fs::read(&a[1])?, &names, &outs, more).map_err(e)?;
     let m = Model2::from_bytes(&b, None, &two::input_names2()).map_err(e)?;
+    let t: Vec<_> = two::input_names2().into_iter().enumerate().filter(|(i, _)| ((two::FIRST_TRY..two::FIRST_TRY + two::NT).contains(i) || *i == NF2 - 1) && m.uses(*i)).map(|x| x.1).collect();
+    println!("inputs of others' tries it may read: {}", if t.is_empty() { "none".into() } else { t.join(" ") });
     std::fs::write(&a[4], &b)?;
-    println!("{} sha256 {} | {} inputs, {} edges each | {}", a[4], m.sha256, m.inputs, m.edges, m.outs.iter().map(|o| format!("{} {} trees x {} nodes", o.name, o.trees, o.nodes)).collect::<Vec<_>>().join(", "));
+    println!("{} sha256 {} | {} inputs, {} edges each | {}", a[4], m.sha256, m.at.len(), m.edges, m.outs.iter().map(|o| format!("{} {} trees x {} nodes", o.name, o.trees, o.nodes)).collect::<Vec<_>>().join(", "));
     Ok(())
 }
 
@@ -201,6 +203,7 @@ fn run(a: &[String]) -> anyhow::Result<()> {
         println!("{} slots {} ({} trades, {} tries) coin-slots {} holder rows {} | triers {} | loaded in {load_s:.1} s, run {:.1} s{}", r.run, us.len(), t.rows.len(), t2.n.tries - n0.tries, c.n.coin_slots - k0.coin_slots, nrow, t2.w.len(), t0.elapsed().as_secs_f64(), if live { format!(" | LIVE rules: dropped off the curve {}", c.n.nonstd - k0.nonstd) } else { String::new() });
         let d = |x: u64, y: u64| x - y;
         println!("  tries: our own {} , on a coin that is not followed {} , too late {} , late {} ; rows {} , records written {} , of them behind a fall of 8 % {} ; rows with values {nval}", d(t2.n.ours, n0.ours), d(t2.n.no_coin, n0.no_coin), d(t2.n.too_late, n0.too_late), d(t2.n.late, n0.late), d(t2.n.rows, n0.rows), d(t2.n.written, n0.written), d(t2.n.falls, n0.falls));
+        println!("  coins that leave the standard curve {} ; trades of coins already on it that leave it {}", t.bad_coins, t.late_bad);
         if time { println!("  microseconds a slot: YOUNG's core {} | the tries {} | rows, bins, trees {} | tries' records {} MB, core's wallets {} MB", pct(&mut us), pct(&mut us1), pct(&mut us2), t2.w.bytes() >> 20, c.w.bytes() >> 20); }
         if ui.is_some() { cu.say("thinned rows, raw inputs (UX)"); }
         if fi.is_some() { cf.say("complete rows, outputs (F)"); }
@@ -242,11 +245,25 @@ fn rule(a: &[String]) -> anyhow::Result<()> {
     }
     // the coins the study keeps: their first signs are its table's own; what else the tap hands over is counted apart
     let g = tries(&a[2])?;
-    let kept: FxHashSet<u64> = { let t = seller_tape::load(&seller_tape::RunLine { run: "x".into(), prefix: a[0].clone(), lau: String::new(), next: 0 }, true)?; t.rows.iter().map(|r| sl::id8(&r.mint)).collect() };
+    let need = has(a, "--need-pump");
+    // (and the slot in which each one's curve was full: from then on it is not followed)
+    let mut full: FxHashMap<u64, u32> = FxHashMap::default();
+    let kept: FxHashSet<u64> = { let t = seller_tape::load(&seller_tape::RunLine { run: "x".into(), prefix: a[0].clone(), lau: String::new(), next: 0 }, true)?; for r in t.rows.iter().filter(|r| r.vsol as f64 >= sl::V_HI) { full.entry(sl::id8(&r.mint)).or_insert(r.slot); } t.rows.iter().map(|r| sl::id8(&r.mint)).collect() };
     println!("coins born {} ({} by a failed launch), coins the study keeps by their curve {}, its table {} rows", born.len(), failed.len(), kept.len(), g.len());
     let mut m: FxHashMap<(u32, u64, u64), u32> = FxHashMap::default();
     // --by-slot FILE: tries by the rule that count for 1 or 2 coins / name 3 or more, per slot (to hold against a live run's own counters)
-    let mut by: std::collections::BTreeMap<u32, [u32; 2]> = Default::default();
+    let mut by: std::collections::BTreeMap<u32, [u32; 3]> = Default::default();
+    // which of them a stream of the pump program's txs may not show: the program is not among the ones the tx calls (it can still be named by an account key: the
+    // collector keeps no keys). [the study keeps the coin][the coin is at most 300 slots old][pump is called]: tries
+    let mut what = [[[0u64; 2]; 2]; 2];
+    let mut who: FxHashMap<String, [u64; 2]> = FxHashMap::default();
+    // --by-prog FILE: tries for 1 or 2 coins per slot and set of called programs (all / on followed coins: kept, up to 300 slots old, the curve not full); FILE.names: the sets
+    let (mut sets, mut per): (FxHashMap<String, u32>, FxHashMap<(u32, u32), [u32; 2]>) = Default::default();
+    let by_prog = arg(a, "--by-prog");
+    // --drop-sets FILE: tries of these sets of programs stay out of --out (what the live streams do not show)
+    let drop: FxHashSet<String> = arg(a, "--drop-sets").map(std::fs::read_to_string).transpose()?.map(|x| x.lines().map(String::from).collect()).unwrap_or_default();
+    let mut dropped = 0u64;
+    // --need-pump: only tries that call the pump program go into --out
     let (mut n, mut ok_named, mut tr, mut none, mut many, mut early) = (0u64, 0u64, 0u64, 0u64, 0u64, 0u64);
     let (mut lo, mut hi) = (u32::MAX, 0u32);
     let mut buf = Vec::new();
@@ -274,10 +291,26 @@ fn rule(a: &[String]) -> anyhow::Result<()> {
         tr += 1;
         let Some((c, k)) = two::coins_of(&x.keys, |k| born.get(&k).is_some_and(|s| *s <= slot)) else { many += 1; by.entry(slot).or_default()[1] += 1; continue };
         if k == 0 { none += 1; if x.keys.iter().any(|k| born.contains_key(k)) { early += 1; } }
-        if k > 0 { by.entry(slot).or_default()[0] += 1; }
+        let pump = nl(&buf[pr..ix], b"6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P").is_some();
+        if k > 0 { let q = by.entry(slot).or_default(); q[0] += 1; q[2] += pump as u32; }
+        let mut in_scope = false;
+        for c in &c[..k] { let y = slot - born[c] <= 300; let z = kept.contains(c); in_scope |= y && z && full.get(c).is_none_or(|f| slot <= *f); what[z as usize][y as usize][pump as usize] += 1; }
+        let mut set = String::new();
+        if in_scope || by_prog.is_some() || !drop.is_empty() {
+            let q = String::from_utf8_lossy(&buf[pr + 9..ix]).split('"').filter(|x| x.len() > 30 && !x.starts_with("ComputeBudget") && !x.starts_with("111111111") && !x.starts_with("Token") && !x.starts_with("ATokenG")).map(|x| x[..6].to_string()).collect::<Vec<_>>().join("+");
+            if by_prog.is_some() && k > 0 { let n = sets.len() as u32; let z = *sets.entry(q.clone()).or_insert(n); let r = per.entry((slot, z)).or_default(); r[0] += 1; r[1] += in_scope as u32; }
+            if in_scope { who.entry(q.clone()).or_default()[pump as usize] += 1; }
+            set = q;
+        }
+        if need && !pump { continue; }
+        if !drop.is_empty() && drop.contains(&set) { dropped += 1; continue; }
         for c in &c[..k] { *m.entry((slot, *c, x.payer)).or_default() += 1; }
     }
     println!("lines {n} (slots {lo} to {hi}), successes with a named instruction {ok_named}, tries by the tap's rule {tr}: no coin born yet {none} ({early} name one that is born later), three coins or more {many}");
+    if !drop.is_empty() { println!("  left out by their programs ({} sets): {dropped} tries", drop.len()); }
+    for (z, n) in ["coins the study leaves out", "coins the study keeps"].iter().enumerate() { for (y, a) in ["older than 300 slots", "at most 300 slots old"].iter().enumerate() { let q = what[z][y]; println!("  {n}, {a}: {} tries, {} of them do not call the pump program", q[0] + q[1], q[0]); } }
+    let mut v: Vec<_> = who.into_iter().collect(); v.sort_by_key(|x| std::cmp::Reverse(x.1[0] + x.1[1]));
+    println!("  programs of the tries on followed coins (kept, up to 300 slots old, the curve not full; all / without pump): {}", v.iter().take(25).map(|(k, n)| format!("{} {}/{}", if k.is_empty() { "none" } else { k }, n[0] + n[1], n[0])).collect::<Vec<_>>().join(", "));
     let mut w: FxHashMap<(u32, u64, u64), u32> = FxHashMap::default();
     // (whole slots only: the first and last of the piece read may be cut)
     for x in g.iter().filter(|x| x.0 > lo && x.0 < hi) { *w.entry((x.0, x.2, x.3)).or_default() += x.1; }
@@ -290,7 +323,13 @@ fn rule(a: &[String]) -> anyhow::Result<()> {
     }
     println!("study's rows in these slots {} : same number {eq} , other number {other} , not in the tap's {miss} | the tap's rows on the study's coins that the study has not {extra} ({out_kept} on coins its table never names) | on coins the study leaves out as a whole (Mayhem, off the curve): {out_n} rows, {} coins", w.len(), xc.len());
     for x in ex { println!("   {x}"); }
-    if let Some(p) = arg(a, "--by-slot") { let mut f = std::io::BufWriter::new(std::fs::File::create(p)?); for (s, [x, y]) in &by { for v in [s, x, y] { f.write_all(&v.to_le_bytes())?; } } }
+    if let Some(p) = by_prog {
+        let mut v: Vec<_> = sets.into_iter().map(|(k, n)| (n, k)).collect(); v.sort();
+        std::fs::write(format!("{p}.names"), v.iter().map(|x| format!("{}\n", x.1)).collect::<String>())?;
+        let mut f = std::io::BufWriter::new(std::fs::File::create(p)?);
+        for ((s, z), [x, y]) in &per { for v in [s, z, x, y] { f.write_all(&v.to_le_bytes())?; } }
+    }
+    if let Some(p) = arg(a, "--by-slot") { let mut f = std::io::BufWriter::new(std::fs::File::create(p)?); for (s, [x, y, z]) in &by { for v in [s, x, y, z] { f.write_all(&v.to_le_bytes())?; } } }
     if let Some(p) = arg(a, "--out") {
         let mut v: Vec<_> = m.into_iter().map(|(k, n)| (k.0, k.1, k.2, n)).collect();
         v.sort_unstable();
