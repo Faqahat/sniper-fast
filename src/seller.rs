@@ -85,6 +85,7 @@ impl Ws {
 }
 const CH: usize = 1 << 15;
 /// wallet key -> a fixed number -> its record. Records sit in blocks (a grown table never copies them); the index table is made big enough at load
+#[derive(Clone)]
 pub struct Wallets { tab: Vec<u32>, mask: usize, keys: Vec<Vec<u64>>, w: Vec<Vec<Ws>>, n: usize, pub grown: u32 }
 impl Wallets {
     /// room for `n` wallets without growing the index

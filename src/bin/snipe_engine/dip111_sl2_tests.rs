@@ -1,0 +1,502 @@
+// =====================================================================================================================
+// dip111 engine tests: THE SELLER2 ARM "sl2", scoring and logging (ps111_sl2.rs; its pure core's own tests: src/seller2*.rs; the tapes: src/bin/sl2_replay.rs)
+//  * the keys, the defaults, refusals, misspelled keys, a half-written file
+//  * the files: sha256, age, other inputs: refused aloud, the old one stays; a swap between two slots; a model and a table as a pair
+//  * the kernel without a thread: the slot clock, SELLER always first, late tries, holes, warming up, the records and what stands in them, the saved records
+//  * THE GOLDEN: absent / off = the engine without the key; log = the same once its own records are cut, with SELLER off and with SELLER on log
+//  * the common thread: every order of switching the two arms; a panic in SELLER2 ends SELLER2 alone
+// =====================================================================================================================
+use super::super::dip26_tests::golden_pass;
+use super::super::dip65_tests::{ctl_file, cut_key, norm_wall, ra_digest, ra_flags, CTL_R124ISH};
+use super::*;
+use arbx::dip::TradeEvent;
+use arbx::feeds::ExecInfo;
+use arbx::seller::two::model::{pack, sha_hex};
+use arbx::seller::T1;
+use arbx::seller_both::{self as sb, Both};
+
+type POut = pslive::Out;
+pub const USER: Pk = [0x5Au8; 32];
+pub const S: u64 = 1_000_000_000;
+pub const MS: u64 = 1_000_000;
+pub const T0: u64 = 1_798_100_000 * S;
+pub const SMALL: &str = include_str!("../../sl2_tables/small.json");
+pub fn w(k: u8) -> Pk { [k; 32] }
+pub fn parse(j: &str) -> std::result::Result<Ctl2, String> { ctl_parse(j.as_bytes(), &Keys2::default(), S) }
+pub fn recs(rx: &crossbeam_channel::Receiver<POut>) -> Vec<serde_json::Value> { rx.try_iter().filter_map(|o| o.rec()).collect() }
+pub fn at(slot: u32, ms: u64) -> u64 { T0 + slot as u64 % 1_000_000 * 216 * MS + ms * MS }
+
+// ---- small files: a model of one input (the coin's age): the chance 0.5, the money `lo` up to `cut` slots old, `hi` over it
+pub fn model_bytes(name: &str, cut: f32, lo: f32, hi: f32, outs: [&str; 2], input: &str) -> Vec<u8> {
+    let e: Vec<u8> = [cut, 1e9].iter().flat_map(|x: &f32| x.to_le_bytes()).collect();
+    let mut m = 2i32.to_le_bytes().to_vec();
+    for (lg, l, r) in [(1i32, 0.0f32, 0.0f32), (0, lo, hi)] {
+        for x in [lg, 1, 3] { m.extend(x.to_le_bytes()); }
+        m.extend(0f32.to_le_bytes());
+        for a in [[0i16, -1, -1], [1, 0, 0], [2, 0, 0]] { for x in a { m.extend(x.to_le_bytes()); } }
+        m.extend([0u8, 0, 0]);
+        for x in [0f32, l, r] { m.extend(x.to_le_bytes()); }
+    }
+    pack(&e, &m, &[input.to_string()], &outs.map(String::from), serde_json::json!({"name": name, "slot": 1_000_000})).unwrap()
+}
+pub struct Files { pub d: std::path::PathBuf }
+impl Files {
+    pub fn new(tag: &str) -> Files { let d = std::env::temp_dir().join(format!("sl2_{tag}_{}", std::process::id())); let _ = std::fs::remove_dir_all(&d); std::fs::create_dir_all(&d).unwrap(); Files { d } }
+    pub fn p(&self, n: &str) -> String { self.d.join(n).display().to_string() }
+    /// writes it -> (path, sha256)
+    pub fn put(&self, n: &str, b: &[u8]) -> (String, String) { std::fs::write(self.p(n), b).unwrap(); (self.p(n), sha_hex(b)) }
+    pub fn sha(&self, n: &str) -> (String, String) { (self.p(n), sha_hex(&std::fs::read(self.p(n)).unwrap())) }
+    /// both start files, up to `slot`
+    pub fn start(&self, slot: u32) {
+        let mut wl = Wallets::new(1 << 10);
+        for i in 1..50u64 { let g = wl.id(i * 7_919); let mut a = [0f32; sl::WSN]; a[0] = i as f32; *wl.mt(g) = sl::Ws::from_arr(&a); }
+        seller_pre::save(&self.p("y.sl1s"), &wl, slot, 0, serde_json::json!({})).unwrap();
+        let mut t = Wts::default(); t.put(77, two::Wt { tn: 3.0, tv1: 0.5, tv10: 0.25, slot });
+        two::pre::save(&self.p("t.sl2s"), &t, slot, 0, serde_json::json!({})).unwrap();
+    }
+}
+impl Drop for Files { fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.d); } }
+/// the control keys that name these files; `more`: further keys
+pub fn keys_of(f: &Files, model: &str, table: &str, more: &str) -> String {
+    let q = |k: &str, n: &str| { let (p, s) = f.sha(n); format!(r#""{k}": "{p}", "{k}_sha256": "{s}""#) };
+    format!(r#"{{"sl2": "log", {}, {}, {}, {}{}}}"#, q("sl2_model", model), q("sl2_table", table), q("sl2_state", "t.sl2s"), q("sl2_state_y", "y.sl1s"), if more.is_empty() { String::new() } else { format!(", {more}") })
+}
+pub fn files(tag: &str) -> Files {
+    let f = Files::new(tag);
+    f.put("a.sl2m", &model_bytes("A", 20.5, 0.0, 0.05, ["p_c", "c49"], "age"));
+    f.put("small.json", SMALL.as_bytes());
+    f.start(999_000);
+    f
+}
+
+/// a coin born in `born`: the holder H buys 8 SOL three slots later and sells it all in `sale`, a 5 SOL buy behind it
+pub const H: Pk = [0x11; 32];
+pub struct Coin { pub m: Pk, pub born: u32, pub sale: u32, v: f64, bag: f64 }
+impl Coin {
+    pub fn new(m: Pk, born: u32, sale: u32) -> Coin { Coin { m, born, sale, v: 30e9, bag: 0.0 } }
+    fn t(&mut self, user: Pk, dv: f64) -> T1 { let a = sl::KC / self.v; self.v += dv; let b = sl::KC / self.v; T1 { mint: self.m, user, sol: dv.abs() as u64, tok: (a - b).abs() as u64, vsol: self.v as u64, vtok: b as u64, buy: dv > 0.0 } }
+    /// its txs of slot s
+    pub fn slot(&mut self, s: u32) -> Vec<STx> {
+        let one = |i: u32, cr: Vec<(Pk, Pk, bool)>, tr: Vec<(T1, Option<(Pk, u64)>)>| STx { slot: s, idx: i, fee: 5_000, cr, tr };
+        let (b, m) = (self.born, self.m);
+        if s == b { let t = self.t(w(0xC0), 1e9); return vec![one(5, vec![(m, w(0xC0), false)], vec![(t, None)])]; }
+        if s == b + 1 { return vec![one(6, vec![], vec![(self.t(w(0xC2), 4e9), None)]), one(9, vec![], vec![(self.t(w(0xC3), 3e9), None)])]; }
+        if s == b + 3 { let t = self.t(H, 8e9); self.bag = t.tok as f64; return vec![one(4, vec![], vec![(t, Some((w(0xAA), t.tok)))])]; }
+        if s == self.sale { let d = sl::KC / (sl::KC / self.v + self.bag) - self.v; let a = self.t(H, d); let z = self.t(w(0xC5), 5e9); return vec![one(30, vec![], vec![(a, Some((w(0xAA), 0)))]), one(90, vec![], vec![(z, None)])]; }
+        // (a coin nobody trades falls out of the core's list)
+        if s > b + 4 && (s - b) % 4 == 0 { return vec![one(3, vec![], vec![(self.t(w(0xC6), 1e7), None)])]; }
+        vec![]
+    }
+}
+pub struct K { pub k: Box<Ker2>, rx: crossbeam_channel::Receiver<POut>, pub r: Vec<serde_json::Value>, pub l: Vec<String> }
+impl K {
+    pub fn new(keys: &str) -> K {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let c = parse(keys).unwrap(); assert!(c.errs.is_empty(), "{:?}", c.errs);
+        let mut k = Box::new(Ker2::new(c.k, USER, tx, Arc::new(Sh2::default()))); k.inline = true;
+        K { k, rx, r: Vec::new(), l: Vec::new() }
+    }
+    pub fn pump(&mut self) { for o in self.rx.try_iter() { match o { POut::Rec(v) => self.r.push(v), POut::Line(l) => self.l.push(l) } } }
+    pub fn of(&self, ev: &str) -> Vec<&serde_json::Value> { self.r.iter().filter(|r| r["ev"] == ev).collect() }
+    pub fn n(&self, ev: &str) -> usize { self.of(ev).len() }
+    pub fn set(&mut self, keys: &str) { let c = parse(keys).unwrap(); assert!(c.errs.is_empty(), "{:?}", c.errs); self.k.set(c.k); }
+    /// slots a..=b with these coins, each slot closed in time
+    pub fn play(&mut self, coins: &mut [Coin], a: u32, b: u32) { for s in a..=b { self.k.try_(&TryTx { slot: s as u64, idx: 0, payer: 1, keys: vec![] }, at(s, 1)); for (i, x) in coins.iter_mut().flat_map(|c| c.slot(s)).enumerate() { self.k.tx(&x, at(s, 5 + i as u64)); } self.k.tick(at(s, 60), s as u64, None); } self.pump(); }
+}
+
+#[test]
+fn dip111_sl2_keys() {
+    let c = parse(r#"{"size_rearm": 0.3, "sl": 1, "sl1": "log"}"#).unwrap();
+    assert!(!c.any && c.mode == Kv::Absent && c.errs.is_empty() && c.k == Keys2::default());
+    let d = Keys2::default();
+    assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.to_vec(), "every key has its value in the state");
+    assert_eq!((d.size_max, d.own, d.bar, d.size, d.log_bar, d.log_share, d.age_h, d.grace_ms, d.grace2_ms), (0.49, OwnM::Leave, None, None, 0.010, 0.0625, 24.0, 10, 25));
+    let h = "Ab".repeat(32);
+    let full = format!(r#"{{"sl2": "log", "sl2_model": " /a ", "sl2_model_sha256": "{h}", "sl2_table": "/b", "sl2_table_sha256": "{h}", "sl2_state": "/c", "sl2_state_sha256": "{h}", "sl2_state_y": "seller", "sl2_state_y_sha256": "{h}", "sl2_max_age_h": 12, "sl2_model_age_h": 48,
+        "sl2_save": "/e", "sl2_save_min": 5, "sl2_grace_ms": 0, "sl2_grace2_ms": 9, "sl2_ours": ["{}"], "sl2_bar": 0.03, "sl2_limit": 0.07, "sl2_share": 0.5, "sl2_size": 0.2, "sl2_size_max": 0.3, "sl2_own": "take", "sl2_place": 12, "sl2_log_bar": 0.02, "sl2_log_share": 0.5}}"#, b58(&w(7)));
+    let c = parse(&full).unwrap();
+    assert!(c.errs.is_empty() && c.mode == Kv::Val(M3::Log), "{:?}", c.errs);
+    assert!(c.k.state().iter().zip(d.state()).all(|(a, b)| a.1 != b.1), "every key took its value: {:?}", c.k.state());
+    assert_eq!((c.k.model.path.as_deref(), c.k.model.sha.clone()), (Some("/a"), Some("ab".repeat(32))));
+    // refused: the value in force stays, the rest is taken; a misspelled key is refused aloud; back to the table's number by the word
+    let cur = c.k.clone();
+    for (j, key) in [(r#""sl2": "on""#, "sl2"), (r#""sl2_size": 1.5"#, "sl2_size"), (r#""sl2_size": "all""#, "sl2_size"), (r#""sl2_size_max": 2"#, "sl2_size_max"), (r#""sl2_bar": -1"#, "sl2_bar"), (r#""sl2_limit": 0"#, "sl2_limit"), (r#""sl2_share": 1"#, "sl2_share"), (r#""sl2_own": "yes""#, "sl2_own"),
+        (r#""sl2_model_sha256": "12""#, "sl2_model_sha256"), (r#""sl2_table": 3"#, "sl2_table"), (r#""sl2_ours": ["x"]"#, "sl2_ours"), (r#""sl2_log_share": 2"#, "sl2_log_share"), (r#""sl2-size": 0.1"#, "sl2-size"), (r#""sl2_sise": 0.1"#, "sl2_sise")] {
+        let c = ctl_parse(format!("{{{j}, \"sl2_place\": 7}}").as_bytes(), &cur, S).unwrap();
+        assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == key && c.k.place == 7, "{j}: {:?}", c.errs);
+        if KEYS.contains(&key) { let v = |k: &Keys2| k.state().into_iter().find(|x| x.0 == key).unwrap().1; assert_eq!(v(&c.k), v(&cur), "{key} keeps the value in force"); }
+    }
+    let c = ctl_parse(br#"{"sl2_size": "table", "sl2_bar": "table"}"#, &cur, S).unwrap(); assert!(c.errs.is_empty() && c.k.size.is_none() && c.k.bar.is_none());
+    for b in ["[]", "{", "", r#"{"sl2": "log", "sl2_si"#] { assert!(parse(b).is_err(), "a half-written file is no control file: {b}"); }
+    // the run's per-buy cap is under the default bound: the bound follows it
+    assert_eq!(ctl_parse(b"{}", &d, 100_000_000).unwrap().k.size_max, 0.1);
+}
+
+/// refused aloud, once for each reason, and what runs goes on; right files are taken between two slots
+#[test]
+fn dip111_sl2_files() {
+    let f = files("files");
+    f.put("b.sl2m", &model_bytes("B", 20.5, 0.0, 0.08, ["p_c", "c49"], "age"));
+    f.put("other_outs.sl2m", &model_bytes("O", 20.5, 0.0, 0.08, ["p_c", "c100"], "age"));
+    f.put("other_in.sl2m", &model_bytes("X", 20.5, 0.0, 0.08, ["p_c", "c49"], "agee"));
+    f.put("t100.json", SMALL.replace("\"c49\"", "\"c100\"").as_bytes());
+    f.put("bad.json", b"{\"v\": 1}");
+    // ---- nothing said: every file is asked for by name, nothing is scored
+    let mut c = K::new(r#"{"sl2": "log"}"#);
+    c.play(&mut [], 1_000_000, 1_000_003);
+    assert!(!c.k.ready() && c.of("sl2_file").iter().map(|r| (r["what"].as_str().unwrap(), r["err"].as_str().unwrap())).collect::<Vec<_>>() == vec![("state", "no \"sl2_state\""), ("model", "no \"sl2_model\""), ("table", "no \"sl2_table\"")], "{:?}", c.r);
+    assert!(c.l.iter().all(|l| l.contains("nothing is scored until it is there")));
+    // ---- a path without its sha256; another content; too old; from the future; the traders' file missing
+    let no = |keys: String, what: &str, why: &str| {
+        let mut c = K::new(&keys); c.play(&mut [], 1_000_000, 1_000_002);
+        let bad: Vec<_> = c.of("sl2_file").into_iter().filter(|r| r["ok"] == false).collect();
+        assert!(bad.len() == 1 && bad[0]["what"] == what && bad[0]["err"].as_str().unwrap().contains(why) && !c.k.ready(), "{what} {why}: {bad:?}");
+    };
+    let k = keys_of(&f, "a.sl2m", "small.json", "");
+    let sha = |n: &str| f.sha(n).1;
+    no(k.replace(&format!(r#", "sl2_model_sha256": "{}""#, sha("a.sl2m")), ""), "model", "no \"sl2_model_sha256\"");
+    no(k.replace(&sha("a.sl2m"), &"0".repeat(64)), "model", "the control file says 000000000000");
+    no(k.replace(&sha("small.json"), &"0".repeat(64)), "table", "the control file says 000000000000");
+    no(k.replace(&sha("t.sl2s"), &"0".repeat(64)), "state", "the control file says 000000000000");
+    no(k.replace(&sha("y.sl1s"), &"0".repeat(64)), "state_y", "the control file says 000000000000");
+    no(keys_of(&f, "other_in.sl2m", "small.json", ""), "model", "is none of this engine's");
+    no(keys_of(&f, "a.sl2m", "bad.json", ""), "table", "");
+    f.start(500_000); no(keys_of(&f, "a.sl2m", "small.json", ""), "state", "30.0 h old (sl2_max_age_h 24)");
+    f.start(1_000_500); no(keys_of(&f, "a.sl2m", "small.json", ""), "state", "ahead of the chain's");
+    f.start(999_000);
+    // a model's age is asked for only by its own key
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", r#""sl2_model_age_h": 0.5"#)); c.play(&mut [], 1_000_000, 1_000_002); assert!(c.k.ready());
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", r#""sl2_model_age_h": 0.5"#)); c.play(&mut [], 1_010_000, 1_010_002); assert!(!c.k.ready() && c.of("sl2_file").iter().any(|r| r["what"] == "model" && r["err"].as_str().unwrap().contains("sl2_model_age_h 0.5")), "{:?}", c.of("sl2_file"));
+
+    // ---- all right: loaded with what it says about itself
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", ""));
+    let mut coins = [Coin::new(w(0x71), 1_000_002, 0)];
+    c.play(&mut coins, 1_000_000, 1_000_030);
+    let r = c.of("sl2_file");
+    assert!(c.k.ready() && r.iter().all(|r| r["ok"] == true) && r.len() == 3 && r[0]["what"] == "start" && r[0]["wallets"] == 49 && r[0]["triers"] == 1 && r[0]["slot"] == 999_000 && r[1]["sha256"] == sha("a.sl2m"), "{r:?}");
+    // (older than 20 slots: 0.05 - the costs; one offer a slot, by model A)
+    let p = c.of("sl2_pick"); assert!(!p.is_empty() && p.iter().all(|p| p["model"].as_str() == Some(&sha("a.sl2m")[..8]) && (p["score"].as_f64().unwrap() - (0.05 - 0.0023 - 8.148e-5 / 0.5)).abs() < 1e-6), "{:?}", p[0]);
+    // ---- one that is refused leaves the old one; the next look (30 s) says nothing new
+    let n = c.n("sl2_pick");
+    c.set(&keys_of(&f, "b.sl2m", "small.json", "").replace(&sha("b.sl2m"), &"1".repeat(64)));
+    c.play(&mut coins, 1_000_031, 1_000_200);
+    assert!(c.n("sl2_pick") > n && c.of("sl2_pick").last().unwrap()["model"].as_str() == Some(&sha("a.sl2m")[..8]));
+    assert_eq!(c.l.iter().filter(|l| l.contains("model NOT loaded") && l.contains("the old one stays")).count(), 1);
+    // ---- the right one: in force from the slot it says on, nothing in between
+    let mut coins = [Coin::new(w(0x72), 1_000_202, 0)];
+    c.play(&mut coins, 1_000_201, 1_000_240);
+    let n = c.r.len();
+    c.set(&keys_of(&f, "b.sl2m", "small.json", ""));
+    c.play(&mut coins, 1_000_241, 1_000_250);
+    let from: u32 = c.l.iter().find(|l| l.contains("SL2 model") && l.contains("-> B")).unwrap().split("the end of slot ").nth(1).unwrap().split(' ').next().unwrap().parse().unwrap();
+    let mut seen = [0, 0];
+    for p in c.r[n..].iter().filter(|r| r["ev"] == "sl2_pick") { let b = p["slot"].as_u64().unwrap() as u32 >= from + 2; seen[b as usize] += 1; assert_eq!(p["model"].as_str(), Some(&sha(if b { "b.sl2m" } else { "a.sl2m" })[..8]), "slot {} (from {from})", p["slot"]); }
+    assert!(seen[0] >= 1 && seen[1] >= 5 && c.k.n.swaps == 1, "{seen:?}");
+    // ---- a table that asks for outputs the model has not: refused; with a model that has them: both in one
+    c.set(&keys_of(&f, "b.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_251, 1_000_255);
+    assert!(c.l.iter().any(|l| l.contains("table NOT loaded (the model B has no output \"c100\"") && l.contains("the old one stays")) && c.k.t.as_ref().unwrap().0.money == "c49");
+    c.set(&keys_of(&f, "other_outs.sl2m", "small.json", "")); c.play(&mut coins, 1_000_256, 1_000_260);
+    assert!(c.k.m.as_ref().unwrap().0.name == "B" && c.l.iter().any(|l| l.contains("model NOT loaded (the model O has no output \"c49\"")));
+    c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_261, 1_000_265);
+    assert!(c.k.m.as_ref().unwrap().0.name == "O" && c.k.t.as_ref().unwrap().0.money == "c100" && c.k.ready() && c.of("sl2_pick").last().unwrap()["slot"] == 1_000_266);
+    // ---- other start files count at the next start only
+    f.start(999_500); c.set(&keys_of(&f, "other_outs.sl2m", "t100.json", "")); c.play(&mut coins, 1_000_266, 1_000_267);
+    assert!(c.k.s.as_ref().unwrap().slot == (999_000, 999_000) && c.l.last().unwrap().contains("they count from the next start"), "{:?}", c.l.last());
+}
+
+/// when a slot is closed (as SELLER's), holes, warming up; the tries told late: counted by slot and by how late, and by whether their coin is young
+#[test]
+fn dip111_sl2_clock_and_late_tries() {
+    let f = files("clock");
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", ""));
+    let m = w(0x51);
+    let b = |s: u32, i: u32| STx { slot: s, idx: i, fee: 5_000, cr: vec![], tr: vec![(T1 { mint: m, user: w(2), sol: S, tok: 1, vsol: 31 * S, vtok: (sl::KC / 31e9) as u64, buy: true }, None)] };
+    let q = 1_000_000u32;
+    c.k.tx(&STx { cr: vec![(m, w(2), false)], ..b(q, 5) }, at(q, 60)); c.k.tick(at(q, 90), q as u64, None); assert_eq!(c.k.closed, q - 1);
+    c.k.tx(&b(q + 1, 1), at(q + 1, 40)); c.k.tick(at(q + 1, 49), q as u64 + 1, None); assert_eq!(c.k.closed, q - 1);
+    c.k.tick(at(q + 1, 50), q as u64 + 1, None); assert_eq!(c.k.closed, q, "10 ms after the first trade of the next slot");
+    let t = |s: u32, i: u64, p: u64, k: Vec<u64>| TryTx { slot: s as u64, idx: i, payer: p, keys: k };
+    c.k.try_(&t(q + 2, 7, 1, vec![1]), at(q + 2, 30));
+    c.k.tick(at(q + 2, 54), q as u64 + 2, None); assert_eq!(c.k.closed, q);
+    c.k.tick(at(q + 2, 55), q as u64 + 2, None); assert_eq!(c.k.closed, q + 1);
+    c.k.tick(at(q + 4, 10), q as u64 + 4, None); assert_eq!((c.k.closed, c.k.n.forced, c.k.n.closed_late), (q + 2, 1, 1), "our clock closes it at the latest");
+    // SELLER beside it: never past the slot SELLER has closed
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let sel = Ker::new(super::super::ps100_sl1::Keys::default(), USER, tx, Default::default());
+    c.k.tx(&b(q + 8, 1), at(q + 8, 40)); c.k.tick(at(q + 8, 200), q as u64 + 8, Some(&sel)); assert_eq!((sel.closed(), c.k.closed), (0, q + 2), "SELLER has not closed them");
+    c.k.tick(at(q + 8, 200), q as u64 + 8, None); assert_eq!(c.k.closed, q + 7);
+    // warming up counts from the start files; a hole starts it again
+    let warm = |c: &K| c.k.sh.warm.load(Ordering::Relaxed) as u32;
+    assert!(warm(&c) >= q + WARM && warm(&c) <= q + 2 + WARM, "{}", warm(&c));
+    c.k.tx(&b(q + 34, 1), at(q + 34, 40)); assert_eq!((c.k.n.holes, warm(&c)), (1, q + 34 + WARM));
+    c.k.sh.tap_drop.store(3, Ordering::Relaxed); c.k.tx(&b(q + 35, 1), at(q + 35, 40)); assert_eq!(c.k.n.holes, 2);
+    c.k.tx(&b(q + 5_000, 1), at(q + 35, 50)); assert_eq!(c.k.n.bad_slot, 1, "a slot far ahead of our clock is no slot");
+
+    // ---- the tries: told once; in time or late; of a young coin or of another
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", ""));
+    let (m2, m3) = (w(0x62), w(0x63));
+    c.k.tx(&STx { slot: q, idx: 1, fee: 1, cr: [m, m2, m3].iter().map(|m| (*m, w(2), false)).collect(), tr: b(q, 1).tr }, at(q, 1)); c.k.tick(at(q, 2), q as u64, None);
+    let h = |k: &Pk| sl::id8(k);
+    c.play(&mut [], q + 1, q + 1);
+    for (i, k) in [vec![10, h(&m), 99, h(&m)], vec![10, h(&m), h(&m2)], vec![11, h(&m), h(&m2), h(&m3)], vec![11, 98]].into_iter().enumerate() { for _ in 0..2 { c.k.try_(&t(q + 1, 1 + i as u64, 10, k.clone()), at(q + 1, 90)); } }
+    c.k.try_(&t(q + 1, 9, h(&USER), vec![h(&USER), h(&m)]), at(q + 1, 90)); // ours: counted here, never for the inputs
+    let n = &c.k.n; assert_eq!((n.tries, n.tries_twice, n.tries_many, n.tries_other), (3, 4, 1, 2)); // (other: the clock's empty one too)
+    assert_eq!((n.in_time, n.late), ([3 + 1, 1 + 1], [0, 0]), "3 coins named: young, but it counts nowhere");
+    c.play(&mut [], q + 2, q + 2); // q + 1 is judged at 60 ms of q + 2 (the test's clock)
+    assert_eq!(c.k.s.as_ref().unwrap().two.n.tries, 3);
+    let judged = c.k.t_closed[(q + 1) as usize % 64]; assert_eq!(judged.0, q + 1);
+    for (i, ms) in [(20u64, 4u64), (21, 30), (22, 180), (23, 9_000)] { c.k.try_(&t(q + 1, i, 12, vec![12, h(&m)]), judged.1 + ms * MS); }
+    c.k.try_(&t(q + 1, 24, 12, vec![12, 98]), judged.1 + 60 * MS);
+    assert_eq!((c.k.n.late, c.k.n.late_ms), ([4, 1], [[1, 0, 1, 0, 1, 0, 1], [0, 0, 0, 1, 0, 0, 0]]));
+    // by slot, a block of 256 at a time
+    c.play(&mut [], q + 3, q + 280);
+    let n = &c.k.s.as_ref().unwrap().two.n; assert_eq!((n.tries, n.late, n.too_late), (7, 4, 0), "a late one still counts for the next slots");
+    let b = c.of("sl2_tries"); assert_eq!((b.len(), b[0]["from"].as_u64(), b[0]["in"].as_array().unwrap().len()), (1, Some(q as u64), 256));
+    assert_eq!((b[0]["in"][1].as_u64(), b[0]["late"][1].as_u64(), b[0]["late_other"][1].as_u64(), b[0]["late"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).sum::<u64>()), (Some(4), Some(4), Some(1), 4));
+    // a status each minute, with the tries that came without logs
+    c.k.tick(at(q + 281, 0) + 61 * S, q as u64 + 281, None); c.pump(); assert!(c.n("sl2_status") >= 1 && c.of("sl2_status")[0]["tries"].get("feed_nologs").is_some() && c.l.iter().any(|l| l.starts_with("SL2 status: LOG |") && l.contains("no logs")));
+}
+
+/// WHAT A PICK'S RECORD SAYS: the 156 inputs themselves (bit for bit), their hash, the bar, the limit, his real balance and B; 26 slots later what it would have made;
+/// a share of the rows that were not picked with their inputs too
+#[test]
+fn dip111_sl2_records() {
+    let f = files("recs");
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", r#""sl2_log_share": 1.0, "sl2_log_bar": 0.0"#));
+    let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_040)];
+    c.play(&mut coins, 1_000_000, 1_000_110);
+    let p = c.of("sl2_pick").into_iter().filter(|p| p["slot"] == 1_000_030).collect::<Vec<_>>();
+    assert_eq!(p.len(), 1, "{:?}", c.of("sl2_pick").iter().map(|p| (p["slot"].clone(), p["mint"].clone())).collect::<Vec<_>>());
+    let p = p[0];
+    let b = base64::engine::general_purpose::STANDARD_NO_PAD.decode(p["x"].as_str().unwrap()).unwrap();
+    let x: Vec<f32> = b.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+    let mut a = [0f32; NF2]; a.copy_from_slice(&x);
+    assert_eq!((x.len(), x[0], format!("{:016x}", two::row_hash(&a))), (156, 28.0, p["h"].as_str().unwrap().to_string()));
+    let real = p["real"].as_u64().unwrap();
+    assert_eq!((p["bar"].as_f64(), p["limit"].as_f64(), p["size"].as_f64(), p["share"].as_f64(), p["own"].as_bool(), p["own_before"].as_bool(), p["acct"].as_str().map(String::from), p["b"].as_f64(), p["no"].is_null()), (Some(0.02), Some(0.05), Some(0.49), Some(0.99), Some(false), Some(false), Some(b58(&w(0xAA))), Some((real as f64 * 0.99).floor()), true));
+    assert!(p["vsol"].as_f64().unwrap() > 46e9 && (p["lim_vsol"].as_f64().unwrap() - p["vsol"].as_f64().unwrap() * 0.95f64.sqrt()).abs() < 2.0 && p["warm"] == false && p["lead"] == "rest");
+    // the sale of slot 40: filled once, the record says from which pick
+    let fl = c.of("sl2_would_fill"); assert_eq!(fl.len(), 1, "{fl:?}");
+    assert!(fl[0]["slot"] == 1_000_040 && fl[0]["early"] == false && fl[0]["plain"].as_f64().unwrap() > 0.0 && c.of("sl2_pick").iter().any(|p| p["h"] == fl[0]["h"] && p["slot"] == 1_000_040));
+    // the rows that are no offers (the coin's other holders): every one at share 1, none twice, none of a pick
+    let rows = c.of("sl2_row"); assert!(rows.len() > 20 && rows.iter().all(|r| r["x"].is_string() && r["score"].as_f64().unwrap() > 0.0 && !c.of("sl2_pick").iter().any(|p| p["slot"] == r["slot"] && p["holder"] == r["holder"])));
+    let bytes: usize = c.of("sl2_pick").iter().map(|p| p.to_string().len()).sum::<usize>() / c.n("sl2_pick");
+    eprintln!("dip111: a pick's record {bytes} bytes, a sampled row {}", rows[0].to_string().len());
+    assert!(bytes < 1_700);
+    // the share is a share, the same rows every time
+    let some = |sh: f64| { let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", &format!(r#""sl2_log_share": {sh}, "sl2_log_bar": 0.0"#))); c.play(&mut [Coin::new(w(0x71), 1_000_002, 1_000_040)], 1_000_000, 1_000_110); c.of("sl2_row").iter().map(|r| r["h"].as_str().unwrap().to_string()).collect::<Vec<_>>() };
+    let (a, b) = (some(0.3), some(0.3)); assert!(a == b && !a.is_empty() && a.len() < rows.len()); assert!(some(0.0).is_empty());
+}
+
+/// SELLER's own picks stand first: taken from the SELLER on the same thread for the slot they are for; "off" leaves them out; without a SELLER there are none
+#[test]
+fn dip111_sl2_sellers_own_first() {
+    let f = files("own");
+    let run = |more: &str, sel: bool| {
+        let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", more));
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let mut s = Ker::new(super::super::ps100_sl1::Keys::default(), USER, tx, Default::default());
+        s.give(true);
+        let (mut a, mut b) = (Coin::new(w(0x71), 1_000_002, 0), Coin::new(w(0x72), 1_000_010, 0));
+        for q in 1_000_000..1_000_030u32 {
+            let t = TryTx { slot: q as u64, idx: 0, payer: 1, keys: vec![] };
+            s.try_ref(&t, at(q, 1)); c.k.try_(&t, at(q, 1));
+            for (i, x) in a.slot(q).iter().chain(&b.slot(q)).enumerate() { s.tx_ref(x, at(q, 5 + i as u64)); c.k.tx(x, at(q, 5 + i as u64)); }
+            s.tick(at(q, 60), q as u64);
+            // (what both of SELLER's models armed at the end of q - 1, for q + 1: the young coin 0x72, which SELLER2's own model pays nothing for)
+            if q == 1_000_022 { s.own_put(q + 1, vec![OwnPick { mint: w(0x72), holder: sl::id8(&H), holder_pk: H, bag: 1e12, v: 46e9, age: 13, xd: 0.0, broken: false }]); }
+            c.k.tick(at(q, 60), q as u64, sel.then_some(&s));
+        }
+        c.pump(); c
+    };
+    let of = |c: &K, s: u32| c.of("sl2_pick").into_iter().filter(|p| p["slot"] == s).map(|p| (p["mint"].as_str().unwrap().to_string(), p["nth"].as_u64().unwrap(), p["own"].as_bool().unwrap(), p["own_before"].as_bool().unwrap(), p["limit"].as_f64().unwrap(), p["share"].as_f64().unwrap())).collect::<Vec<_>>();
+    let (a, b) = (b58(&w(0x71)), b58(&w(0x72)));
+    let c = run("", true);
+    assert_eq!(of(&c, 1_000_023), vec![(b.clone(), 0, true, false, 0.08, 0.501), (a.clone(), 1, false, true, 0.05, 0.99)]);
+    assert_eq!(of(&c, 1_000_024), vec![(a.clone(), 0, false, false, 0.05, 0.99)]);
+    assert!(c.of("sl2_pick").iter().any(|p| p["own"] == true && p["x"].is_string() && p["real"].is_u64()), "his row and his balance stand there too");
+    let c = run(r#""sl2_own": "off""#, true); assert_eq!(of(&c, 1_000_023), vec![(a.clone(), 0, false, false, 0.05, 0.99)]);
+    let c = run("", false); assert_eq!(of(&c, 1_000_023), vec![(a, 0, false, false, 0.05, 0.99)]);
+}
+
+/// the arm's own save: both files, whole, with the slot they go up to; an arm started from them has the same records
+#[test]
+fn dip111_sl2_save_and_load() {
+    let f = files("save");
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", &format!(r#""sl2_save": "{}", "sl2_save_min": 1"#, f.p("kept"))));
+    c.play(&mut [Coin::new(w(0x71), 1_000_002, 1_000_040)], 1_000_000, 1_000_290);
+    let s = c.of("sl2_file").into_iter().filter(|r| r["what"] == "saved").count(); assert_eq!(s, 1, "a minute = 278 slots");
+    let r = c.of("sl2_file").into_iter().find(|r| r["what"] == "saved").unwrap().clone(); assert!(r["ok"] == true && r["triers"][0] == 1, "{r}");
+    let (a, h) = seller_pre::load(&f.p("kept.sl1s"), 1 << 10).unwrap(); let (t, ts, _) = two::pre::load(&f.p("kept.sl2s"), 1 << 10).unwrap();
+    assert!(h.slot + 1 == ts && ts == r["slot"].as_u64().unwrap() as u32 && t.get(77).tn == 3.0 && a.find(sl::id8(&H)).is_some(), "{} {ts}", h.slot);
+    let j = c.k.finish(); assert!(j["ready"] == true, "{j}"); c.pump();
+    let last = c.of("sl2_file").last().unwrap()["slot"].clone(); assert_eq!(last, 1_000_289);
+    f.put("y.sl1s", &std::fs::read(f.p("kept.sl1s")).unwrap()); f.put("t.sl2s", &std::fs::read(f.p("kept.sl2s")).unwrap());
+    let mut d = K::new(&keys_of(&f, "a.sl2m", "small.json", "")); d.play(&mut [], 1_000_291, 1_000_293);
+    assert!(d.k.ready() && d.k.s.as_ref().unwrap().slot == (1_000_289, 1_000_289), "{:?}", d.l);
+}
+
+fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {
+    let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.4"].iter().map(|s| s.to_string()).collect();
+    a.extend(extra.iter().map(|s| s.to_string()));
+    let cfg = Cfg::from_argv(&a, &arbx::presend::Params::default(), true, S).unwrap().unwrap();
+    let (p, _atx, orx) = PsLive::for_test(cfg, USER);
+    recs(&orx);
+    (p, orx)
+}
+fn sl1_ctl(j: &str) -> std::result::Result<super::super::ps100_sl1::Ctl, String> { super::super::ps100_sl1::ctl_parse(j.as_bytes(), &Default::default(), S) }
+fn buy(s: u64) -> ExecInfo { ExecInfo { index: s, fee: 5_000, ok: true, trades: vec![TradeEvent { mint: w(0x41), user: w(4), buy: true, sol: S, tok: 1_000, vsol: 32 * S, vtok: (sl::KC / 32e9) as u64, fbps: 95, cbps: 30 }], creates: vec![], mayhem: false } }
+
+/// absent / off: nothing at all; every change one line old -> new; a bad file changes nothing and is said; the thread gets the keys
+#[test]
+fn dip111_sl2_modes_and_changes() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, rx) = engine(&[]);
+    p.sl2_apply(parse(r#"{"sl1": "off"}"#), "t"); p.sl2_apply(parse(r#"{"sl2": "off", "sl2_size": 0.2}"#), "t"); p.sl2_apply(parse("{"), "t");
+    assert!(!p.sl2.used && p.sl2.tap.is_none() && recs(&rx).is_empty() && p.sl2_fs().is_none() && p.sl2_finish().is_none());
+    p.sl2_apply(parse(r#"{"sl2": "log", "sl2_bar": 0.03}"#), "t");
+    let r = recs(&rx); assert!(p.sl2.tap.is_some() && r.len() == 1 && r[0]["ev"] == "presend_live_ledger_mode" && r[0]["dip111"]["sl2"] == "log" && r[0]["was"]["dip111"]["sl2"] == "off" && r[0]["was"]["dip111"]["sl2_bar"] == "table", "{r:?}");
+    for (j, k, was, now) in [(r#"{"sl2": "log", "sl2_bar": 0.04}"#, "sl2_bar", serde_json::json!(0.03), serde_json::json!(0.04)), (r#"{"sl2": "log"}"#, "sl2_bar", serde_json::json!(0.04), serde_json::json!("table")), (r#"{"sl2": "log", "sl2_own": "off"}"#, "sl2_own", serde_json::json!("leave"), serde_json::json!("off"))] {
+        p.sl2_apply(ctl_parse(j.as_bytes(), &p.sl2.k.clone(), S), "t");
+        let r = recs(&rx); assert!(r.len() == 1 && r[0]["dip111"][k] == now && r[0]["was"]["dip111"][k] == was && r[0]["dip111"].as_object().unwrap().len() == 1, "{r:?}");
+    }
+    // the same file again: silent; one that is half written: said, nothing changes
+    p.sl2_apply(ctl_parse(br#"{"sl2": "log", "sl2_own": "off"}"#, &p.sl2.k.clone(), S), "t"); assert!(recs(&rx).is_empty());
+    let k0 = p.sl2.k.clone();
+    p.sl2_apply(ctl_parse(br#"{"sl2": "off", "sl2_ow"#, &p.sl2.k.clone(), S), "t");
+    let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "the file" && p.sl2.k == k0 && p.sl2.mode == M3::Log);
+    // a word that is no mode: what runs goes on
+    p.sl2_apply(ctl_parse(br#"{"sl2": "yes", "sl2_own": "off"}"#, &p.sl2.k.clone(), S), "t"); assert!(p.sl2.mode == M3::Log && p.sl2.ctl_errors == 2);
+    let (mut k, q) = p.sl2.parked.take().unwrap();
+    let n = q.try_iter().filter(|m| if let SIn::Set2(x) = m { k.set((**x).clone()); true } else { false }).count();
+    assert!(n == 3 && k.k == p.sl2.k && p.sl2_fs().unwrap()["sl2_own"] == "off");
+    p.sl2_apply(parse("{}"), "t"); assert!(p.sl2.mode == M3::Off && p.sl2.tap.is_none());
+}
+
+/// dip65's golden passes with this test's own tags (see dip100_sl1_tests.rs)
+fn passes(ctl_json: &str) -> Vec<(u8, Vec<String>)> {
+    [(112u8, 5u64), (113, 0)].into_iter().map(|(tag, fe)| {
+        let ctl = ctl_file(&format!("d111sl{tag}"), ctl_json);
+        let fl = ra_flags(&ctl);
+        let ex: Vec<&str> = fl.iter().map(|s| s.as_str()).collect();
+        let l = golden_pass(tag, &ex, arbx::presend::Params { whale_pct: 6.0, tp: 0.20, ..Default::default() }, fe).expect("testdata/presend_parity.json");
+        let _ = std::fs::remove_file(&ctl);
+        (tag, l.into_iter().map(|l| norm_wall(&l.replace(&ctl, "<ctl>"))).collect())
+    }).collect()
+}
+fn same(a: &[(u8, Vec<String>)], b: &[(u8, Vec<String>)], what: &str) {
+    let cut = |s: &str, i: usize| s.chars().skip(i.saturating_sub(60)).take(200).collect::<String>();
+    let d: Vec<_> = a.iter().zip(b).flat_map(|(x, y)| x.1.iter().zip(&y.1)).filter(|(p, q)| p != q).map(|(p, q)| { let i = p.chars().zip(q.chars()).position(|(a, b)| a != b).unwrap_or(0); (cut(p, i), cut(q, i)) }).collect();
+    assert!(d.is_empty(), "{what}: {} lines differ, the first: {:#?}", d.len(), &d[..d.len().min(3)]);
+    assert_eq!(ra_digest(a), ra_digest(b), "{what}");
+}
+/// off: the bytes of an engine without an "sl2" key; log: nothing but its own records and lines, with SELLER off and with SELLER on log
+#[test]
+fn dip111_golden_sl2_absent_off_and_log() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    arbx::feeds::own_fail_watch([0x5Au8; 32]);
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let _g2 = rt.enter();
+    let with = |x: &str| format!("{}, {x}}}", CTL_R124ISH.trim_end().trim_end_matches('}'));
+    // SELLER's own status record holds times of this machine: with SELLER on log it is cut on both sides (its picks and papers stay)
+    let cut = |p: Vec<(u8, Vec<String>)>, own: &mut usize| -> Vec<(u8, Vec<String>)> { p.into_iter().map(|(t, lines)| (t, lines.into_iter().filter_map(|l| {
+        if let Some(j) = l.strip_prefix("R ") {
+            let v: serde_json::Value = serde_json::from_str(j).unwrap();
+            if v["ev"].as_str().is_some_and(|e| e.starts_with("sl2_")) || v.get("dip111").is_some() { *own += 1; return None; }
+            if v["ev"] == "sl1_status" { return None; }
+            Some(l)
+        } else if let Some(j) = l.strip_prefix("F ") { let j = cut_key(j, "dip111_seller2").unwrap_or_else(|| j.to_string()); Some(format!("F {}", cut_key(&j, "dip100_seller").unwrap_or(j))) }
+        else if l.starts_with("L ") && (l.contains("LEDGER MODES dip111") || l.starts_with("L SL2 status") || l.starts_with("L   SL2")) { *own += 1; None }
+        else if l.starts_with("L SL1 status") { None } else { Some(l) }
+    }).collect())).collect() };
+    let mut z = 0;
+    for sel in [None, Some(r#""sl1": "log""#)] {
+        let j = |x: &str| match (sel, x) { (None, "") => CTL_R124ISH.to_string(), (Some(s), "") => with(s), (None, x) => with(x), (Some(s), x) => with(&format!("{s}, {x}")) };
+        let base = if sel.is_none() { passes(&j("")) } else { cut(passes(&j("")), &mut z) };
+        let (d0, n0, arms0, fills0) = ra_digest(&base);
+        assert!(n0 > 30_000 && arms0 > 0 && fills0 > 0);
+        let off = passes(&j(r#""sl2": "off", "sl2_size": 0.2, "sl2_own": "off""#));
+        same(&base, &if sel.is_none() { off } else { cut(off, &mut z) }, "off: nothing written");
+        assert_eq!(z, 0, "off writes nothing of its own");
+        let mut own = 0;
+        let p = cut(passes(&j(r#""sl2": "log""#)), &mut own);
+        eprintln!("dip111 golden, sl2 log, SELLER {}: {} lines after the cut ({own} own records / lines), sha256 {d0}", sel.map_or("off", |_| "log"), ra_digest(&p).1);
+        assert!(own >= 2);
+        same(&base, &p, "sl2 log must not change any other record");
+    }
+}
+
+/// what on_exec hands over with SELLER off: the same feed; a queue nobody reads costs a count for each arm that is on
+#[test]
+fn dip111_sl2_tap() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, _rx) = engine(&[]);
+    p.sl2_apply(parse(r#"{"sl2": "log"}"#), "t"); p.sl1_exec(700, &buy(1));
+    let q = p.sl2.parked.take().unwrap().1; assert!(q.try_iter().filter(|m| matches!(m, SIn::Tx(x) if x.slot == 700)).count() == 1);
+    for i in 0..(super::super::ps100_sl1::Q_TAP as u64 + 100) { p.sl1_exec(600 + i, &buy(1)); }
+    assert_eq!(p.sl2.sh.tap_drop.load(Ordering::Relaxed), 100);
+}
+
+fn wait(what: &str, mut f: impl FnMut() -> bool) { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(10), "{what}: not within 10 s"); std::thread::sleep(Duration::from_millis(3)); } }
+fn threads(name: &str) -> usize { std::fs::read_dir("/proc/self/task").unwrap().filter_map(|t| t.ok()).filter(|t| std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.trim() == name)).count() }
+
+/// EVERY ORDER OF SWITCHING THE TWO ARMS on the real thread: one thread while either is on, each arm fed while it is on, the other one never touched, none after the last
+#[test]
+fn dip111_two_arms_one_thread() {
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, rx) = engine(&[]);
+    p.sl1.no_threads = false; p.sl2.no_threads = false;
+    let base = threads("sl1-core");
+    let (s1, s0) = (r#"{"sl1": "log", "sl1_model": "/nonexistent/m"}"#, r#"{"sl1": "off"}"#);
+    let mut slot = 700u64;
+    let sh1 = |p: &PsLive| p.sl1.sh.closed.load(Ordering::Relaxed);
+    let sh2 = |p: &PsLive| p.sl2.sh.closed.load(Ordering::Relaxed);
+    // the records' files are not there: SELLER closes its slots all the same; SELLER2 says so by its shared state only once it has records
+    let f = files("two");
+    let k2 = keys_of(&f, "a.sl2m", "small.json", r#""sl2_max_age_h": 240"#);
+    f.start(600); let k2 = { let _ = k2; keys_of(&f, "a.sl2m", "small.json", "") };
+    let mut feed = |p: &mut PsLive, n: u64| { for _ in 0..n { slot += 1; p.sh.slot.store(slot, Ordering::Relaxed); p.sl1_exec(slot, &buy(1)); p.sl1_tick(); p.sl2_tick(); std::thread::sleep(Duration::from_millis(4)); } slot };
+    for order in [["1", "2", "-1", "-2"], ["1", "2", "-2", "-1"], ["2", "1", "-1", "-2"], ["2", "1", "-2", "-1"]] {
+        let (mut on1, mut on2) = (false, false);
+        for x in order {
+            match x { "1" => { p.sl1_apply(sl1_ctl(s1), "t"); on1 = true; } "-1" => { p.sl1_apply(sl1_ctl(s0), "t"); on1 = false; } "2" => { p.sl2_apply(parse(&k2), "t"); on2 = true; } _ => { p.sl2_apply(parse(r#"{"sl2": "off"}"#), "t"); on2 = false; } }
+            assert_eq!((p.sl1.tap.is_some(), p.sl2.tap.is_some(), arbx::feeds::try_tap_on()), (on1, on2, on1 || on2), "{order:?} at {x}");
+            let s = feed(&mut p, 12);
+            if on1 { wait("SELLER closes its slots", || sh1(&p) + 4 > s); }
+            if on2 { wait("SELLER2 loads its files", || p.sl2.sh.ready.load(Ordering::Relaxed)); let s = feed(&mut p, 12); wait("SELLER2 closes its slots", || sh2(&p) + 4 > s); if on1 { assert!(sh2(&p) <= sh1(&p) + 1, "SELLER first"); } }
+            wait("one thread while either is on", || threads("sl1-core") == base + (on1 || on2) as usize);
+        }
+    }
+    assert!(!p.sl1.dead && !p.sl2.dead);
+    // ---- the run's end: each arm answers for itself, whichever is asked first
+    for first in [1, 2] {
+        p.sl1_apply(sl1_ctl(s1), "t"); p.sl2_apply(parse(&k2), "t"); feed(&mut p, 12);
+        wait("ready", || p.sl2.sh.ready.load(Ordering::Relaxed));
+        let (a, b) = if first == 1 { let a = p.sl1_finish().unwrap(); (a, p.sl2_finish().unwrap()) } else { let b = p.sl2_finish().unwrap(); (p.sl1_finish().unwrap(), b) };
+        assert!(a["tx"].as_u64().unwrap() >= 12 && a["mode"] == "log" && b["tx"].as_u64().unwrap() >= 12 && b["ready"] == true && b["mode"] == "log", "{a} {b}");
+        assert!(!arbx::feeds::try_tap_on()); wait("no thread any more", || threads("sl1-core") == base);
+        p.sl1_apply(sl1_ctl(s0), "t"); p.sl2_apply(parse(r#"{"sl2": "off"}"#), "t");
+    }
+    assert!(recs(&rx).iter().any(|r| r["ev"] == "sl2_file" && r["what"] == "start" && r["ok"] == true));
+}
+
+/// a panic in SELLER2's part ends SELLER2 alone: SELLER goes on on the same thread, the main loop says it once and stops feeding it
+#[test]
+fn dip111_sl2_dies_alone() {
+    let (tx, rx) = crossbeam_channel::unbounded();
+    let f = files("dies");
+    let sh = Arc::new(Sh2::default());
+    let mut k = Box::new(Ker2::new(parse(&keys_of(&f, "a.sl2m", "small.json", "")).unwrap().k, USER, tx.clone(), sh.clone())); k.inline = true; k.panic_at = 1_000_005;
+    let s = Box::new(Ker::new(super::super::ps100_sl1::Keys { grace_ms: 0, grace2_ms: 0, ..Default::default() }, USER, tx, Default::default()));
+    let mut p = Pair { k: Some(s), h: Half::new(Some(k)) };
+    for q in 1_000_000..1_000_012u32 { assert!(p.msg(SIn::Tx(STx { slot: q, idx: 1, fee: 1, cr: vec![], tr: vec![] }))); p.tick(q as u64 + 2); }
+    assert!(!p.h.on() && p.k.as_ref().unwrap().closed() == 1_000_011 && sh.dead.load(Ordering::Relaxed) && !sh.ready.load(Ordering::Relaxed));
+    let r = recs(&rx); assert_eq!(r.iter().filter(|r| r["ev"] == "sl2_file" && r["what"] == "arm died" && r["err"] == "asked for by a test").count(), 1, "{r:?}");
+    let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a)) && b.recv().unwrap()["err"] == "it died", "SELLER stays");
+    // the main loop's side
+    let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut p, rx) = engine(&[]);
+    p.sl2.no_threads = false; p.sl2_apply(parse(r#"{"sl2": "log"}"#), "t"); recs(&rx);
+    p.sl2.sh.dead.store(true, Ordering::Relaxed); p.sl2_tick(); p.sl2_tick();
+    assert!(p.sl2.dead && p.sl2.tap.is_none() && !arbx::feeds::try_tap_on() && recs(&rx).iter().filter(|r| r["what"] == "thread died").count() == 1 && p.sl2_finish().unwrap()["dead"] == true);
+}

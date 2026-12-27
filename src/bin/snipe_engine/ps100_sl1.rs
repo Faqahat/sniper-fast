@@ -149,7 +149,8 @@ pub type Cr = (Pk, Pk, bool);
 /// one executed tx with pump events: its creates, its trades each with the trader's token account after it (None: not known)
 #[derive(Clone, Debug)]
 pub struct STx { pub slot: u32, pub idx: u32, pub fee: u32, pub cr: Vec<Cr>, pub tr: Vec<(T1, Option<(Pk, u64)>)> }
-pub enum SIn { Tx(STx), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
+/// (dip111: SELLER2 may share the thread: On / Off put SELLER onto / off a thread that runs already; ..2 are SELLER2's own: ps111_sl2.rs)
+pub enum SIn { Tx(STx), Set(Box<Keys>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop, On(Box<Ker>), Off, On2(Box<super::ps111_sl2::Ker2>), Set2(Box<super::ps111_sl2::Keys2>), Off2, Finish2(crossbeam_channel::Sender<serde_json::Value>) }
 /// a coin's newest scores, for the T2 / RA / BOTH arm records
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sc { pub slot: u32, pub y: f64, pub n: f64, pub ya: bool, pub na: bool, pub hy: Option<Pk>, pub hn: Option<Pk>, pub bag: f64 }
@@ -182,12 +183,14 @@ pub struct Ker {
     /// coins whose create this run saw (first 8 bytes), the txs already counted per slot
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>,
     pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, arms: Vec<Arm>, done: Vec<Would>,
+    /// dip111: SELLER2 runs beside: the coin-slots both models armed, by landing slot, for its ranking (None: it does not)
+    own2: Option<std::collections::VecDeque<(u32, Vec<arbx::seller::two::book::OwnPick>)>>,
 }
 impl Ker {
     pub fn new(k: Keys, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh>) -> Ker {
         let mut s = Ker { b: None, k, user, out, sh, files_at: 0, errs: BTreeMap::new(), state_slot: (0, 0), y_sum: None, n_sum: None, seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0, born: FxHashMap::default(),
             txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(), last_status: 0, last_save: 0,
-            arms: Vec::new(), done: Vec::new() };
+            arms: Vec::new(), done: Vec::new(), own2: None };
         s.ours = s.own().iter().map(sl::id8).collect();
         s
     }
@@ -250,8 +253,22 @@ impl Ker {
         self.rec(serde_json::json!({"ev": "sl1_file", "what": "hole", "ok": false, "why": why, "slot": self.seen}), now);
     }
 
+    // ---- dip111: what SELLER2 asks of a SELLER on the same thread
+    pub fn closed(&self) -> u32 { self.closed }
+    pub fn give(&mut self, on: bool) { if on != self.own2.is_some() { self.own2 = on.then(Default::default); } }
+    pub fn own_of(&self, slot: u32, out: &mut Vec<arbx::seller::two::book::OwnPick>) { if let Some(v) = self.own2.as_ref().and_then(|q| q.iter().find(|x| x.0 == slot)) { out.extend(v.1.iter().cloned()); } }
+    #[cfg(test)]
+    pub fn own_put(&mut self, slot: u32, v: Vec<arbx::seller::two::book::OwnPick>) { self.own2.as_mut().unwrap().push_back((slot, v)); }
+    fn own_keep(&mut self, t: u32) {
+        let Some(q) = self.own2.as_mut() else { return };
+        let v: Vec<_> = self.arms.iter().filter(|a| a.agree()).filter_map(|a| a.y.as_ref()).map(|y| arbx::seller::two::book::OwnPick { mint: y.mint, holder: y.holder, holder_pk: y.holder_pk, bag: y.bag as f64, v: y.v as f64, age: y.age, xd: y.xd as f64, broken: y.broken }).collect();
+        if !v.is_empty() { q.push_back((t + 2, v)); }
+        while q.front().is_some_and(|x| x.0 + 8 < t) { q.pop_front(); }
+    }
+
     /// one executed tx of the main loop's tap
-    pub fn tx(&mut self, x: STx, now: u64) {
+    pub fn tx(&mut self, x: STx, now: u64) { self.tx_ref(&x, now) }
+    pub fn tx_ref(&mut self, x: &STx, now: u64) {
         let t0 = Instant::now();
         self.n.tx += 1;
         if self.clock > 0 && x.slot > self.clock + AHEAD { self.n.bad_slot += 1; return; }
@@ -272,7 +289,8 @@ impl Ker {
         self.us_tx.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     /// one try of anybody, from the feed thread's tap (several streams carry the same one)
-    pub fn try_(&mut self, x: TryTx, now: u64) {
+    pub fn try_(&mut self, x: TryTx, now: u64) { self.try_ref(&x, now) }
+    pub fn try_ref(&mut self, x: &TryTx, now: u64) {
         let t0 = Instant::now();
         let s = x.slot as u32;
         if self.clock > 0 && s > self.clock + AHEAD { self.n.bad_slot += 1; return; }
@@ -321,6 +339,7 @@ impl Ker {
         let t0 = Instant::now();
         b.close(t, self.clock, &mut self.arms, &mut self.done);
         if self.sh.want.load(Ordering::Acquire) { self.picks(t, now); }
+        self.own_keep(t);
         // the newest scores for the main loop's records: it only ever try_locks
         {
             let mut g = self.sh.tab.lock().unwrap_or_else(|e| e.into_inner());
@@ -413,40 +432,23 @@ impl Ker {
     pub fn finish(&mut self) -> serde_json::Value { if self.k.save.is_some() { self.save(now_ns()); } self.json() }
 }
 
-/// THE CORE THREAD
+/// THE CORE THREAD (dip111: ps111_sl2.rs `pair_thread`, SELLER2 may run on it too)
 /// dip103: its priority is this much below the main loop's. The main loop wakes it at every tx; with no core free and the same priority it took the main loop's own core for
 /// its scoring (1 to 3 ms)
 pub const CORE_NICE: i32 = 10;
-fn core_thread(mut k: Ker, q: crossbeam_channel::Receiver<SIn>, tries: crossbeam_channel::Receiver<TryTx>, clock: Arc<Shared>) {
-    arbx::runtime::nice_this_thread(CORE_NICE);
-    loop {
-        crossbeam_channel::select! {
-            recv(q) -> m => match m {
-                Ok(SIn::Tx(x)) => k.tx(x, now_ns()),
-                Ok(SIn::Set(x)) => k.set(*x),
-                Ok(SIn::Finish(r)) => { let _ = r.send(k.finish()); return; }
-                Ok(SIn::Stop) | Err(_) => return,
-            },
-            recv(tries) -> m => if let Ok(x) = m { k.try_(x, now_ns()) },
-            default(Duration::from_millis(2)) => {}
-        }
-        k.tick(now_ns(), clock.cur_slot());
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Sl1 {
     pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>,
     pub used: bool, pub mode: M3, pub k: Keys, /// dip102: the sending part
     pub lv: Lv,
     /// the arm's queue: Some = it runs (on_exec's one branch)
-    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh>, h: Option<std::thread::JoinHandle<()>>, dead: bool, set_due: bool, pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring, pub rec_busy: u64,
+    pub tap: Option<crossbeam_channel::Sender<SIn>>, pub sh: Arc<Sh>, pub dead: bool, set_due: bool, pub ctl_changes: u64, pub ctl_errors: u64, us_tap: Ring, pub rec_busy: u64,
     pub no_threads: bool,
     #[cfg(test)]
     pub parked: Option<(Ker, crossbeam_channel::Receiver<SIn>)>,
 }
 impl Default for Sl1 {
-    fn default() -> Sl1 { Sl1 { ctl: None, used: false, mode: M3::Off, k: Keys::default(), lv: Lv::default(), tap: None, sh: Arc::new(Sh::default()), h: None, dead: false, set_due: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), rec_busy: 0, no_threads: cfg!(test),
+    fn default() -> Sl1 { Sl1 { ctl: None, used: false, mode: M3::Off, k: Keys::default(), lv: Lv::default(), tap: None, sh: Arc::new(Sh::default()), dead: false, set_due: false, ctl_changes: 0, ctl_errors: 0, us_tap: Ring::default(), rec_busy: 0, no_threads: cfg!(test),
         #[cfg(test)]
         parked: None } }
 }
@@ -519,37 +521,34 @@ impl PsLive {
     }
     fn sl1_thread_start(&mut self) {
         let sh = Arc::new(Sh::default());
-        let (tx, rx) = crossbeam_channel::bounded::<SIn>(Q_TAP);
         let ker = Ker::new(self.sl1.k.clone(), self.user, self.out.clone(), sh.clone());
         self.sl1.sh = sh; self.sl1.dead = false;
         #[cfg(test)]
-        if self.sl1.no_threads { self.sl1.tap = Some(tx); self.sl1.parked = Some((ker, rx)); return; }
-        let clock = self.sh.clone();
-        let tries = arbx::feeds::try_tap_rx();
-        // what an earlier start of the arm left in there is old
-        while tries.try_recv().is_ok() {}
-        match std::thread::Builder::new().name("sl1-core".into()).spawn(move || core_thread(ker, rx, tries, clock)) {
-            Ok(h) => { self.sl1.h = Some(h); self.sl1.tap = Some(tx); arbx::feeds::try_tap_set(true); }
+        if self.sl1.no_threads { let (tx, rx) = crossbeam_channel::bounded::<SIn>(Q_TAP); self.sl1.tap = Some(tx); self.sl1.parked = Some((ker, rx)); return; }
+        match self.slt.on(SIn::On(Box::new(ker)), &self.sh) {
+            Ok(t) => self.sl1.tap = Some(t),
             Err(e) => { self.rec(serde_json::json!({"ev": "sl1_file", "ok": false, "what": "no thread", "err": e.to_string(), "t": now_ns()})); self.line(format!("  SL1: no thread ({e}): off")); }
         }
     }
     fn sl1_thread_stop(&mut self) {
-        let Some(t) = self.sl1.tap.take() else { return };
-        arbx::feeds::try_tap_set(false);
-        // never waits: the thread ends on the Stop, or when the queue's sender goes
-        let _ = t.try_send(SIn::Stop);
-        self.sl1.h = None;
+        if self.sl1.tap.take().is_none() { return; }
+        #[cfg(test)]
+        if self.sl1.no_threads { return; }
+        self.slt.off(SIn::Off, self.sl2.tap.is_none());
     }
     /// ONE EXECUTED TX, at the END of on_exec (one branch with the arm off): its creates and trades to the arm's thread. Never waits
     #[inline]
     pub(super) fn sl1_exec(&mut self, slot: u64, x: &arbx::feeds::ExecInfo) {
-        let Some(t) = self.sl1.tap.as_ref() else { return };
+        // (dip111: SELLER2 alone keeps the same thread fed)
+        let Some(t) = self.sl1.tap.as_ref().or(self.sl2.tap.as_ref()) else { return };
         if !x.ok || (x.creates.is_empty() && x.trades.is_empty()) { return; }
         let t0 = Instant::now();
         let bk = self.d43.book.as_ref();
         let m = STx { slot: slot as u32, idx: x.index as u32, fee: x.fee.min(u32::MAX as u64) as u32, cr: x.creates.iter().map(|c| (c.mint, c.user, x.mayhem)).collect(),
             tr: x.trades.iter().filter(|e| e.vsol > 0).map(|e| (T1 { mint: e.mint, user: e.user, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, buy: e.buy }, bk.and_then(|b| b.one_account(&e.mint, &e.user)))).collect() };
-        if t.try_send(SIn::Tx(m)).is_err() { self.sl1.sh.tap_drop.fetch_add(1, Ordering::Relaxed); }
+        #[cfg(test)]
+        if self.sl2.no_threads { if let (Some(_), Some(z)) = (self.sl1.tap.as_ref(), self.sl2.tap.as_ref()) { let _ = z.try_send(SIn::Tx(m.clone())); } }
+        if t.try_send(SIn::Tx(m)).is_err() { self.sl1.sh.tap_drop.fetch_add(1, Ordering::Relaxed); if self.sl2.tap.is_some() { self.sl2.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } }
         self.sl1.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     /// a T2 / RA / BOTH arm record gets its coin's newest scores ("sl1"; the window is already with the sender). Never waits: a busy table says so
@@ -568,9 +567,8 @@ impl PsLive {
         self.sl1_ctl_check(false);
         self.sl1_set();
         if self.sl1.lv.run { self.sl1_lv_tick(); }
-        if !self.sl1.dead && self.sl1.h.as_ref().is_some_and(|h| h.is_finished()) {
-            self.sl1.dead = true; self.sl1.tap = None; self.sl1.h = None;
-            arbx::feeds::try_tap_set(false);
+        if !self.sl1.dead && self.sl1.tap.is_some() && self.slt.ended() {
+            self.sl1.dead = true; self.sl1_thread_stop();
             // dip102: no picks any more; what is open ends
             if self.sl1.lv.run { self.x90_end_live(super::ps90_x::SL1, "thread died"); }
             self.rec(serde_json::json!({"ev": "sl1_file", "ok": false, "what": "thread died", "t": now_ns()}));
@@ -585,10 +583,9 @@ impl PsLive {
         let mut j = match self.sl1.tap.take() {
             #[cfg(test)]
             Some(_) if self.sl1.no_threads => self.sl1.parked.as_mut().map(|p| p.0.finish()).unwrap_or_else(|| serde_json::json!({})),
-            Some(t) => { let sent = t.send_timeout(SIn::Finish(tx), Duration::from_secs(1)).is_ok(); if sent { rx.recv_timeout(Duration::from_secs(4)).unwrap_or_else(|_| serde_json::json!({"err": "no answer from its thread"})) } else { serde_json::json!({"err": "its queue is full"}) } }
+            Some(_) => { let last = self.sl2.tap.is_none(); let j = self.slt.finish(SIn::Finish(tx), rx, last); if last { arbx::feeds::try_tap_set(false); } j }
             None => serde_json::json!({}),
         };
-        arbx::feeds::try_tap_set(false);
         let p = self.sl1.us_tap.pct();
         j["mode"] = self.sl1.mode.s().into(); j["dead"] = self.sl1.dead.into(); j["ctl_changes"] = self.sl1.ctl_changes.into(); j["ctl_errors"] = self.sl1.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["rec_busy"] = self.sl1.rec_busy.into(); j["keys"] = self.sl1_state();
         if self.sl1.lv.run { j["live"] = self.sl1_lv_json(); }
