@@ -26,7 +26,8 @@ type Oq = crossbeam_channel::Receiver<Out>;
 #[derive(Clone)]
 struct Cs { arm: usize, w: u64, spend: u64, mint: Pk, holder: Pk, slot: u64, b: u64, min_out: u64, /// when each try was built, its signature
     tries: Vec<(u64, [u8; 64])>, open: Option<u32>, over: Option<&'static str>, /// dip108: slots its tries are good for beyond their own; the slot it is worked out in
-    dl: u64, at: u64 }
+    dl: u64, at: u64, /// dip113: the try that bought
+    won: Option<[u8; 64]> }
 struct Pos { arm: usize, w: u64, spend: u64, tok: u64, place: u32, slot: u64, sell_at: Option<(u64, u32, u64, u32)>, why: String }
 #[derive(Default)]
 pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, close: Vec<(u64, Pk)>, /// the coins we traded: their curve with our trades in it
@@ -46,7 +47,7 @@ impl Sim {
             Out::Rec(v) => {
                 *n += 1;
                 match v["ev"].as_str() {
-                    Some(e @ ("sl1_slot" | "sl2_slot" | "sw1_slot")) => self.cs.push(Cs { arm: ARMS.iter().position(|a| e.starts_with(a)).unwrap(), w: v["w"].as_u64().unwrap_or(0), spend: (v["size"].as_f64().unwrap_or(0.25) * 1e9).round() as u64, mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None, dl: v["dl"].as_u64().or(v["late"].as_u64()).unwrap_or(0), at: v["slot"].as_u64().unwrap_or(0) }),
+                    Some(e @ ("sl1_slot" | "sl2_slot" | "sw1_slot")) => self.cs.push(Cs { arm: ARMS.iter().position(|a| e.starts_with(a)).unwrap(), w: v["w"].as_u64().unwrap_or(0), spend: (v["size"].as_f64().unwrap_or(0.25) * 1e9).round() as u64, mint: pk(&v["mint"]), holder: pk(&v["holder"]), slot: v["slot"].as_u64().unwrap_or(0), b: v["b"].as_u64().unwrap_or(0), min_out: v["min_out"].as_u64().unwrap_or(u64::MAX), tries: vec![], open: None, over: None, dl: v["dl"].as_u64().or(v["late"].as_u64()).unwrap_or(0), at: v["slot"].as_u64().unwrap_or(0), won: None }),
                     Some("presend_attempt") => {
                         *self.n_tries.entry(v["kind"].as_str().unwrap_or("t2").to_string()).or_default() += 1;
                         if let Some(k) = v["kind"].as_str().filter(|k| ARMS.contains(k)) { if let Some(c) = self.cs.iter_mut().find(|c| Some(c.w) == v["w"].as_u64() && Some(c.slot) == v[k]["for"].as_u64()) {
@@ -102,7 +103,7 @@ impl Sim {
             let Some((_, sig)) = (if s > c.slot { c.tries.last() } else { c.tries.iter().find(|t| t.0 + LEAD_MS * 1_000_000 <= now) }).copied() else { self.cs[i].over = Some("no try in time"); continue };
             if !self.can(&c, bal) { self.cs[i].over = Some("price back at our place"); continue; }
             if p.pos.values().any(|_| true) { self.cs[i].over = Some("a position is open"); continue; }
-            self.cs[i].over = Some("filled");
+            self.cs[i].over = Some("filled"); self.cs[i].won = Some(sig);
             if s > c.slot { self.late.2 += 1; }
             let (v, t) = self.cv[&c.mint];
             let (tok, vin) = (pl::buy_out(v, t, c.spend, 0.0125), (c.spend as f64 / 1.0125).round() as u64);
@@ -168,6 +169,8 @@ impl Sim {
             let why = c.over.unwrap_or(if c.tries.is_empty() { "no try built" } else { "not open" });
             *(if c.arm > 0 { &mut self.other[c.arm - 1].get_or_insert_default().0 } else { &mut self.ends }).entry(why).or_default() += 1;
             let failed = c.tries.len() as u64 - (why == "filled") as u64;
+            // (dip113: which of them were extra ones, as the engine tells them apart at a real landing)
+            if let Some(m) = p.sh.f47.more([ps90_x::SL1, ps90_x::SL2, ps90_x::SW1][c.arm]).filter(|m| m.is_on()) { for t in c.tries.iter().filter(|t| c.won != Some(t.1)) { m.failed(&t.1, 10_500); } }
             for _ in 0..failed { p.x90_failed(c.w, 10_500); }
             if c.arm > 0 { self.other[c.arm - 1].get_or_insert_default().3 += failed as i64 * 10_500; } else { self.fees += failed as i64 * 10_500; }
         }

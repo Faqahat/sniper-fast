@@ -254,7 +254,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     let (rn, rk0) = ps62g::plan(&act, rs.len(), w.n as usize + w.id as usize);
     let at = |k: usize| ps62g::at(&act, k);
     let ri0 = at(rk0);
-    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
+    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; if extra { ps116_more::half(r.path.budget_room())?; } take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
         Ok(k) => { let ri = at(k); let p0 = (ri != ri0).then(|| rs[ri0].path.name.clone()); (rs, bits, ri, false, p0) }
         Err(why) => {
             // dip113: NO USUAL LANE HAS ROOM: an extra try asks its own lanes, by the same rule and the same common limit

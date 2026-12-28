@@ -8,6 +8,7 @@
 // EXTRA TRY = the coin-slot's try number is above the usual one ("sl1_tries" / "sl2_k").
 // NEVER IN FRONT OF T2 / RA / BOTH: SELLER's and SELLER2's queues stand behind all theirs; a lane is taken only with room above its reserve (`rate_ok`); while one of them has
 // an armed window a slot of more than 13 tries falls to 8 (SELLER2: "sl2_give_way" as ever; SELLER: the same rule, only while "sl1_tries_by" is written).
+// an EXTRA try also leaves half of the lane's own limit a second free ("extra_keeps_half").
 // COUNTED: extra tries due, sent, left out by reason, failed with their fees; the usual ones of the same arm beside them (status "more", only while a key is there).
 // =====================================================================================================================
 use super::*;
@@ -69,6 +70,9 @@ pub fn parse_lanes(x: &serde_json::Value, open: &[String]) -> std::result::Resul
 }
 pub fn said_lanes(m: u64) -> serde_json::Value { opened().iter().enumerate().filter(|(i, _)| *i < 64 && m & (1 << i) != 0).map(|(_, n)| n.clone()).collect::<Vec<_>>().into() }
 
+/// THE LANE'S OWN LIMIT (its [[send]] max_per_sec, a rolling second; `room`: free now, in all) has no reserve of its own: `rate_ok` keeps half of the run's bucket only. An
+/// extra try leaves half of the lane's limit free too: T2, RE-ARM and BOTH (and the arms' usual tries) find it a moment later. Never asked of a usual try, nor of the extra tries' own lanes
+pub fn half(room: Option<(usize, usize)>) -> std::result::Result<(), &'static str> { match room { Some((free, all)) if free < 1 + all / 2 => Err("extra_keeps_half"), _ => Ok(()) } }
 /// for the arm's "LIVE" line, which a person reads before he says yes: the numbers by leader and the extra lanes ("" without the keys)
 pub fn words(by: &[u8; 3], lanes: u64) -> String {
     if *by == [0; 3] && lanes == 0 { return String::new(); }

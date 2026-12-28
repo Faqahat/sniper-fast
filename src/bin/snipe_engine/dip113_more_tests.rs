@@ -62,6 +62,8 @@ fn dip113_more_counts() {
     m.failed(&sig(1), 5_020); m.failed(&sig(2), 7_000); m.failed(&sig(9), 1);
     let j = m.json().unwrap(); assert_eq!((j["extra_due"].as_u64(), j["extra_sent"].as_u64(), j["extra_on_own_lanes"].as_u64(), j["usual_sent"].as_u64()), (Some(3), Some(2), Some(1), Some(1)));
     assert_eq!((j["extra_left_out"]["sl2_reserve_lane"].as_u64(), j["failed"]["usual"].as_u64(), j["failed"]["extra"].as_u64(), j["failed"]["extra_fees"].as_f64()), (Some(1), Some(2), Some(1), Some(0.000007)));
+    // half of a lane's own limit stays free
+    assert_eq!([None, Some((39, 39)), Some((20, 39)), Some((19, 39)), Some((11, 20)), Some((10, 20)), Some((3, 5)), Some((2, 5)), Some((0, 1)), Some((1, 1))].map(|r| half(r).is_ok()), [true, true, true, false, true, false, true, false, false, true]);
     // the words of the "LIVE" line
     assert_eq!((words(&[0; 3], 0), words(&[14, 26, 0], 0)), (String::new(), " (BUT 14 on bam, 26 on harmonic)".into())); opened_here();
     assert_eq!((words(&[0; 3], 1), words(&[8, 20, 20], 1)), (format!(" (the ones beyond the usual number on {LANE} too)"), format!(" (BUT 8 on bam, 20 on harmonic, 20 on jito; the ones beyond the usual number on {LANE} too)")));
@@ -114,7 +116,9 @@ async fn dip113_more_through_the_real_sender() {
     let lim = [Some(5), Some(5), Some(5)];
     let mut th = Th::new(wide(), lim).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 0);
     let a = go(&mut th, 70, SL2, at(Z, 1, 50)); let m = &sh.f47.more2;
-    assert!(a.len() < 26 && a.iter().all(|r| r["path"] != LANE) && left(m) > 0, "{} {:?}", a.len(), m.json()); assert_eq!(m.due.load(Ordering::Relaxed), m.sent.load(Ordering::Relaxed) + left(m), "every extra try is sent or counted"); th.end();
+    assert!(a.len() < 26 && a.iter().all(|r| r["path"] != LANE) && left(m) > 0, "{} {:?}", a.len(), m.json()); assert_eq!(m.due.load(Ordering::Relaxed), m.sent.load(Ordering::Relaxed) + left(m), "every extra try is sent or counted");
+    assert!(a.iter().filter(|r| r["sl2"]["extra"] == false).count() == 8 && m.left.lock().unwrap().contains_key("extra_keeps_half"), "{} {:?}", a.len(), m.json());
+    let mut on = std::collections::HashMap::new(); for r in &a { let n = on.entry(r["path"].to_string()).or_insert(0); assert!(r["sl2"]["extra"] == false || *n <= 2, "half of the lane's 5 a second stays for the others: {r}"); *n += 1; } th.end();
     let mut th = Th::new(wide(), lim).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 1);
     let b = go(&mut th, 71, SL2, at(Z, 1, 54)); let m = &sh.f47.more2; let own: Vec<_> = b.iter().filter(|r| r["path"] == LANE).collect();
     assert!(b.len() > a.len() && !own.is_empty() && own.iter().all(|r| r["sl2"]["extra"] == true && r["sl2"]["own_lane"] == true && r["path_orig"].is_string()), "{} {} {:?}", a.len(), b.len(), m.json());
