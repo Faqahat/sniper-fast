@@ -226,3 +226,14 @@ fn sl2_the_cut_is_not_the_bar() {
     assert_eq!((at(Rules { bar: Some(0.0), ..d }), at(Rules { bar: Some(0.0), cut: Some(0.013), ..d }), at(Rules { bar: Some(0.013), ..d })), (Some(lo), Some(lo), Some(hi)));
     assert_eq!((at(Rules { bar: Some(0.0), cut: Some(s), ..d }), at(Rules { bar: Some(0.0), cut: Some(s - 1e-9), ..d })), (None, Some(lo)), "over it, not at it");
 }
+/// dip113, the versions' books (seller2_vers.rs): one position each. Coin 1 is offered in every slot; while coin 0, bought in 112, is held, no version tries it
+#[test]
+fn sl2v_one_position_in_every_book() {
+    use super::super::vers::{Ntx, Vers, DRAWS};
+    let r = play(&[112, 200], 139, &table(SMALL), &Rules::default(), None, NO, &|s, c| match (s, c) { (104..=110, 0) => 0.040, (111..=123, 1) => 0.030, _ => f64::NAN });
+    let run = |skip: u32| { let (mut z, mut n, mut o) = (Vers::default(), Ntx::default(), Vec::new()); for s in 100..=139 { n.count(s, 1_000); } let mut k = 0; for (s, l) in r.offers.iter().filter(|o| o.0 > skip) { z.put(*s, 2, [l.clone(), vec![]]); k += 1; } z.done(170, &r.c, &mut n, 0.0023, |_| None, &mut o); (z.side[0].sum, k * DRAWS as u64, o.len()) };
+    // coin 1 alone: tried in every slot, 12 times; he does not sell
+    let (m, all, rows) = run(112); assert_eq!((m.slots, m.fills, all, rows, m.lost), (13 * 12, 0, 13 * 12, 13, 0));
+    // with coin 0 before it: every draw that bought it lets its coin-slots pass until it is sold, three at least
+    let (m, all, rows) = run(0); assert!(rows == 20 && all == 20 * 12 && m.fills > 0 && m.fills <= 12, "{m:?}"); assert!(m.slots + 3 * m.fills <= all && m.slots >= all - 14 * m.fills, "{m:?} {all}");
+}
