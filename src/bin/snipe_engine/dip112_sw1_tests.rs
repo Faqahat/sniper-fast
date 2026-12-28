@@ -148,6 +148,9 @@ fn dip112_sw1_names_for_the_main_loop() {
     // LATE: our clock stands two slots on when a slot is closed: said, no offer
     let n = c.n("sw1_pick"); c.k.tx(&empty_tx(1_000_033), at(1_000_033, 1)); c.k.tick(at(1_000_033, 60), 1_000_033); c.pump(); assert!(c.n("sw1_pick") > n && c.k.sh.n_picks.load(Ordering::Relaxed) == 1 && c.k.n.closed_late > 0);
     assert!(c.of("sw1_pick")[n..].iter().any(|r| r["named_late"] == true));
+    // an account that is empty by the chain is "not known", as one we never saw: the record says so and it is counted
+    { let mut c = K::new(&keys_of(&f, "a.sw1m", "")); let mut o = [Coin::new(w(0x71), 1_000_002, 0)]; c.play(&mut o, 1_000_000, 1_000_012); assert!(c.k.n.no_balance == 0 && c.of("sw1_pick").last().unwrap()["real"].as_u64() > Some(0));
+      let s = c.k.closed; c.k.real.note(s, &w(0x71), &H, Some((w(0xAA), 0))); c.play(&mut o, 1_000_013, 1_000_016); let n = c.of("sw1_pick").iter().filter(|p| p["real"].is_null()).count(); assert!(n > 0 && c.k.n.no_balance == n as u64, "{n} {}", c.k.n.no_balance); }
     // our own wallet, and a further one of ours, are never named
     let mut c = K::new(&keys_of(&f, "a.sw1m", &format!(r#""sw1_ours": ["{}"]"#, b58(&H)))); c.play(&mut [Coin::new(w(0x71), 1_000_002, 0)], 1_000_000, 1_000_020); assert!(c.n("sw1_pick") > 5 && c.of("sw1_pick").iter().all(|p| p["holder"] != b58(&H)));
 }

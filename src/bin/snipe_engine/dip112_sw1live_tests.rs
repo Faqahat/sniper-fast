@@ -445,7 +445,7 @@ fn dip112_sale_fill_exit_and_limits() {
     // ---- its FEE limit reached: SWEEP alone goes back to log and is held; SELLER trades on; the alert's record
     sl1_live(&mut c);
     let t9 = coin(&mut c, 9, 1100, 5.0, &[]); let mut z = c.token(91, 1100, &[]); let w9 = arm(&mut c, &mut z, &t9, 1104);
-    assert!(c.p.x90_failed(w9, 299_918_519)); c.p.sw1_tick(); assert_eq!(c.p.sw1.mode, M3::Live, "one lamport under it"); assert!(c.p.x90_failed(w9, 1)); c.p.sw1_tick(); c.drain();
+    assert!(c.p.x90_failed(w9, 299_918_519)); c.p.sw1_tick(); assert_eq!(c.p.sw1.mode, M3::Live, "one lamport under it"); assert!(c.p.x90_failed(w9, 1)); assert_eq!(c.p.sw1.mode, M3::Log, "with the failed try itself, not a moment later"); c.p.sw1_tick(); c.drain();
     assert_eq!((c.p.sw1.mode, c.p.sw1.lv.held, c.p.x90.arms[SW1].budget, c.p.sw1.sh.want.load(Ordering::Relaxed), c.p.sl1.mode), (M3::Log, true, Some("sw1_fees"), false, M3::Live));
     assert!(!c.p.armed.contains_key(&t9.mint)); let b = c.ev("sw1_budget").pop().unwrap(); assert_eq!((b["why"].as_str(), b["fills"].as_u64()), (Some("sw1_fees"), Some(2)));
     assert!(c.lines.iter().any(|l| l.contains("SWEEP LIMIT REACHED (sw1_fees")));
