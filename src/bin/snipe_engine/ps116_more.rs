@@ -69,6 +69,14 @@ pub fn parse_lanes(x: &serde_json::Value, open: &[String]) -> std::result::Resul
 }
 pub fn said_lanes(m: u64) -> serde_json::Value { opened().iter().enumerate().filter(|(i, _)| *i < 64 && m & (1 << i) != 0).map(|(_, n)| n.clone()).collect::<Vec<_>>().into() }
 
+/// for the arm's "LIVE" line, which a person reads before he says yes: the numbers by leader and the extra lanes ("" without the keys)
+pub fn words(by: &[u8; 3], lanes: u64) -> String {
+    if *by == [0; 3] && lanes == 0 { return String::new(); }
+    let l = KINDS_BY.iter().zip(by).filter(|x| *x.1 > 0).map(|(k, n)| format!("{n} on {k}")).collect::<Vec<_>>();
+    let x = said_lanes(lanes).as_array().map(|v| v.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("+")).unwrap_or_default();
+    format!(" ({}{}{})", if l.is_empty() { String::new() } else { format!("BUT {}", l.join(", ")) }, if l.is_empty() || lanes == 0 { "" } else { "; " }, if lanes == 0 { String::new() } else { format!("the ones beyond the usual number on {x} too") })
+}
+
 /// one arm's part between the main loop (keys) and the sender
 #[derive(Default)]
 pub struct More { by: [AtomicU8; 3], base: AtomicU32, lanes: AtomicU64, /// a key of this part is there (the sender's one question without it)

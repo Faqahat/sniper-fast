@@ -180,8 +180,8 @@ impl PsLive {
     }
     pub(super) fn sl2_lv_meaning(&self) -> String {
         let (k, l) = (&self.sl2.k, &self.sl2.k.l);
-        format!("SELLER2 LIVE{}: size {}, at most {} SOL a buy, behind the named holder's sale, {} tries for each coin-slot (never over {}) from {} ms into the slot before, every try with the check on his balance and the slot{}; one coin at a time, T2 / RA / BOTH / SELLER first (SELLER's own picks: {}); sold after {} slots without a buy, {} at the latest; blocklist {}; caps {}",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, k.size.map_or("by the table".into(), |s| format!("{s} SOL")), k.size_max, l.k, l.max_tries, l.start_ms, if l.dl > 0 { ", good for the next slot too" } else { "" }, k.own.s(), l.quiet, l.hold, if l.bl_live { "live" } else { "LOG ONLY" }, l.caps_said())
+        format!("SELLER2 LIVE{}: size {}, at most {} SOL a buy, behind the named holder's sale, {} tries for each coin-slot{} (never over {}) from {} ms into the slot before, every try with the check on his balance and the slot{}; one coin at a time, T2 / RA / BOTH / SELLER first (SELLER's own picks: {}); sold after {} slots without a buy, {} at the latest; blocklist {}; caps {}",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, k.size.map_or("by the table".into(), |s| format!("{s} SOL")), k.size_max, l.k, ps116_more::words(&l.by, l.xl), l.max_tries, l.start_ms, if l.dl > 0 { ", good for the next slot too" } else { "" }, k.own.s(), l.quiet, l.hold, if l.bl_live { "live" } else { "LOG ONLY" }, l.caps_said())
     }
 
     // ---- the caps ----

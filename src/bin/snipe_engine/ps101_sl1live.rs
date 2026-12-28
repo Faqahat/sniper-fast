@@ -440,8 +440,8 @@ impl PsLive {
     }
     pub(super) fn sl1_lv_meaning(&self) -> String {
         let (k, l, x) = (&self.sl1.k.b, &self.sl1.k.l, &self.x90.arms[SL1]);
-        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot{}; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {}",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, l.start_ms, k.b_share * 100.0, if l.dl > 0 { ", good for the next slot too" } else { "" }, l.quiet, l.cap, l.caps_said())
+        format!("SELLER LIVE{}: {:.3} SOL behind the named holder's sale, {} tries for each coin-slot{} from {} ms into the slot before, every try with the check on his balance (<= {:.1} %) and the slot{}; one coin at a time, T2 / RA / BOTH first; sold after {} slots without a buy, {} at the latest; caps {}",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, x.k.size as f64 / 1e9, k.tries, ps116_more::words(&l.by, l.xl), l.start_ms, k.b_share * 100.0, if l.dl > 0 { ", good for the next slot too" } else { "" }, l.quiet, l.cap, l.caps_said())
     }
 
     // ---- the caps ----

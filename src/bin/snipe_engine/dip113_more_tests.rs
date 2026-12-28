@@ -62,6 +62,9 @@ fn dip113_more_counts() {
     m.failed(&sig(1), 5_020); m.failed(&sig(2), 7_000); m.failed(&sig(9), 1);
     let j = m.json().unwrap(); assert_eq!((j["extra_due"].as_u64(), j["extra_sent"].as_u64(), j["extra_on_own_lanes"].as_u64(), j["usual_sent"].as_u64()), (Some(3), Some(2), Some(1), Some(1)));
     assert_eq!((j["extra_left_out"]["sl2_reserve_lane"].as_u64(), j["failed"]["usual"].as_u64(), j["failed"]["extra"].as_u64(), j["failed"]["extra_fees"].as_f64()), (Some(1), Some(2), Some(1), Some(0.000007)));
+    // the words of the "LIVE" line
+    assert_eq!((words(&[0; 3], 0), words(&[14, 26, 0], 0)), (String::new(), " (BUT 14 on bam, 26 on harmonic)".into())); opened_here();
+    assert_eq!((words(&[0; 3], 1), words(&[8, 20, 20], 1)), (format!(" (the ones beyond the usual number on {LANE} too)"), format!(" (BUT 8 on bam, 20 on harmonic, 20 on jito; the ones beyond the usual number on {LANE} too)")));
     // the keys go: nothing is extra any more, what was counted is still told
     m.set([0; 3], 8, 0); assert!(!m.is_on() && !m.extra(20) && m.json().is_some());
 }
