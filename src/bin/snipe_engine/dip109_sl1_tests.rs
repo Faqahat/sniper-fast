@@ -249,8 +249,8 @@ async fn dip109_no_try_in_the_slot_after() {
         sh.f47.sl1.skips.lock().unwrap().clear();
         sh.slot.store(clock, Ordering::Relaxed);
         let ((out, orx), (atx, _arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded());
-        let (mut q, mut global) = (vec![Job { w, x: x.clone(), s, two: false }], send::TokenBucket::new(400.0, 100));
-        send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default());
+        let (mut q, mut global) = (vec![Job { w, x: x.clone(), s, arm: SL1 }], send::TokenBucket::new(400.0, 100));
+        send_pass(&sh, &mut Default::default(), &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default());
         x90::del(id);
         let made = orx.try_iter().filter_map(POut::rec).filter(|r| r["ev"] == "presend_attempt").count();
         assert_eq!((made, sh.f47.sl1.skips.lock().unwrap().get("sl1_slot_over").copied().unwrap_or(0)), (want, no), "the clock at slot + {}", clock - slot);

@@ -436,7 +436,9 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip102 SELLER: its live window's coin-slots (ps101_sl1live.rs; empty while it has none: one relaxed load per window per pass)
     pub sl1: super::ps101_sl1live::ShS,
     /// dip111 SELLER2: its live window's coin-slots, as SELLER's; its keys the sender reads (ps112_sl2live.rs)
-    pub sl2: super::ps101_sl1live::ShS, pub sw2: super::ps112_sl2live::Sw2 }
+    pub sl2: super::ps101_sl1live::ShS, pub sw2: super::ps112_sl2live::Sw2,
+    /// dip112 SWEEP: the same two (ps114_sw1live.rs)
+    pub sw1: super::ps101_sl1live::ShS, pub sww: super::ps114_sw1live::SwW }
 
 impl Sh47 {
     /// dip110 "blocklist_send_ra" (None: absent, RE-ARM follows "blocklist_send")
@@ -869,6 +871,7 @@ impl PsLive {
         if let Some(j) = self.pp1_fs() { put("dip95_pool", j); }
         if let Some(j) = self.sl1_fs() { put("dip100_seller", j); }
         if let Some(j) = self.sl2_fs() { put("dip111_seller2", j); }
+        if let Some(j) = self.sw1_fs() { put("dip112_sweep", j); }
         // dip69: the SCH keys, only once one was in the control file (else dip68's state, its hash unchanged)
         if let Some(j) = self.sch69_fs() { put("dip69_sch", j); }
         // dip71: the LEADCOPY keys, only once one was in the control file (else dip70's state, its hash unchanged)

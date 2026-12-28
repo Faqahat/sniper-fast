@@ -297,10 +297,12 @@ impl Snd94 {
         let Some((plan, _)) = st.plans[p].as_ref() else { return None };
         let mut pa = self.pa[p].get(arm as usize).copied().unwrap_or(255);
         // dip111 SELLER2: the plan's cell "sl2" for this kind of leader, else "sl1", else today's ("sl2_plan_cell": auto; "sl1": never its own; "off": today's)
-        if arm as usize == 2 + x90::SL2 {
+        // dip112 SWEEP: likewise, its own cell "sw1" and key "sw1_plan_cell"
+        if arm as usize == 2 + x90::SL2 || arm as usize == 2 + x90::SW1 {
+            let key = if arm as usize == 2 + x90::SL2 { &sh.f47.sw2.cell } else { &sh.f47.sww.k.cell };
             let has = |i: u8| i != 255 && plan.arms[i as usize].1.cell(lt as usize).is_some();
             let one = self.pa[p].get(2 + x90::SL1).copied().unwrap_or(255);
-            pa = match sh.f47.sw2.cell.load(Ordering::Relaxed) { 2 => 255, 0 if has(pa) => pa, _ if has(one) => one, 0 => pa, _ => 255 };
+            pa = match key.load(Ordering::Relaxed) { 2 => 255, 0 if has(pa) => pa, _ if has(one) => one, 0 => pa, _ => 255 };
         }
         d.why = if pa == 255 { "no_arm" } else if self.lt.is_none() { "no_leader" } else if w.fab.is_some() { "fee_ab" } else {
             let a = &plan.arms[pa as usize].1;

@@ -155,6 +155,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let f2 = format!("{outp}.sl2caps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f2); }
         p.sl2.lv.caps_path = Some(f2);
+        // dip112: SWEEP's
+        let f3 = format!("{outp}.sw1caps");
+        if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f3); }
+        p.sw1.lv.caps_path = Some(f3);
         // dip107: GBX's caps file likewise, beside the replay's journal (a dry run with "gbx": "live" against an endpoint on this machine)
         let g = format!("{outp}.gbxcaps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
@@ -168,6 +172,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if slot_ms > 0.0 { arbx::feeds::entries::set_slot_us((slot_ms * 1e3) as u64); }
         p.sl1_ctl_check(true);
         p.sl2_ctl_check(true);
+        p.sw1_ctl_check(true);
         Some(rt.block_on(sim::sender_dry(&p, key, cfg, lanes))?)
     } else { None };
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
@@ -239,7 +244,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
-        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
+        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
         keep(&mut out, &mut sm)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }
@@ -255,7 +260,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if n_gbx > 0 { eprintln!("sl1 replay: {n_gbx} GBX copies were registered as tries (their bundles went to an endpoint on this machine)"); }
     }
     keep(&mut out, &mut sm)?;
-    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), j["fills"], j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); if let Some(t) = j.get("sl2") { eprintln!("sl1 replay, SELLER2 dry: {t}"); } writeln!(out, "{j}")?; }
+    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), j["fills"], j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); if let Some(t) = j.get("sl2") { eprintln!("sl1 replay, SELLER2 dry: {t}"); } if let Some(t) = j.get("sw1") { eprintln!("sl1 replay, SWEEP dry: {t}"); } writeln!(out, "{j}")?; }
     let z = us.len().max(1);
     us.sort_by(|a, b| a.total_cmp(b)); cpu.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);

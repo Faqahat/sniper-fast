@@ -166,6 +166,12 @@ impl Shots {
         for s in g.0.iter_mut().flatten() { if s.acct == *acct && (s.slot == seen || s.slot == seen + 1) && s.stop.is_none() { s.stop = Some("sale_seen"); n += 1; } }
         n
     }
+    /// dip112 SWEEP: he sold something in slot `seen`: nothing (more) for the slot behind it
+    pub fn sale_next(&self, acct: &Pk, seen: u64) -> u32 {
+        let mut n = 0;
+        for s in self.r.write().unwrap_or_else(|e| e.into_inner()).0.iter_mut().flatten() { if s.acct == *acct && s.slot == seen + 1 && s.stop.is_none() { s.stop = Some("sale_seen"); n += 1; } }
+        n
+    }
     pub fn close(&self) { self.r.write().unwrap_or_else(|e| e.into_inner()).1 = true; }
     /// the sender: a try due at `now` while our clock is in slot `clock` (the tries of slot s leave in s - 1 and s); it is counted as sent. One a call, never
     /// waits: a busy lock = none this time. A try that is late is skipped over, not sent in a bunch

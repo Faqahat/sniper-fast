@@ -135,7 +135,7 @@ pub mod tests {
     /// a small file: H one tree on input 1 (no number: right), V two trees; `edit` may change the head
     pub fn file(rule: serde_json::Value, edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
         let node = |v: f64, cut: f64, f: u16, l: u16, r: u16, fl: u16| { let mut b = Vec::new(); b.extend(v.to_le_bytes()); b.extend(cut.to_le_bytes()); for x in [f, l, r, fl] { b.extend(x.to_le_bytes()); } b };
-        let mut h = serde_json::json!({"name": "t", "inputs": INPUTS, "h": {"base": -3.0, "trees": 1, "nodes": 3}, "v": {"base": 0.5, "trees": 2, "nodes": 4}, "patterns": 3, "tries": 5, "sub": 2, "rule": rule, "slot": 77});
+        let mut h = serde_json::json!({"name": "t", "inputs": INPUTS.to_vec(), "h": {"base": -3.0, "trees": 1, "nodes": 3}, "v": {"base": 0.5, "trees": 2, "nodes": 4}, "patterns": 3, "tries": 5, "sub": 2, "rule": rule, "slot": 77});
         edit(&mut h);
         let h = serde_json::to_vec(&h).unwrap();
         let mut b = MAGIC.to_vec(); b.extend((h.len() as u32).to_le_bytes()); b.extend(&h);

@@ -164,7 +164,12 @@ pub struct Sh { pub tap_drop: AtomicU64, pub tab: Mutex<FxHashMap<Pk, Vec<Sc>>>,
     pub closed: AtomicU64, /// dip102: the sending part wants the picks; they wait here for the main loop
     pub want: AtomicBool, pub picks: Mutex<Vec<Pick>>, pub n_picks: std::sync::atomic::AtomicUsize,
     /// dip103: the mode that really runs, whether a "live" is held or refused, why: the minute status says it (written at control changes only)
-    pub state: Mutex<Said> }
+    pub state: Mutex<Said>, /// dip112: SWEEP listens (nothing is kept without it): the coin-slots both models armed, by landing slot; the newest slot whose names are all in it
+    pub tell: AtomicBool, pub names: Mutex<VecDeque<(u32, Vec<u64>)>>, pub told: AtomicU64 }
+impl Sh {
+    /// dip112: the coins SELLER named for landing slot `s` (None: none)
+    pub fn named(&self, s: u32) -> Option<Vec<u64>> { self.names.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|x| x.0 == s).map(|x| x.1.clone()) }
+}
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Said { pub live: bool, pub held: bool, pub why: Option<String> }
 
@@ -266,6 +271,13 @@ impl Ker {
         while q.front().is_some_and(|x| x.0 + 8 < t) { q.pop_front(); }
     }
 
+    /// dip112: the names of landing slot t + 2 for SWEEP (kept as long as its paper of a slot may take)
+    fn tell(&mut self, t: u32) {
+        let v: Vec<u64> = self.arms.iter().filter(|a| a.agree()).map(|a| sl::id8(&a.mint)).collect();
+        if !v.is_empty() { let mut g = self.sh.names.lock().unwrap_or_else(|e| e.into_inner()); g.push_back((t + 2, v)); while g.front().is_some_and(|x| x.0 + 80 < t) { g.pop_front(); } }
+        self.sh.told.store(t as u64, Ordering::Release);
+    }
+
     /// one executed tx of the main loop's tap
     pub fn tx(&mut self, x: STx, now: u64) { self.tx_ref(&x, now) }
     pub fn tx_ref(&mut self, x: &STx, now: u64) {
@@ -340,6 +352,7 @@ impl Ker {
         b.close(t, self.clock, &mut self.arms, &mut self.done);
         if self.sh.want.load(Ordering::Acquire) { self.picks(t, now); }
         self.own_keep(t);
+        if self.sh.tell.load(Ordering::Acquire) { self.tell(t); }
         // the newest scores for the main loop's records: it only ever try_locks
         {
             let mut g = self.sh.tab.lock().unwrap_or_else(|e| e.into_inner());
@@ -540,12 +553,15 @@ impl PsLive {
     #[inline]
     pub(super) fn sl1_exec(&mut self, slot: u64, x: &arbx::feeds::ExecInfo) {
         // (dip111: SELLER2 alone keeps the same thread fed)
-        let Some(t) = self.sl1.tap.as_ref().or(self.sl2.tap.as_ref()) else { return };
-        if !x.ok || (x.creates.is_empty() && x.trades.is_empty()) { return; }
+        let (t, w) = (self.sl1.tap.as_ref().or(self.sl2.tap.as_ref()), self.sw1.tap.as_ref());
+        if (t.is_none() && w.is_none()) || !x.ok || (x.creates.is_empty() && x.trades.is_empty()) { return; }
         let t0 = Instant::now();
         let bk = self.d43.book.as_ref();
         let m = STx { slot: slot as u32, idx: x.index as u32, fee: x.fee.min(u32::MAX as u64) as u32, cr: x.creates.iter().map(|c| (c.mint, c.user, x.mayhem)).collect(),
             tr: x.trades.iter().filter(|e| e.vsol > 0).map(|e| (T1 { mint: e.mint, user: e.user, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, buy: e.buy }, bk.and_then(|b| b.one_account(&e.mint, &e.user)))).collect() };
+        // dip112: SWEEP's own copy, over its own queue: it needs neither SELLER nor SELLER2, a full queue is its loss alone
+        if let Some(w) = w { let t1 = Instant::now(); if w.try_send(super::ps113_sw1::XIn::Tx(m.clone())).is_err() { self.sw1.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.sw1.us_tap.add(t1.elapsed().as_nanos() as f32 / 1e3); }
+        let Some(t) = t else { return };
         #[cfg(test)]
         if self.sl2.no_threads { if let (Some(_), Some(z)) = (self.sl1.tap.as_ref(), self.sl2.tap.as_ref()) { let _ = z.try_send(SIn::Tx(m.clone())); } }
         if t.try_send(SIn::Tx(m)).is_err() { self.sl1.sh.tap_drop.fetch_add(1, Ordering::Relaxed); if self.sl2.tap.is_some() { self.sl2.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } }

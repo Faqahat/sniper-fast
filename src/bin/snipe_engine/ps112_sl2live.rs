@@ -88,6 +88,8 @@ impl PsLive {
         if self.d43.book.is_none() { return Some("live needs --presend-live-tbal on (the holders' real balances)".into()); }
         if !self.cfg.one_position { return Some("live needs the one-position rule (--presend-live-one-position on)".into()); }
         if !self.cfg.dry && !self.cx68.is_live() { return Some("live needs CROWDEXIT live first (its start checks our guard program for this wallet)".into()); }
+        // dip112 (held: it must not go live by itself the moment SWEEP leaves live)
+        if self.sw1.lv.on { self.sl2.lv.held = true; return Some("SWEEP is live: the two are never live together. Put \"sw1\" to log, then write \"sl2\" log and live again".into()); }
         if self.sl2.lv.caps.is_none() {
             let Some(p) = self.sl2.lv.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.sl2caps"))) else { return Some("live needs --dip-log (its caps file is kept beside it)".into()) };
             match Caps::start(&p) {
@@ -240,6 +242,8 @@ impl PsLive {
     pub(super) fn sl2_lv_wanted(&mut self, m: &Pk) { if self.sl2.lv.q.values().any(|x| x.0 == *m) { self.sl2.lv.wanted = Some(*m); } }
     /// SELLER took a coin-slot (on any coin): no further try of ours. (A pick of its on OUR coin: its gate has ended our window already, ps90_x.rs)
     pub(super) fn sl2_seller_first(&mut self) { if let Some(id) = self.sl2.lv.win.as_ref().map(|w| w.id) { self.disarm(id, "seller_first"); } }
+    /// dip112, for SWEEP: the coin our tries are for and the last slot one of them can land in
+    pub(super) fn sl2_out_at(&self) -> Option<(Pk, u64)> { let l = &self.sl2.lv; if !l.run { return None; } l.win.as_ref().map(|w| (w.mint, w.sh.shots.last().map_or(0, |s| s.end()))).or(l.last) }
     fn sl2_lv_try(&mut self, p: &Pick2, t_slot: u64, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) -> std::result::Result<(), No2> {
         // (`one`: a reason of this coin alone: the next offer may have the slot)
         let all = |w: &'static str| Err((w, None, false));
@@ -256,6 +260,8 @@ impl PsLive {
         // ---- one coin at a time, SELLER's tries counted as ours
         if !self.sl2.lv.q.is_empty() || self.sh.pause_pos.load(Ordering::Relaxed) || !self.pos.is_empty() { return all("position_open"); }
         if let Some((m, d)) = self.sl1_out_at() { if d + 1 >= s { return if m == p.mint { all("seller_first") } else { all("seller_in_flight") }; } }
+        // dip112: SWEEP was live a moment ago: its tries can still land
+        if let Some((_, d)) = self.sw1_out_at() { if d + 1 >= s { return all("sweep_in_flight"); } }
         if self.sl2.lv.win.as_ref().is_some_and(|w| w.mint != p.mint) { return one("other_coin"); }
         if self.sl2.lv.last.is_some_and(|(m, d)| m != p.mint && d + 1 >= s) { return one("other_coin_in_flight"); }
         if self.sl2.lv.sold.iter().any(|(m, x)| *m == p.mint && s <= *x + SAME_COIN as u64) { return one("just_sold"); }

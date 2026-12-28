@@ -138,7 +138,7 @@ mod tests {
         for e in [ev(900, 2, 0.5, 0.02, 0, 7), ev(700, 1, 0.0, 0.0, 1, 5), ev(971, 3, 1.0, 9.0, 1, 4)] { r.add(e); }
         r.row(5, 1_000, 1, 4, &mut o);
         assert_eq!((o[0], o[9], o[10]), (2.0, 100.0, 2.0), "the one 29 slots ago is not known yet");
-        assert!((o[2] - 0.5 / 4.0).abs() < 1e-7 && (o[3] - 20.0 / 1.5).abs() < 1e-5 && (o[4] - 10.0 / 1.5).abs() < 1e-5 && o[7] == 0.5 && o[8] == 0.5);
+        assert!((o[2] - 0.5 / 4.0).abs() < 1e-7 && (o[3] - 20.0 / 1.5).abs() < 1e-5 && o[4].abs() < 1e-5 && o[7] == 0.5 && o[8] == 0.5);
         // his clock: of his part sales one came 5 slots after the one before: at 4 it counts half, a wait of 4 - 1 or more is one
         assert!((o[11] - 0.25 / 2.0).abs() < 1e-7 && (o[12] - (1.0 / 5.0) / 2.0).abs() < 1e-7);
         r.row(5, 1_001, 1, 4, &mut o); assert_eq!((o[0], o[9]), (3.0, 30.0));

@@ -31,8 +31,8 @@ impl Named {
 }
 /// what is known of a slot once it is over
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Fact { /// T2, RA or BOTH had a window on the coin; one of them held a position; SELLER named the slot; and was live (then the slot is SELLER's)
-    pub win: bool, pub pos: bool, pub sl1: bool, pub sl1_live: bool }
+pub struct Fact { /// T2, RA or BOTH had a window on the coin; one of them held a position; SELLER named the slot (any coin); and was live (then the slot is SELLER's); this very coin-slot is a pick of SELLER's
+    pub win: bool, pub pos: bool, pub sl1: bool, pub sl1_live: bool, pub sl1_pick: bool }
 #[derive(Clone, Debug)]
 pub struct Would { pub n: Named, pub fact: Fact, /// None: tried
     pub why: Option<&'static str>, /// the part of his bag he sold in s-1, in s, in s+1

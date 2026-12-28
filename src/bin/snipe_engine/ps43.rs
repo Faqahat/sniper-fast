@@ -564,6 +564,7 @@ impl PsLive {
         // dip103: SELLER's caps know a fill the feed did not show
         if self.sl1.lv.run { self.sl1_lv_read(att.w); }
         if self.sl2.lv.run { self.sl2_lv_read(att.w); }
+        if self.sw1.lv.run { self.sw1_lv_read(att.w); }
         self.sh.pause_pos.store(true, Ordering::Relaxed);
         self.tapes.entry(req.mint).or_insert_with(|| (VecDeque::new(), 0));
         self.rec(serde_json::json!({"ev": "presend_live_fill", "w": att.w, "n": att.n, "mint": b58(&req.mint), "sig": sig, "slot": slot, "tokens": tokens, "tokens_exact": exact,

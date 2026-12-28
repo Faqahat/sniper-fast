@@ -73,15 +73,15 @@ pub struct Start { pub core: Core, pub two: Two, pub slot: (u32, u32), pub n: (u
     pub from: [(&'static str, String); 2], pub not: Vec<String> }
 #[derive(Default)]
 struct Got { model: Option<(Fl, Result<Model2, String>)>, table: Option<(Fl, Result<Table, String>)>, start: Option<(&'static str, Result<Box<Start>, String>)>, ms: f64 }
-fn gap_h(at: u32, slot: u32) -> f64 { (at.saturating_sub(slot) as f64 * SLOT_H * 1e4).round() / 1e4 }
-fn age_err(at: u32, slot: u32, max: f64, key: &str) -> Option<String> {
+pub(super) fn gap_h(at: u32, slot: u32) -> f64 { (at.saturating_sub(slot) as f64 * SLOT_H * 1e4).round() / 1e4 }
+pub(super) fn age_err(at: u32, slot: u32, max: f64, key: &str) -> Option<String> {
     if at == 0 { return Some("the chain's slot is not known yet".into()); }
     if slot > at { return Some(format!("its last slot {slot} is ahead of the chain's {at}")); }
     let g = gap_h(at, slot);
     (g > max).then(|| format!("{g:.1} h old ({key} {max})"))
 }
 /// a file's bytes, only with the sha256 the control file says
-fn read_sha(f: &Fl, key: &str) -> Result<(String, Vec<u8>), String> {
+pub(super) fn read_sha(f: &Fl, key: &str) -> Result<(String, Vec<u8>), String> {
     let p = f.path.clone().ok_or_else(|| format!("no \"{key}\""))?;
     let want = f.sha.as_ref().ok_or_else(|| format!("no \"{key}_sha256\""))?;
     let b = std::fs::read(&p).map_err(|e| format!("{p}: {e}"))?;
@@ -90,7 +90,7 @@ fn read_sha(f: &Fl, key: &str) -> Result<(String, Vec<u8>), String> {
     Ok((p, b))
 }
 /// the last slot a start file says in its head (both kinds are laid out alike)
-fn head_slot(p: &str) -> Option<u32> {
+pub(super) fn head_slot(p: &str) -> Option<u32> {
     use std::io::Read;
     let mut f = std::fs::File::open(p).ok()?;
     let mut b = [0u8; 12]; f.read_exact(&mut b).ok()?;

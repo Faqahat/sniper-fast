@@ -90,6 +90,9 @@ impl Core {
     pub fn seen(&mut self, s: u32, i: u32) { let e = &mut self.ntx[s as usize % 64]; if e.0 != s { if e.0 > s { return; } *e = (s, 0, 0, false); } if !e.3 { e.1 = e.1.max(i + 1); } e.2 += 1; }
     pub fn count(&mut self, s: u32, n: u32) { let e = &mut self.ntx[s as usize % 64]; if e.0 <= s { let k = if e.0 == s { e.2 } else { 0 }; *e = (s, n, k, true); } }
     pub fn txs(&self, s: u32) -> u32 { let e = self.ntx[s as usize % 64]; if e.0 != s { 0 } else if e.3 { e.1 } else { e.1 + (e.1 / e.2.max(1)).min(e.1 / 4) } }
+    /// the highest place seen in the slot, + 1; the number is known, not worked out
+    pub fn top(&self, s: u32) -> u32 { let e = self.ntx[s as usize % 64]; if e.0 == s { e.1 } else { 0 } }
+    pub fn exact(&self, s: u32) -> bool { let e = self.ntx[s as usize % 64]; e.0 == s && e.3 }
     pub fn trade(&mut self, r: &Row) { self.seen(r.slot, r.idx); self.buf.push(*r); }
 
     fn take(&mut self, r: &Row) {

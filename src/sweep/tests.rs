@@ -29,8 +29,8 @@ fn sw1_core_the_rows_and_what_is_in_them() {
 fn sw1_core_a_sale_becomes_his_record() {
     let mut c = Core::new(Recs::default(), m().sub, &[]); c.evs = Some(Vec::new());
     let mut t = young(); t.tx(105, 300, 1, 7, -5.9); t.tx(106, 20, 1, 4, 1.0); for s in 107..160 { t.tx(s, 1, 1, 5, 0.1); }
-    let v = run(&mut c, &t, 99, 130); assert!(c.recs.is_empty() || v.is_empty() || c.recs.len() == 1);
-    let e = c.evs.as_ref().unwrap()[0]; assert_eq!((e.g, e.s, e.kind, e.gap), (id8(&pk(7)), 105, 0, 4)); assert!(e.q > 0.99 && e.f > 0.0, "{e:?}");
+    run(&mut c, &t, 99, 130); assert_eq!((c.n.sales, c.recs.len()), (1, 0), "not told before slot 105 + 26"); c.count(105, 2_000); let mut z = Vec::new(); c.close(131, &mut z); assert_eq!(c.recs.len(), 1);
+    let e = c.evs.as_ref().unwrap()[0]; assert_eq!((e.g, e.s, e.kind, e.gap), (id8(&pk(7)), 105, 0, 4)); assert!(e.q > 0.9 && e.f == 0.5 && e.a <= e.p, "{e:?}");
     // (known 26 slots later, used 30 slots later)
     let mut o = Vec::new(); c.recs.row(e.g, 134, 0, 9, { o.resize(15, 0.0); &mut o }); assert_eq!(o[0], 0.0); c.recs.row(e.g, 135, 0, 9, &mut o); assert_eq!((o[0], o[9]), (1.0, 30.0));
 }
@@ -47,14 +47,14 @@ fn sw1_core_what_it_does_not_trust() {
     let mut c = Core::new(Recs::default(), m().sub, &[pk(7)]); let v = run(&mut c, &young(), 99, 112); assert!(!v.is_empty() && v.iter().all(|r| r.holder == pk(2)));
     // a trade told a slot late: counted from then on, at its own slot
     let mut c = Core::new(Recs::default(), m().sub, &[]); let (t, mut o) = (young(), Vec::new()); c.trade(&t.rows[0]); c.trade(&t.rows[1]); for s in 100..104 { c.close(s, &mut o); } c.trade(&t.rows[2]); c.close(104, &mut o);
-    assert_eq!((c.n.late, o[0].x[2], o[0].x[3]), (3, 3.0, 1.0)); // (the first two are late as well: they were given after slot 99)
+    assert_eq!((c.n.late, o[0].x[2], o[0].x[3]), (1, 3.0, 1.0));
 }
 #[test]
 fn sw1_core_forgets_and_sweeps() {
     let (mut c, t) = (Core::new(Recs::default(), m().sub, &[]), young()); let mut o = Vec::new();
-    run(&mut c, &t, 99, 112); assert_eq!(c.coins(), 1); c.recs.add(Ev { g: 1, m: 1, s: 90, ..Default::default() });
+    run(&mut c, &t, 99, 130); assert_eq!(c.coins(), 1); c.recs.add(Ev { g: 1, m: 1, s: 90, ..Default::default() });
     c.sweep(112 + IDLE - 20); assert_eq!(c.coins(), 1); c.sweep(104 + IDLE); assert_eq!((c.coins(), c.n.idle), (0, 1));
-    c.trade(&t.rows[0]); c.close(113, &mut o); c.forget(); assert_eq!((c.coins(), c.recs.len(), c.t), (0, 1, 113));
+    c.trade(&t.rows[0]); c.close(131, &mut o); assert_eq!(c.coins(), 1); c.forget(); assert_eq!((c.coins(), c.recs.len(), c.t), (0, 1, 131));
 }
 fn set() -> Set { Set { h: 0.02, v: 5.0, size: 490_000_000, drop: 0.08, share: 0.501, late: 1, quiet: 1, cap: 6 } }
 /// the best holder of each coin over both bars, coins by worth; a slot's paper: the first one that is free, no second choice
@@ -86,7 +86,7 @@ fn sw1_book_what_would_have_been_tried() {
         (all.iter().map(|w| (w.n.r.s, w.why)).collect::<Vec<_>>(), all, b.sum)
     };
     let none = Fact::default();
-    let (y, all, s) = go(&|_, _| none, false, &[]); assert_eq!(y, [(105, None), (105, Some("other coin"))]); assert!(all[0].f > 0.0 && all[0].sold[1] > 0.99 && all[0].sold[0] == 0.0); assert_eq!((s.slots, s.fees()), (1, book::FEE));
+    let (y, all, s) = go(&|_, _| none, false, &[]); assert_eq!(y, [(105, None), (105, Some("other coin"))]); assert!(all[0].f > 0.0 && all[0].sold[1] > 0.9 && all[0].sold[0] == 0.0, "{:?}", all[0]); assert_eq!((s.slots, s.fees()), (1, book::FEE));
     // a window of ours on the first: the second takes the slot; SELLER's slot: nobody
     let win = |_: u32, m: u64| Fact { win: m == id8(&pk(1)), ..none }; assert_eq!(go(&win, false, &[]).0, [(105, Some("window")), (105, None)]);
     let sl = |live: bool| move |_: u32, _: u64| Fact { sl1: true, sl1_live: live, ..none };

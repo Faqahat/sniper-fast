@@ -96,10 +96,10 @@ fn acct_lock() -> std::sync::MutexGuard<'static, ()> { ACCT_TESTS.lock().unwrap_
 
 #[test]
 fn dip111_the_fifth_arm() {
-    assert_eq!((SL2, KINDS.len(), KINDS[SL2], NAMES[SL2], TAGS[SL2]), (4, 5, "sl2", "SELLER2", " [sl2]"));
+    assert_eq!((SL2, KINDS.len(), KINDS[SL2], NAMES[SL2], TAGS[SL2]), (4, 6, "sl2", "SELLER2", " [sl2]"));
     let x = x90::X90::default();
     assert_eq!((&x.arms[SL2].k, x.arms[SL2].mode, x.any), (&x.arms[SL1].k, M3::Off, false));
-    let a = p94::arms(); assert_eq!((a.len(), a[6].name, a[6].pass, p94::arm_name(6)), (7, "sl2", false, "sl2"));
+    let a = p94::arms(); assert_eq!((a.len(), a[6].name, a[6].pass, p94::arm_name(6)), (8, "sl2", false, "sl2"));
     // the shared pieces' words, in our name
     for w in ["sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_slot_over", "sl1_no_check", "sl1_busy", "sl1_ended", "sl1_sale_seen", "sl1_reserve_lane", "sl1_reserve_global"] { assert_eq!(ren(w), w.replace("sl1", "sl2")); }
     assert_eq!(ren("stopped"), "stopped");
@@ -699,9 +699,9 @@ async fn dip111_the_last_look() {
     let slot = t94::at(Z, 0, 10); let mut id = 12_200_000u64;
     let mut go = |spoil: &dyn Fn(&Wn, &mut Shot)| {
         id += 1; sh.slot.store(slot, Ordering::Relaxed); sh.f47.sl2.skips.lock().unwrap().clear(); let (w, x) = win_of(&mut t, id, slot, ID2); let s = shot(slot + 1, 0, 1, 8); assert!(x.shots.put(s));
-        let mut j = Job { w, x, s: Shot { sent: 1, ..s }, two: true }; spoil(&j.x, &mut j.s);
+        let mut j = Job { w, x, s: Shot { sent: 1, ..s }, arm: SL2 }; spoil(&j.x, &mut j.s);
         let ((out, orx), (atx, _arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded()); let (mut q, mut global) = (vec![j], send::TokenBucket::new(400.0, 100));
-        send_pass(&sh, &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default()); x90::del(id);
+        send_pass(&sh, &mut Default::default(), &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default()); x90::del(id);
         (orx.try_iter().filter_map(pslive::Out::rec).filter(|r| r["ev"] == "presend_attempt").count(), sh.f47.sl2.skips.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>())
     };
     assert_eq!(go(&|_, _| {}), (1, vec![]));

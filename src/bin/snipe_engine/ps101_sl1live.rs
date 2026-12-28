@@ -148,8 +148,8 @@ impl ShS {
     pub fn close(&self, id: u64) { if let Some(w) = self.wins.read().unwrap_or_else(|e| e.into_inner()).get(&id) { w.shots.close(); } }
     pub fn skip(&self, why: &'static str) { *self.skips.lock().unwrap_or_else(|e| e.into_inner()).entry(why).or_default() += 1; }
 }
-/// a due try in SELLER's own queue (dip111: and SELLER2's, behind SELLER's: `two`)
-pub struct Job { pub(super) w: SWin, pub x: Arc<Wn>, pub s: Shot, pub two: bool }
+/// a due try in SELLER's own queue (dip111: and SELLER2's, behind SELLER's; dip112: and SWEEP's, between the two), `arm`: whose (ps90_x.rs)
+pub struct Job { pub(super) w: SWin, pub x: Arc<Wn>, pub s: Shot, pub arm: usize }
 
 /// a try takes a lane only with room ABOVE the reserve (half the burst) in its lane's and the global bucket (KESTREL's rule)
 pub fn rate_ok(global: &send::TokenBucket, lane: &send::TokenBucket, now: u64) -> std::result::Result<(), &'static str> {
@@ -168,6 +168,13 @@ pub fn has_check(ixs: &[build::Ix], roles: &pl::Roles, g: &ps43_guard::G43, user
     let m = |v: &[build::Meta]| v.iter().map(|a| (a.key, a.signer, a.writable)).collect::<Vec<_>>();
     roles.guard.and_then(|i| ixs.get(i as usize)).is_some_and(|x| x.program == want.program && x.data == want.data && m(&x.accounts) == m(&want.accounts) && x.accounts.iter().any(|a| a.key == s.acct))
         && roles.buy.is_some_and(|b| roles.guard.is_some_and(|g| g < b))
+}
+
+/// dip112: THE CHECK STANDS IN THIS LIST, and before its one buy (a GBX copy: made from a list that passed `has_check`, asked again as it is signed)
+pub fn holds_check(ixs: &[build::Ix], g: &ps43_guard::G43, user: Pk, s: &Shot) -> bool {
+    let want = g.ix(user, s.end(), &ps43_guard::HSet::default(), 0, Some((s.acct, s.b)));
+    let (Some(i), Some(b)) = (ixs.iter().position(|x| x.program == want.program && x.data == want.data), ixs.iter().position(|x| x.program == *arbx::snipe::PUMP)) else { return false };
+    has_check(ixs, &pl::Roles { guard: Some(i as u8), buy: Some(b as u8), ..Default::default() }, g, user, s)
 }
 
 /// THE TRY'S INSTRUCTIONS: the guard (last valid slot = the coin-slot's, or the next with "sl1_deadline_slots"; his token account holds at most B), the token account, the buy with the fixed
@@ -190,22 +197,22 @@ fn try_tx(user: Pk, enc: GuardEnc, w: &SWin, g: &ps43_guard::G43, s: &Shot, bh: 
 
 /// SELLER's due tries of the pass, after every other arm's: ONE is built, the rest wait for the next pass (0.5 ms)
 #[allow(clippy::too_many_arguments)]
-pub(super) fn send_pass(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, q: &mut Vec<Job>, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
+pub(super) fn send_pass(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, q: &mut Vec<Job>, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
                         bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) {
     let mut plan = plan;
     while !q.is_empty() {
         let j = q.remove(0);
-        if send_try(sh, sc, global, out, atx, &j, plan.as_mut().map(|p| (&mut *p.0, &mut *p.1)), bits62g, body, req, warned) { break; }
+        if send_try(sh, g105, sc, global, out, atx, &j, plan.as_mut().map(|p| (&mut *p.0, &mut *p.1)), bits62g, body, req, warned) { break; }
     }
 }
 
 /// ONE SELLER TRY. -> true once one was built (signed). Every reason not to send comes before a lane's token is taken or is counted by its name
 #[allow(clippy::too_many_arguments)]
-fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, j: &Job, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
+fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, j: &Job, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
             bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) -> bool {
-    let (w, s, own) = (&j.w, &j.s, if j.two { &sh.f47.sl2 } else { &sh.f47.sl1 });
+    let (w, s, own) = (&j.w, &j.s, match j.arm { x90::SW1 => &sh.f47.sw1, x90::SL2 => &sh.f47.sl2, _ => &sh.f47.sl1 });
     let t0 = arbx::fast::mono_ns();
-    let skip = |why: &'static str| own.skip(if j.two { ps112_sl2live::ren(why) } else { why });
+    let skip = |why: &'static str| own.skip(match j.arm { x90::SW1 => ps114_sw1live::ren(why), x90::SL2 => ps112_sl2live::ren(why), _ => why });
     let slot = sh.cur_slot();
     if slot > s.slot { skip("sl1_slot_over"); return false; }
     // the window ended, his sale was seen: asked again right here (it left the sender's list a moment ago). FIRST the mark, then the question: a main
@@ -216,8 +223,8 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     if let Some(why) = send_gate(sh, sc.cfg.one_position, w.spend) { skip(why); return false; }
     if w.blk.is_some() {
         // (dip111 "sl2_blocklist": "log": counted, not withheld)
-        let log = j.two && sh.f47.sw2.bl_log.load(Ordering::Relaxed);
-        if log { sh.f47.sw2.bl_would.fetch_add(1, Ordering::Relaxed); } else if sh.bl_send_live.load(Ordering::Relaxed) { skip("blocklist_withheld"); return false; }
+        let k = match j.arm { x90::SW1 => Some(&sh.f47.sww.k), x90::SL2 => Some(&sh.f47.sw2), _ => None };
+        if let Some(k) = k.filter(|k| k.bl_log.load(Ordering::Relaxed)) { k.bl_would.fetch_add(1, Ordering::Relaxed); } else if sh.bl_send_live.load(Ordering::Relaxed) { skip("blocklist_withheld"); return false; }
     }
     // the leader of the slot the try is FOR (it leaves in that slot or in the one before)
     let (leader, client) = lat::leader_of(s.slot).unwrap_or_default();
@@ -282,7 +289,7 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
         own.sent.fetch_add(1, Ordering::Relaxed);
     } else { own.dry.fetch_add(1, Ordering::Relaxed); }
     let t2 = arbx::fast::mono_ns();
-    let kind = x90::KINDS[if j.two { x90::SL2 } else { SL1 }];
+    let kind = x90::KINDS[j.arm];
     let mut rec = serde_json::json!({"ev": "presend_attempt", "w": a.w, "n": a.n, "mint": b58(&a.mint), "sig": bs58::encode(&a.sig).into_string(), "tag": seq, "path": a.path, "client": a.client,
         "leader": leader.chars().take(8).collect::<String>(), "slot": slot, "deadline": s.end(), "en_slot": w.en_slot, "vsol": w.vsol, "vtok": w.vtok, "p": a.p_sign, "lim": s.lim, "min_out": s.min_out, "spend": w.spend,
         "tip": a.tip, "cu": cu_limit, "cu_price": cu_price, "pos": [w.pos.0, w.pos.1, w.pos.2], "t": t_send, "w_status": a.wst, "dry": sc.cfg.dry, "build_us": (t1 - t0) as f64 / 1e3,
@@ -291,6 +298,15 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
     if let (Some(t), Some(p)) = (&p94, plan.as_ref()) { p.note(out, &mut rec, t, &client, kind); }
     let _ = out.send(Out::Rec(rec));
+    // dip112 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the try's copy as a one-transaction bundle:
+    // SELLER's by "gbx_sl1", SWEEP's by "sw1_gbx", SELLER2's never. Aimed at the slot the try is FOR; THE COPY'S OWN LIST is asked once more for the check on his balance
+    if super::ps105_gbx::Snd105::on(sh) {
+        let (most, n) = match j.arm { SL1 => (sh.f47.gbx.sl1.load(Ordering::Relaxed), None), x90::SW1 => match sh.f47.sww.gbx.load(Ordering::Relaxed) { 0 => (0, None), n => (2, Some(n)) }, _ => (0, None) };
+        if most > 0 {
+            let check = |v: &[build::Ix]| holds_check(v, &j.x.g, sc.user, s);
+            g105.twin(sh, sc, out, atx, super::ps105_gbx::Try { w, att: &a, slot: s.slot, leader: &leader, ixs, bh, alts: &[], keep: &[], own: Some(super::ps105_gbx::Own { arm: kind, most, n, check: &check }) }, |i| p94.as_ref().zip(plan.as_ref()).and_then(|(t, p)| p.gbx_fee(t, i)));
+        }
+    }
     true
 }
 
@@ -563,7 +579,7 @@ impl PsLive {
     }
     /// dip109: the last slot ANY try on `mint` can land in, SELLER's "free" ones too (0: none known). OUR TOKEN ACCOUNT IS NOT CLOSED BEFORE IT: the account is what
     /// makes a second buy fail; closed while a try is out, that try would buy again
-    pub(super) fn sl1_last_out(&self, mint: &Pk) -> u64 { self.quiet.get(mint).copied().unwrap_or(0).max(if self.sl1.lv.out.is_empty() { 0 } else { self.sl1.lv.out.get(mint).copied().unwrap_or(0) }).max(self.sl2_last_out(mint)) }
+    pub(super) fn sl1_last_out(&self, mint: &Pk) -> u64 { self.quiet.get(mint).copied().unwrap_or(0).max(if self.sl1.lv.out.is_empty() { 0 } else { self.sl1.lv.out.get(mint).copied().unwrap_or(0) }).max(self.sl2_last_out(mint)).max(self.sw1_last_out(mint)) }
     /// dip109: SELLER's own next window on a coin does wait for its own last tries, with "free" too
     pub(super) fn sl1_own_out(&self, mint: &Pk) -> bool { self.sl1.lv.out.get(mint).is_some_and(|q| *q >= self.sh.cur_slot()) }
     /// dip109: tick's housekeeping, beside `quiet`'s: marks of long ago go, except where our account of the coin is open
@@ -617,6 +633,8 @@ impl PsLive {
                 let r = self.sl1_lv_try(&p, launch_of, reactive_open);
                 // dip111: SELLER took a coin-slot: no further try of SELLER2's
                 if self.sl2.lv.run && r.is_ok() { self.sl2_seller_first(); }
+                // dip112: nor of SWEEP's
+                if self.sw1.lv.run && r.is_ok() { self.sw1_seller_first(); }
                 if let Err((why, det)) = r {
                     *self.sl1.lv.n.skips.entry(why).or_default() += 1;
                     self.rec(serde_json::json!({"ev": "sl1_skip", "why": why, "by": det, "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder), "clock": self.sh.cur_slot(), "t": now_ns()}));
