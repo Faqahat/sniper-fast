@@ -4262,7 +4262,7 @@ impl PsLive {
         // dip26: the re-arm's share of the failed-attempt fees (the 24 h budget below is shared)
         // dip90: a state arm's failed try: its arm's own count and budget (never the re-arm's)
         // dip113: an extra try's fee apart from the usual ones' (nothing without its keys)
-        if self.x90.any { if let Some(m) = self.x90_arm_of(att.w).and_then(|a| self.sh.f47.more(a)).filter(|m| m.is_on()) { m.failed(&att.sig, fee); } }
+        self.more_failed(att.w, &att.sig, fee);
         if self.x90.any && self.x90_failed(att.w, fee) { self.b93_failed(att.w, att.slot, fee, (a.slot, idx.map(|i| i as u64))); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
         // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }

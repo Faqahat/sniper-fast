@@ -211,3 +211,15 @@ fn sl2_scores_of_a_slot() {
         assert!(v.len() == 3 && v[0].own && v[0].limit == 0.08 && v[1].limit == r.d.sc.iter().filter(|s| r.named[s.at as usize].mint == v[1].mint).max_by(|a, b| a.score.total_cmp(&b.score)).unwrap().buy.unwrap().0);
     }
 }
+/// "sl2_cut" on V3, a table that CHOOSES: the choice is made with the bar alone, the cut only says yes or no to it; the same number as the bar chooses another limit
+#[test]
+fn sl2_the_cut_is_not_the_bar() {
+    let t = table(include_str!("sl2_tables/v3.json")); let d = Rules::default();
+    let crate::seller::two::pick::Rule::Best { c, .. } = &t.rule else { panic!() }; let mut v = [f32::NAN; OUTS]; let n = c.len();
+    // 5 %: often, a little; 15 %: seldom, more; the others: nothing
+    for (i, q) in c.iter().enumerate() { let (p, m) = if i == 0 { (0.50, 0.0163) } else if i == n - 1 { (0.20, 0.0300) } else { (0.01, 0.0) }; v[q.p] = p; v[q.money] = m; }
+    let (lo, hi) = (c[0].limit, c[n - 1].limit); let at = |k: Rules| t.with(&k).answer(&v, 1).at.map(|a| a.0);
+    let s = t.with(&Rules { bar: Some(0.0), ..d }).answer(&v, 1).score; assert!(s > 0.013 && s < 0.014, "{s}");
+    assert_eq!((at(Rules { bar: Some(0.0), ..d }), at(Rules { bar: Some(0.0), cut: Some(0.013), ..d }), at(Rules { bar: Some(0.013), ..d })), (Some(lo), Some(lo), Some(hi)));
+    assert_eq!((at(Rules { bar: Some(0.0), cut: Some(s), ..d }), at(Rules { bar: Some(0.0), cut: Some(s - 1e-9), ..d })), (None, Some(lo)), "over it, not at it");
+}

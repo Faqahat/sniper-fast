@@ -263,8 +263,8 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
             let Some(xs) = (m != 0).then(|| sc.routes.get_mut(ps116_more::CLASS)).flatten() else { skip(why); return false };
             let xb = bits62g.get(ps116_more::CLASS).map_or(&[][..], |v| v.as_slice());
             let n = xs.len();
-            // (its lanes stand in the order of the names the start command opened: `parse_lanes`)
-            match ps82_kestrel::pick(n, s.sent as usize % n.max(1), |i| { if i >= 64 || m & (1 << i) == 0 || xb.get(i).is_some_and(|b| b & off != 0) { return Err(why); } let r = &mut xs[i]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) { Ok(i) => (xs, xb, i, true, Some(p0)), Err(why) => { skip(why); return false; } }
+            // (its lanes stand in the order of the names the start command opened: `parse_lanes`. "lanes_off" does not know them and says so: they are switched off by the arm's own key)
+            match ps82_kestrel::pick(n, s.sent as usize % n.max(1), |i| { if i >= 64 || m & (1 << i) == 0 { return Err(why); } let r = &mut xs[i]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) { Ok(i) => (xs, xb, i, true, Some(p0)), Err(why) => { skip(why); return false; } }
         }
     };
     let r = &mut rs[ri];

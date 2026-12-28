@@ -72,13 +72,17 @@ fn dip113_more_counts() {
 }
 
 /// one window of `arm`, its coin-slot for `s`; until its tries stop -> its tries
-fn go(th: &mut Th, id: u64, arm: usize, s: u64) -> Vec<serde_json::Value> {
-    let sh = th.sh(); th.recs.clear();
+fn go(th: &mut Th, id: u64, arm: usize, s: u64) -> Vec<serde_json::Value> { go_mid(th, id, arm, s, None) }
+/// (the map of the windows is the process': a number no test beside this one gives, they count from 1)
+const ID: u64 = 113_000_000;
+/// ... `mid`: this window comes up 100 ms after the first tries
+fn go_mid(th: &mut Th, id: u64, arm: usize, s: u64, mid: Option<SWin>) -> Vec<serde_json::Value> {
+    let id = ID + id; let sh = th.sh(); th.recs.clear();
     let mut w = th.win(id, arm as u8 + 2, s - 1, true); w.spend = 490_000_000;
     let x = Arc::new(Wn { shots: Shots::default(), g: guard(ps84_guardcfg::program(), None), out: AtomicU64::new(0) });
     match arm { SL1 => &sh.f47.sl1, SL2 => &sh.f47.sl2, _ => &sh.f47.sw1 }.put(id, x.clone());
     assert!(x.shots.put(Shot { slot: s, min_out: 7_000_000_000, acct: [0xA2; 32], b: 25_050_000_000_001, lim: 3.1e-8, t0: arbx::fast::mono_ns() + 5_000_000, gap: 26_000_000, n: 8, sent: 0, stop: None, dl: 0 }));
-    sh.slot.store(s - 1, Ordering::Relaxed); th.push(w); th.run(260);
+    sh.slot.store(s - 1, Ordering::Relaxed); th.push(w); match mid { None => th.run(260), Some(m) => { th.run(105); th.push(m); th.run(155); } }
     x.shots.close(); sh.wins.lock().unwrap().retain(|q| q.id != id); th.run(3); x90::del(id); th.tries(id)
 }
 fn left(m: &More) -> u64 { m.left.lock().unwrap().values().sum() }
@@ -95,7 +99,8 @@ async fn dip113_more_through_the_real_sender() {
     // ---- WITHOUT THE KEYS: 8 tries, no word of this part in a record
     let mut th = Th::new(wide(), [None; 3]).await;
     let base = go(&mut th, 31, SL2, at(Z, 1, 10)); let base1 = go(&mut th, 32, SL1, at(Z, 1, 12));
-    assert!(base.len() == 8 && base1.len() == 8 && base.iter().chain(&base1).all(|r| r["sl2"].get("extra").is_none() && r["sl1"].get("extra").is_none() && r["path"] != LANE)); th.end();
+    assert!(base.len() == 8 && base1.len() == 8, "{} {} {:?} {:?}", base.len(), base1.len(), th.sh().f47.sl2.skips.lock().unwrap(), th.sh().f47.sl1.skips.lock().unwrap());
+    assert!(base.iter().chain(&base1).all(|r| r["sl2"].get("extra").is_none() && r["sl1"].get("extra").is_none() && r["path"] != LANE)); th.end();
     // ---- SELLER2 14 / 26 / 26 by the leader of the slot the tries are FOR; another kind: its own 8. SELLER and SWEEP: as before
     let mut th = Th::new(wide(), [None; 3]).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.sw2.give_way.store(GW_TRUE, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 0);
     let again = go(&mut th, 31, SL2, at(Z, 1, 10));
@@ -109,9 +114,20 @@ async fn dip113_more_through_the_real_sender() {
     // ---- SELLER by its own key; T2's window is there: 8, and the ones that were on their way are left out and counted
     let mut th = Th::new(wide(), [None; 3]).await; let sh = th.sh(); sh.f47.more1.set([8, 20, 20], 8, 0);
     assert_eq!(go(&mut th, 60, SL1, at(Z, 1, 40)).len(), 20); assert_eq!(go(&mut th, 61, SL1, at(Z, 0, 40)).len(), 8);
-    let mut t2 = th.win(62, 0, at(Z, 1, 41), true); t2.en_slot = at(Z, 1, 60); t2.pace = pl::Pace::new(arbx::fast::mono_ns() + 60_000_000_000, 6, 230_000_000); th.push(t2);
+    let mut t2 = th.win(ID + 62, 0, at(Z, 1, 41), true); t2.en_slot = at(Z, 1, 60); t2.pace = pl::Pace::new(arbx::fast::mono_ns() + 60_000_000_000, 6, 230_000_000); th.push(t2);
     assert_eq!(go(&mut th, 63, SL1, at(Z, 1, 44)).len(), 8, "T2 / RA / BOTH first"); sh.wins.lock().unwrap().clear();
-    assert_eq!(sh.f47.more1.gave.load(Ordering::Relaxed), 1); th.end();
+    assert_eq!(sh.f47.more1.gave.load(Ordering::Relaxed), 1);
+    // ... and one that comes up while the tries go out: the ones over 8 that are still due are left out, by name, for SELLER and SELLER2; SELLER2's own usual ones go on
+    sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.sw2.give_way.store(GW_TRUE, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 0);
+    for (k, arm, m) in [(64, SL1, &sh.f47.more1), (66, SL2, &sh.f47.more2)] {
+        let mut t2 = th.win(ID + k, 0, at(Z, 1, 41), true); t2.en_slot = at(Z, 1, 60); t2.pace = pl::Pace::new(arbx::fast::mono_ns() + 60_000_000_000, 6, 230_000_000);
+        let (d0, s0, l0) = (m.due.load(Ordering::Relaxed), m.sent.load(Ordering::Relaxed), left(m)); let v = go_mid(&mut th, k + 1, arm, at(Z, 1, 46 + k - 64), Some(t2)); sh.wins.lock().unwrap().clear();
+        let (d, s, l) = (m.due.load(Ordering::Relaxed) - d0, m.sent.load(Ordering::Relaxed) - s0, left(m) - l0);
+        assert!((8..=20).contains(&v.len()) && v.iter().filter(|r| r[["sl1", "sl2"][(arm == SL2) as usize]]["extra"] == false).count() == 8, "{} {:?}", v.len(), m.json());
+        assert!(l > 0 && d == s + l && m.left.lock().unwrap().get("gave_way").copied() == Some(l), "{d} {s} {l} {:?}", m.json());
+    }
+    // the rule itself: such a window, a number named for this leader, more than 8 in the slot, and this try over them
+    let m = &sh.f47.more1; let s = at(Z, 1, 48); assert!(m.cut(s, 9, 20, true) && !m.cut(s, 9, 20, false) && !m.cut(s, 8, 20, true) && !m.cut(s, 9, 8, true) && !m.cut(at(Z, 3, 48), 9, 20, true)); th.end();
     // ---- THE EXTRA LANES: the usual lanes have little room. Without the key the extra tries are left out and counted; with it they take their own lane; a usual try never does
     let lim = [Some(5), Some(5), Some(5)];
     let mut th = Th::new(wide(), lim).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 0);
@@ -122,5 +138,17 @@ async fn dip113_more_through_the_real_sender() {
     let mut th = Th::new(wide(), lim).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 1);
     let b = go(&mut th, 71, SL2, at(Z, 1, 54)); let m = &sh.f47.more2; let own: Vec<_> = b.iter().filter(|r| r["path"] == LANE).collect();
     assert!(b.len() > a.len() && !own.is_empty() && own.iter().all(|r| r["sl2"]["extra"] == true && r["sl2"]["own_lane"] == true && r["path_orig"].is_string()), "{} {} {:?}", a.len(), b.len(), m.json());
-    assert_eq!(m.own_lane.load(Ordering::Relaxed) as usize, own.len()); assert!(b.iter().filter(|r| r["sl2"]["extra"] == false).all(|r| r["path"] != LANE)); th.end();
+    assert_eq!(m.own_lane.load(Ordering::Relaxed) as usize, own.len()); assert!(b.iter().filter(|r| r["sl2"]["extra"] == false).all(|r| r["path"] != LANE));
+    // the key names another lane than the one that is there / the lane is switched off for the run: it takes nothing
+    sh.f47.more2.set([14, 26, 26], 8, 2); let v = go(&mut th, 72, SL2, at(Z, 1, 58)); assert!(!v.is_empty() && v.iter().all(|r| r["path"] != LANE), "not named");
+    let nm = ps62g::names_of(&ps62g::routes_of(&th.cfg.routes)); assert!(!nm.contains(&LANE.to_string())); th.end();
+    // THE USUAL TRIES NEVER GO THERE: one try a second on each usual lane, 8 usual tries: what finds no room is left out as ever
+    let mut th = Th::new(wide(), [Some(1); 3]).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 1);
+    let v = go(&mut th, 73, SL2, at(Z, 1, 62)); let own: Vec<_> = v.iter().filter(|r| r["path"] == LANE).collect();
+    assert!(v.iter().filter(|r| r["sl2"]["extra"] == false).count() < 8 && !own.is_empty() && own.iter().all(|r| r["sl2"]["extra"] == true), "{} {}", v.len(), own.len()); th.end();
+    // THE RUN'S RESERVE holds on the extra lanes too: half of what the run may send at once stays free
+    let mut c = wide(); c.max_per_sec = 24;
+    let mut th = Th::new(c, [Some(1); 3]).await; let sh = th.sh(); sh.f47.sw2.max_tries.store(26, Ordering::Relaxed); sh.f47.more2.set([14, 26, 26], 8, 1);
+    let v = go(&mut th, 74, SL2, at(Z, 1, 66)); let m = &sh.f47.more2; assert!(v.len() < 14 && m.left.lock().unwrap().keys().all(|k| k.contains("reserve")) && left(m) > 0, "{} {:?}", v.len(), m.json()); th.end();
+    lat::test_book(0, None);
 }

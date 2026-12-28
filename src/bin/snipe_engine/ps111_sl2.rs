@@ -240,6 +240,8 @@ impl Ker2 {
         let mut rows = std::mem::take(&mut self.vrows);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let Some(s) = self.s.as_ref() else { return };
+            #[cfg(test)]
+            if dip113_vers_tests::FAULT.with(|f| f.get()) == t { panic!("a fault of the test"); }
             for q in [t.saturating_sub(4), t.saturating_sub(12)] { if self.ntx.top(q) > 0 && !self.ntx.exact(q) { if let Some(x) = arbx::feeds::poh_index().slot_total(q as u64).filter(|x| x.valid && x.txs >= self.ntx.top(q) as u64 && x.txs < 4 * self.ntx.top(q) as u64 + 2_000) { self.ntx.count(q, x.txs as u32); } } }
             if let Some(l) = own_list {
                 let b = self.d.offers_alt(&s.two, &s.core, &self.named, &self.own, &self.k.rules(), lead, late, slot, Some(&self.real));

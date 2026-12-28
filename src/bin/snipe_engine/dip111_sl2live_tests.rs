@@ -336,6 +336,10 @@ fn dip111_sale_fill_exit_and_caps() {
     close(&mut c, &t.mint, w, pid, 1018, -30 * M);
     let Some(Cmd::Realized { wd: Some((kind, _, tag)), .. }) = c.cmds.iter().find(|x| matches!(x, Cmd::Realized { .. })).cloned() else { panic!("{:?}", c.cmds) }; assert_eq!((kind, tag["name"].as_str()), ("sl2", Some("SELLER2")));
     assert!(c.p.x90_failed(w, 81_480)); c.p.sl2_tick(); c.drain();
+    // dip113: which of them was an extra try is told apart only while a key of that part is there; another arm's or a T2 window's try is never counted here
+    let f = |c: &Ctx| c.p.sh.f47.more2.json().map(|j| (j["failed"]["usual"].as_u64().unwrap(), j["failed"]["extra"].as_u64().unwrap()));
+    c.p.more_failed(w, &[1; 64], 5_000); assert_eq!(f(&c), None); c.p.sh.f47.more2.set([14, 26, 26], 8, 0); c.p.sh.f47.more2.signed(1014, &[2; 64], true, false);
+    for s in [1, 2, 3] { c.p.more_failed(w, &[s; 64], 5_000); } c.p.more_failed(w + 77, &[2; 64], 5_000); assert_eq!((f(&c), c.p.sh.f47.more1.json().is_none()), (Some((2, 1)), true)); c.p.sh.f47.more2.set([0; 3], 8, 0);
     let k = Caps::parse(&std::fs::read_to_string(caps_file("fill")).unwrap()).unwrap(); let k1 = c.p.sl1.lv.caps.clone().unwrap();
     assert_eq!((k.fills, k.fees, k.realized, k.open.len()), (1, 81_480, -30 * M, 0)); assert_eq!((k1.fills, k1.fees, k1.realized), (0, 0, 0), "SELLER's own counts are its own");
     // the coin we just sold: not again for twelve slots (the paper's rule)

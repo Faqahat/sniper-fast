@@ -142,6 +142,10 @@ impl More {
             "failed": {"usual": n(&self.fail[0]), "usual_fees": sol(n(&self.fail[1])), "extra": n(&self.fail[2]), "extra_fees": sol(n(&self.fail[3]))}}))
     }
 }
+impl PsLive {
+    /// a try failed on chain: an arm with a key of this part counts it apart, extra or usual (nothing without a key)
+    pub(super) fn more_failed(&self, w: u64, sig: &[u8; 64], fee: u64) { if self.x90.any { if let Some(m) = self.x90_arm_of(w).and_then(|a| self.sh.f47.more(a)).filter(|m| m.is_on()) { m.failed(sig, fee); } } }
+}
 #[cfg(test)]
 #[path = "dip113_more_tests.rs"]
 mod dip113_more_tests;

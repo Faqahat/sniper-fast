@@ -4,6 +4,8 @@ use super::super::ps111_keys::Keys2;
 use super::*;
 
 fn w(b: u8) -> Pk { t2::w(b) }
+thread_local! { /// the slot in which the versions' step dies (0: never)
+    pub static FAULT: std::cell::Cell<u32> = const { std::cell::Cell::new(0) }; }
 #[test]
 fn dip113_vers_keys_and_cut() {
     let p = |s: &str, k: &Keys2| super::super::ps111_keys::ctl_parse(s.as_bytes(), k, 1_000_000_000).unwrap();
@@ -43,4 +45,19 @@ fn dip113_vers_on_the_thread() {
     for n in ["now", "CB", "TB"] { assert!(v[n]["refused"].as_u64().unwrap() > 0 && v[n]["fills"].as_f64().unwrap() > 0.0 && v[n]["fills"] == o[n]["fills"] && v[n]["plain"] == o[n]["plain"] && v[n]["plain"] != jb["versions"][n]["plain"], "{v} {o}"); }
     // THE CUT over every score: nothing is offered; under it: the same picks as without
     let (d, _) = run(r#""sl2_cut": 0.9"#, None); assert_eq!(d.n("sl2_pick"), 0); let (d, _) = run(r#""sl2_cut": 0.001"#, None); assert_eq!(d.n("sl2_pick"), a.n("sl2_pick"));
+    // ONE POSITION: while a coin is held or another coin's tries are out nothing else is tried: fewer coin-slots than slots with an offer
+    let offers = a.of("sl2_pick").iter().map(|r| r["slot"].as_u64().unwrap()).collect::<std::collections::BTreeSet<_>>().len() as f64;
+    for n in ["now", "CB", "TB"] { assert!(g2(&jb, n) + 2.0 < offers, "{n} {} {offers}", g2(&jb, n)); }
+    // THE LIST OF CB AND TB IS ITS OWN: nothing over the arm's bar, theirs is as before; a launch only they name is asked for too
+    let (e, je) = run(r#""sl2_versions": "log", "sl2_bar": 0.9"#, None); assert_eq!((e.n("sl2_pick"), g2(&je, "now")), (0, 0.0)); for n in ["CB", "TB"] { assert_eq!(je["versions"][n], jb["versions"][n]); }
+    assert!(e.of("sl2_vers").iter().all(|r| r["lists"] == serde_json::json!(["CB", "TB"])));
+    let (e, je) = run(r#""sl2_versions": "log", "sl2_bar": 0.9"#, Some(w(0x71))); assert!(e.of("sl2_vers").iter().filter(|r| r["mint"] == b58(&w(0x71))).all(|r| r["launch"] == "mayhem") && je["versions"]["TB"]["plain"] == o["TB"]["plain"], "{je}");
+    // ... and it is one slot's: under the same rule both lists are the same, slot by slot
+    let (e, je) = run(r#""sl2_versions": "log", "sl2_bar": 0, "sl2_cut": 0.013"#, None); assert!(!e.of("sl2_vers").is_empty() && e.of("sl2_vers").iter().all(|r| r["lists"] == serde_json::json!(["now", "CB", "TB"])));
+    for n in ["CB", "TB"] { assert_eq!(je["versions"][n], jb["versions"][n]); }
+    // A FAULT IN THE NOTES ends the notes, aloud; the arm's own records are the same as without them
+    FAULT.with(|f| f.set(1_000_045)); let (e, je) = run(r#""sl2_versions": "log""#, None); FAULT.with(|f| f.set(0));
+    assert!(je.get("versions").is_none() && e.l.iter().any(|l| l.contains("the versions' notes DIED (a fault of the test)")) && e.of("sl2_file").iter().any(|r| r["what"] == "versions" && r["ok"] == false));
+    let own = |c: &t2::K| was(c).into_iter().filter(|r| !r.contains("\"what\":\"versions\"")).collect::<Vec<_>>(); assert_eq!(own(&a), own(&e));
 }
+fn g2(j: &serde_json::Value, n: &str) -> f64 { j["versions"][n]["slots"].as_f64().unwrap() }
