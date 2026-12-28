@@ -124,5 +124,7 @@ fn dip114_live_is_refused_by_the_engine() {
     a(&mut p, r#"{"sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "sl3_mode" && r[0]["err"].as_str().unwrap().contains("NOTES ONLY") && p.sl2.tap.is_none() && !p.sl2.k.s3.on, "{r:?}");
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.iter().any(|r| r["ok"] == false && r["key"] == "sl3_mode") && r.iter().all(|r| r["dip111"].get("sl3_mode").is_none()) && !p.sl2.k.s3.on);
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "log"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["dip111"]["sl3_mode"] == "log" && p.sl2.k.s3.on, "{r:?}"); a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && p.sl2.k.s3.on, "log stays log");
+    // the keys taken out: off, and the engine says so by name (the kit waits for that word), in its line and in its record
+    a(&mut p, r#"{"sl2": "log", "sl3_mode": "log", "sl3_save": "/x"}"#); t2::recs(&rx); a(&mut p, r#"{"sl2": "log"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == true && r[0]["dip111"] == serde_json::json!({"sl3_mode": null, "sl3_save": null}) && r[0]["was"]["dip111"] == serde_json::json!({"sl3_mode": "log", "sl3_save": "/x"}) && !p.sl2.k.s3.on, "{r:?}");
     assert!(!p.sl2.lv.run && p.sl2.sh.n_picks.load(Ordering::Relaxed) == 0);
 }

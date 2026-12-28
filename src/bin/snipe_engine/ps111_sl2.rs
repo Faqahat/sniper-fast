@@ -936,6 +936,8 @@ pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
         self.sl2.ctl_changes += 1;
         let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
+        // dip114: a key that stands in the state only when it is not the default (SELLER 3's, the forecast's) and is gone now: said too
+        for (key, v) in was.as_object().into_iter().flatten() { if now_s.get(key).is_none() { ch[key] = serde_json::Value::Null; old[key] = v.clone(); txt.push(format!("{key} {v} -> null")); } }
         let m = match self.sl2.mode { M3::Off => "SELLER2 OFF: nothing".to_string(), M3::Live => self.sl2_lv_meaning(), _ => format!("SELLER2 LOG: scores the three largest holders of every young coin for slot s at the end of s-2, SELLER's own picks {}, one position; size at most {} SOL | paper only, nothing is sent", match self.sl2.k.own { OwnM::Off => "left out", _ => "first" }, self.sl2.k.size_max) };
         self.sl2_out(true, serde_json::json!({"dip111": ch, "was": {"dip111": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip111: {} ({path}) | {m}", txt.join(", ")));
     }
