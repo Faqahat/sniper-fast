@@ -400,7 +400,11 @@ func (A *d100Acc) live(D *D52Acc, add func(bool, string), live, hot bool, s *D43
 		}
 		return int64(d*1e9 + 0.5)
 	}
-	nf, fee, loss, size := get("fills", A.key+"_max_fills", 60), get("fees", A.key+"_fee_cap", 0.30), get("loss", A.key+"_loss_cap", 0.50), get("size", A.key+"_size", 0.25)
+	kf, ke, kl := "_max_fills", "_fee_cap", "_loss_cap"
+	if A.key == "sw1" { // (dip112: SWEEP's own names)
+		kf, ke, kl = "_buys", "_fees", "_loss"
+	}
+	nf, fee, loss, size := get("fills", A.key+kf, 60), get("fees", A.key+ke, 0.30), get("loss", A.key+kl, 0.50), get("size", A.key+"_size", 0.25)
 	if c == nil {
 		add(false, "  money: no status of the live part yet")
 	} else {

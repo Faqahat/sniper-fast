@@ -585,6 +585,7 @@ type D52Acc struct {
 	d98s     *d98Acc           // dip98: SIZE BY FLAGS' records and "fsz" fields, E1's log (nil: none)
 	d100s    *d100Acc          // dip100: the SELLER arm's sl1_* records (nil: none)
 	d111s    *d111Acc          // dip111: SELLER2's sl2_* records (nil: none)
+	d112s    *d112Acc          // dip112: SWEEP's sw1_* records (nil: none)
 	d104s    *d104Acc          // dip104: SIZER's sz1_status / run_end part (nil: none)
 	d105g    *d105Acc          // dip105: GBX's gbx_status (nil: none)
 	d78mc2   *d78mc2Acc        // dip78: MC2's mc2_* records and kind "mc2" fields (nil: none)
@@ -1070,6 +1071,7 @@ func (D *D52Acc) runEnd(line []byte) {
 	D.d98End(o, line)     // dip98
 	D.d100End(o, line)    // dip100
 	D.d111End(o, line)    // dip111
+	D.d112End(o, line)    // dip112
 	D.d104End(o, line)    // dip104
 }
 
@@ -1666,6 +1668,7 @@ func (D *D52Acc) Report(v *View, M *Model) *D52Report {
 	add(D.secD98Size())    // dip98
 	add(D.secD100Seller()) // dip100
 	add(D.secD111Sl2())    // dip111
+	add(D.secD112Sweep())  // dip112
 	add(D.secD104Sizer())  // dip104
 	add(D.secD105Gbx())    // dip105
 	add(D.secLanes())
