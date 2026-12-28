@@ -92,6 +92,8 @@ pub mod seller_live;
 pub mod seller_paper;
 pub mod seller_pre;
 pub mod seller_tape;
+// dip112 SWEEP (sw1): the wider seller arm: inputs, sellers' records, two forests, paper (pure; the engine part is ps113_sw1.rs)
+pub mod sweep;
 // dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on
 // slotarm) and the tape side of its offline tool (src/bin/gate_replay.rs); the engine glue is ps90_gate.rs + the feed-side tap
 pub mod gatetap;
