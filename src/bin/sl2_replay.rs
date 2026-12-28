@@ -499,8 +499,8 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
             }
             v.first[1] += !o.is_empty() as usize;
             v.d.put(o, v.k.place);
-            v.d.done(s, &c, |l| v.t.try_fee[l.min(3) as usize], v.t.cost, &mut done);
-            for w in v.d.went.drain(..) { for y in 0..2 { let no = w.no[y].map(|n| match n { pick::No::Busy => 0, pick::No::Tries => 1, pick::No::Same => 2 }); v.load[y].slot(w.slot, w.lead, no, 0.216, 0, false, v.t.try_fee[w.lead.min(3) as usize]); } }
+            v.d.done(s, &c, |l| v.t.try_fee[l.min(3) as usize], v.t.cost, |_| None, &mut done);
+            for w in v.d.went.drain(..) { for y in 0..2 { let no = w.no[y].map(|n| match n { pick::No::Busy => 0, pick::No::Tries => 1, pick::No::Same => 2, pick::No::Launch => 3 }); v.load[y].slot(w.slot, w.lead, no, 0.216, 0, false, v.t.try_fee[w.lead.min(3) as usize]); } }
         }
         while let (Some(f), true) = (every.as_mut(), wait.front().is_some_and(|w| w.0 <= s)) {
             let (_, sl, own, mint, h, bag, v0, limit, share, size, sc, lead, no) = wait.pop_front().unwrap();

@@ -3,7 +3,7 @@
 // the coins by that worth. What the engine would have done with the slot and what it would have paid is written later, slot after slot in order, when the longest hold is over: by then
 // it is known which windows and positions of T2 / RA / BOTH there were, whether SELLER named the slot, and whether he had sold a slot early.
 // THE RULE OF THE STUDY (rule.py, price.py `clean` and `mc`, posthoc/saleseen.py), kept: a coin with a window of ours is no candidate; of the others the best one, no second choice; not in SELLER's slot;
-// one position; the same coin again GAP slots after its sale; a sale of his in s-1 = nothing is sent. The money: every landing pattern's result averaged (`mean`), and one pattern drawn by a
+// one position; the same coin again GAP slots after its sale; a sale of his in s-1 = nothing is sent; a launch the live gate refuses = nothing either (the slot is used up, as live). The money: every landing pattern's result averaged (`mean`), and one pattern drawn by a
 // hash (`draw`): the drawn one says whether a position is open afterwards.
 // =====================================================================================================================
 use super::model::Model;
@@ -32,22 +32,27 @@ impl Named {
 /// what is known of a slot once it is over
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Fact { /// T2, RA or BOTH had a window on the coin; one of them held a position; SELLER named the slot (any coin); and was live (then the slot is SELLER's); this very coin-slot is a pick of SELLER's
-    pub win: bool, pub pos: bool, pub sl1: bool, pub sl1_live: bool, pub sl1_pick: bool }
+    pub win: bool, pub pos: bool, pub sl1: bool, pub sl1_live: bool, pub sl1_pick: bool, /// the launch a live arm would refuse (its word); nobody could say
+    pub launch: Option<&'static str>, pub launch_open: bool }
 #[derive(Clone, Debug)]
 pub struct Would { pub n: Named, pub fact: Fact, /// None: tried
     pub why: Option<&'static str>, /// the part of his bag he sold in s-1, in s, in s+1
     pub sold: [f64; 3], /// a try behind him at our places: the part of the patterns that buys, plain, cautious (SOL, averaged over all patterns, before the failed tries)
     pub f: f64, pub plain: f64, pub cautious: f64, /// the drawn pattern's
-    pub draw: Option<Got> }
+    pub draw: Option<Got>, /// a refused launch (why "launch") that is in `Book::refused`
+    pub apart: bool }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Sum { pub slots: u64, pub buys: f64, pub plain: f64, pub cautious: f64, pub fills: u64, pub d_plain: f64, pub d_cautious: f64, pub wins: u64 }
 impl Sum {
+    fn add(&mut self, f: f64, plain: f64, cautious: f64, d: Option<Got>) { self.slots += 1; self.buys += f; self.plain += plain; self.cautious += cautious; if let Some(g) = d { self.fills += 1; self.d_plain += g.plain; self.d_cautious += g.cautious; self.wins += (g.plain > 0.0) as u64; } }
     pub fn fees(&self) -> f64 { self.slots as f64 * FEE }
     pub fn net(&self) -> (f64, f64) { (self.plain - self.fees(), self.cautious - self.fees()) }
 }
 #[derive(Default)]
 pub struct Book { wait: VecDeque<Named>, got: Vec<Option<Got>>, busy: u32, coin: u64, last: u32, /// what was tried; why the others were not
-    pub sum: Sum, pub no: std::collections::BTreeMap<&'static str, u64>, pub named: u64, pub slots: u64, pub lost: u64 }
+    pub sum: Sum, pub no: std::collections::BTreeMap<&'static str, u64>, pub named: u64, pub slots: u64, pub lost: u64, /// THE LAUNCHES A LIVE ARM REFUSES, apart from all of that: what they would have added, one position and GAP slots
+    /// among themselves (`rbusy`, `rcoin`); they never hold the paper's position
+    pub refused: Sum, rbusy: u32, rcoin: u64 }
 fn hash(s: u32, m: u64) -> u64 { let mut x = (s as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ m; x ^= x >> 31; x = x.wrapping_mul(0x94D0_49BB_1331_11EB); x ^ (x >> 29) }
 
 impl Book {
@@ -67,7 +72,7 @@ impl Book {
     }
     pub fn put(&mut self, v: Vec<Named>) { self.wait.extend(v); }
     pub fn waiting(&self) -> usize { self.wait.len() }
-    pub fn forget(&mut self) { self.lost += self.wait.len() as u64; self.wait.clear(); self.busy = 0; }
+    pub fn forget(&mut self) { self.lost += self.wait.len() as u64; self.wait.clear(); self.busy = 0; self.rbusy = 0; }
     /// THE END OF SLOT `t`: what can be told by now, in slot order. `fact`: of a slot and a coin
     pub fn done(&mut self, t: u32, c: &Core, m: &Model, fact: impl Fn(u32, &Named) -> Fact, out: &mut Vec<Would>) {
         out.clear();
@@ -83,18 +88,21 @@ impl Book {
             let why = if fact.win { Some("window") } else if s == self.last { Some("other coin") } else {
                 // the slot's one candidate: whatever stops it now, no other coin takes its place
                 self.last = s;
-                if fact.sl1_live && fact.sl1 { Some("seller") } else if n.late { Some("late") } else if fact.pos || s <= self.busy { Some("position") } else if n.r.m == self.coin && s <= self.busy + GAP { Some("same coin") } else if sold[0] > 0.0 { Some("sale seen") } else { None }
+                if fact.sl1_live && fact.sl1 { Some("seller") } else if n.late { Some("late") } else if fact.pos || s <= self.busy { Some("position") } else if n.r.m == self.coin && s <= self.busy + GAP { Some("same coin") } else if sold[0] > 0.0 { Some("sale seen") } else if fact.launch.is_some() { Some("launch") } else { None }
             };
             let draw = if ok { self.got[(hash(s, n.r.m) % m.all.n as u64) as usize] } else { None };
+            let mut apart = false;
             match why {
-                Some(w) => *self.no.entry(w).or_default() += 1,
-                None => {
-                    let z = &mut self.sum;
-                    z.slots += 1; z.buys += f; z.plain += plain; z.cautious += cautious;
-                    if let Some(g) = draw { z.fills += 1; z.d_plain += g.plain; z.d_cautious += g.cautious; z.wins += (g.plain > 0.0) as u64; self.busy = g.exit; self.coin = n.r.m; }
+                Some(w) => {
+                    *self.no.entry(w).or_default() += 1;
+                    if w == "launch" && s > self.rbusy && !(n.r.m == self.rcoin && s <= self.rbusy + GAP) {
+                        apart = true; self.refused.add(f, plain, cautious, draw);
+                        if let Some(g) = draw { self.rbusy = g.exit; self.rcoin = n.r.m; }
+                    }
                 }
+                None => { self.sum.add(f, plain, cautious, draw); if let Some(g) = draw { self.busy = g.exit; self.coin = n.r.m; } }
             }
-            out.push(Would { n, fact, why, sold, f, plain, cautious, draw });
+            out.push(Would { n, fact, why, sold, f, plain, cautious, draw, apart });
         }
     }
 }

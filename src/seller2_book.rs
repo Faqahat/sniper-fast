@@ -7,6 +7,8 @@
 //                at most `share` of what it was, whenever he sold) `place` transactions behind the one that opened it (src/seller_paper.rs, as SELLER's).
 //                TWICE, each with its own position: tries good for slot s only (as SELLER sends today), and for s and s+1 ("sl2_deadline_slots": 1): there a slot
 //                that did not fill is asked again in s+1, `place` behind the tx that opens the check there (or behind the slot's start when it is open).
+//   REFUSED      dip112: a coin whose launch a live arm refuses (`done`'s `refused`: the live gate's own word) is not tried, as live: the slot goes to its next offer and no
+//                position is held on it. What it would have paid is written beside (`Would2::launch`) and summed apart (`Money2::refused`), one position among themselves.
 //   NOT TRIED    `no`: "late" (the landing slot had begun), "broken" (a hole in the coin's trades), "near_end" (80 SOL or more), "no_balance" (his real balance is
 //                not known or 0). `why_not` counts them and the book's reasons.
 // =====================================================================================================================
@@ -45,7 +47,9 @@ pub const WAYS: [&str; 2] = ["s", "s1"];
 #[derive(Clone, Debug)]
 pub struct Would2 { pub pick: Pick2, /// how many offers the slot had, which of them was tried
     pub of: usize, pub nth: usize, pub paper: Paper, pub fee: f64, /// which ways tried it (bit 0: slot s only, bit 1: s and s + 1); filled in s + 1 only: (the check was open when it began, the tx's place, the fill)
-    pub ways: u8, pub next: Option<(bool, u32, Fill)> }
+    pub ways: u8, pub next: Option<(bool, u32, Fill)>, /// a live arm refuses the coin's launch: `ways` are those in which it is counted among the refused, nothing was tried
+    pub launch: Option<&'static str>, /// the check stood open when the slot began: the tx (its place in s - 1) with the sale of his that did it
+    pub opened: Option<u32> }
 impl Would2 { /// what it paid in way `w` (None: not filled, or not tried)
     pub fn fill(&self, w: usize) -> Option<Fill> { if self.ways >> w & 1 == 0 { None } else if w == 0 { self.paper.at } else { self.paper.at.or(self.next.map(|n| n.2)) } } }
 /// a slot that had something to try: its leader kind, and per way why nothing was tried (None: tried)
@@ -55,7 +59,8 @@ pub struct Went { pub slot: u32, pub lead: u8, pub no: [Option<No>; 2] }
 pub struct Sum { pub slots: u64, pub fills: u64, pub early: u64, pub wins: u64, pub fees: f64, pub plain: f64, pub cautious: f64 }
 /// the arm's paper: all of it, the part of SELLER's own picks
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct Money2 { pub all: Sum, pub own: Sum, /// still open when the stream had a hole
+pub struct Money2 { pub all: Sum, pub own: Sum, /// apart from both: launches a live arm refuses, as if they could be bought
+    pub refused: Sum, /// still open when the stream had a hole
     pub lost: u64 }
 /// where the coin-slots go
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -65,7 +70,8 @@ pub struct Cnt3 { pub slots: u64, pub rows: u64, /// rows whose score is over 0 
 
 /// one way of the paper: its position, its money, why a slot's offers were not tried
 #[derive(Clone, Debug, Default)]
-pub struct Way { pub book: Book, pub money: Money2, pub no: BTreeMap<&'static str, u64> }
+pub struct Way { pub book: Book, /// the refused ones' own position
+    pub shade: Book, pub money: Money2, pub no: BTreeMap<&'static str, u64> }
 /// THE ARM'S DESK: offers and paper
 #[derive(Default)]
 pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
@@ -73,7 +79,7 @@ pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pic
 impl Desk {
     pub fn waiting(&self) -> usize { self.wait.len() }
     /// a hole in the stream: what is open is not known any more
-    pub fn forget(&mut self) { for w in &mut self.way { w.money.lost += self.wait.len() as u64; w.book = Book::default(); } self.wait.clear(); }
+    pub fn forget(&mut self) { for w in &mut self.way { w.money.lost += self.wait.len() as u64; w.book = Book::default(); w.shade = Book::default(); } self.wait.clear(); }
     /// the scored holders of the slot just closed (`score_all` wrote them)
     pub fn scored(&self) -> &[Sc2] { &self.sc }
 
@@ -136,37 +142,41 @@ impl Desk {
     pub fn row_of(&self, two: &Two, core: &Core, named: &[Named], s: &Sc2) -> Box<[f32; NF2]> { let mut r = Box::new([0f32; NF2]); two.row(core, &named[s.at as usize], &core.keep_x.as_ref().unwrap()[s.at as usize], &mut r); r }
     /// the slot's offers wait for what will have happened
     pub fn put(&mut self, v: Vec<Pick2>, place: u32) { if let Some(p) = v.first() { let due = p.slot + 27; self.wait.push_back((due, v, place)); } }
-    /// the end of slot t: every slot whose 27 are over
-    pub fn done(&mut self, t: u32, core: &Core, table_fee: impl Fn(u8) -> f64, cost: f64, out: &mut Vec<Would2>) {
+    /// the end of slot t: every slot whose 27 are over. `refused`: why a live arm refuses the launch of an offer's coin (None: it does not)
+    pub fn done(&mut self, t: u32, core: &Core, table_fee: impl Fn(u8) -> f64, cost: f64, refused: impl Fn(&Pick2) -> Option<&'static str>, out: &mut Vec<Would2>) {
         out.clear();
         while self.wait.front().is_some_and(|w| w.0 <= t) {
             let (_, v, place) = self.wait.pop_front().unwrap();
             let slot = v[0].slot;
-            let mut hit = [None; 2];
+            let (mut hit, mut off) = ([None; 2], [None; 2]);
             let mut w = Went { slot, lead: v[0].lead, no: [None; 2] };
             for (y, way) in self.way.iter_mut().enumerate() {
                 for (i, p) in v.iter().enumerate() {
                     if p.no.is_some() { continue; }
-                    match way.book.why(slot, &p.mint) { None => { hit[y] = Some(i); w.no[y] = None; break; } Some(o) => { if w.no[y].is_none() { w.no[y] = Some(o); } *way.no.entry(match o { No::Busy => "position_open", No::Tries => "tries_on_another_coin", No::Same => "just_sold" }).or_default() += 1 } }
+                    match way.book.why(slot, &p.mint).or_else(|| refused(p).map(|_| No::Launch)) { None => { hit[y] = Some(i); w.no[y] = None; break; } Some(o) => { if w.no[y].is_none() { w.no[y] = Some(o); } if o == No::Launch && off[y].is_none() && way.shade.why(slot, &p.mint).is_none() { off[y] = Some(i); } *way.no.entry(match o { No::Busy => "position_open", No::Tries => "tries_on_another_coin", No::Same => "just_sold", No::Launch => "launch_refused" }).or_default() += 1 } }
                 }
             }
             if v.iter().any(|p| p.no.is_none()) { self.went.push(w); }
             for i in 0..v.len() {
-                let ways = hit.iter().enumerate().fold(0u8, |a, (y, h)| a | ((*h == Some(i)) as u8) << y);
-                if ways == 0 { continue; }
+                let of = |h: &[Option<usize>; 2]| h.iter().enumerate().fold(0u8, |a, (y, h)| a | ((*h == Some(i)) as u8) << y);
                 let p = &v[i];
+                // (a coin is refused in both ways or in none)
+                let (ways, launch) = match of(&off) { 0 => (of(&hit), None), w => (w, refused(p)) };
+                if ways == 0 { continue; }
                 let bag = p.real.map_or(p.bag, |r| r.1 as f64);
                 let q = core.wallet(p.holder).map(|g| Ask { s: slot, g, bag, b_max: p.b_max(), v_ref: p.v, drop: p.limit, size: p.size * 1e9, place, cost, fresh_only: false, ends: true });
                 let r = q.and_then(|q| core.paper(&p.mint, &q).map(|r| (q, r)));
                 let fee = table_fee(p.lead);
-                let Some((q, r)) = r else { for (y, way) in self.way.iter_mut().enumerate() { if ways >> y & 1 == 1 { way.book.tried = Some((p.mint, slot)); way.money.lost += 1; } } continue };
+                let Some((q, r)) = r else { for (y, way) in self.way.iter_mut().enumerate() { if ways >> y & 1 == 1 && launch.is_none() { way.book.tried = Some((p.mint, slot)); way.money.lost += 1; } } continue };
                 let next = if ways & 2 != 0 && r.at.is_none() { core.paper_next(&p.mint, &q) } else { None };
-                let u = Would2 { of: v.len(), nth: i, pick: p.clone(), paper: r, fee, ways, next };
+                let u = Would2 { of: v.len(), nth: i, pick: p.clone(), paper: r, fee, ways, next, launch, opened: if r.early { core.paper_opened(&p.mint, &q) } else { None } };
                 for (y, way) in self.way.iter_mut().enumerate().filter(|x| ways >> x.0 & 1 == 1) {
                     let f = u.fill(y);
-                    way.book.tried = Some((p.mint, slot));
-                    if let Some(f) = f { way.book.pos = Some((p.mint, f.exit)); }
-                    for s in [Some(&mut way.money.all), p.own.then_some(&mut way.money.own)].into_iter().flatten() {
+                    let book = if launch.is_some() { &mut way.shade } else { &mut way.book };
+                    book.tried = Some((p.mint, slot));
+                    if let Some(f) = f { book.pos = Some((p.mint, f.exit)); }
+                    let m = &mut way.money;
+                    for s in if launch.is_some() { [Some(&mut m.refused), None] } else { [Some(&mut m.all), p.own.then_some(&mut m.own)] }.into_iter().flatten() {
                         s.slots += 1; s.fees += fee;
                         if let Some(f) = f { s.fills += 1; s.early += (if u.paper.at.is_some() { u.paper.early } else { u.next.is_some_and(|n| n.0) }) as u64; s.wins += (f.pnl > 0.0) as u64; s.plain += f.pnl; s.cautious += f.cautious; }
                     }

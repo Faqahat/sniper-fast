@@ -1,7 +1,7 @@
 // dip112 SWEEP: the arm's core over recorded tapes (offline; reads files, sends nothing). The same library as the engine.
 //   sweep_replay rows  RUNS.txt FROM TO MODEL.sw1m OUT_PREFIX [state=X.sw1s] [ntx=true|seen] [idle]   every row of tape TO (inputs, chance, worth) -> OUT_PREFIX.rows; every sale's record -> .evs; tapes FROM .. TO are walked for the sellers' records
 //   sweep_replay state RUNS.txt FROM TO MODEL.sw1m OUT.sw1s [upto=SLOT]                               the start file: the sellers' records at the end of tape TO
-//   sweep_replay picks RUNS.txt FROM TO MODEL.sw1m OUT.tsv [state=..] [ntx=..] [h=..] [v=..] [size=..] [late=..] [quiet=..] [cap=..]   what SWEEP names on tape TO and its paper
+//   sweep_replay picks RUNS.txt FROM TO MODEL.sw1m OUT.tsv [state=..] [ntx=..] [h=..] [v=..] [size=..] [late=..] [quiet=..] [cap=..] [refuse=FILE: coins whose launch the live gate refuses, one a line]   what SWEEP names on tape TO and its paper
 //   sweep_replay look X.sw1s MODEL.sw1m                                                              both files read by the engine's own readers
 // RUNS.txt: run, tape prefix, -, -, the next tape's first slot (0: none). ntx=true (default): the slots' real number of txs from the tape; seen: the highest place of a pump trade, as the engine knows it.
 use arbx::seller_tape as st;
@@ -32,6 +32,7 @@ fn main() -> anyhow::Result<()> {
     let (seen, upto) = (opt("ntx") == Some("seen"), num("upto", 0.0) as u32);
     let list: Vec<&st::RunLine> = runs.iter().filter(|r| r.run >= *from && r.run <= *to).collect();
     let set = Set { h: num("h", m.rule.h) as f32, v: num("v", m.rule.v) as f32, size: (num("size", 0.49) * 1e9) as u64, drop: 0.08, share: 0.501, late: num("late", m.rule.late as f64) as u32, quiet: num("quiet", m.rule.quiet as f64) as u32, cap: num("cap", m.rule.cap as f64) as u32 };
+    let refuse: std::collections::HashSet<_> = match opt("refuse") { Some(p) => std::fs::read_to_string(p)?.split_whitespace().map(pk).collect(), None => Default::default() };
     let mut last = 0;
     for r in &list {
         let t0 = std::time::Instant::now();
@@ -70,7 +71,7 @@ fn main() -> anyhow::Result<()> {
                 let v = b.name(&m, &mut o, set, false);
                 us.push(t1.elapsed().as_nanos() as f64 / 1e3);
                 b.put(v.into_iter().filter(|x| x.r.s <= s1).collect());
-                b.done(s, &c, &m, |_, _| Fact::default(), &mut w);
+                b.done(s, &c, &m, |_, n| Fact { launch: refuse.contains(&n.r.mint).then_some("mayhem"), ..Default::default() }, &mut w);
                 for x in &w { let r = &x.n.r; writeln!(rf, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.4}\t{:.4}\t{:.4}\t{:.6}\t{:.9}\t{:.9}\t{}", r.s, b58(&r.mint), b58(&r.holder), r.m, r.g, r.bag, r.vref, x.n.h, x.n.v, x.n.nth, x.n.of, x.why.unwrap_or("tried"), x.sold[0], x.sold[1], x.sold[2], x.f, x.plain, x.cautious, x.draw.map_or(String::new(), |g| format!("{:.6},{:.6},{},{}", g.plain, g.cautious, g.buy, g.exit)))?; }
             }
         }
@@ -78,7 +79,7 @@ fn main() -> anyhow::Result<()> {
         last = s1;
         eprintln!("{} slots {s0}..{s1} ({slots}) {} trades | {:?} | records {} of {} wallets | {:.1} s", r.run, tape.rows.len(), c.n, c.recs.len(), c.recs.wallets(), t0.elapsed().as_secs_f64());
         if what == "picks" && me { us.sort_by(f64::total_cmp); let q = |p: f64| us[((us.len() - 1) as f64 * p) as usize]; let z = b.sum; let (np, nc) = z.net();
-            eprintln!("named {} in {} slots | tried {} buys {:.1} net {np:+.3} / {nc:+.3} | drawn: {} buys net {:+.3} / {:+.3} | not tried {:?} | a slot {:.0} us, 99 % {:.0}, most {:.0} | {} coins {} wallets", b.named, b.slots, z.slots, z.buys, z.fills, z.d_plain - z.fees(), z.d_cautious - z.fees(), b.no, q(0.5), q(0.99), q(1.0), c.coins(), c.wallets()); }
+            eprintln!("named {} in {} slots | tried {} buys {:.1} net {np:+.3} / {nc:+.3} | drawn: {} buys net {:+.3} / {:+.3} | not tried {:?} | a slot {:.0} us, 99 % {:.0}, most {:.0} | {} coins {} wallets | refused launches, apart: {} tried {:.1} buys net {:+.3} / {:+.3}", b.named, b.slots, z.slots, z.buys, z.fills, z.d_plain - z.fees(), z.d_cautious - z.fees(), b.no, q(0.5), q(0.99), q(1.0), c.coins(), c.wallets(), b.refused.slots, b.refused.buys, b.refused.net().0, b.refused.net().1); }
     }
     if what == "state" { let (n, by) = rec::save(out, &c.recs, last, std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_secs(), serde_json::json!({"by": "sweep_replay", "tapes": list.iter().map(|r| r.run.clone()).collect::<Vec<_>>(), "model": m.name}))?; println!("{out}: {n} sales, {by} bytes, up to slot {last}"); }
     let _ = NF;

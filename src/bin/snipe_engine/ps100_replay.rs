@@ -178,7 +178,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
         if let Some(m) = sm { return m.take(&orx, out, &mut lg, &mut n_rec); }
         for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
-    let launch = |m: &Pk| -> Option<Launch> { Some(snipe_build::launch_from_target(*m, *m)) };
+    // dip112 --sl1-replay-refuse FILE: these coins (one address a line) have a launch the live gate refuses
+    let refuse: FxHashSet<Pk> = match argv.iter().position(|x| x == "--sl1-replay-refuse").and_then(|i| argv.get(i + 1)) { Some(f) => std::fs::read_to_string(f)?.split_whitespace().map(arbx::tx::pk).collect(), None => FxHashSet::default() };
+    let refuse = &refuse;
+    let launch = |m: &Pk| -> Option<Launch> { let mut l = snipe_build::launch_from_target(*m, *m); l.is_mayhem = refuse.contains(m); Some(l) };
     let mut bal: FxHashMap<(Pk, Pk), u64> = FxHashMap::default();
     let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
     let (mut cpu, mut slow): (Vec<f32>, Vec<serde_json::Value>) = (Vec::with_capacity(n_ev), vec![]);

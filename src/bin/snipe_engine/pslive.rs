@@ -515,6 +515,8 @@ pub mod ps113_sw1;
 /// dip112 SWEEP, the sending part (nothing until "sw1" was live once)
 #[path = "ps114_sw1live.rs"]
 pub mod ps114_sw1live;
+#[path = "ps115_launch.rs"]
+pub mod ps115_launch;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
@@ -4724,6 +4726,8 @@ impl PsLive {
         if self.sw1.lv.run { self.sw1_lv_exec(a.slot, x, &launch_of, reactive_open); }
         // dip111: SELLER2's, behind SELLER's (one branch until "sl2" was live once)
         if self.sl2.lv.run { self.sl2_lv_exec(a.slot, x, &launch_of, reactive_open); }
+        // dip112: the launches the papers of SELLER2 and SWEEP ask about (nothing that sends reads the answer)
+        if self.sl2.tap.is_some() || self.sw1.tap.is_some() { self.launch115(&launch_of); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
         if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);

@@ -17,7 +17,8 @@
 // RECORDS  sw1_file (a file loaded / refused / written, a hole) · sw1_pick: every named coin-slot, when it is named: chance, worth, his bag and balance, the values it is named
 //   with, its 62 inputs ("x": base64 of f32, little endian) · sw1_would, 1 + late + cap slots behind the slot: whether it would have been tried or why not, whether he sold in s-1,
 //   s, s+1, what a try behind him pays at our real landing places (the mean over all 818 patterns: "f" the part that buys, plain, cautious; "draw": the pattern drawn for the
-//   running position), what the slot's tx count was taken from · sw1_status + "SW1 status:" each minute · sw1_slot / sw1_skip / sw1_live_status / sw1_budget / sw1_caps: the sending part ·
+//   running position), what the slot's tx count was taken from, "launch": the live gate's word when it refuses the coin's launch (ps115_launch.rs): no buy, no position on paper, its
+//   money under "refused" ("apart": counted there) · sw1_status + "SW1 status:" each minute · sw1_slot / sw1_skip / sw1_live_status / sw1_budget / sw1_caps: the sending part ·
 //   run_end "dip112_sweep"; the filter state's part "dip112_sweep".
 // =====================================================================================================================
 use super::ps100_sl1::{Sh as Sh1, STx};
@@ -86,7 +87,8 @@ pub struct SlotFact { pub slot: u64, pub armed: Vec<u64>, pub pos: bool, pub sl1
 pub struct ShW { pub tap_drop: AtomicU64, pub closed: AtomicU64, /// from this slot on the names count (0: the files are not there yet)
     pub warm: AtomicU64, pub ready: AtomicBool, pub dead: AtomicBool, /// the sending part wants the names; they wait here for the main loop: a slot's, best first, with the moment slot s-1 began
     pub want: AtomicBool, pub picks: Mutex<Vec<(Vec<Named>, u64)>>, pub n_picks: AtomicUsize, pub facts: Mutex<VecDeque<SlotFact>>, /// SELLER's part of the engine, while its thread runs
-    pub sl1: Mutex<Option<Arc<Sh1>>>, pub state: Mutex<Said> }
+    pub sl1: Mutex<Option<Arc<Sh1>>>, pub state: Mutex<Said>, /// what the live gate says of the named coins' launches
+    pub launch: super::ps115_launch::Ask }
 impl ShW {
     pub fn fact_put(&self, f: SlotFact) { let mut g = self.facts.lock().unwrap_or_else(|e| e.into_inner()); if g.back().is_some_and(|b| b.slot >= f.slot) { return; } g.push_back(f); while g.len() > FACTS { g.pop_front(); } }
     /// what is known of coin `m` in slot `s` (both slots the study asks: a window that was armed in s-1, a position that was open over s)
@@ -99,7 +101,8 @@ impl ShW {
 }
 #[derive(Clone, Debug, Default)]
 pub struct Cnt { pub tx: u64, pub trades: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64, pub swaps: u64, pub refused: u64, /// slots whose number of txs was known / worked out
-    pub txs_known: u64, pub txs_guess: u64, pub sl1_picks: u64, pub no_balance: u64 }
+    pub txs_known: u64, pub txs_guess: u64, pub sl1_picks: u64, pub no_balance: u64, /// papers whose coin's launch nobody could judge
+    pub launch_open: u64 }
 fn r9(x: f64) -> f64 { (x * 1e9).round() / 1e9 }
 fn r4(x: f64) -> f64 { (x * 1e4).round() / 1e4 }
 
@@ -269,12 +272,14 @@ impl Ker {
         self.us_slot.add(us); self.us_max = self.us_max.max(us);
         // ---- the names are out: the records, the paper of the slots whose longest hold is over
         for p in &v { self.rec(self.pick_json(p), now); }
+        if !v.is_empty() { self.sh.launch.ask(v[0].r.s, v.iter().map(|p| p.r.mint)); }
         self.b.put(v);
         if let (Some((m, _)), Some(c)) = (self.m.as_ref(), self.c.as_ref()) {
             let sh = &self.sh;
-            self.b.done(t, c, m, |s, n| sh.fact(s, n.r.m), &mut self.done);
+            self.b.done(t, c, m, |s, n| { let a = sh.launch.get(&n.r.mint, s); Fact { launch: a.flatten(), launch_open: a.is_none(), ..sh.fact(s, n.r.m) } }, &mut self.done);
             let done = std::mem::take(&mut self.done);
-            for w in &done { self.n.sl1_picks += w.fact.sl1_pick as u64; self.rec(self.would_json(w), now); }
+            if t % 64 == 0 { sh.launch.upto(t); }
+            for w in &done { self.n.sl1_picks += w.fact.sl1_pick as u64; self.n.launch_open += w.fact.launch_open as u64; self.rec(self.would_json(w), now); }
             self.done = done;
         }
         self.sh.closed.store(t as u64, Ordering::Release);
@@ -292,7 +297,10 @@ impl Ker {
         let mut j = serde_json::json!({"ev": "sw1_would", "slot": r.s, "mint": b58(&r.mint), "holder": b58(&r.holder), "nth": w.n.nth, "of": w.n.of, "chance": w.n.h, "worth": w.n.v, "size": w.n.set.size as f64 / 1e9, "tried": w.why.is_none(), "sold": w.sold.map(r4), "f": r4(w.f), "plain": r9(w.plain), "cautious": r9(w.cautious),
             "draw": w.draw.map(|g| serde_json::json!({"plain": r9(g.plain), "cautious": r9(g.cautious), "buy": g.buy, "exit": g.exit})), "txs": [c.txs(r.s), c.txs(r.s + 1)], "txs_known": c.exact(r.s), "net": [r4(z.0), r4(z.1)], "slots": self.b.sum.slots});
         if let Some(y) = w.why { j["why"] = y.into(); }
-        for (k, v) in [("sl1_pick", f.sl1_pick), ("sl1_slot", f.sl1), ("sl1_live", f.sl1_live), ("window", f.win), ("position", f.pos)] { if v { j[k] = true.into(); } }
+        // (a launch the live gate refuses, by its word; "apart": this one is in the sum of the refused ones)
+        if let Some(y) = f.launch { j["launch"] = y.into(); }
+        if w.apart { j["apart"] = true.into(); }
+        for (k, v) in [("sl1_pick", f.sl1_pick), ("sl1_slot", f.sl1), ("sl1_live", f.sl1_live), ("window", f.win), ("position", f.pos), ("launch_open", f.launch_open)] { if v { j[k] = true.into(); } }
         j
     }
     /// the records' file and its list, by a thread of their own (`inline`: here)
@@ -322,6 +330,9 @@ impl Ker {
         let (z, (p, q)) = (&b.sum, b.sum.net());
         j["names"] = serde_json::json!({"named": b.named, "slots": b.slots, "no_balance": n.no_balance, "tried": z.slots, "not_tried": b.no, "lost": b.lost, "waiting": b.waiting(), "sellers_too": n.sl1_picks});
         j["paper"] = serde_json::json!({"buys": r4(z.buys), "plain": r9(z.plain), "cautious": r9(z.cautious), "fees": r9(z.fees()), "net": r9(p), "net_cautious": r9(q), "drawn": {"buys": z.fills, "wins": z.wins, "net": r9(z.d_plain - z.fees()), "net_cautious": r9(z.d_cautious - z.fees())}});
+        // apart from it: the coins a live arm refuses for their launch, as if they could be bought
+        let z = &b.refused; let (p, q) = z.net();
+        j["refused"] = serde_json::json!({"tried": z.slots, "buys": r4(z.buys), "net": r9(p), "net_cautious": r9(q), "drawn": {"buys": z.fills, "wins": z.wins, "net": r9(z.d_plain - z.fees()), "net_cautious": r9(z.d_cautious - z.fees())}, "not_known": n.launch_open});
         j
     }
     fn status(&mut self, now: u64) {

@@ -84,7 +84,7 @@ fn sw1_book_what_would_have_been_tried() {
             c.seen(s, 999);
             c.close(s, &mut o);
             if s == 103 || also.contains(&s) { let mut v: Vec<_> = o.iter().filter(|r| r.holder == pk(7)).map(|r| super::book::Named { r: Box::new(r.clone()), h: 0.5, v: 9.0, nth: 0, of: 1, set: set(), real: None, late }).collect(); v.sort_by_key(|x| x.r.m); b.put(v); }
-            b.done(s, &c, &m, |s, n| fact(s, n.r.m), &mut w); if s < 113 { assert!(w.is_empty()); } all.append(&mut w);
+            b.done(s, &c, &m, |s, n| fact(s, n.r.m), &mut w); if s < 113 - also.contains(&102) as u32 { assert!(w.is_empty()); } all.append(&mut w);
         }
         (all.iter().map(|w| (w.n.r.s, w.why)).collect::<Vec<_>>(), all, b.sum)
     };
@@ -95,6 +95,15 @@ fn sw1_book_what_would_have_been_tried() {
     let sl = |live: bool| move |_: u32, _: u64| Fact { sl1: true, sl1_live: live, ..none };
     assert_eq!(go(&sl(true), false, &[]).0, [(105, Some("seller")), (105, Some("other coin"))]); assert_eq!(go(&sl(false), false, &[]).0[0], (105, None), "SELLER at log: the slot is free");
     assert_eq!((go(&|_, _| Fact { pos: true, ..none }, false, &[]).0[0].1, go(&|_, _| none, true, &[]).0[0].1), (Some("position"), Some("late")));
+    // A LAUNCH THE LIVE GATE REFUSES: the slot is used up as live, nothing in the paper, its money apart, and NO POSITION: slot 106 is not kept out by it (it was, when the coin
+    // counted as bought); two of them that overlap count once among the refused
+    let (y, all, s) = go(&|_, m| Fact { launch: (m == id8(&pk(1))).then_some("mayhem"), ..none }, false, &[]);
+    assert_eq!(y, [(105, Some("launch")), (105, Some("other coin"))]); assert!(all[0].apart && !all[1].apart && all[0].f > 0.0 && s == super::book::Sum::default(), "{s:?}");
+    let q = go(&|_, _| none, false, &[104]).0; let r = go(&|s, _| Fact { launch: (s == 105).then_some("mayhem"), ..none }, false, &[104]);
+    assert_eq!((q[0], q[2]), ((105, None), (106, Some("position")))); assert_eq!((r.0[0], r.0[2]), ((105, Some("launch")), (106, Some("sale seen")))); assert!(r.1[0].draw.is_some());
+    let r = go(&|_, _| Fact { launch: Some("mayhem"), ..none }, false, &[102, 104]); assert_eq!(r.0.iter().step_by(2).map(|x| x.1).collect::<Vec<_>>(), [Some("launch"), Some("launch"), Some("sale seen")]); assert_eq!(r.2.slots, 0);
+    // every other reason comes first: what is refused anyway is not counted among the refused
+    let r = go(&|_, _| Fact { launch: Some("mayhem"), pos: true, ..none }, false, &[]); assert!(r.0[0].1 == Some("position") && !r.1[0].apart);
     // his sale in s-1: named for 106 too
     let y = go(&|s, _| Fact { win: s == 105, ..none }, false, &[104]).0; assert_eq!(y, [(105, Some("window")), (105, Some("window")), (106, Some("sale seen")), (106, Some("other coin"))]);
 }

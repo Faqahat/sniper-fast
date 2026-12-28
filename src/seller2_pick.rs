@@ -209,7 +209,8 @@ pub fn rank(t: &Table, c: &[Cand], own: &[(Pk, u64)], by_score: bool) -> Vec<Off
 pub enum No { /// a position is open
     Busy, /// tries on another coin may still land
     Tries, /// this coin was sold a moment ago
-    Same }
+    Same, /// a live arm refuses the coin's launch (never from `why`)
+    Launch }
 /// ONE POSITION, ONE COIN A SLOT: what the slots before allow
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Book { /// the coin and the slot of the last tries; the last position's coin and the last slot it was open (u32::MAX: it is)

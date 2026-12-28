@@ -110,6 +110,12 @@ pub fn next(a: &[Tx], q: &Ask) -> Option<(bool, u32, Fill)> {
     let (z, i, v, open) = d?;
     fill_at(a, q, lo, (z, v), n, i + q.place).map(|f| (open, i, f))
 }
+/// dip112: the check stood open when slot s began (`Paper::early`): the place in s-1 of the tx with the sale of his that left him `b_max` or less
+pub fn opened(a: &[Tx], q: &Ask) -> Option<u32> {
+    let (mut bal, mut o) = (q.bag, None);
+    for x in &a[a.partition_point(|x| x.s < q.s - 1)..a.partition_point(|x| x.s < q.s)] { if x.g == q.g { bal -= x.dt; o = if bal <= q.b_max { o.or(Some(x.i)) } else { None }; } }
+    o
+}
 /// buy `spend` lamports right behind trade e (state v), sold when 2 slots passed without a buy; `ends`: a slot behind the tx that brought the curve to SELL_AT,
 /// and never when it is full by then: (SOL made, the slot of the sale, full)
 #[allow(clippy::too_many_arguments)]
@@ -170,6 +176,22 @@ mod tests {
         // the limit and his share are asked in s+1 as in s
         assert_eq!(go((103, 5), &[], 0.99, 0.30), (None, None));
         let (_, n) = go((103, 5), &[(104, 1, 7, 6.0)], 0.99, 0.08); assert!(n.is_some(), "he buys again behind our place"); assert!(go((103, 5), &[(103, 30, 7, 6.0)], 0.99, 0.001).1.is_none(), "he bought again before it");
+    }
+    /// which sale of his opened the check before the slot began: the first one that left him B or less, unless he bought again
+    #[test]
+    fn sl2_the_sale_that_opened_it() {
+        let go = |l: &[(u32, u32, u32, f64)], b: f64| {
+            let a = txs(50.0 * SOL, &l.iter().map(|q| (q.0, q.1, q.2, q.3 * SOL)).collect::<Vec<_>>());
+            let bag = KC / (44.0 * SOL) - KC / (50.0 * SOL);
+            let q = Ask { s: 102, g: 7, bag, b_max: (bag * b).floor(), v_ref: 50.0 * SOL, drop: 0.08, size: 0.49 * SOL, place: 40, cost: 0.0023, fresh_only: false, ends: true };
+            (eval(&a, &q, &[[0.0; NQ]; 3]).early, opened(&a, &q))
+        };
+        assert_eq!(go(&[(101, 5, 7, -6.0)], 0.5), (true, Some(5)));
+        // in two parts: the second one; somebody else's sale is no matter
+        assert_eq!(go(&[(101, 5, 7, -2.0), (101, 9, 8, -1.0), (101, 12, 7, -4.0)], 0.5), (true, Some(12)));
+        // sold, bought back, sold again: the last time it opened; bought back for good, or sold in s: not before the slot
+        assert_eq!(go(&[(101, 5, 7, -6.0), (101, 9, 7, 6.0), (101, 14, 7, -6.0)], 0.5), (true, Some(14)));
+        assert_eq!(go(&[(101, 5, 7, -6.0), (101, 9, 7, 6.0)], 0.5), (false, None)); assert_eq!(go(&[(102, 5, 7, -6.0)], 0.5), (false, None));
     }
     /// a coin at 80 SOL or more is no pick; one lamport under it is
     #[test]

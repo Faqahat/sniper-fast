@@ -13,7 +13,10 @@ impl Coin {
 struct Rig { c: Core, t: Two, d: Desk, named: Vec<Named>, out: Vec<Would2>, all: Vec<Would2>, offers: Vec<(u32, Vec<Pick2>)> }
 /// `n` coins born in slot 100, H holds 8 SOL of each from slot 103 on and sells all of coin k in slot `sale[k]` (a 5 SOL buy behind it). In slot s the scores are
 /// `score(s, coin)` for H (NaN: none); every slot up to `to`
-fn play(sale: &[u32], to: u32, tb: &Table, k: &Rules, real: Option<&dyn Fn(u32, f64) -> Option<(Pk, u64)>>, own: &dyn Fn(u32, u8) -> bool, score: &dyn Fn(u32, u8) -> f64) -> Rig {
+fn play(sale: &[u32], to: u32, tb: &Table, k: &Rules, real: Option<&dyn Fn(u32, f64) -> Option<(Pk, u64)>>, own: &dyn Fn(u32, u8) -> bool, score: &dyn Fn(u32, u8) -> f64) -> Rig { play_r(sale, to, tb, k, real, own, score, &|_| None) }
+/// `refused`: the live gate's word on an offer's launch
+#[allow(clippy::too_many_arguments)]
+fn play_r(sale: &[u32], to: u32, tb: &Table, k: &Rules, real: Option<&dyn Fn(u32, f64) -> Option<(Pk, u64)>>, own: &dyn Fn(u32, u8) -> bool, score: &dyn Fn(u32, u8) -> f64, refused: &dyn Fn(&Pick2) -> Option<&'static str>) -> Rig {
     let tb = &tb.with(k);
     let mut c = Core::new(None, Wallets::new(1 << 10), &[], true); c.keep_x = Some(Vec::new());
     let mut r = Rig { c, t: Two::new(Wts::default(), &[]), d: Desk::default(), named: vec![], out: vec![], all: vec![], offers: vec![] };
@@ -36,7 +39,7 @@ fn play(sale: &[u32], to: u32, tb: &Table, k: &Rules, real: Option<&dyn Fn(u32, 
         let v = r.d.offers(&r.t, &r.c, &r.named, &o, tb, k, 2, false, s + 2, real.map(|_| &bal));
         if !v.is_empty() { r.offers.push((s + 2, v.clone())); }
         r.d.put(v, k.place);
-        r.d.done(s, &r.c, |l| tb.try_fee[l as usize], tb.cost, &mut r.out);
+        r.d.done(s, &r.c, |l| tb.try_fee[l as usize], tb.cost, refused, &mut r.out);
         r.all.append(&mut r.out);
     }
     r
@@ -75,6 +78,31 @@ fn sl2_paper_of_two_coins() {
     assert_eq!(r.offers[0].1.iter().map(|p| (p.mint[0], p.score)).collect::<Vec<_>>(), vec![(0x72, 0.040), (0x71, 0.030)]);
     assert_eq!(r.all.iter().map(|w| (w.pick.slot, w.pick.mint[0], w.of, w.nth)).collect::<Vec<_>>(), vec![(110, 0x72, 2, 0), (113, 0x71, 1, 0)]);
     assert_eq!((r.d.way[0].no["tries_on_another_coin"], r.d.cnt.slots_offer, r.d.cnt.slots_more), (2, 4, 1));
+}
+/// A LAUNCH THE LIVE GATE REFUSES: the slot goes to its next offer, as live; the coin is never tried, holds no position and keeps no other coin out; what it would have
+/// paid stands apart
+#[test]
+fn sl2_a_refused_launch() {
+    let t = table(SMALL);
+    let bad = |c: u8| move |p: &Pick2| (p.mint[0] == c).then_some("mayhem");
+    // both coins offered for slot 110, the refused one first: the other one is tried; nothing of the refused one keeps the coin's next slot
+    let sc = |s: u32, c: u8| match (s, c) { (108, 0) => 0.030, (108, 1) => 0.040, _ => f64::NAN };
+    let r = play_r(&[150, 150], 145, &t, &Rules::default(), None, NO, &sc, &bad(0x72));
+    assert_eq!(r.all.iter().map(|w| (w.pick.mint[0], w.nth, w.ways, w.launch)).collect::<Vec<_>>(), vec![(0x72, 0, 3, Some("mayhem")), (0x71, 1, 3, None)]);
+    let m = &r.d.way[0].money; assert_eq!((m.all.slots, m.refused.slots, r.d.way[0].no["launch_refused"], r.d.went[0].no), (1, 1, 1, [None, None]));
+    // it "fills" in slot 112 and would be held to 115: the other coin's slots go on being tried; without the refusal they stood still
+    let sc = |s: u32, c: u8| match (s, c) { (110, 0) => 0.040, (111..=113, 1) => 0.030, _ => f64::NAN };
+    let n = |r: &Rig| r.all.iter().filter(|w| w.launch.is_none() && w.pick.mint[0] == 0x72).map(|w| w.pick.slot).collect::<Vec<_>>();
+    let a = play(&[112, 200], 170, &t, &Rules::default(), None, NO, &sc); assert_eq!((a.d.way[0].money.all.fills, n(&a)), (1, vec![])); assert!(a.d.way[0].no["position_open"] > 0);
+    let r = play_r(&[112, 200], 170, &t, &Rules::default(), None, NO, &sc, &bad(0x71)); assert_eq!(n(&r), [113, 114, 115]);
+    let (x, y) = (&a.d.way[0].money, &r.d.way[0].money);
+    assert_eq!((y.all.fills, y.all.plain, y.refused.fills, y.refused.plain), (0, 0.0, 1, x.all.plain)); assert!(r.d.way[0].book.pos.is_none() && x.refused == Sum::default());
+    // a slot with nothing else says so
+    assert_eq!(r.d.went.iter().find(|w| w.slot == 112).unwrap().no, [Some(No::Launch); 2]);
+    // overlapping refused ones count once
+    let r = play_r(&[112], 170, &t, &Rules::default(), None, NO, &|s, _| if s >= 104 { 0.030 } else { f64::NAN }, &bad(0x71)); let m = &r.d.way[0].money; assert_eq!((m.refused.fills, m.all.slots), (1, 0)); assert!(r.d.way[0].no["launch_refused"] > m.refused.slots);
+    // SELLER's own pick that is refused is not SELLER's own money either
+    let r = play_r(&[112], 140, &t, &Rules::default(), None, &|s, _| s == 110, &|_, _| f64::NAN, &bad(0x71)); let m = &r.d.way[0].money; assert_eq!((m.own.slots, m.all.slots, m.refused.slots), (0, 0, 1));
 }
 /// SELLER's own pick stands first with its own settings, whatever its score; off in the ranking it does not
 #[test]

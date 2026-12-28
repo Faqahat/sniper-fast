@@ -3,6 +3,7 @@
 // before a try goes out. Fed slot by slot with what the paper did (seller2_book.rs `Went`), in the order of the slots.
 //   wanted      slots with something to try
 //   open / other / sold    not tried: our (paper) position was open / the last tries can still land on another coin / the coin was sold a moment ago
+//   launch      not tried: only coins whose launch the live gate refuses (dip112)
 //   give_way    the slot's tries were cut (`give_to`: more than GIVE_OVER to GIVE_TO, or to the number of "sl2_give_way") because T2, RA or BOTH had an armed window
 //   lanes       slots of which at least one try found no room in its lane's or the sender's rate limit; `dropped`: those tries (never put off to a later slot)
 //   fee_cap     slots behind the moment the failed tries' fees of the run reached the cap: a live arm would have stopped there (the count of the others goes on)
@@ -28,10 +29,10 @@ pub struct Cap { pub k: [u32; 4], pub lanes: [u32; 4], pub rate: f64, pub lane_r
     pub fee_cap: f64 }
 impl Default for Cap { fn default() -> Cap { Cap { k: [8; 4], lanes: [1; 4], rate: 0.0, lane_rate: 0.0, give_way: GW_TRUE, fee_cap: f64::INFINITY } } }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct LoadN { pub wanted: u64, pub open: u64, pub other: u64, pub sold: u64, pub give_way: u64, pub lanes: u64, pub dropped: u64, pub fee_cap: u64, pub sent: u64, pub tries: u64, pub fees: f64 }
+pub struct LoadN { pub wanted: u64, pub open: u64, pub other: u64, pub sold: u64, pub launch: u64, pub give_way: u64, pub lanes: u64, pub dropped: u64, pub fee_cap: u64, pub sent: u64, pub tries: u64, pub fees: f64 }
 impl LoadN {
     pub fn json(&self) -> serde_json::Value {
-        serde_json::json!({"wanted": self.wanted, "open": self.open, "other_coin": self.other, "just_sold": self.sold, "give_way": self.give_way, "lane_limit": self.lanes, "tries_dropped": self.dropped, "fee_cap": self.fee_cap, "sent": self.sent, "tries": self.tries, "fees": (self.fees * 1e9).round() / 1e9})
+        serde_json::json!({"wanted": self.wanted, "open": self.open, "other_coin": self.other, "just_sold": self.sold, "launch_refused": self.launch, "give_way": self.give_way, "lane_limit": self.lanes, "tries_dropped": self.dropped, "fee_cap": self.fee_cap, "sent": self.sent, "tries": self.tries, "fees": (self.fees * 1e9).round() / 1e9})
     }
 }
 /// a bucket: at most `burst` tries, `rate` more a second
@@ -48,7 +49,7 @@ pub struct Load { cap: Option<Cap>, all: Bk, lane: [Bk; 32], at: u32, turn: usiz
 impl Load {
     /// the sender's numbers (a change starts the buckets full)
     pub fn cap(&mut self, c: Cap) { if self.cap.is_some_and(|o| (o.rate, o.lane_rate) == (c.rate, c.lane_rate)) { self.cap = Some(c); return; } self.all = Bk::new(c.rate); self.lane = [Bk::new(c.lane_rate); 32]; self.cap = Some(c); }
-    /// a slot with something to try (slots rise). `no`: why nothing was tried (0 a position is open, 1 another coin's tries, 2 just sold; None: tried); `lead`: the leader's
+    /// a slot with something to try (slots rise). `no`: why nothing was tried (0 a position is open, 1 another coin's tries, 2 just sold, 3 its launch is refused; None: tried); `lead`: the leader's
     /// kind; `slot_s`: a slot in seconds; `others`: tries of other arms that went out in it; `armed`: one of them had a window; `fee`: what the slot's tries cost
     #[allow(clippy::too_many_arguments)]
     pub fn slot(&mut self, slot: u32, lead: u8, no: Option<u8>, slot_s: f64, others: u32, armed: bool, fee: f64) {
@@ -57,7 +58,7 @@ impl Load {
         let dt = if self.at == 0 { 1e6 } else { slot.saturating_sub(self.at) as f64 * slot_s };
         self.at = slot;
         match no {
-            Some(0) => n.open = 1, Some(1) => n.other = 1, Some(_) => n.sold = 1,
+            Some(0) => n.open = 1, Some(1) => n.other = 1, Some(2) => n.sold = 1, Some(_) => n.launch = 1,
             None if self.sum.fees >= c.fee_cap => n.fee_cap = 1,
             None => {
                 let i = lead.min(3) as usize;
@@ -78,7 +79,7 @@ impl Load {
             }
         }
         for s in [&mut self.part, &mut self.sum] {
-            s.wanted += n.wanted; s.open += n.open; s.other += n.other; s.sold += n.sold; s.give_way += n.give_way; s.lanes += n.lanes; s.dropped += n.dropped; s.fee_cap += n.fee_cap; s.sent += n.sent; s.tries += n.tries; s.fees += n.fees;
+            s.wanted += n.wanted; s.open += n.open; s.other += n.other; s.sold += n.sold; s.launch += n.launch; s.give_way += n.give_way; s.lanes += n.lanes; s.dropped += n.dropped; s.fee_cap += n.fee_cap; s.sent += n.sent; s.tries += n.tries; s.fees += n.fees;
         }
     }
     pub fn take(&mut self) -> LoadN { std::mem::take(&mut self.part) }
