@@ -364,6 +364,27 @@ fn dip111_sl2_versions_as_a_pair() {
     let a = last(&c); assert_eq!((a.0, a.2), (h("p.sl2m"), 0.10)); assert_eq!(c.of("sl2_pick").last().unwrap()["bar"].as_f64(), Some(0.02));
 }
 
+/// THE PICKS FOR THE MAIN LOOP: none unless it asks for them (live); then every slot's offers that can be tried, without their inputs, as soon as the slot is judged;
+/// a main loop that stands still finds no old ones
+#[test]
+fn dip111_sl2_picks_for_the_main_loop() {
+    let f = files("hand");
+    let mut c = K::new(&keys_of(&f, "a.sl2m", "small.json", ""));
+    let mut coins = [Coin::new(w(0x71), 1_000_002, 0), Coin::new(w(0x72), 1_000_002, 0)];
+    c.play(&mut coins, 1_000_000, 1_000_030);
+    assert!(c.n("sl2_pick") > 4 && c.k.sh.picks.lock().unwrap().is_empty() && c.k.sh.n_picks.load(Ordering::Relaxed) == 0);
+    c.k.sh.want.store(true, Ordering::Release);
+    c.play(&mut coins, 1_000_031, 1_000_050);
+    let t = c.k.sh.closed.load(Ordering::Relaxed);
+    let g = std::mem::take(&mut *c.k.sh.picks.lock().unwrap());
+    assert_eq!((g.len(), c.k.sh.n_picks.load(Ordering::Relaxed)), (3, 3), "20 slots nobody fetched: those before slot {t} are gone");
+    for (i, (v, _)) in g.iter().enumerate() {
+        let s = t as u32 + i as u32;
+        let r: Vec<_> = c.of("sl2_pick").into_iter().filter(|p| p["slot"] == s && p["no"].is_null()).map(|p| (p["mint"].as_str().unwrap().to_string(), p["score"].as_f64().unwrap())).collect();
+        assert!(!v.is_empty() && v.iter().all(|p| p.slot == s && p.x.is_none() && p.no.is_none()) && v.iter().map(|p| (b58(&p.mint), p.score)).collect::<Vec<_>>().iter().zip(&r).all(|(a, b)| a.0 == b.0 && (a.1 - b.1).abs() < 1e-5) && v.len() == r.len(), "{s}: {r:?}");
+    }
+}
+
 /// THE LOAD: what a live arm would have sent, each minute and in all: one coin-slot in a slot, held back by the open position, the lanes, the fee cap, the give-way
 /// rule; and the journal's room for inputs
 #[test]
@@ -430,6 +451,19 @@ fn dip111_sl2_sellers_own_first() {
     assert!(c.of("sl2_pick").iter().any(|p| p["own"] == true && p["x"].is_string() && p["real"].is_u64()), "his row and his balance stand there too");
     let c = run(r#""sl2_own": "off""#, true); assert_eq!(of(&c, 1_000_023), vec![(a.clone(), 0, false, false, 0.05, 0.99)]);
     let c = run("", false); assert_eq!(of(&c, 1_000_023), vec![(a, 0, false, false, 0.05, 0.99)]);
+}
+
+/// what SELLER's thread tells: its own picks of every slot it closed since the last time (eight slots at most), each once
+#[test]
+fn dip111_sl2_what_seller_tells() {
+    let (tx, _rx) = crossbeam_channel::unbounded();
+    let mut s = Ker::new(super::super::ps100_sl1::Keys { grace_ms: 0, grace2_ms: 0, ..Default::default() }, USER, tx, Default::default()); s.give(true);
+    for q in 1_000_000..1_000_020u32 { s.tx_ref(&STx { slot: q, idx: 1, fee: 1, cr: vec![], tr: vec![] }, at(q, 5)); s.tick(at(q, 60), q as u64); }
+    let c = s.closed(); assert!(c > 1_000_010);
+    let p = |k: u8| vec![OwnPick { mint: w(k), holder: 1, holder_pk: H, bag: 1e12, v: 46e9, age: 13, xd: 0.0, broken: false }];
+    for (k, t) in [(1u8, c - 9), (2, c - 1), (3, c)] { s.own_put(t + 2, p(k)); }
+    let of = |was: u32| { let (z, v) = told(&s, was); assert_eq!(z, c); v.iter().map(|x| (x.0, x.1[0].mint[0])).collect::<Vec<_>>() };
+    assert_eq!((of(c - 2), of(c - 1), of(c), of(0)), (vec![(c + 1, 2), (c + 2, 3)], vec![(c + 2, 3)], vec![], vec![(c + 1, 2), (c + 2, 3)]));
 }
 
 /// the arm's own save: both files, whole, with the slot they go up to; an arm started from them has the same records
@@ -688,6 +722,13 @@ fn dip111_sl2_a_full_queue_is_a_hole() {
     for q in 1_000_004..1_000_010u32 { clock.store(q as u64, Ordering::Relaxed); std::thread::sleep(Duration::from_millis(400)); assert!(p.msg(empty(q))); p.tick(); }
     let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a)));
     let j = b.recv_timeout(Duration::from_secs(5)).unwrap(); assert!(j["holes"].as_u64().unwrap() >= 1 && j["log_mb"]["a_day"] == 7.0, "{j}");
+    // the run ends while a word still waits for room: it goes first
+    let (mut p, clock, sh) = pair_of(&f, &tx, |k| k.nap = (1_000_002, 600));
+    first(&mut p, &clock, &sh, 1_000_000);
+    for q in 1_000_001..1_000_004u32 { clock.store(q as u64, Ordering::Relaxed); assert!(p.msg(empty(q))); p.tick(); }
+    for _ in 0..Q_TWO + 500 { assert!(p.msg(empty(1_000_003))); }
+    let k = parse(&keys_of(&f, "a.sl2m", "small.json", r#""sl2_log_mb": 7, "sl2_grace_ms": 0, "sl2_grace2_ms": 0"#)).unwrap().k; assert!(p.msg(SIn::Set2(Box::new(k))));
+    let (a, b) = crossbeam_channel::bounded(1); assert!(p.msg(SIn::Finish2(a))); let j = b.recv_timeout(Duration::from_secs(5)).unwrap(); assert_eq!(j["log_mb"]["a_day"], 7.0, "{j}");
 }
 
 /// a panic in SELLER2's part ends SELLER2 alone: SELLER goes on, the main loop says it once and stops feeding it

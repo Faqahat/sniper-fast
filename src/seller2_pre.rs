@@ -64,6 +64,9 @@ mod tests {
         let mut b = std::fs::read(p).unwrap(); let k = b.len() - 20; b[k] ^= 1; std::fs::write(p, &b).unwrap();
         assert!(load(p, 0).unwrap_err().contains("damaged"));
         b.truncate(b.len() - 1); std::fs::write(p, &b).unwrap(); assert!(load(p, 0).unwrap_err().contains("bytes"));
+        // another build's fields: refused by name, though the file is whole
+        save(p, &w, 100, 5, serde_json::Value::Null).unwrap(); let b = std::fs::read(p).unwrap(); let (z, k) = (b.len() - 8, b.windows(3).position(|x| x == b"tv1").unwrap());
+        let mut c = b[..z].to_vec(); c[k + 2] = b'9'; let x = xxh3_64(&c); c.extend_from_slice(&x.to_le_bytes()); std::fs::write(p, &c).unwrap(); assert!(load(p, 0).unwrap_err().contains("other fields"));
         std::fs::write(p, b"SL1S\x01\0\0\0aaaaaaaaaaaaaaaaaaaa").unwrap(); assert!(load(p, 0).unwrap_err().contains("not an SL2S"));
         std::fs::remove_file(p).unwrap();
     }

@@ -56,6 +56,9 @@ fn sl2_paper_of_one_coin() {
     assert_eq!(f.len(), 1); assert_eq!((f[0].pick.slot, f[0].paper.trig.unwrap().0), (112, 5)); assert!(f[0].fill(0).unwrap().pnl > 0.0 && f[0].ways == 1);
     // (good for s + 1 too: the tries of slot 111 had it, at the same place)
     let g: Vec<_> = r.all.iter().filter(|w| w.next.is_some()).collect(); assert_eq!((g.len(), g[0].pick.slot, g[0].fill(1), r.d.way[1].money.all.fills), (1, 111, f[0].fill(0), 1));
+    // (a slot is settled when its 27 slots are over, not before: a coin still held has no price yet)
+    let q = |to: u32| play(&[112], to, &t, &Rules::default(), None, NO, &|s, _| if s >= 104 { 0.030 } else { f64::NAN }).all.iter().filter(|w| w.pick.slot == 112).count();
+    assert_eq!((q(112 + 26), q(112 + 27)), (0, 1));
     let (e, m) = (f[0].paper.at.unwrap().exit, &r.d.way[0].money);
     assert!(r.all.iter().all(|w| w.pick.slot <= 112 || w.pick.slot > e + 12), "nothing while it is held, and not the same coin for 12 slots");
     assert!((m.all.fees - m.all.slots as f64 * 3.9673e-05).abs() < 1e-12 && m.all.slots == r.all.len() as u64 && m.all.fills == 1 && m.own == Sum::default());

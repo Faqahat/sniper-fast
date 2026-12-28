@@ -227,9 +227,16 @@ fn dip111_no_try_and_the_next_offer() {
     c.p.sl2_tick(); assert_eq!((c.p.sl2.mode, c.p.sl2.lv.held), (M3::Log, true)); c.p.sl2.lv.caps.as_mut().unwrap().realized = 0; go_live(&mut c, "");
     c.p.sh.pause_pos.store(true, Ordering::Relaxed); assert_eq!(q(&mut c, &mut z, &|_| {}), ("position_open".into(), false)); c.p.sh.pause_pos.store(false, Ordering::Relaxed);
     c.p.sl2.lv.last = Some((t2.mint, sc.get() + 1)); assert_eq!(q(&mut c, &mut z, &|_| {}), next("other_coin_in_flight"), "our tries on the second coin can still land: not on the first");
-    let s = sc.get();
-    // two good ones: the better one alone, and the other coin's window keeps the first out
-    give(&mut c, &mut z, s, vec![pick(&t2, s + 1), pick(&t, s + 1)]); assert!(c.p.armed.contains_key(&t2.mint) && !c.p.armed.contains_key(&t.mint));
+    // the blocklist: a listed holder is not tried on "live", counted on "log"
+    let f = std::env::temp_dir().join(format!("dip111_{}_bl.json", std::process::id()));
+    std::fs::write(&f, serde_json::to_vec(&serde_json::json!({"version": 1, "wallets": [{"w": b58(&H), "why": "test"}]})).unwrap()).unwrap(); c.p.bl = Some(psblock::Blocklist::load(f.to_str().unwrap()).unwrap());
+    assert_eq!(q(&mut c, &mut z, &|_| {}), ("blocklist:holder".into(), false), "he holds the second coin too"); assert_eq!(c.p.sl2.lv.n.bl_would, 0);
+    key(&mut c, r#""sl2": "live", "sl2_blocklist": "log""#); let s = sc.get(); give(&mut c, &mut z, s, vec![pick(&t, s + 1)]); assert!(c.p.armed.contains_key(&t.mint) && c.p.sl2.lv.n.bl_would == 1);
+    c.p.bl = None; std::fs::remove_file(f).unwrap(); key(&mut c, r#""sl2": "live""#); c.clock(&mut z, s + 1, s + 4);
+    let s = s + 4;
+    // two good ones: the better one alone (nothing is said of the other), and the other coin's window keeps the first out
+    let n = c.ev("sl2_skip").len();
+    give(&mut c, &mut z, s, vec![pick(&t2, s + 1), pick(&t, s + 1)]); assert!(c.p.armed.contains_key(&t2.mint) && !c.p.armed.contains_key(&t.mint) && c.ev("sl2_skip").len() == n);
     give(&mut c, &mut z, s, vec![pick(&t, s + 2)]); assert_eq!(skip(&c, &t.mint), "other_coin");
     c.clock(&mut z, s + 1, s + 4); let s = s + 4;
     key(&mut c, r#""sl2": "live", "sl2_own": "take""#);
@@ -275,8 +282,8 @@ fn dip111_who_goes_first() {
         let t = coin(&mut c, k, s0, 5.0, &[]); let w = arm(&mut c, &mut z, &t, s0 + 4); shots(&c, w).out.store(s0 + 4, Ordering::SeqCst); let lo = ls(&c);
         let mut gate = |c: &mut Ctx, a: usize| c.p.x90_gate(a, &t.mint, s0 + 3, t.v, true, &lo, &|_| false).err().map(|e| e.0);
         let wait = (!free).then_some("blocked_inflight");
-        assert_eq!((gate(&mut c, SL1), gate(&mut c, SR1)), (wait, wait));
-        c.clock(&mut z, s0 + 5, s0 + 6); assert_eq!((gate(&mut c, SL1), gate(&mut c, SR1)), (None, None));
+        assert_eq!((gate(&mut c, SL1), gate(&mut c, SR1), gate(&mut c, SL2)), (wait, wait, Some("blocked_inflight")), "ours always waits for our own last tries");
+        c.clock(&mut z, s0 + 5, s0 + 6); assert_eq!((gate(&mut c, SL1), gate(&mut c, SR1), gate(&mut c, SL2)), (None, None, None));
     }
     key(&mut c, r#""sl2": "live""#);
     // SELLER's pick on OUR coin: its window, ours ends ("seller_first"); on ANOTHER coin: ours ends too, and nothing of ours goes out while its tries can land
@@ -284,6 +291,7 @@ fn dip111_who_goes_first() {
     give1(&mut c, &mut z, 1073, vec![pick1(&t, 1074)]); let w1 = c.p.armed[&t.mint];
     assert_eq!((c.p.x90_arm_of(w1), why(&c, w).as_str(), g.shots.alive(1074), c.p.sl2.lv.win.is_none()), (Some(SL1), "seller_first", Some("sl1_ended"), true));
     give(&mut c, &mut z, 1073, vec![pick(&t, 1074)]); assert_eq!((skip(&c, &t.mint).as_str(), c.p.armed[&t.mint]), ("seller_first", w1), "the coin-slot is SELLER's");
+    { let lo = ls(&c); assert_eq!(c.p.x90_gate(SL2, &t.mint, 1073, t.v, true, &lo, &|_| false).err().map(|e| e.0), Some("overlap_armed")); assert_eq!(c.p.armed.get(&t.mint), Some(&w1), "our gate never ends SELLER's window"); }
     c.clock(&mut z, 1074, 1079);
     let (a, b) = (coin(&mut c, 8, 1080, 5.0, &[]), coin(&mut c, 9, 1080, 5.0, &[])); let w = arm(&mut c, &mut z, &a, 1084);
     give1(&mut c, &mut z, 1083, vec![pick1(&b, 1084)]);
@@ -413,10 +421,21 @@ fn dip111_switch_meanings() {
     key(&mut c, r#""sl2": "live""#); ready(&mut c); key(&mut c, r#""sl2": "live""#); assert!(c.p.sl2.mode == M3::Log && c.p.sl2.lv.held);
     go_live(&mut c, ""); assert_eq!(c.p.sl2.lv.caps.as_ref().unwrap().fills, 1);
     // THE LONGEST HOLD: shorter counts for a coin that is held; longer for the next
-    let mut t = coin(&mut c, 3, 1040, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1044);
-    key(&mut c, r#""sl2": "live", "sl2_hold": 6"#);
+    let t9 = coin(&mut c, 9, 1040, 5.0, &[]); let mut t = coin(&mut c, 3, 1040, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1044);
+    // (one coin in all: a position of an arm that does not pause the others' tries is seen too)
+    let q = std::mem::take(&mut c.p.sl2.lv.q); c.p.sh.pause_pos.store(false, Ordering::Relaxed);
+    give(&mut c, &mut z, 1044, vec![pick(&t9, 1046)]); assert_eq!(skip(&c, &t9.mint), "position_open"); c.p.sl2.lv.q = q; c.p.sh.pause_pos.store(true, Ordering::Relaxed);
+    key(&mut c, r#""sl2": "live", "sl2_hold": 6"#); key(&mut c, r#""sl2": "live", "sl2_hold": 30"#);
     for s in 1045..=1049 { let e = t.buy([0x2E; 32], 1_000_000); c.tx(s, 5, vec![e], vec![]); assert!(c.p.pos[&t.mint].exit.is_none(), "{s}"); }
     let e = t.buy([0x2E; 32], 1_000_000); c.tx(1050, 5, vec![e], vec![]); assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), Some("sl2-cap")); close(&mut c, &t.mint, w, pid, 1052, 0);
+    // THE QUIET SLOTS: the new number counts for a coin that is held
+    let mut t = coin(&mut c, 10, 1060, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1064);
+    key(&mut c, r#""sl2": "live", "sl2_quiet": 4"#); c.clock(&mut z, 1065, 1068); assert!(c.p.pos[&t.mint].exit.is_none()); c.clock(&mut z, 1069, 1072);
+    assert_eq!((c.p.pos[&t.mint].exit.map(|x| x.0), c.ev("presend_live_exit").pop().unwrap()["slot"].as_u64()), (Some("sl2-quiet"), Some(1069))); close(&mut c, &t.mint, w, pid, 1073, 0);
+    // BOTH's live gate meets the coin we hold: ours is sold at once
+    let mut t = coin(&mut c, 12, 1080, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1084); let l = c.launches.clone(); let lo = move |m: &Pk| l.get(m).cloned();
+    for (live, x) in [(false, None), (true, Some("sl2-yield"))] { assert_eq!(c.p.x90_gate(SR1, &t.mint, 1084, t.v, live, &lo, &|_| false).unwrap_err().0, "blocked_position"); c.clock(&mut z, 1084, 1084); assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), x); }
+    close(&mut c, &t.mint, w, pid, 1086, 0);
     // SELLER is switched beside it, in every direction: neither moves the other
     for m in ["log", "off"] { sl1_live(&mut c, ""); assert!(c.p.sl2.mode == M3::Live && c.p.sl2.lv.on); let k = c.p.sl1.k.clone(); c.p.sl1_apply(super::super::ps100_sl1::ctl_parse(format!(r#"{{"sl1": "{m}"}}"#).as_bytes(), &k, S), "t"); c.drain(); assert!(c.p.sl2.mode == M3::Live && c.p.sl2.lv.on && c.p.sl2.tap.is_some()); }
     sl1_live(&mut c, ""); for m in ["log", "live", "log", "off"] { key(&mut c, &format!(r#""sl2": "{m}""#)); assert!(c.p.sl1.mode == M3::Live && c.p.sl1.lv.on && c.p.sl1.tap.is_some(), "{m}"); }
@@ -439,6 +458,9 @@ fn dip111_a_fill_only_a_read_found() {
     let _acct = acct_lock();
     let mut c = live("read", r#""sl2_loss_cap": "off""#); let mut z = c.token(90, 1000, &[]);
     let t = coin(&mut c, 1, 1000, 5.0, &[]); let w = arm(&mut c, &mut z, &t, 1004); let _ = c.attempt(w, t.mint, 1003); c.p.x90.arms[SL2].live.get_mut(&w).unwrap().sent = 1;
+    assert_eq!(c.p.sl2_lv_whose(&t.mint), w);
+    // (a window that came behind ours on the same coin: the tokens can be its own)
+    c.p.wins.get_mut(&w).unwrap().id += 1; assert_eq!(c.p.sl2_lv_whose(&t.mint), 0); c.p.wins.get_mut(&w).unwrap().id -= 1;
     c.clock(&mut z, 1005, 1008);
     assert_eq!((c.p.sl2_lv_whose(&t.mint), c.p.sl1_lv_whose(&t.mint)), (w, 0));
     c.p.sl2_lv_read(w); assert_eq!(c.p.sl2.lv.caps.as_ref().unwrap().fills, 1); c.p.sl2_lv_fill(w); assert_eq!(c.p.sl2.lv.caps.as_ref().unwrap().fills, 1, "the feed's copy is not a second one");
@@ -540,6 +562,9 @@ async fn dip111_sender_plan_give_way_and_blocklist() {
         id += 10; let slot = t94::at(Z, 0, 97 + log as u64); let (mut w, x) = win_of(&mut t, id, slot, ID2); w.blk = Some((G, 4.0)); assert!(x.shots.put(shot(slot + 1, 1, 8, 8))); sh.slot.store(slot, Ordering::Relaxed); t.push(w); t.run(110);
         assert_eq!((t.tries(id).len(), k2.bl_would.load(Ordering::Relaxed), sh.f47.sl2.skips.lock().unwrap().get("blocklist_withheld").copied().unwrap_or(0)), (n, n as u64, 20 - n as u64)); x.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id);
     }
+    // (SELLER2's word "log" is not SELLER's: a mark on SELLER's window withholds its tries)
+    { id += 10; let slot = t94::at(Z, 0, 101); let (mut w, x) = win_of(&mut t, id, slot, ID1); w.blk = Some((G, 4.0)); assert!(x.shots.put(shot(slot + 1, 1, 8, 8))); sh.slot.store(slot, Ordering::Relaxed); t.push(w); t.run(110);
+      assert!(t.tries(id).is_empty() && sh.f47.sl1.skips.lock().unwrap().get("blocklist_withheld").is_some_and(|n| *n > 0)); x.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id); }
     sh.bl_send_live.store(false, Ordering::Relaxed); k2.bl_log.store(false, Ordering::Relaxed);
     // a window without its part: nothing
     id += 10; let bare = id; let q = t.win(bare, ID2, t94::at(Z, 0, 99), true); t.push(q); t.run(60); assert!(t.tries(bare).is_empty() && sh.f47.sl2.skips.lock().unwrap().get("sl2_no_part").is_some_and(|n| *n > 0)); sh.wins.lock().unwrap().clear(); x90::del(bare);
@@ -556,6 +581,8 @@ async fn dip111_sender_the_others_are_the_same() {
     for with in [false, true] {
         let mut t = t94::Th::new(wide(), [None; 3]).await; let sh = t.sh(); sh.f47.sw2.max_tries.store(48, Ordering::Relaxed); sh.f47.sw2.give_way.store(GW_TRUE, Ordering::Relaxed);
         let slot = t94::at(Z, 0, 10); let b = 12_100_000u64;
+        // (the clock stands in the slot before a window comes: a first try for the slot before it would be priced for another leader)
+        sh.slot.store(slot, Ordering::Relaxed); t.run(5);
         for (id, arm) in [(b + 1, 0u8), (b + 2, 1)] { let w = t.win(id, arm, slot, true); t.push(w); }
         let (w1, x1) = win_of(&mut t, b + 10, slot, ID1); assert!(x1.shots.put(shot(slot + 1, 20, 12, 8)));
         let (w2, x2) = win_of(&mut t, b + 20, slot, ID2); if with { assert!(x2.shots.put(shot(slot + 1, 20, 4, 26))); }

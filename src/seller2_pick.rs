@@ -247,6 +247,21 @@ mod tests {
         assert_eq!((a.score, a.at), (x.score(0.2, 0.03, 2), Some((0.05, 0.49, 0.99))));
         assert_eq!(x.answer(&outs(&x, &[("p_c", 0.2)]), 2).at, None);
     }
+    /// a model without an output the table asks for: no pair, said by its name; every output is found by its name, not by its place
+    #[test]
+    fn sl2_table_and_model_fit() {
+        use crate::seller::two::model::{pack, Model2};
+        let m = |outs: &[&str]| {
+            let mut b = (outs.len() as i32).to_le_bytes().to_vec();
+            for _ in outs { for x in [0i32, 1, 1] { b.extend(x.to_le_bytes()); } b.extend(0f32.to_le_bytes()); for x in [-1i16, 0, 0] { b.extend(x.to_le_bytes()); } b.push(0); b.extend(0f32.to_le_bytes()); }
+            let e: Vec<u8> = [1f32, 2.0].iter().flat_map(|x| x.to_le_bytes()).collect();
+            Model2::from_bytes(&pack(&e, &b, &["age".to_string()], &outs.iter().map(|o| o.to_string()).collect::<Vec<_>>(), serde_json::json!({"name": "M"})).unwrap(), None, &["age"]).unwrap()
+        };
+        let x = t(SMALL);
+        let mut v: Vec<&str> = x.outs.iter().map(|o| o.as_str()).collect(); v.push("more"); v.reverse();
+        assert_eq!(x.fit(&m(&v)).unwrap(), (0..x.outs.len()).map(|i| x.outs.len() - i).collect::<Vec<_>>());
+        v.retain(|o| *o != x.outs[1]); let e = x.fit(&m(&v)).unwrap_err(); assert!(e.contains(&x.outs[1]) && e.contains("the model M has no output"), "{e}");
+    }
     /// small buys: over 20 m only, 5 %, any sale; SELLER's own first with 8 % and half his bag, whatever its score
     #[test]
     fn sl2_small_buys() {
