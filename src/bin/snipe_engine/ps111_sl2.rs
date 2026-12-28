@@ -34,6 +34,7 @@
 // =====================================================================================================================
 use super::ps100_sl1::{Ker, SIn, STx};
 pub use super::ps111_keys::*;
+use super::ps117_fcst::{AskF, Cl, FMode, Fcst, F};
 use super::ps55_mh1::{Kv, M3};
 use super::*;
 use arbx::feeds::clock::now_ns;
@@ -193,7 +194,8 @@ pub struct Ker2 {
     seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, pub closed: u32, pub clock: u32, drops: u64, t_clock: u64,
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>, t_closed: Vec<(u32, u64)>, by_slot: BTreeMap<u32, [u16; 4]>, block: u32, /// dip112: when a slot began, as the sending part counts; every tx with a sale: slot, place, when it was seen
     t_began: Vec<(u32, u64)>, sales: VecDeque<(u32, u32, u64)>, launch_open: u64, /// dip113 ("sl2_versions"): the versions side by side, notes only; how many txs a slot had
-    vers: Option<Box<two::vers::Vers>>, ntx: two::vers::Ntx, vrows: Vec<two::vers::Row3>,
+    vers: Option<Box<two::vers::Vers>>, ntx: two::vers::Ntx, vrows: Vec<two::vers::Row3>, /// dip113 ("sl2_forecast"): the buyer forecast's thread
+    pub fc: Option<Box<Fcst>>,
     pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, save_step: Option<Wallets>, named: Vec<Named>, done: Vec<Would2>, own: Vec<OwnPick>, /// what was asked for and not taken: a file that is back in force is said once
     not_taken: std::collections::BTreeSet<&'static str>, /// SELLER's records for the start ("seller"): asked for with `Sh2::want_y`, they come from SELLER's thread. Some(None): it has none yet
     pub y: Option<Option<(Wallets, u32)>>,
@@ -205,7 +207,7 @@ pub struct Ker2 {
 impl Ker2 {
     pub fn new(k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh2>) -> Ker2 {
         let mut s = Ker2 { s: None, m: None, t: None, at_out: Vec::new(), eff: None, d: Desk::default(), load: Default::default(), mb: 0.0, mb_at: 0, start_at: 0, real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
-            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, vers: None, ntx: Default::default(), vrows: Vec::new(), n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
+            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, vers: None, ntx: Default::default(), vrows: Vec::new(), fc: None, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
             last_status: 0, last_save: 0, save_step: None, named: Vec::new(), done: Vec::new(), own: Vec::new(),
             not_taken: Default::default(), y: None,
             #[cfg(test)]
@@ -225,12 +227,19 @@ impl Ker2 {
         if k.ours != self.k.ours { self.line("  SL2: sl2_ours changed: it counts from the next start of the arm".into()); }
         self.k = k;
         self.table_now();
+        self.fc_sync();
+    }
+    /// dip113: the forecast's thread is there while its key is not "off"
+    fn fc_sync(&mut self) {
+        if self.k.fc.mode == FMode::Off { self.fc = None; return; }
+        match self.fc.as_mut() { Some(f) => f.feed(F::Set(Box::new(self.k.fc.clone()))), None => { let o = self.own_wallets(); self.fc = Some(Box::new(Fcst::start(self.k.fc.clone(), o, self.out.clone(), self.sh.clone(), self.inline))); } }
     }
     /// the table in force under the control file's numbers
     fn table_now(&mut self) {
         let k = self.k.rules(); self.eff = self.t.as_ref().map(|t| t.0.with(&k));
         // dip113: CB and TB choose with bar 0 and cut at 13 m (the other numbers as in force)
         self.d.alt_t = self.t.as_ref().filter(|_| self.k.vers).map(|t| t.0.with(&two::book::Rules { bar: Some(0.0), cut: Some(two::vers::CUT), ..k }));
+        self.d.alt6 = self.t.as_ref().filter(|_| self.k.vers && self.k.fc.mode != FMode::Off).map(|t| t.0.with(&two::book::Rules { bar: Some(0.0), cut: Some(two::vers::CUT_F), ..k }));
         if self.k.vers { self.vers.get_or_insert_with(Default::default); } else { self.vers = None; }
     }
     /// notes only: a fault in here ends the versions, never the arm
@@ -244,13 +253,16 @@ impl Ker2 {
             if dip113_vers_tests::FAULT.with(|f| f.get()) == t { panic!("a fault of the test"); }
             for q in [t.saturating_sub(4), t.saturating_sub(12)] { if self.ntx.top(q) > 0 && !self.ntx.exact(q) { if let Some(x) = arbx::feeds::poh_index().slot_total(q as u64).filter(|x| x.valid && x.txs >= self.ntx.top(q) as u64 && x.txs < 4 * self.ntx.top(q) as u64 + 2_000) { self.ntx.count(q, x.txs as u32); } } }
             if let Some(l) = own_list {
-                let b = self.d.offers_alt(&s.two, &s.core, &self.named, &self.own, &self.k.rules(), lead, late, slot, Some(&self.real));
+                let b = self.d.offers_alt(1, &s.two, &s.core, &self.named, &self.own, &self.k.rules(), lead, late, slot, Some(&self.real));
+                let c = self.d.offers_alt(2, &s.two, &s.core, &self.named, &self.own, &self.k.rules(), lead, late, slot, Some(&self.real));
+                if let Some(f) = self.fc.as_mut() { let asks: Vec<AskF> = c.iter().filter(|p| p.no.is_none() && !p.own).map(AskF::of).collect(); if !asks.is_empty() { f.feed(F::Close(Box::new(Cl { t, lead, asks, push: None, again: true, at: now }))); } }
+                if c.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, c.iter().filter(|p| p.no.is_none() && !l.iter().chain(&b).any(|q| q.no.is_none() && q.mint == p.mint)).map(|p| p.mint)); }
                 if b.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, b.iter().filter(|p| p.no.is_none() && !l.iter().any(|q| q.no.is_none() && q.mint == p.mint)).map(|p| p.mint)); }
                 let slim = |v: &[Pick2]| v.iter().map(|p| Pick2 { x: None, ..p.clone() }).collect::<Vec<_>>();
-                z.put(slot, lead, [slim(l), slim(&b)]);
+                z.put(slot, lead, [slim(l), slim(&b), slim(&c)]);
             }
-            let sh = &self.sh;
-            z.done(t, &s.core, &mut self.ntx, cost, |p| sh.launch.get(&p.mint, p.slot).flatten(), &mut rows);
+            let (sh, fc, over) = (&self.sh, self.fc.as_ref(), self.k.fc.over); z.n = if fc.is_some() { 5 } else { 3 };
+            z.done(t, &s.core, &mut self.ntx, cost, |p| sh.launch.get(&p.mint, p.slot).flatten(), |p| fc.and_then(|f| f.sh.get(p)).map(|f| f.is_some_and(|f| f as f64 > over)), &mut rows);
         }));
         if let Err(e) = r {
             let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
@@ -264,6 +276,7 @@ impl Ker2 {
             let mut j = serde_json::json!({"ev": "sl2_vers", "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder_pk), "own": p.own, "sc": if p.sc.is_finite() { Some(r9(p.sc)) } else { None }, "limit": p.limit, "share": p.share, "size": p.size, "lead": LEAD[p.lead.min(3) as usize],
                 "lists": two::vers::VERS.iter().filter(|v| r.lists >> v.list & 1 == 1).map(|v| v.name).collect::<Vec<_>>(), "early": r.p.early, "f1": r9(r.p.f1), "txs": r.ntx, "now": m(0), "CB": m(1), "TB": m(2), "places": "9 to 26 MODELLED"});
             if let Some(w) = r.refused { j["launch"] = w.into(); }
+            if let Some(f) = self.fc.as_ref() { j["forecast"] = f.sh.get(p).flatten().map(|f| r9(f as f64)).into(); }
             self.rec(j, now);
         }
         rows.clear(); self.vrows = rows; self.vers = Some(z);
@@ -357,6 +370,7 @@ impl Ker2 {
         if let Some(s) = self.s.as_mut() { s.core.forget(); s.two.forget(); }
         self.d.forget(); self.real = Real::default();
         if let Some(v) = self.vers.as_mut() { v.forget(); }
+        if let Some(f) = self.fc.as_mut() { f.feed(F::Hole); }
         self.warm_from(slot);
         self.rec(serde_json::json!({"ev": "sl2_file", "what": "hole", "ok": false, "why": why, "slot": self.seen}), now);
     }
@@ -373,13 +387,14 @@ impl Ker2 {
         for (m, u, mh) in &x.cr {
             self.n.creates += 1;
             self.born.insert(sl::id8(m), x.slot);
+            if let Some(f) = self.fc.as_mut() { f.feed(F::New(sl::id8(m), x.slot, *mh)); }
             if let Some(s) = self.s.as_mut() { s.core.create(m, x.slot, u, *mh); }
         }
         if let Some(s) = self.s.as_mut() {
             for (t, r) in &x.tr { self.real.note(x.slot, &t.mint, &t.user, *r); }
             if x.tr.iter().any(|t| !t.0.buy) { self.sales.push_back((x.slot, x.idx, now)); while self.sales.front().is_some_and(|s| s.0 + 40 < x.slot) { self.sales.pop_front(); } }
             let n = &mut self.n.trades;
-            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; if self.vers.is_some() { self.ntx.seen(r.slot, r.idx); } s.core.trade(&r); });
+            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; if self.vers.is_some() { self.ntx.seen(r.slot, r.idx); } if let Some(f) = self.fc.as_mut() { f.feed(F::Row(r)); } s.core.trade(&r); });
         }
         self.us_tx.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
@@ -395,7 +410,7 @@ impl Ker2 {
         let young = std::cell::Cell::new(false);
         match two::coins_of(&x.keys, |m| match self.born.get(&m) { Some(b) => { young.set(young.get() || s.saturating_sub(*b) <= WARM); true } None => false }) {
             Some((_, 0)) => self.n.tries_other += 1,
-            Some((c, n)) => { self.n.tries += 1; if let Some(b) = self.s.as_mut().filter(|_| !self.ours.contains(&x.payer)) { for m in &c[..n] { b.two.try_(s, *m, x.payer); } } }
+            Some((c, n)) => { self.n.tries += 1; if let Some(b) = self.s.as_mut().filter(|_| !self.ours.contains(&x.payer)) { for m in &c[..n] { b.two.try_(s, *m, x.payer); if let Some(f) = self.fc.as_mut() { f.feed(F::Try(s, *m, x.payer)); } } } }
             None => self.n.tries_many += 1,
         }
         // told in time, or after its slot was judged?
@@ -411,6 +426,7 @@ impl Ker2 {
 
     /// the clock: every slot that is over is scored, SELLER first (`ker`: it runs; only up to the slot it has closed)
     pub fn tick(&mut self, now: u64, clock: u64, ker: Option<&Side>) {
+        if self.fc.is_none() && self.k.fc.mode != FMode::Off { self.fc_sync(); }
         let c = clock.min(u32::MAX as u64) as u32;
         if c > self.clock { self.clock = c; self.t_clock = now; }
         if self.closed != 0 {
@@ -456,7 +472,13 @@ impl Ker2 {
             if let Some(v) = ker.and_then(|k| k.own.iter().find(|x| x.0 == slot)) { self.own.extend(v.1.iter().cloned()); }
             self.d.score_all(&s.two, &s.core, &self.named, &m.0, &self.at_out, tb, lead, &self.own);
             let v = self.d.offers(&s.two, &s.core, &self.named, &self.own, tb, &self.k.rules(), lead, late, slot, Some(&self.real));
-            if self.sh.want.load(Ordering::Acquire) && !late && v.iter().any(|p| p.no.is_none()) {
+            // dip113: the forecast gets the end of the slot with the arm's own questions; with "on" the offers go to it and only its yes comes to the sending part
+            let on = self.k.fc.mode == FMode::On;
+            if let Some(f) = self.fc.as_mut() {
+                let ask = self.k.bar == Some(0.0); let live = on && self.sh.want.load(Ordering::Acquire) && !late && v.iter().any(|p| p.no.is_none());
+                f.feed(F::Close(Box::new(Cl { t, lead, asks: if ask { v.iter().filter(|p| p.no.is_none() && !p.own).map(AskF::of).collect() } else { Vec::new() }, push: live.then(|| (v.iter().filter(|p| p.no.is_none()).map(|p| Pick2 { x: None, ..p.clone() }).collect(), t_slot)), again: false, at: now })));
+            }
+            if self.sh.want.load(Ordering::Acquire) && !on && !late && v.iter().any(|p| p.no.is_none()) {
                 let mut g = self.sh.picks.lock().unwrap_or_else(|e| e.into_inner());
                 // (a main loop that stands still: what is older than this slot is of no use any more)
                 g.retain(|p| p.0[0].slot + 1 > t);
@@ -491,10 +513,10 @@ impl Ker2 {
             if self.vers.is_some() { self.vers_step(t, lead, late, now, Some(&v)); }
             self.d.put(v, place);
         }
-        else if self.vers.is_some() { self.vers_step(t, 3, true, now, None); }
+        else { if let Some(f) = self.fc.as_mut() { f.feed(F::Close(Box::new(Cl { t, lead: 3, asks: Vec::new(), push: None, again: false, at: now }))); } if self.vers.is_some() { self.vers_step(t, 3, true, now, None); } }
         let s = self.s.as_ref().unwrap();
         if let Some(tb) = self.eff.as_ref() {
-            let mut w = std::mem::take(&mut self.done); let sh = &self.sh; self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, |p| sh.launch.get(&p.mint, p.slot).flatten(), &mut w); self.done = w;
+            let mut w = std::mem::take(&mut self.done); let sh = &self.sh; let (fc, over) = (self.fc.as_ref().filter(|_| self.k.fc.mode == FMode::On), self.k.fc.over); self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, |p| sh.launch.get(&p.mint, p.slot).flatten().or_else(|| fc.filter(|f| !p.own && !f.sh.get(p).flatten().is_some_and(|f| f as f64 > over)).map(|_| "no_forecast")), &mut w); self.done = w;
             // ---- what a live arm would have sent of it
             if self.sh.cap_new.swap(false, Ordering::AcqRel) { if let Some(c) = *self.sh.cap.lock().unwrap_or_else(|e| e.into_inner()) { for l in &mut self.load { l.cap(c); } } }
             let slot_s = slot_us() as f64 / 1e6;
@@ -552,6 +574,7 @@ impl Ker2 {
             "fee": r9(w.fee), "pays": {"s": w.fill(0).map(|f| [r9(f.pnl), r9(f.cautious)]), "s1": w.fill(1).map(|f| [r9(f.pnl), r9(f.cautious)])}, "net": {"s": net(0), "s1": net(1)}});
         // dip112: the live gate refuses this coin's launch (its word): nothing was tried, the money is in "refused" ("tried_by": the ways it is counted in there)
         if let Some(y) = w.launch { j["launch"] = y.into(); } else if self.sh.launch.get(&p.mint, p.slot).is_none() { j["launch_open"] = true.into(); }
+        if let Some(f) = self.fc.as_ref() { j["forecast"] = f.sh.get(p).flatten().map(|f| r9(f as f64)).into(); }
         // his sale in s-1 opened the check: how far into s-1 our feed had it, and whether that was before the first try of a live arm leaves (then none goes out: his sale stops them)
         if q.early {
             let at = w.opened.and_then(|i| self.sales.iter().find(|x| (x.0, x.1) == (p.slot - 1, i)).map(|x| x.2));
@@ -596,6 +619,7 @@ impl Ker2 {
         for (n, (w, l)) in two::book::WAYS.iter().zip(self.d.way.iter().zip(&self.load)) { z[*n] = serde_json::json!({"all": q(&w.money.all), "own": q(&w.money.own), "refused": q(&w.money.refused), "lost": w.money.lost, "not_tried": w.no, "load": l.sum.json()}); }
         j["paper"] = z;
         if let Some(v) = &self.vers { j["versions"] = v.json(); }
+        if let Some(f) = &self.fc { j["forecast"] = f.json(); }
         j["log_mb"] = serde_json::json!({"a_day": self.k.log_mb, "left_out": n.no_room});
         j
     }
@@ -620,9 +644,13 @@ impl Ker2 {
             self.closed, c.rows, c.offers, c.own, c.slots_offer, ["s", "s and s + 1"][y], m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees, part[y].wanted, part[y].sent, part[y].open, part[y].lanes, part[y].fee_cap, part[y].give_way, self.sh.tap_drop.load(Ordering::Relaxed) + arbx::feeds::TRY_TAP_DROPPED.load(Ordering::Relaxed), n.holes, n.closed_late, n.in_time[0], n.late[0], arbx::feeds::TRY_TAP_NOLOGS.load(Ordering::Relaxed),
             self.us_slot.pct().0, self.us_slot.pct().1, self.lag.pct().0));
         if let Some(v) = &self.vers { let t = v.line(); self.line(t); }
+        if let Some(f) = &self.fc { let j = f.json(); self.line(format!("SL2 buyer forecast ({}): ready {} | asked {} yes {} unknown {} no answer {} | {}", if self.k.fc.mode == FMode::On { "ON" } else { "log" }, j["ready"], j["asked"], j["yes"], j["unknown"], j["no_answer"], j["core"])); }
         self.rec(j, now);
     }
     pub fn finish(&mut self) -> serde_json::Value {
+        let f = self.fc.as_mut().map(|f| f.finish()); let mut j = self.finish1(); if let Some(f) = f { j["forecast"] = f; } j
+    }
+    fn finish1(&mut self) -> serde_json::Value {
         if self.k.save.is_some() { if let Some(s) = self.s.take() { let (t, i) = (self.closed, std::mem::replace(&mut self.inline, true)); let j = { self.s = Some(s); self.json() }; let s = self.s.take().unwrap(); self.save_files(s.core.w, t, s.two.w, t, now_ns()); self.inline = i; return j; } }
         self.json()
     }

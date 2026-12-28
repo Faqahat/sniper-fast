@@ -4,7 +4,9 @@
 //   now   as it is: 8 tries, the arm's own rule (the control file's bar, table's 6 m)
 //   CB    8 / 20 / 20 tries on BAM / Harmonic / Jito, only a buy worth more than 13 m
 //   TB    14 / 26 / 26 tries, more than 13 m
-// CB and TB choose the limit with bar 0 and cut the list at 13 m, as the study did.
+//   CF    8 / 20 / 20 tries, more than 6 m and the buyer forecast says yes (only while "sl2_forecast" is not off); no answer = not bought
+//   TF    14 / 26 / 26 tries, the same
+// CB, TB, CF and TF choose the limit with bar 0 and cut the list at 13 m (6 m), as the study did.
 // WHERE THE TRIES STAND  240 patterns a kind of leader (src/sl2_tables/places.bin from the study's pat.npz). The 8 of today are places of our real tries. THE PLACES OF TRIES 9 TO 26 ARE
 //   MODELLED: drawn from the places of the 8, not measured.
 // A TRY FILLS   when at its place (part of the slot x its txs) his bag is at most `share` and the price at least the limit under the end of s-2; the first such try buys. Tries are good for slot s
@@ -23,6 +25,8 @@ pub const DRAWS: usize = 12;
 pub const PATS: usize = 240;
 /// the study's cut
 pub const CUT: f64 = 0.013;
+/// the forecast's versions
+pub const CUT_F: f64 = 0.006;
 /// where in its block a sale of ours stands
 const XI: u32 = 120;
 const TOP: f64 = 100e9;
@@ -31,9 +35,9 @@ const FULL: f64 = 115e9;
 const A: [f64; 4] = [8.148e-5, 8.148e-5, 3.9673e-5, 8.148e-5];
 pub const FEES: [[f64; 4]; 3] = [A, [A[0], A[1] + 12.0 * 5.1e-6, A[2] + 12.0 * 5.1e-6, A[3]], [A[0] + 6.0 * 1.02e-5, A[1] + 18.0 * 5.1e-6, A[2] + 18.0 * 5.1e-6, A[3] + 6.0 * 1.02e-5]];
 pub const TRIES: [[u8; 4]; 3] = [[8, 8, 8, 8], [8, 20, 20, 8], [14, 26, 26, 14]];
-/// a version: its name, its places and fees (a set), its picks (0: the arm's own, 1: bar 0 cut at `CUT`)
+/// a version: its name, its places and fees (a set), its picks (0: the arm's own, 1: bar 0 cut at `CUT`, 2: at `CUT_F` with the forecast)
 pub struct Ver { pub name: &'static str, pub set: usize, pub list: usize }
-pub const VERS: [Ver; 3] = [Ver { name: "now", set: 0, list: 0 }, Ver { name: "CB", set: 1, list: 1 }, Ver { name: "TB", set: 2, list: 1 }];
+pub const VERS: [Ver; 5] = [Ver { name: "now", set: 0, list: 0 }, Ver { name: "CB", set: 1, list: 1 }, Ver { name: "TB", set: 2, list: 1 }, Ver { name: "CF", set: 1, list: 2 }, Ver { name: "TF", set: 2, list: 2 }];
 
 /// one set's patterns by kind of leader: the parts of the block, the ends of the patterns
 pub struct Places { pub sha256: String, pub head: serde_json::Value, p: Vec<(Vec<f64>, Vec<u32>)> }
@@ -147,16 +151,18 @@ pub struct Sum3 { pub slots: u64, pub fills: u64, pub wins: u64, pub fees: f64, 
 pub struct Side { pub book: [Book; DRAWS], pub sum: Sum3 }
 impl Default for Side { fn default() -> Side { Side { book: [Book::default(); DRAWS], sum: Sum3::default() } } }
 /// a slot's two lists: the arm's own, and by bar 0 cut at 13 m
-struct Wait { due: u32, slot: u32, lead: u8, l: [Vec<Pick2>; 2] }
+struct Wait { due: u32, slot: u32, lead: u8, l: [Vec<Pick2>; 3] }
 /// a priced coin-slot, for the record
 pub struct Row3 { pub pick: Pick2, pub lists: u8, pub refused: Option<&'static str>, pub ntx: u32, pub p: Priced }
 #[derive(Default)]
-pub struct Vers { pub side: [Side; 3], wait: VecDeque<Wait>, pub slots: u64 }
+pub struct Vers { /// 3 without the forecast, 5 with it; offers whose forecast never came
+    pub n: usize, pub no_answer: u64, pub side: [Side; 5], wait: VecDeque<Wait>, pub slots: u64 }
 impl Vers {
     pub fn forget(&mut self) { for s in &mut self.side { s.book = [Book::default(); DRAWS]; s.sum.lost += self.wait.len() as u64; } self.wait.clear(); }
-    pub fn put(&mut self, slot: u32, lead: u8, l: [Vec<Pick2>; 2]) { if l.iter().flatten().any(|p| p.no.is_none()) { self.wait.push_back(Wait { due: slot + 27, slot, lead, l }); } }
+    pub fn put(&mut self, slot: u32, lead: u8, l: [Vec<Pick2>; 3]) { if l.iter().flatten().any(|p| p.no.is_none()) { self.wait.push_back(Wait { due: slot + 27, slot, lead, l }); } }
     /// the end of slot t. `trades`: a coin's trades; `wallet`: a holder's number
-    pub fn done(&mut self, t: u32, core: &super::Core, ntx: &mut Ntx, cost: f64, refused: impl Fn(&Pick2) -> Option<&'static str>, out: &mut Vec<Row3>) {
+    pub fn done(&mut self, t: u32, core: &super::Core, ntx: &mut Ntx, cost: f64, refused: impl Fn(&Pick2) -> Option<&'static str>, yes: impl Fn(&Pick2) -> Option<bool>, out: &mut Vec<Row3>) {
+        let nv = if self.n == 0 { 3 } else { self.n };
         out.clear();
         while self.wait.front().is_some_and(|w| w.due <= t) {
             let w = self.wait.pop_front().unwrap();
@@ -165,19 +171,21 @@ impl Vers {
             let n = [ntx.txs(w.slot - 1), ntx.txs(w.slot)];
             // (the same holder under the same terms stands in both lists: priced once)
             let same = |a: &Pick2, b: &Pick2| a.mint == b.mint && a.holder == b.holder && a.limit == b.limit && a.size == b.size && a.share == b.share;
-            let mut ix = [Vec::new(), Vec::new()];
+            let mut ix = [Vec::new(), Vec::new(), Vec::new()];
             for (y, l) in w.l.iter().enumerate() {
                 for p in l.iter().filter(|p| p.no.is_none()) {
+                    // (no answer is a no)
+                    if y == 2 && !p.own { match yes(p) { Some(true) => {} Some(false) => continue, None => { self.no_answer += 1; continue } } }
                     if let Some(k) = out[from..].iter().position(|r| same(&r.pick, p)) { out[from + k].lists |= 1 << y; ix[y].push(Some(from + k)); continue; }
                     let bag = p.real.map_or(p.bag, |r| r.1 as f64);
                     let q = core.wallet(p.holder).map(|g| Ask3 { s: w.slot, g, bag, b_max: p.b_max(), v_ref: p.v, drop: p.limit, size: p.size * 1e9, cost });
-                    let both = w.l.iter().all(|l| l.iter().any(|x| x.no.is_none() && same(x, p)));
-                    let want = [y == 0, y == 1 || both, y == 1 || both];
+                    let more = y > 0 || w.l[1..].iter().any(|l| l.iter().any(|x| x.no.is_none() && same(x, p)));
+                    let want = [y == 0, more, more];
                     let r = q.and_then(|q| core.trades_of(&p.mint).and_then(|a| price(a, &q, w.lead as usize, n, want, Places::embedded())));
                     ix[y].push(r.map(|r| { out.push(Row3 { pick: p.clone(), lists: 1 << y, refused: refused(p), ntx: n[1], p: r }); out.len() - 1 }));
                 }
             }
-            for (v, side) in VERS.iter().zip(&mut self.side) {
+            for (v, side) in VERS.iter().zip(&mut self.side).take(nv) {
                 let mut off = false;
                 for z in 0..DRAWS {
                     for i in &ix[v.list] {
@@ -202,7 +210,7 @@ impl Vers {
     }
     pub fn line(&self) -> String {
         let n = DRAWS as f64;
-        let l: Vec<String> = VERS.iter().zip(&self.side).map(|(v, s)| { let (m, t) = (&s.sum, TRIES[v.set]); format!("{} ({}/{}/{} tries{}) {:.1} buys ({:.1} early) fees {:.3} net {:+.3} / {:+.3} ◎", v.name, t[0], t[1], t[2], if v.set > 0 { ", places of 9 to 26 MODELLED" } else { "" },
+        let l: Vec<String> = VERS.iter().zip(&self.side).take(self.n.max(3)).map(|(v, s)| { let (m, t) = (&s.sum, TRIES[v.set]); format!("{} ({}/{}/{} tries{}) {:.1} buys ({:.1} early) fees {:.3} net {:+.3} / {:+.3} ◎", v.name, t[0], t[1], t[2], if v.set > 0 { ", places of 9 to 26 MODELLED" } else { "" },
             m.fills as f64 / n, m.e_fills as f64 / n, m.fees / n, (m.plain - m.fees) / n, (m.cautious - m.fees) / n) }).collect();
         format!("SL2 versions (notes, REPLAY of the same holders): {}", l.join(" | "))
     }
@@ -210,8 +218,9 @@ impl Vers {
     pub fn json(&self) -> serde_json::Value {
         let n = DRAWS as f64; let r9 = |x: f64| (x * 1e9).round() / 1e9; let r2 = |x: u64| (x as f64 / n * 100.0).round() / 100.0;
         let mut j = serde_json::json!({"slots": self.slots, "waiting": self.wait.len(), "draws": DRAWS, "places": Places::embedded().sha256[..12].to_string(), "modelled": "the places of tries 9 to 26 are MODELLED, not measured"});
-        for (v, s) in VERS.iter().zip(&self.side) { let m = &s.sum; let t = TRIES[v.set];
-            j[v.name] = serde_json::json!({"tries": [t[0], t[1], t[2]], "cut": if v.list == 1 { Some(CUT) } else { None }, "modelled": v.set > 0, "slots": r2(m.slots), "fills": r2(m.fills), "wins": r2(m.wins), "fees": r9(m.fees / n), "plain": r9(m.plain / n), "cautious": r9(m.cautious / n), "net": r9((m.plain - m.fees) / n), "net_cautious": r9((m.cautious - m.fees) / n),
+        if self.n == 5 { j["forecast_no_answer"] = self.no_answer.into(); }
+        for (v, s) in VERS.iter().zip(&self.side).take(self.n.max(3)) { let m = &s.sum; let t = TRIES[v.set];
+            j[v.name] = serde_json::json!({"tries": [t[0], t[1], t[2]], "cut": match v.list { 1 => Some(CUT), 2 => Some(CUT_F), _ => None }, "modelled": v.set > 0, "slots": r2(m.slots), "fills": r2(m.fills), "wins": r2(m.wins), "fees": r9(m.fees / n), "plain": r9(m.plain / n), "cautious": r9(m.cautious / n), "net": r9((m.plain - m.fees) / n), "net_cautious": r9((m.cautious - m.fees) / n),
                 "early": {"fills": r2(m.e_fills), "plain": r9(m.e_plain / n), "cautious": r9(m.e_cautious / n)}, "refused": m.refused, "lost": m.lost}); }
         j
     }

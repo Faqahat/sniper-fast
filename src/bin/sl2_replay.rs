@@ -15,6 +15,8 @@
 //        THE ENGINE'S OWN DESK over one tape (`Desk::score_all`, `offers`, `done`), a desk for each --v: its picks against the study's list (PICKS.csv: every offer), with
 //        SELLER's own picks from that list; the golden rows' twelve outputs, score, limit and size; the time a slot; the paper of both ways and the load. LEADS: u32 slot,
 //        u32 leader kind
+//   buyers RUNS.txt --run RUN --start IN.bfs1 [--model M.bfm1] --ask ASK.bin --out OUT.bin [--save END.bfs1] [--live]      dip113 stage 2: the buyer forecast's own core (src/buyers.rs) over a tape; ASK (32
+//        bytes, by slot: u32 slot, u32 leader kind, u64 coin, u64 holder, f32 score, f32 limit) is answered at the end of slot - 2; OUT: u32 known, f32 forecast %, 78 f32
 //   picks TABLE.json CANDS.bin OUT.bin          the ranking of every slot (CANDS: rows of `picks_in`)
 use arbx::seller::two::{self, model::Model2, pick, Two, Wt, Wts, NF2};
 use arbx::seller::{self as sl, Core, Named};
@@ -37,7 +39,8 @@ fn main() -> anyhow::Result<()> {
         Some("rule") => rule(&a[1..]),
         Some("picks") => picks(&a[1..]),
         Some("desk") => desk(&a[1..]),
-        _ => anyhow::bail!("pack | run | desk | rule | picks (see the head of src/bin/sl2_replay.rs)"),
+        Some("buyers") => buyers(&a[1..]),
+        _ => anyhow::bail!("pack | run | desk | rule | picks | buyers (see the head of src/bin/sl2_replay.rs)"),
     }
 }
 fn lines(p: &str) -> anyhow::Result<Vec<String>> { Ok(std::fs::read_to_string(p)?.lines().filter_map(|l| l.split_whitespace().last().map(String::from)).collect()) }
@@ -505,9 +508,9 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
             v.first[1] += !o.is_empty() as usize;
             if let Some((x, ntx, f)) = ver.as_mut().filter(|_| v.name == first_v) {
                 let t1 = Instant::now();
-                let b = v.d.offers_alt(&t2, &c, &out, &own, &v.k, lead, false, slot, None);
-                x.put(slot, lead, [o.clone(), b]);
-                x.done(s, &c, ntx, v.t.cost, |_| None, &mut vrows);
+                let b = v.d.offers_alt(1, &t2, &c, &out, &own, &v.k, lead, false, slot, None);
+                x.put(slot, lead, [o.clone(), b, Vec::new()]);
+                x.done(s, &c, ntx, v.t.cost, |_| None, |_| None, &mut vrows);
                 vus.push(t1.elapsed().as_secs_f32() * 1e6);
                 for r in &vrows { let (p, m) = (&r.pick, |k: usize| if r.p.to[k].is_empty() { if r.p.st.is_empty() { "0,0,0".into() } else { ",,".to_string() } } else { let (f, a, b) = r.p.mean(k); format!("{f:.9},{a:.12},{b:.12}") });
                     writeln!(f, "{},{},{},{},{},{},{:.9},{},{:.9},{},{},{},{},{},{}", p.slot, u8_(&p.mint, 0), p.holder, p.own as u8, r.lists, p.limit * 100.0, p.sc, r.p.early as u8, r.p.f1, r.ntx, p.lead, !r.p.st.is_empty() as u8, m(0), m(1), m(2))?; }
@@ -568,4 +571,33 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+/// THE BUYER FORECAST over one tape: its inputs and answers for the study's own questions
+fn buyers(a: &[String]) -> anyhow::Result<()> {
+    use arbx::buyers::{Core as BC, Model, Start, NX};
+    let need = |k: &str| arg(a, k).ok_or(e(format!("{k} is missing")));
+    let run = need("--run")?; let rl = seller_tape::runs(&a[0])?; let r = rl.iter().find(|r| r.run == run).ok_or(e(format!("no {run}")))?;
+    let gt = std::fs::read_to_string(&a[0])?.lines().map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>()).find(|p| p[0] == run).unwrap()[2].clone();
+    let st = Start::from_bytes(&std::fs::read(need("--start")?)?, None).map_err(e)?; println!("start: {} wallets, slot {}", st.key.len(), st.slot);
+    let m = arg(a, "--model").map(|p| std::fs::read(&p).map_err(|x| x.to_string()).and_then(|b| Model::from_bytes(&b, None))).transpose().map_err(e)?;
+    let ask = std::fs::read(need("--ask")?)?; let n = ask.len() / 32; let mut out = std::io::BufWriter::new(std::fs::File::create(need("--out")?)?);
+    let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect();
+    let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); } if let Some(x) = arg(a, "--idle") { c.idle = x.parse()?; }
+    let g = tries(&gt)?; let (mut z, mut gi, mut q) = (0, g.partition_point(|x| x.0 < t.s0), 0); let (mut us, mut ua) = (Vec::<f32>::new(), Vec::<f32>::new()); let t0 = Instant::now(); let mut x = [0f32; NX]; let mut known = 0u64; let mut mb = 0usize;
+    for s in t.s0..=t.s1 {
+        let b = Instant::now();
+        while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
+        while gi < g.len() && g[gi].0 == s { c.tries_n(s, g[gi].2, g[gi].3, g[gi].1); gi += 1; }
+        c.close(s); us.push(b.elapsed().as_nanos() as f32 / 1e3);
+        while q < n && u4(&ask, 32 * q) <= s + 2 {
+            let k = &ask[32 * q..32 * q + 32]; q += 1; let b = Instant::now(); let ok = u4(k, 0) == s + 2 && c.ask(u8_(k, 8), u8_(k, 16), &mut x); known += ok as u64;
+            let f = match m.as_ref() { Some(m) if ok && f4(k, 24).is_finite() => m.say(&x, f4(k, 24), f4(k, 28), u4(k, 4) as u8), _ => f32::NAN }; ua.push(b.elapsed().as_nanos() as f32 / 1e3);
+            out.write_all(&(ok as u32).to_le_bytes())?; out.write_all(&f.to_le_bytes())?; for y in &x { out.write_all(&y.to_le_bytes())?; }
+        }
+        if s % 20_000 == 0 { mb = mb.max(c.bytes() >> 20); }
+    }
+    while q < n { q += 1; out.write_all(&0u32.to_le_bytes())?; for _ in 0..NX + 1 { out.write_all(&f32::NAN.to_le_bytes())?; } }
+    out.flush()?; if let Some(p) = arg(a, "--save") { std::fs::write(p, c.start().to_bytes())?; }
+    println!("{run}: slots {} trades {} tries {} | questions {n}, known {known} | {:?} | wallets {} coins {} at most {mb} MB | {:.0} s", t.s1 - t.s0 + 1, z, gi, c.n, c.wallets(), c.coins(), t0.elapsed().as_secs_f64());
+    println!("us a slot: {} | us a question: {}", pct(&mut us), pct(&mut ua)); Ok(())
 }
