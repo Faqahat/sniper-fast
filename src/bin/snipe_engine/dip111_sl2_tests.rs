@@ -12,6 +12,7 @@ use super::*;
 use arbx::dip::TradeEvent;
 use arbx::feeds::ExecInfo;
 use arbx::seller::two::model::{pack, sha_hex};
+use arbx::seller::two::load::{GW_FALSE, GW_TRUE};
 use arbx::seller::T1;
 use arbx::seller_both::{self as sb, Both};
 
@@ -119,7 +120,7 @@ fn dip111_sl2_keys() {
     assert!(!c.any && c.mode == Kv::Absent && c.errs.is_empty() && c.k == Keys2::default());
     let d = Keys2::default();
     assert_eq!(d.state().iter().map(|x| x.0).collect::<Vec<_>>(), KEYS.into_iter().chain(LKEYS2).collect::<Vec<_>>(), "every key has its value in the state");
-    assert_eq!((d.by_score, d.log_mb, d.own_save, d.l.dl, d.l.give_way, d.l.k, d.l.max_tries, d.l.bl_live), (false, 120.0, true, 0, true, 8, 20, true), "late tries are off, giving way is on");
+    assert_eq!((d.by_score, d.log_mb, d.own_save, d.l.dl, d.l.give_way, d.l.k, d.l.max_tries, d.l.bl_live), (false, 120.0, true, 0, GW_TRUE, 8, 20, true), "late tries are off, giving way is on");
     assert_eq!((d.size_max, d.own, d.bar, d.size, d.log_bar, d.log_share, d.age_h, d.grace_ms, d.grace2_ms), (0.49, OwnM::Leave, None, None, 0.010, 0.0625, 24.0, 10, 25));
     let h = "Ab".repeat(32);
     let full = format!(r#"{{"sl2": "log", "sl2_model": " /a ", "sl2_model_sha256": "{h}", "sl2_table": "/b", "sl2_table_sha256": "{h}", "sl2_state": "/c", "sl2_state_sha256": "{h}", "sl2_state_y": "seller", "sl2_state_y_sha256": "{h}", "sl2_max_age_h": 12, "sl2_model_age_h": 48,
@@ -133,7 +134,7 @@ fn dip111_sl2_keys() {
     // refused: the value in force stays, the rest is taken; a misspelled key is refused aloud; back to the table's number by the word
     let cur = c.k.clone();
     for (j, key) in [(r#""sl2": "on""#, "sl2"), (r#""sl2_size": 1.5"#, "sl2_size"), (r#""sl2_size": "all""#, "sl2_size"), (r#""sl2_size_max": 2"#, "sl2_size_max"), (r#""sl2_bar": -1"#, "sl2_bar"), (r#""sl2_limit": 0"#, "sl2_limit"), (r#""sl2_share": 1"#, "sl2_share"), (r#""sl2_own": "yes""#, "sl2_own"),
-        (r#""sl2_model_sha256": "12""#, "sl2_model_sha256"), (r#""sl2_table": 3"#, "sl2_table"), (r#""sl2_ours": ["x"]"#, "sl2_ours"), (r#""sl2_log_share": 2"#, "sl2_log_share"), (r#""sl2_order": "ours""#, "sl2_order"), (r#""sl2_deadline_slots": 2"#, "sl2_deadline_slots"), (r#""sl2_max_tries": 49"#, "sl2_max_tries"), (r#""sl2_fee_cap": 11"#, "sl2_fee_cap"), (r#""sl2_loss_cap": "OFF""#, "sl2_loss_cap"), (r#""sl2_give_way": "yes""#, "sl2_give_way"), (r#""sl2_plan_cell": "t2""#, "sl2_plan_cell"),
+        (r#""sl2_model_sha256": "12""#, "sl2_model_sha256"), (r#""sl2_table": 3"#, "sl2_table"), (r#""sl2_ours": ["x"]"#, "sl2_ours"), (r#""sl2_log_share": 2"#, "sl2_log_share"), (r#""sl2_order": "ours""#, "sl2_order"), (r#""sl2_deadline_slots": 2"#, "sl2_deadline_slots"), (r#""sl2_give_way": 14"#, "sl2_give_way"), (r#""sl2_give_way": "8""#, "sl2_give_way"), (r#""sl2_max_tries": 49"#, "sl2_max_tries"), (r#""sl2_fee_cap": 11"#, "sl2_fee_cap"), (r#""sl2_loss_cap": "OFF""#, "sl2_loss_cap"), (r#""sl2_give_way": "yes""#, "sl2_give_way"), (r#""sl2_plan_cell": "t2""#, "sl2_plan_cell"),
         (r#""sl2_max_fills": 0"#, "sl2_max_fills"), (r#""sl2-size": 0.1"#, "sl2-size"), (r#""sl2_sise": 0.1"#, "sl2_sise")] {
         let c = ctl_parse(format!("{{{j}, \"sl2_place\": 7}}").as_bytes(), &cur, S).unwrap();
         assert!(c.any && c.errs.len() == 1 && c.errs[0].0 == key && c.k.place == 7, "{j}: {:?}", c.errs);
@@ -373,7 +374,7 @@ fn dip111_sl2_load_and_room() {
         *c.k.sh.cap.lock().unwrap() = Some(cap); c.k.sh.cap_new.store(true, Ordering::Relaxed);
         (c, armed)
     };
-    let cap = Cap { k: [20; 4], lanes: [2; 4], rate: 130.0, lane_rate: 40.0, give_way: true, fee_cap: f64::INFINITY };
+    let cap = Cap { k: [20; 4], lanes: [2; 4], rate: 130.0, lane_rate: 40.0, give_way: GW_TRUE, fee_cap: f64::INFINITY };
     let go = |(mut c, armed): (K, bool)| { let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_060), Coin::new(w(0x72), 1_000_050, 0)]; for s in 1_000_000..=1_000_400u32 { if armed { c.k.sh.others.add(s as u64, 3); if s % 2 == 0 { c.k.sh.armed.add(s as u64, 1); } } c.play(&mut coins, s, s); } c };
     let c = go(run(cap, "", false));
     let j = c.k.json();
@@ -393,7 +394,7 @@ fn dip111_sl2_load_and_room() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut p, _rx) = engine(&[]);
     p.sl2_apply(parse(r#"{"sl2": "log", "sl2_k": 13, "sl2_max_tries": 10, "sl2_fee_cap": 2.5}"#), "t"); p.sl2_tick();
-    let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert_eq!((c.k, c.lanes, c.rate, c.lane_rate, c.give_way, c.fee_cap), ([10; 4], [1; 4], 20.0, 10.0, true, 2.5));
+    let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert_eq!((c.k, c.lanes, c.rate, c.lane_rate, c.give_way, c.fee_cap), ([10; 4], [1; 4], 20.0, 10.0, GW_TRUE, 2.5));
     p.sl2_apply(ctl_parse(br#"{"sl2": "log", "sl2_fee_cap": "off"}"#, &p.sl2.k.clone(), S), "t"); p.sl2_tick(); let c = p.sl2.sh.cap.lock().unwrap().unwrap(); assert!(c.fee_cap.is_infinite() && c.k == [8; 4]);
     p.sl2_other_try(5, 77); p.sl2_other_try(6, 77); assert_eq!((p.sl2.sh.others.get(77), p.sl2.sh.others.get(77 + 64)), (2, 0));
 }

@@ -5,6 +5,7 @@
 use super::ps55_mh1::{Kv, M3};
 use super::*;
 use arbx::seller::two::book::Rules;
+use arbx::seller::two::load::{GW_FALSE, GW_TRUE};
 use arbx::seller_live::{CapKeys, OFF};
 use std::collections::BTreeMap;
 
@@ -96,9 +97,9 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
 
 // ---------------------------------------------------------------------------------------------------------------- sending
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct L2Keys { pub k: u32, pub max_tries: u32, pub start_ms: u64, pub gap_ms: u64, pub dl: u64, pub quiet: u64, pub hold: u64, pub fills: u64, pub fees: u64, pub loss: u64, pub peak: bool, pub cu_price: u64, pub ra_try: bool, pub yield_ra: bool, pub free: bool, pub give_way: bool, /// 0 auto, 1 "sl1", 2 off
+pub struct L2Keys { pub k: u32, pub max_tries: u32, pub start_ms: u64, pub gap_ms: u64, pub dl: u64, pub quiet: u64, pub hold: u64, pub fills: u64, pub fees: u64, pub loss: u64, pub peak: bool, pub cu_price: u64, pub ra_try: bool, pub yield_ra: bool, pub free: bool, pub give_way: u32, /// 0 auto, 1 "sl1", 2 off
     pub cell: u8, pub bl_live: bool }
-impl Default for L2Keys { fn default() -> L2Keys { let c = CapKeys::default(); L2Keys { k: 8, max_tries: 20, start_ms: 160, gap_ms: 0, dl: 0, quiet: 2, hold: 25, fills: c.fills, fees: c.fees, loss: c.loss, peak: false, cu_price: 0, ra_try: false, yield_ra: true, free: true, give_way: true, cell: 0, bl_live: true } } }
+impl Default for L2Keys { fn default() -> L2Keys { let c = CapKeys::default(); L2Keys { k: 8, max_tries: 20, start_ms: 160, gap_ms: 0, dl: 0, quiet: 2, hold: 25, fills: c.fills, fees: c.fees, loss: c.loss, peak: false, cu_price: 0, ra_try: false, yield_ra: true, free: true, give_way: GW_TRUE, cell: 0, bl_live: true } } }
 /// NO DEFAULTS FOR MONEY
 pub const MONEY2: [&str; 3] = ["sl2_size", "sl2_loss_cap", "sl2_fee_cap"];
 pub const LKEYS2: [&str; 18] = ["sl2_k", "sl2_max_tries", "sl2_start_ms", "sl2_gap_ms", "sl2_deadline_slots", "sl2_quiet", "sl2_hold", "sl2_max_fills", "sl2_fee_cap", "sl2_loss_cap", "sl2_loss_from", "sl2_cu_price", "sl2_ra_look", "sl2_yield", "sl2_inflight", "sl2_give_way", "sl2_plan_cell", "sl2_blocklist"];
@@ -108,7 +109,7 @@ impl L2Keys {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         let sol = |x: u64| cap_said(x, |x| (x as f64 / 1e9).into());
         LKEYS2.into_iter().zip([self.k.into(), self.max_tries.into(), self.start_ms.into(), self.gap_ms.into(), self.dl.into(), self.quiet.into(), self.hold.into(), cap_said(self.fills, |x| x.into()), sol(self.fees), sol(self.loss), if self.peak { "peak" } else { "sum" }.into(), self.cu_price.into(),
-            if self.ra_try { "try" } else { "skip" }.into(), if self.yield_ra { "ra" } else { "own" }.into(), if self.free { "free" } else { "wait" }.into(), self.give_way.into(), CELLS[self.cell as usize].into(), if self.bl_live { "live" } else { "log" }.into()]).collect()
+            if self.ra_try { "try" } else { "skip" }.into(), if self.yield_ra { "ra" } else { "own" }.into(), if self.free { "free" } else { "wait" }.into(), match self.give_way { GW_FALSE => false.into(), GW_TRUE => true.into(), n => n.into() }, CELLS[self.cell as usize].into(), if self.bl_live { "live" } else { "log" }.into()]).collect()
     }
     /// one key (Err: refused, unchanged)
     pub fn set(&mut self, key: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
@@ -120,7 +121,7 @@ impl L2Keys {
             "sl2_k" => self.k = i(1, 64)? as u32, "sl2_max_tries" => self.max_tries = i(1, 48)? as u32, "sl2_start_ms" => self.start_ms = i(0, 400)?, "sl2_gap_ms" => self.gap_ms = i(0, 200)?, "sl2_deadline_slots" => self.dl = i(0, 1)?,
             "sl2_quiet" => self.quiet = i(1, 25)?, "sl2_hold" => self.hold = i(1, 60)?, "sl2_max_fills" => self.fills = cap(i(1, 5_000))?, "sl2_fee_cap" => self.fees = cap(f(0.001, 10.0))?, "sl2_loss_cap" => self.loss = cap(f(0.001, 5.0))?,
             "sl2_loss_from" => self.peak = one(&["sum", "peak"])? == 1, "sl2_cu_price" => self.cu_price = i(0, 500_000)?, "sl2_ra_look" => self.ra_try = one(&["skip", "try"])? == 1, "sl2_yield" => self.yield_ra = one(&["own", "ra"])? == 1,
-            "sl2_inflight" => self.free = one(&["wait", "free"])? == 1, "sl2_give_way" => self.give_way = x.as_bool().ok_or("true | false")?, "sl2_plan_cell" => self.cell = one(&CELLS)? as u8, "sl2_blocklist" => self.bl_live = one(&["log", "live"])? == 1,
+            "sl2_inflight" => self.free = one(&["wait", "free"])? == 1, "sl2_give_way" => self.give_way = match x.as_bool() { Some(b) => if b { GW_TRUE } else { GW_FALSE }, None => i(0, 13).map_err(|e| format!("true | false | {e}"))? as u32 }, "sl2_plan_cell" => self.cell = one(&CELLS)? as u8, "sl2_blocklist" => self.bl_live = one(&["log", "live"])? == 1,
             _ => return Err("unknown sl2 key".into()),
         }
         Ok(())

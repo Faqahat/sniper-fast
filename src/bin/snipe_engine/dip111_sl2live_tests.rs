@@ -8,6 +8,7 @@
 //  * what stops the run stops it; the blocklist on live and on log
 //  * THE SENDER THREAD: the plan's cells "sl2" / "sl1", the top on tries, GIVE WAY, SELLER's tries before its own, the other windows' tries the same with and without it
 // =====================================================================================================================
+use arbx::seller::two::load::{GW_FALSE, GW_TRUE};
 use super::super::ps101_sl1live::{send_pass, Job};
 use super::super::ps111_sl2::{ctl_parse as ctl2, Keys2};
 use super::super::ps90_x::{KINDS, NAMES, SL1, SR1, TAGS};
@@ -350,9 +351,9 @@ fn dip111_sale_fill_exit_and_caps() {
 #[test]
 fn dip111_every_switch_while_it_runs() {
     let _acct = acct_lock();
-    let vals: [(&str, &str, &str); 25] = [("sl2_size", "0.49", "0.6"), ("sl2_size_max", "0.49", "0.7"), ("sl2_bar", "\"table\"", "0.05"), ("sl2_limit", "\"table\"", "0.07"), ("sl2_share", "\"table\"", "0.5"), ("sl2_own", "\"leave\"", "\"off\""), ("sl2_order", "\"seller\"", "\"score\""),
+    let vals: [(&str, &str, &str); 26] = [("sl2_size", "0.49", "0.6"), ("sl2_size_max", "0.49", "0.7"), ("sl2_bar", "\"table\"", "0.05"), ("sl2_limit", "\"table\"", "0.07"), ("sl2_share", "\"table\"", "0.5"), ("sl2_own", "\"leave\"", "\"off\""), ("sl2_order", "\"seller\"", "\"score\""),
         ("sl2_loss_cap", "0.9", "\"off\""), ("sl2_fee_cap", "0.3", "2.5"), ("sl2_max_fills", "60", "\"off\""), ("sl2_loss_from", "\"sum\"", "\"peak\""), ("sl2_k", "8", "13"), ("sl2_max_tries", "20", "26"), ("sl2_start_ms", "160", "120"), ("sl2_gap_ms", "0", "9"), ("sl2_deadline_slots", "0", "1"), ("sl2_quiet", "2", "4"), ("sl2_hold", "25", "30"),
-        ("sl2_cu_price", "0", "9000"), ("sl2_ra_look", "\"skip\"", "\"try\""), ("sl2_yield", "\"ra\"", "\"own\""), ("sl2_inflight", "\"free\"", "\"wait\""), ("sl2_give_way", "true", "false"), ("sl2_plan_cell", "\"auto\"", "\"off\""), ("sl2_blocklist", "\"live\"", "\"log\"")];
+        ("sl2_cu_price", "0", "9000"), ("sl2_ra_look", "\"skip\"", "\"try\""), ("sl2_yield", "\"ra\"", "\"own\""), ("sl2_inflight", "\"free\"", "\"wait\""), ("sl2_give_way", "true", "false"), ("sl2_give_way", "true", "0"), ("sl2_plan_cell", "\"auto\"", "\"off\""), ("sl2_blocklist", "\"live\"", "\"log\"")];
     let mut c = live("sw", ""); let mut z = c.token(90, 1000, &[]);
     let mut s0 = 1000u64; let mut k8 = 1u8;
     let mut said = 0;
@@ -379,7 +380,7 @@ fn dip111_every_switch_while_it_runs() {
             s0 += 20;
         }
     }
-    assert_eq!(c.p.sl2.lv.caps.as_ref().unwrap().fills, 50, "no fill was lost"); assert!(c.p.pos.is_empty() && said == 150);
+    assert_eq!(c.p.sl2.lv.caps.as_ref().unwrap().fills, 52, "no fill was lost"); assert!(c.p.pos.is_empty() && said == 156);
     done("sw");
 }
 
@@ -500,7 +501,7 @@ async fn dip111_sender_plan_give_way_and_blocklist() {
     t94::book(Z);
     let mut t = t94::Th::new(wide(), [None; 3]).await;
     let sh = t.sh(); let k2 = &sh.f47.sw2;
-    k2.max_tries.store(20, Ordering::Relaxed); k2.give_way.store(true, Ordering::Relaxed);
+    k2.max_tries.store(20, Ordering::Relaxed); k2.give_way.store(GW_TRUE, Ordering::Relaxed);
     let p = t94::plan(PLAN); t94::put(&sh, Some(t94::state(true, ps94_sp1::Ab::Off, &p, None)));
     let mut id = 12_000_000u64;
     // one coin-slot for a leader of kind `c` (0 BAM, 1 Harmonic, 2 Jito) -> its tries; `beside`: an armed window of that arm all along
@@ -523,7 +524,12 @@ async fn dip111_sender_plan_give_way_and_blocklist() {
     for (i, a) in [0u8, 1, 3].into_iter().enumerate() { assert_eq!(go(&mut t, 0, Some(a)).0.len(), 8, "arm {a}"); assert_eq!(k2.gave_way.load(Ordering::Relaxed), i as u64 + 1); }
     assert_eq!(go(&mut t, 0, Some(4)).0.len(), 20, "RECON is not one of the three");
     assert_eq!(go(&mut t, 1, Some(0)).0.len(), 10, "13 tries or less stay");
-    k2.give_way.store(false, Ordering::Relaxed); assert_eq!(go(&mut t, 0, Some(0)).0.len(), 20); k2.give_way.store(true, Ordering::Relaxed);
+    k2.give_way.store(GW_FALSE, Ordering::Relaxed); assert_eq!(go(&mut t, 0, Some(0)).0.len(), 20);
+    // a number: at most so many of ANY slot while one of the three is armed; 0: the slot is theirs
+    let g0 = k2.gave_way.load(Ordering::Relaxed);
+    k2.give_way.store(3, Ordering::Relaxed); assert_eq!((go(&mut t, 0, Some(0)).0.len(), go(&mut t, 2, Some(1)).0.len(), go(&mut t, 2, None).0.len(), go(&mut t, 0, Some(4)).0.len()), (3, 3, 8, 20)); assert_eq!(k2.gave_way.load(Ordering::Relaxed), g0 + 2);
+    k2.give_way.store(0, Ordering::Relaxed); assert_eq!((go(&mut t, 0, Some(0)).0.len(), go(&mut t, 2, Some(3)).0.len(), go(&mut t, 2, None).0.len()), (0, 0, 8)); assert_eq!(k2.gave_way.load(Ordering::Relaxed), g0 + 4);
+    k2.give_way.store(GW_TRUE, Ordering::Relaxed);
     // the window beside it comes while the tries go out: no more than one try after it
     { id += 10; let slot = t94::at(Z, 0, 95); let (w, x) = win_of(&mut t, id, slot, ID2); assert!(x.shots.put(shot(slot + 1, 1, 15, 8))); sh.slot.store(slot, Ordering::Relaxed); t.push(w); while t.tries(id).len() < 10 { t.run(1); }
       let w = t.win(id + 5, 0, slot, true); t.push(w); t.run(100); let n = t.tries(id).len(); assert!((10..=12).contains(&n), "{n}"); assert!(sh.f47.sl2.skips.lock().unwrap().get("gave_way").is_some_and(|n| *n >= 7)); x.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id); }
@@ -548,7 +554,7 @@ async fn dip111_sender_the_others_are_the_same() {
     t94::book(Z);
     let mut n = Vec::new();
     for with in [false, true] {
-        let mut t = t94::Th::new(wide(), [None; 3]).await; let sh = t.sh(); sh.f47.sw2.max_tries.store(48, Ordering::Relaxed); sh.f47.sw2.give_way.store(true, Ordering::Relaxed);
+        let mut t = t94::Th::new(wide(), [None; 3]).await; let sh = t.sh(); sh.f47.sw2.max_tries.store(48, Ordering::Relaxed); sh.f47.sw2.give_way.store(GW_TRUE, Ordering::Relaxed);
         let slot = t94::at(Z, 0, 10); let b = 12_100_000u64;
         for (id, arm) in [(b + 1, 0u8), (b + 2, 1)] { let w = t.win(id, arm, slot, true); t.push(w); }
         let (w1, x1) = win_of(&mut t, b + 10, slot, ID1); assert!(x1.shots.put(shot(slot + 1, 20, 12, 8)));

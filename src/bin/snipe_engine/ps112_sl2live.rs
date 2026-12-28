@@ -20,7 +20,7 @@
 // KEYS     sl2_k 8 (tries a slot without a send plan's number) · sl2_max_tries 20 (1 .. 48: never more, whatever the plan says) · sl2_start_ms 160 · sl2_gap_ms 0 ·
 //          sl2_deadline_slots 0 (1: the tries of slot s are good for s + 1 too) · sl2_quiet 2 · sl2_hold 25 · sl2_max_fills 60 · sl2_fee_cap 0.30 · sl2_loss_cap 0.50 (each
 //          of these three also "off") · sl2_loss_from sum | peak · sl2_cu_price 0 (the run's) · sl2_ra_look skip | try · sl2_yield ra | own · sl2_inflight free | wait ·
-//          sl2_give_way true (more than 13 tries a slot fall back to 8 while T2, RA or BOTH has an armed window) · sl2_plan_cell auto | sl1 | off (which cell of the send
+//          sl2_give_way true (while T2, RA or BOTH has an armed window: more than 13 tries a slot fall back to 8) | false | 0 .. 13 (then: at most so many of any slot; 0 = the slot is left to them) · sl2_plan_cell auto | sl1 | off (which cell of the send
 //          plan: "sl2", else "sl1", else today's routes) · sl2_blocklist live | log
 // RECORDS  presend_live_arm / presend_attempt / _fill / _exit / _realized of kind "sl2", sl2_slot (each coin-slot given to the sender), sl2_skip, sl2_budget, sl2_caps,
 //          sl2_live_status each minute; run_end dip111_seller2.live
@@ -41,22 +41,23 @@ use std::sync::atomic::{AtomicU32, AtomicU8};
 // ---------------------------------------------------------------------------------------------------------------- the keys
 /// the keys the sender reads at every pass (beside the windows: `Sh47::sl2`)
 #[derive(Default)]
-pub struct Sw2 { pub max_tries: AtomicU32, pub give_way: AtomicBool, pub cell: AtomicU8, pub bl_log: AtomicBool, /// coin-slots cut to 8 tries for another arm's window
+pub struct Sw2 { pub max_tries: AtomicU32, pub give_way: AtomicU32, pub cell: AtomicU8, pub bl_log: AtomicBool, /// coin-slots cut to fewer tries for another arm's window
     pub gave_way: AtomicU64, pub bl_would: AtomicU64 }
-pub use arbx::seller::two::load::{GIVE_OVER as GW_OVER, GIVE_TO as GW_TO};
+use arbx::seller::two::load::give_to;
 impl Sw2 {
     /// the number of tries of a slot whose own number is `own` and the plan's `plan`; None: its own
     pub fn tries(&self, own: u32, plan: Option<u32>, others: bool) -> Option<u32> {
         let m = match self.max_tries.load(Ordering::Relaxed) { 0 => 20, m => m };
         let mut n = plan.unwrap_or(own).min(m);
-        if n > GW_OVER && others && self.give_way.load(Ordering::Relaxed) { n = GW_TO; self.gave_way.fetch_add(1, Ordering::Relaxed); }
+        // (0: the number stays, `cut` takes every try away for as long as the other window is there)
+        if let Some(t) = give_to(self.give_way.load(Ordering::Relaxed), n).filter(|t| others && *t > 0) { n = t; self.gave_way.fetch_add(1, Ordering::Relaxed); }
         (n != own).then_some(n)
     }
     /// a try of a slot that began with more: another arm's window came up while its tries went out
     pub fn cut(&self, sent: u32, of: u32, others: bool) -> bool {
-        let c = of > GW_OVER && sent > GW_TO && others && self.give_way.load(Ordering::Relaxed);
-        if c && sent == GW_TO + 1 { self.gave_way.fetch_add(1, Ordering::Relaxed); }
-        c
+        let Some(t) = give_to(self.give_way.load(Ordering::Relaxed), of).filter(|t| others && sent > *t) else { return false };
+        if sent == t + 1 { self.gave_way.fetch_add(1, Ordering::Relaxed); }
+        true
     }
 }
 

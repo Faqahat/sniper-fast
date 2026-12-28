@@ -3,7 +3,7 @@
 // before a try goes out. Fed slot by slot with what the paper did (seller2_book.rs `Went`), in the order of the slots.
 //   wanted      slots with something to try
 //   open / other / sold    not tried: our (paper) position was open / the last tries can still land on another coin / the coin was sold a moment ago
-//   give_way    the slot's tries were cut to GIVE_TO: more than GIVE_OVER, and T2, RA or BOTH had an armed window when the slot was judged
+//   give_way    the slot's tries were cut (`give_to`: more than GIVE_OVER to GIVE_TO, or to the number of "sl2_give_way") because T2, RA or BOTH had an armed window
 //   lanes       slots of which at least one try found no room in its lane's or the sender's rate limit; `dropped`: those tries (never put off to a later slot)
 //   fee_cap     slots behind the moment the failed tries' fees of the run reached the cap: a live arm would have stopped there (the count of the others goes on)
 //   sent        slots that would have had their tries, `tries` of them, `fees` (the table's fee of a slot, filled or not)
@@ -15,12 +15,18 @@
 pub const GIVE_OVER: u32 = 13;
 /// .. and come down to this many
 pub const GIVE_TO: u32 = 8;
+/// THE WORDS of "sl2_give_way": false, true (a slot of more than GIVE_OVER falls to GIVE_TO); every other value is a number: at most so many tries for ANY slot (0: none)
+pub const GW_FALSE: u32 = u32::MAX;
+pub const GW_TRUE: u32 = u32::MAX - 1;
+/// the tries of a slot of `k` while an arm that comes first has an armed window (None: all of them)
+#[inline]
+pub fn give_to(way: u32, k: u32) -> Option<u32> { match way { GW_FALSE => None, GW_TRUE => (k > GIVE_OVER).then_some(GIVE_TO), n => (k > n).then_some(n) } }
 
 /// what the sender has: tries a slot and lanes by the leader's kind (BAM, Harmonic, Jito, the rest), tries a second in all and a lane
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Cap { pub k: [u32; 4], pub lanes: [u32; 4], pub rate: f64, pub lane_rate: f64, pub give_way: bool, /// SOL (infinite: off)
+pub struct Cap { pub k: [u32; 4], pub lanes: [u32; 4], pub rate: f64, pub lane_rate: f64, pub give_way: u32, /// SOL (infinite: off)
     pub fee_cap: f64 }
-impl Default for Cap { fn default() -> Cap { Cap { k: [8; 4], lanes: [1; 4], rate: 0.0, lane_rate: 0.0, give_way: true, fee_cap: f64::INFINITY } } }
+impl Default for Cap { fn default() -> Cap { Cap { k: [8; 4], lanes: [1; 4], rate: 0.0, lane_rate: 0.0, give_way: GW_TRUE, fee_cap: f64::INFINITY } } }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LoadN { pub wanted: u64, pub open: u64, pub other: u64, pub sold: u64, pub give_way: u64, pub lanes: u64, pub dropped: u64, pub fee_cap: u64, pub sent: u64, pub tries: u64, pub fees: f64 }
 impl LoadN {
@@ -56,7 +62,7 @@ impl Load {
             None => {
                 let i = lead.min(3) as usize;
                 let mut k = c.k[i];
-                if c.give_way && armed && k > GIVE_OVER { k = GIVE_TO; n.give_way = 1; }
+                if let Some(t) = give_to(c.give_way, k).filter(|_| armed) { k = t; n.give_way = 1; }
                 if c.rate > 0.0 {
                     let step = slot_s / k.max(1) as f64;
                     self.all.wait(dt - slot_s + step); self.all.x = (self.all.x - others as f64).max(0.0);
@@ -68,7 +74,7 @@ impl Load {
                         match (0..m).map(|q| (self.turn + q) % m).find(|q| self.lane[*q].room()).filter(|_| self.all.room()) { Some(q) => { self.all.x -= 1.0; self.lane[q].x -= 1.0; n.tries += 1; self.turn = (q + 1) % m; } None => n.dropped += 1 }
                     }
                 } else { n.tries = k as u64; }
-                n.lanes = (n.dropped > 0) as u64; n.sent = (n.tries > 0) as u64; n.fees = fee;
+                n.lanes = (n.dropped > 0) as u64; n.sent = (n.tries > 0) as u64; n.fees = if k == 0 { 0.0 } else { fee };
             }
         }
         for s in [&mut self.part, &mut self.sum] {
@@ -82,7 +88,7 @@ impl Load {
 mod tests {
     use super::*;
     const S: f64 = 0.216;
-    const C: Cap = Cap { k: [8; 4], lanes: [2, 1, 1, 3], rate: 130.0, lane_rate: 40.0, give_way: true, fee_cap: f64::INFINITY };
+    const C: Cap = Cap { k: [8; 4], lanes: [2, 1, 1, 3], rate: 130.0, lane_rate: 40.0, give_way: GW_TRUE, fee_cap: f64::INFINITY };
     /// 8 tries in every slot over one lane of 40 a second: 37 a second fit
     #[test]
     fn sl2_load_within_the_limits() {
@@ -112,6 +118,11 @@ mod tests {
         assert_eq!((l.sum.open, l.sum.other, l.sum.sold, l.sum.fee_cap, l.sum.sent, l.sum.wanted), (1, 1, 1, 1, 3, 7));
         // another cap while it runs: it goes on from the true sum
         l.cap(Cap { fee_cap: 1.0, ..C }); l.slot(107, 0, None, S, 0, false, 4e-5); assert_eq!(l.sum.sent, 4);
-        l.cap(Cap { give_way: false, k: [20; 4], fee_cap: 1.0, ..C }); l.slot(108, 3, None, S, 0, true, 0.0); assert_eq!(l.sum.give_way, 1);
+        l.cap(Cap { give_way: GW_FALSE, k: [20; 4], fee_cap: 1.0, ..C }); l.slot(108, 3, None, S, 0, true, 0.0); assert_eq!(l.sum.give_way, 1);
+        // a number: at most so many tries of any slot; 0: the slot is left to them, it costs nothing
+        let (t, f) = (l.sum.tries, l.sum.fees);
+        l.cap(Cap { give_way: 3, k: [8; 4], ..C }); l.slot(130, 3, None, S, 0, true, 0.0); assert_eq!((l.sum.give_way, l.sum.tries), (2, t + 3)); l.slot(131, 3, None, S, 0, false, 0.0); assert_eq!((l.sum.give_way, l.sum.tries), (2, t + 11));
+        l.cap(Cap { give_way: 0, k: [8; 4], ..C }); let n = l.sum.sent; l.slot(150, 3, None, S, 0, true, 4e-5); assert_eq!((l.sum.give_way, l.sum.tries, l.sum.sent), (3, t + 11, n)); assert!(l.sum.fees == f);
+        assert_eq!((give_to(0, 1), give_to(8, 8), give_to(GW_TRUE, 13), give_to(GW_TRUE, 14), give_to(GW_FALSE, 48)), (Some(0), None, None, Some(8), None));
     }
 }

@@ -407,7 +407,7 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
     };
     let four = |k: &str, d: [u32; 4]| -> anyhow::Result<[u32; 4]> { match arg(a, k) { None => Ok(d), Some(x) => { let v: Vec<u32> = x.split(',').map(|x| x.parse()).collect::<Result<_, _>>()?; v.try_into().map_err(|_| e(format!("{k}: four numbers"))) } } };
     let rates: Vec<f64> = arg(a, "--rates").unwrap_or("130,40".into()).split(',').map(|x| x.parse()).collect::<Result<_, _>>()?;
-    let cap = two::load::Cap { k: four("--k", [8; 4])?, lanes: four("--lanes", [1; 4])?, rate: rates[0], lane_rate: rates[1], give_way: true, fee_cap: arg(a, "--cap").map_or(Ok(f64::INFINITY), |x| x.parse())? };
+    let cap = two::load::Cap { k: four("--k", [8; 4])?, lanes: four("--lanes", [1; 4])?, rate: rates[0], lane_rate: rates[1], give_way: two::load::GW_TRUE, fee_cap: arg(a, "--cap").map_or(Ok(f64::INFINITY), |x| x.parse())? };
     let mut vs: Vec<Ver> = Vec::new();
     for (i, _) in a.iter().enumerate().filter(|x| x.1 == "--v") {
         let (n, f) = a[i + 1].split_once('=').ok_or(e("--v NAME=MODEL,TABLE,..".into()))?;
