@@ -76,7 +76,8 @@ pub struct Way { pub book: Book, /// the refused ones' own position
 #[derive(Default)]
 pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2>, /// dip113: the same holders under another bar (`alt_t`; seller2_vers.rs), only while that is asked for
     alt: Vec<Sc2>, pub alt_t: Option<Table>, /// the forecast's versions: bar 0, cut at 6 m
-    pub alt6: Option<Table>, a6: Vec<Sc2>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
+    pub alt6: Option<Table>, a6: Vec<Sc2>, /// dip114: SELLER 3's list: V3's choices with bar 0, cut at 6 m, whatever the control file makes of the table in force
+    pub alt3: Option<Table>, a3: Vec<Sc2>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
     pub went: Vec<Went> }
 impl Desk {
     pub fn waiting(&self) -> usize { self.wait.len() }
@@ -90,7 +91,7 @@ impl Desk {
     /// decide the size of SELLER's own picks (`own`: their coins and holders)
     #[allow(clippy::too_many_arguments)]
     pub fn score_all(&mut self, two: &Two, core: &Core, named: &[Named], m: &model::Model2, at: &[usize], t: &Table, lead: u8, own: &[OwnPick]) {
-        self.sc.clear(); self.alt.clear(); self.a6.clear();
+        self.sc.clear(); self.alt.clear(); self.a6.clear(); self.a3.clear();
         let Some(xs) = core.keep_x.as_ref() else { return };
         let n = named.len().min(xs.len());
         if n == 0 { return; }
@@ -101,10 +102,13 @@ impl Desk {
         let mut run = |o: usize, who: &[u32], v: &mut [[f32; OUTS]]| { if who.is_empty() { return; } m.outs[at[o]].eval_many(&self.bins, who, &mut self.ev); for (w, e) in who.iter().zip(&self.ev) { v[*w as usize][o] = *e; } };
         let all: Vec<u32> = (0..n as u32).collect();
         for o in t.chances() { run(o, &all, &mut v); }
+        // (a table in force with fewer limits than V3's: the chances and the money of the others are worked out for SELLER 3 alone)
+        let more = self.alt3.as_ref().filter(|z| z.rule_differs(t)); if let Some(z) = more { let h = t.chances(); for o in z.chances() { if !h.contains(&o) { run(o, &all, &mut v); } } }
         let hi: Vec<f32> = at.iter().map(|a| m.outs[*a].hi).collect();
         let (mut need, mut who) = (Vec::new(), vec![Vec::<u32>::new(); at.len()]);
         for i in 0..n {
             t.needs(&v[i], &hi, lead as usize, &mut need);
+            if let Some(z) = more { let mut n3 = Vec::new(); z.needs(&v[i], &hi, lead as usize, &mut n3); for o in n3 { if !need.contains(&o) { need.push(o); } } }
             if let Some(b) = t.own.big { if own.iter().any(|w| w.mint == named[i].mint && w.holder == named[i].holder) { for o in [b.over, b.under] { if !need.contains(&o) { need.push(o); } } } }
             for o in &need { who[*o].push(i as u32); }
         }
@@ -116,6 +120,7 @@ impl Desk {
             self.sc.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) });
             if let Some(t) = &self.alt_t { let a = t.answer(v, lead as usize); self.alt.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) }); }
             if let Some(t) = &self.alt6 { let a = t.answer(v, lead as usize); self.a6.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) }); }
+            if let Some(t) = &self.alt3 { let a = t.answer(v, lead as usize); self.a3.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: false }); }
         }
     }
     /// THE SLOT'S OFFERS, best first. `t`: the table `score_all` had; `real`: his token account (None: balances are not followed: the bag of the inputs stands in)
@@ -131,10 +136,10 @@ impl Desk {
         self.cnt.slots_offer += !v.is_empty() as u64; self.cnt.slots_more += (v.len() > 1) as u64;
         v
     }
-    /// dip113: the offers under `alt_t` (which 1) or `alt6` (2), counted nowhere
+    /// dip113: the offers under `alt_t` (which 1), `alt6` (2) or `alt3` (3, SELLER 3's list), counted nowhere
     #[allow(clippy::too_many_arguments)]
     pub fn offers_alt(&self, which: u8, two: &Two, core: &Core, named: &[Named], own: &[OwnPick], k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {
-        let (t, sc) = if which == 1 { (&self.alt_t, &self.alt) } else { (&self.alt6, &self.a6) }; t.as_ref().map_or(Vec::new(), |t| Self::list(sc, two, core, named, own, t, k, lead, late, slot, real))
+        let (t, sc) = match which { 1 => (&self.alt_t, &self.alt), 3 => (&self.alt3, &self.a3), _ => (&self.alt6, &self.a6) }; t.as_ref().map_or(Vec::new(), |t| Self::list(sc, two, core, named, own, t, k, lead, late, slot, real))
     }
     #[allow(clippy::too_many_arguments)]
     fn list(sc: &[Sc2], two: &Two, core: &Core, named: &[Named], own: &[OwnPick], t: &Table, k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {

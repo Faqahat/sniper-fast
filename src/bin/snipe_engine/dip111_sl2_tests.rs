@@ -503,7 +503,7 @@ fn dip111_sl2_save_and_load() {
     std::fs::write(f.p("kept.json"), "{").unwrap(); let (_, r) = start(&with(""), 1_000_300); assert_eq!(r["from"], serde_json::json!(["control file", "control file"]));
 }
 
-fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {
+pub fn engine(extra: &[&str]) -> (PsLive, crossbeam_channel::Receiver<POut>) {
     let mut a: Vec<String> = ["snipe_engine", "--dip", "--live", "--presend-shadow", "--presend-live", "--presend-live-routes", "default=helius-ps", "--presend-live-size-sol", "0.4"].iter().map(|s| s.to_string()).collect();
     a.extend(extra.iter().map(|s| s.to_string()));
     let cfg = Cfg::from_argv(&a, &arbx::presend::Params::default(), true, S).unwrap().unwrap();

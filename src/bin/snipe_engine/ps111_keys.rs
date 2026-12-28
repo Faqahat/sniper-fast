@@ -31,12 +31,13 @@ pub struct Keys2 {
     pub own_save: bool, pub l: L2Keys,
     /// dip113: bought only when the score is over this too (None: no cut); the versions side by side in the notes (seller2_vers.rs)
     pub cut: Option<f64>, pub vers: bool, /// dip113: the buyer forecast (ps117_fcst.rs)
-    pub fc: super::ps117_fcst::FKeys,
+    pub fc: super::ps117_fcst::FKeys, /// dip114: SELLER 3's notes (ps118_sl3.rs)
+    pub s3: super::ps118_sl3::Keys3,
 }
 impl Default for Keys2 {
     fn default() -> Keys2 {
         Keys2 { model: Fl::default(), table: Fl::default(), state: Fl::default(), state_y: Fl::default(), age_h: 24.0, model_age_h: 0.0, save: None, save_min: 30, grace_ms: 10, grace2_ms: 25, ours: Vec::new(),
-            bar: None, limit: None, share: None, size: None, size_max: 0.49, own: OwnM::Leave, by_score: false, place: 40, log_bar: 0.010, log_share: 0.0625, log_mb: 120.0, own_save: true, l: L2Keys::default(), cut: None, vers: false, fc: Default::default() }
+            bar: None, limit: None, share: None, size: None, size_max: 0.49, own: OwnM::Leave, by_score: false, place: 40, log_bar: 0.010, log_share: 0.0625, log_mb: 120.0, own_save: true, l: L2Keys::default(), cut: None, vers: false, fc: Default::default(), s3: Default::default() }
     }
 }
 impl Keys2 {
@@ -47,7 +48,7 @@ impl Keys2 {
         let f = |x: &Fl| [x.path.clone().into(), x.sha.clone().into()];
         let [a, b] = f(&self.model); let [c, d] = f(&self.table); let [e, g] = f(&self.state); let [h, i] = f(&self.state_y);
         KEYS.into_iter().zip([a, b, c, d, e, g, h, i, self.age_h.into(), self.model_age_h.into(), self.save.clone().into(), self.save_min.into(), self.grace_ms.into(), self.grace2_ms.into(), serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>()),
-            t(self.bar), t(self.limit), t(self.share), t(self.size), self.size_max.into(), self.own.s().into(), if self.by_score { "score" } else { "seller" }.into(), self.place.into(), self.log_bar.into(), self.log_share.into(), self.log_mb.into(), if self.own_save { "newest" } else { "files" }.into()]).chain([self.cut.map(|c| (KEYS3[0], c.into())), self.vers.then(|| (KEYS3[1], "log".into()))].into_iter().flatten()).chain(self.fc.state()).chain(self.l.state()).collect()
+            t(self.bar), t(self.limit), t(self.share), t(self.size), self.size_max.into(), self.own.s().into(), if self.by_score { "score" } else { "seller" }.into(), self.place.into(), self.log_bar.into(), self.log_share.into(), self.log_mb.into(), if self.own_save { "newest" } else { "files" }.into()]).chain([self.cut.map(|c| (KEYS3[0], c.into())), self.vers.then(|| (KEYS3[1], "log".into()))].into_iter().flatten()).chain(self.fc.state()).chain(self.s3.state()).chain(self.l.state()).collect()
     }
 }
 fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}")) }
@@ -71,6 +72,9 @@ fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<
         "sl2_forecast" => k.fc.mode = match x.as_str() { Some("off") => super::ps117_fcst::FMode::Off, Some("log") => super::ps117_fcst::FMode::Log, Some("on") => super::ps117_fcst::FMode::On, _ => return Err("off | log | on".into()) },
         "sl2_forecast_over" => k.fc.over = flt(x, -50.0, 100.0)?, "sl2_buyers_model" => k.fc.model.path = Some(txt(x)?), "sl2_buyers_model_sha256" => k.fc.model.sha = Some(sha(x)?), "sl2_buyers_state" => k.fc.state.path = Some(txt(x)?), "sl2_buyers_state_sha256" => k.fc.state.sha = Some(sha(x)?),
         "sl2_buyers_age_h" => k.fc.age_h = flt(x, 0.1, 240.0)?, "sl2_buyers_save" => k.fc.save = Some(txt(x)?),
+        "sl3_mode" => k.s3.on = match x.as_str() { Some("off") => false, Some("log") => true, Some("live" | "on") => return Err(super::ps118_sl3::NO_LIVE.into()), _ => return Err("off | log".into()) },
+        "sl3_model" => k.s3.model.path = Some(txt(x)?), "sl3_model_sha256" => k.s3.model.sha = Some(sha(x)?), "sl3_state" => k.s3.state.path = Some(txt(x)?), "sl3_state_sha256" => k.s3.state.sha = Some(sha(x)?),
+        "sl3_age_h" => k.s3.age_h = flt(x, 0.1, 240.0)?, "sl3_save" => k.s3.save = Some(txt(x)?),
         "sl2_cut" => k.cut = Some(flt(x, 0.0, 1.0)?), "sl2_versions" => k.vers = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
         "sl2_own" => k.own = match x.as_str() { Some("leave") => OwnM::Leave, Some("take") => OwnM::Take, Some("off") => OwnM::Off, _ => return Err("leave | take | off".into()) },
         "sl2_order" => k.by_score = match x.as_str() { Some("seller") => false, Some("score") => true, _ => return Err("seller | score".into()) },
@@ -92,7 +96,7 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
     let mut k = Keys2::default();
     if k.size_max * 1e9 > cap as f64 { k.size_max = cap as f64 / 1e9; }
     let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS.into_iter().chain(KEYS3).chain(super::ps117_fcst::KEYS4).chain(LKEYS2).chain(LKEYS3) {
+    for key in KEYS.into_iter().chain(KEYS3).chain(super::ps117_fcst::KEYS4).chain(super::ps118_sl3::KEYS5).chain(LKEYS2).chain(LKEYS3) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x, cap) {
             errs.push((key.to_string(), format!("\"{key}\": {x} ({w})")));
@@ -108,7 +112,10 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
     // is "on" too, it stays closed: its thread knows no such offers)
     if k.fc.mode == super::ps117_fcst::FMode::On && k.bar != Some(0.0) { errs.push(("sl2_forecast".into(), "\"sl2_forecast\": \"on\" needs \"sl2_bar\": 0 (the cut is \"sl2_cut\")".into())); if cur.fc.mode == super::ps117_fcst::FMode::On { k.bar = cur.bar; k.cut = cur.cut; } else { k.fc.mode = cur.fc.mode; } }
     for key in o.keys() { if key.starts_with("sl2") && key != K_MODE && !KEYS.contains(&key.as_str()) && !KEYS3.contains(&key.as_str()) && !super::ps117_fcst::KEYS4.contains(&key.as_str()) && !LKEYS2.contains(&key.as_str()) && !LKEYS3.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl2 key"))); } }
-    let any = o.keys().any(|k| k.starts_with("sl2"));
+    // dip114: SELLER 3's notes are made in SELLER2's thread's wake, from its V3 scores
+    for key in o.keys() { if key.starts_with("sl3") && !super::ps118_sl3::KEYS5.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl3 key"))); } }
+    if k.s3.on && !matches!(mode, Kv::Val(M3::Log | M3::Live) | Kv::Bad) { errs.push(("sl3_mode".into(), "\"sl3_mode\": \"log\" needs SELLER2 (\"sl2\": \"log\" or \"live\"): SELLER 3's list is V3's".into())); k.s3.on = false; }
+    let any = o.keys().any(|k| k.starts_with("sl2") || k.starts_with("sl3"));
     let unset = MONEY2.into_iter().filter(|m| o.get(*m).is_none_or(|x| x.is_null()) || errs.iter().any(|e| e.0 == *m)).collect();
     Ok(Ctl2 { mode, k, errs, any, unset })
 }

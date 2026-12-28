@@ -170,7 +170,7 @@ pub fn draw(s: u32, m8: u64, z: usize) -> usize {
 pub struct Offer { pub s: u32, pub m8: u64, pub g8: u64, pub score: f32, pub lead: u8, pub size: u8, pub p: Priced3 }
 /// one landing pattern's position and money
 #[derive(Clone, Debug, Default)]
-pub struct Line { pub tried: u64, pub fills: u64, pub wins: u64, pub late: u64, pub air: u64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, busy: u32, pend: u32, last: VecDeque<(u64, u32)>, coins: FxHashMap<u64, (f64, f64)> }
+pub struct Line { pub tried: u64, pub fills: u64, pub won_n: u64, pub late: u64, pub air: u64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, busy: u32, pend: u32, last: VecDeque<(u64, u32)>, coins: FxHashMap<u64, (f64, f64)> }
 /// a buy of one draw
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Buy { pub at: usize, pub plain: f64, pub cautious: f64, pub exit: u32, pub late: bool, pub air: bool }
@@ -187,7 +187,7 @@ impl Line {
             if air && self.last.iter().any(|x| x.0 == o.m8 && sl <= x.1) { continue; }
             let Some(s) = o.p.at(set, draw(sl, o.m8, z)) else { continue };
             let k = o.size as usize; let c = s.cautious[k]; let p = if air { c } else { s.plain[k] };
-            self.fills += 1; self.wins += (p > 0.0) as u64; self.late += s.late as u64; self.air += air as u64; self.sol += SIZES[k]; self.plain += p; self.cautious += c; let e = self.coins.entry(o.m8).or_default(); e.0 += p; e.1 += c;
+            self.fills += 1; self.won_n += (p > 0.0) as u64; self.late += s.late as u64; self.air += air as u64; self.sol += SIZES[k]; self.plain += p; self.cautious += c; let e = self.coins.entry(o.m8).or_default(); e.0 += p; e.1 += c;
             self.busy = self.busy.max(s.exit); self.last.push_back((o.m8, s.exit)); if s.late { self.pend = sl + 1; }
             let b = Some(Buy { at, plain: p, cautious: c, exit: s.exit, late: s.late, air }); if any { got[1] = b; } else { got[0] = b; } any = true;
         }
@@ -215,9 +215,11 @@ impl Books {
         } } }
         r
     }
+    /// a hole in the stream: what is open is not known any more; the money made stays
+    pub fn forget(&mut self) { for l in &mut self.l { l.busy = 0; l.pend = 0; l.last.clear(); } }
     pub fn money_at(&self, set: usize, k: usize) -> Money {
         let l = &self.l[(set * 3 + k) * self.draws..][..self.draws]; let n = self.draws as f64; let mut m = Money { known: KNOWN[k], low: f64::MAX, high: f64::MIN, ..Default::default() };
-        for x in l { let b = x.best5(); let (p, c) = (x.plain - x.fees, x.cautious - x.fees); m.tried += x.tried as f64 / n; m.fills += x.fills as f64 / n; m.won += x.wins as f64 / x.fills.max(1) as f64 / n; m.late += x.late as f64 / n; m.air += x.air as f64 / n; m.sol += x.sol / n; m.fees += x.fees / n;
+        for x in l { let b = x.best5(); let (p, c) = (x.plain - x.fees, x.cautious - x.fees); m.tried += x.tried as f64 / n; m.fills += x.fills as f64 / n; m.won += x.won_n as f64 / x.fills.max(1) as f64 / n; m.late += x.late as f64 / n; m.air += x.air as f64 / n; m.sol += x.sol / n; m.fees += x.fees / n;
             m.plain += p / n; m.cautious += c / n; m.n5 += (p - b.0) / n; m.c5 += (c - b.1) / n; m.low = m.low.min(c); m.high = m.high.max(c); }
         m
     }

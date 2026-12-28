@@ -40,7 +40,7 @@ impl Ask {
 impl PsLive {
     /// the very end of an executed tx, while SELLER2 or SWEEP runs: what their papers ask
     pub(super) fn launch115(&self, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {
-        for a in [self.sl2.tap.as_ref().map(|_| &self.sl2.sh.launch), self.sw1.tap.as_ref().map(|_| &self.sw1.sh.launch)].into_iter().flatten() {
+        for a in [self.sl2.tap.as_ref().map(|_| &self.sl2.sh.launch), self.sw1.tap.as_ref().map(|_| &self.sw1.sh.launch), self.sl2.tap.as_ref().map(|_| &self.sl2.sh.s3.launch)].into_iter().flatten() {
             if a.due() { a.answer(|m| { let l = launch_of(m).or_else(|| self.launches.get(m).cloned()); psrearm::launch_refusal(l.as_ref(), self.allow_holder) }); }
         }
     }

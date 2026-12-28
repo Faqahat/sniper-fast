@@ -148,6 +148,8 @@ impl Table {
     #[inline]
     pub fn score(&self, p: f32, money: f32, leader: usize) -> f64 { money as f64 - self.cost - self.fee(leader) / (p as f64).max(1e-6) }
     pub fn band(&self, score: f64) -> Option<&Band> { match &self.rule { Rule::Bands(b) => b.iter().rev().find(|b| score > b.over), _ => None } }
+    /// dip114: it asks the model for other outputs than `o` does
+    pub fn rule_differs(&self, o: &Table) -> bool { let f = |t: &Table| match &t.rule { Rule::Bands(_) => vec![(0, 1)], Rule::Best { c, .. } => c.iter().map(|q| (q.p, q.money)).collect::<Vec<_>>() }; f(self) != f(o) }
     /// which outputs have to be known for every row (the chances); the others only where a chance leaves them a meaning (`needs`)
     pub fn chances(&self) -> Vec<usize> { let mut v: Vec<usize> = match &self.rule { Rule::Bands(_) => vec![0], Rule::Best { c, .. } => c.iter().map(|q| q.p).collect() }; v.sort_unstable(); v.dedup(); v }
     /// the outputs a row still needs: `v` holds the chances. `hi`: the most each output can say (`Out::hi`): a money that cannot lift its choice over a score of 0 is left out

@@ -35,6 +35,7 @@
 use super::ps100_sl1::{Ker, SIn, STx};
 pub use super::ps111_keys::*;
 use super::ps117_fcst::{AskF, Cl, FMode, Fcst, F};
+use super::ps118_sl3::{self as p3, Cl3, Notes3, G, P3};
 use super::ps55_mh1::{Kv, M3};
 use super::*;
 use arbx::feeds::clock::now_ns;
@@ -153,7 +154,8 @@ pub struct Sh2 { pub tap_drop: AtomicU64, pub closed: AtomicU64, /// from this s
     pub want: AtomicBool, /// THE LOAD: what the sender has now (the main loop writes it); the slots in which another arm had an armed window; the others' tries by slot (slot << 16 | tries)
     /// (want_y: the arm waits for a copy of SELLER's records)
     pub want_y: AtomicBool, pub cap: Mutex<Option<Cap>>, pub cap_new: AtomicBool, pub armed: Ring64, pub others: Ring64, pub picks: Mutex<Vec<(Vec<Pick2>, u64)>>, pub n_picks: std::sync::atomic::AtomicUsize, pub state: Mutex<Said2>, /// dip112: what the live gate says of the offers' launches
-    pub launch: super::ps115_launch::Ask }
+    pub launch: super::ps115_launch::Ask, /// dip114: SELLER 3's notes: the launches they ask about, their state (nothing of the sending part is reachable from it)
+    pub s3: Arc<p3::Sh3> }
 /// 64 slots of numbers the main loop leaves for the arm's thread (slot << 16 | n; 27 slots later they are still there)
 pub struct Ring64([AtomicU64; 64]);
 impl Default for Ring64 { fn default() -> Ring64 { Ring64(std::array::from_fn(|_| AtomicU64::new(0))) } }
@@ -195,7 +197,8 @@ pub struct Ker2 {
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>, t_closed: Vec<(u32, u64)>, by_slot: BTreeMap<u32, [u16; 4]>, block: u32, /// dip112: when a slot began, as the sending part counts; every tx with a sale: slot, place, when it was seen
     t_began: Vec<(u32, u64)>, sales: VecDeque<(u32, u32, u64)>, launch_open: u64, /// dip113 ("sl2_versions"): the versions side by side, notes only; how many txs a slot had
     vers: Option<Box<two::vers::Vers>>, ntx: two::vers::Ntx, vrows: Vec<two::vers::Row3>, /// dip113 ("sl2_forecast"): the buyer forecast's thread
-    pub fc: Option<Box<Fcst>>,
+    pub fc: Option<Box<Fcst>>, /// dip114 ("sl3_mode"): SELLER 3's notes, a thread of their own
+    pub s3: Option<Box<Notes3>>,
     pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, save_step: Option<Wallets>, named: Vec<Named>, done: Vec<Would2>, own: Vec<OwnPick>, /// what was asked for and not taken: a file that is back in force is said once
     not_taken: std::collections::BTreeSet<&'static str>, /// SELLER's records for the start ("seller"): asked for with `Sh2::want_y`, they come from SELLER's thread. Some(None): it has none yet
     pub y: Option<Option<(Wallets, u32)>>,
@@ -207,7 +210,7 @@ pub struct Ker2 {
 impl Ker2 {
     pub fn new(k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh2>) -> Ker2 {
         let mut s = Ker2 { s: None, m: None, t: None, at_out: Vec::new(), eff: None, d: Desk::default(), load: Default::default(), mb: 0.0, mb_at: 0, start_at: 0, real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
-            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, vers: None, ntx: Default::default(), vrows: Vec::new(), fc: None, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
+            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, vers: None, ntx: Default::default(), vrows: Vec::new(), fc: None, s3: None, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
             last_status: 0, last_save: 0, save_step: None, named: Vec::new(), done: Vec::new(), own: Vec::new(),
             not_taken: Default::default(), y: None,
             #[cfg(test)]
@@ -228,6 +231,25 @@ impl Ker2 {
         self.k = k;
         self.table_now();
         self.fc_sync();
+        self.s3_sync();
+    }
+    /// dip114: SELLER 3's thread is there while its key says "log"
+    fn s3_sync(&mut self) {
+        // (off: it writes its last numbers and ends; nobody waits)
+        if !self.k.s3.on { if let Some(mut z) = self.s3.take() { z.feed(G::Finish(crossbeam_channel::bounded(1).0)); } return; }
+        match self.s3.as_mut() { Some(f) => f.feed(G::Set(Box::new(self.k.s3.clone()))), None => { let o = self.own_wallets(); self.s3 = Some(Box::new(Notes3::start(self.k.s3.clone(), o, self.out.clone(), self.sh.s3.clone(), self.inline))); } }
+    }
+    /// dip114: V3's list of the slot for SELLER 3 (bar 0, over 6 m, without SELLER's own picks), after this arm's own work. A fault in here ends SELLER 3's notes, never the arm
+    fn s3_step(&mut self, t: u32, lead: u8, late: bool, now: u64) {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (Some(s), Some(_), Some(_)) = (self.s.as_ref(), self.t.as_ref(), self.m.as_ref()) else { return (None, 0, None) };
+            let v = self.d.offers_alt(3, &s.two, &s.core, &self.named, &[], &p3::RULES, lead, late, t + 2, Some(&self.real)); let n = v.iter().filter(|p| p.no.is_some()).count() as u32;
+            (Some(v.iter().filter(|p| p.no.is_none()).map(|p| P3 { mint: p.mint, holder: p.holder_pk, m8: sl::id8(&p.mint), g8: p.holder, sc: p.sc as f32, limit: p.limit }).collect::<Vec<_>>()), n, self.d.alt3.as_ref().and_then(p3::not_v3))
+        }));
+        match r {
+            Ok((picks, left_out, not_v3)) => if let Some(z) = self.s3.as_mut() { z.feed(G::Close(Box::new(Cl3 { t, lead, picks, left_out, not_v3 }))); },
+            Err(e) => { let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); self.rec(serde_json::json!({"ev": "sl3_file", "ok": false, "what": "list", "err": why, "slot": t}), now); self.line(format!("  SL3: SELLER 3's list DIED ({why}): its notes are off; SELLER2 goes on")); self.k.s3.on = false; self.s3 = None; self.d.alt3 = None; }
+        }
     }
     /// dip113: the forecast's thread is there while its key is not "off"
     fn fc_sync(&mut self) {
@@ -240,6 +262,7 @@ impl Ker2 {
         // dip113: CB and TB choose with bar 0 and cut at 13 m (the other numbers as in force)
         self.d.alt_t = self.t.as_ref().filter(|_| self.k.vers).map(|t| t.0.with(&two::book::Rules { bar: Some(0.0), cut: Some(two::vers::CUT), ..k }));
         self.d.alt6 = self.t.as_ref().filter(|_| self.k.vers && self.k.fc.mode != FMode::Off).map(|t| t.0.with(&two::book::Rules { bar: Some(0.0), cut: Some(two::vers::CUT_F), ..k }));
+        self.d.alt3 = self.t.as_ref().filter(|_| self.k.s3.on).map(|t| p3::list_of(&t.0));
         if self.k.vers { self.vers.get_or_insert_with(Default::default); } else { self.vers = None; }
     }
     /// notes only: a fault in here ends the versions, never the arm
@@ -371,6 +394,7 @@ impl Ker2 {
         self.d.forget(); self.real = Real::default();
         if let Some(v) = self.vers.as_mut() { v.forget(); }
         if let Some(f) = self.fc.as_mut() { f.feed(F::Hole); }
+        if let Some(f) = self.s3.as_mut() { f.feed(G::Hole); }
         self.warm_from(slot);
         self.rec(serde_json::json!({"ev": "sl2_file", "what": "hole", "ok": false, "why": why, "slot": self.seen}), now);
     }
@@ -388,13 +412,14 @@ impl Ker2 {
             self.n.creates += 1;
             self.born.insert(sl::id8(m), x.slot);
             if let Some(f) = self.fc.as_mut() { f.feed(F::New(sl::id8(m), x.slot, *mh)); }
+            if let Some(f) = self.s3.as_mut() { f.feed(G::New(sl::id8(m), x.slot, *mh)); }
             if let Some(s) = self.s.as_mut() { s.core.create(m, x.slot, u, *mh); }
         }
         if let Some(s) = self.s.as_mut() {
             for (t, r) in &x.tr { self.real.note(x.slot, &t.mint, &t.user, *r); }
             if x.tr.iter().any(|t| !t.0.buy) { self.sales.push_back((x.slot, x.idx, now)); while self.sales.front().is_some_and(|s| s.0 + 40 < x.slot) { self.sales.pop_front(); } }
             let n = &mut self.n.trades;
-            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; if self.vers.is_some() { self.ntx.seen(r.slot, r.idx); } if let Some(f) = self.fc.as_mut() { f.feed(F::Row(r)); } s.core.trade(&r); });
+            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; if self.vers.is_some() { self.ntx.seen(r.slot, r.idx); } if let Some(f) = self.fc.as_mut() { f.feed(F::Row(r)); } if let Some(f) = self.s3.as_mut() { f.feed(G::Row(r)); } s.core.trade(&r); });
         }
         self.us_tx.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
@@ -410,7 +435,7 @@ impl Ker2 {
         let young = std::cell::Cell::new(false);
         match two::coins_of(&x.keys, |m| match self.born.get(&m) { Some(b) => { young.set(young.get() || s.saturating_sub(*b) <= WARM); true } None => false }) {
             Some((_, 0)) => self.n.tries_other += 1,
-            Some((c, n)) => { self.n.tries += 1; if let Some(b) = self.s.as_mut().filter(|_| !self.ours.contains(&x.payer)) { for m in &c[..n] { b.two.try_(s, *m, x.payer); if let Some(f) = self.fc.as_mut() { f.feed(F::Try(s, *m, x.payer)); } } } }
+            Some((c, n)) => { self.n.tries += 1; if let Some(b) = self.s.as_mut().filter(|_| !self.ours.contains(&x.payer)) { for m in &c[..n] { b.two.try_(s, *m, x.payer); if let Some(f) = self.fc.as_mut() { f.feed(F::Try(s, *m, x.payer)); } if let Some(f) = self.s3.as_mut() { f.feed(G::Try(s, *m, x.payer)); } } } }
             None => self.n.tries_many += 1,
         }
         // told in time, or after its slot was judged?
@@ -427,6 +452,7 @@ impl Ker2 {
     /// the clock: every slot that is over is scored, SELLER first (`ker`: it runs; only up to the slot it has closed)
     pub fn tick(&mut self, now: u64, clock: u64, ker: Option<&Side>) {
         if self.fc.is_none() && self.k.fc.mode != FMode::Off { self.fc_sync(); }
+        if self.s3.is_none() && self.k.s3.on { self.s3_sync(); }
         let c = clock.min(u32::MAX as u64) as u32;
         if c > self.clock { self.clock = c; self.t_clock = now; }
         if self.closed != 0 {
@@ -511,9 +537,10 @@ impl Ker2 {
             let place = self.k.place;
             if v.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, v.iter().filter(|p| p.no.is_none()).map(|p| p.mint)); }
             if self.vers.is_some() { self.vers_step(t, lead, late, now, Some(&v)); }
+            if self.s3.is_some() { self.s3_step(t, lead, late, now); }
             self.d.put(v, place);
         }
-        else { if let Some(f) = self.fc.as_mut() { f.feed(F::Close(Box::new(Cl { t, lead: 3, asks: Vec::new(), push: None, again: false, at: now }))); } if self.vers.is_some() { self.vers_step(t, 3, true, now, None); } }
+        else { if let Some(f) = self.fc.as_mut() { f.feed(F::Close(Box::new(Cl { t, lead: 3, asks: Vec::new(), push: None, again: false, at: now }))); } if self.vers.is_some() { self.vers_step(t, 3, true, now, None); } if let Some(f) = self.s3.as_mut() { f.feed(G::Close(Box::new(Cl3 { t, lead: 3, picks: None, left_out: 0, not_v3: None }))); } }
         let s = self.s.as_ref().unwrap();
         if let Some(tb) = self.eff.as_ref() {
             let mut w = std::mem::take(&mut self.done); let sh = &self.sh; let (fc, over) = (self.fc.as_ref().filter(|_| self.k.fc.mode == FMode::On), self.k.fc.over); self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, |p| sh.launch.get(&p.mint, p.slot).flatten().or_else(|| fc.filter(|f| !p.own && !f.sh.get(p).flatten().is_some_and(|f| f as f64 > over)).map(|_| "no_forecast")), &mut w); self.done = w;
@@ -620,6 +647,7 @@ impl Ker2 {
         j["paper"] = z;
         if let Some(v) = &self.vers { j["versions"] = v.json(); }
         if let Some(f) = &self.fc { j["forecast"] = f.json(); }
+        if let Some(f) = &self.s3 { let z = f.json(); j["sl3"] = serde_json::json!({"notes_only": true, "ready": z["ready"], "dead": z["dead"], "queue_lost": z["queue_lost"], "picks": z["picks"]}); }
         j["log_mb"] = serde_json::json!({"a_day": self.k.log_mb, "left_out": n.no_room});
         j
     }
@@ -648,7 +676,7 @@ impl Ker2 {
         self.rec(j, now);
     }
     pub fn finish(&mut self) -> serde_json::Value {
-        let f = self.fc.as_mut().map(|f| f.finish()); let mut j = self.finish1(); if let Some(f) = f { j["forecast"] = f; } j
+        let f = self.fc.as_mut().map(|f| f.finish()); let mut j = self.finish1(); if let Some(f) = f { j["forecast"] = f; } if let Some(z) = self.s3.as_mut() { j["sl3"] = z.finish(); } j
     }
     fn finish1(&mut self) -> serde_json::Value {
         if self.k.save.is_some() { if let Some(s) = self.s.take() { let (t, i) = (self.closed, std::mem::replace(&mut self.inline, true)); let j = { self.s = Some(s); self.json() }; let s = self.s.take().unwrap(); self.save_files(s.core.w, t, s.two.w, t, now_ns()); self.inline = i; return j; } }

@@ -521,6 +521,8 @@ pub mod ps115_launch;
 pub mod ps116_more;
 #[path = "ps117_fcst.rs"]
 pub mod ps117_fcst;
+#[path = "ps118_sl3.rs"]
+pub mod ps118_sl3;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
