@@ -76,7 +76,12 @@ pub fn get(id: u64) -> Option<XW> {
 pub fn kind_of(id: u64) -> Option<&'static str> { get(id).map(|x| KINDS[x.arm as usize]) }
 pub(super) fn put(id: u64, w: XW) { let mut g = XM.write().unwrap_or_else(|e| e.into_inner()); let m = g.get_or_insert_with(FxHashMap::default); m.insert(id, w); XN.store(m.len(), Ordering::Relaxed); }
 pub(super) fn del(id: u64) { let mut g = XM.write().unwrap_or_else(|e| e.into_inner()); if let Some(m) = g.as_mut() { m.remove(&id); XN.store(m.len(), Ordering::Relaxed); } }
-fn reset() { let mut g = XM.write().unwrap_or_else(|e| e.into_inner()); *g = None; XN.store(0, Ordering::Relaxed); }
+/// (tests: every engine a test makes empties the map of all of them; a test whose sender runs over it for seconds holds it)
+#[cfg(test)]
+pub(super) static HOLD: std::sync::Mutex<Option<std::thread::ThreadId>> = std::sync::Mutex::new(None);
+#[cfg(test)]
+fn held() { while HOLD.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t != std::thread::current().id()) { std::thread::sleep(std::time::Duration::from_millis(1)); } }
+fn reset() { #[cfg(test)] held(); let mut g = XM.write().unwrap_or_else(|e| e.into_inner()); *g = None; XN.store(0, Ordering::Relaxed); }
 
 // ---------------------------------------------------------------------------------------------------------------- the common keys
 /// the keys every state arm has (prefix "bn1_" / "sr1_")

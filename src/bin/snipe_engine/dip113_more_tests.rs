@@ -73,7 +73,7 @@ fn dip113_more_counts() {
 
 /// one window of `arm`, its coin-slot for `s`; until its tries stop -> its tries
 fn go(th: &mut Th, id: u64, arm: usize, s: u64) -> Vec<serde_json::Value> { go_mid(th, id, arm, s, None) }
-/// (the map of the windows is the process': a number no test beside this one gives, they count from 1)
+/// (the map of the windows is the process': a number no test beside this one gives)
 const ID: u64 = 113_000_000;
 /// ... `mid`: this window comes up 100 ms after the first tries
 fn go_mid(th: &mut Th, id: u64, arm: usize, s: u64, mid: Option<SWin>) -> Vec<serde_json::Value> {
@@ -93,6 +93,9 @@ async fn dip113_more_through_the_real_sender() {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let _g = (crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()), ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner()));
     opened_here();
+    // nobody else empties the map of the windows while the sender runs over it (a window without its entry counts as T2's: the arm would give way to itself)
+    struct Held; impl Drop for Held { fn drop(&mut self) { *x90::HOLD.lock().unwrap_or_else(|e| e.into_inner()) = None; } }
+    *x90::HOLD.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::thread::current().id()); let _h = Held;
     const Z: u64 = 9_700_000; book(Z);
     let wide = || { let mut c = cfg_of(&[]); c.path_max_per_sec = 400; c.max_per_sec = 1200; c };
     let what = |v: &[serde_json::Value]| v.iter().map(|r| (r["sig"].to_string(), r["path"].to_string(), r["cu_price"].to_string())).collect::<Vec<_>>();
