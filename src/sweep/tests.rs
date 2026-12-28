@@ -72,6 +72,25 @@ fn sw1_book_names_and_tells_later() {
     let mut r = vec![row(5, 50, 3.0, 5.0), row(1, 50, 3.0, 5.0), row(1, 50, 2.0, 5.0), row(2, 50, 2.0, 5.0), row(2, 50, 3.0, 5.0)];
     let v = b.name(&m, &mut r, Set { v: -300.0, ..set() }, false); assert_eq!(v.iter().map(|x| (x.r.m, x.v)).collect::<Vec<_>>(), [(1, 7.75), (2, 7.75), (5, -4.25)]);
 }
+/// the refused launches keep one position among themselves: coin 2 in 106 stands inside the one coin 1's refused buy of 105 would have held, and is counted only when coin 1 is not
+#[test]
+fn sw1_book_refused_launches_overlap_once() {
+    let m = m(); let mut t = young(); t.tx(100, 6, 2, 2, 5.0); t.tx(101, 10, 2, 7, 6.0); t.tx(105, 300, 1, 7, -5.9); t.tx(106, 300, 2, 7, -5.9); t.tx(107, 200, 1, 4, 3.0); t.tx(108, 200, 2, 4, 3.0); t.tx(118, 1, 1, 4, 0.1); t.tx(120, 1, 2, 4, 0.1);
+    let go = |first: bool| {
+        let mut c = Core::new(Recs::default(), m.sub.clone(), &[]); let (mut b, mut w, mut all, mut o) = (Book::default(), Vec::new(), Vec::new(), Vec::new());
+        for s in 99..145 {
+            for r in t.rows.iter().filter(|r| r.slot == s) { c.trade(r); }
+            c.seen(s, 999); c.close(s, &mut o);
+            // coin 1 is named for 105, coin 2 for 106
+            let k = match s { 103 => 1, 104 => 2, _ => 0 };
+            b.put(o.iter().filter(|r| k > 0 && r.holder == pk(7) && r.m == id8(&pk(k))).map(|r| super::book::Named { r: Box::new(r.clone()), h: 0.5, v: 9.0, nth: 0, of: 1, set: set(), real: None, late: false }).collect());
+            b.done(s, &c, &m, |s, _| Fact { win: s == 105 && !first, launch: Some("mayhem"), ..Fact::default() }, &mut w); all.append(&mut w);
+        }
+        (all.iter().map(|w| (w.n.r.s, w.why, w.apart)).collect::<Vec<_>>(), all[0].draw.map(|g| g.exit), b.refused.slots)
+    };
+    let (y, exit, n) = go(true); assert!(exit.is_some_and(|e| e >= 106), "{exit:?}"); assert_eq!((y, n), (vec![(105, Some("launch"), true), (106, Some("launch"), false)], 1));
+    let (y, _, n) = go(false); assert_eq!((y, n), (vec![(105, Some("window"), false), (106, Some("launch"), true)], 1));
+}
 #[test]
 fn sw1_book_what_would_have_been_tried() {
     let m = m();
