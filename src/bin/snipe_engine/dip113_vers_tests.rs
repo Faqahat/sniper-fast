@@ -46,7 +46,7 @@ fn dip113_vers_on_the_thread() {
     // THE CUT over every score: nothing is offered; under it: the same picks as without
     let (d, _) = run(r#""sl2_cut": 0.9"#, None); assert_eq!(d.n("sl2_pick"), 0); let (d, _) = run(r#""sl2_cut": 0.001"#, None); assert_eq!(d.n("sl2_pick"), a.n("sl2_pick"));
     // ONE POSITION: while a coin is held or another coin's tries are out nothing else is tried: fewer coin-slots than slots with an offer
-    let offers = a.of("sl2_pick").iter().map(|r| r["slot"].as_u64().unwrap()).collect::<std::collections::BTreeSet<_>>().len() as f64;
+    let offers = jb["versions"]["slots"].as_f64().unwrap(); assert!(offers > 20.0, "{offers}");
     for n in ["now", "CB", "TB"] { assert!(g2(&jb, n) + 2.0 < offers, "{n} {} {offers}", g2(&jb, n)); }
     // THE LIST OF CB AND TB IS ITS OWN: nothing over the arm's bar, theirs is as before; a launch only they name is asked for too
     let (e, je) = run(r#""sl2_versions": "log", "sl2_bar": 0.9"#, None); assert_eq!((e.n("sl2_pick"), g2(&je, "now")), (0, 0.0)); for n in ["CB", "TB"] { assert_eq!(je["versions"][n], jb["versions"][n]); }

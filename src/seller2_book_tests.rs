@@ -199,12 +199,15 @@ fn sl2_scores_of_a_slot() {
         let at: Vec<usize> = tb.outs.iter().map(|n| m.out(n).unwrap()).collect();
         let mut r = play(&[150, 150, 150], 112, &tb, &k, None, NO, &|_, _| f64::NAN);
         let own: Vec<OwnPick> = r.named.iter().take(1).map(|n| OwnPick { mint: n.mint, holder: n.holder, holder_pk: n.holder_pk, bag: n.bag, v: n.v, age: n.age, xd: n.xd, broken: n.broken }).collect();
-        r.d.score_all(&r.t, &r.c, &r.named, &m, &at, &tb, 1, &own);
+        // (dip113: the same holders under another rule, a list of its own; of this slot only, however often it is asked)
+        let other = tb.with(&Rules { bar: Some(0.0), cut: Some(0.013), ..k }); r.d.alt_t = Some(other.clone()); r.d.score_all(&r.t, &r.c, &r.named, &m, &at, &tb, 1, &own);
+        r.d.score_all(&r.t, &r.c, &r.named, &m, &at, &tb, 1, &own); assert_eq!(r.d.alt.len(), r.named.len());
         assert!(r.named.len() >= 9 && r.d.sc.len() == r.named.len());
         for (i, s) in r.d.sc.iter().enumerate() {
             let (mut x, mut b) = ([0f32; NF2], [0u8; NF2]); r.t.row(&r.c, &r.named[i], &r.c.keep_x.as_ref().unwrap()[i], &mut x); m.bins(&x, &mut b);
             let mut v = [f32::NAN; OUTS]; for (o, a) in at.iter().enumerate() { v[o] = m.outs[*a].eval(&b); }
             let a = tb.answer(&v, 1); assert_eq!((s.p, s.money, s.score, s.buy), (a.p, a.money, a.score, a.at)); assert!(a.at.is_some());
+            let (s, a) = (&r.d.alt[i], other.answer(&v, 1)); assert_eq!((s.at, s.p, s.money, s.score, s.buy), (i as u32, a.p, a.money, a.score, a.at));
             if i == 0 { assert_eq!(s.big, tb.big(&v)); }
         }
         let v = r.d.offers(&r.t, &r.c, &r.named, &own, &tb, &k, 1, false, 114, None);
