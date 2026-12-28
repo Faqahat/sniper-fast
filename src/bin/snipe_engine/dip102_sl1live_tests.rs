@@ -1101,3 +1101,7 @@ fn dip102_dump_svm() {
 /// dip108: the tries that are good for a slot longer, the loss cap's upper limit, the launch run's record
 #[path = "dip108_sl1_tests.rs"]
 mod dip108_sl1_tests;
+
+/// bestland, part 1: a plan that changes under the tries
+#[path = "bestland_sl1_tests.rs"]
+mod bestland_sl1_tests;

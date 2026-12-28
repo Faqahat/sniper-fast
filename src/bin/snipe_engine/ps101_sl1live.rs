@@ -227,6 +227,8 @@ fn send_try(sh: &Shared, sc: &mut SCfg, global: &mut send::TokenBucket, out: &cr
     let off = sh.f47.lanes_off.load(Ordering::Acquire);
     // the send plan's lanes for the arm "sl1", else the run's route
     let (mut plan, lanes) = match plan { Some((a, b)) => (Some(a), Some(b)), None => (None, None) };
+    // bestland: a plan that came after this coin-slot's first try is asked for its own answer (never the old file's places in it)
+    if let Some(p) = plan.as_mut() { p.renew(sh, w, s.slot, t0); }
     let r94 = plan.as_ref().zip(lanes.as_ref()).and_then(|(p, l)| p.lanes_of(w.id, s.slot).filter(|i| ps94_sp1::usable(l, *i, off)));
     let (rs, bits) = match (r94, lanes) {
         (Some(i), Some(l)) => { let x = &mut l[i]; (&mut x.0, &x.1[..]) }

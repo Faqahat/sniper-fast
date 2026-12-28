@@ -514,6 +514,64 @@ fn wide() -> Cfg { let mut c = t94::cfg_of(&[]); c.path_max_per_sec = 400; c.max
 const PLAN: &str = r#"{"name": "s2", "arms": {"sl2": {"when": "all", "bam": {"tries": 20, "prices": [{"cu_price": 60000, "n": 20}], "lanes": ["flashblock-ps", "speedlanding-ps"]}},
     "sl1": {"when": "all", "bam": {"tries": 12, "prices": [{"cu_price": 70000, "n": 12}]}, "harmonic": {"tries": 10, "prices": [{"cu_price": 80000, "n": 10}]}}}}"#;
 
+/// THE CRASH OF A CHANGED PLAN FILE (bestland, 27 Dec; dip109, dip110 and dip111 before this test): the kept place of a coin-slot's cell is asked in the NEW file. With fewer arms
+/// the sender thread ended there, every arm's tries with it; with as many in another order the tries went out at another arm's price. SELLER2's tries and SELLER's beside them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip111_a_plan_changes_under_the_tries() {
+    let _g = locks();
+    const Z: u64 = 1_250_000;
+    t94::book(Z);
+    let mut t = t94::Th::new(wide(), [None; 3]).await;
+    let sh = t.sh(); let k2 = &sh.f47.sw2;
+    k2.max_tries.store(20, Ordering::Relaxed); k2.cell.store(0, Ordering::Relaxed);
+    let c = |p: u64, l: &str| format!(r#"{{"when": "all", "bam": {{"tries": 12, "prices": [{{"cu_price": {p}, "n": 12}}], "lanes": ["{l}"]}}}}"#);
+    let mk = |n: &str, v: &[(&str, u64, &str)]| t94::plan(&format!(r#"{{"name": "{n}", "arms": {{{}}}}}"#, v.iter().map(|(a, p, l)| format!(r#""{a}": {}"#, c(*p, l))).collect::<Vec<_>>().join(", ")));
+    // (the arms stand in the file's order of names: ra, rec1, sl1, sl2, sr1, t2)
+    let (f, sp, as_) = ("flashblock-ps", "speedlanding-ps", "astralane-ps");
+    let six = mk("six", &[("t2", 11_000, f), ("ra", 12_000, f), ("sr1", 13_000, f), ("rec1", 14_000, f), ("sl1", 60_000, f), ("sl2", 65_000, f)]);
+    let own = mk("own", &[("sl2", 70_000, sp)]);
+    let shared = mk("shared", &[("sl1", 75_000, sp)]);
+    let other = mk("other", &[("bn1", 21_000, as_), ("ra", 22_000, as_), ("sl1", 76_000, as_), ("sl2", 80_000, sp), ("t2", 23_000, as_)]);
+    let none = mk("none", &[("ra", 22_000, as_), ("t2", 23_000, as_)]);
+    let at = |p: &arbx::sendplan::Plan, n: &str| p.arms.iter().position(|a| a.0 == n);
+    assert_eq!((at(&six, "sl2"), at(&own, "sl2"), at(&shared, "sl1"), at(&other, "sl2"), at(&none, "sl2")), (Some(3), Some(0), Some(0), Some(3), None));
+    let ab = ps94_sp1::Ab::Off; let st = |p: &arbx::sendplan::Plan, live: bool| Some(t94::state(live, ab, p, None));
+    // (what comes; SELLER2's price and lane after it; SELLER's price after it; their group)
+    let cases: Vec<(&str, Option<ps94_sp1::State>, u64, &str, u64, &str)> = vec![
+        ("one arm, ours", st(&own, true), 70_000, sp, 50_000, "plan"), ("one arm, SELLER's: ours too", st(&shared, true), 75_000, sp, 75_000, "plan"), ("another order", st(&other, true), 80_000, sp, 76_000, "plan"),
+        ("neither in it", st(&none, true), 50_000, "", 50_000, "out"), ("back to log", st(&six, false), 50_000, "", 50_000, "today"), ("no plan any more", None, 50_000, "", 50_000, "-")];
+    let grp = |r: &serde_json::Value| r["sp1"]["grp"].as_str().unwrap_or("-").to_string();
+    let mut id = 12_500_000u64;
+    for (i, (what, new, price, lane, price1, g)) in cases.into_iter().enumerate() {
+        t94::put(&sh, st(&six, true));
+        id += 10; let slot = t94::at(Z, 0, 10 + 3 * i as u64);
+        let (w1, x1) = win_of(&mut t, id + 1, slot, ID1); assert!(x1.shots.put(shot(slot + 1, 5, 24, 8)));
+        let (w, x) = win_of(&mut t, id, slot, ID2); assert!(x.shots.put(shot(slot + 1, 15, 24, 8)));
+        sh.slot.store(slot, Ordering::Relaxed); t.push(w1); t.push(w);
+        while t.tries(id).len() < 4 { t.run(1); }
+        t94::put(&sh, new);
+        let (n, n1) = (t.tries(id).len(), t.tries(id + 1).len());
+        t.run(330); x.shots.close(); x1.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id); x90::del(id + 1);
+        let (v, v1) = (t.tries(id), t.tries(id + 1));
+        assert_eq!((v.len(), v1.len()), (12, 12), "{what}: every try of both coin-slots goes out: {:?} {:?}", sh.f47.sl2.skips.lock().unwrap(), sh.f47.sl1.skips.lock().unwrap());
+        assert_eq!((t94::prices(&v[..n]), t94::prices(&v1[..n1])), (vec![65_000; n], vec![60_000; n1]), "{what}: before");
+        // (one try may have been signed while the new plan was put)
+        assert!(n <= 6 && v[n + 1..].iter().all(|r| r["cu_price"] == price && grp(r) == g && (lane.is_empty() || r["path"] == lane)), "{what}: SELLER2 after: {:?}", t94::prices(&v[n + 1..]));
+        assert!(v1[n1 + 1..].iter().all(|r| r["cu_price"] == price1), "{what}: SELLER after: {:?}", t94::prices(&v1[n1 + 1..]));
+    }
+    // a new file every few ms, all along the tries: none lost, each at a price of one of the files, each file's own
+    id += 10; let slot = t94::at(Z, 0, 40);
+    let (w, x) = win_of(&mut t, id, slot, ID2); t94::put(&sh, st(&six, true)); assert!(x.shots.put(shot(slot + 1, 5, 12, 8))); sh.slot.store(slot, Ordering::Relaxed); t.push(w);
+    for i in 0..60 { t94::put(&sh, st([&own, &six, &shared, &other, &none][i % 5], true)); t.run(4); }
+    x.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id);
+    let v = t.tries(id); assert_eq!(v.len(), 12);
+    for r in &v { let n = r["sp1"]["plan"].as_str().unwrap_or("-").split('@').next().unwrap(); let (p, l) = match n { "own" => (70_000, sp), "six" => (65_000, f), "shared" => (75_000, sp), "other" => (80_000, sp), _ => (50_000, "") }; assert!(r["cu_price"] == p && (l.is_empty() || r["path"] == l), "{n}: {r}"); }
+    // the windows of the other arms go on: the sender lives
+    t94::put(&sh, None); let v = t.alone(id + 5, 0, t94::at(Z, 0, 60), true, 3); assert_eq!(v.len(), 3);
+    t.end(); lat::test_book(0, None);
+}
+
 /// the plan's cells, the top on tries, GIVE WAY, the blocklist's switch; the T2 and RA windows beside it send the same
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(clippy::await_holding_lock)]

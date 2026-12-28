@@ -356,6 +356,13 @@ impl Snd94 {
         let mt = sh.f47.sp1.max_tries.load(Ordering::Relaxed).clamp(1, sp::MAX_TRIES_HARD);
         self.st.as_ref()?.plans[d.p as usize].as_ref()?.0.arms[d.pa as usize].1.cells[d.cell as usize].as_ref()?.tries.map(|n| n.min(mt))
     }
+    /// bestland (27 Dec): A DECISION IS GOOD FOR ONE SLOT AND ONE PLAN. SELLER and SELLER2 ask for it once, before a coin-slot's first try; a plan file that comes while
+    /// that slot's tries are still going out has other arms and cells: the kept place in the OLD file named another arm's prices in the new one, or no arm
+    /// at all (the sender thread ended there). Asked again for the tries that are left, by the plan in force now (their number and times stay the slot's)
+    #[inline]
+    pub fn renew(&mut self, sh: &Shared, w: &SWin, slot: u64, now: u64) {
+        if self.w.get(&w.id).is_some_and(|e| e.slot == slot && e.ver != self.ver) { self.decide(sh, w, slot, now); }
+    }
     /// dip105: the GBX fee (lamports) the plan gives the `i`-th GBX try of this try's slot (None: the plan does not send this slot, or its
     /// cell names no "gbx_fee": the key "gbx_fee" decides)
     pub fn gbx_fee(&self, tp: &Tp, i: u32) -> Option<u64> {
@@ -369,14 +376,14 @@ impl Snd94 {
     /// the plan's lane list for this try (None: today's route)
     #[inline]
     pub fn lanes_of(&self, w: u64, slot: u64) -> Option<usize> {
-        let d = self.w.get(&w).filter(|e| e.slot == slot)?.dec.filter(|d| d.on)?;
+        let d = self.w.get(&w).filter(|e| e.slot == slot && e.ver == self.ver)?.dec.filter(|d| d.on)?;
         self.lix[d.p as usize].get(d.pa as usize)?[d.cell as usize]
     }
     /// THE TRY'S PRICE (after every price rule of today: `price0`), counted as the slot's next. None: not a window of this part
     #[inline]
     pub fn sign(&mut self, w: &SWin, slot: u64, now: u64, price0: u64, cu_limit: u32) -> Option<Tp> {
         let st = self.st.as_ref()?;
-        let e = self.w.get_mut(&w.id).filter(|e| e.slot == slot)?;
+        let e = self.w.get_mut(&w.id).filter(|e| e.slot == slot && e.ver == self.ver)?;
         let d = e.dec?;
         let (plan, tag) = st.plans[d.p as usize].as_ref()?;
         let i = e.cnt;
