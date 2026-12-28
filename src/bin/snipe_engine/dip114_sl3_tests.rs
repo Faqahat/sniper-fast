@@ -79,8 +79,26 @@ fn dip114_sl3_fails_closed() {
     z.msg(close(1_000_001, vec![p(1, 2, 0.02), p(9, 2, 0.02), p(1, 9, 0.02), p(1, 2, f32::NAN), p(1, 2, 0.006)])); assert_eq!((z.n.picks, z.n.unknown, z.n.asked), (1, 2, 3));
     // a full queue: a hole: the coin is gone, what waited is lost, the book's position with it
     z.sh.lost.store(1, Ordering::Relaxed); z.msg(close(1_000_002, vec![p(1, 2, 0.02)])); assert_eq!((z.n.picks, z.n.unknown, z.n.lost, z.n.holes), (1, 3, 1, 1)); z.msg(G::Hole); assert_eq!(z.n.holes, 2);
-    z.msg(G::Row(row(1_000_004, 1, 30e9, 35e9))); z.msg(close(1_001_600, vec![p(1, 2, 0.02)])); assert_eq!(z.n.picks, 2); z.msg(close(1_001_700, vec![p(1, 2, 0.02)])); z.msg(close(1_001_701, vec![p(1, 2, 0.02)])); assert_eq!((z.n.picks, z.n.no_answer), (2, 2)); assert!(!z.sh.ready.load(Ordering::Relaxed)); drop(z);
+    z.msg(G::Row(row(1_000_004, 1, 30e9, 35e9))); z.msg(close(1_001_600, vec![p(1, 2, 0.02)])); assert_eq!((z.n.picks, z.n.not_priced, z.wait.len()), (2, 0, 1), "what the hole took is not priced later"); z.msg(close(1_001_700, vec![p(1, 2, 0.02)])); z.msg(close(1_001_701, vec![p(1, 2, 0.02)])); assert_eq!((z.n.picks, z.n.no_answer), (2, 2)); assert!(!z.sh.ready.load(Ordering::Relaxed)); drop(z);
     assert_eq!(rx.try_iter().filter_map(|o| if let Out::Rec(r) = o { Some(r) } else { None }).filter(|r| r["what"] == "model in force").count(), 1);
+}
+/// the failed tries of others reach its forecast (they are inputs of it); a hole in what SELLER2's thread saw is one here too
+#[test]
+fn dip114_sl3_tries_and_holes_reach_it() {
+    let f = files("sl3t"); let c = ctl_parse(format!("{{\"sl2\": \"log\", {}}}", keys(&f, 1.0, 3.0, 999_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); let id = |b: u8| arbx::seller::id8(&w(b));
+    let ask = |tries: bool| { let mut z = Ker3::new(c.k.s3.clone(), vec![], crossbeam_channel::unbounded().0, Default::default()); let row = |s: u32, i: u32, u: u8, a: f64, b: f64| G::Row(Row { slot: s, idx: i, mint: w(1), user: w(u), fee: 0, vsol: b as u64, vtok: (arbx::seller::KC / b) as u64, pre: a, std: true }); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None }));
+        z.msg(row(1_000_001, 1, 2, 30e9, 35e9)); z.msg(close(1_000_001)); if tries { for k in 0..5 { z.msg(G::Try(1_000_002, id(1), id(30 + k))); } } z.msg(row(1_000_002, 9, 3, 35e9, 36e9)); z.msg(close(1_000_002)); let mut x = [0f32; NX]; assert!(z.core.as_mut().unwrap().ask(id(1), id(2), &mut x)); x };
+    let (a, b) = (ask(false), ask(true)); assert_ne!(a, b, "five wallets tried");
+    let mut c = t2::K::new(&t2::keys_of(&f, "m12.sl2m", "v3.json", &keys(&f, 1.0, 3.0, 999_000))); let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_040)]; c.play(&mut coins, 1_000_000, 1_000_039); assert!(c.n("sl3_pick") > 0 && run(&f, &keys(&f, 1.0, 3.0, 999_000), None, 1_000_050).1["sl3"]["holes"] == 0);
+    c.k.sh.tap_drop.store(3, Ordering::Relaxed); c.play(&mut coins, 1_000_040, 1_000_042); assert_eq!(c.k.finish()["sl3"]["holes"], 1);
+}
+/// V3's list is made with bar 0 even where the table's own bar would have taken another limit: that is the study's
+#[test]
+fn dip114_sl3_the_limit_is_chosen_with_bar_0() {
+    let f = files("sl3b"); let n: Vec<String> = [5, 8, 10, 15].iter().map(|l| format!("chance_limit{l}")).chain([5, 8, 10, 15].iter().flat_map(|l| ["0.49", "1"].map(|z| format!("cautious_limit{l}_size{z}")))).collect();
+    // 5 %: a chance of 0.2 for 20 m; 15 %: 0.9 for 9.5 m. With bar 0 the second is worth more, with the table's 6 m the first
+    let v: Vec<(&str, bool, f32, f32)> = n.iter().enumerate().map(|(i, n)| (n.as_str(), i < 4, [-1.386, -9.0, -9.0, 2.197, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0][i], [-1.386, -9.0, -9.0, 2.197, 0.020, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0095, 0.0][i])).collect(); f.put("m12.sl2m", &t2::model_of("P", 20.5, &v, "age"));
+    let (c, _, _) = run(&f, &keys(&f, 1.0, 3.0, 999_000), None, 1_000_060); let p = c.of("sl3_pick"); assert!(p.len() > 5 && p.iter().all(|r| r["limit"] == 0.15), "{:?}", p.first()); assert!(c.of("sl2_pick").iter().any(|r| r["limit"] == 0.05), "{:?}", c.of("sl2_pick").first());
 }
 /// off again: its last numbers are written, SELLER2 goes on; its own save is a start file when it is the newer one
 #[test]
@@ -124,6 +142,8 @@ fn dip114_live_is_refused_by_the_engine() {
     a(&mut p, r#"{"sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "sl3_mode" && r[0]["err"].as_str().unwrap().contains("NOTES ONLY") && p.sl2.tap.is_none() && !p.sl2.k.s3.on, "{r:?}");
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.iter().any(|r| r["ok"] == false && r["key"] == "sl3_mode") && r.iter().all(|r| r["dip111"].get("sl3_mode").is_none()) && !p.sl2.k.s3.on);
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "log"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["dip111"]["sl3_mode"] == "log" && p.sl2.k.s3.on, "{r:?}"); a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && p.sl2.k.s3.on, "log stays log");
+    // what the notes ask of a launch the main loop answers, with the live gate's own word: a coin nobody saw launch is refused
+    p.sl2.sh.s3.launch.ask(1_000_010, [w(0x55)].into_iter()); p.launch115(&|_| None); assert_eq!(p.sl2.sh.s3.launch.get(&w(0x55), 1_000_010), Some(Some("no_launch_accounts")));
     // the keys taken out: off, and the engine says so by name (the kit waits for that word), in its line and in its record
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "log", "sl3_save": "/x"}"#); t2::recs(&rx); a(&mut p, r#"{"sl2": "log"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == true && r[0]["dip111"] == serde_json::json!({"sl3_mode": null, "sl3_save": null}) && r[0]["was"]["dip111"] == serde_json::json!({"sl3_mode": "log", "sl3_save": "/x"}) && !p.sl2.k.s3.on, "{r:?}");
     assert!(!p.sl2.lv.run && p.sl2.sh.n_picks.load(Ordering::Relaxed) == 0);

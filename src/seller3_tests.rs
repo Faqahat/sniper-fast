@@ -4,8 +4,8 @@ const SOL: f64 = 1e9;
 pub fn file(slot: u32, line: serde_json::Value, v: [f64; 12], edit: impl Fn(&mut serde_json::Value)) -> Vec<u8> {
     let st1 = st1_file(slot); let mut h = serde_json::json!({"name": "t3", "inputs": NAMES.iter().chain(&MORE3).collect::<Vec<_>>(), "targets": TARGETS, "forests": vec![serde_json::json!({"base": 0.0, "trees": 1, "nodes": 3}); 12], "line": line, "st1_bytes": st1.len(), "slot": slot, "upto": "test"});
     edit(&mut h); let h = h.to_string(); let mut b = Model3::MAGIC.to_vec(); b.extend((h.len() as u32).to_le_bytes()); b.extend(h.as_bytes());
-    // the share is input 81, over 0.9: right. SELLER's score is no number: left
-    for (i, a) in v.iter().enumerate() { let (f, cut, l, r) = if i % 2 == 0 { (NX as u16 + 3, 0.9, 1e6, *a) } else { (NX as u16 + 1, 0.0, *a, 1e6) }; b.extend(tree(f, cut, l, r)); }
+    // the share is input 81, over 0.9: right. SELLER's score is no number: left (a 0 would go right). The last one looks at the limit: V3's own, 0.08, is left, x 1.5 would be right
+    for (i, a) in v.iter().enumerate() { let (f, cut, l, r) = if i == 11 { (NX as u16 + 2, 0.1, *a, 1e6) } else if i % 2 == 0 { (NX as u16 + 3, 0.9, 1e6, *a) } else { (NX as u16 + 1, -1.0, *a, 1e6) }; b.extend(tree(f, cut, l, r)); }
     b.extend(st1); b
 }
 fn tree(f: u16, cut: f64, a: f64, b: f64) -> Vec<u8> { let mut v = 0u32.to_le_bytes().to_vec(); for (y, c, f, l, r, fl) in [(0.0, cut, f, 1u16, 2u16, 2u16), (a, 0.0, 0, 0, 0, 1), (b, 0.0, 0, 0, 0, 1)] { v.extend(f64::to_le_bytes(y)); v.extend(f64::to_le_bytes(c)); for x in [f, l, r, fl] { v.extend(x.to_le_bytes()); } } v }
@@ -19,6 +19,7 @@ pub fn flat(b49: f64, b98: f64) -> serde_json::Value { let l = |x: f64| { let mu
 fn sl3_the_choice() {
     // 0.49 x f49, 0.98 x f98, % of a SOL; over 1
     assert_eq!((choose(2.0, 1.0), choose(2.1, 1.0), choose(2.1, 1.05), choose(2.1, 1.06), choose(0.0, 1.03), choose(-5.0, 1.0), choose(-5.0, -5.0)), (None, Some(0), Some(0), Some(1), Some(1), None, None));
+    let one = (0..64).map(|k| f32::from_bits((1.0f32 / 0.49).to_bits() - 32 + k)).find(|f| 0.49 * f == 1.0).unwrap(); assert_eq!((choose(one, 0.0), choose(one + 1e-5, 0.0)), (None, Some(0)), "1 itself is not over 1");
     assert_eq!((choose(f32::NAN, 1.0), choose(f32::NAN, f32::NAN)), (None, None), "no number, no buy");
 }
 #[test]
@@ -59,6 +60,8 @@ fn sl3_price_in_s_and_in_the_next_slot() {
     // only late tries: he is seen in s+1, before the buyer, and it ends 3 slots behind ITS slot at the earliest
     let q = p(&a, 0.08, &one(&[0.2], &[0.1])); let l = *q.at(0, 0).unwrap(); assert!(l.late && l.exit == 114 && (l.plain[0] - s.plain[0]).abs() < 1e-12, "{l:?} {s:?}"); let q = p(&a, 0.08, &one(&[0.2], &[0.7])); assert!(q.at(0, 0).unwrap().plain[0] < -0.01 || q.at(0, 0).is_none());
     let b = coin(&[(110, 300, 2, 0.0)]); assert_eq!(p(&b, 0.08, &one(&[], &[0.1])).at(0, 0).unwrap().exit, 114, "a buy in 111 without anybody: 111 + 3"); assert_eq!(p(&b, 0.08, &one(&[0.5], &[])).at(0, 0).unwrap().exit, 113); assert_eq!(p(&b, 0.08, &one(&[0.1], &[])).at(0, 0), None);
+    // a buy of S+1 is held to 111 + 3, on the normal line too: what is bought early in 114 still lifts it; a buy of S ends at 113
+    let d = coin(&[(110, 300, 2, 0.0), (114, 1, 4, 6.0)]); let (l, s) = (p(&d, 0.08, &one(&[], &[0.1])), p(&d, 0.08, &one(&[0.5], &[]))); assert!(l.at(0, 0).unwrap().plain[0] > 0.05 && s.at(0, 0).unwrap().plain[0] < 0.0, "{l:?} {s:?}");
     // THE LIMIT x 1.5: 45 -> 32.7 SOL is a fall of 47.1 %; a limit of 31.4 % asks for just that
     let fall = 1.0 - (a[2].va / a[1].va).powi(2); assert!((0.47..0.472).contains(&fall), "{fall}"); assert!(p(&a, fall / 1.5 - 1e-6, &one(&[0.4], &[])).opens() && !p(&a, fall / 1.5 + 1e-6, &one(&[0.4], &[])).opens());
     // THE SHARE: a sale of less than 1 % of his bag is none, even when the price is low enough
@@ -69,6 +72,8 @@ fn sl3_price_in_s_and_in_the_next_slot() {
     assert!(!price3(&a, 77, 110, 0.08, 0, n, &one(&[0.4], &[])).opens() && !price3(&a, 2, 100, 0.08, 0, n, &one(&[0.4], &[])).opens()); let g = coin(&[(110, 300, 2, 0.0), (111, 5, 4, 85.0)]); assert_eq!(p(&g, 0.08, &one(&[0.4], &[])).at(0, 0).unwrap().plain, [-0.49 - COST, -0.98 - COST]);
     // THE LATEST END OF FOUR SIZES: with 1.96 SOL in it a coin reaches 100 SOL that it does not reach with less: that ends it sooner for that size, the later end counts
     let h = coin(&[(105, 5, 4, 53.5), (110, 300, 2, 0.0), (111, 5, 4, 14.0), (112, 5, 4, 0.5), (113, 5, 4, 0.5), (114, 5, 4, 0.5)]); let s = *p(&h, 0.08, &one(&[0.4], &[])).at(0, 0).unwrap(); assert!(s.exit >= 113, "{s:?}");
+    let mut seen = 0; for k in 0..60 { let h = coin(&[(105, 5, 4, 53.5), (110, 300, 2, 0.0), (111, 5, 4, 43.6 + 0.04 * k as f64), (112, 5, 4, 0.5), (113, 5, 4, 0.5), (114, 5, 4, 0.5)]); let Some(s) = p(&h, 0.08, &one(&[0.4], &[])).at(0, 0).copied() else { continue };
+        let e: Vec<u32> = ENDS.iter().flat_map(|z| [false, true].map(|c| walk(&h[4..], h[3].va, 110, z * 1e9, c).1)).collect(); assert_eq!(s.exit, *e.iter().max().unwrap(), "{e:?}"); seen += (e[6] < s.exit) as u32; } assert!(seen > 0, "the largest size ends sooner somewhere");
 }
 fn offer(s: u32, m: u64, score: f32, f1: f32, size: u8, st: Option<State3>) -> Offer { Offer { s, m8: m, g8: 1, score, lead: 0, size, p: Priced3 { f1, to: [vec![st.map_or(-1, |_| 0); PATS], vec![-1; PATS]], st: st.into_iter().collect() } } }
 fn st(n: f64, c: f64, exit: u32, late: bool) -> Option<State3> { Some(State3 { plain: [n, 2.0 * n], cautious: [c, 2.0 * c], exit, late }) }
