@@ -55,9 +55,9 @@ fn add(x: &mut f32, y: f64) { *x = (*x as f64 + y) as f32; }
 
 impl Core {
     pub fn new(own: &[crate::tx::Pk], st: Start) -> Core {
-        let n = st.key.len(); let wx = st.key.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect();
+        let n = st.key.len(); let m = st.market.unwrap_or_default(); let wx = st.key.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect();
         Core { own: own.iter().map(id8).collect(), ix: FxHashMap::default(), c: Vec::new(), free: Vec::new(), born: FxHashMap::default(), wx, key: st.key, w: st.w, last: vec![0; n], buf: Vec::new(), tries: Vec::new(), falls: VecDeque::new(), t: 0, sq: 0,
-            stamp: vec![0; n], slot_of: vec![0; n], hot: Vec::new(), e: [0.0; 6], t50: 0.0, n: Cnt::default(), wmax: WMAX, every: 0, forgot: st.forgot, idle: IDLE }
+            stamp: vec![0; n], slot_of: vec![0; n], hot: Vec::new(), e: [m[0], m[1], m[2], m[3], m[4], 0.0], t50: m[5], n: Cnt::default(), wmax: WMAX, every: 0, forgot: st.forgot, idle: IDLE }
     }
     pub fn wallets(&self) -> usize { self.key.len() }
     pub fn coins(&self) -> usize { self.ix.len() }
@@ -229,15 +229,17 @@ impl Core {
     /// the records as they stand (a save while the run goes on), as a start file's bytes: one copy of them, not three
     pub fn save_now(&self) -> Vec<u8> {
         let mut o: Vec<u32> = (0..self.key.len() as u32).filter(|i| self.w[*i as usize].iter().sum::<f64>() > 0.0).collect(); o.sort_unstable_by_key(|i| self.key[*i as usize]);
-        let mut b = Start::file_head(o.len(), self.t, self.forgot); b.reserve_exact(o.len() * (8 + 8 * NW)); for i in &o { b.extend(self.key[*i as usize].to_le_bytes()); } for x in o.iter().flat_map(|i| self.w[*i as usize]) { b.extend(x.to_le_bytes()); } b
+        let mut b = Start::file_head(o.len(), self.t, self.forgot, Some([self.e[0], self.e[1], self.e[2], self.e[3], self.e[4], self.t50])); b.reserve_exact(o.len() * (8 + 8 * NW)); for i in &o { b.extend(self.key[*i as usize].to_le_bytes()); } for x in o.iter().flat_map(|i| self.w[*i as usize]) { b.extend(x.to_le_bytes()); } b
     }
-    fn copy(&self, f: f64, min: f64) -> Start { let mut v: Vec<(u64, [f64; NW])> = self.key.iter().zip(&self.w).map(|(k, w)| (*k, w.map(|x| x * f))).filter(|x| x.1.iter().sum::<f64>() > min).collect(); v.sort_unstable_by_key(|x| x.0); Start { slot: self.t, forgot: self.t, key: v.iter().map(|x| x.0).collect(), w: v.into_iter().map(|x| x.1).collect(), sha256: String::new() } }
+    fn copy(&self, f: f64, min: f64) -> Start { let mut v: Vec<(u64, [f64; NW])> = self.key.iter().zip(&self.w).map(|(k, w)| (*k, w.map(|x| x * f))).filter(|x| x.1.iter().sum::<f64>() > min).collect(); v.sort_unstable_by_key(|x| x.0); Start { slot: self.t, forgot: self.t, market: None, key: v.iter().map(|x| x.0).collect(), w: v.into_iter().map(|x| x.1).collect(), sha256: String::new() } }
 }
 
 /// THE START FILE: b"BFS1\0\0\0\0", u32 length of the JSON head {wallets, slot}, the wallets' first 8 bytes (u64), their records (11 f64 each). Little endian, by the wallet's number
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Start { pub slot: u32, /// the last slot at which a quarter was forgotten (a day's file: its own last slot)
-    pub forgot: u32, pub key: Vec<u64>, pub w: Vec<[f64; NW]>, pub sha256: String }
+    pub forgot: u32, /// the market's averages (SOL bought over 50 and 1,000 slots, what came back behind 100 and 1,000 falls, falls, failed tries): only a save of a running engine has them. A day's
+    /// file does not: the study starts each tape at 0 too, and the averages over 1,000 falls need hours
+    pub market: Option<[f64; 6]>, pub key: Vec<u64>, pub w: Vec<[f64; NW]>, pub sha256: String }
 fn sha_hex(b: &[u8]) -> String { sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 fn head<'a>(b: &'a [u8], magic: &[u8; 8], want: Option<&str>) -> Result<(serde_json::Value, &'a [u8], String), String> {
     let sha = sha_hex(b); if let Some(w) = want { if !w.eq_ignore_ascii_case(&sha) { return Err(format!("sha256 {sha}, wanted {w}")); } }
@@ -252,11 +254,12 @@ impl Start {
         if n > WMAX || b.len() != n * (8 + 8 * NW) { return Err(format!("{n} wallets, {} bytes", b.len())); }
         let key: Vec<u64> = b[..8 * n].chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect(); if key.windows(2).any(|w| w[0] >= w[1]) { return Err("its wallets are not in order".into()); }
         let w: Vec<[f64; NW]> = b[8 * n..].chunks_exact(8 * NW).map(|c| std::array::from_fn(|i| f64::from_le_bytes(c[8 * i..8 * i + 8].try_into().unwrap()))).collect(); if w.iter().flatten().any(|x| !x.is_finite()) { return Err("a record that is no number".into()); }
-        let slot = h["slot"].as_u64().ok_or("no slot")? as u32; Ok(Start { slot, forgot: h["forgot"].as_u64().map_or(slot, |x| x as u32), key, w, sha256 })
+        let market = match &h["market"] { serde_json::Value::Null => None, m => { let v: Vec<f64> = m.as_array().into_iter().flatten().filter_map(|x| x.as_f64()).collect(); Some(v.try_into().map_err(|_| "the market's averages are not six numbers")?) } };
+        let slot = h["slot"].as_u64().ok_or("no slot")? as u32; Ok(Start { slot, forgot: h["forgot"].as_u64().map_or(slot, |x| x as u32), market, key, w, sha256 })
     }
-    fn file_head(wallets: usize, slot: u32, forgot: u32) -> Vec<u8> { let h = serde_json::json!({"wallets": wallets, "slot": slot, "forgot": forgot}).to_string(); let mut b = Self::MAGIC.to_vec(); b.extend((h.len() as u32).to_le_bytes()); b.extend(h.as_bytes()); b }
+    fn file_head(wallets: usize, slot: u32, forgot: u32, market: Option<[f64; 6]>) -> Vec<u8> { let mut h = serde_json::json!({"wallets": wallets, "slot": slot, "forgot": forgot}); if let Some(m) = market { h["market"] = m.to_vec().into(); } let h = h.to_string(); let mut b = Self::MAGIC.to_vec(); b.extend((h.len() as u32).to_le_bytes()); b.extend(h.as_bytes()); b }
     pub fn to_bytes(&self) -> Vec<u8> {
-        let mut b = Self::file_head(self.key.len(), self.slot, self.forgot);
+        let mut b = Self::file_head(self.key.len(), self.slot, self.forgot, self.market);
         for k in &self.key { b.extend(k.to_le_bytes()); } for x in self.w.iter().flatten() { b.extend(x.to_le_bytes()); } b
     }
 }

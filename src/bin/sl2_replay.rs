@@ -15,7 +15,7 @@
 //        THE ENGINE'S OWN DESK over one tape (`Desk::score_all`, `offers`, `done`), a desk for each --v: its picks against the study's list (PICKS.csv: every offer), with
 //        SELLER's own picks from that list; the golden rows' twelve outputs, score, limit and size; the time a slot; the paper of both ways and the load. LEADS: u32 slot,
 //        u32 leader kind
-//   buyers RUNS.txt --run RUN --start IN.bfs1 [--model M.bfm1] --ask ASK.bin --out OUT.bin [--save END.bfs1] [--live]      dip113 stage 2: the buyer forecast's own core (src/buyers.rs) over a tape; ASK (32
+//   buyers RUNS.txt --run RUN --start IN.bfs1 [--model M.bfm1] --ask ASK.bin --out OUT.bin [--save END.bfs1] [--live] [--from SLOT] [--idle SLOTS]      dip113 stage 2: the buyer forecast's own core (src/buyers.rs) over a tape; ASK (32
 //        bytes, by slot: u32 slot, u32 leader kind, u64 coin, u64 holder, f32 score, f32 limit) is answered at the end of slot - 2; OUT: u32 known, f32 forecast %, 78 f32
 //   picks TABLE.json CANDS.bin OUT.bin          the ranking of every slot (CANDS: rows of `picks_in`)
 use arbx::seller::two::{self, model::Model2, pick, Two, Wt, Wts, NF2};
@@ -584,7 +584,9 @@ fn buyers(a: &[String]) -> anyhow::Result<()> {
     let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect();
     let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); } if let Some(x) = arg(a, "--idle") { c.idle = x.parse()?; }
     let g = tries(&gt)?; let (mut z, mut gi, mut q) = (0, g.partition_point(|x| x.0 < t.s0), 0); let (mut us, mut ua) = (Vec::<f32>::new(), Vec::<f32>::new()); let t0 = Instant::now(); let mut x = [0f32; NX]; let mut known = 0u64; let mut mb = 0usize;
-    for s in t.s0..=t.s1 {
+    // --from SLOT: an engine that starts in the middle of the tape
+    let from: u32 = arg(a, "--from").map_or(Ok(t.s0), |x| x.parse())?; z = t.rows.partition_point(|r| r.slot < from); gi = gi.max(g.partition_point(|x| x.0 < from));
+    for s in t.s0.max(from)..=t.s1 {
         let b = Instant::now();
         while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
         while gi < g.len() && g[gi].0 == s { c.tries_n(s, g[gi].2, g[gi].3, g[gi].1); gi += 1; }

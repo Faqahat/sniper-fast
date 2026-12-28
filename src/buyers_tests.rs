@@ -47,6 +47,9 @@ fn bf_start_file() {
     assert!(Start::from_bytes(&b, Some("00")).unwrap_err().contains("wanted")); assert!(Start::from_bytes(&b[..b.len() - 1], None).is_err() && Start::from_bytes(b"SL1S\0\0\0\0", None).is_err());
     // a save while the run goes on: the records as they are, nothing forgotten, wallets with an empty record left out
     t.c.wid(4_242); let n = Start::from_bytes(&t.c.save_now(), None).unwrap(); assert_eq!((n.key.len(), n.slot, n.forgot), (2, 101, 0)); let i = n.key.iter().position(|k| *k == g(2)).unwrap(); assert_eq!((n.w[i][0], n.w[i][2]), (1.0, 5.0)); assert!(n.key[0] < n.key[1]);
+    // it carries the market's averages (a day's file does not): the engine that starts from it goes on with them
+    let m = n.market.unwrap(); let is = [t.c.e[0], t.c.e[1], t.c.e[2], t.c.e[3], t.c.e[4], t.c.t50]; assert!(m[0] > 0.0 && m.iter().zip(is).all(|(a, b)| (a - b).abs() <= 1e-12 * b.abs()) && r.market.is_none()); let c2 = Core::new(&[], n); assert_eq!((c2.e, c2.t50), ([m[0], m[1], m[2], m[3], m[4], 0.0], m[5]));
+    let mut q = s.clone(); q.market = Some([f64::NAN; 6]); assert!(Start::from_bytes(&q.to_bytes(), None).unwrap_err().contains("six numbers"));
     let mut c = b.clone(); let n = c.len(); c[n - 8..].copy_from_slice(&f64::NAN.to_le_bytes()); assert!(Start::from_bytes(&c, None).unwrap_err().contains("no number"));
     let mut z = s.clone(); z.key.swap(0, 1); assert!(Start::from_bytes(&z.to_bytes(), None).unwrap_err().contains("order"));
 }
