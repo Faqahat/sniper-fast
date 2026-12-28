@@ -261,7 +261,7 @@ impl Ker {
         if self.sh.want.load(Ordering::Acquire) && !late && !v.is_empty() {
             let mut g = self.sh.picks.lock().unwrap_or_else(|e| e.into_inner());
             // (a main loop that stands still: what is older than this slot is of no use any more)
-            g.retain(|p| p.0[0].r.s + 1 > t);
+            g.retain(|p| p.0[0].r.s > t);
             g.push((v.clone(), t_slot));
             self.sh.n_picks.store(g.len(), Ordering::Release);
         }
@@ -490,7 +490,7 @@ impl PsLive {
         self.sw1.sh.fact_put(SlotFact { slot: s, armed, pos, sl1_live: self.sl1.lv.on && self.sl1.tap.is_some() });
         let mut g = self.sw1.sh.sl1.lock().unwrap_or_else(|e| e.into_inner());
         let now = self.sl1.tap.is_some().then_some(&self.sl1.sh);
-        if g.as_ref().map(Arc::as_ptr) != now.map(Arc::as_ptr) { if let Some(z) = now { z.tell.store(true, Ordering::Release); } *g = now.cloned(); }
+        if g.as_ref().map(Arc::as_ptr) != now.map(Arc::as_ptr) { if let Some(z) = g.as_ref() { z.tell.store(false, Ordering::Release); } if let Some(z) = now { z.tell.store(true, Ordering::Release); } *g = now.cloned(); }
     }
     pub(super) fn sw1_tick(&mut self) {
         self.sw1_ctl_check(false);

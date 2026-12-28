@@ -347,7 +347,8 @@ impl Ker {
         while self.t_seen.first_key_value().is_some_and(|x| *x.0 <= t) { self.t_seen.pop_first(); }
         while self.t_seen2.first_key_value().is_some_and(|x| *x.0 <= t) { self.t_seen2.pop_first(); }
         if self.clock >= t + 2 { self.n.closed_late += 1; }
-        let Some(b) = self.b.as_mut() else { return };
+        // (without its records it names nothing: that is told too, dip112)
+        let Some(b) = self.b.as_mut() else { if self.sh.tell.load(Ordering::Acquire) { self.sh.told.store(t as u64, Ordering::Release); } return };
         let t0 = Instant::now();
         b.close(t, self.clock, &mut self.arms, &mut self.done);
         if self.sh.want.load(Ordering::Acquire) { self.picks(t, now); }

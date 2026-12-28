@@ -372,9 +372,10 @@ fn dip112_whatever_seller_does() {
     let w = arm(&mut c, &mut z, &b, 1042); c.p.sl1.sh.told.store(1040, Ordering::Release); give(&mut c, &mut z, 1042, vec![pick(&b, 1043)]); assert_eq!((c.p.sw1.lv.wait.len(), c.p.wins[&w].en_slot), (1, 1043));
     names(&c, 1043, &[&a]); sl1(&mut c, "log"); assert!(!c.p.sl1.lv.on && c.p.sl1.tap.is_some());
     c.clock(&mut z, 1042, 1042); assert_eq!((c.p.armed.get(&b.mint), c.p.wins[&w].en_slot, c.p.sw1.lv.wait.len()), (Some(&w), 1044, 0), "SELLER is not live any more: its names keep nobody out ({})", skip(&c, &b.mint));
-    c.p.sh.slot.store(1043, Ordering::Relaxed); c.p.sw1_tick(); let f = c.p.sw1.sh.fact(1043, arbx::seller::id8(&b.mint)); assert!(f.sl1 && !f.sl1_live && !f.sl1_pick, "{f:?}");
+    assert!(c.p.sw1.sh.fact(1043, arbx::seller::id8(&b.mint)).sl1_live, "(it was live when slot 1042 began)");
+    names(&c, 1044, &[&a]); for s in [1043, 1044] { c.p.sh.slot.store(s, Ordering::Relaxed); c.p.sw1_tick(); } let f = c.p.sw1.sh.fact(1044, arbx::seller::id8(&b.mint)); assert!(f.sl1 && !f.sl1_live && !f.sl1_pick, "{f:?}");
     // SELLER OFF with our tries out: they go on; its list is let go
-    sl1(&mut c, "off"); assert!(c.p.armed.contains_key(&b.mint) && shots(&c, w).shots.alive(1043).is_none() && c.p.sw1.mode == M3::Live); c.p.sh.slot.store(1044, Ordering::Relaxed); c.p.sw1_tick(); assert!(c.p.sw1.sh.sl1.lock().unwrap().is_none());
+    sl1(&mut c, "off"); assert!(c.p.armed.contains_key(&b.mint) && shots(&c, w).shots.alive(1043).is_none() && c.p.sw1.mode == M3::Live); c.p.sh.slot.store(1045, Ordering::Relaxed); c.p.sw1_tick(); assert!(c.p.sw1.sh.sl1.lock().unwrap().is_none());
     // and the other way: SWEEP moves, SELLER stays as it is
     sl1_live(&mut c); for m in ["log", "live", "log", "off"] { key(&mut c, &format!(r#""sw1": "{m}""#)); assert!(c.p.sl1.mode == M3::Live && c.p.sl1.lv.on && c.p.sl1.tap.is_some(), "{m}"); }
     done("ind");
@@ -463,7 +464,7 @@ fn dip112_sale_fill_exit_and_limits() {
     key(&mut c, r#""sw1": "log""#); key(&mut c, r#""sw1": "live", "sw1_fees": "off", "sw1_loss": "off", "sw1_buys": "off""#); assert_eq!(c.p.sw1.mode, M3::Live); c.p.sw1.lv.caps.as_mut().unwrap().realized = -3_000 * M; c.p.sw1_tick(); assert_eq!(c.p.sw1.mode, M3::Live);
     // a limit reached before a restart holds behind it
     c.p.sw1.lv.caps.as_mut().unwrap().realized = -600 * M; c.p.sw1_lv_save();
-    let mut c = ctx("fill3"); c.p.sw1.lv.caps_path = Some(caps_file("fill")); key(&mut c, r#""sw1": "log""#); ready(&mut c); key(&mut c, r#""sw1": "live""#); assert!(c.p.sw1.mode == M3::Log && c.p.sw1.lv.held && err(&c).contains("sw1_loss"), "{}", err(&c));
+    let mut c = ctx("fill3"); c.p.sw1.lv.caps_path = Some(caps_file("fill")); key(&mut c, r#""sw1": "log", "sw1_fees": "off""#); ready(&mut c); key(&mut c, r#""sw1": "live", "sw1_fees": "off""#); assert!(c.p.sw1.mode == M3::Log && c.p.sw1.lv.held && err(&c).contains("sw1_loss"), "{}", err(&c));
     for t in ["fill", "fill2", "fill3"] { done(t); }
 }
 
@@ -623,4 +624,124 @@ fn dip112_the_run_stops_it() {
     let o = std::process::Command::new(std::env::current_exe().unwrap()).args(["--ignored", "--nocapture", "--test-threads", "1", "dip112_run_stops_inner"]).output().unwrap();
     let t = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(o.status.success() && t.contains("dip112 inner: all of it ran") && t.contains("1 passed"), "{}", &t[t.len().saturating_sub(4000)..]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------- the sender thread (dry)
+const IDW: u8 = SW1 as u8 + 2;
+const ID1: u8 = SL1 as u8 + 2;
+fn locks() -> (std::sync::MutexGuard<'static, ()>, std::sync::MutexGuard<'static, ()>) { (crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()), acct_lock()) }
+fn shot(slot: u64, ms: u64, gap: u64, n: u32) -> Shot { Shot { slot, min_out: 7_000_000_000 + slot, acct: HA, b: 25_050_000_000_001, lim: 3.1e-8, t0: arbx::fast::mono_ns() + ms * 1_000_000, gap: gap * 1_000_000, n, sent: 0, stop: None, dl: 0 } }
+fn win_of(t: &mut t94::Th, id: u64, slot: u64, arm: u8) -> (SWin, Arc<Wn>) {
+    let mut w = t.win(id, arm, slot, true); w.spend = 490_000_000;
+    let x = Arc::new(Wn { shots: Shots::default(), g: guard(ps84_guardcfg::program(), None), out: AtomicU64::new(0) });
+    if arm == IDW { t.p.sh.f47.sw1.put(id, x.clone()); } else { t.p.sh.f47.sl1.put(id, x.clone()); }
+    (w, x)
+}
+fn wide() -> Cfg { let mut c = t94::cfg_of(&[]); c.path_max_per_sec = 400; c.max_per_sec = 1200; c }
+const PLAN: &str = r#"{"name": "w2", "arms": {"sw1": {"when": "all", "bam": {"tries": 20, "prices": [{"cu_price": 60000, "n": 20}], "lanes": ["flashblock-ps", "speedlanding-ps"]}},
+    "sl1": {"when": "all", "bam": {"tries": 12, "prices": [{"cu_price": 70000, "n": 12}]}, "harmonic": {"tries": 10, "prices": [{"cu_price": 80000, "n": 10}]}}}}"#;
+
+/// the plan's cells ("sw1", else SELLER's), THE KEY FOR FEWER TRIES A COIN-SLOT, GIVE WAY, the blocklist's switch; good for S + 1; a window without its part sends nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip112_sender_plan_tries_give_way_and_blocklist() {
+    let _g = locks();
+    const Z: u64 = 1_300_000;
+    t94::book(Z);
+    let mut t = t94::Th::new(wide(), [None; 3]).await;
+    let sh = t.sh(); let k = &sh.f47.sww.k;
+    k.max_tries.store(20, Ordering::Relaxed); k.give_way.store(GW_TRUE, Ordering::Relaxed);
+    let p = t94::plan(PLAN); t94::put(&sh, Some(t94::state(true, ps94_sp1::Ab::Off, &p, None)));
+    let mut id = 13_000_000u64;
+    let mut go = |t: &mut t94::Th, c: usize, beside: Option<u8>| -> (Vec<serde_json::Value>, usize) {
+        id += 10; let slot = t94::at(Z, c, 10 + (id / 10) % 80);
+        if let Some(a) = beside { let w = t.win(id + 5, a, slot, true); t.push(w); }
+        let (w, x) = win_of(t, id, slot, IDW); assert!(x.shots.put(Shot { dl: 1, ..shot(slot + 1, 5, 12, 8) })); sh.slot.store(slot, Ordering::Relaxed); t.push(w); t.run(150);
+        x.shots.close(); let v = t.tries(id); let o = t.tries(id + 5).len(); sh.wins.lock().unwrap().retain(|q| q.id != id && q.id != id + 5); t.run(3); x90::del(id); (v, o)
+    };
+    let pr = |v: &[serde_json::Value]| { let mut p = t94::prices(v); p.dedup(); (v.len(), p) };
+    let (v, _) = go(&mut t, 0, None); assert_eq!(pr(&v), (20, vec![60_000]), "the cell sw1: {:?}", sh.f47.sw1.skips.lock().unwrap());
+    assert!(v.iter().all(|r| r["kind"] == "sw1" && r["sw1"]["of"].as_u64() == Some(20) && r.get("sl1").is_none() && r.get("sl2").is_none() && r["deadline"].as_u64() == r["sw1"]["for"].as_u64().map(|s| s + 1) && r["path"] != "astralane-ps"), "{}", v[0]);
+    assert_eq!(pr(&go(&mut t, 1, None).0), (10, vec![80_000]), "no cell sw1 for this leader: sl1's");
+    let (v, _) = go(&mut t, 2, None); assert_eq!((v.len(), v[0].get("sp1").and_then(|x| x.get("cell")).is_some()), (8, false), "neither: today's number");
+    k.cell.store(1, Ordering::Relaxed); assert_eq!(pr(&go(&mut t, 0, None).0), (12, vec![70_000]), "\"sw1_plan_cell\": \"sl1\"");
+    k.cell.store(2, Ordering::Relaxed); assert_eq!(go(&mut t, 0, None).0.len(), 8, "\"off\": today's"); k.cell.store(0, Ordering::Relaxed);
+    for n in [17u32, 5, 1] { k.max_tries.store(n, Ordering::Relaxed); assert_eq!(go(&mut t, 0, None).0.len(), n as usize, "never more than sw1_tries, whatever the plan says"); } k.max_tries.store(20, Ordering::Relaxed);
+    // GIVE WAY: T2, RA, BOTH armed beside it: 8 tries; with a number at most so many of any slot; 0: the slot is theirs; off: all
+    for (i, a) in [0u8, 1, 3].into_iter().enumerate() { assert_eq!(go(&mut t, 0, Some(a)).0.len(), 8, "arm {a}"); assert_eq!(k.gave_way.load(Ordering::Relaxed), i as u64 + 1); }
+    k.give_way.store(3, Ordering::Relaxed); assert_eq!((go(&mut t, 0, Some(0)).0.len(), go(&mut t, 2, None).0.len()), (3, 8)); k.give_way.store(0, Ordering::Relaxed); assert_eq!(go(&mut t, 0, Some(0)).0.len(), 0);
+    k.give_way.store(GW_FALSE, Ordering::Relaxed); assert_eq!(go(&mut t, 0, Some(0)).0.len(), 20); k.give_way.store(GW_TRUE, Ordering::Relaxed);
+    // THE BLOCKLIST: a mark on the window withholds every try ("live"), or is counted ("log")
+    sh.bl_send_live.store(true, Ordering::Relaxed);
+    for (log, n) in [(false, 0usize), (true, 20)] {
+        k.bl_log.store(log, Ordering::Relaxed); k.bl_would.store(0, Ordering::Relaxed); sh.f47.sw1.skips.lock().unwrap().clear();
+        id += 10; let slot = t94::at(Z, 0, 97 + log as u64); let (mut w, x) = win_of(&mut t, id, slot, IDW); w.blk = Some((G, 4.0)); assert!(x.shots.put(shot(slot + 1, 1, 8, 8))); sh.slot.store(slot, Ordering::Relaxed); t.push(w); t.run(110);
+        assert_eq!((t.tries(id).len(), k.bl_would.load(Ordering::Relaxed), sh.f47.sw1.skips.lock().unwrap().get("blocklist_withheld").copied().unwrap_or(0)), (n, n as u64, 20 - n as u64)); x.shots.close(); sh.wins.lock().unwrap().clear(); t.run(3); x90::del(id);
+    }
+    sh.bl_send_live.store(false, Ordering::Relaxed); k.bl_log.store(false, Ordering::Relaxed);
+    id += 10; let bare = id; let q = t.win(bare, IDW, t94::at(Z, 0, 99), true); t.push(q); t.run(60); assert!(t.tries(bare).is_empty() && sh.f47.sw1.skips.lock().unwrap().get("sw1_no_part").is_some_and(|n| *n > 0), "{:?}", sh.f47.sw1.skips.lock().unwrap()); sh.wins.lock().unwrap().clear(); x90::del(bare);
+    assert_eq!((sh.f47.sl1.dry.load(Ordering::Relaxed), sh.f47.sl2.dry.load(Ordering::Relaxed)), (0, 0), "nobody else's counts");
+    t94::put(&sh, None); t.end(); lat::test_book(0, None);
+}
+/// SELLER'S TRIES COME FIRST in a pass where both are due, and T2's, RA's and SELLER's windows send the same tries with and without SWEEP beside them
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip112_sender_the_others_are_the_same() {
+    let _g = locks();
+    const Z: u64 = 1_310_000;
+    t94::book(Z);
+    let mut n = Vec::new();
+    for with in [false, true] {
+        let mut t = t94::Th::new(wide(), [None; 3]).await; let sh = t.sh(); sh.f47.sww.k.max_tries.store(48, Ordering::Relaxed); sh.f47.sww.k.give_way.store(GW_TRUE, Ordering::Relaxed);
+        let slot = t94::at(Z, 0, 10); let b = 13_100_000u64;
+        sh.slot.store(slot, Ordering::Relaxed); t.run(5);
+        for (id, arm) in [(b + 1, 0u8), (b + 2, 1)] { let w = t.win(id, arm, slot, true); t.push(w); }
+        let (w1, x1) = win_of(&mut t, b + 10, slot, ID1); assert!(x1.shots.put(shot(slot + 1, 20, 12, 8)));
+        let (w2, x2) = win_of(&mut t, b + 20, slot, IDW); if with { assert!(x2.shots.put(shot(slot + 1, 20, 4, 26))); }
+        if with { t.push(w2); } t.push(w1); sh.slot.store(slot, Ordering::Relaxed);
+        t.run(120); sh.slot.store(slot + 1, Ordering::Relaxed); t.run(60);
+        let v1 = t.tries(b + 10); let v2 = t.tries(b + 20); assert_eq!((v1.len(), v2.len()), (8, if with { 8 } else { 0 }), "{:?}", sh.f47.sw1.skips.lock().unwrap());
+        if with { for i in 0..8 { assert!(v1[i]["t"].as_u64() < v2[i]["t"].as_u64(), "try {i}: SELLER's is built first"); } }
+        n.push(([b + 1, b + 2].map(|w| t.tries(w).iter().map(|r| (r["kind"].clone(), r["cu_price"].clone(), r["tip"].clone(), r["min_out"].clone(), r["deadline"].as_u64().unwrap() - r["slot"].as_u64().unwrap(), r["n"].clone())).collect::<Vec<_>>()), v1.iter().map(|r| (r["min_out"].clone(), r["cu_price"].clone(), r["deadline"].clone(), r["sl1"]["b"].clone())).collect::<Vec<_>>()));
+        for i in [b + 10, b + 20] { x90::del(i); } t.end();
+    }
+    let (a, b) = (&n[0], &n[1]); assert_eq!(a.1, b.1, "SELLER's eight");
+    for i in 0..2 {
+        let by = |v: &[(serde_json::Value, serde_json::Value, serde_json::Value, serde_json::Value, u64, serde_json::Value)]| v.iter().map(|x| (x.5.to_string(), (x.0.clone(), x.1.clone(), x.2.clone(), x.3.clone(), x.4))).collect::<std::collections::BTreeMap<_, _>>();
+        let (x, y) = (by(&a.0[i]), by(&b.0[i])); let both = x.keys().filter(|k| y.contains_key(*k)).count();
+        assert!(both >= 2 && a.0[i].len() > 5 && a.0[i].len().abs_diff(b.0[i].len()) <= 2 && x.iter().all(|(k, v)| y.get(k).is_none_or(|z| z == v)), "{:?} and {:?}", a.0[i], b.0[i]);
+    }
+    lat::test_book(0, None);
+}
+/// the last look in the sender's own function, for its jobs: nothing leaves without the check on his balance, behind his sale, or for a slot that is over; the counts are its own
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[allow(clippy::await_holding_lock)]
+async fn dip112_the_last_look() {
+    let _g = locks();
+    const Z: u64 = 1_320_000;
+    t94::book(Z);
+    let mut t = t94::Th::new(t94::cfg_of(&[]), [None; 3]).await; let sh = t.sh();
+    std::env::set_var("ARB_TEST_DIP94_KEY", "t94-not-a-key");
+    let pc: arbx::config::SendPath = toml::from_str("name = \"flashblock-ps\"\nkind = \"flash-block\"\nurl = \"https://127.0.0.1:1/\"\ntoken_env = \"ARB_TEST_DIP94_KEY\"\ntip_lamports = 1000000\n").unwrap();
+    let (paths, _) = send::Paths::new(&[pc], send::PathsOpts::default(), arbx::rec::Rec::off(), false).await.unwrap();
+    let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default(); routes.insert("default".into(), vec![RouteP { path: paths.list[0].clone(), fast: None, bucket: send::TokenBucket::new(400.0, 100) }]);
+    let sk = SigningKey::from_bytes(&[0x63; 32]);
+    let mut sc = SCfg { cfg: t.cfg.clone(), user: sk.verifying_key().to_bytes(), key: sk, guard: GuardEnc { disc: 15, op: 5, acct: false }, routes, handle: tokio::runtime::Handle::current(), fpg: None };
+    let slot = t94::at(Z, 0, 10); let mut id = 13_200_000u64;
+    let mut go = |spoil: &dyn Fn(&Wn, &mut Shot)| {
+        id += 1; sh.slot.store(slot, Ordering::Relaxed); sh.f47.sw1.skips.lock().unwrap().clear(); let (w, x) = win_of(&mut t, id, slot, IDW); let s = shot(slot + 1, 0, 1, 8); assert!(x.shots.put(s));
+        let mut j = Job { w, x, s: Shot { sent: 1, ..s }, arm: SW1 }; spoil(&j.x, &mut j.s);
+        let ((out, orx), (atx, _arx)) = (crossbeam_channel::unbounded(), crossbeam_channel::unbounded()); let (mut q, mut global) = (vec![j], send::TokenBucket::new(400.0, 100));
+        send_pass(&sh, &mut Default::default(), &mut sc, &mut global, &out, &atx, &mut q, None, &FxHashMap::default(), &mut Vec::new(), &mut Vec::new(), &mut FxHashMap::default()); x90::del(id);
+        (orx.try_iter().filter_map(pslive::Out::rec).filter(|r| r["ev"] == "presend_attempt").count(), sh.f47.sw1.skips.lock().unwrap().iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>())
+    };
+    assert_eq!(go(&|_, _| {}), (1, vec![]));
+    assert_eq!(go(&|x, _| x.shots.close()), (0, vec![("sw1_ended", 1)]));
+    assert_eq!(go(&|x, _| assert_eq!(x.shots.sale(&HA, slot + 1), 1)), (0, vec![("sw1_sale_seen", 1)]));
+    assert_eq!(go(&|x, _| assert_eq!(x.shots.sale_next(&HA, slot), 1)), (0, vec![("sw1_sale_seen", 1)]), "he sold in the slot before");
+    assert_eq!(go(&|x, _| assert_eq!(x.shots.sale_next(&HA, slot + 1), 0)), (1, vec![]), "(a small sale in the slot itself is no reason)");
+    assert_eq!(go(&|_, s| s.b = 0), (0, vec![("sw1_no_check", 1)]), "nothing leaves without the check on his balance");
+    let s2 = sh.clone(); assert_eq!(go(&move |_, _| s2.slot.store(slot + 2, Ordering::Relaxed)), (0, vec![("sw1_slot_over", 1)]));
+    assert_eq!((sh.f47.sw1.dry.load(Ordering::Relaxed), sh.f47.sl1.dry.load(Ordering::Relaxed), sh.f47.sl2.dry.load(Ordering::Relaxed)), (2, 0, 0), "SELLER's counts are its own");
+    t.end(); lat::test_book(0, None);
 }

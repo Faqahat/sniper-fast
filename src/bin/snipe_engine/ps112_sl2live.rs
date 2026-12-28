@@ -73,9 +73,9 @@ pub struct Lv2 {
     pub on: bool, pub run: bool, /// "live" needs the word "log" first
     pub held: bool, /// the file says "live" (it may be held, refused, or warming up)
     pub asked: bool, pub said: Option<String>, pub caps: Option<Caps>, pub caps_path: Option<String>, wtx: Option<crossbeam_channel::Sender<Caps>>, werr: Arc<Mutex<Option<String>>>,
-    cur: FxHashMap<Pk, Cv>, win: Option<Wm>, last: Option<(Pk, u64)>, q: BTreeMap<u64, (Pk, Quiet)>, wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, pub unset: Vec<&'static str>, read: VecDeque<u64>,
+    cur: FxHashMap<Pk, Cv>, win: Option<Wm>, pub(super) last: Option<(Pk, u64)>, q: BTreeMap<u64, (Pk, Quiet)>, wanted: Option<Pk>, clock: u64, status_at: Option<Instant>, pub n: Cnt, pub unset: Vec<&'static str>, read: VecDeque<u64>,
     /// a coin's last slot a try of ours can still land in (apart from the engine's `quiet` with "free"); the coins we sold and when
-    out: FxHashMap<Pk, u64>, sold: VecDeque<(Pk, u64)>, peak_said: bool, asked_at: Option<Instant>,
+    out: FxHashMap<Pk, u64>, sold: VecDeque<(Pk, u64)>, peak_said: bool, pub(super) asked_at: Option<Instant>,
 }
 /// a pick that is not tried: why, a detail, the next offer may have the slot
 type No2 = (&'static str, Option<&'static str>, bool);

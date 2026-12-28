@@ -365,6 +365,14 @@ fn dip102_his_sale_stops_the_tries() {
     give(&mut c, &mut z, 1004, vec![pick(&t, 1005)]); assert_eq!(skip(&c, &t.mint), "sale_seen");
 }
 
+/// a window of SELLER's for slot 1004, live, his sale in it seen (for other files' tests)
+pub fn seller_window(tag: &str) -> (Ctx, u64, Tk) {
+    let mut c = live(tag, ""); let mut z = c.token(90, 1000, &[]); let mut t = coin(&mut c, 1, 1000, 5.0, &[]);
+    give(&mut c, &mut z, 1003, vec![pick(&t, 1004)]);
+    let w = *c.p.armed.get(&t.mint).unwrap_or_else(|| panic!("{}", skip(&c, &t.mint)));
+    let e = t.sell_tok(H, pct(5.0)); tb(&mut c, 1004, 5, e, HA, 0);
+    (c, w, t)
+}
 fn fill(c: &mut Ctx, z: &mut Tk, t: &mut Tk, s: u64) -> (u64, u64) {
     give(c, z, s - 1, vec![pick(t, s)]);
     let w = *c.p.armed.get(&t.mint).unwrap_or_else(|| panic!("{}", skip(c, &t.mint)));

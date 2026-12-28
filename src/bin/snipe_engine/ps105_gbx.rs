@@ -1263,3 +1263,6 @@ mod dip107_gbxlive_tests;
 #[cfg(test)]
 #[path = "dip109_gbx_tests.rs"]
 mod dip109_gbx_tests;
+#[cfg(test)]
+#[path = "dip112_gbx_tests.rs"]
+mod dip112_gbx_tests;

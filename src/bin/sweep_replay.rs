@@ -2,6 +2,7 @@
 //   sweep_replay rows  RUNS.txt FROM TO MODEL.sw1m OUT_PREFIX [state=X.sw1s] [ntx=true|seen] [idle]   every row of tape TO (inputs, chance, worth) -> OUT_PREFIX.rows; every sale's record -> .evs; tapes FROM .. TO are walked for the sellers' records
 //   sweep_replay state RUNS.txt FROM TO MODEL.sw1m OUT.sw1s [upto=SLOT]                               the start file: the sellers' records at the end of tape TO
 //   sweep_replay picks RUNS.txt FROM TO MODEL.sw1m OUT.tsv [state=..] [ntx=..] [h=..] [v=..] [size=..] [late=..] [quiet=..] [cap=..]   what SWEEP names on tape TO and its paper
+//   sweep_replay look X.sw1s MODEL.sw1m                                                              both files read by the engine's own readers
 // RUNS.txt: run, tape prefix, -, -, the next tape's first slot (0: none). ntx=true (default): the slots' real number of txs from the tape; seen: the highest place of a pump trade, as the engine knows it.
 use arbx::seller_tape as st;
 use arbx::sweep::book::{Book, Fact, Set};
@@ -12,6 +13,11 @@ use std::io::Write;
 
 fn main() -> anyhow::Result<()> {
     let a: Vec<String> = std::env::args().collect();
+    if a.len() == 4 && a[1] == "look" {
+        let ((r, h), m) = (rec::load(&a[2]).map_err(anyhow::Error::msg)?, Model::load(&a[3], None).map_err(anyhow::Error::msg)?);
+        println!("{} sales of {} wallets up to slot {} | model {} {} ({} trees, bars {} / {}, late {} quiet {} cap {})", h.n, r.wallets(), h.slot, m.name, &m.sha256[..12], m.trees(), m.rule.h, m.rule.v, m.rule.late, m.rule.quiet, m.rule.cap);
+        return Ok(());
+    }
     if a.len() < 7 { anyhow::bail!("see the top of src/bin/sweep_replay.rs"); }
     let (what, mut runs, from, to, out) = (a[1].as_str(), st::runs(&a[2])?, &a[3], &a[4], &a[6]);
     // (no launch list is needed: a coin is born where its first trade starts from 30 SOL)
