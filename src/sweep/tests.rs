@@ -68,6 +68,9 @@ fn sw1_book_names_and_tells_later() {
     let v = b.name(&m, &mut r, set(), false); assert!(r.is_empty());
     assert_eq!(v.iter().map(|x| (x.r.m, x.nth, x.of)).collect::<Vec<_>>(), [(1, 0, 2), (2, 1, 2)]); assert_eq!((v[0].h, v[0].v, v[0].b_max()), (0.5, 7.75, 0));
     assert_eq!((b.named, b.slots), (2, 1));
+    // (a bar under both worths: the better holder of a coin whichever row comes first, the better coin first)
+    let mut r = vec![row(5, 50, 3.0, 5.0), row(1, 50, 3.0, 5.0), row(1, 50, 2.0, 5.0), row(2, 50, 2.0, 5.0), row(2, 50, 3.0, 5.0)];
+    let v = b.name(&m, &mut r, Set { v: -300.0, ..set() }, false); assert_eq!(v.iter().map(|x| (x.r.m, x.v)).collect::<Vec<_>>(), [(1, 7.75), (2, 7.75), (5, -4.25)]);
 }
 #[test]
 fn sw1_book_what_would_have_been_tried() {
@@ -93,5 +96,5 @@ fn sw1_book_what_would_have_been_tried() {
     assert_eq!(go(&sl(true), false, &[]).0, [(105, Some("seller")), (105, Some("other coin"))]); assert_eq!(go(&sl(false), false, &[]).0[0], (105, None), "SELLER at log: the slot is free");
     assert_eq!((go(&|_, _| Fact { pos: true, ..none }, false, &[]).0[0].1, go(&|_, _| none, true, &[]).0[0].1), (Some("position"), Some("late")));
     // his sale in s-1: named for 106 too
-    let y = go(&|_, _| none, false, &[104]).0; assert!(y.contains(&(106, Some("sale seen"))) || y.contains(&(106, Some("position"))), "{y:?}");
+    let y = go(&|s, _| Fact { win: s == 105, ..none }, false, &[104]).0; assert_eq!(y, [(105, Some("window")), (105, Some("window")), (106, Some("sale seen")), (106, Some("other coin"))]);
 }

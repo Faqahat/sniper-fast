@@ -75,6 +75,17 @@ async fn dip112_gbx_copies_of_seller_and_sweep() {
     assert!(holds_check(&l, &g43, user, &shot));
     let mut v = l.clone(); v.remove(ig); assert!(!holds_check(&v, &g43, user, &shot)); let mut v = l.clone(); v.swap(ig, ib); assert!(!holds_check(&v, &g43, user, &shot));
     for x in [Shot { b: B + 1, ..shot }, Shot { acct: [7; 32], ..shot }, Shot { slot: s + 1, ..shot }, Shot { dl: 1, ..shot }, Shot { b: 0, ..shot }] { assert!(!holds_check(&l, &g43, user, &x)); }
+    // the last question is asked of the copy's own list: a list it says no to is not signed and not recorded, the same list with a yes is
+    {
+        let (o, _ox) = crossbeam_channel::unbounded(); let (x, _xx) = crossbeam_channel::unbounded(); let mut z = Snd105::default(); let mut w = th.win(39, SL1 as u8 + 2, at(Z, 2, 50) - 1, true); w.spend = 490_000_000;
+        let sc = SCfg { cfg: th.cfg.clone(), user, key: SigningKey::from_bytes(&[0x63; 32]), guard: GuardEnc { disc: 15, op: 5, acct: false }, routes: Default::default(), handle: tokio::runtime::Handle::current(), fpg: None };
+        for (i, yes) in [false, true].into_iter().enumerate() {
+            pause(); let (s, a) = (at(Z, 2, 50 + 2 * i as u64), att(39, 1, w.mint, [9; 64], "p", false, 0)); let (n, k) = (sh.f47.gbx.built.load(Ordering::Relaxed), skips(&sh, S_SHAPE)); let check = move |_: &[build::Ix]| yes;
+            z.twin(&sh, &sc, &o, &x, Try { w: &w, att: &a, slot: s, leader: "", ixs: &l, bh: [3; 32], alts: &[], keep: &[], own: Some(Own { arm: "sl1", most: 1, n: None, check: &check }) }, |_| None);
+            assert_eq!((sh.f47.gbx.built.load(Ordering::Relaxed) - n, skips(&sh, S_SHAPE) - k), if yes { (1, 0) } else { (0, 1) }, "{yes} {}", sh.f47.gbx.skips_json());
+        }
+        x90::del(39);
+    }
     // ---- "gbx_tries": 2 = two copies, each its own bytes; a slot that is not on the list: none
     pause(); keys(&mut th.p, r#"{"gbx": "log", "gbx_fee": 2200000, "gbx_tries": 2, "gbx_sl1": "log"}"#);
     let (a, g) = go(&mut th, 35, SL1, at(Z, 2, 20)); assert_eq!(g.iter().map(|r| (r["i"].as_u64(), r["twin_of"].clone())).collect::<Vec<_>>(), [(Some(0), a[0]["sig"].clone()), (Some(1), a[1]["sig"].clone())]); assert_ne!(g[0]["sig"], g[1]["sig"]);

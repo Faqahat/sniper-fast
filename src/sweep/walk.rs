@@ -132,6 +132,7 @@ mod tests {
         assert!(part(0.49).is_none() && part(0.4995).is_some());
         assert_eq!(go(50.0, &[(102, 300, 7, -1.0)], &[(0, 0.4)], 1), None, "all of a small bag: the price has not fallen enough");
         assert_eq!(go(50.0, &[(101, 300, 7, -6.0)], &[(0, 0.4)], 1), None);
+        assert_eq!(go(50.0, &[(101, 300, 7, -6.0), (102, 10, 9, -0.1)], &[(0, 0.4)], 1), None, "a sale in 101 = nothing is sent, though a try of 102 would find it all as asked");
         assert_eq!(go(50.0, &[(102, 300, 7, -6.0), (102, 350, 9, 5.0)], &[(0, 0.4)], 1), None, "somebody was faster: the price is back up");
     }
     #[test]

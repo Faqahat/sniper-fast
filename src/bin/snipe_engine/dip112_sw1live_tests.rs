@@ -230,6 +230,7 @@ fn dip112_no_try_and_the_next_coin() {
     let end = |w: &str| (w.to_string(), false);
     assert_eq!(q(&mut c, &mut z, &|p| p.r.s -= 1), end("late"));
     assert_eq!(q(&mut c, &mut z, &|p| p.real = None), end("no_balance"));
+    assert_eq!(q(&mut c, &mut z, &|p| p.real = Some((HA, 0))), end("no_balance"));
     assert_eq!(q(&mut c, &mut z, &|p| p.real = Some((HA, 1))), end("no_balance"));
     assert_eq!(q(&mut c, &mut z, &|p| p.real = Some((G, pct(5.0)))), end("account_moved"));
     assert_eq!(q(&mut c, &mut z, &|p| p.r.holder = X), end("no_balance"));
@@ -240,7 +241,7 @@ fn dip112_no_try_and_the_next_coin() {
     assert_eq!(q(&mut c, &mut z, &|p| p.set.size = 0), end("no_size"));
     c.p.sw1.lv.sold.push_back((t.mint, sc.get())); assert_eq!(q(&mut c, &mut z, &|_| {}), end("just_sold"));
     // twelve slots after its sale: not yet; thirteen: again
-    let s = sc.get(); c.p.sw1.lv.sold.clear(); c.p.sw1.lv.sold.push_back((t.mint, s + 1 - 12)); give(&mut c, &mut z, s, vec![pick(&t, s + 1)]); assert_eq!(skip(&c, &t.mint), "just_sold");
+    let s = sc.get(); c.p.sw1.lv.sold.clear(); c.p.sw1.lv.sold.push_back((t.mint, s + 1 - 12)); let n = c.p.sw1.lv.n.skips["just_sold"]; give(&mut c, &mut z, s, vec![pick(&t, s + 1)]); assert_eq!((c.p.sw1.lv.n.skips["just_sold"], c.p.armed.contains_key(&t.mint)), (n + 1, false));
     give(&mut c, &mut z, s + 1, vec![pick(&t, s + 2)]); assert!(c.p.armed.contains_key(&t.mint)); c.p.sw1.lv.sold.clear(); c.clock(&mut z, s + 2, s + 7); sc.set(s + 7);
     c.p.sw1.sh.warm.store(9_000, Ordering::Release); assert_eq!(q(&mut c, &mut z, &|_| {}), end("warming_up"), "a hole: a hundred slots again"); ready(&mut c);
     // the room under the limits
@@ -453,7 +454,7 @@ fn dip112_sale_fill_exit_and_limits() {
     key(&mut c, r#""sw1": "log", "sw1_fees": 2.0"#); key(&mut c, r#""sw1": "live", "sw1_fees": 2.0"#); assert_eq!((c.p.sw1.mode, c.p.sw1.lv.caps.as_ref().unwrap().fees), (M3::Live, 300_000_000));
     // ---- the BUYS: 3 with 2 done: one more, then back to log
     key(&mut c, r#""sw1": "live", "sw1_fees": 2.0, "sw1_buys": 3"#); assert_eq!(c.p.sw1.mode, M3::Live); c.clock(&mut z, 1105, 1110);
-    let mut t = coin(&mut c, 10, 1110, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1114); c.p.sw1_tick(); assert_eq!((c.p.sw1.mode, c.p.x90.arms[SW1].budget), (M3::Log, Some("sw1_buys")));
+    let mut t = coin(&mut c, 10, 1110, 5.0, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1114); c.p.x90_budget(SW1); assert_eq!((c.p.sw1.mode, c.p.x90.arms[SW1].budget), (M3::Log, Some("sw1_buys")), "with the fill itself: 2 buys of the start before and 1 of this one"); c.p.sw1_tick(); assert_eq!(c.p.sw1.mode, M3::Log);
     // (the open coin is sold by its own exit all the same)
     c.clock(&mut z, 1115, 1117); assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), Some("sw1-quiet")); close(&mut c, &t.mint, w, pid, 1118, -10 * M); assert_eq!(caps("fill").realized, -40 * M);
     // ---- the LOSS: 0.55 with -0.04 done: 0.49 fits; after another -0.03 it does not
@@ -462,6 +463,9 @@ fn dip112_sale_fill_exit_and_limits() {
     assert_eq!((c.p.sw1.mode, c.p.x90.arms[SW1].budget, c.p.sl1.mode), (M3::Log, Some("sw1_loss"), M3::Live));
     // all three off: only the run's own limits
     key(&mut c, r#""sw1": "log""#); key(&mut c, r#""sw1": "live", "sw1_fees": "off", "sw1_loss": "off", "sw1_buys": "off""#); assert_eq!(c.p.sw1.mode, M3::Live); c.p.sw1.lv.caps.as_mut().unwrap().realized = -3_000 * M; c.p.sw1_tick(); assert_eq!(c.p.sw1.mode, M3::Live);
+    // its counts cannot be written: back to log, and held there also when the next write works
+    *c.p.sw1.lv.werr.lock().unwrap() = Some("disk full".into()); c.p.sw1_lv_caps(); assert_eq!((c.p.sw1.mode, c.p.sw1.lv.held, c.p.x90.arms[SW1].budget), (M3::Log, true, Some("sw1_caps_file")));
+    for _ in 0..3 { c.p.sw1.lv.asked_at = None; c.p.sw1_tick(); } key(&mut c, r#""sw1": "live", "sw1_fees": "off", "sw1_loss": "off", "sw1_buys": "off""#); assert_eq!(c.p.sw1.mode, M3::Log);
     // a limit reached before a restart holds behind it
     c.p.sw1.lv.caps.as_mut().unwrap().realized = -600 * M; c.p.sw1_lv_save();
     let mut c = ctx("fill3"); c.p.sw1.lv.caps_path = Some(caps_file("fill")); key(&mut c, r#""sw1": "log", "sw1_fees": "off""#); ready(&mut c); key(&mut c, r#""sw1": "live", "sw1_fees": "off""#); assert!(c.p.sw1.mode == M3::Log && c.p.sw1.lv.held && err(&c).contains("sw1_loss"), "{}", err(&c));
