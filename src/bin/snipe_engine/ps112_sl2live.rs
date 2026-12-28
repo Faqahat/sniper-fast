@@ -160,6 +160,7 @@ impl PsLive {
         self.sh.f47.sl2.cu_price.store(l.cu_price, Ordering::Relaxed);
         let s = &self.sh.f47.sw2;
         s.max_tries.store(l.max_tries, Ordering::Relaxed); s.give_way.store(l.give_way, Ordering::Relaxed); s.cell.store(l.cell, Ordering::Relaxed); s.bl_log.store(!l.bl_live, Ordering::Relaxed);
+        self.sh.f47.more2.set(l.by, l.k.min(l.max_tries), l.xl);
         let x = &mut self.x90.arms[SL2];
         x.k = XKeys { size, k: Some(l.k.min(l.max_tries) as u64), exit_slots: Some(l.hold + 1), max_fills: l.fills, fee_cap: l.fees, loss_cap: l.loss, ..XKeys::sl1() };
         x.mode = self.sl2.mode;
@@ -412,6 +413,7 @@ impl PsLive {
             let first = self.sl2.lv.status_at.replace(Instant::now()).is_none();
             if !first {
                 let mut j = self.sl2_lv_json();
+                if let Some(m) = self.sh.f47.more2.json() { j["more"] = m; }
                 j["ev"] = "sl2_live_status".into(); j["t"] = now_ns().into();
                 let c = self.sl2.lv.caps.clone().unwrap_or_default();
                 self.line(format!("SL2 LIVE status: {}{} | picks {} -> coin-slots {} | tries {} | fills {} fees {:.4} realized {:+.4} SOL", self.sl2.mode.s(), if self.cfg.dry { " (dry)" } else { "" }, self.sl2.lv.n.picks, self.sl2.lv.n.slots,

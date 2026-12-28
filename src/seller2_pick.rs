@@ -33,10 +33,11 @@ pub const OUTS: usize = 32;
 
 /// what the control file says about the picks (None: the table's)
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rules { pub bar: Option<f64>, pub limit: Option<f64>, pub share: Option<f64>, pub size: Option<f64>, pub size_max: f64, /// our place behind the tx that opened the check (the paper's)
+pub struct Rules { /// dip113 ("sl2_cut"): bought only when the score is over this too; the choice is made with the bar alone (None: no cut)
+    pub cut: Option<f64>, pub bar: Option<f64>, pub limit: Option<f64>, pub share: Option<f64>, pub size: Option<f64>, pub size_max: f64, /// our place behind the tx that opened the check (the paper's)
     pub place: u32, /// SELLER's own picks stand in the ranking / not first but where their score puts them
     pub own: bool, pub by_score: bool }
-impl Default for Rules { fn default() -> Rules { Rules { bar: None, limit: None, share: None, size: None, size_max: 0.49, place: 40, own: true, by_score: false } } }
+impl Default for Rules { fn default() -> Rules { Rules { cut: None, bar: None, limit: None, share: None, size: None, size_max: 0.49, place: 40, own: true, by_score: false } } }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Band { pub over: f64, pub limit: f64, pub size: f64, pub share: f64 }
@@ -52,7 +53,7 @@ pub struct Big { pub size: f64, pub over: usize, pub under: usize, pub add: f64 
 pub struct Own { pub add: f64, pub limit: Option<f64>, pub size: Option<f64>, pub share: Option<f64>, pub big: Option<Big> }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Table { pub name: String, pub sha256: String, /// the names of the model's outputs it asks for (bands: the chance, the money)
-    pub outs: Vec<String>, pub cost: f64, pub try_fee: [f64; 4], pub rule: Rule, pub own: Own, /// the control file's bar over the lowest band's (bands only)
+    pub outs: Vec<String>, pub cost: f64, pub try_fee: [f64; 4], pub rule: Rule, pub own: Own, /// bands: the control file's bar over the lowest band's; dip113: the control file's cut
     cut: Option<f64> }
 /// a row's answer: the chance and the money it was scored with, the score, what is bought (None: nothing): limit, size, share
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -137,6 +138,7 @@ impl Table {
                 if c.iter().any(|q| q.size <= m) { c.retain(|q| q.size <= m); } else { for q in c.iter_mut() { q.size = k.size_max; } }
             }
         }
+        if let Some(x) = k.cut { t.cut = Some(t.cut.map_or(x, |c| c.max(x))); }
         if let (Some(x), Some(_)) = (k.size, t.own.size) { t.own.size = Some(x); t.own.big = None; }
         t.own.size = t.own.size.map(|x| x.min(k.size_max));
         if let Some(b) = t.own.big.as_mut() { b.size = b.size.min(k.size_max); }
@@ -168,7 +170,7 @@ impl Table {
                 let Some((_, q)) = best else { return Ans { p: v[c[0].p], money: 0.0, score: self.score(v[c[0].p], 0.0, leader), at: None } };
                 let (p, m) = (v[q.p], v[q.money]);
                 let s = self.score(p, m, leader);
-                Ans { p, money: m, score: s, at: (s > *bar).then_some((q.limit, q.size, *share)) }
+                Ans { p, money: m, score: s, at: (s > *bar && self.cut.is_none_or(|c| s > c)).then_some((q.limit, q.size, *share)) }
             }
         }
     }

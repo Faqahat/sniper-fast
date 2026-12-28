@@ -260,6 +260,8 @@ impl Core {
     }
     /// dip111: the same try, one slot later (`seller_paper::next`)
     pub fn paper_next(&self, mint: &Pk, q: &crate::seller_paper::Ask) -> Option<(bool, u32, crate::seller_paper::Fill)> { crate::seller_paper::next(&self.coins[*self.by.get(mint)? as usize].as_ref()?.a, q) }
+    /// dip113: a coin's trades (seller2_vers.rs)
+    pub fn trades_of(&self, mint: &Pk) -> Option<&[Tx]> { Some(&self.coins[*self.by.get(mint)? as usize].as_ref()?.a) }
     /// dip112: his sale in s-1 that opened the check (`seller_paper::opened`)
     pub fn paper_opened(&self, mint: &Pk, q: &crate::seller_paper::Ask) -> Option<u32> { crate::seller_paper::opened(&self.coins[*self.by.get(mint)? as usize].as_ref()?.a, q) }
     /// the number of a wallet, a holder's bag now

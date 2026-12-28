@@ -705,6 +705,8 @@ pub struct Path {
 }
 
 impl Path {
+    /// the URL's host (never the URL: keys live in some)
+    pub fn host(&self) -> &str { &self.host }
     async fn new(c: &SendPath, rec: &crate::rec::Rec, opts: &PathsOpts) -> Result<Path> {
         let what = format!("send path {}", c.name);
         c.quic_check()?;

@@ -74,7 +74,8 @@ pub struct Way { pub book: Book, /// the refused ones' own position
     pub shade: Book, pub money: Money2, pub no: BTreeMap<&'static str, u64> }
 /// THE ARM'S DESK: offers and paper
 #[derive(Default)]
-pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
+pub struct Desk { pub way: [Way; 2], pub cnt: Cnt3, wait: VecDeque<(u32, Vec<Pick2>, u32)>, sc: Vec<Sc2>, /// dip113: the same holders under another bar (`alt_t`; seller2_vers.rs), only while that is asked for
+    alt: Vec<Sc2>, pub alt_t: Option<Table>, bins: Vec<[u8; NF2]>, ev: Vec<f32>, /// the slots `done` was asked for since the reader emptied it
     pub went: Vec<Went> }
 impl Desk {
     pub fn waiting(&self) -> usize { self.wait.len() }
@@ -88,7 +89,7 @@ impl Desk {
     /// decide the size of SELLER's own picks (`own`: their coins and holders)
     #[allow(clippy::too_many_arguments)]
     pub fn score_all(&mut self, two: &Two, core: &Core, named: &[Named], m: &model::Model2, at: &[usize], t: &Table, lead: u8, own: &[OwnPick]) {
-        self.sc.clear();
+        self.sc.clear(); self.alt.clear();
         let Some(xs) = core.keep_x.as_ref() else { return };
         let n = named.len().min(xs.len());
         if n == 0 { return; }
@@ -112,31 +113,43 @@ impl Desk {
             self.cnt.rows += 1;
             for (k, z) in [0.0, 0.010, 0.020].into_iter().enumerate() { self.cnt.over[k] += (a.score > z) as u64; }
             self.sc.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) });
+            if let Some(t) = &self.alt_t { let a = t.answer(v, lead as usize); self.alt.push(Sc2 { at: i as u32, p: a.p, money: a.money, score: a.score, buy: a.at, big: t.big(v) }); }
         }
     }
     /// THE SLOT'S OFFERS, best first. `t`: the table `score_all` had; `real`: his token account (None: balances are not followed: the bag of the inputs stands in)
     #[allow(clippy::too_many_arguments)]
     pub fn offers(&mut self, two: &Two, core: &Core, named: &[Named], own: &[OwnPick], t: &Table, k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {
         self.cnt.slots += 1;
+        let v = Self::list(&self.sc, two, core, named, own, t, k, lead, late, slot, real);
+        for p in &v {
+            if let Some(w) = p.no { *self.cnt.no.entry(w).or_default() += 1; }
+            if let Some((_, q)) = p.real { self.cnt.bal_diff += ((q as f64 - p.bag).abs() > p.bag * 1e-3) as u64; }
+        }
+        self.cnt.offers += v.len() as u64; self.cnt.own += v.iter().filter(|p| p.own).count() as u64;
+        self.cnt.slots_offer += !v.is_empty() as u64; self.cnt.slots_more += (v.len() > 1) as u64;
+        v
+    }
+    /// dip113: the offers under `alt_t`, counted nowhere
+    #[allow(clippy::too_many_arguments)]
+    pub fn offers_alt(&self, two: &Two, core: &Core, named: &[Named], own: &[OwnPick], k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {
+        self.alt_t.as_ref().map_or(Vec::new(), |t| Self::list(&self.alt, two, core, named, own, t, k, lead, late, slot, real))
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn list(sc: &[Sc2], two: &Two, core: &Core, named: &[Named], own: &[OwnPick], t: &Table, k: &Rules, lead: u8, late: bool, slot: u32, real: Option<&crate::seller_both::Real>) -> Vec<Pick2> {
         let own: &[OwnPick] = if k.own { own } else { &[] };
-        let c: Vec<Cand> = self.sc.iter().filter(|s| s.buy.is_some() || own.iter().any(|o| o.mint == named[s.at as usize].mint)).map(|s| { let n = &named[s.at as usize]; Cand { mint: n.mint, holder: n.holder, score: s.score, at: s.buy, big: s.big } }).collect();
+        let c: Vec<Cand> = sc.iter().filter(|s| s.buy.is_some() || own.iter().any(|o| o.mint == named[s.at as usize].mint)).map(|s| { let n = &named[s.at as usize]; Cand { mint: n.mint, holder: n.holder, score: s.score, at: s.buy, big: s.big } }).collect();
         let o: Vec<Offer> = rank(t, &c, &own.iter().map(|o| (o.mint, o.holder)).collect::<Vec<_>>(), k.by_score);
-        let v: Vec<Pick2> = o.iter().map(|o| {
-            let s = self.sc.iter().find(|s| { let n = &named[s.at as usize]; n.mint == o.mint && n.holder == o.holder });
+        o.iter().map(|o| {
+            let s = sc.iter().find(|s| { let n = &named[s.at as usize]; n.mint == o.mint && n.holder == o.holder });
             let n = s.map(|s| &named[s.at as usize]);
             let w = own.iter().find(|w| o.own && w.mint == o.mint);
             let (pk, bag, v, age, xd, broken) = match (n, w) { (Some(n), _) => (n.holder_pk, n.bag, n.v, n.age, n.xd, n.broken), (None, Some(w)) => (w.holder_pk, w.bag, w.v, w.age, w.xd, w.broken), _ => unreachable!("an offer is a scored holder's or SELLER's") };
             let rl = real.and_then(|r| r.get(&o.mint, &pk));
             let x = s.map(|s| { let mut r = Box::new([0f32; NF2]); two.row(core, n.unwrap(), &core.keep_x.as_ref().unwrap()[s.at as usize], &mut r); r });
             let no = if late { Some("late") } else if broken { Some("broken") } else if v >= START_MAX { Some("near_end") } else if real.is_some() && rl.is_none_or(|r| r.1 == 0) { Some("no_balance") } else { None };
-            if let Some(w) = no { *self.cnt.no.entry(w).or_default() += 1; }
-            if let Some((_, q)) = rl { self.cnt.bal_diff += ((q as f64 - bag).abs() > bag * 1e-3) as u64; }
             Pick2 { mint: o.mint, slot, holder: o.holder, holder_pk: pk, own: o.own, sc: s.map_or(f64::NAN, |s| s.score), score: o.score, p: s.map_or(f32::NAN, |s| s.p), money: s.map_or(f32::NAN, |s| s.money), limit: o.limit, size: o.size, share: o.share,
                 v, age, xd, bag, real: rl, broken, late, lead, no, hash: x.as_ref().map_or(0, |x| row_hash(x)), x }
-        }).collect();
-        self.cnt.offers += v.len() as u64; self.cnt.own += v.iter().filter(|p| p.own).count() as u64;
-        self.cnt.slots_offer += !v.is_empty() as u64; self.cnt.slots_more += (v.len() > 1) as u64;
-        v
+        }).collect()
     }
     /// the row of scored holder `s` (the records of rows that were not picked)
     pub fn row_of(&self, two: &Two, core: &Core, named: &[Named], s: &Sc2) -> Box<[f32; NF2]> { let mut r = Box::new([0f32; NF2]); two.row(core, &named[s.at as usize], &core.keep_x.as_ref().unwrap()[s.at as usize], &mut r); r }

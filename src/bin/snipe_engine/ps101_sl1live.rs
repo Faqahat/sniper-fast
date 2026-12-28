@@ -75,13 +75,14 @@ pub struct LKeys { pub start_ms: u64, /// 0: a slot / the tries
     pub free: bool, /// dip109 "sl1_loss_from": true = "peak"
     pub peak: bool, /// dip108: a coin-slot's tries are good for this many slots more
     pub dl: u64, /// dip108: the launch run's first sale while we hold is recorded
-    pub grp: bool }
-impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false, peak: false, dl: 0, grp: false } } }
+    pub grp: bool, /// dip113 (ps116_more.rs): tries by the kind of leader, the extra tries' own lanes
+    pub by: [u8; 3], pub xl: u64 }
+impl Default for LKeys { fn default() -> LKeys { let c = CapKeys::default(); LKeys { start_ms: 160, gap_ms: 0, quiet: 2, cap: 25, fills: c.fills, fees: c.fees, loss: c.loss, cu_price: 0, ra_try: false, yield_ra: true, free: false, peak: false, dl: 0, grp: false, by: [0; 3], xl: 0 } } }
 /// NO DEFAULTS FOR MONEY: "live" is refused until the control file itself says a buy's size and both caps (a value that was refused is not said; "off" is)
 pub const MONEY: [&str; 3] = ["sl1_size", "sl1_loss_cap", "sl1_fee_cap"];
 pub const LKEYS: [&str; 11] = ["sl1_start_ms", "sl1_gap_ms", "sl1_quiet", "sl1_cap", "sl1_max_fills", "sl1_fee_cap", "sl1_loss_cap", "sl1_cu_price", "sl1_ra_look", "sl1_yield", "sl1_inflight"];
 /// dip108 / dip109: these stand in the state and the records only while they are not at their default (without them every record is dip106's)
-pub const LKEYS2: [&str; 3] = ["sl1_deadline_slots", "sl1_group_log", "sl1_loss_from"];
+pub const LKEYS2: [&str; 5] = ["sl1_deadline_slots", "sl1_group_log", "sl1_loss_from", "sl1_tries_by", "sl1_extra_lanes"];
 /// dip110: a cap as the state and the records say it: its number, or "off"
 pub(super) fn cap_said(x: u64, n: impl FnOnce(u64) -> serde_json::Value) -> serde_json::Value { if x == OFF { "off".into() } else { n(x) } }
 impl LKeys {
@@ -91,7 +92,7 @@ impl LKeys {
             .chain(self.state2().into_iter().zip(LKeys::default().state2()).filter(|(a, d)| a != d).map(|x| x.0)).collect()
     }
     /// dip108: the new keys, at their default too
-    pub fn state2(&self) -> [(&'static str, serde_json::Value); 3] { [(LKEYS2[0], self.dl.into()), (LKEYS2[1], if self.grp { "log" } else { "off" }.into()), (LKEYS2[2], if self.peak { "peak" } else { "sum" }.into())] }
+    pub fn state2(&self) -> [(&'static str, serde_json::Value); 5] { [(LKEYS2[0], self.dl.into()), (LKEYS2[1], if self.grp { "log" } else { "off" }.into()), (LKEYS2[2], if self.peak { "peak" } else { "sum" }.into()), (LKEYS2[3], ps116_more::said_by(&self.by)), (LKEYS2[4], ps116_more::said_lanes(self.xl))] }
     /// one key (Err: refused, unchanged)
     pub fn set(&mut self, key: &str, x: &serde_json::Value) -> std::result::Result<(), String> {
         let i = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}"));
@@ -107,6 +108,7 @@ impl LKeys {
             "sl1_deadline_slots" => self.dl = i(0, 1)?,
             "sl1_group_log" => self.grp = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
             "sl1_loss_from" => self.peak = match x.as_str() { Some("sum") => false, Some("peak") => true, _ => return Err("sum | peak".into()) },
+            "sl1_tries_by" => self.by = ps116_more::parse_by(x)?, "sl1_extra_lanes" => self.xl = ps116_more::parse_lanes(x, ps116_more::opened())?,
             _ => return Err("unknown sl1 key".into()),
         }
         Ok(())
@@ -212,7 +214,10 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
             bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) -> bool {
     let (w, s, own) = (&j.w, &j.s, match j.arm { x90::SW1 => &sh.f47.sw1, x90::SL2 => &sh.f47.sl2, _ => &sh.f47.sl1 });
     let t0 = arbx::fast::mono_ns();
-    let skip = |why: &'static str| own.skip(match j.arm { x90::SW1 => ps114_sw1live::ren(why), x90::SL2 => ps112_sl2live::ren(why), _ => why });
+    // dip113: a try beyond the usual number (one load without its keys)
+    let more = sh.f47.more(j.arm).filter(|m| m.is_on());
+    let extra = more.is_some_and(|m| m.extra(s.sent));
+    let skip = |why: &'static str| { let why = match j.arm { x90::SW1 => ps114_sw1live::ren(why), x90::SL2 => ps112_sl2live::ren(why), _ => why }; own.skip(why); if let Some(m) = more.filter(|_| extra) { m.leave(why); } };
     let slot = sh.cur_slot();
     if slot > s.slot { skip("sl1_slot_over"); return false; }
     // the window ended, his sale was seen: asked again right here (it left the sender's list a moment ago). FIRST the mark, then the question: a main
@@ -249,8 +254,19 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     let (rn, rk0) = ps62g::plan(&act, rs.len(), w.n as usize + w.id as usize);
     let at = |k: usize| ps62g::at(&act, k);
     let ri0 = at(rk0);
-    let ri = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) { Ok(k) => at(k), Err(why) => { skip(why); return false; } };
-    let path0 = (ri != ri0).then(|| rs[ri0].path.name.clone());
+    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
+        Ok(k) => { let ri = at(k); let p0 = (ri != ri0).then(|| rs[ri0].path.name.clone()); (rs, bits, ri, false, p0) }
+        Err(why) => {
+            // dip113: NO USUAL LANE HAS ROOM: an extra try asks its own lanes, by the same rule and the same common limit
+            let p0 = rs[ri0].path.name.clone();
+            let m = more.filter(|_| extra).map_or(0, |m| m.lanes());
+            let Some(xs) = (m != 0).then(|| sc.routes.get_mut(ps116_more::CLASS)).flatten() else { skip(why); return false };
+            let xb = bits62g.get(ps116_more::CLASS).map_or(&[][..], |v| v.as_slice());
+            let n = xs.len();
+            // (its lanes stand in the order of the names the start command opened: `parse_lanes`)
+            match ps82_kestrel::pick(n, s.sent as usize % n.max(1), |i| { if i >= 64 || m & (1 << i) == 0 || xb.get(i).is_some_and(|b| b & off != 0) { return Err(why); } let r = &mut xs[i]; rate_ok(&*global, &r.bucket, t0)?; take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) { Ok(i) => (xs, xb, i, true, Some(p0)), Err(why) => { skip(why); return false; } }
+        }
+    };
     let r = &mut rs[ri];
     // the run's CU price with its fee tier (or sl1_cu_price), limit and tip; then the plan's
     let (run_limit, run_price, tip, _) = psfeeab::att_fee(&sc.cfg, None, &client, r.path.tip(0));
@@ -270,6 +286,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     if let Err(e) = r.path.check(&raw) { skip("path_check"); warn_once(out, warned, &r.path.name, &format!("{e:#}")); return true; }
     // its guard failure (he has not sold: the everyday result) is told from the others at its landing
     ps43_guard::sg_l_note(&sig);
+    if let Some(m) = more { m.signed(s.slot, &sig, extra, own_lane); }
     #[cfg(test)]
     ps82_kestrel::test_raw::note(w.id, slot, &raw);
     let seq = sh.seq.fetch_add(1, Ordering::Relaxed) + 1;
@@ -296,6 +313,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
         "write_us": (t2 - t1) as f64 / 1e3, "bh_age_ms": bh_age.as_secs_f64() * 1e3, "bytes": raw.len(), "kind": kind,
         kind: {"for": s.slot, "try": s.sent, "of": s.n, "acct": b58(&s.acct), "b": s.b, "late_ms": t0.saturating_sub(s.t0 + (s.sent.max(1) - 1) as u64 * s.gap) as f64 / 1e6}});
     if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
+    if more.is_some() { rec[kind]["extra"] = extra.into(); if own_lane { rec[kind]["own_lane"] = true.into(); } }
     if let (Some(t), Some(p)) = (&p94, plan.as_ref()) { p.note(out, &mut rec, t, &client, kind); }
     let _ = out.send(Out::Rec(rec));
     // dip112 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the try's copy as a one-transaction bundle:
@@ -398,6 +416,7 @@ impl PsLive {
         let live = self.sl1.mode == M3::Live;
         let (k, l) = (self.sl1.k.b, self.sl1.k.l);
         let cu = self.sh.f47.sl1.cu_price.swap(l.cu_price, Ordering::Relaxed);
+        self.sh.f47.more1.set(l.by, k.tries as u32, l.xl);
         let x = &mut self.x90.arms[SL1];
         let new = XKeys { size: (k.size * 1e9).round() as u64, limit: k.drop, k: Some(k.tries as u64), exit_slots: Some(l.cap + 1), max_fills: l.fills, fee_cap: l.fees, loss_cap: l.loss, ..XKeys::sl1() };
         // an open window signs with the size and the price of its opening: a change of any of them ends it, the next pick opens one with the new ones
@@ -714,6 +733,7 @@ impl PsLive {
             let first = self.sl1.lv.status_at.replace(Instant::now()).is_none();
             if !first {
                 let mut j = self.sl1_lv_json();
+                if let Some(m) = self.sh.f47.more1.json() { j["more"] = m; }
                 j["ev"] = "sl1_live_status".into(); j["t"] = now_ns().into();
                 let c = self.sl1.lv.caps.clone().unwrap_or_default();
                 self.line(format!("SL1 LIVE status: {}{} | picks {} -> coin-slots {} | tries {} | fills {} fees {:.4} realized {:+.4} SOL", self.sl1.mode.s(), if self.cfg.dry { " (dry)" } else { "" }, self.sl1.lv.n.picks, self.sl1.lv.n.slots,

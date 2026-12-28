@@ -192,6 +192,11 @@ pub async fn sender_dry(p: &PsLive, key: SigningKey, cfg: Cfg, lanes: Option<Arc
                 routes.insert(class, v);
             }
             if !routes.contains_key("default") { anyhow::bail!("--presend-live-routes has no default class"); }
+            // dip113: the extra tries' own lanes
+            ps116_more::apart(ps116_more::opened(), routes.values().flatten().map(|r| r.path.name.as_str())).map_err(anyhow::Error::msg)?;
+            let v = ps116_more::opened().iter().map(|n| paths.list.iter().find(|p| p.name == *n).map(|p| rp(p, &cfg)).ok_or_else(|| anyhow::anyhow!("{}: no lane {n} in --sl1-replay-paths", ps116_more::FLAG))).collect::<anyhow::Result<Vec<_>>>()?;
+            for r in &v { ps116_more::may(&r.path.name, Some((r.path.kind, r.path.host()))).map_err(anyhow::Error::msg)?; }
+            if !v.is_empty() { routes.insert(ps116_more::CLASS.into(), v); }
         }
         None => {
             let pc: arbx::config::SendPath = toml::from_str("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 1000000\n")?;

@@ -120,6 +120,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let _g = rt.enter();
     let key = SigningKey::from_bytes(&[0x7A; 32]);
     if let Some(f) = arg("--sl1-replay-leaders") { let n = crate::lat::replay_book(&std::fs::read_to_string(&f)?).map_err(|e| anyhow::anyhow!("--sl1-replay-leaders {f}: {e}"))?; eprintln!("sl1 replay: the leaders of {n} slots from {f}"); }
+    if let Some(l) = arg(ps116_more::FLAG) { ps116_more::open(ps116_more::asked(&l).map_err(anyhow::Error::msg)?); }
     // the run's lanes are built before the engine (its parts look for their lanes at their first read of the control file)
     let lanes = match &paths_f {
         Some(f) => {

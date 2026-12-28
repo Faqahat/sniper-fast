@@ -120,7 +120,7 @@ const H2FLAGS: [&str; 2] = ["--presend-live-m2seen-log", "--presend-live-m2seen-
 
 /// dip37 FEE A/B: its flags (each needs --presend-live; the parameters after the first need --presend-live-fee-ab on; psfeeab.rs)
 /// dip37c: the per-send blocklist's flag (needs --presend-live-blocklist)
-const BLSFLAGS: [&str; 1] = ["--presend-live-blocklist-send"];
+const BLSFLAGS: [&str; 2] = ["--presend-live-blocklist-send", ps116_more::FLAG];
 
 const FABFLAGS: [&str; 6] = ["--presend-live-fee-ab", "--presend-live-ab-cu-price-micro", "--presend-live-ab-cu-limit", "--presend-live-ab-tip-lamports",
     "--presend-live-ab-clients", "--presend-live-ab-split"];
@@ -517,6 +517,8 @@ pub mod ps113_sw1;
 pub mod ps114_sw1live;
 #[path = "ps115_launch.rs"]
 pub mod ps115_launch;
+#[path = "ps116_more.rs"]
+pub mod ps116_more;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
@@ -1895,7 +1897,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         {
             let mut g = sh.wins.lock().unwrap();
             // dip111 GIVE WAY: does an arm that comes before SELLER2 have an armed window now? (one load while SELLER2 has none)
-            let others2 = (sh.f47.sl2.any() || sh.f47.sw1.any()) && g.iter().any(|w| ps112_sl2live::comes_first(&sh, w, slot, now));
+            let others2 = (sh.f47.sl2.any() || sh.f47.sw1.any() || sh.f47.more1.is_on()) && g.iter().any(|w| ps112_sl2live::comes_first(&sh, w, slot, now));
             for w in g.iter_mut() {
                 if w.done { continue; }
                 any = true;
@@ -1932,14 +1934,19 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                 }
                 // dip102 SELLER: its own due rule (a coin-slot's tries), its own sender function, never any other path (one relaxed load while it has no window)
                 if let Some(x) = sh.f47.sl1.get(w.id) {
-                    if let Some(s) = x.shots.take_n(slot, now, |s| if act94 { sp94.look(&sh, w, s.slot, now) } else { None }) { w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s, arm: ps90_x::SL1 }); }
+                    let m1 = &sh.f47.more1;
+                    // (dip113: a number by the kind of leader; without its key the plan's, as ever)
+                    if let Some(s) = x.shots.take_n(slot, now, |s| m1.seller(s.slot, if act94 { sp94.look(&sh, w, s.slot, now) } else { None }, others2)) {
+                        if m1.is_on() { if m1.extra(s.sent) { m1.note_due(); } if m1.cut(s.slot, s.sent, s.n, others2) { continue; } }
+                        w.n += 1; slq.push(ps101_sl1live::Job { w: w.clone(), x, s, arm: ps90_x::SL1 }); }
                     continue;
                 }
                 // dip111 SELLER2: the same way, behind SELLER's in the queue; its number of tries has its own top, and gives way (ps112_sl2live.rs)
                 if let Some(x) = sh.f47.sl2.get(w.id) {
                     let k2 = &sh.f47.sw2;
-                    if let Some(s) = x.shots.take_n(slot, now, |s| k2.tries(s.n, if act94 { sp94.look(&sh, w, s.slot, now) } else { None }, others2)) {
-                        if k2.cut(s.sent, s.n, others2) { sh.f47.sl2.skip("gave_way"); continue; }
+                    if let Some(s) = x.shots.take_n(slot, now, |s| k2.tries(s.n, { let p = if act94 { sp94.look(&sh, w, s.slot, now) } else { None }; sh.f47.more2.number(s.slot).or(p) }, others2)) {
+                        let ex = sh.f47.more2.extra(s.sent); if ex { sh.f47.more2.note_due(); }
+                        if k2.cut(s.sent, s.n, others2) { sh.f47.sl2.skip("gave_way"); if ex { sh.f47.more2.leave("gave_way"); } continue; }
                         w.n += 1; slq2.push(ps101_sl1live::Job { w: w.clone(), x, s, arm: ps90_x::SL2 });
                     }
                     continue;
@@ -3590,6 +3597,20 @@ impl PsLive {
             desc.push(format!("{c}={}", v.iter().map(|r| format!("{}{}", r.path.name, if r.fast.is_some() { "(fast)" } else { "(async)" })).collect::<Vec<_>>().join("+")));
             routes.insert(c.clone(), v);
         }
+        // dip113: lanes for SELLER's / SELLER2's extra tries alone (absent = none; no leader's route has them). Held to the same rules as every lane of a route
+        if let Some(l) = crate::arg(ps116_more::FLAG) {
+            let names = ps116_more::asked(&l).map_err(anyhow::Error::msg)?;
+            ps116_more::apart(&names, routes.values().flatten().map(|r| r.path.name.as_str())).map_err(anyhow::Error::msg)?;
+            let v = parse_routes(&format!("default={}", names.join("+")), paths, &reactive, cfg.tip).context(ps116_more::FLAG)?.remove("default").unwrap_or_default();
+            for p in &v { ps116_more::may(&p.name, Some((p.kind, p.host()))).map_err(anyhow::Error::msg)?; }
+            let v: Vec<RouteP> = v.iter().map(|p| {
+                let f = fast.and_then(|f| f.fps.iter().find(|x| x.path.name == p.name)).and_then(|x| match &x.kind { fastfire::Kind::Http { conn, json } => Some((conn.clone(), *json)), _ => None });
+                RouteP { path: p.clone(), fast: f, bucket: send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) }
+            }).collect();
+            desc.push(format!("extra tries only (off until \"sl1_extra_lanes\" / \"sl2_extra_lanes\" name them)={}", names.join("+")));
+            routes.insert(ps116_more::CLASS.into(), v);
+            ps116_more::open(names);
+        }
         desc.sort();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let out = spawn_writer(log.clone());
@@ -4240,6 +4261,8 @@ impl PsLive {
         if let (Some(fs), Some(f)) = (self.fab.as_mut(), att.fa.as_ref()) { let c = fs.cell(f); c.fail += 1; c.fail_fee += fee; }
         // dip26: the re-arm's share of the failed-attempt fees (the 24 h budget below is shared)
         // dip90: a state arm's failed try: its arm's own count and budget (never the re-arm's)
+        // dip113: an extra try's fee apart from the usual ones' (nothing without its keys)
+        if self.x90.any { if let Some(m) = self.x90_arm_of(att.w).and_then(|a| self.sh.f47.more(a)).filter(|m| m.is_on()) { m.failed(&att.sig, fee); } }
         if self.x90.any && self.x90_failed(att.w, fee) { self.b93_failed(att.w, att.slot, fee, (a.slot, idx.map(|i| i as u64))); } else if let Some(rm) = self.rm.as_mut() { if rm.is_win(att.w) { rm.st.fees += fee; } }
         // dip91 (one branch with every rec key absent): the fee under the try's record verdict (a released try's: the release's budget too)
         if self.bh90.rec.on { self.rec91_failed(att.w, att.n, fee); }

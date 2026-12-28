@@ -7,8 +7,9 @@
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
 //   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
-//   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
+//   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv[,BAR[,CUT]]]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
 //        [--gold ROWS.bin GOLD12.bin] [--k 8,8,8,8] [--lanes 1,1,1,1] [--rates 130,40] [--cap SOL] [--csv OUT_PREFIX] [--all OUT.csv [--own PICKS.csv]] [--ours WALLET,..]
+//        --versions OUT.csv [--ntx FILE of u32 slot, u32 txs]: dip113, the versions side by side (seller2_vers.rs) on the first --v: every priced coin-slot, and their books
 //        --all: what EVERY offer of the first version would have paid (tried or not, both ways), for a book of positions outside; --own: SELLER's picks beside them (slot,mint8,holder8),
 //        with the table's own limit, share and size
 //        THE ENGINE'S OWN DESK over one tape (`Desk::score_all`, `offers`, `done`), a desk for each --v: its picks against the study's list (PICKS.csv: every offer), with
@@ -414,12 +415,12 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
     for (i, _) in a.iter().enumerate().filter(|x| x.1 == "--v") {
         let (n, f) = a[i + 1].split_once('=').ok_or(e("--v NAME=MODEL,TABLE,..".into()))?;
         let f: Vec<&str> = f.split(',').collect();
-        let k = pick::Rules { size_max: f.get(2).map_or(Ok(2.0), |x| x.parse())?, ..Default::default() };
+        let k = pick::Rules { size_max: f.get(2).map_or(Ok(2.0), |x| x.parse())?, bar: f.get(4).map(|x| x.parse()).transpose()?, cut: f.get(5).map(|x| x.parse()).transpose()?, ..Default::default() };
         let (m, t) = (Model2::load(f[0], None, &two::input_names2()).map_err(e)?, pick::Table::load(f[1], None).map_err(e)?);
         let at = t.fit(&m).map_err(e)?;
-        let t = t.with(&k);
+        let raw = t.clone(); let t = t.with(&k);
         let (mut want, mut own): (FxHashMap<_, _>, FxHashMap<u32, Vec<(u64, u64)>>) = Default::default();
-        if let Some(p) = f.get(3) { for l in std::fs::read_to_string(p)?.lines().skip(1) {
+        if let Some(p) = f.get(3).filter(|p| !p.is_empty()) { for l in std::fs::read_to_string(p)?.lines().skip(1) {
             let c: Vec<&str> = l.split(',').collect();
             let (o, s, mi, h) = (c[0] == "SELLER", c[1].parse::<u32>()?, c[2].parse::<u64>()?, c[3].parse::<u64>()?);
             want.insert((s, mi), (o, h, c[5].parse::<f64>()? / 100.0, c[6].parse()?, c[4].parse().unwrap_or(f64::NAN)));
@@ -429,7 +430,7 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
             m.tries_read(), want.len(), own.values().map(|v| v.len()).sum::<usize>());
         let mut load = [two::load::Load::default(), two::load::Load::default()]; for l in &mut load { l.cap(cap); }
         let csv = match arg(a, "--csv") { Some(p) => { let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{p}_{n}.csv"))?); writeln!(f, "who,slot,mint8,holder8,score_m,limit,size,leader")?; Some(f) } None => None };
-        vs.push(Ver { name: n.into(), m, t, at, k, d: Default::default(), load, want, own, us: Vec::new(), csv, both: 0, same: [0; 4], gap: 0.0, only: 0, own_n: 0, ex: Vec::new(), first: [0; 2], only_first: 0 });
+        vs.push(Ver { name: n.into(), m, t, at, k, d: { let mut d = two::book::Desk::default(); d.alt_t = (has(a, "--versions") && vs.is_empty()).then(|| raw.with(&pick::Rules { bar: Some(0.0), cut: Some(two::vers::CUT), ..k })); d }, load, want, own, us: Vec::new(), csv, both: 0, same: [0; 4], gap: 0.0, only: 0, own_n: 0, ex: Vec::new(), first: [0; 2], only_first: 0 });
     }
     let first_v = vs.first().map(|v| v.name.clone()).unwrap_or_default();
     let gold = match a.iter().position(|x| x == "--gold") { Some(i) => Some((std::fs::read(&a[i + 1])?, std::fs::read(&a[i + 2])?)), None => None };
@@ -459,9 +460,13 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
     if let Some(p) = arg(a, "--own") { for l in std::fs::read_to_string(p)?.lines().skip(1) { let c: Vec<&str> = l.split(',').collect(); own_list.entry(c[0].parse()?).or_default().push((c[1].parse()?, c[2].parse()?)); } }
     let (mut wait, mut own_miss, mut own_n): (std::collections::VecDeque<Wait>, usize, usize) = Default::default();
     let t0 = Instant::now();
+    let mut ver = match arg(a, "--versions") { Some(p) => { let mut f = std::io::BufWriter::new(std::fs::File::create(p)?); writeln!(f, "slot,mint8,holder8,own,lists,limit,sc,early,f1,txs,leader,opened,a_f,a_plain,a_cautious,c_f,c_plain,c_cautious,e_f,e_plain,e_cautious")?; Some((two::vers::Vers::default(), two::vers::Ntx::default(), f)) } None => None };
+    let known: Option<FxHashMap<u32, u32>> = match arg(a, "--ntx") { Some(p) => Some(std::fs::read(p)?.chunks_exact(8).map(|b| (u4(b, 0), u4(b, 4))).collect()), None => None };
+    let (mut vus, mut vrows) = (Vec::<f32>::new(), Vec::new());
     for s in s0..=t.s1 {
         if live { while li < la.len() && la[li].2 <= s { let l = la[li]; li += 1; born(&mut c, &l); } }
-        while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
+        while z < t.rows.len() && t.rows[z].slot == s { if let Some(v) = ver.as_mut() { v.1.seen(s, t.rows[z].idx); } c.trade(&t.rows[z]); z += 1; }
+        if let (Some(v), Some(n)) = (ver.as_mut(), known.as_ref().and_then(|k| k.get(&s))) { v.1.count(s, *n); }
         out.clear(); c.keep_x.as_mut().unwrap().clear();
         c.close(s, &mut out);
         while gi < g.len() && g[gi].0 <= s { let x = g[gi]; t2.tries_n(x.0, x.2, x.3, x.1); gi += 1; }
@@ -498,6 +503,15 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
                 }
             }
             v.first[1] += !o.is_empty() as usize;
+            if let Some((x, ntx, f)) = ver.as_mut().filter(|_| v.name == first_v) {
+                let t1 = Instant::now();
+                let b = v.d.offers_alt(&t2, &c, &out, &own, &v.k, lead, false, slot, None);
+                x.put(slot, lead, [o.clone(), b]);
+                x.done(s, &c, ntx, v.t.cost, |_| None, &mut vrows);
+                vus.push(t1.elapsed().as_secs_f32() * 1e6);
+                for r in &vrows { let (p, m) = (&r.pick, |k: usize| if r.p.to[k].is_empty() { if r.p.st.is_empty() { "0,0,0".into() } else { ",,".to_string() } } else { let (f, a, b) = r.p.mean(k); format!("{f:.9},{a:.12},{b:.12}") });
+                    writeln!(f, "{},{},{},{},{},{},{:.9},{},{:.9},{},{},{},{},{},{}", p.slot, u8_(&p.mint, 0), p.holder, p.own as u8, r.lists, p.limit * 100.0, p.sc, r.p.early as u8, r.p.f1, r.ntx, p.lead, !r.p.st.is_empty() as u8, m(0), m(1), m(2))?; }
+            }
             v.d.put(o, v.k.place);
             v.d.done(s, &c, |l| v.t.try_fee[l.min(3) as usize], v.t.cost, |_| None, &mut done);
             for w in v.d.went.drain(..) { for y in 0..2 { let no = w.no[y].map(|n| match n { pick::No::Busy => 0, pick::No::Tries => 1, pick::No::Same => 2, pick::No::Launch => 3 }); v.load[y].slot(w.slot, w.lead, no, 0.216, 0, false, v.t.try_fee[w.lead.min(3) as usize]); } }
@@ -535,6 +549,7 @@ fn desk(a: &[String]) -> anyhow::Result<()> {
     }
     if every.is_some() { println!("--all: SELLER's own picks found {own_n}, not among the named holders {own_miss}, not judged at the tape's end {}", wait.len()); }
     let days = (t.s1 - s0) as f64 * 0.216 / 86400.0;
+    if let Some((x, _, _)) = &ver { println!("{}\n{}\nmicroseconds a slot, versions: {}", x.line(), x.json(), pct(&mut vus)); }
     println!("{run}: slots {} ({days:.2} days), {:.0} s", t.s1 - s0 + 1, t0.elapsed().as_secs_f64());
     for (v, n) in vs.iter_mut().zip(&gn) {
         println!("{}:", v.name);

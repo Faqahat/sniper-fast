@@ -192,7 +192,8 @@ pub struct Ker2 {
     pub inline: bool, job: Option<crossbeam_channel::Receiver<Got>>, asked_at: u64, errs: BTreeMap<&'static str, String>,
     seen: u32, t_seen: BTreeMap<u32, u64>, t_seen2: BTreeMap<u32, u64>, pub closed: u32, pub clock: u32, drops: u64, t_clock: u64,
     born: FxHashMap<u64, u32>, txs: Vec<(u32, FxHashSet<u32>)>, ours: FxHashSet<u64>, t_closed: Vec<(u32, u64)>, by_slot: BTreeMap<u32, [u16; 4]>, block: u32, /// dip112: when a slot began, as the sending part counts; every tx with a sale: slot, place, when it was seen
-    t_began: Vec<(u32, u64)>, sales: VecDeque<(u32, u32, u64)>, launch_open: u64,
+    t_began: Vec<(u32, u64)>, sales: VecDeque<(u32, u32, u64)>, launch_open: u64, /// dip113 ("sl2_versions"): the versions side by side, notes only; how many txs a slot had
+    vers: Option<Box<two::vers::Vers>>, ntx: two::vers::Ntx, vrows: Vec<two::vers::Row3>,
     pub n: Cnt, us_tx: Ring, us_try: Ring, us_slot: Ring, us_max: f32, lag: Ring, last_status: u64, last_save: u64, save_step: Option<Wallets>, named: Vec<Named>, done: Vec<Would2>, own: Vec<OwnPick>, /// what was asked for and not taken: a file that is back in force is said once
     not_taken: std::collections::BTreeSet<&'static str>, /// SELLER's records for the start ("seller"): asked for with `Sh2::want_y`, they come from SELLER's thread. Some(None): it has none yet
     pub y: Option<Option<(Wallets, u32)>>,
@@ -204,7 +205,7 @@ pub struct Ker2 {
 impl Ker2 {
     pub fn new(k: Keys2, user: Pk, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh2>) -> Ker2 {
         let mut s = Ker2 { s: None, m: None, t: None, at_out: Vec::new(), eff: None, d: Desk::default(), load: Default::default(), mb: 0.0, mb_at: 0, start_at: 0, real: Real::default(), k, user, out, sh, inline: false, job: None, asked_at: 0, errs: BTreeMap::new(), seen: 0, t_seen: BTreeMap::new(), t_seen2: BTreeMap::new(), closed: 0, clock: 0, drops: 0, t_clock: 0,
-            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
+            born: FxHashMap::default(), txs: vec![(0, FxHashSet::default()); 64], ours: FxHashSet::default(), t_closed: vec![(0, 0); 64], by_slot: BTreeMap::new(), block: 0, t_began: vec![(0, 0); 64], sales: VecDeque::new(), launch_open: 0, vers: None, ntx: Default::default(), vrows: Vec::new(), n: Cnt::default(), us_tx: Ring::default(), us_try: Ring::default(), us_slot: Ring::default(), us_max: 0.0, lag: Ring::default(),
             last_status: 0, last_save: 0, save_step: None, named: Vec::new(), done: Vec::new(), own: Vec::new(),
             not_taken: Default::default(), y: None,
             #[cfg(test)]
@@ -226,7 +227,45 @@ impl Ker2 {
         self.table_now();
     }
     /// the table in force under the control file's numbers
-    fn table_now(&mut self) { let k = self.k.rules(); self.eff = self.t.as_ref().map(|t| t.0.with(&k)); }
+    fn table_now(&mut self) {
+        let k = self.k.rules(); self.eff = self.t.as_ref().map(|t| t.0.with(&k));
+        // dip113: CB and TB choose with bar 0 and cut at 13 m (the other numbers as in force)
+        self.d.alt_t = self.t.as_ref().filter(|_| self.k.vers).map(|t| t.0.with(&two::book::Rules { bar: Some(0.0), cut: Some(two::vers::CUT), ..k }));
+        if self.k.vers { self.vers.get_or_insert_with(Default::default); } else { self.vers = None; }
+    }
+    /// notes only: a fault in here ends the versions, never the arm
+    fn vers_step(&mut self, t: u32, lead: u8, late: bool, now: u64, own_list: Option<&[Pick2]>) {
+        let Some(mut z) = self.vers.take() else { return };
+        let (slot, cost) = (t + 2, self.eff.as_ref().map_or(0.0023, |t| t.cost));
+        let mut rows = std::mem::take(&mut self.vrows);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let Some(s) = self.s.as_ref() else { return };
+            for q in [t.saturating_sub(4), t.saturating_sub(12)] { if self.ntx.top(q) > 0 && !self.ntx.exact(q) { if let Some(x) = arbx::feeds::poh_index().slot_total(q as u64).filter(|x| x.valid && x.txs >= self.ntx.top(q) as u64 && x.txs < 4 * self.ntx.top(q) as u64 + 2_000) { self.ntx.count(q, x.txs as u32); } } }
+            if let Some(l) = own_list {
+                let b = self.d.offers_alt(&s.two, &s.core, &self.named, &self.own, &self.k.rules(), lead, late, slot, Some(&self.real));
+                if b.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, b.iter().filter(|p| p.no.is_none() && !l.iter().any(|q| q.no.is_none() && q.mint == p.mint)).map(|p| p.mint)); }
+                let slim = |v: &[Pick2]| v.iter().map(|p| Pick2 { x: None, ..p.clone() }).collect::<Vec<_>>();
+                z.put(slot, lead, [slim(l), slim(&b)]);
+            }
+            let sh = &self.sh;
+            z.done(t, &s.core, &mut self.ntx, cost, |p| sh.launch.get(&p.mint, p.slot).flatten(), &mut rows);
+        }));
+        if let Err(e) = r {
+            let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default();
+            self.rec(serde_json::json!({"ev": "sl2_file", "ok": false, "what": "versions", "err": why, "slot": t}), now);
+            self.line(format!("  SL2: the versions' notes DIED ({why}): they are off; the arm goes on"));
+            self.k.vers = false; self.d.alt_t = None; return;
+        }
+        // one record a coin-slot whose check opened at all
+        for r in rows.iter().filter(|r| !r.p.st.is_empty()) {
+            let (p, m) = (&r.pick, |k: usize| if r.p.to[k].is_empty() { serde_json::Value::Null } else { let (f, a, b) = r.p.mean(k); serde_json::json!([r9(f), r9(a), r9(b)]) });
+            let mut j = serde_json::json!({"ev": "sl2_vers", "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder_pk), "own": p.own, "sc": if p.sc.is_finite() { Some(r9(p.sc)) } else { None }, "limit": p.limit, "share": p.share, "size": p.size, "lead": LEAD[p.lead.min(3) as usize],
+                "lists": two::vers::VERS.iter().filter(|v| r.lists >> v.list & 1 == 1).map(|v| v.name).collect::<Vec<_>>(), "early": r.p.early, "f1": r9(r.p.f1), "txs": r.ntx, "now": m(0), "CB": m(1), "TB": m(2), "places": "9 to 26 MODELLED"});
+            if let Some(w) = r.refused { j["launch"] = w.into(); }
+            self.rec(j, now);
+        }
+        rows.clear(); self.vrows = rows; self.vers = Some(z);
+    }
     pub fn ready(&self) -> bool { self.s.is_some() && self.m.is_some() && self.t.is_some() }
 
     /// THE FILES: what is missing or was changed is asked for; what came is taken over (called between two slots). `sel`: SELLER runs
@@ -315,6 +354,7 @@ impl Ker2 {
         self.n.holes += 1;
         if let Some(s) = self.s.as_mut() { s.core.forget(); s.two.forget(); }
         self.d.forget(); self.real = Real::default();
+        if let Some(v) = self.vers.as_mut() { v.forget(); }
         self.warm_from(slot);
         self.rec(serde_json::json!({"ev": "sl2_file", "what": "hole", "ok": false, "why": why, "slot": self.seen}), now);
     }
@@ -337,7 +377,7 @@ impl Ker2 {
             for (t, r) in &x.tr { self.real.note(x.slot, &t.mint, &t.user, *r); }
             if x.tr.iter().any(|t| !t.0.buy) { self.sales.push_back((x.slot, x.idx, now)); while self.sales.front().is_some_and(|s| s.0 + 40 < x.slot) { self.sales.pop_front(); } }
             let n = &mut self.n.trades;
-            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; s.core.trade(&r); });
+            sl::rows_of(x.slot, x.idx, x.fee, x.tr.iter().map(|t| t.0), &mut |r| { *n += 1; if self.vers.is_some() { self.ntx.seen(r.slot, r.idx); } s.core.trade(&r); });
         }
         self.us_tx.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
@@ -446,8 +486,10 @@ impl Ker2 {
             }
             let place = self.k.place;
             if v.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, v.iter().filter(|p| p.no.is_none()).map(|p| p.mint)); }
+            if self.vers.is_some() { self.vers_step(t, lead, late, now, Some(&v)); }
             self.d.put(v, place);
         }
+        else if self.vers.is_some() { self.vers_step(t, 3, true, now, None); }
         let s = self.s.as_ref().unwrap();
         if let Some(tb) = self.eff.as_ref() {
             let mut w = std::mem::take(&mut self.done); let sh = &self.sh; self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, |p| sh.launch.get(&p.mint, p.slot).flatten(), &mut w); self.done = w;
@@ -551,6 +593,7 @@ impl Ker2 {
         let mut z = serde_json::json!({"main": two::book::WAYS[self.main()], "waiting": self.d.waiting()});
         for (n, (w, l)) in two::book::WAYS.iter().zip(self.d.way.iter().zip(&self.load)) { z[*n] = serde_json::json!({"all": q(&w.money.all), "own": q(&w.money.own), "refused": q(&w.money.refused), "lost": w.money.lost, "not_tried": w.no, "load": l.sum.json()}); }
         j["paper"] = z;
+        if let Some(v) = &self.vers { j["versions"] = v.json(); }
         j["log_mb"] = serde_json::json!({"a_day": self.k.log_mb, "left_out": n.no_room});
         j
     }
@@ -574,6 +617,7 @@ impl Ker2 {
             self.start_age().map_or("not loaded".into(), |a| format!("{a:.1} h old at the start{}", if a > START_OLD_H { " (OVER 2 h: picks differ)" } else { "" })),
             self.closed, c.rows, c.offers, c.own, c.slots_offer, ["s", "s and s + 1"][y], m.slots, m.fills, m.early, m.plain - m.fees, m.cautious - m.fees, part[y].wanted, part[y].sent, part[y].open, part[y].lanes, part[y].fee_cap, part[y].give_way, self.sh.tap_drop.load(Ordering::Relaxed) + arbx::feeds::TRY_TAP_DROPPED.load(Ordering::Relaxed), n.holes, n.closed_late, n.in_time[0], n.late[0], arbx::feeds::TRY_TAP_NOLOGS.load(Ordering::Relaxed),
             self.us_slot.pct().0, self.us_slot.pct().1, self.lag.pct().0));
+        if let Some(v) = &self.vers { let t = v.line(); self.line(t); }
         self.rec(j, now);
     }
     pub fn finish(&mut self) -> serde_json::Value {
@@ -928,3 +972,6 @@ pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
 #[cfg(test)]
 #[path = "dip111_sl2_tests.rs"]
 pub(super) mod dip111_sl2_tests;
+#[cfg(test)]
+#[path = "dip113_vers_tests.rs"]
+mod dip113_vers_tests;
