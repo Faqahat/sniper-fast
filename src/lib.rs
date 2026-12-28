@@ -94,6 +94,7 @@ pub mod seller_pre;
 pub mod seller_tape;
 // dip113 stage 2: the buyer forecast (78 inputs of who is around a coin, wallet records, two forests and a line; pure)
 pub mod buyers;
+pub mod seller3;
 // dip112 SWEEP (sw1): the wider seller arm: inputs, sellers' records, two forests, paper (pure; the engine part is ps113_sw1.rs)
 pub mod sweep;
 // dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on

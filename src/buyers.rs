@@ -31,7 +31,7 @@ pub const DAY: u32 = 400_000;
 const NONE: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
-struct T { s: u32, i: u32, u: u32, own: bool, va: f64, ds: f64, dt: f64 }
+pub(crate) struct T { pub s: u32, pub i: u32, pub u: u32, pub own: bool, pub va: f64, pub ds: f64, pub dt: f64 }
 struct Coin { m: u64, cs: u32, a: Vec<T>, /// falls: how many, the last one's slot, its size, what came back behind the last known one, the sum of it, how many are known, SOL bought behind them
     fa: [f64; 7], ts: [i64; 6], tc: [[f64; 3]; 6], seen: u32, broken: bool, wait: u32 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -224,6 +224,9 @@ impl Core {
         x[38] = of as f32;
         true
     }
+    /// dip114 (seller3.rs, right for a coin that `ask` knows): a coin's trades as they came, the number of a wallet
+    pub(crate) fn trades_of(&self, m8: u64) -> Option<&[T]> { self.ix.get(&m8).map(|c| &self.c[*c as usize]).filter(|c| !c.broken && !c.a.is_empty()).map(|c| &c.a[..]) }
+    pub(crate) fn number(&self, g8: u64) -> Option<u32> { self.wx.get(&g8).copied() }
     /// the records as a day's start file holds them: a quarter forgotten, wallets with next to nothing left out, by their number
     pub fn start(&self) -> Start { self.copy(0.75, 0.05) }
     /// the records as they stand (a save while the run goes on), as a start file's bytes: one copy of them, not three
@@ -241,7 +244,7 @@ pub struct Start { pub slot: u32, /// the last slot at which a quarter was forgo
     /// file does not: the study starts each tape at 0 too, and the averages over 1,000 falls need hours
     pub market: Option<[f64; 6]>, pub key: Vec<u64>, pub w: Vec<[f64; NW]>, pub sha256: String }
 fn sha_hex(b: &[u8]) -> String { sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
-fn head<'a>(b: &'a [u8], magic: &[u8; 8], want: Option<&str>) -> Result<(serde_json::Value, &'a [u8], String), String> {
+pub(crate) fn head<'a>(b: &'a [u8], magic: &[u8; 8], want: Option<&str>) -> Result<(serde_json::Value, &'a [u8], String), String> {
     let sha = sha_hex(b); if let Some(w) = want { if !w.eq_ignore_ascii_case(&sha) { return Err(format!("sha256 {sha}, wanted {w}")); } }
     if b.get(..8) != Some(&magic[..]) { return Err(format!("not a {} file", String::from_utf8_lossy(&magic[..4]))); }
     let n = u32::from_le_bytes(b.get(8..12).ok_or("cut short")?.try_into().unwrap()) as usize;
@@ -267,9 +270,23 @@ impl Start {
 #[derive(Clone, Copy, Debug)]
 struct Node { v: f64, cut: f64, f: u16, l: u16, r: u16, fl: u16 }
 #[derive(Clone, Debug)]
-struct Forest { base: f64, first: Vec<u32>, n: Vec<Node> }
+pub(crate) struct Forest { base: f64, first: Vec<u32>, n: Vec<Node> }
 impl Forest {
-    fn raw(&self, x: &[f64; NIN]) -> f64 {
+    pub(crate) fn trees(&self) -> usize { self.first.len() }
+    /// one forest of a model file: `j` its part of the head {base, trees, nodes}, `b` the bytes left (moved on), `nin` how many inputs there are. Every node is looked at: a damaged tree must not be walked
+    pub(crate) fn read(j: &serde_json::Value, w: &str, b: &mut &[u8], nin: usize) -> Result<Forest, String> {
+        let mut take = |n: usize| -> Result<&[u8], String> { let r = b.get(..n).ok_or("the file ends too early")?; *b = &b[n..]; Ok(r) };
+        let base = j["base"].as_f64().filter(|x| x.is_finite()).ok_or(format!("{w}: no base"))?; let (t, n) = (j["trees"].as_u64().unwrap_or(0) as usize, j["nodes"].as_u64().unwrap_or(0) as usize);
+        if t == 0 || t > 4_000 || n < t || n > 400_000 { return Err(format!("{w}: {t} trees of {n} nodes")); }
+        let first: Vec<u32> = take(4 * t)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
+        if first[0] != 0 || first.windows(2).any(|w| w[0] >= w[1]) || *first.last().unwrap() as usize >= n { return Err(format!("{w}: its trees do not follow each other")); }
+        let d = |c: &[u8], a: usize| f64::from_le_bytes(c[a..a + 8].try_into().unwrap()); let u = |c: &[u8], a: usize| u16::from_le_bytes([c[a], c[a + 1]]);
+        let v: Vec<Node> = take(24 * n)?.chunks_exact(24).map(|c| Node { v: d(c, 0), cut: d(c, 8), f: u(c, 16), l: u(c, 18), r: u(c, 20), fl: u(c, 22) }).collect();
+        for (k, a) in first.iter().enumerate() { let e = first.get(k + 1).map_or(n, |x| *x as usize) - *a as usize;
+            for (i, x) in v[*a as usize..*a as usize + e].iter().enumerate() { let ok = if x.fl & 1 != 0 { x.v.is_finite() } else { (x.f as usize) < nin && !x.cut.is_nan() && x.l as usize > i && x.r as usize > i && (x.l as usize) < e && (x.r as usize) < e }; if !ok || x.fl > 3 { return Err(format!("{w}: tree {k} node {i} is damaged")); } } }
+        Ok(Forest { base, first, n: v })
+    }
+    pub(crate) fn raw(&self, x: &[f64]) -> f64 {
         let mut s = self.base;
         for &a in &self.first { let mut i = a as usize; loop { let n = &self.n[i]; if n.fl & 1 != 0 { s += n.v; break; } let y = x[n.f as usize]; let left = if y.is_nan() { n.fl & 2 != 0 } else { y <= n.cut }; i = a as usize + if left { n.l } else { n.r } as usize; } }
         s
@@ -285,18 +302,7 @@ impl Model {
         let (h, mut b, sha256) = head(b, &Self::MAGIC, want)?;
         let names: Vec<&str> = h["inputs"].as_array().ok_or("no inputs")?.iter().map(|x| x.as_str().unwrap_or("?")).collect();
         if !names.iter().copied().eq(NAMES.into_iter().chain(MORE)) { return Err(format!("{} inputs, not this engine's {NIN} in their order", names.len())); }
-        let mut take = |n: usize| -> Result<&[u8], String> { let r = b.get(..n).ok_or("the file ends too early")?; b = &b[n..]; Ok(r) };
-        let mut forest = |w: &str| -> Result<Forest, String> {
-            let j = &h[w]; let base = j["base"].as_f64().filter(|x| x.is_finite()).ok_or(format!("{w}: no base"))?; let (t, n) = (j["trees"].as_u64().unwrap_or(0) as usize, j["nodes"].as_u64().unwrap_or(0) as usize);
-            if t == 0 || t > 4_000 || n < t || n > 400_000 { return Err(format!("{w}: {t} trees of {n} nodes")); }
-            let first: Vec<u32> = take(4 * t)?.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
-            if first[0] != 0 || first.windows(2).any(|w| w[0] >= w[1]) || *first.last().unwrap() as usize >= n { return Err(format!("{w}: its trees do not follow each other")); }
-            let d = |c: &[u8], a: usize| f64::from_le_bytes(c[a..a + 8].try_into().unwrap()); let u = |c: &[u8], a: usize| u16::from_le_bytes([c[a], c[a + 1]]);
-            let v: Vec<Node> = take(24 * n)?.chunks_exact(24).map(|c| Node { v: d(c, 0), cut: d(c, 8), f: u(c, 16), l: u(c, 18), r: u(c, 20), fl: u(c, 22) }).collect();
-            for (k, a) in first.iter().enumerate() { let e = first.get(k + 1).map_or(n, |x| *x as usize) - *a as usize;
-                for (i, x) in v[*a as usize..*a as usize + e].iter().enumerate() { let ok = if x.fl & 1 != 0 { x.v.is_finite() } else { (x.f as usize) < NIN && !x.cut.is_nan() && x.l as usize > i && x.r as usize > i && (x.l as usize) < e && (x.r as usize) < e }; if !ok || x.fl > 3 { return Err(format!("{w}: tree {k} node {i} is damaged")); } } }
-            Ok(Forest { base, first, n: v })
-        };
+        let mut forest = |w: &str| Forest::read(&h[w], w, &mut b, NIN);
         let f = [forest("base")?, forest("rec")?]; if !b.is_empty() { return Err("bytes left over".into()); }
         let l = |k: &str, n: usize| -> Result<Vec<f64>, String> { h["line"][k].as_array().map(|v| v.iter().filter_map(|x| x.as_f64()).collect::<Vec<_>>()).filter(|v| v.len() == n && v.iter().all(|x| x.is_finite())).ok_or(format!("line: no {n} numbers \"{k}\"")) };
         let (m, sd, bb) = (l("m", 4)?, l("sd", 4)?, l("b", 5)?); if sd.iter().any(|x| *x <= 0.0) { return Err("line: a spread of 0".into()); }

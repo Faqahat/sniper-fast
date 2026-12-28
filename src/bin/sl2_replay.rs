@@ -7,6 +7,9 @@
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
 //   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
+//   seller3 RUNS.txt --run RUN --start ST.bfs1 --model M.sl3m --ask ASK.bin --ntx NTX.bin --out OUT.bin [--live] [--draws N] [--save ST.bfs1]     dip114: SELLER 3 (src/seller3.rs) for the study's list of a tape
+//        ASK row: slot u32, leader kind u32 (+ 256: a refused launch), coin u64, holder u64, V3's score f32, limit f32. OUT row: known u32, st1_V, f49, f98, f1 f32, size i32 (-1 not bought), part of the 240 patterns
+//        that buys, that buys in s+1, plain, cautious a buy (f32; 0 for a row it does not try), the same four with the tries that really leave
 //   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv[,BAR[,CUT]]]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
 //        [--gold ROWS.bin GOLD12.bin] [--k 8,8,8,8] [--lanes 1,1,1,1] [--rates 130,40] [--cap SOL] [--csv OUT_PREFIX] [--all OUT.csv [--own PICKS.csv]] [--ours WALLET,..]
 //        --versions OUT.csv [--ntx FILE of u32 slot, u32 txs]: dip113, the versions side by side (seller2_vers.rs) on the first --v: every priced coin-slot, and their books
@@ -40,7 +43,8 @@ fn main() -> anyhow::Result<()> {
         Some("picks") => picks(&a[1..]),
         Some("desk") => desk(&a[1..]),
         Some("buyers") => buyers(&a[1..]),
-        _ => anyhow::bail!("pack | run | desk | rule | picks | buyers (see the head of src/bin/sl2_replay.rs)"),
+        Some("seller3") => seller3(&a[1..]),
+        _ => anyhow::bail!("pack | run | desk | rule | picks | buyers | seller3 (see the head of src/bin/sl2_replay.rs)"),
     }
 }
 fn lines(p: &str) -> anyhow::Result<Vec<String>> { Ok(std::fs::read_to_string(p)?.lines().filter_map(|l| l.split_whitespace().last().map(String::from)).collect()) }
@@ -602,4 +606,43 @@ fn buyers(a: &[String]) -> anyhow::Result<()> {
     out.flush()?; if let Some(p) = arg(a, "--save") { std::fs::write(p, c.start().to_bytes())?; }
     println!("{run}: slots {} trades {} tries {} | questions {n}, known {known} | {:?} | wallets {} coins {} at most {mb} MB | {:.0} s", t.s1 - t.s0 + 1, z, gi, c.n, c.wallets(), c.coins(), t0.elapsed().as_secs_f64());
     println!("us a slot: {} | us a question: {}", pct(&mut us), pct(&mut ua)); Ok(())
+}
+/// SELLER 3 over one tape, for the study's own list: its forecasts, choices, prices and its two books
+fn seller3(a: &[String]) -> anyhow::Result<()> {
+    use arbx::buyers::{Core as BC, Start, NX}; use arbx::seller3::*;
+    let need = |k: &str| arg(a, k).ok_or(e(format!("{k} is missing")));
+    let run = need("--run")?; let rl = seller_tape::runs(&a[0])?; let r = rl.iter().find(|r| r.run == run).ok_or(e(format!("no {run}")))?;
+    let gt = std::fs::read_to_string(&a[0])?.lines().map(|l| l.split_whitespace().map(String::from).collect::<Vec<_>>()).find(|p| p[0] == run).unwrap()[2].clone();
+    let st = Start::from_bytes(&std::fs::read(need("--start")?)?, None).map_err(e)?; println!("start: {} wallets, slot {}", st.key.len(), st.slot);
+    let m = Model3::from_bytes(&std::fs::read(need("--model")?)?, None).map_err(e)?; let pl = Places3::embedded(); println!("model {} {}, {} trees; places {}", m.name, m.sha256, m.trees(), pl.sha256);
+    let ask = std::fs::read(need("--ask")?)?; let n = ask.len() / 32; let ntx: FxHashMap<u32, u32> = std::fs::read(need("--ntx")?)?.chunks_exact(8).map(|b| (u4(b, 0), u4(b, 4))).collect(); let nt = |s: u32| ntx.get(&s).copied().unwrap_or(0);
+    let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect(); let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); }
+    let g = tries(&gt)?; let (mut z, mut gi, mut q, mut w) = (0, g.partition_point(|x| x.0 < t.s0), 0, 0); let mut x = [0f32; NX]; let mut o = vec![[0u32; 14]; n]; for y in &mut o { y[5] = u32::MAX; }
+    let (mut us, mut up) = (Vec::<f32>::new(), Vec::<f32>::new()); let mut b = Books::new(arg(a, "--draws").map_or(Ok(12), |x| x.parse())?); let mut k = [0u64; 6]; let t0 = Instant::now();
+    for s in t.s0..=t.s1 {
+        while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
+        while gi < g.len() && g[gi].0 == s { c.tries_n(s, g[gi].2, g[gi].3, g[gi].1); gi += 1; }
+        c.close(s);
+        while q < n && u4(&ask, 32 * q) <= s + 2 {
+            let y = &ask[32 * q..32 * q + 32]; q += 1; if u4(y, 0) != s + 2 { continue; } k[0] += 1; let i = Instant::now(); let ok = c.ask(u8_(y, 8), u8_(y, 16), &mut x);
+            let v = if ok { m.say(&x, f4(y, 24), f4(y, 28), u4(y, 4) as u8) } else { continue }; us.push(i.elapsed().as_nanos() as f32 / 1e3);
+            let buy = v.size.filter(|_| f4(y, 24) > CUT && u4(y, 4) < 256); k[1] += 1; k[2] += (v.size.is_some() && f4(y, 24) > CUT) as u64; k[3] += buy.is_some() as u64; k[4] += (buy == Some(1)) as u64;
+            o[q - 1][..6].copy_from_slice(&[1, v.st1.to_bits(), v.f[0].to_bits(), v.f[1].to_bits(), 0, buy.map_or(u32::MAX, |z| z as u32)]);
+        }
+        // slot s - WAIT is over for good: its offers are priced and booked
+        let mut f = Vec::new(); let l = s - WAIT.min(s);
+        while w < q && u4(&ask, 32 * w) <= l {
+            let y = &ask[32 * w..32 * w + 32]; w += 1; if u4(y, 0) != l || o[w - 1][5] == u32::MAX { continue; } let i = Instant::now();
+            let size = o[w - 1][5] as u8; let lead = u4(y, 4) as u8; let limit = (f4(y, 28) as f64 * 100.0).round() / 100.0;
+            let Some(p) = price_of(&c, u8_(y, 8), u8_(y, 16), l, limit, lead as usize, [nt(l - 1), nt(l), nt(l + 1)], pl) else { k[5] += 1; continue }; up.push(i.elapsed().as_nanos() as f32 / 1e3);
+            o[w - 1][4] = p.f1.to_bits(); for h in 0..2 { for (j, v) in p.mean(h, size as usize).iter().enumerate() { o[w - 1][6 + 4 * h + j] = (*v as f32).to_bits(); } }
+            f.push(Offer { s: l, m8: u8_(y, 8), g8: u8_(y, 16), score: f4(y, 24), lead, size, p });
+        }
+        if !f.is_empty() { b.slot(l, &mut f, pl); }
+    }
+    std::fs::write(need("--out")?, o.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?; if let Some(p) = arg(a, "--save") { std::fs::write(p, c.start().to_bytes())?; }
+    println!("{run}: slots {} questions {} known {} | over 6 m and worth it {} | not refused {}, at 0.98 {} | not priced {} | {:.0} s", t.s1 - t.s0 + 1, k[0], k[1], k[2], k[3], k[4], k[5], t0.elapsed().as_secs_f64());
+    println!("us a forecast: {} | us a price: {}", pct(&mut us), pct(&mut up));
+    for (h, nm) in SETS.iter().enumerate() { for j in 0..3 { println!("book {nm} from {} on: {:?}", KNOWN[j], b.money_at(h, j)); } println!("book {nm}, the worst: {:?}", b.money(h)); }
+    Ok(())
 }
