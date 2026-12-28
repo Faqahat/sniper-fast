@@ -20,10 +20,13 @@ fn bf_inputs_of_a_small_coin() {
     // a fall of more than 8 % in 104 (41.5 -> 35.6, ours behind it), its seller 7; tries: 3 of one wallet in 101, 2 in 104; ours do not count, those on another coin only for the market
     assert_eq!((v("nfall"), v("fage"), v("try1"), v("try5"), v("tryw5"), v("bag") > 4.0, v("held")), (1.0, 0.0, 2.0, 5.0, 2.0, true, 4.0)); assert!(v("fb1").is_nan() && v("fsize") > 0.2);
     assert!((v("mt50") as f64 - (3.0 / 50.0 * 0.98f64.powi(3) + 6.0 / 50.0)).abs() < 1e-6, "{}", v("mt50"));
+    // our own buy of 1 SOL in 104 is in no record and not in the market's average; the largest others of holder 2 are not holder 2 himself
+    assert_eq!(t.c.w[t.c.wx[&g(99)] as usize], [0.0; NW]); assert!((v("mk50") as f64 - (5.0 / 50.0 * 0.98f64.powi(4) + 6.0 / 50.0 * 0.98f64.powi(3) + 0.5 / 50.0 * 0.98)).abs() < 1e-6, "{}", v("mk50"));
+    assert!((0.3..0.5).contains(&v("o1")) && (0.2..0.3).contains(&v("o2")) && (v("osum") - v("o1") - v("o2")).abs() < 1e-6 && v("onum") <= 1.0);
     // the holder who has sold nearly all: a bag of a quarter of a SOL is left, but his record says one sale, within 25 slots of his buy: a quick one
     let y = t.ask(7).unwrap(); assert!((0.2..0.3).contains(&y[at("bag")]) && y[at("hsold")] > 0.9 && y[at("hnb")] == 1.0); let w = t.c.w[t.c.wx[&g(7)] as usize]; assert_eq!((w[0], w[4], w[5], w[7]), (1.0, 1.0, 1.0, 1.0));
     // 8 slots later the fall is known: what came back, and it stands in the record of the one who made it
-    t.tx(106, 1, 4, 3.0); t.to(112); let x = t.ask(2).unwrap(); assert!(x[at("fb1")] > 0.1 && x[at("fsol")] == 3.0 && x[at("mb100")] > 0.0); let w = t.c.w[t.c.wx[&g(7)] as usize]; assert_eq!((w[8], w[10]), (1.0, 3.0));
+    t.tx(106, 1, 4, 3.0); t.to(111); let x = t.ask(2).unwrap(); assert!(x[at("fb1")].is_nan(), "7 slots are not 8"); t.to(112); let x = t.ask(2).unwrap(); assert!(x[at("fb1")] > 0.1 && x[at("fsol")] == 3.0 && x[at("mb100")] > 0.0); let w = t.c.w[t.c.wx[&g(7)] as usize]; assert_eq!((w[8], w[10]), (1.0, 3.0));
     // the buy of 106 stood behind a fall: wallet 4 has one such
     let w = t.c.w[t.c.wx[&g(4)] as usize]; assert_eq!((w[0], w[1]), (1.0, 1.0));
     assert!(t.ask(88).is_none()); let mut z = [0.0; NX]; assert!(!t.c.ask(4242, g(2), &mut z)); assert_eq!(t.c.n.unknown, 2);

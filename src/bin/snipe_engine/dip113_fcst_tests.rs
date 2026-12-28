@@ -63,3 +63,18 @@ fn dip113_fcst_grows_old_and_has_holes() {
     z.msg(F::Row(row(1_000_004, 1, 30e9, 35e9))); z.msg(ask(1_001_600, 0.02)); assert_eq!(said(&z, 1_001_600), Some(Some(5.0))); z.msg(ask(1_001_700, 0.02)); assert_eq!(said(&z, 1_001_700), None); assert!(!z.sh.ready.load(Ordering::Relaxed)); drop(z);
     assert!(rx.try_iter().filter_map(|o| if let Out::Rec(r) = o { Some(r) } else { None }).any(|r| r["what"] == "buyers model in force" && r["err"].as_str().unwrap().contains("h old")));
 }
+/// what SELLER2's thread passes on: a Mayhem launch as one, a hole as a hole. The start file: the engine's own save only where it is newer than the control file's, a bad one not at all
+#[test]
+fn dip113_fcst_what_it_is_told_and_starts_from() {
+    let more = keys("log", "told", 5.0, 999_000); let f = t2::files("f8"); let mut c = t2::K::new(&t2::keys_of(&f, "a.sl2m", "small.json", &more)); let mut k = [Coin::new(w(0x71), 1_000_002, 1_000_040), Coin::new(w(0x72), 1_000_006, 1_000_048)];
+    let mut slot = |c: &mut t2::K, s: u32| { let v: Vec<_> = k.iter_mut().flat_map(|x| x.slot(s)).collect(); for (i, mut x) in v.into_iter().enumerate() { for q in &mut x.cr { q.2 = q.0 == w(0x72); } c.k.tx(&x, t2::at(s, 5 + i as u64)); } c.k.tick(t2::at(s, 60), s as u64, None); };
+    for s in 1_000_000..=1_000_012 { slot(&mut c, s); }
+    let core = |c: &t2::K| { let k = c.k.fc.as_ref().unwrap().ker.as_ref().unwrap(); let x = k.core.as_ref().unwrap(); (x.n.mayhem > 0, x.coins()) }; assert_eq!(core(&c), (true, 2));
+    c.k.sh.tap_drop.store(3, Ordering::Relaxed); slot(&mut c, 1_000_014); assert_eq!((c.k.n.holes, core(&c).1 < 2), (1, true), "a hole: the coins are forgotten here too");
+    let tag = |slot: u32, own: u32, good: bool| {
+        let (tx, rx) = crossbeam_channel::unbounded(); let b = Start { slot: own, forgot: own, ..Default::default() }.to_bytes(); let p = put("own.bfs1", &b); let p = p.strip_suffix(".bfs1").unwrap().to_string(); std::fs::write(format!("{p}.json"), serde_json::json!({"slot": own, "sha256": if good { sha(&b) } else { "00".repeat(32) }}).to_string()).unwrap();
+        let j = format!("{{\"sl2\": \"log\", {}, \"sl2_buyers_save\": \"{p}\"}}", keys("log", "from", 5.0, slot)); let k = super::super::ps111_keys::ctl_parse(j.as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); assert!(k.errs.is_empty(), "{:?}", k.errs);
+        let mut z = KerF::new(k.k.fc.clone(), vec![], tx, Arc::new(Sh2::default())); z.start(1_000_000); let r = (z.from["from"].as_str().unwrap().to_string(), z.from["slot"].as_u64().unwrap() as u32); z.core = None; drop(z); (r, rx.try_iter().any(|o| matches!(o, Out::Rec(r) if r["what"] == "buyers own save" && r["ok"] == false)))
+    };
+    assert_eq!(tag(999_000, 999_500, true), (("own save".into(), 999_500), false)); assert_eq!(tag(999_000, 998_500, true), (("control file".into(), 999_000), false)); assert_eq!(tag(999_000, 999_500, false), (("control file".into(), 999_000), true));
+}
