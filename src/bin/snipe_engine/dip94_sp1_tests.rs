@@ -71,13 +71,15 @@ impl Th {
             format!("name = \"astralane-ps\"\nkind = \"iris\"\nurl = \"http://127.0.0.1:1/?api-key=t&method=sendTransaction\"\ntip_lamports = 1000000\n{}", l(2))].iter().map(|s| toml::from_str(s).unwrap()).collect();
         // (dip113: a lane that only extra tries may take, when its test opened one)
         let mut pcs = pcs;
-        for n in ps116_more::opened() { pcs.push(toml::from_str(&format!("name = \"{n}\"\nkind = \"0slot\"\nurl = \"http://127.0.0.1:1/?api-key=t\"\ntip_lamports = 1000000\n")).unwrap()); }
+        // (dip114: read ONCE: another test may open its lane between two looks, and the route then named a lane that was not made)
+        let opened = ps116_more::opened();
+        for n in opened { pcs.push(toml::from_str(&format!("name = \"{n}\"\nkind = \"0slot\"\nurl = \"http://127.0.0.1:1/?api-key=t\"\ntip_lamports = 1000000\n")).unwrap()); }
         let (paths, _) = send::Paths::new(&pcs, send::PathsOpts::default(), arbx::rec::Rec::off(), false).await.unwrap();
         let by = |n: &str| paths.list.iter().find(|p| p.name == n).unwrap().clone();
         let tips = paths.list.iter().map(|p| (p.name.clone(), send::known_tip_accounts(p.kind).iter().map(|a| bs58::decode(a).into_vec().unwrap().try_into().unwrap()).collect())).collect();
         let mut routes: FxHashMap<String, Vec<RouteP>> = FxHashMap::default();
         routes.insert("default".into(), TODAY.iter().map(|n| RouteP { path: by(n), fast: None, bucket: send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) }).collect());
-        if !ps116_more::opened().is_empty() { routes.insert(ps116_more::CLASS.into(), ps116_more::opened().iter().map(|n| RouteP { path: by(n), fast: None, bucket: send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) }).collect()); }
+        if !opened.is_empty() { routes.insert(ps116_more::CLASS.into(), opened.iter().map(|n| RouteP { path: by(n), fast: None, bucket: send::TokenBucket::new(cfg.path_max_per_sec as f64, (cfg.path_max_per_sec as u32 / 4).max(1)) }).collect()); }
         let key = SigningKey::from_bytes(&[0x63; 32]);
         let user = key.verifying_key().to_bytes();
         let (p, _atx, orx) = PsLive::for_test(cfg.clone(), user);
