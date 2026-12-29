@@ -105,6 +105,12 @@ impl TBook {
         a.or(v.first()).copied()
     }
 
+    /// dip115: every owner of the mint with at least `min` tokens: (owner, his ONE real account as `one_account` has it, None: more than one or not a real one; his tokens)
+    pub fn owners(&self, mint: &Pk, min: u64) -> Vec<(Pk, Option<Pk>, u64)> {
+        let Some(t) = self.toks.get(mint) else { return Vec::new() };
+        t.own.iter().filter_map(|(o, v)| { let q: u64 = v.iter().map(|x| x.1).sum(); (q >= min).then(|| (*o, self.one_account(mint, o).map(|x| x.0), q)) }).collect()
+    }
+
     /// an RPC snapshot of ALL the mint's token accounts at `slot` ((owner, amount) per account; the verifier 11-10: the pump-filtered feeds never
     /// carry plain transfers, so the TRUE balances come from this read at the arm, merged with the pump txs' post balances): every owner not
     /// updated after `slot` takes the snapshot's holding (0 when absent: its account closed / emptied). An untracked mint is tracked from here
