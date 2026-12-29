@@ -120,7 +120,8 @@ const H2FLAGS: [&str; 2] = ["--presend-live-m2seen-log", "--presend-live-m2seen-
 
 /// dip37 FEE A/B: its flags (each needs --presend-live; the parameters after the first need --presend-live-fee-ab on; psfeeab.rs)
 /// dip37c: the per-send blocklist's flag (needs --presend-live-blocklist)
-const BLSFLAGS: [&str; 4] = ["--presend-live-blocklist-send", ps116_more::FLAG, ps119_sl3live::FLAG, "--presend-live-markhor2-pools"];
+/// dip114: these (ps116_more::FLAG, ps119_sl3live::FLAG; dip115: ps122_mk2plive::FLAG) are written out: check_flags reads every "--flag" literal of this file's source; with the names of the constants here a real start was refused
+const BLSFLAGS: [&str; 4] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools"];
 
 const FABFLAGS: [&str; 6] = ["--presend-live-fee-ab", "--presend-live-ab-cu-price-micro", "--presend-live-ab-cu-limit", "--presend-live-ab-tip-lamports",
     "--presend-live-ab-clients", "--presend-live-ab-split"];

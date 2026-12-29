@@ -297,6 +297,22 @@ fn dip114_live_sale_fill_exit_and_caps() {
     done("fill"); done("fill2");
 }
 
+/// what no other test asks: the tries over 8 are "extra" ones; a yes-list from before the switch is not used after it; SELLER's waiting pick is looked at first; another arm's position keeps us out
+#[test]
+fn dip114_live_small_print() {
+    let _acct = acct_lock();
+    let mut c = live("small", ""); let mut z = c.token(90, 1000, &[]); let m = &c.p.sh.f47.more3; assert!(m.is_on() && !m.extra(8) && m.extra(9) && m.lanes() == 0);
+    let t = coin(&mut c, 1, 1000, &[]); put(&c, vec![pick(&t, 1004)]); for w in ["log", "live"] { key(&mut c, &format!(r#""sl3_mode": "{w}""#)); } assert!(c.p.sl3.lv.on); c.clock(&mut z, 1003, 1003); assert_eq!((c.p.sl3.lv.n.picks, c.p.armed.len()), (0, 0));
+    sl1_live(&mut c); let x = arbx::feeds::ExecInfo { index: 700, fee: 5_000, ok: true, trades: vec![], creates: vec![], mayhem: false }; put(&c, vec![pick(&t, 1005)]); c.clock(&mut z, 1004, 1004); assert_eq!(c.p.armed.len(), 1);
+    let t = coin(&mut c, 2, 1010, &[]); c.clock(&mut z, 1013, 1013); put(&c, vec![pick(&t, 1014)]); let l = c.launches.clone(); let lo = move |m: &Pk| l.get(m).cloned();
+    for (n, there) in [(1, false), (0, true)] { c.p.sl1.sh.n_picks.store(n, Ordering::Release); c.p.sl3_lv_exec(1013, &x, &lo, &|_| false); assert_eq!(c.p.armed.contains_key(&t.mint), there, "{n} picks of SELLER wait: {}", { c.drain(); skip(&c, &t.mint) }); }
+    let mut a = coin(&mut c, 3, 1020, &[(G, 3.0)]); let e = a.buy_tok(X, pct(6.0)); c.tx(1023, 905, vec![e], vec![]); let w = c.p.armed[&a.mint]; assert!(c.p.x90_arm_of(w).is_none()); let sig = c.attempt(w, a.mint, 1023); c.fill(&mut a, sig, 1024, 9, 290_000_000); assert!(c.p.pos.contains_key(&a.mint));
+    let b = coin(&mut c, 4, 1025, &[]); give(&mut c, &mut z, 1027, vec![pick(&b, 1028)]); assert_eq!((skip(&c, &b.mint).as_str(), c.p.armed.len()), ("position_open", 0));
+    // the engine's own look at its start line knows the option (the launcher passes it on: logs/scripts/launcher114.sh of the handoff), and no word like it
+    let a = |f: &str| crate::check_flags(&["snipe_engine", "--presend-live", f, "on"].map(String::from)); assert!(a(FLAG).is_ok(), "{:?}", a(FLAG)); assert!(a("--presend-live-seller4").is_err()); for f in [FLAG, super::super::ps116_more::FLAG] { assert!(a(f).is_ok() && super::super::BLSFLAGS.contains(&f), "{f}"); } assert!(open(Some("yes")).is_err() && !open(None).unwrap() && !open(Some("off")).unwrap());
+    done("small");
+}
+
 /// RA or BOTH want the coin we hold: sold at once ("sl2_yield" "ra") or not ("own"); the curve's end sells; a window that came behind ours owns the tokens a read finds
 #[test]
 fn dip114_live_the_other_ways_out() {
@@ -432,4 +448,14 @@ async fn dip114_live_never_on_nozomi() {
     assert_eq!(go(&mut b, SL3, 1, &|x, _| x.shots.close()), (vec![], vec![("sl3_ended", 1)])); assert_eq!(go(&mut b, SL3, 1, &|x, _| assert_eq!(x.shots.sale(&HA, slot + 1), 1)), (vec![], vec![("sl3_sale_seen", 1)])); assert_eq!(go(&mut b, SL3, 1, &|_, s| s.b = 0), (vec![], vec![("sl3_no_check", 1)]), "nothing leaves without the check on his balance");
     let s2 = sh.clone(); assert_eq!(go(&mut b, SL3, 1, &move |_, _| s2.slot.store(slot + 2, Ordering::Relaxed)), (vec![], vec![("sl3_slot_over", 1)])); let s2 = sh.clone(); assert_eq!(go(&mut b, SL3, 101, &move |_, _| s2.slot.store(slot + 2, Ordering::Relaxed)), (vec![], vec![("sl3_slot_over", 1)]), "good for the next slot, but none is SENT in it: they are the same 13 tries");
     t.end(); lat::test_book(0, None);
+}
+
+/// A whole engine command as the launcher builds it (a file, one word a line, named by DIP114_WORDS) through the check of the start line AND the pre-send arms' own option reader, which a real start reaches only behind
+/// the wallet and the network (logs/scripts/startline114.py of the handoff runs it on r152's words)
+#[test]
+#[ignore]
+fn dip114_words_of_a_start() {
+    let f = std::env::var("DIP114_WORDS").expect("DIP114_WORDS"); let a: Vec<String> = std::fs::read_to_string(&f).unwrap().lines().map(String::from).collect(); let v = |f: &str| a.iter().position(|x| x == f).map(|i| a[i + 1].as_str());
+    crate::check_flags(&a).unwrap(); let cap = (v("--max-sol").unwrap().parse::<f64>().unwrap() * 1e9) as u64; let c = pslive::Cfg::from_argv(&a, &arbx::presend::Params::default(), a.iter().any(|x| x == "--live"), cap).unwrap().unwrap();
+    assert!(c.c43.tbal && c.rearm.on, "what SELLER 3 needs besides"); println!("{} words read; {:?} -> may be live: {:?}", a.len(), v(FLAG), open(v(FLAG)));
 }
