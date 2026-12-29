@@ -34,7 +34,7 @@ pub struct Sim { cs: Vec<Cs>, pos: FxHashMap<Pk, Pos>, msgs: Vec<(u64, PsMsg)>, 
     own: FxHashMap<Pk, (u64, u64)>, cv: FxHashMap<Pk, (u64, u64)>, place: u32, seq: u32, /// the clock (unix ns) of a slot; 0: made up
     pub epoch: (u64, u64), /// dip108: PCT, the coin-slots given a late try, the buys of it
     pub late: (u64, u64, u64), pub fills: Vec<serde_json::Value>, pub ends: BTreeMap<&'static str, u64>, pub n_tries: BTreeMap<String, u64>, pub net: i64, pub fees: i64, /// dip111: SELLER2's own: its coin-slots' ends, fills, result, failed tries' fees
-    pub other: [Option<(BTreeMap<&'static str, u64>, u64, i64, i64)>; 3] }
+    pub other: [Option<(BTreeMap<&'static str, u64>, u64, i64, i64)>; ARMS.len() - 1] }
 /// dip111 SELLER2 and dip112 SWEEP: 1, 2 (SELLER: 0); dip114 SELLER 3: 3
 const ARMS: [&str; 5] = ["sl1", "sl2", "sw1", "sl3", "mk2"];
 const SL3: usize = 3;
