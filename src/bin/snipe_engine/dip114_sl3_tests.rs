@@ -88,7 +88,8 @@ fn dip114_sl3_tries_and_holes_reach_it() {
     let f = files("sl3t"); let c = ctl_parse(format!("{{\"sl2\": \"log\", {}}}", keys(&f, 1.0, 3.0, 999_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); let id = |b: u8| arbx::seller::id8(&w(b));
     let ask = |tries: bool| { let mut z = Ker3::new(c.k.s3.clone(), vec![], crossbeam_channel::unbounded().0, Default::default()); let row = |s: u32, i: u32, u: u8, a: f64, b: f64| G::Row(Row { slot: s, idx: i, mint: w(1), user: w(u), fee: 0, vsol: b as u64, vtok: (arbx::seller::KC / b) as u64, pre: a, std: true }); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None }));
         z.msg(row(1_000_001, 1, 2, 30e9, 35e9)); z.msg(close(1_000_001)); if tries { for k in 0..5 { z.msg(G::Try(1_000_002, id(1), id(30 + k))); } } z.msg(row(1_000_002, 9, 3, 35e9, 36e9)); z.msg(close(1_000_002)); let mut x = [0f32; NX]; assert!(z.core.as_mut().unwrap().ask(id(1), id(2), &mut x)); x };
-    let (a, b) = (ask(false), ask(true)); assert_ne!(a, b, "five wallets tried");
+    // (by their bits: an input that is no number is not equal to itself)
+    let bits = |t: bool| ask(t).map(f32::to_bits); let (a, b) = (bits(false), bits(true)); assert_eq!(a, bits(false)); assert_ne!(a, b, "five wallets tried");
     let mut c = t2::K::new(&t2::keys_of(&f, "m12.sl2m", "v3.json", &keys(&f, 1.0, 3.0, 999_000))); let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_040)]; c.play(&mut coins, 1_000_000, 1_000_039); assert!(c.n("sl3_pick") > 0 && run(&f, &keys(&f, 1.0, 3.0, 999_000), None, 1_000_050).1["sl3"]["holes"] == 0);
     c.k.sh.tap_drop.store(3, Ordering::Relaxed); c.play(&mut coins, 1_000_040, 1_000_042); assert_eq!(c.k.finish()["sl3"]["holes"], 1);
 }
