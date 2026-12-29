@@ -64,6 +64,9 @@ fn dip115_mk2_the_engine_and_live() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut p, rx) = engine(&[]); let a = |p: &mut PsLive, j: &str| { let k = p.mk2.k.clone(); p.mk2_apply(ctl_parse(j.as_bytes(), &k), "t"); };
     a(&mut p, r#"{"sl2": "off"}"#); assert!(recs(&rx).is_empty() && p.mk2_fs().is_none() && p.mk2_finish().is_none() && !p.mk2.used);
+    // OFF TAKES NOTHING, its files named or not: no thread, no queue, none of them opened (they do not exist: a look would be said), no second copy of the others' tries
+    let gone = format!(r#"{{"mk2_mode": "off", "mk2_model": "/no/such.mk2m", "mk2_model_sha256": "{0}", "mk2_state_y": "/no/such.sl1s", "mk2_state_y_sha256": "{0}", "mk2_state": "/no/such.sl2s", "mk2_state_sha256": "{0}"}}"#, "a".repeat(64));
+    a(&mut p, &gone); let r = recs(&rx); assert!(r.iter().all(|r| r["ok"] == true && !r.to_string().contains("mk2_file")) && p.mk2.tap.is_none() && p.mk2.h.is_none() && p.mk2.parked.is_none() && !p.mk2.on, "{r:?}"); for _ in 0..200 { p.mk2_tick(); } assert!(recs(&rx).is_empty() && p.mk2.h.is_none() && p.mk2_fs().is_none()); a(&mut p, "{}"); recs(&rx);
     a(&mut p, r#"{"mk2_mode": "live"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "mk2_mode" && r[0]["err"].as_str().unwrap().contains("was not started with") && p.mk2.tap.is_none() && !p.mk2.on, "{r:?}");
     a(&mut p, r#"{"mk2_mode": "log"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == true && r[0]["dip115"] == serde_json::json!({"mk2_mode": "log"}) && r[0]["was"]["dip115"]["mk2_mode"] == "off" && p.mk2.tap.is_some(), "{r:?}");
     a(&mut p, r#"{"mk2_mode": "live"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && p.mk2.on, "log stays log");

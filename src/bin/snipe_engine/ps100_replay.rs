@@ -30,15 +30,22 @@ mod sim;
 
 struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32, pay: Pk }
 
-/// what the process holds (MB): resident, asked for from the allocator, kept free by it, pieces that stand alone
-fn mem_now(i: u32, s: u32) -> String { let u = usage(); let m = unsafe { libc::mallinfo2() }; format!("after {i} slots (slot {s}): resident {} MB | heaps {} MB: in use {}, kept free {} (on top {}) | big pieces of their own {} MB in {}", u["rss_mb"], m.arena >> 20, m.uordblks >> 20, m.fordblks >> 20, m.keepcost >> 20, m.hblkhd >> 20, m.hblks) }
-/// each heap of the allocator: MB it holds / MB free in it (malloc_info)
-fn arenas() -> String {
-    let x = unsafe { let (mut p, mut n) = (std::ptr::null_mut::<libc::c_char>(), 0usize); let f = libc::open_memstream(&mut p, &mut n); if f.is_null() { return String::new(); } malloc_info(0, f); libc::fclose(f); let s = String::from_utf8_lossy(std::slice::from_raw_parts(p as *const u8, n)).to_string(); libc::free(p.cast()); s };
-    let num = |l: &str| l.split("size=\"").nth(1).and_then(|y| y.split('"').next()).and_then(|y| y.parse::<u64>().ok()).unwrap_or(0) >> 20;
-    let v: Vec<String> = x.split("<heap nr=").skip(1).map(|h| { let h = h.split("</heap>").next().unwrap_or(""); let g = |k: &str| h.lines().filter(|l| l.contains(k)).map(num).sum::<u64>(); format!("{}/{}", g("<system type=\"current\""), g("<total type=\"fast\"") + g("<total type=\"rest\"")) }).collect(); format!(" | heaps held/free MB: {}", v.join(" "))
+/// dip115 --sl1-replay-savers: the old arms' savers as in a live run: every ten minutes of the tape seven new threads, each with a copy of its ledger, that build its text (rows as in FRA's files of 29 Dec) and end; one that stays and writes the
+/// largest (predl7); 26 threads that only wait and now and then ask for a little (the lanes' readers and keep-alives). Only for looking at what the allocator keeps
+struct Savers { m: Vec<std::collections::HashMap<Pk, [f64; 4]>>, big: crossbeam_channel::Sender<()>, dir: String }
+fn save_text(m: &std::collections::HashMap<Pk, [f64; 4]>, p: &str) { let h: serde_json::Map<String, serde_json::Value> = m.iter().map(|(k, v)| (b58(k), serde_json::json!([v[0] as u32, v[1], v[2], v[3]]))).collect(); let _ = std::fs::write(p, serde_json::json!({"v": 1, "h": h}).to_string()); }
+impl Savers {
+    fn new(dir: String) -> Savers {
+        let mk = |rows: usize, z: u64| (0..rows as u64).map(|i| { let mut k = [0u8; 32]; for (j, c) in k.chunks_exact_mut(8).enumerate() { c.copy_from_slice(&(i * 4 + j as u64 + z).wrapping_mul(0x9E37_79B9_7F4A_7C15).to_le_bytes()); } (k, [i as f64, i as f64 / 7.0, i as f64 / 3e4, -(i as f64) / 11.0]) }).collect::<std::collections::HashMap<_, _>>();
+        for i in 0..26 { let _ = std::thread::Builder::new().name(format!("lane-{i}")).spawn(move || { let mut v: Vec<u8> = vec![1; 64 << 10]; let _a: Vec<u8> = vec![1; 32 << 10]; let _b: Vec<u8> = vec![2; 32 << 10]; loop { std::thread::sleep(Duration::from_millis(5)); v.push(1); if v.len() > 80 << 10 { v = vec![1; 64 << 10]; } let s = format!("POST / HTTP/1.1 {i}{}", v.len()); std::hint::black_box(&s); } }); }
+        let big = mk(170_000, 99); let (tx, rx) = crossbeam_channel::unbounded(); let p = format!("{dir}.saver-big"); let _ = std::thread::Builder::new().name("pd7-save".into()).spawn(move || { while rx.recv().is_ok() { save_text(&big, &p); } });
+        Savers { m: [8_000, 4_000, 10_500, 25_000, 13_000, 19_000, 8_500].iter().enumerate().map(|(i, n)| mk(*n, i as u64 * 7)).collect(), big: tx, dir }
+    }
+    fn go(&self) { for (i, m) in self.m.iter().enumerate() { let (m, p) = (m.clone(), format!("{}.saver{i}", self.dir)); std::thread::spawn(move || save_text(&m, &p)); } let _ = self.big.send(()); }
 }
-extern "C" { fn malloc_info(o: libc::c_int, f: *mut libc::FILE) -> libc::c_int; }
+
+/// what the process holds (MB): resident, asked for from the allocator, kept free by it, pieces that stand alone
+fn mem_now(i: u32, s: u32) -> String { format!("after {i} slots (slot {s}): {}", arbx::memsay::now()) }
 /// CPU seconds of the threads by name, resident MB, its high mark
 fn usage() -> serde_json::Value {
     let mut m: BTreeMap<String, f64> = BTreeMap::new();
@@ -223,8 +230,11 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_start", "tape": pre, "from": from, "slots": n, "slot_ms": slot_ms, "t": now_ns(), "use": usage()}))?;
     // dip115: --sl1-replay-hands N: the txs come from N threads, as from the feeds' readers in a live run (each event is made by one of them, with the pieces a decoded tx has, and let go by the main loop): what that does to the allocator's heaps
     let hands: Option<Vec<Hand>> = arg("--sl1-replay-hands").map(|x| x.parse::<usize>()).transpose()?.filter(|n| *n > 0).map(|n| (0..n).map(hand).collect());
+    let arrivals = argv.iter().any(|x| x == "--sl1-replay-arrivals");
+    let savers = argv.iter().any(|x| x == "--sl1-replay-savers").then(|| Savers::new(format!("{outp}")));
     for i in 0..n as usize {
         let s = from as u64 + i as u64;
+        if let Some(v) = savers.as_ref() { if i % 2_770 == 2_769 { v.go(); } }
         if let (Some(t), Some(f)) = (ptape.as_mut(), p.mk2p.feed_tx.as_ref()) { if slot_ms == 0.0 { t.send(s as u32, f, true); } }
         let (v, tr) = (std::mem::take(&mut slots[i]), std::mem::take(&mut tries[i]));
         let (rt, mut zr) = (std::mem::take(&mut rtries[i]), 0usize);
@@ -270,6 +280,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             let a = arbx::feeds::Arrival { feed: 0, slot: s, t_rx: t, t_decoded: t, executed: Some(true), tx: arbx::tx::Tx { sig, keys: vec![e.pay], ..Default::default() }, poh: None, raw: arbx::feeds::RawTx::None, exec: Some(Arc::new(x.clone())) };
             let c1 = thread_cost();
             let t1 = Instant::now();
+            // dip115 --sl1-replay-arrivals: the arrival's hooks too, as a run has them (the old arms' slot clock hangs on them: without it BT never lets a coin go and its memory grows all day)
+            if arrivals { p.on_arrival(&a, s); }
             p.on_exec(&a, &x, s, launch, &|_| false, None);
             let u = t1.elapsed().as_nanos() as f32 / 1e3;
             let c2 = thread_cost();
@@ -287,10 +299,14 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
         if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } if let Some(f) = p.mk2p.feed_tx.as_ref() { while !f.is_empty() || p.mk2p.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } if p.mk2.tap.is_some() { let t2 = arbx::feeds::try_tap2_rx(); while p.mk2.tap.as_ref().is_some_and(|t| !t.is_empty() || !t2.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } }
+        // dip115: as fast as it goes, a tape is an hour further on before MARKHOR 2's start files are read (a second or two); every pool that opened by then would be missing: the first slot waits for them
+        if i == 0 && slot_ms == 0.0 { let w = Instant::now(); let (a, b) = (p.mk2p.on && p.mk2p.k.state.path.is_some() && p.mk2p.k.model.path.is_some(), p.mk2.on && p.mk2.k.state.path.is_some() && p.mk2.k.model.path.is_some());
+            while ((a && !p.mk2p.sh.ready.load(Ordering::Acquire)) || (b && !p.mk2.sh.ready.load(Ordering::Acquire))) && w.elapsed() < Duration::from_secs(90) { p.tick(s, None); std::thread::sleep(Duration::from_millis(2)); }
+            if a || b { eprintln!("sl1 replay: the first slot waited {:.1} s for MARKHOR 2's files (ready: pools {}, curve {})", w.elapsed().as_secs_f64(), p.mk2p.sh.ready.load(Ordering::Acquire), p.mk2.sh.ready.load(Ordering::Acquire)); } }
         keep(&mut out, &mut sm)?;
         // dip115: --sl1-replay-mem N: every N slots what the process holds, what the allocator keeps free, and what each arm says of its own records
         if trim_every > 0 && (i as u32 + 1) % trim_every == 0 { let (t1, c) = (Instant::now(), std::thread::Builder::new().name("mem-trim".into()).spawn(|| { unsafe { libc::malloc_trim(0); } })?); let _ = c.join(); let x = t1.elapsed().as_secs_f32() * 1e3; trim.0 += 1; trim.1 += x; trim.2 = trim.2.max(x); }
-        if mem_every > 0 && (i as u32 + 1) % mem_every == 0 { let r = mem_now(i as u32 + 1, s as u32); eprintln!("sl1 replay mem: {r}; given back {} times, {:.1} ms each, longest {:.1}{}", trim.0, trim.1 / trim.0.max(1) as f32, trim.2, arenas()); #[cfg(feature = "memprof")] { std::fs::write(format!("{}.heap{}", mem_out, i as u32 + 1), arbx::memprof::dump().to_string())?; } }
+        if mem_every > 0 && (i as u32 + 1) % mem_every == 0 { let r = mem_now(i as u32 + 1, s as u32); eprintln!("sl1 replay mem: {r}; given back {} times, {:.1} ms each, longest {:.1}{}", trim.0, trim.1 / trim.0.max(1) as f32, trim.2, arbx::memsay::heaps()); #[cfg(feature = "memprof")] { std::fs::write(format!("{}.heap{}", mem_out, i as u32 + 1), arbx::memprof::dump().to_string())?; } }
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }
     let end = from as u64 + n as u64;
