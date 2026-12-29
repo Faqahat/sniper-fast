@@ -19,6 +19,7 @@
 //   --sl1-replay-paths FILE     a config's [[send]] entries: the dry sender gets these lanes and the routes of --presend-live-routes (given in
 //                               --sl1-replay-flags) instead of its one built-in lane. Nothing is sent on any of them (dry). An entry of kind
 //                               gbx-bundle is a GBX lane: its list helper does ask its endpoint (a mock on this machine: examples/gbx_mock.rs)
+// dip115: --sl1-replay-pools IN_PREFIX = the tape's PumpSwap pools for MARKHOR 2's pools part (ps121_rep.rs; IN_PREFIX: tools/mk2p_in.py)
 // A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
 // =====================================================================================================================
 use super::*;
@@ -121,7 +122,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let key = SigningKey::from_bytes(&[0x7A; 32]);
     if let Some(f) = arg("--sl1-replay-leaders") { let n = crate::lat::replay_book(&std::fs::read_to_string(&f)?).map_err(|e| anyhow::anyhow!("--sl1-replay-leaders {f}: {e}"))?; eprintln!("sl1 replay: the leaders of {n} slots from {f}"); }
     if let Some(l) = arg(ps116_more::FLAG) { ps116_more::open(ps116_more::asked(&l).map_err(anyhow::Error::msg)?); }
-    ps119_sl3live::open(arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
+    ps119_sl3live::open(arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)?; ps122_mk2plive::open(arg(ps122_mk2plive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
     // the run's lanes are built before the engine (its parts look for their lanes at their first read of the control file)
     let lanes = match &paths_f {
         Some(f) => {
@@ -192,9 +193,12 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let (mut us, t0, mut last_say) = (Vec::with_capacity(n_ev), Instant::now(), 0u64);
     let (mut cpu, mut slow): (Vec<f32>, Vec<serde_json::Value>) = (Vec::with_capacity(n_ev), vec![]);
     let mut n_gbx = 0u64;
+    p.mk2p.no_stream = true; p.mk2p_start();
+    let mut ptape = match arg("--sl1-replay-pools") { Some(f) => { let t = ps121_rep::Tape::open(&f, from, from + n, &full)?; eprintln!("sl1 replay: {} txs of the pools from {f}", t.len()); Some(t) } None => None };
     writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_start", "tape": pre, "from": from, "slots": n, "slot_ms": slot_ms, "t": now_ns(), "use": usage()}))?;
     for i in 0..n as usize {
         let s = from as u64 + i as u64;
+        if let (Some(t), Some(f)) = (ptape.as_mut(), p.mk2p.feed_tx.as_ref()) { if slot_ms == 0.0 { t.send(s as u32, f, true); } }
         let (v, tr) = (std::mem::take(&mut slots[i]), std::mem::take(&mut tries[i]));
         let (rt, mut zr) = (std::mem::take(&mut rtries[i]), 0usize);
         let top = v.last().map_or(1_500, |e| e.idx + 1).max(1_500) as f64;
@@ -202,6 +206,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let mut z = 0usize;
         let wait = |p: &mut PsLive, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; } std::thread::sleep(Duration::from_secs_f64(d.min(0.005))); p.tick(s - (part == 0.0) as u64, None); } } };
         wait(&mut p, 0.0);
+        if let (Some(t), Some(f)) = (ptape.as_mut(), p.mk2p.feed_tx.as_ref()) { if slot_ms > 0.0 { t.send(s as u32, f, false); } }
         for e in v.into_iter().map(Some).chain([None]) {
             let part = e.as_ref().map_or(1.0, |e| e.idx as f64 / top);
             while z < tr.len() && z as f64 / tr.len() as f64 <= part {
@@ -253,7 +258,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
-        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } if p.mk2.tap.is_some() { let t2 = arbx::feeds::try_tap2_rx(); while p.mk2.tap.as_ref().is_some_and(|t| !t.is_empty() || !t2.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } }
+        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } if let Some(f) = p.mk2p.feed_tx.as_ref() { while !f.is_empty() || p.mk2p.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } if p.mk2.tap.is_some() { let t2 = arbx::feeds::try_tap2_rx(); while p.mk2.tap.as_ref().is_some_and(|t| !t.is_empty() || !t2.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } }
         keep(&mut out, &mut sm)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }

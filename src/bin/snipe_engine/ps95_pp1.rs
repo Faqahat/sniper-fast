@@ -433,7 +433,7 @@ fn core_thread(mut k: Ker, feed: crossbeam_channel::Receiver<FeedMsg>, ctl: cros
 }
 
 /// THE FEED THREAD: its own connection, reconnecting until told to stop
-fn feed_thread(f: arbx::config::Feed, include: Vec<String>, stop: Arc<AtomicBool>, sh: Arc<FeedSh>, tx: crossbeam_channel::Sender<FeedMsg>) {
+pub(super) fn feed_thread(f: arbx::config::Feed, include: Vec<String>, stop: Arc<AtomicBool>, sh: Arc<FeedSh>, tx: crossbeam_channel::Sender<FeedMsg>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let url = f.url.clone().unwrap_or_default();
     let token = f.token().ok().flatten();
