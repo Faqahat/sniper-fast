@@ -25,6 +25,12 @@
 //!         the engine's guard instruction (deadline + N floors of 0 tokens on accounts that do not exist: nobody is below) in a v0
 //!         transaction compiled WITH the table (the allowlist account by index): the program's answer and its compute units for N
 //!         floors / a group A, with the table in the message. Simulated by default; --send (a wallet keypair) for a local rehearsal
+//! dip115, MARKHOR 2's pools (the engine's key "mk2p_table"; the list and the check: src/markhor_alt.rs):
+//!   buyalt_ops pools-list   --wallet PUBKEY [--allowlist PDA] [--payer PUBKEY]
+//!         NO NETWORK: the addresses, which of them could change, the table's size and rent, the transactions that would make it
+//!   buyalt_ops pools-create --cluster C --wallet PUBKEY [--allowlist PDA] (--payer PUBKEY | --payer-keypair KP) [--table T] [--cu-price MICRO] [--send]
+//!         without --send the first transaction is SIMULATED, nothing is sent. --send asks for the words of POOLS_WORD, typed on a terminal. --table T: a table left half made gets what it lacks
+//!   buyalt_ops pools-show   --cluster C --table T --wallet PUBKEY [--allowlist PDA]     the engine's own check on a finalized read
 //! --cluster: mainnet | devnet | testnet | localhost | an https URL.
 //! ADDED IS NOT USABLE. The runtime resolves a new address from the slot after its extension, and a SIMULATION passes from then on;
 //! but a BLOCK PRODUCER resolves the table against its ROOTED bank and silently DROPS a transaction whose table extension it has not
@@ -193,6 +199,16 @@ fn print_list(list: &[ba::Entry], wallet: &Pk) {
     println!("  + the guard's allowlist account (a guard try):  {} bytes saved", (n_req + 1) * ba::SAVED_PER_ACCOUNT - ba::MSG_OVERHEAD);
     println!("  + the launch's buyback fee recipient:           {} bytes saved (only for a launch whose recipient is in the table)", (n_req + 2) * ba::SAVED_PER_ACCOUNT - ba::MSG_OVERHEAD);
     println!("never from the table: the wallet (signer), the programs the try invokes, the tip account, the mint / curve accounts, the holder floors.");
+}
+
+/// the owner types this before a pools table is made (paid transactions); no flag stands in for it
+const POOLS_WORD: &str = "MAKE THE POOLS TABLE";
+fn typed(got: &str, terminal: bool) -> Result<()> { if !terminal { bail!("--send asks for the words typed on a terminal: nothing was sent"); } if got.trim() != POOLS_WORD { bail!("not the words \"{POOLS_WORD}\": nothing was sent"); } Ok(()) }
+fn pools_print(list: &[ba::Entry], payer: Pk, cu_price: u64, recent: u64) -> Result<(Pk, Vec<(String, Vec<build::Ix>)>)> {
+    use arbx::markhor_alt as ma; let (table, txs) = ma::make(payer, recent, list, cu_price); println!("the lookup table of MARKHOR 2's pools: {} addresses", list.len());
+    for (i, e) in list.iter().enumerate() { println!("  {i:>2}  {:<44}  {:<8}  {}{}", b58(&e.key), if e.writable { "writable" } else { "readonly" }, e.name, ma::can_change(e.name).map_or(String::new(), |w| format!("  [can change: {w}]"))); }
+    let n = list.len(); println!("size {} bytes; rent {} lamports at 5,080 a byte, {} at the old 6,960 (it comes back when the table is switched off and closed, never once it is frozen)", ma::bytes(n), ma::rent(n, 5_080), ma::rent(n, 6_960)); let mut fees = 0;
+    for (i, (what, ixs)) in txs.iter().enumerate() { let m = build::compile_v0(payer, ixs, [0; 32], &[], &[]).map_err(|e| anyhow::anyhow!(e))?; let cu = u32::from_le_bytes(ixs[0].data[1..5].try_into().unwrap()) as u64; let f = 5_000 + (cu * cu_price).div_ceil(1_000_000); fees += f; println!("transaction {}: {what}, {} bytes, {f} lamports of fees at most", i + 1, build::tx_bytes(&m)); } println!("fees of all {}: {fees} lamports at most", txs.len()); Ok((table, txs))
 }
 
 fn main() {
@@ -404,7 +420,29 @@ fn run() -> Result<()> {
             if !err.is_null() { bail!("GUARD-PROBE on {}: FAILED {err}{} ({cu} CU). Nothing was sent.", cx.name(), decode(err)); }
             println!("GUARD-PROBE on {}: the guard PASSED in simulation, {cu} CU (the whole transaction: ComputeBudget + the guard). NOTHING WAS SENT.", cx.name());
         }
-        x => bail!("unknown command {x} (list | create | extend | freeze | show | probe | guard-probe)"),
+        "pools-list" => {
+            for f in ["--cluster", "--send", "--payer-keypair"] { if a.has(f) { bail!("pools-list asks no network and sends nothing: {f} has no place here"); } }
+            let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let payer = a.get("--payer").map(|s| pk(&s)).transpose()?.unwrap_or(wallet);
+            let price: u64 = a.get("--cu-price").map_or(Ok(10_000), |s| s.parse()).context("--cu-price")?; pools_print(&list, payer, price, 1)?; println!("DRY PRINT: nothing was asked, nothing was sent. The table's address depends on the slot it is made in.");
+        }
+        "pools-create" => {
+            let cx = Cx::new(&a)?; let wallet = pk(&a.need("--wallet")?)?; let (payer, key) = payer_of(&a)?; let mut list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let price: u64 = a.get("--cu-price").map_or(Ok(10_000), |s| s.parse()).context("--cu-price")?;
+            let (table, txs) = match a.get("--table") {
+                None => { let recent = cx.recent_slot()?; pools_print(&list, payer, price, recent)? }
+                Some(t) => { let table = pk(&t)?; let Some((Ok(t), _)) = cx.table(&table)? else { bail!("{t} is not a lookup table on {}", cx.name()) }; if t.authority != Some(payer) { bail!("only its owner can add to it"); } if let Some(k) = t.addrs.iter().find(|k| !list.iter().any(|e| e.key == **k)) { bail!("it holds {}, which is not on our list: the engine would never take it", b58(k)); }
+                    list.retain(|e| !t.addrs.contains(&e.key)); if list.is_empty() { println!("the whole list is in it already: nothing to do"); return Ok(()); } let keys: Vec<Pk> = list.iter().map(|e| e.key).collect(); let mut v = Vec::new(); for c in keys.chunks(arbx::markhor_alt::MORE) { let mut x = vec![build::cu_limit_ix(40_000), build::cu_price_ix(price.max(1))]; x.push(ba::extend_ix(table, payer, payer, c)); v.push((format!("add {} addresses", c.len()), x)); } println!("{} addresses are missing", keys.len()); (table, v) }
+            };
+            println!("TABLE ADDRESS {} | payer and owner {} (balance {:.6} SOL)", b58(&table), b58(&payer), cx.balance(&payer)? as f64 / 1e9);
+            if !a.has("--send") { cx.run(&txs[0].0, payer, None, &txs[0].1, false)?; println!("(the others need the table to be there: not simulated)"); return Ok(()); }
+            println!("THIS SENDS {} PAID TRANSACTIONS on {}. Type the words {POOLS_WORD} to go on:", txs.len(), cx.name()); let mut l = String::new(); std::io::stdin().read_line(&mut l)?; typed(&l, std::io::IsTerminal::is_terminal(&std::io::stdin()))?;
+            for (i, (what, ixs)) in txs.iter().enumerate() { if let Err(e) = cx.run(what, payer, key.as_ref(), ixs, true) { bail!("transaction {} of {}: {e:#}. Look at `show`, then go on with --table {}", i + 1, txs.len(), b58(&table)); } }
+            println!("made. The engine takes it once it is {} slots behind the finalized slot (about half a minute): pools-show, then \"mk2p_table\": \"{}\"", ba::ROOT_MARGIN, b58(&table));
+        }
+        "pools-show" => {
+            let cx = Cx::new(&a)?; let table = pk(&a.need("--table")?)?; let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let (t, slot) = cx.table_engine(&table, false)?;
+            match arbx::markhor_alt::check(&t, &list, slot) { Ok(_) => println!("USABLE by the engine for wallet {}: exactly the {} addresses, finalized read at slot {slot}, {}", b58(&wallet), list.len(), t.authority.map_or("frozen for ever".into(), |k| format!("owner {}", b58(&k)))), Err(arbx::markhor_alt::No::Young(e)) => bail!("NOT YET: {e} (now {slot})"), Err(arbx::markhor_alt::No::Bad(e)) => bail!("NOT USABLE: {e}") }
+        }
+        x => bail!("unknown command {x} (pools-list | pools-create | pools-show | list | create | extend | freeze | show | probe | guard-probe)"),
     }
     Ok(())
 }
@@ -413,6 +451,12 @@ fn run() -> Result<()> {
 mod tests {
     use super::*;
 
+    /// the pools table: made only behind the words typed on a terminal; the dry print needs no network
+    #[test]
+    fn dip115_pools_word() {
+        assert!(typed(POOLS_WORD, true).is_ok() && typed(&format!("{POOLS_WORD}\n"), true).is_ok()); for (w, t) in [(POOLS_WORD, false), ("yes", true), ("", true), ("make the pools table", true)] { assert!(typed(w, t).unwrap_err().to_string().contains("nothing was sent")); }
+        let l = arbx::markhor_alt::list(&[9; 32], Some([7; 32])); assert_eq!(pools_print(&l, [9; 32], 10_000, 1).unwrap().1.len(), 3); let s = include_str!("buyalt_ops.rs"); let c = &s[s.find("\"pools-create\" =>").unwrap()..s.find("\"pools-show\" =>").unwrap()]; assert!(c.find("typed(&l").unwrap() < c.find("ixs, true)").unwrap() && c.matches(", true)").count() == 1, "nothing leaves before the words");
+    }
     #[test]
     fn keystores_and_unknown_flags_are_refused() {
         for p in ["/home/it/sniper-keys/ams3.enc", "/x/sniper-keys/program-payer.json", "/tmp/wallet.enc", "/x/keystore-v3.json"] {
