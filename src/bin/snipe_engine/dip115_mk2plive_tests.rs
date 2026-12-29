@@ -156,3 +156,76 @@ fn dip115_words_of_a_start() {
     crate::check_flags(&a).unwrap(); let cap = (v("--max-sol").unwrap().parse::<f64>().unwrap() * 1e9) as u64; let c = super::super::Cfg::from_argv(&a, &arbx::presend::Params::default(), a.iter().any(|x| x == "--live"), cap).unwrap().unwrap();
     assert!(c.c43.tbal, "what MARKHOR 2 needs besides"); println!("{} words read; {:?}", a.len(), v(FLAG));
 }
+
+/// our lanes with one more, of the Nozomi kind under a name that does not say so
+fn paths_nz() -> Arc<send::Paths> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap(); let one = |s: &str| -> arbx::config::SendPath { toml::from_str(s).unwrap() };
+    let v = vec![one("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 100000\n"), one("name = \"staked-rpc\"\nkind = \"rpc\"\nurl = \"http://127.0.0.1:1/\"\nmax_per_sec = 20\n"), one("name = \"quick\"\nkind = \"nozomi\"\nurl = \"http://127.0.0.1:1/?c=t\"\ntip_lamports = 1000000\n")];
+    rt.block_on(send::Paths::new(&v, send::PathsOpts::default(), arbx::rec::Rec::off(), false)).unwrap().0
+}
+/// WHAT HOLDS A TRY BACK, one by one, with everything else as it should be: no longer live, a position there, an account that is open, not known or not ours, another arm's coin, the wallet's money, a Nozomi lane under another name, the part of a lane
+/// the others may count on, a tx that is too long
+#[test]
+fn dip115_mk2pl_small_print_tries() {
+    locks!(); let free = |l: &mut L| { l.go(S0 + 1, 62); }; let none = |l: &mut L, w: &'static str| { l.arm(S0 + 2); l.go(S0 + 3, 0); assert!(l.sent().is_empty() && l.skips(w) == TRIES, "{w}: {} sent, {:?}", l.sent().len(), l.l.n.skips); };
+    let mut l = L::new(&[]); free(&mut l); l.arm(S0 + 2); l.go(S0 + 1, 200); let n = l.sent().len(); assert!(n >= 2); l.l.sh.live.store(false, Ordering::SeqCst); l.go(S0 + 3, 0); assert!(l.sent().len() == n && l.skips("not_live") == TRIES - n as u64, "{:?}", l.l.n.skips);
+    // a pool we know: its account
+    type F = fn(&mut Pool1); let cases: [(&'static str, F); 3] = [("account_open", |p| p.left = Some(S0 + 1)), ("account_unknown", |p| p.doubt = true), ("account_not_ours", |p| p.doubts = 3)];
+    for (w, f) in cases { let mut l = L::new(&[]); free(&mut l); l.arm(S0 + 2); f(l.l.pools.get_mut(&P).unwrap()); l.go(S0 + 3, 0); assert!(l.sent().is_empty() && l.skips(w) == TRIES, "{w} {:?}", l.l.n.skips); }
+    // we hold it: a second pick of the pool is not bought
+    let mut l = L::new(&[]); free(&mut l); l.arm(S0 + 2); l.go(S0 + 2, 100); l.fill(0, S0 + 2); let n = l.sent().len(); l.arm(S0 + 3); l.go(S0 + 4, 0); assert!(l.sent().len() == n && l.skips("holding") > 5, "{:?}", l.l.n.skips);
+    let mut l = L::new(&[]); free(&mut l); ACCT.open_pos.lock().unwrap().insert(M, Default::default()); none(&mut l, "other_arm"); ACCT.open_pos.lock().unwrap().clear();
+    // the money: the buy, what is kept free and what others have reserved must be there; one lamport less: no try
+    let bal = ACCT.bal.load(Ordering::SeqCst); let need = 1_500_000_000 + FREE + ACCT.reserved.load(Ordering::SeqCst); let mut l = L::new(&[]); free(&mut l); ACCT.bal.store(need - 1, Ordering::SeqCst); none(&mut l, "balance"); let mut l = L::new(&[]); free(&mut l); ACCT.bal.store(need, Ordering::SeqCst); l.arm(S0 + 2); l.go(S0 + 3, 0); ACCT.bal.store(bal, Ordering::SeqCst); assert_eq!(l.sent().len() as u64, TRIES, "{:?}", l.l.n.skips);
+    // the run's own cap for a buy stands above the size written by hand
+    let mut l = L::new(&[]); l.l.size_top = 300_000_000; assert_eq!(l.l.size(), 300_000_000); l.l.size_top = 9_000_000_000; assert_eq!(l.l.size(), 1_500_000_000);
+    // lanes: Nozomi is known by its kind too; half of a lane's own limit stays free
+    let mut l = L::new(&[("mk2p_lanes", r#"[{"lane": "quick", "cu_price": 25000}]"#)]); l.l.wire = Wire::Test(paths_nz(), Vec::new()); free(&mut l); none(&mut l, "nozomi_never");
+    let run = |r: &str| { let mut l = L::new(&[("mk2p_reserve", r)]); l.l.wire = Wire::Test(paths_nz(), Vec::new()); l.go(S0 + 1, 62); l.arm(S0 + 2); l.go(S0 + 3, 0); (l.sent().len(), l.skips("lane_reserve")) }; let (a, b, c) = (run("0.0"), run("0.5"), run("1.0")); assert!(c.0 == 0 && c.1 == TRIES && b.1 > 0 && b.0 < a.0 && a.1 == 0, "{a:?} {b:?} {c:?}");
+    // a tx over the network's length is not signed away, whoever asks
+    let mut l = L::new(&[]); let lane = l.l.k.lanes[0].clone(); let path = l.l.paths().list[1].clone(); let long: Vec<build::Ix> = (0..40u8).map(|i| build::transfer_ix(USER, [i + 60; 32], 5)).collect(); assert_eq!(l.l.sign_send(&long, &lane, path.clone(), None).unwrap_err(), "tx_size"); assert!(l.l.sign_send(&long[..3], &lane, path, None).is_ok());
+    // two buys behind one check are not one buy
+    let g = super::super::ps101_sl1live::guard(GP, None); let want = g.ix(USER, 9, &ps43_guard::HSet::default(), 0, Some(([4; 32], 5))); let k = gd::PoolKeys::new(P, M, [9; 32], *arbx::pda::TOKEN_2022); let mut v = gd::buy_tx_ixs(&k, USER, &gd::Recipients::default(), 1_000, 1, 1, 1, Some(want.clone())); let b = v.iter().find(|x| x.program == *gd::PUMPSWAP).unwrap().clone(); assert!(has_check(&v, &want, &[4; 32])); v.push(b); assert!(!has_check(&v, &want, &[4; 32]));
+    // and the look at the finished list stands right before the one place that signs a buy: nothing between them
+    let s = include_str!("ps122_mk2plive.rs"); let (a, z) = (s.find("if !has_check(&ixs, &want, &who.acct) { return Err(\"no_check\"); }"), s.find("self.sign_send(&ixs, &lane, path, Some(&tab))")); if let Some(a) = a { let m = &s[a..z.unwrap()]; assert!(m.matches("ixs").count() == 1 && !m.contains("fn "), "{m}"); }
+}
+/// THE WAY OUT, one by one: the longest time by the slot clock and by the wall clock, our own buy keeps nobody in, a sale that does not land (lower and lower, the last at any price; then the limit), the account's closing, a sale names no table
+#[test]
+fn dip115_mk2pl_small_print_way_out() {
+    locks!(); let hold = |more: &[(&str, &str)]| { let mut l = L::new(more); l.go(S0 + 1, 62); l.arm(S0 + 2); l.go(S0 + 2, 100); l.fill(4, S0 + 2); let n = l.sent().len(); (l, n) };
+    // the stream says no slot is over, but shows buys: 25 slots, then the clock ends it
+    let (mut l, _) = hold(&[]); l.over = false; for s in S0 + 2..S0 + 40 { l.go(s, 110); if !l.ev("mk2_exit").is_empty() { break; } l.l.over = l.l.over.max(s - 1); l.other(true, 0x70, 30_000_000, s); } let x = l.ev("mk2_exit")[0]; assert!(x["why"] == "timer" && x["held"] == 26, "{x}");
+    // the slot clock stands still
+    let (mut l, _) = hold(&[]); let c = l.clock; l.l.step(l.now + (25 * 450 + 2_900) * MS, c); l.take(); assert!(l.ev("mk2_exit").is_empty()); l.l.step(l.now + (25 * 450 + 3_100) * MS, c); l.take(); assert_eq!(l.ev("mk2_exit")[0]["why"], "timer_wall");
+    // our own buy is nobody else's
+    let (mut l, _) = hold(&[]); for s in S0 + 3..S0 + 5 { l.go(s, 10); let st = l.st; l.l.on_msg(LIn::St { pool: P, st, coin_creator: [9; 32], fee_to: [0; 32], slot: s, user: 5, buy: true, q: 1_000_000_000, own: true }, l.now); } l.go(S0 + 5, 64); assert_eq!(l.ev("mk2_exit")[0]["why"], "quiet");
+    // the sale does not land: 25 % under the price, 50 %, any price; it closes the account in the first two only; three of them: back to log, the sale goes on
+    let (mut l, n) = hold(&[]); l.go(S0 + 20, 0); let s: Vec<_> = l.ev("mk2_exit").into_iter().filter(|x| x["what"] == "sell").cloned().collect(); assert!(s.len() >= 4); let r = |i: usize| s[i]["floor"].as_f64().unwrap() / s[i]["est"].as_f64().unwrap();
+    assert!((r(0) - 0.75).abs() < 1e-6 && (r(1) - 0.5).abs() < 1e-6 && s[2]["floor"] == 1 && s[3]["floor"] == 1, "{s:?}"); assert!(s[0]["close"] == true && s[1]["close"] == true && s[2]["close"] == false && s[3]["close"] == false);
+    let m = l.ev("mk2_limit"); assert!(m.len() == 1 && m[0]["why"] == "mk2p_sell_fail_max" && !l.l.sh.live.load(Ordering::SeqCst), "{m:?}"); assert!(l.l.sh.tab.lock().unwrap().is_some()); for (_, raw) in &l.sent()[n..] { assert!(arbx::tx::parse_wire(raw).unwrap().0.lookups.is_empty(), "a sale names no table, also when there is one"); }
+    // a sale in a slot in which a buy of ours can still land leaves the account open
+    let (mut l, _) = hold(&[]); l.l.sh.stop.store(true, Ordering::SeqCst); l.go(S0 + 2, 104); let x = l.ev("mk2_exit").into_iter().find(|x| x["what"] == "sell").unwrap().clone(); assert!(x["close"] == false && x["slot"] == S0 + 2, "{x}");
+}
+/// WHAT OUR OWN TRIES TELL US: "the account is there" without a fill we know of: ask, no more tries; tokens that another arm holds are not ours
+#[test]
+fn dip115_mk2pl_small_print_accounts() {
+    locks!(); let mut l = L::new(&[]); l.go(S0 + 1, 62); l.arm(S0 + 2); l.go(S0 + 1, 200); let n = l.sent().len(); let g = l.sig(0); l.own(g, S0 + 2, false, vec![], Some(1), Some(3)); assert!(l.ev("mk2_land")[0]["res"] == "have_account" && l.l.asks == [P], "{:?}", l.ev("mk2_land")); l.go(S0 + 3, 0); assert!(l.sent().len() == n && l.skips("account_unknown") > 0);
+    for other in [true, false] { let mut l = L::new(&[]); l.go(S0 + 1, 62); l.arm(S0 + 2); l.go(S0 + 6, 100); assert!(l.l.asks == [P] && l.l.pos.is_empty()); if other { ACCT.open_pos.lock().unwrap().insert(M, Default::default()); } l.l.answer(P, Some(777)); l.go(S0 + 6, 110); ACCT.open_pos.lock().unwrap().clear(); assert!(l.ev("mk2_fill").len() == usize::from(!other) && l.ev("mk2_exit").iter().filter(|x| x["what"] == "not_ours").count() == usize::from(other), "{other} {:?}", l.ev("mk2_exit")); }
+    // the fee account the pool's newest trade paid: one the list does not know is named by our next tries; a listed one again: the list's
+    let mut l = L::new(&[]); l.go(S0 + 1, 62); l.arm(S0 + 2); l.go(S0 + 1, 180); let pay = |l: &mut L, to: Pk| { let st = l.st; l.l.on_msg(LIn::St { pool: P, st, coin_creator: [9; 32], fee_to: to, slot: S0 + 1, user: 5, buy: true, q: 1_000, own: false }, l.now); }; let has = |l: &L, i: usize| arbx::tx::parse_wire(&l.sent()[i].1).unwrap().0.keys.contains(&[0x44; 32]);
+    let a = l.sent().len(); assert!(a > 0 && !has(&l, a - 1)); pay(&mut l, [0x44; 32]); l.go(S0 + 2, 0); let b = l.sent().len(); assert!(b > a && has(&l, a) && has(&l, b - 1)); let first = l.l.rc.protocol[0]; pay(&mut l, first); l.go(S0 + 2, 100); assert!(l.sent().len() > b && !has(&l, b));
+}
+/// THE SWITCH, one by one: the start option is asked at the last step too; the pool arm or a Nozomi lane beside it: refused; a limit taken out while it is live: log and HELD; its thread dies: never again in this run
+#[test]
+fn dip115_mk2pl_small_print_switch() {
+    locks!(); globals(); let (mut p, rx) = super::super::ps111_sl2::dip111_sl2_tests::engine(&[]); let recs = |rx: &crossbeam_channel::Receiver<POut>| rx.try_iter().filter_map(|o| o.rec()).collect::<Vec<_>>(); let dir = std::env::temp_dir().join(format!("mk2ps_{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap(); let caps = dir.join("r.mk2pcaps").to_str().unwrap().to_string(); let _ = std::fs::remove_file(&caps);
+    let a = |p: &mut PsLive, m: &str, more: &str| { let k = p.mk2p.k.clone(); p.mk2p_apply(ctl_parse(format!("{{\"mk2_pools\": \"{m}\"{more}}}").as_bytes(), &k), "t"); }; let lim = format!(", {LIMITS}"); p.mk2p.lv.test_paths = Some(paths_nz()); p.mk2p.lv.caps_path = Some(caps); p.cfg.dry = true; p.d43.book.get_or_insert_with(Default::default); TEST_OPEN.with(|t| t.set(true));
+    a(&mut p, "log", &lim); let good = |p: &PsLive| { let mut t = tabl(); t.addrs = arbx::markhor_alt::list(&p.user, p.cx68.allowlist).iter().map(|e| e.key).collect(); t }; p.mk2p.sh.ready.store(true, Ordering::SeqCst); p.mk2pt_got(Ok((good(&p), 500)));
+    TEST_OPEN.with(|t| t.set(false)); assert_eq!(p.mk2pl_no().as_deref(), Some(NO_LIVE), "asked at the last step too"); TEST_OPEN.with(|t| t.set(true)); assert_eq!(p.mk2pl_no(), None);
+    p.pp1.mode = super::super::ps55_mh1::M3::Live; a(&mut p, "live", &lim); assert!(!p.mk2p.lv.on && p.mk2p.lv.held && recs(&rx).iter().any(|r| r["err"].as_str().is_some_and(|e| e.contains("pp1")))); p.pp1.mode = super::super::ps55_mh1::M3::Off; a(&mut p, "live", &lim); assert!(!p.mk2p.lv.on, "held"); a(&mut p, "log", &lim);
+    let nz = LIMITS.replacen("\"staked-rpc\"", "\"quick\"", 1); a(&mut p, "live", &format!(", {nz}")); assert!(!p.mk2p.lv.on && recs(&rx).iter().any(|r| r["err"].as_str().is_some_and(|e| e.contains("Nozomi")))); a(&mut p, "log", &lim); a(&mut p, "live", &lim); assert!(p.mk2p.lv.on, "{:?} {:?}", p.mk2p.lv.said, recs(&rx));
+    // (a key that is no longer written is not there any more)
+    p.mk2p.k.l.loss_cap = None; p.mk2pl_apply("t"); assert!(!p.mk2p.lv.on && p.mk2p.lv.held && !p.mk2p.lv.sh.live.load(Ordering::SeqCst)); a(&mut p, "live", &lim); assert!(!p.mk2p.lv.on, "held until log is written"); a(&mut p, "log", &lim); a(&mut p, "live", &lim); assert!(p.mk2p.lv.on);
+    let h = std::thread::spawn(|| {}); while !h.is_finished() { std::thread::yield_now(); } p.mk2p.lv.h = Some(h); recs(&rx); p.mk2pl_tick(); let r = recs(&rx); assert!(!p.mk2p.lv.on && p.mk2p.lv.dead && r.iter().any(|r| r["what"] == "live thread died")); p.mk2pl_tick(); assert!(recs(&rx).is_empty(), "said once"); a(&mut p, "log", &lim); a(&mut p, "live", &lim); assert!(!p.mk2p.lv.on && recs(&rx).iter().any(|r| r["err"].as_str().is_some_and(|e| e.contains("died"))));
+    TEST_OPEN.with(|t| t.set(false)); let _ = std::fs::remove_dir_all(&dir);
+}

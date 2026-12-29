@@ -64,3 +64,6 @@ impl PsLive {
         self.line(format!("  MK2 pools TABLE {key}: {}", match &st { TSt::On => format!("read (finalized) and exactly our list of {} addresses{}: the pools' buys can use it", n.unwrap_or(0), if frozen { ", it can never change" } else { "; read again every 30 s" }), TSt::Bad(e) => format!("CANNOT BE USED: {e}. No pool buy"), TSt::Young(e) => format!("not yet: {e}. No pool buy until then"), TSt::Blind(e) => format!("NO ANSWER ({e}): no new pool buy until a read succeeds; sales do not need it"), TSt::Off | TSt::Reading => String::new() }));
     }
 }
+#[cfg(test)]
+#[path = "dip115_mk2ptab_tests.rs"]
+mod dip115_mk2ptab_tests;

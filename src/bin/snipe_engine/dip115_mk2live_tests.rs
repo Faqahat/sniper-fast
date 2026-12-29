@@ -432,3 +432,13 @@ async fn dip115_live_never_on_nozomi() {
     t.end(); lat::test_book(0, None);
 }
 
+
+/// more of the small print, each alone: the start option is asked at the last step too; tries of SELLER2 or SWEEP that can still land keep us out; a holder with next to nothing; our own buy of the coin we hold keeps nobody in
+#[test]
+fn dip115_live_small_print_two() {
+    let _acct = acct_lock(); let mut c = live("smal2", ""); let mut z = c.token(90, 1000, &[]); TEST_OPEN.with(|t| t.set(false)); assert_eq!(c.p.mk2_no().as_deref(), Some(NO_LIVE)); TEST_OPEN.with(|t| t.set(true)); assert_eq!(c.p.mk2_no(), None);
+    let t = coin(&mut c, 1, 1000, &[]); let run = c.p.sl2.lv.run; c.p.sl2.lv.run = true; for (last, w) in [(1004u64, "seller2_in_flight"), (1003, "")] { let s = if w.is_empty() { 1004 } else { 1003 }; c.p.sl2.lv.last = Some((X, last)); give(&mut c, &mut z, s, vec![pick(&t, s + 1)]); assert_eq!(c.p.armed.contains_key(&t.mint), w.is_empty(), "{}", skip(&c, &t.mint)); if !w.is_empty() { assert_eq!(skip(&c, &t.mint), w); } }
+    c.p.sl2.lv.run = run; c.p.sl2.lv.last = None; c.clock(&mut z, 1005, 1009); let mut b = c.token(2, 1010, &[]); let e = b.buy_tok(H, pct(5.0)); tb(&mut c, 1010, 50, e, HA, 1); give(&mut c, &mut z, 1012, vec![YesM { bag: 1.0, ..pick(&b, 1013) }]); assert_eq!(skip(&c, &b.mint), "no_balance"); assert!(!c.p.armed.contains_key(&b.mint));
+    c.clock(&mut z, 1013, 1016); let mut t = coin(&mut c, 3, 1020, &[]); let (_, pid) = fill(&mut c, &mut z, &mut t, 1024); let me = c.p.user; let land = c.p.mk2.lv.q[&pid].1.last; for (who, last) in [(me, land), (X, 1025)] { let e = t.buy(who, S); c.tx(1025, 3 + (who == X) as u64, vec![e], vec![]); assert_eq!(c.p.mk2.lv.q[&pid].1.last, last, "{}", who == me); }
+    done("smal2");
+}

@@ -34,7 +34,7 @@ impl World {
     /// the curve's side of slot s, as the main loop tells it: launches, trades
     fn curve(&self, s: u32) -> (Vec<Pk>, Vec<(Pk, Cv)>) { let c = |i: u16, u: u8, tok: f64| (self.m, Cv { s, i, buy: true, own: false, u: pool::id(&w(u)), sol: 3e9, tok }); if s == self.b { (vec![self.m], vec![c(5, 0x31, 9e12)]) } else if s == self.b + 3 { (vec![], vec![c(7, HIS, BAG as f64)]) } else { (vec![], vec![]) } }
     fn txs(&mut self, s: u32) -> Vec<PTx> {
-        let mut v = Vec::new(); if s < self.o { return v; } if s == self.o { v.push(ptx(s, 50, vec![(0, raw_create(&self.pool, &self.m, &arbx::gd::WSOL, &w(0x33), self.y, self.q))], w(9), vec![])); }
+        let mut v = Vec::new(); if s < self.o { return v; } if s == self.o { v.push(ptx(s, 50, vec![(0, raw_create(&self.pool, &self.m, &arbx::gd::WSOL, &w(0x33), self.y, self.q))], w(9), vec![arbx::pda::ata(&self.pool, &self.m, &arbx::pda::TOKEN_2022)])); }
         let k = (s % 7) as u8 + 0x40; let e = self.tr(true, k, k, 40_000_000_000 + s as u64 % 5 * 1_000_000_000, 0); v.push(ptx(s, 60, vec![e], w(k), vec![]));
         for (i, x) in [(200u32, 0x71u8), (340, 0x72), (400, 0x73)] { v.push(ptx(s, i, vec![], w(x), vec![w(9), self.m])); }
         if s == self.sale { let t = (BAG as f64 * self.part) as u64; let e = self.tr(false, HIS, self.from, t, BAG); v.push(ptx(s, 300, vec![e], w(HIS), vec![])); } if s > self.sale && s < self.sale + 12 { let e = self.tr(true, 0x50 + (s % 5) as u8, 0x50, 2_000_000_000_000, 0); v.push(ptx(s, 90, vec![e], w(9), vec![])); }
@@ -236,4 +236,15 @@ fn dip115_mk2p_a_slot_is_judged_without_the_next_one() {
         assert_eq!(clean.1, o.1, "{n}: the picks"); assert_eq!(clean.2, o.2, "{n}: the settled ones");
     }
     let bad = go(1, true); assert!(clean.0 != bad.0 && clean.1 != bad.1 && clean.2 != bad.2, "the fault made on purpose is not seen");
+}
+
+/// WHICH PICKS THE BUYING PART GETS: those of coins seen whole, made in time; none else. A coin whose curve trades were partly lost before its pool opened is not whole; an entry without an account is no account
+#[test]
+fn dip115_mk2p_what_the_buying_part_gets() {
+    let f = files("give"); let key = keys_of(&f, "a.mk2p", ""); let sale = A0 + 60;
+    let play = |b: u32, late: bool, hole: Option<u32>| { let mut c = K::new(&key); let (tx, rx) = crossbeam_channel::unbounded(); let sh = Arc::new(LSh::default()); sh.live.store(true, Ordering::SeqCst); c.k.lv = Some((tx, sh)); let mut v = [World::new(0x71, b, sale)];
+        for s in A0..=sale { if hole == Some(s) { c.k.fsh.tap_drop.fetch_add(1, Ordering::Relaxed); } if !late { c.play(&mut v, s, s); } else { c.tell(&mut v, s, 1); c.k.sh.launch.answer(|_| None); c.k.tick(at(s, 80), s as u64 + 1); c.k.sh.accts.answer(Some(&c.book)); } } c.pump(); let arms = rx.try_iter().filter(|m| matches!(m, LIn::Arm(_))).count(); (arms, c.of("mk2_pick").len(), c.of("mk2_pick").iter().filter(|r| r["whole"] == true).count()) };
+    let (a, n, w_) = play(A0 + 5, false, None); assert!(a > 5 && a == n && w_ == n, "{a} {n} {w_}"); let (a, n, _) = play(A0 - 2, false, None); assert!(a == 0 && n > 5, "launch not seen: {a} {n}"); let (a, n, w_) = play(A0 + 5, true, None); assert!(a == 0 && n > 5 && w_ == n, "late: {a} {n} {w_}");
+    let (a, n, w_) = play(A0 + 5, false, Some(A0 + 10)); assert!(a == 0 && n > 5 && w_ == 0, "curve trades lost before the pool: {a} {n} {w_}");
+    let mut c = K::new(&key); c.k.held.insert((0, 5), Default::default()); assert!(c.k.acct(0, 5, 0.0) == Err(NO_ACCT) && c.k.acct(0, 6, 0.0) == Err(NO_ACCT));
 }

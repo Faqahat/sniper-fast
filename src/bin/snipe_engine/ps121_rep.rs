@@ -33,7 +33,7 @@ impl Tape {
     pub fn slot(&mut self, s: u32, f: &mut dyn FnMut(PTx)) {
         let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()); let f4 = |b: &[u8], o: usize| f32::from_bits(u4(b, o)); let f8 = |b: &[u8], o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
         while let Some((x, k, r)) = self.t.get(self.at).copied().filter(|x| x.0 <= s) { self.at += 1; if x < s { continue; } let r = r as usize; match k {
-            0 => { let b = &self.pl[PL * r..]; let c = wallet(u64::from_le_bytes(b[16..24].try_into().unwrap())); f(ptx(s, u4(b, 4), vec![(0, raw_create(&pool_key(r as u32), &self.mints[r], &arbx::gd::WSOL, &c, 206_900_000_000_000, 84_990_000_000))], [9; 32], vec![])); }
+            0 => { let b = &self.pl[PL * r..]; let c = wallet(u64::from_le_bytes(b[16..24].try_into().unwrap())); f(ptx(s, u4(b, 4), vec![(0, raw_create(&pool_key(r as u32), &self.mints[r], &arbx::gd::WSOL, &c, 206_900_000_000_000, 84_990_000_000))], [9; 32], vec![/* the pool's own token vault, as a real opening names it (the tape does not say the token's program: Token-2022) */ arbx::pda::ata(&pool_key(r as u32), &self.mints[r], &arbx::pda::TOKEN_2022)])); }
             1 => { let b = &self.pt[PT * r..]; let p = u16::from_le_bytes([b[6], b[7]]) as u32; f(ptx(s, u16::from_le_bytes([b[4], b[5]]) as u32, vec![(b[13], raw_trade(b[12] & 1 != 0, &pool_key(p), &wallet(self.uk[u4(b, 8) as usize]), f4(b, 18) as u64, f4(b, 22) as u64, f4(b, 26) as u64, f8(b, 30) as u64, f8(b, 38) as u64, 0, (f4(b, 14) as f64 * 1e4).round() as u64))], [9; 32], vec![])); }
             _ => { let b = &self.tb[TB * r..]; f(ptx(s, 0, vec![], wallet(u64::from_le_bytes(b[8..16].try_into().unwrap())), vec![self.mints[u4(b, 4) as usize]])); }
         } }

@@ -103,5 +103,6 @@ fn dip115_buyers_asleep_are_the_same() {
 #[test]
 fn dip115_buyers_asleep_a_read_that_fails() {
     let dir = std::env::temp_dir().join(format!("dip115-buyers-bad-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap(); let k: Vec<u64> = (1..200).collect(); let w = vec![[1.0; NW]; 199];
-    let (mut c, _) = Core::asleep(&[], Start { slot: 9, forgot: 9, key: k, w, ..Default::default() }, &dir); c.nap.as_ref().unwrap().s.cut_for_test(100); c.tries_n(10, 5, 150, 1); c.close(10); assert!(c.sick.as_ref().unwrap().contains("could not be read")); std::fs::remove_dir_all(dir).unwrap();
+    // (cut inside the list of wallets; cut behind it, inside the records)
+    for cut in [100, 8 * 199 + 8 * NW as u64 * 100] { let (mut c, _) = Core::asleep(&[], Start { slot: 9, forgot: 9, key: k.clone(), w: w.clone(), ..Default::default() }, &dir); c.nap.as_ref().unwrap().s.cut_for_test(cut); c.tries_n(10, 5, 150, 1); c.close(10); assert!(c.sick.as_ref().is_some_and(|e| e.contains("could not be read")), "{cut}"); } std::fs::remove_dir_all(dir).unwrap();
 }
