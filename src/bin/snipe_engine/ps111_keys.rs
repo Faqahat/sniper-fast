@@ -55,6 +55,7 @@ fn int(x: &serde_json::Value, lo: u64, hi: u64) -> Result<u64, String> { x.as_u6
 fn flt(x: &serde_json::Value, lo: f64, hi: f64) -> Result<f64, String> { x.as_f64().filter(|v| *v >= lo && *v <= hi).ok_or_else(|| format!("a number {lo}..{hi}")) }
 fn tab(x: &serde_json::Value, lo: f64, hi: f64) -> Result<Option<f64>, String> { if x.as_str() == Some("table") { Ok(None) } else { flt(x, lo, hi).map(Some).map_err(|e| format!("{e}, or \"table\"")) } }
 fn txt(x: &serde_json::Value) -> Result<String, String> { x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "a text".into()) }
+fn lam(x: f64) -> u64 { (x * 1e9).round() as u64 }
 fn sha(x: &serde_json::Value) -> Result<String, String> { txt(x)?.to_ascii_lowercase().parse::<String>().ok().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())).ok_or_else(|| "64 hex digits".into()) }
 /// one key into `k` (Err: refused, `k` unchanged). `cap`: the run's per-buy cap (lamports)
 fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<(), String> {
@@ -72,9 +73,12 @@ fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<
         "sl2_forecast" => k.fc.mode = match x.as_str() { Some("off") => super::ps117_fcst::FMode::Off, Some("log") => super::ps117_fcst::FMode::Log, Some("on") => super::ps117_fcst::FMode::On, _ => return Err("off | log | on".into()) },
         "sl2_forecast_over" => k.fc.over = flt(x, -50.0, 100.0)?, "sl2_buyers_model" => k.fc.model.path = Some(txt(x)?), "sl2_buyers_model_sha256" => k.fc.model.sha = Some(sha(x)?), "sl2_buyers_state" => k.fc.state.path = Some(txt(x)?), "sl2_buyers_state_sha256" => k.fc.state.sha = Some(sha(x)?),
         "sl2_buyers_age_h" => k.fc.age_h = flt(x, 0.1, 240.0)?, "sl2_buyers_save" => k.fc.save = Some(txt(x)?),
-        "sl3_mode" => k.s3.on = match x.as_str() { Some("off") => false, Some("log") => true, Some("live" | "on") => return Err(super::ps118_sl3::NO_LIVE.into()), _ => return Err("off | log".into()) },
+        "sl3_mode" => k.s3.on = match x.as_str() { Some("off") => { k.s3.live = false; false } Some("log") => { k.s3.live = false; true } Some("live") => { super::ps119_sl3live::opened().then_some(()).ok_or(super::ps119_sl3live::NO_LIVE)?; k.s3.live = true; true } _ => return Err("off | log | live".into()) },
         "sl3_model" => k.s3.model.path = Some(txt(x)?), "sl3_model_sha256" => k.s3.model.sha = Some(sha(x)?), "sl3_state" => k.s3.state.path = Some(txt(x)?), "sl3_state_sha256" => k.s3.state.sha = Some(sha(x)?),
         "sl3_age_h" => k.s3.age_h = flt(x, 0.1, 240.0)?, "sl3_save" => k.s3.save = Some(txt(x)?),
+        // (its limits for "live": no word for "none", no default)
+        "sl3_size_cap" => k.s3.size_cap = Some(lam(flt(x, 0.001, top.min(super::ps119_sl3live::SIZE_TOP))?)), "sl3_fee_cap" => k.s3.fee_cap = Some(lam(flt(x, 0.001, 10.0)?)), "sl3_loss_cap" => k.s3.loss_cap = Some(lam(flt(x, 0.001, 5.0)?)), "sl3_buys_day" => k.s3.buys_day = Some(int(x, 1, 5_000)?),
+        "sl3_next_slot" => k.s3.next = match x.as_str() { Some("off") => false, Some("on") => true, _ => return Err("off | on".into()) },
         "sl2_cut" => k.cut = Some(flt(x, 0.0, 1.0)?), "sl2_versions" => k.vers = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
         "sl2_own" => k.own = match x.as_str() { Some("leave") => OwnM::Leave, Some("take") => OwnM::Take, Some("off") => OwnM::Off, _ => return Err("leave | take | off".into()) },
         "sl2_order" => k.by_score = match x.as_str() { Some("seller") => false, Some("score") => true, _ => return Err("seller | score".into()) },
@@ -114,7 +118,7 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
     for key in o.keys() { if key.starts_with("sl2") && key != K_MODE && !KEYS.contains(&key.as_str()) && !KEYS3.contains(&key.as_str()) && !super::ps117_fcst::KEYS4.contains(&key.as_str()) && !LKEYS2.contains(&key.as_str()) && !LKEYS3.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl2 key"))); } }
     // dip114: SELLER 3's notes are made in SELLER2's thread's wake, from its V3 scores
     for key in o.keys() { if key.starts_with("sl3") && !super::ps118_sl3::KEYS5.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl3 key"))); } }
-    if k.s3.on && !matches!(mode, Kv::Val(M3::Log | M3::Live) | Kv::Bad) { errs.push(("sl3_mode".into(), "\"sl3_mode\": \"log\" needs SELLER2 (\"sl2\": \"log\" or \"live\"): SELLER 3's list is V3's".into())); k.s3.on = false; }
+    if k.s3.on && !matches!(mode, Kv::Val(M3::Log | M3::Live) | Kv::Bad) { errs.push(("sl3_mode".into(), "\"sl3_mode\": \"log\" and \"live\" need SELLER2 (\"sl2\": \"log\" or \"live\"): SELLER 3's list is V3's".into())); k.s3.on = false; k.s3.live = false; }
     let any = o.keys().any(|k| k.starts_with("sl2") || k.starts_with("sl3"));
     let unset = MONEY2.into_iter().filter(|m| o.get(*m).is_none_or(|x| x.is_null()) || errs.iter().any(|e| e.0 == *m)).collect();
     Ok(Ctl2 { mode, k, errs, any, unset })

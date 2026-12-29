@@ -121,6 +121,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let key = SigningKey::from_bytes(&[0x7A; 32]);
     if let Some(f) = arg("--sl1-replay-leaders") { let n = crate::lat::replay_book(&std::fs::read_to_string(&f)?).map_err(|e| anyhow::anyhow!("--sl1-replay-leaders {f}: {e}"))?; eprintln!("sl1 replay: the leaders of {n} slots from {f}"); }
     if let Some(l) = arg(ps116_more::FLAG) { ps116_more::open(ps116_more::asked(&l).map_err(anyhow::Error::msg)?); }
+    ps119_sl3live::open(arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
     // the run's lanes are built before the engine (its parts look for their lanes at their first read of the control file)
     let lanes = match &paths_f {
         Some(f) => {
@@ -160,6 +161,10 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let f3 = format!("{outp}.sw1caps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f3); }
         p.sw1.lv.caps_path = Some(f3);
+        // dip114: SELLER 3's
+        let f4 = format!("{outp}.sl3caps");
+        if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f4); }
+        p.sl3.lv.caps_path = Some(f4);
         // dip107: GBX's caps file likewise, beside the replay's journal (a dry run with "gbx": "live" against an endpoint on this machine)
         let g = format!("{outp}.gbxcaps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
@@ -264,7 +269,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if n_gbx > 0 { eprintln!("sl1 replay: {n_gbx} GBX copies were registered as tries (their bundles went to an endpoint on this machine)"); }
     }
     keep(&mut out, &mut sm)?;
-    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), j["fills"], j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); if let Some(t) = j.get("sl2") { eprintln!("sl1 replay, SELLER2 dry: {t}"); } if let Some(t) = j.get("sw1") { eprintln!("sl1 replay, SWEEP dry: {t}"); } writeln!(out, "{j}")?; }
+    if let Some(m) = &sm { let j = m.json(); eprintln!("sl1 replay, SELLER dry: {} coin-slots, {} fills, net {:+.4} SOL, fees {:.4} | {}", m.ends.values().sum::<u64>(), j["fills"], j["net"].as_f64().unwrap_or(0.0), j["fees"].as_f64().unwrap_or(0.0), j["coin_slots"]); if let Some(t) = j.get("sl2") { eprintln!("sl1 replay, SELLER2 dry: {t}"); } if let Some(t) = j.get("sw1") { eprintln!("sl1 replay, SWEEP dry: {t}"); } if let Some(t) = j.get("sl3") { eprintln!("sl1 replay, SELLER 3 dry: {t}"); } writeln!(out, "{j}")?; }
     let z = us.len().max(1);
     us.sort_by(|a, b| a.total_cmp(b)); cpu.sort_by(|a, b| a.total_cmp(b));
     let q = |p: f64| us.get(((z - 1) as f64 * p) as usize).copied().unwrap_or(0.0);

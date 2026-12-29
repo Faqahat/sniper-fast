@@ -1,11 +1,11 @@
 // =====================================================================================================================
-// dip114 SELLER 3 ("sl3_mode"), NOTES ONLY: off (absent: nothing of this runs) | log. "live" is refused aloud: THIS ENGINE CANNOT SEND FOR SELLER 3. The rule, its forecast, its prices and its book are
-// src/seller3.rs (the study BOOST10, frozen 28 Dec: "CAREFUL + S+1"). Everything in here ends in a journal record or a line; this file holds no lane, no lock, no offer list and nothing of the sending part
-// (`dip114_nothing_here_can_send` reads its text).
+// dip114 SELLER 3 ("sl3_mode"), THE NOTES: off (absent: nothing of this runs) | log | live. The rule, its forecast, its prices and its book are src/seller3.rs (the study BOOST10, frozen 28 Dec: "CAREFUL +
+// S+1"). The notes are the same on log and on live. This file holds no lane, no lock and nothing of the sending part. ITS ONE WAY OUT beside journal records and lines is `Sh3::give`: the slot's yes-list, and
+// only while the sending part (ps119_sl3live.rs, "live") asks for it (`dip114_the_one_way_out` reads the text of both). "live" is refused aloud in an engine that was not started with its option.
 // ITS OWN THREAD ("sl3-notes"). SELLER2's thread (it must run, "sl2" log or live, with the table V3) passes trades, tries, creates and V3's list of each slot on, after its own offers are out, and never
 //   waits: a full queue is a hole: the coins and what is open are forgotten. A fault in here ends the notes, nothing else.
 // FAIL CLOSED: no file, a wrong sha256, other inputs, a model or a start file older than "sl3_age_h", a table that is not V3, a coin or a holder it does not know, a slot told too late: no pick. Said once.
-// KEYS  sl3_mode off | log · sl3_model + _sha256 (SL3M: SELLER 3's twelve forests, its lines and the forecast st1_V in one file) · sl3_state + _sha256 (BFS1: the wallets' records, the same file as
+// KEYS  sl3_mode off | log | live · sl3_model + _sha256 (SL3M: SELLER 3's twelve forests, its lines and the forecast st1_V in one file) · sl3_state + _sha256 (BFS1: the wallets' records, the same file as
 //   "sl2_buyers_state"; counts at the thread's start) · sl3_age_h 36 · sl3_save (a path prefix: .bfs1 every 30 minutes and at the end; the newer of it and the start file is taken)
 // RECORDS sl3_file (files, holes) · sl3_pick (a coin-slot it would try: both forecasts, st1_V, size, limit) · sl3_settled (27 slots later, one whose check opened: what a buy made, normal and cautious, with
 //   all 13 tries and with the tries that really leave, and in how many of the 12 landing patterns the book bought it) · sl3_status each 256 slots and sl3_end: both books. The places of 13 tries are MODELLED.
@@ -20,15 +20,18 @@ use arbx::seller::Row;
 use arbx::seller3::{price_of, Books, Model3, Money, Offer, Places3, Say, CUT, KNOWN, LIMIT_X, SETS, SHARE, SIZES, WAIT};
 use std::collections::VecDeque;
 
-pub const KEYS5: [&str; 7] = ["sl3_mode", "sl3_model", "sl3_model_sha256", "sl3_state", "sl3_state_sha256", "sl3_age_h", "sl3_save"];
-pub const NO_LIVE: &str = "SELLER 3 is NOTES ONLY in this engine: it has no sending part (off | log)";
+pub const KEYS5: [&str; 12] = ["sl3_mode", "sl3_model", "sl3_model_sha256", "sl3_state", "sl3_state_sha256", "sl3_age_h", "sl3_save", "sl3_size_cap", "sl3_fee_cap", "sl3_loss_cap", "sl3_buys_day", "sl3_next_slot"];
+/// the notes run (`on`: "log" or "live"); `live`: the file asks for live (what really runs: ps119_sl3live.rs). The sending part's four limits (lamports, buys in 24 hours): None = not said, no live
 #[derive(Clone, Debug, PartialEq)]
-pub struct Keys3 { pub on: bool, pub model: Fl, pub state: Fl, pub age_h: f64, pub save: Option<String> }
-impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None } } }
+pub struct Keys3 { pub on: bool, pub live: bool, pub model: Fl, pub state: Fl, pub age_h: f64, pub save: Option<String>, pub size_cap: Option<u64>, pub fee_cap: Option<u64>, pub loss_cap: Option<u64>, pub buys_day: Option<u64>, /// its tries are good for the next slot too
+    pub next: bool }
+impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, live: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None, size_cap: None, fee_cap: None, loss_cap: None, buys_day: None, next: false } } }
 impl Keys3 {
     /// only what differs from "absent" stands in the state
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
-        let v = |k: &Keys3| -> [serde_json::Value; 7] { [if k.on { "log" } else { "off" }.into(), k.model.path.clone().into(), k.model.sha.clone().into(), k.state.path.clone().into(), k.state.sha.clone().into(), k.age_h.into(), k.save.clone().into()] };
+        let sol = |x: Option<u64>| serde_json::Value::from(x.map(|x| x as f64 / 1e9));
+        let v = |k: &Keys3| -> [serde_json::Value; 12] { [if k.live { "live" } else if k.on { "log" } else { "off" }.into(), k.model.path.clone().into(), k.model.sha.clone().into(), k.state.path.clone().into(), k.state.sha.clone().into(), k.age_h.into(), k.save.clone().into(),
+            sol(k.size_cap), sol(k.fee_cap), sol(k.loss_cap), k.buys_day.into(), if k.next { "on" } else { "off" }.into()] };
         KEYS5.into_iter().zip(v(self)).zip(v(&Keys3::default())).filter(|x| x.0 .1 != x.1).map(|x| x.0).collect()
     }
 }
@@ -37,16 +40,32 @@ const SAVE_EVERY: u64 = 30 * 60_000_000_000;
 const Q: usize = 65_536;
 const STATUS_SLOTS: u32 = 256;
 
-/// one holder of V3's list
+/// one holder of V3's list; for the sending part: his token account and what is really in it, the coin's SOL at the end of the slot the list was made in
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct P3 { pub mint: Pk, pub holder: Pk, pub m8: u64, pub g8: u64, pub sc: f32, pub limit: f64, pub real: Option<(Pk, u64)>, pub v: f64 }
+/// a yes of the frozen rule for the sending part: `limit` as it is used (x 1.5), `size` SOL by the forecast
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct P3 { pub mint: Pk, pub holder: Pk, pub m8: u64, pub g8: u64, pub sc: f32, pub limit: f64 }
+pub struct Yes3 { pub p: P3, pub slot: u32, pub limit: f64, pub size: f64, pub f: [f32; 2] }
 /// slot t is over: V3's list for t + 2 (None: SELLER2 has no model or no table), the coin-slots left out of it before SELLER 3 saw them (told too late, no balance, off the curve)
-pub struct Cl3 { pub t: u32, pub lead: u8, pub picks: Option<Vec<P3>>, pub left_out: u32, /// the table in force is not V3
+#[derive(Default)]
+pub struct Cl3 { /// when slot t + 1 began (unix ns); told too late to be tried
+    pub t_slot: u64, pub late: bool, pub t: u32, pub lead: u8, pub picks: Option<Vec<P3>>, pub left_out: u32, /// the table in force is not V3
     pub not_v3: Option<String> }
 pub enum G { Row(Row), New(u64, u32, bool), Try(u32, u64, u64), Close(Box<Cl3>), Hole, Set(Box<Keys3>), Finish(crossbeam_channel::Sender<serde_json::Value>) }
 /// what this thread shares: the launches it asks about (the main loop answers with the live gate's own refusal), its state for SELLER2's status
 #[derive(Default)]
-pub struct Sh3 { pub launch: super::ps115_launch::Ask, pub lost: AtomicU64, pub dead: AtomicBool, pub ready: AtomicBool, state: Mutex<serde_json::Value> }
+pub struct Sh3 { pub launch: super::ps115_launch::Ask, pub lost: AtomicU64, pub dead: AtomicBool, pub ready: AtomicBool, state: Mutex<serde_json::Value>, /// the sending part wants the yes-lists (set and cleared by it alone); they wait here: (slot, best first, when the slot before it began)
+    pub want: AtomicBool, pub yes: Mutex<Vec<(u32, Vec<Yes3>, u64)>>, pub n_yes: std::sync::atomic::AtomicUsize }
+impl Sh3 {
+    /// THE ONE WAY OUT: a slot's yes-list, best score first, to the sending part, while it asks. Never waits long: the main loop holds the lock for a swap
+    fn give(&self, slot: u32, mut v: Vec<Yes3>, t_slot: u64) {
+        if v.is_empty() || !self.want.load(Ordering::Acquire) { return; }
+        v.sort_by(|a, b| b.p.sc.total_cmp(&a.p.sc).then(a.p.m8.cmp(&b.p.m8)).then(a.p.g8.cmp(&b.p.g8)));
+        let mut g = self.yes.lock().unwrap_or_else(|e| e.into_inner());
+        // (a main loop that stands still: an older slot's are of no use any more)
+        g.retain(|x| x.0 >= slot); g.push((slot, v, t_slot)); self.n_yes.store(g.len(), Ordering::Release);
+    }
+}
 /// V3's table: the best of four limits by its cautious money at 0.49, the whole bag. None: it is; Some: what it is
 pub fn not_v3(t: &Table) -> Option<String> {
     let ok = match &t.rule { Rule::Best { share, c, .. } => (*share - SHARE).abs() < 1e-9 && c.len() == 4 && c.iter().zip([0.05, 0.08, 0.10, 0.15]).all(|(q, l)| (q.limit - l).abs() < 1e-9 && (q.size - 0.49).abs() < 1e-9), _ => false };
@@ -139,6 +158,7 @@ impl Ker3 {
                 if let Some(z) = say.size { self.n.picks += 1; self.n.big += z as u64; w.push(Wait { p, say, lead: q.lead }); }
             }
         } else { self.n.no_answer += list.len() as u64; }
+        if !q.late { self.sh.give(t + 2, w.iter().map(|w| Yes3 { p: w.p, slot: t + 2, limit: w.p.limit * LIMIT_X, size: SIZES[w.say.size.unwrap_or(0) as usize], f: w.say.f }).collect(), q.t_slot); }
         for w in &w { self.rec("sl3_pick", Self::pick_json(t + 2, w)); }
         if !w.is_empty() { self.sh.launch.ask(t + 2, w.iter().map(|w| w.p.mint)); self.wait.push_back((t + 2, w)); }
         while self.wait.front().is_some_and(|w| w.0 + WAIT <= t) { let (s, w) = self.wait.pop_front().unwrap(); self.settle(s, w); }
@@ -180,7 +200,7 @@ impl Ker3 {
     }
     pub fn json(&self) -> serde_json::Value {
         let pc = |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) }; let n = &self.n;
-        let mut j = serde_json::json!({"notes_only": true, "ready": self.sh.ready.load(Ordering::Relaxed), "why_not": self.said, "model": self.m.as_ref().map(|m| (&m.name, &m.sha256[..12])), "start": self.from, "slot": self.last, "slots": self.last.saturating_sub(self.first), "hours": r6(gap_h(self.last, self.first)),
+        let mut j = serde_json::json!({"notes_only": !self.sh.want.load(Ordering::Relaxed), "ready": self.sh.ready.load(Ordering::Relaxed), "why_not": self.said, "model": self.m.as_ref().map(|m| (&m.name, &m.sha256[..12])), "start": self.from, "slot": self.last, "slots": self.last.saturating_sub(self.first), "hours": r6(gap_h(self.last, self.first)),
             "asked": n.asked, "no_answer": n.no_answer, "unknown": n.unknown, "left_out": n.left_out, "picks": n.picks, "at_098": n.big, "launch_refused": n.refused, "launch_not_known": n.no_word, "not_priced": n.not_priced, "opened": n.opened, "lost": n.lost, "holes": n.holes, "waiting": self.wait.len(), "draws": DRAWS, "places": "MODELLED: 13 tries drawn from the places of our 8 real ones", "fees": "failed tries paid in every number",
             "core": self.core.as_ref().map(|c| serde_json::json!({"wallets": c.wallets(), "coins": c.coins(), "mb": c.bytes() >> 20, "trades": c.n.trades, "tries": c.n.tries, "late": c.n.late, "unborn": c.n.unborn, "breaks": c.n.breaks, "wallets_gone": c.n.wallets_gone, "coins_gone": c.n.coins_gone})), "us": {"slot": pc(&self.us_slot), "ask": pc(&self.us_ask), "price": pc(&self.us_price)}});
         for (h, nm) in SETS.iter().enumerate() { let mut m = money_json(&self.books.money(h)); m["by_guess"] = (0..KNOWN.len()).map(|k| { let x = self.books.money_at(h, k); serde_json::json!([KNOWN[k], r6(x.fills), r6(x.plain), r6(x.cautious)]) }).collect::<Vec<_>>().into(); j[*nm] = m; }
@@ -188,7 +208,7 @@ impl Ker3 {
     }
     pub fn say_line(j: &serde_json::Value) -> String {
         let f = |x: &serde_json::Value| x.as_f64().unwrap_or(0.0); let b = |m: &serde_json::Value| format!("{:.1} buys of {:.0} tried, {:.1} ◎ in, net {:+.3} / {:+.3} ◎, without the 5 best coins {:+.3} / {:+.3}", f(&m["buys"]), f(&m["tried"]), f(&m["sol"]), f(&m["normal"]), f(&m["cautious"]), f(&m["normal_without_5_best"]), f(&m["cautious_without_5_best"]));
-        format!("SL3 SELLER 3 notes (nothing is sent; places MODELLED): {} | {:.1} h | picks {} of {} asked, launch refused {} | all 13 tries: {} | the tries that really leave: {}", if j["ready"] == true { "ready".to_string() } else { format!("NOT READY: {}", j["why_not"].as_str().unwrap_or("its files are not there yet")) }, f(&j["hours"]), j["picks"], j["asked"], j["launch_refused"], b(&j["all"]), b(&j["left"]))
+        format!("SL3 SELLER 3 notes ({}places MODELLED): {} | {:.1} h | picks {} of {} asked, launch refused {} | all 13 tries: {} | the tries that really leave: {}", if j["notes_only"] == true { "nothing is sent; " } else { "beside its live tries; " }, if j["ready"] == true { "ready".to_string() } else { format!("NOT READY: {}", j["why_not"].as_str().unwrap_or("its files are not there yet")) }, f(&j["hours"]), j["picks"], j["asked"], j["launch_refused"], b(&j["all"]), b(&j["left"]))
     }
 }
 /// SELLER2's thread holds this end of it

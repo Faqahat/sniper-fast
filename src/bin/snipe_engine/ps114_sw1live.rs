@@ -67,7 +67,7 @@ type NoW = (&'static str, Option<&'static str>, bool);
 
 impl PsLive {
     /// why "sw1": "live" cannot be in this run (None: it can). The caps file is opened here
-    fn sw1_lv_no(&mut self) -> Option<String> {
+    pub(super) fn sw1_lv_no(&mut self) -> Option<String> {
         if !self.sw1.lv.unset.is_empty() { return Some(format!("live needs its money written in the control file: {} (no defaults for money; \"off\" is a word for the last three)", self.sw1.lv.unset.iter().map(|k| format!("\"{k}\"")).collect::<Vec<_>>().join(", "))); }
         if !self.cfg.rearm.on { return Some("live needs --presend-live-rearm on (its window and position are on that path)".into()); }
         if self.d43.book.is_none() { return Some("live needs --presend-live-tbal on (the holders' real balances)".into()); }
@@ -75,6 +75,8 @@ impl PsLive {
         if !self.cfg.dry && !self.cx68.is_live() { return Some("live needs CROWDEXIT live first (its start checks our guard program for this wallet)".into()); }
         // (held: it must not go live by itself the moment SELLER2 leaves live)
         if self.sl2.lv.on { self.sw1.lv.held = true; return Some("SELLER2 is live: the two are never live together. Put \"sl2\" to log, then write \"sw1\" log and live again".into()); }
+        // dip114
+        if self.sl3.lv.on { self.sw1.lv.held = true; return Some("SELLER 3 is live: the two are never live together. Put \"sl3_mode\" to log, then write \"sw1\" log and live again".into()); }
         if self.sw1.lv.caps.is_none() {
             let Some(p) = self.sw1.lv.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.sw1caps"))) else { return Some("live needs --dip-log (its caps file is kept beside it)".into()) };
             match Caps::start(&p) {

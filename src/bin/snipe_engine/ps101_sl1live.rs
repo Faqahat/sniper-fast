@@ -212,12 +212,12 @@ pub(super) fn send_pass(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, s
 #[allow(clippy::too_many_arguments)]
 fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg, global: &mut send::TokenBucket, out: &crossbeam_channel::Sender<Out>, atx: &crossbeam_channel::Sender<Att>, j: &Job, plan: Option<(&mut ps94_sp1::Snd94, &mut ps94_sp1::Lanes)>,
             bits62g: &FxHashMap<String, Vec<u64>>, body: &mut Vec<u8>, req: &mut Vec<u8>, warned: &mut FxHashMap<String, u64>) -> bool {
-    let (w, s, own) = (&j.w, &j.s, match j.arm { x90::SW1 => &sh.f47.sw1, x90::SL2 => &sh.f47.sl2, _ => &sh.f47.sl1 });
+    let (w, s, own) = (&j.w, &j.s, match j.arm { x90::SW1 => &sh.f47.sw1, x90::SL2 => &sh.f47.sl2, x90::SL3 => &sh.f47.sl3, _ => &sh.f47.sl1 });
     let t0 = arbx::fast::mono_ns();
     // dip113: a try beyond the usual number (one load without its keys)
     let more = sh.f47.more(j.arm).filter(|m| m.is_on());
     let extra = more.is_some_and(|m| m.extra(s.sent));
-    let skip = |why: &'static str| { let why = match j.arm { x90::SW1 => ps114_sw1live::ren(why), x90::SL2 => ps112_sl2live::ren(why), _ => why }; own.skip(why); if let Some(m) = more.filter(|_| extra) { m.leave(why); } };
+    let skip = |why: &'static str| { let why = match j.arm { x90::SW1 => ps114_sw1live::ren(why), x90::SL2 => ps112_sl2live::ren(why), x90::SL3 => ps119_sl3live::ren(why), _ => why }; own.skip(why); if let Some(m) = more.filter(|_| extra) { m.leave(why); } };
     let slot = sh.cur_slot();
     if slot > s.slot { skip("sl1_slot_over"); return false; }
     // the window ended, his sale was seen: asked again right here (it left the sender's list a moment ago). FIRST the mark, then the question: a main
@@ -228,7 +228,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     if let Some(why) = send_gate(sh, sc.cfg.one_position, w.spend) { skip(why); return false; }
     if w.blk.is_some() {
         // (dip111 "sl2_blocklist": "log": counted, not withheld)
-        let k = match j.arm { x90::SW1 => Some(&sh.f47.sww.k), x90::SL2 => Some(&sh.f47.sw2), _ => None };
+        let k = match j.arm { x90::SW1 => Some(&sh.f47.sww.k), x90::SL2 => Some(&sh.f47.sw2), x90::SL3 => Some(&sh.f47.sw3), _ => None };
         if let Some(k) = k.filter(|k| k.bl_log.load(Ordering::Relaxed)) { k.bl_would.fetch_add(1, Ordering::Relaxed); } else if sh.bl_send_live.load(Ordering::Relaxed) { skip("blocklist_withheld"); return false; }
     }
     // the leader of the slot the try is FOR (it leaves in that slot or in the one before)
@@ -254,7 +254,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     let (rn, rk0) = ps62g::plan(&act, rs.len(), w.n as usize + w.id as usize);
     let at = |k: usize| ps62g::at(&act, k);
     let ri0 = at(rk0);
-    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; rate_ok(&*global, &r.bucket, t0)?; if extra { ps116_more::half(r.path.budget_room())?; } take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
+    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; if j.arm == x90::SL3 { ps119_sl3live::lane_ok(&r.path)?; } rate_ok(&*global, &r.bucket, t0)?; if extra { ps116_more::half(r.path.budget_room())?; } take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
         Ok(k) => { let ri = at(k); let p0 = (ri != ri0).then(|| rs[ri0].path.name.clone()); (rs, bits, ri, false, p0) }
         Err(why) => {
             // dip113: NO USUAL LANE HAS ROOM: an extra try asks its own lanes, by the same rule and the same common limit
@@ -317,7 +317,7 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     if let (Some(t), Some(p)) = (&p94, plan.as_ref()) { p.note(out, &mut rec, t, &client, kind); }
     let _ = out.send(Out::Rec(rec));
     // dip112 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the try's copy as a one-transaction bundle:
-    // SELLER's by "gbx_sl1", SWEEP's by "sw1_gbx", SELLER2's never. Aimed at the slot the try is FOR; THE COPY'S OWN LIST is asked once more for the check on his balance
+    // SELLER's by "gbx_sl1", SWEEP's by "sw1_gbx", SELLER2's and SELLER 3's never. Aimed at the slot the try is FOR; THE COPY'S OWN LIST is asked once more for the check on his balance
     if super::ps105_gbx::Snd105::on(sh) {
         let (most, n) = match j.arm { SL1 => (sh.f47.gbx.sl1.load(Ordering::Relaxed), None), x90::SW1 => match sh.f47.sww.gbx.load(Ordering::Relaxed) { 0 => (0, None), n => (2, Some(n)) }, _ => (0, None) };
         if most > 0 {
@@ -598,7 +598,7 @@ impl PsLive {
     }
     /// dip109: the last slot ANY try on `mint` can land in, SELLER's "free" ones too (0: none known). OUR TOKEN ACCOUNT IS NOT CLOSED BEFORE IT: the account is what
     /// makes a second buy fail; closed while a try is out, that try would buy again
-    pub(super) fn sl1_last_out(&self, mint: &Pk) -> u64 { self.quiet.get(mint).copied().unwrap_or(0).max(if self.sl1.lv.out.is_empty() { 0 } else { self.sl1.lv.out.get(mint).copied().unwrap_or(0) }).max(self.sl2_last_out(mint)).max(self.sw1_last_out(mint)) }
+    pub(super) fn sl1_last_out(&self, mint: &Pk) -> u64 { self.quiet.get(mint).copied().unwrap_or(0).max(if self.sl1.lv.out.is_empty() { 0 } else { self.sl1.lv.out.get(mint).copied().unwrap_or(0) }).max(self.sl2_last_out(mint)).max(self.sw1_last_out(mint)).max(self.sl3_last_out(mint)) }
     /// dip109: SELLER's own next window on a coin does wait for its own last tries, with "free" too
     pub(super) fn sl1_own_out(&self, mint: &Pk) -> bool { self.sl1.lv.out.get(mint).is_some_and(|q| *q >= self.sh.cur_slot()) }
     /// dip109: tick's housekeeping, beside `quiet`'s: marks of long ago go, except where our account of the coin is open
@@ -654,6 +654,8 @@ impl PsLive {
                 if self.sl2.lv.run && r.is_ok() { self.sl2_seller_first(); }
                 // dip112: nor of SWEEP's
                 if self.sw1.lv.run && r.is_ok() { self.sw1_seller_first(); }
+                // dip114: nor of SELLER 3's
+                if self.sl3.lv.run && r.is_ok() { self.sl3_seller_first(); }
                 if let Err((why, det)) = r {
                     *self.sl1.lv.n.skips.entry(why).or_default() += 1;
                     self.rec(serde_json::json!({"ev": "sl1_skip", "why": why, "by": det, "slot": p.slot, "mint": b58(&p.mint), "holder": b58(&p.holder), "clock": self.sh.cur_slot(), "t": now_ns()}));

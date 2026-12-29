@@ -240,15 +240,15 @@ impl Ker2 {
         match self.s3.as_mut() { Some(f) => f.feed(G::Set(Box::new(self.k.s3.clone()))), None => { let o = self.own_wallets(); self.s3 = Some(Box::new(Notes3::start(self.k.s3.clone(), o, self.out.clone(), self.sh.s3.clone(), self.inline))); } }
     }
     /// dip114: V3's list of the slot for SELLER 3 (bar 0, over 6 m, without SELLER's own picks), after this arm's own work. A fault in here ends SELLER 3's notes, never the arm
-    fn s3_step(&mut self, t: u32, lead: u8, late: bool, now: u64) {
+    fn s3_step(&mut self, t: u32, lead: u8, late: bool, now: u64, t_slot: u64) {
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let (Some(s), Some(_), Some(_)) = (self.s.as_ref(), self.t.as_ref(), self.m.as_ref()) else { return (None, 0, None) };
             let v = self.d.offers_alt(3, &s.two, &s.core, &self.named, &[], &p3::RULES, lead, late, t + 2, Some(&self.real)); let n = v.iter().filter(|p| p.no.is_some()).count() as u32;
-            (Some(v.iter().filter(|p| p.no.is_none()).map(|p| P3 { mint: p.mint, holder: p.holder_pk, m8: sl::id8(&p.mint), g8: p.holder, sc: p.sc as f32, limit: p.limit }).collect::<Vec<_>>()), n, self.d.alt3.as_ref().and_then(p3::not_v3))
+            (Some(v.iter().filter(|p| p.no.is_none()).map(|p| P3 { mint: p.mint, holder: p.holder_pk, m8: sl::id8(&p.mint), g8: p.holder, sc: p.sc as f32, limit: p.limit, real: p.real, v: p.v }).collect::<Vec<_>>()), n, self.d.alt3.as_ref().and_then(p3::not_v3))
         }));
         match r {
-            Ok((picks, left_out, not_v3)) => if let Some(z) = self.s3.as_mut() { z.feed(G::Close(Box::new(Cl3 { t, lead, picks, left_out, not_v3 }))); },
-            Err(e) => { let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); self.rec(serde_json::json!({"ev": "sl3_file", "ok": false, "what": "list", "err": why, "slot": t}), now); self.line(format!("  SL3: SELLER 3's list DIED ({why}): its notes are off; SELLER2 goes on")); self.k.s3.on = false; self.s3 = None; self.d.alt3 = None; }
+            Ok((picks, left_out, not_v3)) => if let Some(z) = self.s3.as_mut() { z.feed(G::Close(Box::new(Cl3 { t, lead, picks, left_out, not_v3, t_slot, late }))); },
+            Err(e) => { let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); self.rec(serde_json::json!({"ev": "sl3_file", "ok": false, "what": "list", "err": why, "slot": t}), now); self.line(format!("  SL3: SELLER 3's list DIED ({why}): its notes are off; SELLER2 goes on")); self.sh.s3.dead.store(true, Ordering::Release); self.sh.s3.ready.store(false, Ordering::Release); self.k.s3.on = false; self.s3 = None; self.d.alt3 = None; }
         }
     }
     /// dip113: the forecast's thread is there while its key is not "off"
@@ -537,10 +537,10 @@ impl Ker2 {
             let place = self.k.place;
             if v.iter().any(|p| p.no.is_none()) { self.sh.launch.ask(slot, v.iter().filter(|p| p.no.is_none()).map(|p| p.mint)); }
             if self.vers.is_some() { self.vers_step(t, lead, late, now, Some(&v)); }
-            if self.s3.is_some() { self.s3_step(t, lead, late, now); }
+            if self.s3.is_some() { self.s3_step(t, lead, late, now, t_slot); }
             self.d.put(v, place);
         }
-        else { if let Some(f) = self.fc.as_mut() { f.feed(F::Close(Box::new(Cl { t, lead: 3, asks: Vec::new(), push: None, again: false, at: now }))); } if self.vers.is_some() { self.vers_step(t, 3, true, now, None); } if let Some(f) = self.s3.as_mut() { f.feed(G::Close(Box::new(Cl3 { t, lead: 3, picks: None, left_out: 0, not_v3: None }))); } }
+        else { if let Some(f) = self.fc.as_mut() { f.feed(F::Close(Box::new(Cl { t, lead: 3, asks: Vec::new(), push: None, again: false, at: now }))); } if self.vers.is_some() { self.vers_step(t, 3, true, now, None); } if let Some(f) = self.s3.as_mut() { f.feed(G::Close(Box::new(Cl3 { t, lead: 3, late: true, ..Default::default() }))); } }
         let s = self.s.as_ref().unwrap();
         if let Some(tb) = self.eff.as_ref() {
             let mut w = std::mem::take(&mut self.done); let sh = &self.sh; let (fc, over) = (self.fc.as_ref().filter(|_| self.k.fc.mode == FMode::On), self.k.fc.over); self.d.done(t, &s.core, |l| tb.try_fee[l.min(3) as usize], tb.cost, |p| sh.launch.get(&p.mint, p.slot).flatten().or_else(|| fc.filter(|f| !p.own && !f.sh.get(p).flatten().is_some_and(|f| f as f64 > over)).map(|_| "no_forecast")), &mut w); self.done = w;
@@ -647,7 +647,7 @@ impl Ker2 {
         j["paper"] = z;
         if let Some(v) = &self.vers { j["versions"] = v.json(); }
         if let Some(f) = &self.fc { j["forecast"] = f.json(); }
-        if let Some(f) = &self.s3 { let z = f.json(); j["sl3"] = serde_json::json!({"notes_only": true, "ready": z["ready"], "dead": z["dead"], "queue_lost": z["queue_lost"], "picks": z["picks"]}); }
+        if let Some(f) = &self.s3 { let z = f.json(); j["sl3"] = serde_json::json!({"notes_only": !f.sh.want.load(Ordering::Relaxed), "ready": z["ready"], "dead": z["dead"], "queue_lost": z["queue_lost"], "picks": z["picks"]}); }
         j["log_mb"] = serde_json::json!({"a_day": self.k.log_mb, "left_out": n.no_room});
         j
     }
@@ -887,14 +887,16 @@ impl PsLive {
         let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, &cur, cap), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", &cur, cap), Err(e) => Err(e.to_string()) };
         self.sl2_apply(got, &path);
     }
-    fn sl2_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) {
+    pub(super) fn sl2_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) {
         r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip111").is_none() { r["dip111"] = true.into(); } r["t"] = now_ns().into();
         self.rec(r);
         self.line(l);
     }
-    fn sl2_state(&self) -> serde_json::Value {
+    pub(super) fn sl2_state(&self) -> serde_json::Value {
         let mut j = serde_json::json!({K_MODE: self.sl2.mode.s()});
         for (k, v) in self.sl2.k.state() { j[k] = v; }
+        // dip114: SELLER 3's mode as it runs, not as it is asked for
+        if self.sl2.k.s3.live && !self.sl3.lv.on { j["sl3_mode"] = "log".into(); }
         j
     }
     /// apply the parsed control keys (the tests call it directly)
@@ -917,6 +919,8 @@ impl PsLive {
         if let Some(e) = no { self.sl2_no(&e, path); }
         self.sl2.mode = want;
         if want == M3::Off { self.sl2_thread_stop(); } else if self.sl2.tap.is_none() { self.sl2_thread_start(); } else if ch { self.sl2.set_due = true; self.sl2_set(); }
+        // dip114: SELLER 3's "live" (one branch until the file asked for it once)
+        if self.sl2.k.s3.live || self.sl3.lv.any() { self.sl3_apply(path); } else { self.sl3.lv.log = self.sl2.mode != M3::Off && self.sl2.k.s3.on; }
         self.sl2_moved(was, path);
     }
     /// a "live" that does not run now, and why
@@ -927,7 +931,7 @@ pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
         self.sl2_out(false, j, format!("  PRESEND LIVE LEDGER MODES dip111: \"{K_MODE}\" \"live\" {} ({e}): log", if waits { "WAITS and goes live by itself" } else { "REFUSED" }));
     }
     /// the mode and the keys are what they are now: to the sending part, and one line old -> new for every one that changed
-    fn sl2_moved(&mut self, was: serde_json::Value, path: &str) {
+    pub(super) fn sl2_moved(&mut self, was: serde_json::Value, path: &str) {
         // (one branch until it is live once)
         if self.sl2.lv.run || self.sl2.mode == M3::Live { self.sl2_lv_sync(); }
         self.sl2_lv_say();
@@ -1013,6 +1017,7 @@ pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
         // a "live" that waited for the files or for the coins of the last 300 slots
         if self.sl2.lv.asked && self.sl2.mode == M3::Log { let was = self.sl2_state(); let path = self.sl2.ctl.as_ref().map_or(String::new(), |c| c.0.clone()); if self.sl2_lv_again(&path) { self.sl2_moved(was, &path); } }
         if self.sl2.lv.run { self.sl2_lv_tick(); }
+        if self.sl3.lv.any() { self.sl3_tick(); }
     }
     pub(super) fn sl2_fs(&self) -> Option<serde_json::Value> { self.sl2.used.then(|| self.sl2_state()) }
     /// run_end: the arm's numbers; None: "sl2" never on
@@ -1025,7 +1030,7 @@ pub(super) fn sl2_no(&mut self, e: &str, path: &str) {
             Some(_) => { let last = self.sl1.tap.is_none(); if last { arbx::feeds::try_tap_set(false); } self.slt.finish(SIn::Finish2(tx), rx, last) }
             None => serde_json::json!({}),
         };
-        j["mode"] = self.sl2.mode.s().into(); j["dead"] = self.sl2.dead.into(); j["ctl_changes"] = self.sl2.ctl_changes.into(); j["ctl_errors"] = self.sl2.ctl_errors.into(); if self.sl2.lv.run { j["live"] = self.sl2_lv_json(); } j["keys"] = self.sl2_state();
+        j["mode"] = self.sl2.mode.s().into(); j["dead"] = self.sl2.dead.into(); j["ctl_changes"] = self.sl2.ctl_changes.into(); j["ctl_errors"] = self.sl2.ctl_errors.into(); if self.sl2.lv.run { j["live"] = self.sl2_lv_json(); } if self.sl3.lv.run { j["sl3_live"] = self.sl3_lv_json(); } j["keys"] = self.sl2_state();
         Some(j)
     }
 }

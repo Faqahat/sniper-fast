@@ -90,6 +90,8 @@ impl PsLive {
         if !self.cfg.dry && !self.cx68.is_live() { return Some("live needs CROWDEXIT live first (its start checks our guard program for this wallet)".into()); }
         // dip112 (held: it must not go live by itself the moment SWEEP leaves live)
         if self.sw1.lv.on { self.sl2.lv.held = true; return Some("SWEEP is live: the two are never live together. Put \"sw1\" to log, then write \"sl2\" log and live again".into()); }
+        // dip114
+        if self.sl3.lv.on { self.sl2.lv.held = true; return Some("SELLER 3 is live: the two are never live together. Put \"sl3_mode\" to log, then write \"sl2\" log and live again".into()); }
         if self.sl2.lv.caps.is_none() {
             let Some(p) = self.sl2.lv.caps_path.clone().or_else(|| crate::arg("--dip-log").map(|p| format!("{p}.sl2caps"))) else { return Some("live needs --dip-log (its caps file is kept beside it)".into()) };
             match Caps::start(&p) {
@@ -111,7 +113,7 @@ impl PsLive {
     /// the most one of its buys can cost now (lamports): the size (or the table's biggest) under the upper bound and the run's per-buy cap
     fn sl2_size_max(&self) -> u64 { let k = &self.sl2.k; ((k.size.unwrap_or(f64::MAX).min(k.size_max) * 1e9).round() as u64).min(self.cfg.size_cap) }
     /// what a "live" waits for by itself (None: ready): the files, the coins of the last 300 slots
-    fn sl2_lv_warming(&self) -> Option<String> {
+    pub(super) fn sl2_lv_warming(&self) -> Option<String> {
         let sh = &self.sl2.sh;
         let (o, t) = (Ordering::Acquire, sh.closed.load(Ordering::Acquire));
         if self.sl2.dead { return Some("its thread died: off for this run".into()); }

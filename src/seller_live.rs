@@ -16,6 +16,8 @@ use std::sync::RwLock;
 /// dip110 "off": this cap never stops the arm. More than any count can reach, and it fits the signed sums below (u64::MAX would be -1 in them: a loss cap
 /// that is always reached)
 pub const OFF: u64 = i64::MAX as u64;
+/// dip114: a day of `Caps::day`, seconds
+pub const DAY_S: u64 = 86_400;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CapKeys { pub fills: u64, pub fees: u64, pub loss: u64, /// dip109 "sl1_loss_from": false = "sum" (the net loss since the run's start: what it won makes room), true = "peak" (what it gave back from its best point)
     pub peak: bool }
@@ -25,13 +27,15 @@ impl Default for CapKeys { fn default() -> CapKeys { CapKeys { fills: 60, fees: 
 pub struct Caps { pub fills: u64, pub fees: u64, pub realized: i64, pub starts: u64, pub open: Vec<(Pk, u64)>, /// spent on positions an engine before this one left open: counted as lost
     pub orphan: u64, /// dip109: THE BEST POINT of the run's result (realized less what an earlier engine left open), 0 at the start: kept in memory always, in the file
     /// only while `keep` (the key "sl1_loss_from" was "peak" in this run): without it the file is the one it always was
-    pub best: i64, pub keep: bool }
+    pub best: i64, pub keep: bool, /// dip114 SELLER 3 alone: when it bought in the last 24 hours (unix seconds); no other arm writes such a line
+    pub buys: Vec<u64> }
 fn sum(s: &str) -> u64 { s.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3)) }
 impl Caps {
     pub fn text(&self) -> String {
         let mut s = format!("sl1caps 1\nfills {}\nfees {}\nrealized {}\nstarts {}\norphan {}\n", self.fills, self.fees, self.realized, self.starts, self.orphan);
         if self.keep { s.push_str(&format!("best {}\n", self.best)); }
         for (m, x) in &self.open { s.push_str(&format!("open {} {x}\n", bs58::encode(m).into_string())); }
+        for t in &self.buys { s.push_str(&format!("buy {t}\n")); }
         let e = sum(&s);
         s.push_str(&format!("end {e:016x}\n"));
         s
@@ -53,6 +57,7 @@ impl Caps {
                 ["starts", n] => { c.starts = n.parse().map_err(|_| bad())?; seen |= 8; }
                 ["orphan", n] => { c.orphan = n.parse().map_err(|_| bad())?; seen |= 16; }
                 ["best", n] if !c.keep => { c.best = n.parse().ok().filter(|b| *b >= 0).ok_or_else(bad)?; c.keep = true; }
+                ["buy", n] => c.buys.push(n.parse().map_err(|_| bad())?),
                 ["open", m, n] => c.open.push((bs58::decode(m).into_vec().ok().and_then(|b| b.try_into().ok()).ok_or_else(bad)?, n.parse().map_err(|_| bad())?)),
                 _ => return Err(bad()),
             }
@@ -80,6 +85,10 @@ impl Caps {
         std::fs::write(&tmp, self.text()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{path}: {e}"))
     }
     pub fn failed(&mut self, fee: u64) { self.fees += fee; }
+    /// dip114: a buy at `now` (unix seconds); those of more than 24 hours ago are forgotten
+    pub fn bought(&mut self, now: u64) { self.buys.retain(|t| t + DAY_S > now); self.buys.push(now); }
+    /// dip114: the buys of the 24 hours before `now`
+    pub fn day(&self, now: u64) -> u64 { self.buys.iter().filter(|t| **t + DAY_S > now).count() as u64 }
     pub fn fill(&mut self, mint: &Pk, spend: u64) { self.fills += 1; self.open.push((*mint, spend)); }
     /// a position's result: its money always counts. One nobody told us of (false) is a fill as well
     pub fn result(&mut self, mint: &Pk, pnl: i64) -> bool {

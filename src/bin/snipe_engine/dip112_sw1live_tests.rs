@@ -101,7 +101,7 @@ fn caps(tag: &str) -> Caps { Caps::parse(&std::fs::read_to_string(caps_file(tag)
 
 #[test]
 fn dip112_the_sixth_arm() {
-    assert_eq!((SW1, KINDS.len(), KINDS[SW1], NAMES[SW1], TAGS[SW1]), (5, 6, "sw1", "SWEEP", " [sw1]"));
+    assert_eq!((SW1, KINDS.len(), KINDS[SW1], NAMES[SW1], TAGS[SW1]), (5, 7, "sw1", "SWEEP", " [sw1]"));
     let x = x90::X90::default();
     assert_eq!((&x.arms[SW1].k, x.arms[SW1].mode, x.any), (&x.arms[SL1].k, M3::Off, false));
     let a = p94::arms(); assert_eq!((a.len(), a[7].name, a[7].pass, p94::arm_name(7)), (8, "sw1", false, "sw1"));

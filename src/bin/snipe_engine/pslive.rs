@@ -120,7 +120,7 @@ const H2FLAGS: [&str; 2] = ["--presend-live-m2seen-log", "--presend-live-m2seen-
 
 /// dip37 FEE A/B: its flags (each needs --presend-live; the parameters after the first need --presend-live-fee-ab on; psfeeab.rs)
 /// dip37c: the per-send blocklist's flag (needs --presend-live-blocklist)
-const BLSFLAGS: [&str; 2] = ["--presend-live-blocklist-send", ps116_more::FLAG];
+const BLSFLAGS: [&str; 3] = ["--presend-live-blocklist-send", ps116_more::FLAG, ps119_sl3live::FLAG];
 
 const FABFLAGS: [&str; 6] = ["--presend-live-fee-ab", "--presend-live-ab-cu-price-micro", "--presend-live-ab-cu-limit", "--presend-live-ab-tip-lamports",
     "--presend-live-ab-clients", "--presend-live-ab-split"];
@@ -523,6 +523,9 @@ pub mod ps116_more;
 pub mod ps117_fcst;
 #[path = "ps118_sl3.rs"]
 pub mod ps118_sl3;
+/// dip114 SELLER 3, the sending part (nothing until "sl3_mode" was live once, which needs its start option)
+#[path = "ps119_sl3live.rs"]
+pub mod ps119_sl3live;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;
@@ -1868,6 +1871,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
     let mut slq: Vec<ps101_sl1live::Job> = Vec::new();
     let mut slq2: Vec<ps101_sl1live::Job> = Vec::new(); // dip111 SELLER2's
     let mut slqw: Vec<ps101_sl1live::Job> = Vec::new(); // dip112 SWEEP's
+    let mut slq3: Vec<ps101_sl1live::Job> = Vec::new(); // dip114 SELLER 3's
     // dip94 SEND PLAN: the plan in force, its windows' slots, its lane lists (no "sp1" key: one load per pass, every try as before)
     let mut sp94 = ps94_sp1::Snd94::default();
     sp94.user = sc.user;
@@ -1901,7 +1905,7 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         {
             let mut g = sh.wins.lock().unwrap();
             // dip111 GIVE WAY: does an arm that comes before SELLER2 have an armed window now? (one load while SELLER2 has none)
-            let others2 = (sh.f47.sl2.any() || sh.f47.sw1.any() || sh.f47.more1.is_on()) && g.iter().any(|w| ps112_sl2live::comes_first(&sh, w, slot, now));
+            let others2 = (sh.f47.sl2.any() || sh.f47.sw1.any() || sh.f47.sl3.any() || sh.f47.more1.is_on()) && g.iter().any(|w| ps112_sl2live::comes_first(&sh, w, slot, now));
             for w in g.iter_mut() {
                 if w.done { continue; }
                 any = true;
@@ -1964,10 +1968,21 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
                     }
                     continue;
                 }
+                // dip114 SELLER 3: the same way; the frozen rule's 13 tries whatever the plan's cell says of its number, those over 8 are extra ones (ps119_sl3live.rs)
+                if let Some(x) = sh.f47.sl3.get(w.id) {
+                    let k2 = &sh.f47.sw3;
+                    if let Some(s) = x.shots.take_n(slot, now, |s| { if act94 { sp94.look(&sh, w, s.slot, now); } k2.tries(s.n, None, others2) }) {
+                        let ex = sh.f47.more3.extra(s.sent); if ex { sh.f47.more3.note_due(); }
+                        if k2.cut(s.sent, s.n, others2) { sh.f47.sl3.skip("gave_way"); if ex { sh.f47.more3.leave("gave_way"); } continue; }
+                        w.n += 1; slq3.push(ps101_sl1live::Job { w: w.clone(), x, s, arm: ps90_x::SL3 });
+                    }
+                    continue;
+                }
                 // dip103: a SELLER window without its own part is never sent by the path below (it knows neither his balance nor the coin-slot)
                 if w.rearm && ps90_x::get(w.id).is_some_and(|x| x.arm as usize == ps90_x::SL1) { sh.f47.sl1.skip("sl1_no_part"); continue; }
                 if w.rearm && ps90_x::get(w.id).is_some_and(|x| x.arm as usize == ps90_x::SL2) { sh.f47.sl2.skip("sl2_no_part"); continue; }
                 if w.rearm && ps90_x::get(w.id).is_some_and(|x| x.arm as usize == ps90_x::SW1) { sh.f47.sw1.skip("sw1_no_part"); continue; }
+                if w.rearm && ps90_x::get(w.id).is_some_and(|x| x.arm as usize == ps90_x::SL3) { sh.f47.sl3.skip("sl3_no_part"); continue; }
                 if act63 && s63.see(w, &sh) { setups63.push(w.clone()); }
                 if now < w.st_ns || now >= w.stop_ns || slot > w.en_slot { continue; }
                 // dip55: an MH1 window is silent until its first armed slot (its first try goes the moment the slot clock reaches it)
@@ -2510,6 +2525,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
         else if !slqw.is_empty() { ps101_sl1live::send_pass(&sh, &mut g105, &mut sc, &mut global, &out, &atx, &mut slqw, if act94 { Some((&mut sp94, &mut l94)) } else { None }, &bits62g, &mut body, &mut req, &mut warned); }
         // dip111: SELLER2's: only in a pass without a due try of SELLER's
         else if !slq2.is_empty() { ps101_sl1live::send_pass(&sh, &mut g105, &mut sc, &mut global, &out, &atx, &mut slq2, if act94 { Some((&mut sp94, &mut l94)) } else { None }, &bits62g, &mut body, &mut req, &mut warned); }
+        // dip114: SELLER 3's: only in a pass without a due try of the three
+        else if !slq3.is_empty() { ps101_sl1live::send_pass(&sh, &mut g105, &mut sc, &mut global, &out, &atx, &mut slq3, if act94 { Some((&mut sp94, &mut l94)) } else { None }, &bits62g, &mut body, &mut req, &mut warned); }
         // idle: 5 ms steps; armed: 0.5 ms (the pace's resolution)
         std::thread::sleep(if any { Duration::from_micros(500) } else { Duration::from_millis(5) });
     }
@@ -3557,6 +3574,8 @@ pub struct PsLive {
     sl2: ps111_sl2::Sl2, slt: ps111_sl2::Slt,
     /// dip112 SWEEP (nothing until "sw1" leaves off)
     sw1: ps113_sw1::Sw1,
+    /// dip114 SELLER 3, the sending part (nothing until "sl3_mode" was live once)
+    sl3: ps119_sl3live::Sl3,
     /// dip90 part 4: the "behind" tag (nothing until "behind_tag" is on)
     pub(crate) bh90: ps90_bh::Bh90,
     /// dip99: the signatures booked as fills in this run (a second copy of one is never booked again)
@@ -3615,6 +3634,8 @@ impl PsLive {
             routes.insert(ps116_more::CLASS.into(), v);
             ps116_more::open(names);
         }
+        // dip114: SELLER 3 may be made live in this run (never by itself: ps119_sl3live.rs says what else it takes)
+        if ps119_sl3live::open(crate::arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("SELLER 3 can be made live in this run".into()); }
         desc.sort();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let out = spawn_writer(log.clone());
@@ -3839,7 +3860,7 @@ impl PsLive {
             tasks: Arc::new(AtomicU64::new(0)), qt, v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm, l34, l35, fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet,
             d43: Default::default(), b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), fills99: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None,
-            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), sl1: Default::default(), sl2: Default::default(), slt: Default::default(), sw1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), sl1: Default::default(), sl2: Default::default(), slt: Default::default(), sw1: Default::default(), sl3: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule's state (the saved list + the preload; its saver thread); None without the flag
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, true, &p.cfg.v62)); }
         // dip62m: the SPLIT / DEVX kinds' state (off without their list flags)
@@ -4001,7 +4022,7 @@ impl PsLive {
         // dip55: never an MH1 window's (thousands of Mayhem windows must not move the T2 / re-arm filters' history)
         // dip57: nor a BT window's
         // dip90: nor a state arm's window's (BOUNCER / SEER)
-        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" && v["kind"] != "rec1" && v["kind"] != "sl1" && v["kind"] != "sl2" && v["kind"] != "sw1" { f.on_rec(&v); } }
+        if let Some(f) = self.fp.as_ref() { if v["kind"] != "mh1" && v["kind"] != "bt1" && v["kind"] != "bt2" && v["kind"] != pshm1::KEY && v["kind"] != "bn1" && v["kind"] != "sr1" && v["kind"] != "rec1" && v["kind"] != "sl1" && v["kind"] != "sl2" && v["kind"] != "sw1" && v["kind"] != "sl3" { f.on_rec(&v); } }
         // dip45 (log-only): our arms and fills get the fleet flags (nothing with it off)
         if let Some(f) = self.fleet.as_mut() { f.on_rec(&v); }
         // dip70 PAPER (the tests' PsLive only: no writer thread): its copy
@@ -4035,7 +4056,7 @@ impl PsLive {
             if self.cfg.grpsign && !bt_att { self.g47_att(&a); }
             let e = self.last_deadline.entry(a.mint).or_default(); *e = (*e).max(a.deadline);
             // (dip109: a SELLER try with "sl1_inflight": "free" is marked apart: it keeps no window waiting, only our account's close)
-            if !self.sl1_mark(a.w, &a.mint, a.deadline) && !self.sl2_mark(a.w, &a.mint, a.deadline) && !self.sw1_mark(a.w, &a.mint, a.deadline) { let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline); }
+            if !self.sl1_mark(a.w, &a.mint, a.deadline) && !self.sl2_mark(a.w, &a.mint, a.deadline) && !self.sw1_mark(a.w, &a.mint, a.deadline) && !self.sl3_mark(a.w, &a.mint, a.deadline) { let q = self.quiet.entry(a.mint).or_default(); *q = (*q).max(a.deadline); }
             // dip55: an MH1 try goes to MH1's own counts (the T2 per-path / per-client tables never see it)
             // dip57: a BT try to BT's own counts
             if self.mh1_w(a.w) { self.mh1_att(&a); } else if self.bt_w(a.w) { self.bt_att(&a); } else if self.wf1l_w(a.w) { self.wf1l_att(&a); } else if self.pf1_w(a.w) { self.pf1_att(&a); } else {
@@ -4366,8 +4387,8 @@ impl PsLive {
 
     fn disarm(&mut self, id: u64, why: &'static str) {
         // dip57: a BT window's tries carry their own armed slot as the deadline: none can land after its last armed slot
-        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id)).or_else(|| self.sl1_hi(id)).or_else(|| self.sl2_hi(id)).or_else(|| self.sw1_hi(id));
-        let late = self.sl1_dl(id).max(self.sl2_dl(id)).max(self.sw1_dl(id));
+        let bt_hi = self.bt_hi(id).or_else(|| self.wf1l_hi(id)).or_else(|| self.lc1_hi(id)).or_else(|| self.kes_hi(id)).or_else(|| self.sl1_hi(id)).or_else(|| self.sl2_hi(id)).or_else(|| self.sw1_hi(id)).or_else(|| self.sl3_hi(id));
+        let late = self.sl1_dl(id).max(self.sl2_dl(id)).max(self.sw1_dl(id)).max(self.sl3_dl(id));
         let Some(w) = self.wins.get_mut(&id) else { return };
         if w.disarmed.is_some() { return; }
         w.disarmed = Some(why);
@@ -4378,7 +4399,7 @@ impl PsLive {
         if let Some(h) = bt_hi { w.quiet = w.quiet.min(h.max(w.last_deadline)); }
         // (dip102: not a SELLER window's with "sl1_inflight": "free"; dip109: that one's mark goes apart, for our account's close)
         let (m, q) = (w.mint, w.quiet);
-        if !self.sl1_mark(id, &m, q) && !self.sl2_mark(id, &m, q) && !self.sw1_mark(id, &m, q) { let x = self.quiet.entry(m).or_default(); *x = (*x).max(q); }
+        if !self.sl1_mark(id, &m, q) && !self.sl2_mark(id, &m, q) && !self.sw1_mark(id, &m, q) && !self.sl3_mark(id, &m, q) { let x = self.quiet.entry(m).or_default(); *x = (*x).max(q); }
         let Some(w) = self.wins.get_mut(&id) else { return };
         if self.armed.get(&w.mint) == Some(&id) { self.armed.remove(&w.mint); }
         { let mut g = self.sh.wins.lock().unwrap(); g.retain(|x| x.id != id); }
@@ -4445,7 +4466,7 @@ impl PsLive {
         self.acct_disarm43(&mut r, id);
         self.rec(r);
         // dip90: the arm's would-window ends with its live window
-        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } else if a == ps90_x::SL1 { self.sl1_live_ended(&mint, id, why); } else if a == ps90_x::SL2 { self.sl2_live_ended(&mint, id); } else if a == ps90_x::SW1 { self.sw1_live_ended(&mint, id); } else { self.sr1_live_ended(&mint, id, why); } }
+        if let Some((a, mint, _)) = xe { if a == ps90_x::BN1 { self.bn1_live_ended(&mint, id, why); } else if a == ps90_x::REC1 { self.rec1_live_ended(&mint, id, why); } else if a == ps90_x::SL1 { self.sl1_live_ended(&mint, id, why); } else if a == ps90_x::SL2 { self.sl2_live_ended(&mint, id); } else if a == ps90_x::SW1 { self.sw1_live_ended(&mint, id); } else if a == ps90_x::SL3 { self.sl3_live_ended(id); } else { self.sr1_live_ended(&mint, id, why); } }
     }
 
     /// an executed tx with pump events (after the reactive bot's decisions and sends of it): creates, triggers, the windows'
@@ -4698,7 +4719,9 @@ impl PsLive {
                         // dip111: nor a SELLER2 position
                         && !(self.sl2.lv.run && self.x90.arms[ps90_x::SL2].live.contains_key(&p.w))
                         // dip112: nor a SWEEP position
-                        && !(self.sw1.lv.run && self.x90.arms[ps90_x::SW1].live.contains_key(&p.w)) {
+                        && !(self.sw1.lv.run && self.x90.arms[ps90_x::SW1].live.contains_key(&p.w))
+                        // dip114: nor a SELLER 3 position
+                        && !(self.sl3.lv.run && self.x90.arms[ps90_x::SL3].live.contains_key(&p.w)) {
                         let v = pl::value(e.vsol, e.vtok, p.tokens, t.fr(), p.spend);
                         // dip47: the position's take-profit / stop-loss at its opening (the start's without a tp / sl key)
                         let (_, tp, sl) = self.f47.px.get(&p.pid).copied().unwrap_or((self.cfg.exit_ms, self.cfg.tp, self.cfg.sl));
@@ -4753,6 +4776,8 @@ impl PsLive {
         if self.sw1.lv.run { self.sw1_lv_exec(a.slot, x, &launch_of, reactive_open); }
         // dip111: SELLER2's, behind SELLER's (one branch until "sl2" was live once)
         if self.sl2.lv.run { self.sl2_lv_exec(a.slot, x, &launch_of, reactive_open); }
+        // dip114: SELLER 3's, last (one branch until it was live once)
+        if self.sl3.lv.run { self.sl3_lv_exec(a.slot, x, &launch_of, reactive_open); }
         // dip112: the launches the papers of SELLER2 and SWEEP ask about (nothing that sends reads the answer)
         if self.sl2.tap.is_some() || self.sw1.tap.is_some() { self.launch115(&launch_of); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
@@ -5809,6 +5834,7 @@ impl PsLive {
         let w = if w == 0 && self.sl1.lv.run { self.sl1_lv_whose(&mint) } else { w };
         let w = if w == 0 && self.sl2.lv.run { self.sl2_lv_whose(&mint) } else { w };
         let w = if w == 0 && self.sw1.lv.run { self.sw1_lv_whose(&mint) } else { w };
+        let w = if w == 0 && self.sl3.lv.run { self.sl3_lv_whose(&mint) } else { w };
         self.st.orphans += 1;
         self.st.unexpected += 1;
         let (launch, derived) = match self.launches.get(&mint).cloned() { Some(l) => (l, false), None => (snipe_build::launch_from_target(mint, mint), true) };
@@ -5852,6 +5878,7 @@ impl PsLive {
         if self.sl1.lv.run && !dust { self.sl1_lv_read(w); }
         if self.sl2.lv.run && !dust { self.sl2_lv_read(w); }
         if self.sw1.lv.run && !dust { self.sw1_lv_read(w); }
+        if self.sl3.lv.run && !dust { self.sl3_lv_read(w); }
         let s = self.sh.slot.load(Ordering::Relaxed);
         self.exit(&mint, "orphan", s, f64::NAN, now_ns);
     }
@@ -6358,6 +6385,7 @@ impl PsLive {
             self.sl1_out_sweep(slot_now);
             self.sl2_out_sweep(slot_now);
             self.sw1_out_sweep(slot_now);
+            self.sl3_out_sweep(slot_now);
             self.free_at.retain(|_, t| now < *t);
             let (armed, pos) = (&self.armed, &self.pos);
             self.det.retire(slot_now, |m| armed.contains_key(m) || pos.contains_key(m));
@@ -7164,7 +7192,7 @@ impl PsLive {
             qt: cfg_quiet.on().then(|| { let mut q = Quiet::new(&cfg_quiet, &std::collections::HashSet::new(), FxHashSet::default(), 0, false); q.warm_ns = 0; q }),
             v2: v2_log.then(pq::V2Ring::new), fee_q: VecDeque::new(), fee_24h: 0, fee_paused: false, fee_pauses: 0, last_t: 0, rm: rearm, l34, l35: L35::default(), fp, bl,
             fab: fab_on.then(psfeeab::FabSt::default), whs: pswh::WhSt::default(), h2: h2_on.then(psh2::H2::default), hls: pshl::HlSt::default(), l38, s1, bd, wd, f2, q1, fleet, d43: Default::default(),
-            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), fills99: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), sl1: Default::default(), sl2: Default::default(), slt: Default::default(), sw1: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
+            b43: ps43_b::B43St::default(), p46: Default::default(), g47: Default::default(), f47: Default::default(), fills99: Default::default(), rf47: Default::default(), fu47: None, fl48: None, rg49: None, pd7: None, mh1: None, ss55: None, wf1: None, wf1l: None, bt: None, d61, d62f, d62g, d62h: Default::default(), d62i, d62j: Default::default(), tm62: ps62l::Tm62::new(false), tm62_ctl: None, tb62: None, hm1_q: Vec::new(), r62: Default::default(), sp63: Default::default(), pf1: Default::default(), rg65: Default::default(), bb89: Default::default(), gd67: Default::default(), cx68: Default::default(), mc68: Default::default(), mc3: Default::default(), x90: Default::default(), bn1: Default::default(), sr1: Default::default(), rec1: Default::default(), pp1: Default::default(), sl1: Default::default(), sl2: Default::default(), slt: Default::default(), sw1: Default::default(), sl3: Default::default(), bh90: Default::default(), sch69: Default::default(), lc71: Default::default(), pp70: Default::default(), ps73: Default::default(), rss73: Default::default(), pr75: Default::default(), tr75: Default::default(), e5f: Default::default(), mc2: Default::default(), cx2: Default::default(), alt79: Default::default(), lc1: Default::default(), kes: Default::default() };
         // dip52: the rule without its saver thread (the tests save inline)
         if p.cfg.pd7.on { p.pd7 = Some(ps52_predl7::Pd7::open_v(&p.cfg.pd7, false, &p.cfg.v62)); }
         if let Some(d) = p.pd7.as_mut() { d.m = ps62m::M62::new(&p.cfg.m62); d.h = pshm1::H1::new(&p.cfg.hm1); }

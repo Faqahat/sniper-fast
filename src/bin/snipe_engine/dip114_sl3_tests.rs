@@ -1,4 +1,4 @@
-// dip114 engine tests: SELLER 3's NOTES (ps118_sl3.rs; the pure rule's own tests: src/seller3_tests.rs): keys, files, what it is told, its records, and that nothing of it can be sent
+// dip114 engine tests: SELLER 3's NOTES (ps118_sl3.rs; the pure rule's own tests: src/seller3_tests.rs): keys, files, what it is told, its records, and the one way out of them (the sending part's own tests: dip114_sl3live_tests.rs)
 use super::super::ps111_keys::{ctl_parse, Keys2};
 use super::super::ps111_sl2::dip111_sl2_tests::{self as t2, Coin};
 use super::super::ps55_mh1::{Kv, M3};
@@ -27,10 +27,10 @@ fn dip114_sl3_keys_and_live_is_refused() {
     let c = p(r#"{"sl2": "log", "sl3_mode": "log", "sl3_age_h": 30, "sl3_save": "/x"}"#, &d); assert!(c.errs.is_empty() && c.k.s3.on && c.k.s3.age_h == 30.0 && c.k.s3.save.as_deref() == Some("/x"), "{:?}", c.errs);
     assert_eq!(c.k.state().iter().filter(|x| x.0.starts_with("sl3")).map(|x| x.0).collect::<Vec<_>>(), ["sl3_mode", "sl3_age_h", "sl3_save"]);
     // LIVE, "on", anything else: refused aloud; what is in force stays: log stays log, off stays off
-    for word in ["live", "on"] { let e = p(&format!(r#"{{"sl2": "live", "sl3_mode": "{word}"}}"#), &c.k); assert!(e.errs.len() == 1 && e.errs[0].0 == "sl3_mode" && e.errs[0].1.contains("NOTES ONLY") && e.k.s3.on, "{:?}", e.errs); let e = p(&format!(r#"{{"sl2": "log", "sl3_mode": "{word}"}}"#), &d); assert!(e.errs.len() == 1 && !e.k.s3.on && e.any); }
+    for word in ["live", "on"] { let e = p(&format!(r#"{{"sl2": "live", "sl3_mode": "{word}"}}"#), &c.k); assert!(e.errs.len() == 1 && e.errs[0].0 == "sl3_mode" && e.errs[0].1.contains(if word == "live" { "cannot be live in this run" } else { "off | log | live" }) && e.k.s3.on && !e.k.s3.live, "{:?}", e.errs); let e = p(&format!(r#"{{"sl2": "log", "sl3_mode": "{word}"}}"#), &d); assert!(e.errs.len() == 1 && !e.k.s3.on && e.any); }
     let e = p(r#"{"sl2": "log", "sl3_mode": true, "sl3_size": 1, "sl3_age_h": 0, "sl3_model_sha256": "xy"}"#, &d); assert_eq!(e.errs.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["sl3_mode", "sl3_model_sha256", "sl3_age_h", "sl3_size"]); assert!(!e.k.s3.on && e.k.s3.age_h == 36.0);
     // it needs SELLER2; a file with SELLER 3's keys alone is answered, not passed over
-    for s in [r#"{"sl3_mode": "log"}"#, r#"{"sl2": "off", "sl3_mode": "log"}"#] { let e = p(s, &d); assert!(e.any && e.errs.len() == 1 && e.errs[0].1.contains("needs SELLER2") && !e.k.s3.on); } let e = p(r#"{"sl2": "yes", "sl3_mode": "log"}"#, &c.k); assert!(e.mode == Kv::Bad && e.errs.len() == 1 && e.k.s3.on, "SELLER2's mode stays, so does this"); assert!(p(r#"{"sl2": "live", "sl3_mode": "log"}"#, &d).errs.is_empty());
+    for s in [r#"{"sl3_mode": "log"}"#, r#"{"sl2": "off", "sl3_mode": "log"}"#] { let e = p(s, &d); assert!(e.any && e.errs.len() == 1 && e.errs[0].1.contains("need SELLER2") && !e.k.s3.on); } let e = p(r#"{"sl2": "yes", "sl3_mode": "log"}"#, &c.k); assert!(e.mode == Kv::Bad && e.errs.len() == 1 && e.k.s3.on, "SELLER2's mode stays, so does this"); assert!(p(r#"{"sl2": "live", "sl3_mode": "log"}"#, &d).errs.is_empty());
     assert_eq!(M3::Log.s(), "log"); let e = p(r#"{"sl2": "log"}"#, &c.k); assert!(!e.k.s3.on && e.k == d, "the keys are gone: off");
 }
 /// two coins, the sending part asking for SELLER2's offers; what came to it: (slot, coin, size, limit, share)
@@ -74,8 +74,8 @@ fn dip114_sl3_fails_closed() {
     let k = keys(&f, 1.0, 3.0, 999_000); let (_, _, g) = run(&f, &k, None, 1_000_060); assert_eq!(g, ga);
     // a coin or a holder it does not know, a score that is no number, the bar itself: no pick. A model that grows old says nothing any more
     let (tx, rx) = crossbeam_channel::unbounded(); let c = ctl_parse(format!("{{\"sl2\": \"log\", {}, \"sl3_age_h\": 0.1}}", keys(&f, 1.0, 3.0, 1_000_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); let mut z = Ker3::new(c.k.s3, vec![], tx, Default::default());
-    let row = |s: u32, i: u32, pre: f64, v: f64| Row { slot: s, idx: i, mint: w(1), user: w(2), fee: 0, vsol: v as u64, vtok: (arbx::seller::KC / v) as u64, pre, std: true }; let p = |m: u8, h: u8, sc: f32| P3 { mint: w(m), holder: w(h), m8: arbx::seller::id8(&w(m)), g8: arbx::seller::id8(&w(h)), sc, limit: 0.1 };
-    let close = |t: u32, v: Vec<P3>| G::Close(Box::new(Cl3 { t, lead: 0, picks: Some(v), left_out: 0, not_v3: None })); z.msg(G::Row(row(1_000_001, 1, 30e9, 35e9)));
+    let row = |s: u32, i: u32, pre: f64, v: f64| Row { slot: s, idx: i, mint: w(1), user: w(2), fee: 0, vsol: v as u64, vtok: (arbx::seller::KC / v) as u64, pre, std: true }; let p = |m: u8, h: u8, sc: f32| P3 { mint: w(m), holder: w(h), m8: arbx::seller::id8(&w(m)), g8: arbx::seller::id8(&w(h)), sc, limit: 0.1, ..Default::default() };
+    let close = |t: u32, v: Vec<P3>| G::Close(Box::new(Cl3 { t, lead: 0, picks: Some(v), left_out: 0, not_v3: None, ..Default::default() })); z.msg(G::Row(row(1_000_001, 1, 30e9, 35e9)));
     z.msg(close(1_000_001, vec![p(1, 2, 0.02), p(9, 2, 0.02), p(1, 9, 0.02), p(1, 2, f32::NAN), p(1, 2, 0.006)])); assert_eq!((z.n.picks, z.n.unknown, z.n.asked), (1, 2, 3));
     // a full queue: a hole: the coin is gone, what waited is lost, the book's position with it
     z.sh.lost.store(1, Ordering::Relaxed); z.msg(close(1_000_002, vec![p(1, 2, 0.02)])); assert_eq!((z.n.picks, z.n.unknown, z.n.lost, z.n.holes), (1, 3, 1, 1)); z.msg(G::Hole); assert_eq!(z.n.holes, 2);
@@ -86,7 +86,7 @@ fn dip114_sl3_fails_closed() {
 #[test]
 fn dip114_sl3_tries_and_holes_reach_it() {
     let f = files("sl3t"); let c = ctl_parse(format!("{{\"sl2\": \"log\", {}}}", keys(&f, 1.0, 3.0, 999_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); let id = |b: u8| arbx::seller::id8(&w(b));
-    let ask = |tries: bool| { let mut z = Ker3::new(c.k.s3.clone(), vec![], crossbeam_channel::unbounded().0, Default::default()); let row = |s: u32, i: u32, u: u8, a: f64, b: f64| G::Row(Row { slot: s, idx: i, mint: w(1), user: w(u), fee: 0, vsol: b as u64, vtok: (arbx::seller::KC / b) as u64, pre: a, std: true }); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None }));
+    let ask = |tries: bool| { let mut z = Ker3::new(c.k.s3.clone(), vec![], crossbeam_channel::unbounded().0, Default::default()); let row = |s: u32, i: u32, u: u8, a: f64, b: f64| G::Row(Row { slot: s, idx: i, mint: w(1), user: w(u), fee: 0, vsol: b as u64, vtok: (arbx::seller::KC / b) as u64, pre: a, std: true }); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None, ..Default::default() }));
         z.msg(row(1_000_001, 1, 2, 30e9, 35e9)); z.msg(close(1_000_001)); if tries { for k in 0..5 { z.msg(G::Try(1_000_002, id(1), id(30 + k))); } } z.msg(row(1_000_002, 9, 3, 35e9, 36e9)); z.msg(close(1_000_002)); let mut x = [0f32; NX]; assert!(z.core.as_mut().unwrap().ask(id(1), id(2), &mut x)); x };
     // (by their bits: an input that is no number is not equal to itself)
     let bits = |t: bool| ask(t).map(f32::to_bits); let (a, b) = (bits(false), bits(true)); assert_eq!(a, bits(false)); assert_ne!(a, b, "five wallets tried");
@@ -112,35 +112,47 @@ fn dip114_sl3_on_and_off_and_its_save() {
 /// THE THREAD: a panic in it is said and ends the notes alone: whoever feeds it goes on, a full queue is counted, nobody waits
 #[test]
 fn dip114_sl3_the_thread_dies_alone() {
-    let (tx, rx) = crossbeam_channel::unbounded(); let sh: Arc<Sh3> = Default::default(); let mut z = Notes3::start(Keys3 { on: true, ..Default::default() }, vec![], tx, sh.clone(), false); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None }));
+    let (tx, rx) = crossbeam_channel::unbounded(); let sh: Arc<Sh3> = Default::default(); let mut z = Notes3::start(Keys3 { on: true, ..Default::default() }, vec![], tx, sh.clone(), false); let close = |t: u32| G::Close(Box::new(Cl3 { t, lead: 0, picks: None, left_out: 0, not_v3: None, ..Default::default() }));
     z.feed(close(7_776)); assert_eq!(z.json()["dead"], false); FAULT.store(7_777, Ordering::Relaxed); z.feed(close(7_777)); let t0 = Instant::now(); while !sh.dead.load(Ordering::Acquire) { assert!(t0.elapsed().as_secs() < 20); std::thread::sleep(Duration::from_millis(2)); } FAULT.store(0, Ordering::Relaxed);
     let t0 = Instant::now(); for i in 0..200_000 { z.feed(close(7_778 + i)); } assert!(t0.elapsed().as_secs() < 5 && z.json()["dead"] == true && z.json()["ready"] == false); let j = z.finish(); assert_eq!(j["dead"], true); std::thread::sleep(Duration::from_millis(50));
     assert!(rx.try_iter().any(|o| matches!(o, Out::Rec(r) if r["ev"] == "sl3_file" && r["what"] == "thread died" && r["err"] == "a fault of the test")));
 }
-// ---------------------------------------------------------------------------------------------------------------- NOTHING CAN BE SENT
+// ---------------------------------------------------------------------------------------------------------------- THE ONE WAY OUT
 /// a source file without its comments and its test parts
 fn code(t: &str) -> String { t.lines().map(|l| match l.find("//") { Some(i) if !l[..i].ends_with(':') => &l[..i], _ => l }).collect::<Vec<_>>().join("\n") }
-/// THE TEXT: the notes' two files name nothing the sending part is made of, and nobody else in the engine names the notes but the four places that feed, switch and ask for them
+/// THE TEXT: the notes' two files name nothing the sending part is made of; a yes-list leaves them in one place, asked for by one flag, and one file of the engine reads it and sets the flag
 #[test]
-fn dip114_nothing_here_can_send() {
+fn dip114_the_one_way_out() {
     for (n, t) in [("ps118_sl3.rs", include_str!("ps118_sl3.rs")), ("seller3.rs", include_str!("../../seller3.rs"))] {
-        let c = code(t); for bad in ["Sh2", "Lv2", "ps112", "ps114", "ps116", "ps62", "crate::send", "Paths", "ALL_PATHS", "SigningKey", "Keypair", "sign(", "BLOCKHASH", "TcpStream", "UdpSocket", "reqwest", "hyper", "tokio", "http", "send_tx", "sendTransaction", "Attempt", "atx", ".picks.lock", "n_picks", ".want", "want.", "PsLive", ".wins", "Command::new"] { assert!(!c.contains(bad), "{n} names {bad}"); }
+        let c = code(t); for bad in ["Sh2", "Lv2", "ps112", "ps114", "ps116", "ps119", "ps62", "crate::send", "Paths", "ALL_PATHS", "SigningKey", "Keypair", "sign(", "BLOCKHASH", "TcpStream", "UdpSocket", "reqwest", "hyper", "tokio", "http", "send_tx", "sendTransaction", "Attempt", "atx", ".picks.lock", "n_picks", "want.store", "PsLive", ".wins", "Command::new"] { assert!(!c.contains(bad), "{n} names {bad}"); }
     }
-    // every channel it writes to: the journal's queue, its own queue, the answer at the end
-    let c = code(include_str!("ps118_sl3.rs")); let sends: Vec<&str> = c.split("send").skip(1).map(|s| s.split(['(', '_']).next().unwrap_or("")).collect(); assert!(c.matches("Sender<").count() == c.matches("Sender<Out>").count() + c.matches("Sender<G>").count() + c.matches("Sender<serde_json::Value>").count(), "{sends:?}");
-    // who names it: the module's line, the keys, SELLER2's thread, the launch answers
-    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let mut who: Vec<String> = Vec::new();
-    for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps118_sl3.rs" { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); if ["sl3", "Sh3", "seller3", ".s3", "alt3"].iter().any(|w| c.contains(w)) { who.push(n); } }
-    who.sort(); assert_eq!(who, ["ps111_keys.rs", "ps111_sl2.rs", "ps115_launch.rs", "pslive.rs"]);
-    // in SELLER2's thread: the notes' part only gives; the offers for the sending part are pushed in two places, both of dip113, and neither knows of it
+    let c = code(include_str!("ps118_sl3.rs")); assert_eq!((c.matches(".yes.lock()").count(), c.matches("n_yes.store").count(), c.matches(".give(").count(), c.matches("fn give(").count()), (1, 1, 1, 1));
+    assert!(c.matches("Sender<").count() == c.matches("Sender<Out>").count() + c.matches("Sender<G>").count() + c.matches("Sender<serde_json::Value>").count());
+    // who takes the list, who sets the flag
+    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let (mut take, mut want) = (Vec::new(), Vec::new());
+    for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps118_sl3.rs" { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); if c.contains(".yes.lock") { take.push(n.clone()); } if c.contains("s3.want") || (c.contains("sh.s3;") && c.contains("want.store")) { want.push(n); } }
+    assert_eq!((take, want), (vec!["ps119_sl3live.rs".to_string()], vec!["ps119_sl3live.rs".to_string()]));
+    // in SELLER2's thread the notes' part only gives
     let c = code(include_str!("ps111_sl2.rs")); let i = c.find("fn s3_step").unwrap(); let part = &c[i..i + c[i..].find("\n    }\n").unwrap()]; assert!(!part.contains("picks.lock") && !part.contains("want") && !part.contains("n_picks")); assert_eq!(c.matches(".picks.lock()").count(), 1);
-    assert_eq!(code(include_str!("pslive.rs")).matches("sl3").count(), 2, "the module's two lines");
+}
+/// THE YES-LISTS: only while they are asked for, exactly the notes' picks, best score first, not when told too late; the notes themselves are the same
+#[test]
+fn dip114_sl3_the_yes_lists() {
+    let f = files("sl3y"); let go = |want: bool| { let mut c = t2::K::new(&t2::keys_of(&f, "m12.sl2m", "v3.json", &keys(&f, 1.0, 3.0, 999_000))); let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_040), Coin::new(w(0x72), 1_000_006, 1_000_048)]; c.k.sh.s3.want.store(want, Ordering::Release); let mut got = Vec::new();
+        for s in 1_000_000..=1_000_060 { c.play(&mut coins, s, s); c.k.sh.launch.answer(|_| None); c.k.sh.s3.launch.answer(|_| None); let h = &c.k.sh.s3; let v = std::mem::take(&mut *h.yes.lock().unwrap()); assert_eq!(h.n_yes.swap(0, Ordering::Relaxed), v.len()); got.extend(v); } c.pump(); let k = c.of("sl3_pick").iter().map(|r| (r["slot"].as_u64().unwrap(), r["mint"].as_str().unwrap().to_string(), r["holder"].as_str().unwrap().to_string(), r["size"].as_f64().unwrap())).collect::<Vec<_>>(); (got, k) };
+    let ((none, a), (got, b)) = (go(false), go(true)); assert!(none.is_empty() && !a.is_empty() && a == b);
+    let mut flat: Vec<_> = got.iter().flat_map(|(s, v, t)| { assert!(*t > 0 && v.iter().all(|y| y.slot == *s) && v.windows(2).all(|w| w[0].p.sc >= w[1].p.sc)); v.iter().map(|y| { assert!(y.limit == y.p.limit * LIMIT_X && y.p.real.is_some() && y.p.v > 0.0 && y.size == 0.98 && y.f == [1.0, 3.0]); (y.slot as u64, b58(&y.p.mint), b58(&y.p.holder), y.size) }) }).collect();
+    let mut a = a; flat.sort_by(|x, y| x.partial_cmp(y).unwrap()); a.sort_by(|x, y| x.partial_cmp(y).unwrap()); assert!(!flat.is_empty() && flat.iter().all(|x| a.contains(x)), "{} {}", flat.len(), a.len()); eprintln!("yes-lists {} of {} noted picks", flat.len(), a.len());
+    // an older slot's list does not wait; told too late: nothing
+    let h = Sh3::default(); h.want.store(true, Ordering::Relaxed); let y = |s: u32, sc: f32| Yes3 { p: P3 { sc, ..Default::default() }, slot: s, limit: 0.1, size: 0.49, f: [2.0, 0.0] }; h.give(5, vec![y(5, 0.1), y(5, 0.3)], 1); assert_eq!(h.yes.lock().unwrap()[0].1[0].p.sc, 0.3); h.give(6, vec![y(6, 0.1)], 1); assert_eq!(h.yes.lock().unwrap().iter().map(|x| x.0).collect::<Vec<_>>(), [6]); h.want.store(false, Ordering::Relaxed); h.give(7, vec![y(7, 0.1)], 1); assert_eq!(h.yes.lock().unwrap().len(), 1);
+    let c = ctl_parse(format!("{{\"sl2\": \"log\", {}}}", keys(&f, 1.0, 3.0, 1_000_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); for (late, n) in [(false, 1usize), (true, 0)] { let (sh, tx) = (Arc::new(Sh3::default()), crossbeam_channel::unbounded().0); sh.want.store(true, Ordering::Relaxed); let mut z = Ker3::new(c.k.s3.clone(), vec![], tx, sh.clone());
+        z.msg(G::Row(Row { slot: 1_000_001, idx: 1, mint: w(1), user: w(2), fee: 0, vsol: 35_000_000_000, vtok: (arbx::seller::KC / 35e9) as u64, pre: 30e9, std: true })); z.msg(G::Close(Box::new(Cl3 { t: 1_000_001, late, t_slot: 7, picks: Some(vec![P3 { mint: w(1), holder: w(2), m8: arbx::seller::id8(&w(1)), g8: arbx::seller::id8(&w(2)), sc: 0.02, limit: 0.1, ..Default::default() }]), ..Default::default() }))); assert_eq!((z.n.picks, sh.yes.lock().unwrap().len()), (1, n), "late {late}"); }
 }
 /// THE ENGINE: "live" for SELLER 3 beside a live SELLER2 changes nothing but the word that it is refused
 #[test]
 fn dip114_live_is_refused_by_the_engine() {
     let (mut p, rx) = t2::engine(&[]); let k0 = |p: &PsLive| p.sl2.k.clone(); let a = |p: &mut PsLive, s: &str| { let k = k0(p); p.sl2_apply(ctl_parse(s.as_bytes(), &k, 1_000_000_000), "t"); };
-    a(&mut p, r#"{"sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "sl3_mode" && r[0]["err"].as_str().unwrap().contains("NOTES ONLY") && p.sl2.tap.is_none() && !p.sl2.k.s3.on, "{r:?}");
+    a(&mut p, r#"{"sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "sl3_mode" && r[0]["err"].as_str().unwrap().contains("cannot be live in this run") && p.sl2.tap.is_none() && !p.sl2.k.s3.on, "{r:?}");
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.iter().any(|r| r["ok"] == false && r["key"] == "sl3_mode") && r.iter().all(|r| r["dip111"].get("sl3_mode").is_none()) && !p.sl2.k.s3.on);
     a(&mut p, r#"{"sl2": "log", "sl3_mode": "log"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["dip111"]["sl3_mode"] == "log" && p.sl2.k.s3.on, "{r:?}"); a(&mut p, r#"{"sl2": "log", "sl3_mode": "live"}"#); let r = t2::recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && p.sl2.k.s3.on, "log stays log");
     // what the notes ask of a launch the main loop answers, with the live gate's own word: a coin nobody saw launch is refused

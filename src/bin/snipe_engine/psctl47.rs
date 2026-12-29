@@ -440,11 +440,13 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip112 SWEEP: the same two (ps114_sw1live.rs)
     pub sw1: super::ps101_sl1live::ShS, pub sww: super::ps114_sw1live::SwW,
     /// dip113: more tries by the kind of leader, for SELLER and for SELLER2 (ps116_more.rs)
-    pub more1: super::ps116_more::More, pub more2: super::ps116_more::More }
+    pub more1: super::ps116_more::More, pub more2: super::ps116_more::More,
+    /// dip114 SELLER 3: its live windows' coin-slots, SELLER2's sending keys copied for it, its tries over 8 counted (ps119_sl3live.rs)
+    pub sl3: super::ps101_sl1live::ShS, pub sw3: super::ps112_sl2live::Sw2, pub more3: super::ps116_more::More }
 
 impl Sh47 {
     #[inline]
-    pub fn more(&self, arm: usize) -> Option<&super::ps116_more::More> { match arm { super::ps90_x::SL1 => Some(&self.more1), super::ps90_x::SL2 => Some(&self.more2), _ => None } }
+    pub fn more(&self, arm: usize) -> Option<&super::ps116_more::More> { match arm { super::ps90_x::SL1 => Some(&self.more1), super::ps90_x::SL2 => Some(&self.more2), super::ps90_x::SL3 => Some(&self.more3), _ => None } }
     /// dip110 "blocklist_send_ra" (None: absent, RE-ARM follows "blocklist_send")
     #[inline]
     pub fn bl_send_ra(&self) -> Option<bool> { match self.bl_send_ra.load(Ordering::Relaxed) { 0 => None, x => Some(x == 2) } }
