@@ -100,6 +100,8 @@ pub mod markhor_alt;
 pub mod markhor_poolbook;
 pub mod markhor_pools;
 pub mod markhor;
+#[cfg(feature = "memprof")]
+pub mod memprof;
 // dip112 SWEEP (sw1): the wider seller arm: inputs, sellers' records, two forests, paper (pure; the engine part is ps113_sw1.rs)
 pub mod sweep;
 // dip90 part 3: THE GATE TAP's pure core (the classifier by shape, the per-token ring + the window's copy, the book, the SHADOW rule on

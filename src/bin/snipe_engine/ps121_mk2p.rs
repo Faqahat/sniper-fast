@@ -174,6 +174,13 @@ pub struct ShP { pub accts: Accts, pub closed: AtomicU64, pub ready: AtomicBool,
 pub struct Tops { t: Vec<(u32, u32)> }
 impl Default for Tops { fn default() -> Tops { Tops { t: vec![(0, 0); 256] } } }
 impl Tops { pub fn seen(&mut self, s: u32, i: u32) { let x = &mut self.t[s as usize & 255]; if x.0 < s { *x = (s, i); } else if x.0 == s && x.1 < i { x.1 = i; } } }
+/// a build for studying the replays alone (feature memprof): every row behind the gate with its inputs, as the tape tool's --rows, to the file $MK2P_ROWS
+#[cfg(feature = "memprof")]
+fn rows_out(r: &arbx::markhor_pools::Row, b: &[u8], y: arbx::markhor_poolbook::Say) {
+    use std::io::Write; static F: std::sync::OnceLock<Option<std::sync::Mutex<std::io::BufWriter<std::fs::File>>>> = std::sync::OnceLock::new();
+    let Some(f) = F.get_or_init(|| std::env::var("MK2P_ROWS").ok().and_then(|p| std::fs::File::create(p).ok()).map(|f| std::sync::Mutex::new(std::io::BufWriter::new(f)))) else { return }; let mut f = f.lock().unwrap();
+    for x in [&r.p.to_le_bytes()[..], &r.s.to_le_bytes(), &r.h.to_le_bytes(), &(r.rk as u32).to_le_bytes(), &r.sh.to_le_bytes(), b, &y.p.to_le_bytes(), &y.v.to_le_bytes(), &y.f.to_le_bytes()] { let _ = f.write_all(x); }
+}
 impl Slots for Tops { fn txs(&self, s: u32) -> u32 { let x = self.t[s as usize & 255]; if x.0 == s { x.1.max(200) } else { 1300 } } fn lead(&self, s: u32) -> u8 { lead_kind(s as u64) } }
 /// a coin on the curve: born in this run and nothing of it lost since, the slot of its last trade, its trades
 struct Coin { whole: bool, last: u32, v: Vec<Cv> }
@@ -328,7 +335,7 @@ impl KerP {
         // the coins whose pool opened: what they did on the curve
         for p in (0..self.ids.len()).rev() { let i = &mut self.ids[p]; if i.s + 64 < t { break; } if i.set || i.s > t { continue; } i.set = true; let x = self.coins.remove(&arbx::seller::id8(&i.mint)); let w = x.as_ref().is_some_and(|x| x.whole); self.n.not_whole += !w as u64; let v = x.map_or(Vec::new(), |x| x.v); c.curve(p as u32, v.iter().map(|x| x.s).min().unwrap_or(i.s), w, v); }
         let m = self.m.as_ref().map(|m| &m.0); let tops = &self.tops; c.close(t, tops, &mut |x| m.is_some_and(|m| m.keeps(x)), &mut self.rows); self.d.n.rows += self.rows.len() as u64;
-        match m { None => self.n.no_model += 1, Some(m) if !self.rows.is_empty() => self.picked = picks(m, c, &self.rows, &c.x, tops.lead(t + 2), late, &mut |_, _, _| {}), _ => {} } let us = t0.elapsed().as_nanos() as f32 / 1e3; self.us_slot.add(us); self.us_max = self.us_max.max(us);
+        match m { None => self.n.no_model += 1, Some(m) if !self.rows.is_empty() => self.picked = picks(m, c, &self.rows, &c.x, tops.lead(t + 2), late, &mut |_r, _b, _y| { #[cfg(feature = "memprof")] rows_out(_r, _b, *_y); }), _ => {} } let us = t0.elapsed().as_nanos() as f32 / 1e3; self.us_slot.add(us); self.us_max = self.us_max.max(us);
         // ---- the picks are made: the records, then the money of those whose slot is long over
         let v = std::mem::take(&mut self.picked); for p in &v { let mut a = [None; 2]; for (n, a) in p.n.iter().zip(&mut a).filter(|n| n.0.h != 0) { self.n.names += 1; match self.acct(p.p, n.h, n.bal) { Ok((k, pool)) => { *a = Some(k); self.n.known[pool as usize] += 1 } Err(e) => *self.n.unknown.entry(e).or_default() += 1 } } self.asked.insert((p.p, p.s), a); self.rec(self.pick_json(p), now); } if !v.is_empty() { self.sh.launch.ask(t + 2, v.iter().map(|p| self.ids[p.p as usize].mint)); if let Some(t0) = t0s { self.arm(&v, t0); } } self.d.put(&v); self.picked = v;
         let mut told = std::mem::take(&mut self.told); self.d.done(t, self.c.as_ref().unwrap(), &self.tops, Places::embedded(), true, &mut told);

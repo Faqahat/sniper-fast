@@ -1730,7 +1730,21 @@ fn router_launch(tx: &arbx::tx::Tx) -> Option<Launch> {
     Some(l)
 }
 
+/// dip115, a PROPOSAL for the whole process, off without the options (then not one call of this happens): --mem-arenas N: at most N heaps for all threads together (the C library makes up to 8 for each core; what one thread frees another
+/// one cannot use there); --mem-trim-s N: a thread of its own, below the others' priority, gives the free pages of every heap back to the system each N seconds
+fn mem_opts() {
+    let (n, t) = (arg_u64("--mem-arenas", 0), arg_u64("--mem-trim-s", 0));
+    if n > 0 { let ok = unsafe { libc::mallopt(-8 /* M_ARENA_MAX */, n.min(1_000) as i32) }; eprintln!("MEMORY: at most {n} heaps for all threads{}", if ok == 1 { "" } else { ": REFUSED by the C library, as before" }); }
+    if t > 0 {
+        eprintln!("MEMORY: free pages go back to the system every {t} s");
+        let _ = std::thread::Builder::new().name("mem-trim".into()).spawn(move || { unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10); } loop { std::thread::sleep(Duration::from_secs(t)); unsafe { libc::malloc_trim(0); } } });
+    }
+}
+#[cfg(feature = "memprof")]
+#[global_allocator]
+static PROF: arbx::memprof::Prof = arbx::memprof::Prof;
 fn main() -> Result<()> {
+    mem_opts();
     // dip70 --paper-replay IN.schr1 (paper_replay's engine mode): the engine's decisions over a recorder day, no sender thread, no send
     // path, no RPC, no wallet, no env file read; paper's records out; then exit
     if arg("--paper-replay").is_some() { return dipmode::paper_replay(&std::env::args().collect::<Vec<_>>()); }

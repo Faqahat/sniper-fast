@@ -65,6 +65,10 @@ tokio = { version = "1", features = ["test-util"] }
 h2 = "0.4"
 bytes = "1"
 
+[features]
+# dip115: the heap by place in the program, for replays only (src/memprof.rs); never in a build that is handed over
+memprof = []
+
 [profile.release]
 opt-level = 3
 lto = "thin"
