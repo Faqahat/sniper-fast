@@ -50,7 +50,10 @@ impl L {
     fn ev(&self, ev: &str) -> Vec<&serde_json::Value> { self.r.iter().filter(|r| r["ev"] == ev).collect() }
     fn skips(&self, w: &str) -> u64 { self.l.n.skips.get(w).copied().unwrap_or(0) }
 }
-macro_rules! locks { () => { let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()); let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner()); } }
+/// the slot length all share, as it was before the test (dip94's and dip96's exact clocks read it)
+struct SlotUs(u64);
+impl Drop for SlotUs { fn drop(&mut self) { arbx::feeds::entries::SLOT_US.store(self.0, Ordering::Relaxed); } }
+macro_rules! locks { () => { let _bh = crate::audit_tests::BH_GLOBALS.lock().unwrap_or_else(|e| e.into_inner()); let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner()); let _us = SlotUs(arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed)); } }
 /// the account a tip goes to stands in the transaction itself, first of all; what comes through the table is only what the table holds
 fn guard_of(raw: &[u8]) -> (Vec<Pk>, Vec<u8>, usize) { assert!(raw.len() <= 1232); let (mut w, _) = arbx::tx::parse_wire(raw).unwrap(); assert!(w.lookups.len() == 1 && w.lookups[0].table == TAB); let own = w.keys.len(); w.keys = w.resolve(|_| Some(Arc::new(tabl().addrs))).unwrap(); if w.keys[w.ixs[0].program as usize] == *arbx::pda::SYSTEM_PROGRAM { assert!((w.ixs[0].accounts[1] as usize) < own, "the tip account in full"); } let g: Vec<_> = w.ixs.iter().enumerate().filter(|x| w.keys[x.1.program as usize] == GP).collect(); let b: Vec<_> = w.ixs.iter().enumerate().filter(|x| w.keys[x.1.program as usize] == *gd::PUMPSWAP).collect(); assert!(g.len() == 1 && b.len() == 1 && g[0].0 < b[0].0, "one check, before the one buy"); (g[0].1.accounts.iter().map(|a| w.keys[*a as usize]).collect(), g[0].1.data.clone(), g[0].0) }
 
