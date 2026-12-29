@@ -41,3 +41,11 @@ impl Tape {
     }
     pub fn send(&mut self, s: u32, to: &crossbeam_channel::Sender<FeedMsg>, wait: bool) { self.slot(s, &mut |x| { let _ = if wait { to.send(Some((x, None))).is_ok() } else { to.try_send(Some((x, None))).is_ok() }; }); }
 }
+/// A DRY RUN HAS NO CHAIN to read the lookup table from: here is the answer of a read that finds it as it must be, for the address in the control file. Only the replay's loop calls this (`--sl1-replay-table`), and only a dry engine takes it
+pub struct Tables;
+impl Tables {
+    pub fn read(p: &PsLive, slot: u64) {
+        let Some(key) = p.mk2p.k.l.table.filter(|_| p.cfg.dry) else { return }; let addrs = arbx::markhor_alt::list(&p.user, p.cx68.allowlist).iter().map(|e| e.key).collect();
+        *p.mk2p.tab.res.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok((arbx::buy_alt::Table { key, deactivation_slot: u64::MAX, last_extended_slot: 100, last_extended_start: 0, authority: None, addrs }, slot)));
+    }
+}

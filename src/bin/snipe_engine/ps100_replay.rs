@@ -294,6 +294,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         // dip107: a GBX copy whose bundle went to an endpoint on this machine IS a try the main loop must know, as in a real run (its end
         // here: dropped). Any other try registered by the dry sender is the error it always was
         if let Some((_, arx)) = snd.as_ref() { for a in arx.try_iter() { if a.wst == ps105_gbx::WST { n_gbx += 1; let _ = atx.send(a); } else { anyhow::bail!("a try was registered as sent in a dry run"); } } }
+        if s % 20 == 0 && has("--sl1-replay-table") { ps121_rep::Tables::read(&p, s as u64); }
         p.tick(s, None);
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
