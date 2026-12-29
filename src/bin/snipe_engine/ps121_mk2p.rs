@@ -99,12 +99,11 @@ fn rec_head(f: &mut std::fs::File) -> Result<(usize, u32), String> {
     let mut h = b.to_vec(); h.resize(12 + n, 0); f.read_exact(&mut h[12..]).map_err(e)?; let (j, _, _) = buyers::head(&h, MAGIC_W, None)?; let w = j["wallets"].as_u64().ok_or("no number of wallets")? as usize; let s = j["slot"].as_u64().filter(|s| *s > 0 && *s < u32::MAX as u64).ok_or("its head does not say its last slot")? as u32;
     if j["bytes"].as_u64() != Some(REC_BYTES as u64) { return Err("another kind of record".into()); } if f.metadata().map_err(e)?.len() != (12 + n + w * (8 + REC_BYTES)) as u64 { return Err("its length is not what its head says".into()); } Ok((w, s))
 }
-/// the wallets' records, read in pieces: no second copy of 190 MB in memory
+/// the wallets' records: they stay asleep in a file of our own beside the state file (markhor_sleep.rs); in memory lie those that a run has met
 pub fn rec_load(p: &str) -> Result<(Recs, u32, usize), String> {
     use std::io::Read; let e = |x: String| format!("{p}: {x}"); let mut f = std::fs::File::open(p).map_err(|x| e(x.to_string()))?; let (n, slot) = rec_head(&mut f).map_err(e)?; let mut k = vec![0u8; 8 * n]; f.read_exact(&mut k).map_err(|x| e(x.to_string()))?;
-    let mut r = Recs::new(n + (n >> 2)); const C: usize = 8192; let mut b = vec![0u8; C * REC_BYTES]; let mut i = 0;
-    while i < n { let c = C.min(n - i); f.read_exact(&mut b[..c * REC_BYTES]).map_err(|x| e(x.to_string()))?; for q in 0..c { let h = u64::from_le_bytes(k[8 * (i + q)..][..8].try_into().unwrap()); let x = &b[q * REC_BYTES..][..REC_BYTES]; if (0..27).any(|z| !f32::from_le_bytes(x[4 * z..][..4].try_into().unwrap()).is_finite()) { return Err(e(format!("wallet {}: a record that is no number", i + q))); } r.put(h, x); } i += c; }
-    if r.len() != n { return Err(e("a wallet stands in it twice".into())); } Ok((r, slot, n))
+    let k: Vec<u64> = k.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap()).max(1)).collect(); let at = f.metadata().map_err(|x| e(x.to_string()))?.len() - (n * REC_BYTES) as u64; let dir = std::path::Path::new(p).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let b = arbx::markhor_sleep::Sleep::make(dir, &k, &f, at, &mut |x| (0..27).all(|z| f32::from_le_bytes(x[4 * z..][..4].try_into().unwrap()).is_finite())).map_err(|x| e(x.to_string()))?; Ok((Recs::asleep(b), slot, n))
 }
 struct Want { model: Option<Fl>, model_age_h: f64, state: Option<Fl>, save: Option<String>, at: u32, age_h: f64 }
 pub struct Start { pub w: Recs, pub slot: u32, pub n: usize, pub from: (&'static str, String), pub not: Vec<String> }
@@ -125,23 +124,29 @@ fn load(w: Want) -> Got {
     });
     Got { model, start, ms: t0.elapsed().as_secs_f64() * 1e3 }
 }
-/// THE RECORDS' FILE, WRITTEN A PIECE A SLOT: no copy of the table in memory, no slot that waits for it. A wallet stands as it was when its piece was written, within a minute of the file's slot
-struct Saver { p: String, t: u32, f: std::io::BufWriter<std::fs::File>, h: sha2::Sha256, has: Vec<u32>, at: usize, t0: Instant }
+/// THE RECORDS' FILE, WRITTEN A PIECE A SLOT: no copy of the table in memory, no slot that waits for it. First the list of the wallets (those asleep are looked through a piece a slot), then their records. A wallet stands as it was when its piece was
+/// written, within a minute of the file's slot
+struct Saver { p: String, t: u32, f: std::io::BufWriter<std::fs::File>, h: sha2::Sha256, z: arbx::markhor_pools::Kept, listed: bool, kat: usize, at: usize, t0: Instant }
 impl Saver {
-    fn new(p: String, t: u32, w: &Recs) -> std::io::Result<Saver> {
-        use sha2::Digest; let has: Vec<u32> = (1..=w.len() as u32).filter(|g| w.keeps(*g, t)).collect(); let head = serde_json::to_vec(&serde_json::json!({"name": "mk2p own save", "slot": t, "made_t": now_ns() / 1_000_000_000, "wallets": has.len(), "bytes": REC_BYTES, "by": "markhor2"}))?;
-        let f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{p}.pls.tmp"))?); let mut s = Saver { p, t, f, h: sha2::Sha256::new(), has, at: 0, t0: Instant::now() }; let mut b = MAGIC_W.to_vec(); b.extend((head.len() as u32).to_le_bytes()); b.extend(head); s.put(&b)?;
-        let k: Vec<u8> = s.has.iter().flat_map(|g| w.key(*g).to_le_bytes()).collect(); s.put(&k)?; Ok(s)
+    fn new(p: String, t: u32, w: &Recs) -> std::io::Result<Saver> { use sha2::Digest; let f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{p}.pls.tmp"))?); Ok(Saver { p, t, f, h: sha2::Sha256::new(), z: w.kept(t), listed: false, kat: 0, at: 0, t0: Instant::now() }) }
+    fn head(&mut self) -> std::io::Result<()> {
+        let head = serde_json::to_vec(&serde_json::json!({"name": "mk2p own save", "slot": self.t, "made_t": now_ns() / 1_000_000_000, "wallets": self.z.has.len(), "bytes": REC_BYTES, "by": "markhor2"}))?; let mut b = MAGIC_W.to_vec(); b.extend((head.len() as u32).to_le_bytes()); b.extend(head); self.put(&b)
     }
     fn put(&mut self, b: &[u8]) -> std::io::Result<()> { use sha2::Digest; use std::io::Write; self.h.update(b); self.f.write_all(b) }
-    fn step(&mut self, w: &Recs, k: usize) -> std::io::Result<bool> { let to = self.at.saturating_add(k).min(self.has.len()); let mut b = Vec::with_capacity((to - self.at) * REC_BYTES); for g in &self.has[self.at..to] { b.extend(w.get(*g)); } self.put(&b)?; self.at = to; Ok(to == self.has.len()) }
+    /// a slot's piece: k records, or 4 k wallets looked through
+    fn step(&mut self, w: &Recs, k: usize) -> std::io::Result<bool> {
+        if !self.listed { if !w.kept_more(&mut self.z, k.saturating_mul(4))? { return Ok(false); } self.listed = true; self.head()?; if k < usize::MAX { return Ok(false); } }
+        // the wallets' names, 12 MB in all: 16 k of them at a time
+        let m = self.z.keys.len(); while self.kat < m { let to = self.kat.saturating_add(k.saturating_mul(16)).min(m); let b: Vec<u8> = self.z.keys[self.kat..to].iter().flat_map(|k| k.to_le_bytes()).collect(); self.put(&b)?; self.kat = to; if k < usize::MAX { return Ok(false); } }
+        let n = self.z.has.len(); while self.at < n { let to = self.at.saturating_add(k.min(1 << 15)).min(n); let b = w.kept_bytes(&self.z, self.at, to)?; self.put(&b)?; self.at = to; if k < usize::MAX { break; } } Ok(self.at == n)
+    }
     /// the disk, the list last (by a thread of its own)
     fn end(mut self, out: &crossbeam_channel::Sender<Out>) {
         let r = (|| -> Result<(), String> {
             use sha2::Digest; use std::io::Write; let e = |e: std::io::Error| e.to_string(); self.f.flush().map_err(e)?; self.f.get_ref().sync_all().map_err(e)?; let p = &self.p; std::fs::rename(format!("{p}.pls.tmp"), format!("{p}.pls")).map_err(e)?; let y: String = self.h.clone().finalize().iter().map(|x| format!("{x:02x}")).collect(); let q = format!("{p}.json.tmp");
-            std::fs::write(&q, serde_json::json!({"slot": self.t, "sha256": y, "wallets": self.has.len(), "t": now_ns() / 1_000_000_000}).to_string()).and_then(|_| std::fs::rename(&q, format!("{p}.json"))).map_err(e)
+            std::fs::write(&q, serde_json::json!({"slot": self.t, "sha256": y, "wallets": self.z.has.len(), "t": now_ns() / 1_000_000_000}).to_string()).and_then(|_| std::fs::rename(&q, format!("{p}.json"))).map_err(e)
         })();
-        let _ = out.send(Out::Rec(serde_json::json!({"ev": "mk2_file", "part": "pools", "what": "saved", "ok": r.is_ok(), "path": self.p, "slot": self.t, "wallets": self.has.len(), "err": r.err(), "ms": (self.t0.elapsed().as_secs_f64() * 1e3).round(), "t": now_ns()})));
+        let _ = out.send(Out::Rec(serde_json::json!({"ev": "mk2_file", "part": "pools", "what": "saved", "ok": r.is_ok(), "path": self.p, "slot": self.t, "wallets": self.z.has.len(), "err": r.err(), "ms": (self.t0.elapsed().as_secs_f64() * 1e3).round(), "t": now_ns()})));
     }
 }
 
@@ -264,7 +269,7 @@ impl KerP {
             Some(Ok(s)) => {
                 let s = *s; let g = gap_h(self.at(), s.slot); for e in &s.not { self.rec(serde_json::json!({"ev": "mk2_file", "what": "own save", "ok": false, "err": e}), now); self.line(format!("  MK2 pools: its own save is NOT taken as a start file ({e}): the control file's")); }
                 self.rec(serde_json::json!({"ev": "mk2_file", "what": "start", "ok": true, "from": s.from.0, "state": s.from.1, "wallets": s.n, "mb": s.w.bytes() >> 20, "slot": s.slot, "gap_h": g, "ms": ms}), now);
-                self.line(format!("  MK2 pools start file loaded: {} wallets up to slot {} ({g:.1} h ago, {}), {} MB in {ms:.0} ms", s.n, s.slot, s.from.0, s.w.bytes() >> 20)); if g > super::ps111_sl2::START_OLD_H { self.line(format!("  MK2 pools WARNING: THE START FILE IS {g:.1} h OLD: what the wallets did since then is missing in their records")); }
+                self.line(format!("  MK2 pools start file loaded: {} wallets up to slot {} ({g:.1} h ago, {}), {} MB in memory, the rest asleep in a file, {ms:.0} ms", s.n, s.slot, s.from.0, s.w.bytes() >> 20)); if g > super::ps111_sl2::START_OLD_H { self.line(format!("  MK2 pools WARNING: THE START FILE IS {g:.1} h OLD: what the wallets did since then is missing in their records")); }
                 self.start = (self.at(), s.slot, s.n, s.from.0); self.errs.remove("state"); let mut c = Core::new(s.w); c.closed = self.closed; self.c = Some(c);
                 // (pools that opened before the records were there have no counters: they are never looked at)
                 self.ids.clear(); self.held.clear(); self.asked.clear(); self.by_pool.clear(); self.by_mint.clear();
@@ -336,6 +341,8 @@ impl KerP {
         for p in (0..self.ids.len()).rev() { let i = &mut self.ids[p]; if i.s + 64 < t { break; } if i.set || i.s > t { continue; } i.set = true; let x = self.coins.remove(&arbx::seller::id8(&i.mint)); let w = x.as_ref().is_some_and(|x| x.whole); self.n.not_whole += !w as u64; let v = x.map_or(Vec::new(), |x| x.v); c.curve(p as u32, v.iter().map(|x| x.s).min().unwrap_or(i.s), w, v); }
         let m = self.m.as_ref().map(|m| &m.0); let tops = &self.tops; c.close(t, tops, &mut |x| m.is_some_and(|m| m.keeps(x)), &mut self.rows); self.d.n.rows += self.rows.len() as u64;
         match m { None => self.n.no_model += 1, Some(m) if !self.rows.is_empty() => self.picked = picks(m, c, &self.rows, &c.x, tops.lead(t + 2), late, &mut |_r, _b, _y| { #[cfg(feature = "memprof")] rows_out(_r, _b, *_y); }), _ => {} } let us = t0.elapsed().as_nanos() as f32 / 1e3; self.us_slot.add(us); self.us_max = self.us_max.max(us);
+        // (a sleeping record that cannot be read: the numbers are not the study's any more; no pick until a start file is loaded again)
+        if let Some(e) = self.c.as_mut().and_then(|c| c.w.sick.take()) { self.picked.clear(); self.to_live(LIn::Gap); let f = self.k.state.clone(); self.say("state", Some(&f), format!("a wallet's record could not be read ({e}): no picks until a start file is loaded again"), now); self.c = None; self.sh.ready.store(self.ready(), Ordering::Release); return; }
         // ---- the picks are made: the records, then the money of those whose slot is long over
         let v = std::mem::take(&mut self.picked); for p in &v { let mut a = [None; 2]; for (n, a) in p.n.iter().zip(&mut a).filter(|n| n.0.h != 0) { self.n.names += 1; match self.acct(p.p, n.h, n.bal) { Ok((k, pool)) => { *a = Some(k); self.n.known[pool as usize] += 1 } Err(e) => *self.n.unknown.entry(e).or_default() += 1 } } self.asked.insert((p.p, p.s), a); self.rec(self.pick_json(p), now); } if !v.is_empty() { self.sh.launch.ask(t + 2, v.iter().map(|p| self.ids[p.p as usize].mint)); if let Some(t0) = t0s { self.arm(&v, t0); } } self.d.put(&v); self.picked = v;
         let mut told = std::mem::take(&mut self.told); self.d.done(t, self.c.as_ref().unwrap(), &self.tops, Places::embedded(), true, &mut told);
@@ -370,7 +377,7 @@ impl KerP {
             "pools": {"opened": n.creates, "not_for_us": n.not_ours, "second": n.twice, "followed": self.ids.len(), "not_whole": n.not_whole}, "curve": {"launches": n.launches, "trades": n.curve, "coins": self.coins.len(), "kept": self.coins.values().map(|c| c.v.len()).sum::<usize>()}, "closed": n.closed, "closed_late": n.closed_late, "forced": n.forced, "holes": n.holes, "bad_slot": n.bad_slot, "no_model_slots": n.no_model,
             "feed": {"connections": self.fsh.conns.load(o), "dropped": self.fsh.drop.load(o), "tap_dropped": self.fsh.tap_drop.load(o), "errors": self.fsh.errs.load(o), "last_error": self.fsh.last_err.lock().map(|e| e.clone()).unwrap_or_default(), "silent": self.silent, "lag_ms": pc(&self.feed_lag)},
             "picks": {"rows": d.rows, "picks": d.picks, "not_whole": d.not_whole, "late": d.late, "lost": d.lost, "priced": d.priced, "told": n.told, "refused_launch": n.refused_launch, "launch_open": n.launch_open, "accounts": {"names": n.names, "seen_on_the_curve": n.known[0], "seen_in_the_pool": n.known[1], "not_known": n.unknown, "sold_from_the_known_one": n.from[0], "sold_from_another": n.from[1], "sold_and_none_known": n.from[2]}, "waiting": self.d.waiting()}, "us": {"tx": pc(&self.us_tx), "slot": pc(&self.us_slot), "slot_max": self.us_max}, "ms_after_slot": pc(&self.lag), "saves": n.saves, "save_errs": n.save_errs});
-        if let Some(c) = &self.c { j["records"] = serde_json::json!({"wallets": c.w.len(), "mb": c.w.bytes() >> 20, "slot": self.start.1, "from": self.start.3, "start_age_h": gap_h(self.start.0, self.start.1), "open": c.followed(), "holders": c.holders(), "late_trades": c.n.late}); }
+        if let Some(c) = &self.c { j["records"] = serde_json::json!({"wallets": c.w.len(), "awake": c.w.awake(), "wake_us": c.w.wake_us(), "mb": c.w.bytes() >> 20, "slot": self.start.1, "from": self.start.3, "start_age_h": gap_h(self.start.0, self.start.1), "open": c.followed(), "holders": c.holders(), "late_trades": c.n.late}); }
         j["money"] = self.sum_json(); j
     }
     fn status(&mut self, now: u64) {

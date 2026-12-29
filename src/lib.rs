@@ -99,6 +99,8 @@ pub mod seller3;
 pub mod markhor_alt;
 pub mod markhor_poolbook;
 pub mod markhor_pools;
+pub mod markhor_sleep;
+pub mod memsay;
 pub mod markhor;
 #[cfg(feature = "memprof")]
 pub mod memprof;

@@ -10,6 +10,7 @@
 // All in the study's arithmetic (32-bit where it had 32-bit). tools/mk2p_par.py compares.
 // =====================================================================================================================
 use crate::buyers;
+use crate::markhor_sleep::Sleep;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::VecDeque;
 
@@ -68,37 +69,54 @@ impl<T: Clone + Default> Chunks<T> {
     fn bytes(&self) -> usize { self.c.len() * CH * std::mem::size_of::<T>() }
 }
 /// THE RECORDS: wallet (the study's 64-bit id) -> what it did so far
-pub struct Recs { t: Vec<u32>, k: Chunks<u64>, w: Chunks<Ws>, x: Chunks<Xs> }
+pub struct Recs { t: Vec<u32>, k: Chunks<u64>, w: Chunks<Ws>, x: Chunks<Xs>, /// the start file's wallets that nobody has met yet (markhor_sleep.rs); how many of them were met
+    base: Option<Sleep<REC_BYTES>>, woken: usize, /// a record that could not be read: the numbers are not the study's any more
+    pub sick: Option<String> }
 /// a wallet in the study's file: 27 numbers, 4 slots
 pub const REC_F: usize = 27;
 pub const REC_BYTES: usize = 124;
+const ASLEEP: u32 = 1 << 31;
+/// a list of wallets worth keeping (`Recs::kept`): the number in the table, or the row in the start file
+pub struct Kept { pub has: Vec<u32>, pub keys: Vec<u64>, n0: u32, row: usize, t: u32 }
 impl Default for Recs { fn default() -> Recs { Recs::new(1 << 12) } }
 impl Recs {
     pub fn new(cap: usize) -> Recs {
-        let mut r = Recs { t: vec![0; (cap * 3 / 2).next_power_of_two()], k: Chunks { c: Vec::new(), n: 0 }, w: Chunks { c: Vec::new(), n: 0 }, x: Chunks { c: Vec::new(), n: 0 } };
+        let mut r = Recs { t: vec![0; (cap * 3 / 2).next_power_of_two()], k: Chunks { c: Vec::new(), n: 0 }, w: Chunks { c: Vec::new(), n: 0 }, x: Chunks { c: Vec::new(), n: 0 }, base: None, woken: 0, sick: None };
         r.k.push(0); r.w.push(Ws::default()); r.x.push(Xs::default()); r
     }
-    pub fn len(&self) -> usize { self.k.n - 1 }
+    /// a table whose start file sleeps in `base`
+    /// the looks into the sleeping file: how many, median, 99 %, longest (us)
+    pub fn wake_us(&self) -> (u64, f32, f32, f32) { self.base.as_ref().map_or((0, 0.0, 0.0, 0.0), |b| b.us()) }
+    pub fn asleep(base: Sleep<REC_BYTES>) -> Recs { let mut r = Recs::new(1 << 17); r.base = Some(base); r }
+    /// wallets known / of them in memory
+    pub fn len(&self) -> usize { self.k.n - 1 + self.base.as_ref().map_or(0, |b| b.len() - self.woken) }
+    pub fn awake(&self) -> usize { self.k.n - 1 }
     pub fn is_empty(&self) -> bool { self.len() == 0 }
-    pub fn bytes(&self) -> usize { self.t.len() * 4 + self.k.bytes() + self.w.bytes() + self.x.bytes() }
+    pub fn bytes(&self) -> usize { self.t.len() * 4 + self.k.bytes() + self.w.bytes() + self.x.bytes() + self.base.as_ref().map_or(0, |b| b.bytes()) }
     fn spot(&self, h: u64) -> usize { (h.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 20) as usize & (self.t.len() - 1) }
     pub fn gid(&mut self, h: u64) -> u32 {
         let h = h.max(1);
         if self.k.n * 10 > self.t.len() * 7 { let n = self.t.len() * 2; self.t = vec![0; n]; for g in 1..self.k.n as u32 { let mut p = self.spot(*self.k.at(g)); while self.t[p] != 0 { p = (p + 1) & (n - 1); } self.t[p] = g; } }
         let mut p = self.spot(h); loop { let g = self.t[p]; if g == 0 { break; } if *self.k.at(g) == h { return g; } p = (p + 1) & (self.t.len() - 1); }
-        let g = self.k.push(h); self.w.push(Ws::default()); self.t[p] = g; g
+        let g = self.k.push(h); self.w.push(Ws::default()); self.t[p] = g;
+        if let Some(b) = &self.base { match b.find(h) { Ok(Some(x)) => { self.woken += 1; self.fill(g, &x); } Ok(None) => {} Err(e) => if self.sick.is_none() { self.sick = Some(e.to_string()); } } }
+        g
     }
+    fn met(&self, h: u64) -> Option<u32> { let mut p = self.spot(h); loop { let g = self.t[p]; if g == 0 { return None; } if *self.k.at(g) == h { return Some(g); } p = (p + 1) & (self.t.len() - 1); } }
     #[inline] pub fn key(&self, g: u32) -> u64 { *self.k.at(g) }
     #[inline] fn w(&self, g: u32) -> &Ws { self.w.at(g) }
     #[inline] fn wm(&mut self, g: u32) -> &mut Ws { self.w.at_mut(g) }
     #[inline] fn x(&self, g: u32) -> &Xs { self.x.at(self.w.at(g).x) }
     #[inline] fn xm(&mut self, g: u32) -> &mut Xs { let i = self.w.at(g).x; let i = if i == 0 { let i = self.x.push(Xs::default()); self.w.at_mut(g).x = i; i } else { i }; self.x.at_mut(i) }
     /// one wallet out of the study's file
-    pub fn put(&mut self, h: u64, b: &[u8]) {
-        let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap()); let u = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap()); let g = self.gid(h);
+    pub fn put(&mut self, h: u64, b: &[u8]) { let g = self.gid(h); self.fill(g, b); }
+    fn fill(&mut self, g: u32, b: &[u8]) {
+        let (w, x) = Self::parts(b); let i = self.w(g).x; *self.wm(g) = Ws { x: i, ..w }; if x != Xs::default() { *self.xm(g) = x; }
+    }
+    fn parts(b: &[u8]) -> (Ws, Xs) {
+        let f = |i: usize| f32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap()); let u = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap());
         let x = Xs { gsn: f(5), gsm: f(6), gs2: f(7), nd: f(8), sb1: f(9), sb10: f(10), usn: f(11), us_f: f(12), us1: f(13), us5: f(14), ndb: f(20), sdb: f(21), tv: f(25) };
-        let i = self.w(g).x; *self.wm(g) = Ws { nsold: f(0), shold: f(1), shold2: f(2), smult: f(3), sfr: f(4), nclose: f(15), pnl: f(16), nwin: f(17), nfol: f(18), sfol: f(19), ngap: f(22), sgap: f(23), tn: f(24), act: f(26), la: u(27), ls: u(28), tslot: u(29), aslot: u(30), x: i };
-        if x != Xs::default() { *self.xm(g) = x; }
+        (Ws { nsold: f(0), shold: f(1), shold2: f(2), smult: f(3), sfr: f(4), nclose: f(15), pnl: f(16), nwin: f(17), nfol: f(18), sfol: f(19), ngap: f(22), sgap: f(23), tn: f(24), act: f(26), la: u(27), ls: u(28), tslot: u(29), aslot: u(30), x: 0 }, x)
     }
     pub fn get(&self, g: u32) -> [u8; REC_BYTES] {
         let (w, x) = (self.w(g), self.x(g)); let mut b = [0u8; REC_BYTES];
@@ -106,7 +124,23 @@ impl Recs {
         for (i, v) in [w.la, w.ls, w.tslot, w.aslot].iter().enumerate() { b[108 + 4 * i..112 + 4 * i].copy_from_slice(&v.to_le_bytes()); } b
     }
     /// the study keeps a wallet for the next day when it has a record worth keeping; `t`: the last slot
-    pub fn keeps(&self, g: u32, t: u32) -> bool { let (w, x) = (self.w(g), self.x(g)); x.nd > 0.0 || x.usn > 0.0 || w.tn > 0.5 || w.nsold >= 2.0 || (w.la != 0 && t.wrapping_sub(w.la) < 400_000 && w.nsold + w.nfol >= 2.0) }
+    pub fn keeps(&self, g: u32, t: u32) -> bool { Self::worth(self.w(g), self.x(g), t) }
+    fn worth(w: &Ws, x: &Xs, t: u32) -> bool { x.nd > 0.0 || x.usn > 0.0 || w.tn > 0.5 || w.nsold >= 2.0 || (w.la != 0 && t.wrapping_sub(w.la) < 400_000 && w.nsold + w.nfol >= 2.0) }
+    /// WHAT THE NEXT DAY KEEPS, for a file that is written a piece a slot: the wallets in memory first, then (`kept_more`, so many rows at once; true: all seen) those that sleep. One that wakes up meanwhile is not named twice
+    pub fn kept(&self, t: u32) -> Kept { let has: Vec<u32> = (1..=self.awake() as u32).filter(|g| self.keeps(*g, t)).collect(); let keys = has.iter().map(|g| self.key(*g)).collect(); Kept { has, keys, n0: self.awake() as u32, row: 0, t } }
+    pub fn kept_more(&self, z: &mut Kept, rows: usize) -> std::io::Result<bool> {
+        let Some(b) = &self.base else { return Ok(true) }; let to = z.row.saturating_add(rows).min(b.len());
+        while z.row < to { let c = (to - z.row).min(1 << 15); let (k, x) = b.rows(z.row, c)?;
+        for (i, (h, x)) in k.iter().zip(x.chunks_exact(REC_BYTES)).enumerate() { if self.met(*h).is_some_and(|g| g <= z.n0) { continue; } let (w, x) = Self::parts(x); if Self::worth(&w, &x, z.t) { z.has.push(ASLEEP | (z.row + i) as u32); z.keys.push(*h); } }
+        z.row += c; } Ok(z.row == b.len())
+    }
+    /// the records of the entries a .. b of that list, one behind the other
+    pub fn kept_bytes(&self, z: &Kept, a: usize, b: usize) -> std::io::Result<Vec<u8>> {
+        let mut o = Vec::with_capacity((b - a) * REC_BYTES); let m = a + z.has[a..b].partition_point(|g| g & ASLEEP == 0); for g in &z.has[a..m] { o.extend(self.get(*g)); }
+        // (a wallet that woke up since the list was made stands as it is now)
+        if let (Some(s), true) = (&self.base, m < b) { let r = |i: usize| (z.has[i] ^ ASLEEP) as usize; let (from, to) = (r(m), r(b - 1) + 1); let (_, x) = s.rows(from, to - from)?; for i in m..b { match self.met(z.keys[i]) { Some(g) => o.extend(self.get(g)), None => o.extend(&x[(r(i) - from) * REC_BYTES..][..REC_BYTES]) } } }
+        Ok(o)
+    }
     fn dec(&mut self, g: u32, t: u32) { let w = self.wm(g); if w.tslot != 0 && t > w.tslot { let f = (-((t - w.tslot) as f64) / HL).exp2() as f32; w.tn *= f; if w.x != 0 { self.xm(g).tv *= f; } } self.wm(g).tslot = t; }
     fn actv(&mut self, g: u32, t: u32) { let w = self.wm(g); if w.aslot != 0 && t > w.aslot { w.act = (w.act as f64 * (-((t - w.aslot) as f64) / 50.0).exp2()) as f32; } w.aslot = t; }
 }
@@ -437,3 +471,6 @@ impl Core {
 /// a 32-bit sum that takes a 64-bit number, as C++ does it
 #[inline] fn add(a: &mut f32, b: f64) { *a = (*a as f64 + b) as f32; }
 #[inline] fn dv(a: f32, b: f32) -> f64 { if b != 0.0 { (a / b) as f64 } else { f64::NAN } }
+#[cfg(test)]
+#[path = "markhor_sleep_tests.rs"]
+mod sleep_tests;
