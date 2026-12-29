@@ -244,7 +244,7 @@ pub struct Start { pub slot: u32, /// the last slot at which a quarter was forgo
     /// file does not: the study starts each tape at 0 too, and the averages over 1,000 falls need hours
     pub market: Option<[f64; 6]>, pub key: Vec<u64>, pub w: Vec<[f64; NW]>, pub sha256: String }
 fn sha_hex(b: &[u8]) -> String { sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
-pub(crate) fn head<'a>(b: &'a [u8], magic: &[u8; 8], want: Option<&str>) -> Result<(serde_json::Value, &'a [u8], String), String> {
+pub fn head<'a>(b: &'a [u8], magic: &[u8; 8], want: Option<&str>) -> Result<(serde_json::Value, &'a [u8], String), String> {
     let sha = sha_hex(b); if let Some(w) = want { if !w.eq_ignore_ascii_case(&sha) { return Err(format!("sha256 {sha}, wanted {w}")); } }
     if b.get(..8) != Some(&magic[..]) { return Err(format!("not a {} file", String::from_utf8_lossy(&magic[..4]))); }
     let n = u32::from_le_bytes(b.get(8..12).ok_or("cut short")?.try_into().unwrap()) as usize;

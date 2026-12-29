@@ -96,6 +96,9 @@ pub mod seller_tape;
 pub mod buyers;
 pub mod seller3;
 // dip115 MARKHOR 2 (mk2): a model of its own: gate, five models, step 2, choice, price, book (pure; the engine part is ps120_mk2.rs)
+pub mod markhor_alt;
+pub mod markhor_poolbook;
+pub mod markhor_pools;
 pub mod markhor;
 // dip112 SWEEP (sw1): the wider seller arm: inputs, sellers' records, two forests, paper (pure; the engine part is ps113_sw1.rs)
 pub mod sweep;
