@@ -69,7 +69,9 @@ fn mk2_the_price() {
     // two places behind the sale is one bundle with it: nobody lands between
     let near2 = tx(100, 502, 8, 50e9, 10e9); assert!(price(&[buy, sale(100, 500), near2], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl).st.is_empty()); let three = tx(100, 503, 8, 50e9, 10e9); let _ = price(&[buy, sale(100, 500), three], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl);
     // he sold in the slot before: every try is good, and the part of that slot is told
-    let p = price(&[buy, sale(99, 250), up], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); assert!(near(p.f1, 0.25) && p.to[0].iter().all(|x| *x == 0));
+    let p = price(&[buy, sale(99, 250), up], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); let none = (0..PATS).filter(|z| pl.of(0, 0, *z).is_empty()).count(); assert!(near(p.f1, 0.25), "{}", p.f1);
+    // (a pattern none of whose tries reached the slot buys nothing)
+    for z in 0..PATS { assert_eq!(p.to[0][z], if pl.of(0, 0, z).is_empty() { -1 } else { 0 }, "pattern {z}"); } assert!(none < PATS / 4, "{none}");
     // the curve is full behind us: all of it is lost
     let full = tx(101, 2, 9, 116e9, 76e9); let p = price(&[buy, sale(100, 500), full], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); assert!(near(p.st[0].plain as f64, -0.49));
 }
