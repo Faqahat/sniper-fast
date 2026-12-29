@@ -297,6 +297,20 @@ fn dip114_live_sale_fill_exit_and_caps() {
     done("fill"); done("fill2");
 }
 
+/// what no other test asks: the tries over 8 are "extra" ones; a yes-list from before the switch is not used after it; SELLER's waiting pick is looked at first; another arm's position keeps us out
+#[test]
+fn dip114_live_small_print() {
+    let _acct = acct_lock();
+    let mut c = live("small", ""); let mut z = c.token(90, 1000, &[]); let m = &c.p.sh.f47.more3; assert!(m.is_on() && !m.extra(8) && m.extra(9) && m.lanes() == 0);
+    let t = coin(&mut c, 1, 1000, &[]); put(&c, vec![pick(&t, 1004)]); for w in ["log", "live"] { key(&mut c, &format!(r#""sl3_mode": "{w}""#)); } assert!(c.p.sl3.lv.on); c.clock(&mut z, 1003, 1003); assert_eq!((c.p.sl3.lv.n.picks, c.p.armed.len()), (0, 0));
+    sl1_live(&mut c); let x = arbx::feeds::ExecInfo { index: 700, fee: 5_000, ok: true, trades: vec![], creates: vec![], mayhem: false }; put(&c, vec![pick(&t, 1005)]); c.clock(&mut z, 1004, 1004); assert_eq!(c.p.armed.len(), 1);
+    let t = coin(&mut c, 2, 1010, &[]); c.clock(&mut z, 1013, 1013); put(&c, vec![pick(&t, 1014)]); let l = c.launches.clone(); let lo = move |m: &Pk| l.get(m).cloned();
+    for (n, there) in [(1, false), (0, true)] { c.p.sl1.sh.n_picks.store(n, Ordering::Release); c.p.sl3_lv_exec(1013, &x, &lo, &|_| false); assert_eq!(c.p.armed.contains_key(&t.mint), there, "{n} picks of SELLER wait: {}", { c.drain(); skip(&c, &t.mint) }); }
+    let mut a = coin(&mut c, 3, 1020, &[(G, 3.0)]); let e = a.buy_tok(X, pct(6.0)); c.tx(1023, 905, vec![e], vec![]); let w = c.p.armed[&a.mint]; assert!(c.p.x90_arm_of(w).is_none()); let sig = c.attempt(w, a.mint, 1023); c.fill(&mut a, sig, 1024, 9, 290_000_000); assert!(c.p.pos.contains_key(&a.mint));
+    let b = coin(&mut c, 4, 1025, &[]); give(&mut c, &mut z, 1027, vec![pick(&b, 1028)]); assert_eq!((skip(&c, &b.mint).as_str(), c.p.armed.len()), ("position_open", 0));
+    done("small");
+}
+
 /// RA or BOTH want the coin we hold: sold at once ("sl2_yield" "ra") or not ("own"); the curve's end sells; a window that came behind ours owns the tokens a read finds
 #[test]
 fn dip114_live_the_other_ways_out() {
