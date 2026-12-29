@@ -141,3 +141,13 @@ the table, the others without; every try / landing / fill record says `"alt": tr
 `--loaded-data-limit` is checked against the buy's fixed accounts (measured on chain at start) + 64 KiB + the table: a run whose limit
 is that small is refused the key; a send profile whose own limit is that small sends without the table (counted, one warning). The
 largest buy measured loads 12,520,412 bytes; + 8,312 stays 1.1 MB under the smallest limit the engine accepts at all (13 MiB).
+
+## The table of MARKHOR 2's pools (dip115)
+
+A pool buy with the seller check and a tip is 1,268 bytes, 36 too many; through a table of its own 868. Another table than `buy_alt`'s, another key: `mk2p_table`. Only the pools' buys name it.
+
+* The list and the engine's check: `src/markhor_alt.rs`. The engine takes a table only when it holds exactly this list (59 addresses for a wallet on the guard's list, 58 for one compiled into the guard).
+* `buyalt_ops pools-list --wallet W --allowlist A` prints addresses, which could change, size, rent, the three transactions. No network.
+* `buyalt_ops pools-create ...` simulates the first transaction. With `--send` the words `MAKE THE POOLS TABLE` must be typed on a terminal. It is a paid step: the owner's.
+* `buyalt_ops pools-show ...` runs the engine's check on a finalized read.
+* If PumpSwap names other fee accounts, the table still works: the new account is written out in full (62 bytes more). To have it in the table a new table is made, with the engine's list changed first.
