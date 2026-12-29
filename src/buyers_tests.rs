@@ -78,3 +78,30 @@ fn bf_a_long_run_forgets_a_quarter_a_day() {
     let mut t = T1::new(Start { slot: 900, forgot: 900, ..Default::default() }); t.c.every = 1_000; t.tx(1_000, 5, 2, 5.0); t.c.tries_n(1_000, 9, 77, 1); t.to(1_023); let i = t.c.wx[&g(2)] as usize; assert_eq!(t.c.w[i][0], 1.0);
     t.to(2_048); let i = t.c.wx[&g(2)] as usize; assert_eq!((t.c.w[i][0], t.c.forgot), (0.75, 2_048), "looked at every 1,024 slots"); let r = Start::from_bytes(&t.c.save_now(), None).unwrap(); assert_eq!(r.slot, 2_048); assert_eq!((r.forgot, r.w[0][0] == 0.75 || r.w[1][0] == 0.75), (2_048, true));
 }
+/// dip115: the start file's wallets asleep on disk against all of them in memory: a long made-up run with days that forget and a table over its bound; every answer, record, save and count the same by its bits
+#[test]
+fn dip115_buyers_asleep_are_the_same() {
+    let dir = std::env::temp_dir().join(format!("dip115-buyers-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap(); let mut z = 7u64; let mut r = |m: u64| { z = z.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (z >> 33) % m };
+    let who = |k: u64| -> crate::tx::Pk { let mut p = [0u8; 32]; p[..8].copy_from_slice(&(k * 7_919 + 3).to_le_bytes()); p }; let n = 3_000u64; let mut key: Vec<u64> = (0..n).map(|k| id8(&who(k))).collect(); key.sort_unstable();
+    let w: Vec<[f64; NW]> = key.iter().map(|_| { let big = r(4) == 0; std::array::from_fn(|_| if r(3) == 0 { 0.0 } else { r(1_000) as f64 / if big { 7.0 } else { 9_000.0 } }) }).collect();
+    let st = Start { slot: 990, forgot: 990, key, w, ..Default::default() }; let own = [who(5)]; let mut a = Core::new(&own, st.clone()); let (mut b, e) = Core::asleep(&own, st, &dir); assert!(e.is_none()); assert_eq!((a.wallets(), b.wallets(), b.awake()), (3_000, 3_000, 0)); assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "our file has no name");
+    for c in [&mut a, &mut b] { c.every = 2_500; c.wmax = 2_900; } let mut v = [30e9f64; 40]; let (mut yes, mut no, mut early) = (0, 0, 0);
+    for t in 1_000..14_000u32 {
+        for i in 0..r(4) as u32 { let m = r(40) as usize; let u = who(if r(6) == 0 { n + r(500) } else { let q = r(n); q * q / n }); let pre = v[m]; let d = if r(3) == 0 && pre > 34e9 { -((pre - 31e9) * r(100) as f64 / 100.0) } else { r(3_000) as f64 * 1e6 + 1e6 }; v[m] = pre + d;
+            let row = Row { slot: t, idx: i, mint: pk(m as u8 + 1), user: u, fee: 0, vsol: v[m] as u64, vtok: (KC / v[m]) as u64, pre, std: true }; a.trade(&row); b.trade(&row); }
+        for _ in 0..r(3) { let (m, g, k) = (id8(&pk(r(45) as u8 + 1)), id8(&who(r(n + 300))), r(4) as u32 + 1); a.tries_n(t, m, g, k); b.tries_n(t, m, g, k); }
+        a.close(t); b.close(t);
+        for _ in 0..3 { let (m, g) = (id8(&pk(r(40) as u8 + 1)), id8(&who(r(n + 100)))); let (mut x, mut y) = ([0f32; NX], [0f32; NX]); let (p, q) = (a.ask(m, g, &mut x), b.ask(m, g, &mut y)); assert_eq!(p, q, "slot {t}"); assert!(x.iter().zip(&y).all(|(x, y)| x.to_bits() == y.to_bits()), "slot {t}"); if p { yes += 1; } else { no += 1; } }
+        assert_eq!((a.wallets(), a.n.wallets_gone, a.n.unknown), (b.wallets(), b.n.wallets_gone, b.n.unknown), "slot {t}"); if t == 1_300 { early = b.awake(); }
+        if t % 1_300 == 0 { let mut f = Vec::new(); let (sha, k) = b.save().write(&mut f).unwrap(); assert!(f == a.save_now(), "slot {t}: the saves differ"); assert_eq!((sha_hex(&f), k), (sha.clone(), Start::from_bytes(&f, Some(&sha)).unwrap().key.len())); assert_eq!((a.start().key, a.start().w), (b.start().key, b.start().w)); }
+    }
+    assert!(b.sick.is_none() && yes > 10_000 && no > 100 && a.n.wallets_gone > 100 && early > 50 && early < 2_000, "{yes} {no} {} {early}", a.n.wallets_gone);
+    // no folder: all in memory as before, and why
+    let k = a.start(); let n = k.key.len(); let (c, e) = Core::asleep(&own, k, std::path::Path::new("/nowhere/at/all")); assert!(e.is_some() && c.wallets() == n && c.awake() == c.wallets()); std::fs::remove_dir_all(dir).unwrap();
+}
+/// a record that cannot be read is told, never taken for a wallet nobody knows
+#[test]
+fn dip115_buyers_asleep_a_read_that_fails() {
+    let dir = std::env::temp_dir().join(format!("dip115-buyers-bad-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap(); let k: Vec<u64> = (1..200).collect(); let w = vec![[1.0; NW]; 199];
+    let (mut c, _) = Core::asleep(&[], Start { slot: 9, forgot: 9, key: k, w, ..Default::default() }, &dir); c.nap.as_ref().unwrap().s.cut_for_test(100); c.tries_n(10, 5, 150, 1); c.close(10); assert!(c.sick.as_ref().unwrap().contains("could not be read")); std::fs::remove_dir_all(dir).unwrap();
+}

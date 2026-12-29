@@ -53,6 +53,8 @@ impl KerF {
     pub fn new(k: FKeys, own: Vec<Pk>, out: crossbeam_channel::Sender<Out>, two: Arc<Sh2>) -> KerF { KerF { k, own, out, sh: Default::default(), two, core: None, m: None, asked: None, said: None, lost: 0, last_save: 0, us_slot: Ring::default(), us_ask: Ring::default(), ms_push: Ring::default(), n: [0; 6], from: serde_json::Value::Null } }
     fn rec(&self, mut v: serde_json::Value) { v["ev"] = "sl2_file".into(); v["t"] = now_ns().into(); let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
+    /// a sleeping record that could not be read: nothing is said any more until a start file is named again
+    fn ill(&mut self) -> bool { let Some(e) = self.core.as_ref().and_then(|c| c.sick.clone()) else { return false }; self.core = None; self.no("buyers state", e); true }
     fn no(&mut self, what: &str, e: String) {
         let s = format!("{what}: {e}"); if self.said.as_ref() == Some(&s) { return; }
         self.rec(serde_json::json!({"what": what, "ok": false, "err": e})); self.line(format!("  SL2 {what} NOT taken ({e}): {}", if self.m.is_some() && what == "buyers model" { "the old one stays" } else { "NO FORECAST: with \"sl2_forecast\" on nothing is bought" })); self.said = Some(s);
@@ -66,7 +68,7 @@ impl KerF {
         match r {
             Err(e) => self.no("buyers state", e),
             Ok((p, s)) => {
-                let (n, g) = (s.key.len(), gap_h(at, s.slot)); let sha = s.sha256.clone(); let slot = s.slot; let mut c = Core::new(&self.own, s); c.every = DAY;
+                let (n, g) = (s.key.len(), gap_h(at, s.slot)); let sha = s.sha256.clone(); let slot = s.slot; let dir = std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")); let (mut c, e) = Core::asleep(&self.own, s, dir); c.every = DAY; if let Some(e) = e { self.line(format!("  SL2 buyer forecast: its start file's records stay in memory: {e}")); }
                 self.from = serde_json::json!({"from": word, "slot": slot, "gap_h": g, "wallets": n}); self.rec(serde_json::json!({"what": "buyers state", "ok": true, "from": word, "path": p, "sha256": sha, "wallets": n, "slot": slot, "gap_h": g}));
                 self.line(format!("  SL2 buyer forecast: start file taken ({word}): {n} wallets up to slot {slot} ({g:.1} h ago)")); self.core = Some(c); self.said = None;
             }
@@ -100,13 +102,14 @@ impl KerF {
     }
     fn close(&mut self, q: Cl) {
         let t0 = Instant::now(); let t = q.t;
-        if !q.again { if let Some(c) = self.core.as_mut() { c.close(t); } self.us_slot.add(t0.elapsed().as_nanos() as f32 / 1e3); self.model(t); }
+        if !q.again { if let Some(c) = self.core.as_mut() { c.close(t); } self.ill(); self.us_slot.add(t0.elapsed().as_nanos() as f32 / 1e3); self.model(t); }
         let old = self.old(t); let ready = self.core.is_some() && self.m.is_some() && old.is_none(); if self.sh.ready.swap(ready, Ordering::AcqRel) && !ready { if let Some(e) = old { self.no("buyers model in force", e); } }
         let mut say: Vec<(Key, Option<f32>)> = Vec::new();
         if let (true, Some(c), Some((m, _))) = (ready, self.core.as_mut(), self.m.as_ref()) {
             let mut x = [0f32; NX];
             for a in &q.asks { let key = (t + 2, a.m, a.g, a.limit.to_bits()); if say.iter().any(|s| s.0 == key) || !a.sc.is_finite() { continue; } let b = Instant::now(); let f = c.ask(a.m, a.g, &mut x).then(|| m.say(&x, a.sc, a.limit, q.lead)); self.us_ask.add(b.elapsed().as_nanos() as f32 / 1e3); self.n[0] += 1; self.n[1] += f.is_some_and(|f| f as f64 > self.k.over) as u64; self.n[2] += f.is_none() as u64; say.push((key, f)); }
         } else { self.n[3] += q.asks.len() as u64; }
+        if self.ill() { for s in &mut say { s.1 = None; } self.sh.ready.store(false, Ordering::Release); }
         if let Some((v, t_slot)) = q.push {
             // YES only: SELLER's own picks, and what the forecast puts over the bar
             let v: Vec<Pick2> = v.into_iter().filter(|p| p.own || say.iter().any(|s| s.0 .1 == arbx::seller::id8(&p.mint) && s.0 .2 == p.holder && s.0 .3 == (p.limit as f32).to_bits() && s.1.is_some_and(|f| f as f64 > self.k.over))).collect();
@@ -118,15 +121,15 @@ impl KerF {
     }
     fn save(&mut self, end: bool) {
         let (Some(p), Some(c)) = (self.k.save.clone(), self.core.as_ref()) else { return }; let now = now_ns(); if self.last_save == 0 { self.last_save = now; } if !end && now < self.last_save + SAVE_EVERY { return; } self.last_save = now;
-        let (b, slot, n, out) = (c.save_now(), c.closed(), c.wallets(), self.out.clone());
-        let run = move || { let sha = arbx::seller::two::model::sha_hex(&b); let put = |x: &str, b: &[u8]| { let q = format!("{p}.{x}.tmp"); std::fs::write(&q, b).and_then(|_| std::fs::rename(&q, format!("{p}.{x}"))) };
-            let r = put("bfs1", &b).and_then(|_| put("json", serde_json::json!({"slot": slot, "sha256": sha}).to_string().as_bytes())); let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl2_file", "what": "buyers saved", "ok": r.is_ok(), "err": r.err().map(|e| e.to_string()), "slot": slot, "wallets": n, "t": now_ns()}))); };
+        let (b, slot, n, out) = (c.save(), c.closed(), c.wallets(), self.out.clone());
+        let run = move || { let put = |x: &str, b: &[u8]| { let q = format!("{p}.{x}.tmp"); std::fs::write(&q, b).and_then(|_| std::fs::rename(&q, format!("{p}.{x}"))) };
+            let q = format!("{p}.bfs1.tmp"); let r = std::fs::File::create(&q).and_then(|f| b.write(f)).and_then(|(sha, _)| { std::fs::rename(&q, format!("{p}.bfs1"))?; put("json", serde_json::json!({"slot": slot, "sha256": sha}).to_string().as_bytes()) }); let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl2_file", "what": "buyers saved", "ok": r.is_ok(), "err": r.err().map(|e| e.to_string()), "slot": slot, "wallets": n, "t": now_ns()}))); };
         if end { run(); } else { let _ = std::thread::Builder::new().name("sl2-bsave".into()).spawn(move || { arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE); run() }); }
     }
     pub fn json(&self) -> serde_json::Value {
         let pc = |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) }; let n = &self.n;
         serde_json::json!({"ready": self.sh.ready.load(Ordering::Relaxed), "why_not": self.said, "over": self.k.over, "model": self.m.as_ref().map(|m| (&m.0.name, &m.0.sha256[..12])), "start": self.from, "asked": n[0], "yes": n[1], "unknown": n[2], "no_answer": n[3], "slots_passed_on": n[4], "holes": n[5],
-            "core": self.core.as_ref().map(|c| serde_json::json!({"wallets": c.wallets(), "coins": c.coins(), "mb": c.bytes() >> 20, "trades": c.n.trades, "tries": c.n.tries, "late": c.n.late, "unborn": c.n.unborn, "breaks": c.n.breaks, "wallets_gone": c.n.wallets_gone, "coins_gone": c.n.coins_gone})), "us": {"slot": pc(&self.us_slot), "ask": pc(&self.us_ask)}, "ms_to_pass_on": pc(&self.ms_push)})
+            "core": self.core.as_ref().map(|c| serde_json::json!({"wallets": c.wallets(), "awake": c.awake(), "wake_us": c.wake_us(), "coins": c.coins(), "mb": c.bytes() >> 20, "trades": c.n.trades, "tries": c.n.tries, "late": c.n.late, "unborn": c.n.unborn, "breaks": c.n.breaks, "wallets_gone": c.n.wallets_gone, "coins_gone": c.n.coins_gone})), "us": {"slot": pc(&self.us_slot), "ask": pc(&self.us_ask)}, "ms_to_pass_on": pc(&self.ms_push)})
     }
 }
 /// SELLER2's thread holds this end of it

@@ -89,6 +89,8 @@ impl Ker3 {
     pub fn new(k: Keys3, own: Vec<Pk>, out: crossbeam_channel::Sender<Out>, sh: Arc<Sh3>) -> Ker3 { Ker3 { k, own, out, sh, core: None, m: None, asked: None, said: None, lost: 0, last_save: 0, ntx: Ntx::default(), wait: VecDeque::new(), books: Books::new(DRAWS), from: serde_json::Value::Null, first: 0, last: 0, n: N3::default(), us_slot: Ring::default(), us_ask: Ring::default(), us_price: Ring::default() } }
     fn rec(&self, ev: &str, mut v: serde_json::Value) { v["ev"] = ev.into(); v["t"] = now_ns().into(); let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
+    /// a sleeping record that could not be read: nothing is said any more until a start file is named again
+    fn ill(&mut self) -> bool { let Some(e) = self.core.as_ref().and_then(|c| c.sick.clone()) else { return false }; self.core = None; self.no("state", e); true }
     fn no(&mut self, what: &str, e: String) {
         let s = format!("{what}: {e}"); if self.said.as_ref() == Some(&s) { return; }
         self.rec("sl3_file", serde_json::json!({"what": what, "ok": false, "err": e})); self.line(format!("  SL3 {what} NOT taken ({e}): {}", if self.m.is_some() && what == "model" { "the old one stays" } else { "SELLER 3 picks nothing" })); self.said = Some(s);
@@ -102,7 +104,10 @@ impl Ker3 {
         match r {
             Err(e) => self.no("state", e),
             Ok((p, s)) => {
-                let (n, g, sha, slot) = (s.key.len(), gap_h(at, s.slot), s.sha256.clone(), s.slot); let mut c = Core::new(&self.own, s); c.every = DAY;
+                let (n, g, sha, slot) = (s.key.len(), gap_h(at, s.slot), s.sha256.clone(), s.slot); let dir = std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")); let (mut c, e) = Core::asleep(&self.own, s, dir); c.every = DAY;
+                #[cfg(test)]
+                if let Some(z) = c.asleep_file() { z.slow_for_test(dip114_sl3_tests::SLOW.load(Ordering::Relaxed)); }
+                if let Some(e) = e { self.line(format!("  SL3 its start file's records stay in memory: {e}")); }
                 self.from = serde_json::json!({"from": word, "slot": slot, "gap_h": g, "wallets": n}); self.rec("sl3_file", serde_json::json!({"what": "state", "ok": true, "from": word, "path": p, "sha256": sha, "wallets": n, "slot": slot, "gap_h": g}));
                 self.line(format!("  SL3 SELLER 3 (notes only): start file taken ({word}): {n} wallets up to slot {slot} ({g:.1} h ago)")); self.core = Some(c); self.said = None;
             }
@@ -140,7 +145,7 @@ impl Ker3 {
         #[cfg(test)]
         if dip114_sl3_tests::FAULT.load(Ordering::Relaxed) == q.t { panic!("a fault of the test"); }
         let (t0, t) = (Instant::now(), q.t); if self.first == 0 { self.first = t; } self.last = t;
-        if let Some(c) = self.core.as_mut() { c.close(t); } self.us_slot.add(t0.elapsed().as_nanos() as f32 / 1e3); self.model(t);
+        if let Some(c) = self.core.as_mut() { c.close(t); } self.ill(); self.us_slot.add(t0.elapsed().as_nanos() as f32 / 1e3); self.model(t);
         // how many txs a slot had: the feed's own count where it has the whole slot, else from the places of the trades seen in it (as SELLER2's versions do)
         for s in [4, 12, 24].map(|k| t.saturating_sub(k)) { let top = self.ntx.top(s) as u64; if top > 0 && !self.ntx.exact(s) { if let Some(x) = arbx::feeds::poh_index().slot_total(s as u64).filter(|x| x.valid && x.txs >= top && x.txs < 4 * top + 2_000) { self.ntx.count(s, x.txs as u32); } } }
         let old = self.m.as_ref().and_then(|m| age_err(t, m.slot, self.k.age_h, "sl3_age_h"));
@@ -158,6 +163,7 @@ impl Ker3 {
                 if let Some(z) = say.size { self.n.picks += 1; self.n.big += z as u64; w.push(Wait { p, say, lead: q.lead }); }
             }
         } else { self.n.no_answer += list.len() as u64; }
+        if self.ill() { w.clear(); self.sh.ready.store(false, Ordering::Release); }
         if !q.late { self.sh.give(t + 2, w.iter().map(|w| Yes3 { p: w.p, slot: t + 2, limit: w.p.limit * LIMIT_X, size: SIZES[w.say.size.unwrap_or(0) as usize], f: w.say.f }).collect(), q.t_slot); }
         for w in &w { self.rec("sl3_pick", Self::pick_json(t + 2, w)); }
         if !w.is_empty() { self.sh.launch.ask(t + 2, w.iter().map(|w| w.p.mint)); self.wait.push_back((t + 2, w)); }
@@ -193,16 +199,16 @@ impl Ker3 {
     }
     fn save(&mut self, end: bool) {
         let (Some(p), Some(c)) = (self.k.save.clone(), self.core.as_ref()) else { return }; let now = now_ns(); if self.last_save == 0 { self.last_save = now; } if !end && now < self.last_save + SAVE_EVERY { return; } self.last_save = now;
-        let (b, slot, n, out) = (c.save_now(), c.closed(), c.wallets(), self.out.clone());
-        let run = move || { let sha = arbx::seller::two::model::sha_hex(&b); let put = |x: &str, b: &[u8]| { let q = format!("{p}.{x}.tmp"); std::fs::write(&q, b).and_then(|_| std::fs::rename(&q, format!("{p}.{x}"))) };
-            let r = put("bfs1", &b).and_then(|_| put("json", serde_json::json!({"slot": slot, "sha256": sha}).to_string().as_bytes())); let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl3_file", "what": "saved", "ok": r.is_ok(), "err": r.err().map(|e| e.to_string()), "slot": slot, "wallets": n, "t": now_ns()}))); };
+        let (b, slot, n, out) = (c.save(), c.closed(), c.wallets(), self.out.clone());
+        let run = move || { let put = |x: &str, b: &[u8]| { let q = format!("{p}.{x}.tmp"); std::fs::write(&q, b).and_then(|_| std::fs::rename(&q, format!("{p}.{x}"))) };
+            let q = format!("{p}.bfs1.tmp"); let r = std::fs::File::create(&q).and_then(|f| b.write(f)).and_then(|(sha, _)| { std::fs::rename(&q, format!("{p}.bfs1"))?; put("json", serde_json::json!({"slot": slot, "sha256": sha}).to_string().as_bytes()) }); let _ = out.send(Out::Rec(serde_json::json!({"ev": "sl3_file", "what": "saved", "ok": r.is_ok(), "err": r.err().map(|e| e.to_string()), "slot": slot, "wallets": n, "t": now_ns()}))); };
         if end { run(); } else { let _ = std::thread::Builder::new().name("sl3-save".into()).spawn(move || { arbx::runtime::nice_this_thread(super::ps100_sl1::CORE_NICE); run() }); }
     }
     pub fn json(&self) -> serde_json::Value {
         let pc = |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) }; let n = &self.n;
         let mut j = serde_json::json!({"notes_only": !self.sh.want.load(Ordering::Relaxed), "ready": self.sh.ready.load(Ordering::Relaxed), "why_not": self.said, "model": self.m.as_ref().map(|m| (&m.name, &m.sha256[..12])), "start": self.from, "slot": self.last, "slots": self.last.saturating_sub(self.first), "hours": r6(gap_h(self.last, self.first)),
             "asked": n.asked, "no_answer": n.no_answer, "unknown": n.unknown, "left_out": n.left_out, "picks": n.picks, "at_098": n.big, "launch_refused": n.refused, "launch_not_known": n.no_word, "not_priced": n.not_priced, "opened": n.opened, "lost": n.lost, "holes": n.holes, "waiting": self.wait.len(), "draws": DRAWS, "places": "MODELLED: 13 tries drawn from the places of our 8 real ones", "fees": "failed tries paid in every number",
-            "core": self.core.as_ref().map(|c| serde_json::json!({"wallets": c.wallets(), "coins": c.coins(), "mb": c.bytes() >> 20, "trades": c.n.trades, "tries": c.n.tries, "late": c.n.late, "unborn": c.n.unborn, "breaks": c.n.breaks, "wallets_gone": c.n.wallets_gone, "coins_gone": c.n.coins_gone})), "us": {"slot": pc(&self.us_slot), "ask": pc(&self.us_ask), "price": pc(&self.us_price)}});
+            "core": self.core.as_ref().map(|c| serde_json::json!({"wallets": c.wallets(), "awake": c.awake(), "wake_us": c.wake_us(), "coins": c.coins(), "mb": c.bytes() >> 20, "trades": c.n.trades, "tries": c.n.tries, "late": c.n.late, "unborn": c.n.unborn, "breaks": c.n.breaks, "wallets_gone": c.n.wallets_gone, "coins_gone": c.n.coins_gone})), "us": {"slot": pc(&self.us_slot), "ask": pc(&self.us_ask), "price": pc(&self.us_price)}});
         for (h, nm) in SETS.iter().enumerate() { let mut m = money_json(&self.books.money(h)); m["by_guess"] = (0..KNOWN.len()).map(|k| { let x = self.books.money_at(h, k); serde_json::json!([KNOWN[k], r6(x.fills), r6(x.plain), r6(x.cautious)]) }).collect::<Vec<_>>().into(); j[*nm] = m; }
         j
     }

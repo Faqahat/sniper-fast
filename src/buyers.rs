@@ -9,6 +9,7 @@
 // Pure: no clock, no file but the two `from_bytes`. The engine's thread and the offline tool run this very code.
 // =====================================================================================================================
 use crate::seller::{id8, Row, KC};
+use crate::markhor_sleep::Sleep;
 use rustc_hash::{FxHashMap, FxHashSet};
 use sha2::Digest;
 use std::collections::VecDeque;
@@ -37,7 +38,46 @@ struct Coin { m: u64, cs: u32, a: Vec<T>, /// falls: how many, the last one's sl
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Cnt { pub trades: u64, pub tries: u64, pub late: u64, pub unborn: u64, pub off_curve: u64, pub mayhem: u64, pub breaks: u64, pub coins_gone: u64, pub wallets_gone: u64, pub asked: u64, pub unknown: u64 }
 
+/// dip115: THE START FILE'S WALLETS ASLEEP (src/markhor_sleep.rs): a record comes into the table the first time its wallet is met. What happened to all records in between (a quarter forgotten: None; those with no more than so much dropped) is done to it
+/// then, in the same order with the same numbers; a wallet that woke once is never read again. So every record, count and answer is the one of the table that held them all
+#[derive(Clone)]
+struct Nap { s: std::sync::Arc<Sleep<{ 8 * NW }>>, taken: Vec<u64>, /// how many of those still asleep were not dropped
+    left: usize, ev: Vec<Option<f64>> }
+fn sum(w: &[f64; NW]) -> f64 { w.iter().sum::<f64>() }
+impl Nap {
+    fn new(s: Sleep<{ 8 * NW }>) -> Nap { let n = s.len(); Nap { s: std::sync::Arc::new(s), taken: vec![0; n / 64 + 1], left: n, ev: Vec::new() } }
+    fn now(&self, b: &[u8]) -> Option<[f64; NW]> { let mut w: [f64; NW] = std::array::from_fn(|i| f64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap())); for e in &self.ev { match e { None => for x in w.iter_mut() { *x *= 0.75; }, Some(cut) => if !(sum(&w) > *cut) { return None; } } } Some(w) }
+    fn is_taken(&self, i: usize) -> bool { self.taken[i / 64] >> (i % 64) & 1 != 0 }
+    /// the wallet's record, once
+    fn wake(&mut self, k: u64) -> std::io::Result<Option<[f64; NW]>> { let Some((i, b)) = self.s.row_of(k)? else { return Ok(None) }; if self.is_taken(i) { return Ok(None); } self.taken[i / 64] |= 1 << (i % 64); let w = self.now(&b); self.left -= w.is_some() as usize; Ok(w) }
+    fn knows(&self, k: u64) -> std::io::Result<bool> { Ok(self.s.row_of(k)?.is_some_and(|(i, b)| !self.is_taken(i) && self.now(&b).is_some())) }
+    /// all that sleep, by their number
+    fn each(&self, f: &mut dyn FnMut(u64, &[f64; NW]) -> std::io::Result<()>) -> std::io::Result<()> {
+        const M: usize = 2_048; let mut a = 0; while a < self.s.len() { let (k, b) = self.s.rows(a, M)?; for (j, k) in k.iter().enumerate() { if self.is_taken(a + j) { continue; } if let Some(w) = self.now(&b[8 * NW * j..8 * NW * (j + 1)]) { f(*k, &w)?; } } a += M; } Ok(())
+    }
+    fn count(&self, cut: f64) -> std::io::Result<usize> { let mut n = 0; self.each(&mut |_, w| { n += (sum(w) > cut) as usize; Ok(()) })?; Ok(n) }
+}
+/// THE RECORDS AS THEY STAND, to be written by another thread: the ones in memory copied (by their number), the sleeping ones as their file and what happened to them
+pub struct Save { slot: u32, forgot: u32, market: [f64; 6], up: Vec<(u64, [f64; NW])>, nap: Option<Nap> }
+struct Sha<W: std::io::Write> { o: W, h: sha2::Sha256 }
+impl<W: std::io::Write> Sha<W> { fn put(&mut self, b: &[u8]) -> std::io::Result<()> { self.h.update(b); self.o.write_all(b) } }
+impl Save {
+    /// both kinds in one row, by the wallet's number, wallets with an empty record left out
+    fn each(&self, f: &mut dyn FnMut(u64, &[f64; NW]) -> std::io::Result<()>) -> std::io::Result<()> {
+        let mut i = 0; let up = &self.up; if let Some(n) = &self.nap { n.each(&mut |k, w| { while i < up.len() && up[i].0 < k { f(up[i].0, &up[i].1)?; i += 1; } if sum(w) > 0.0 { f(k, w)?; } Ok(()) })?; } while i < up.len() { f(up[i].0, &up[i].1)?; i += 1; } Ok(())
+    }
+    /// a start file's bytes, in pieces -> its sha256, how many wallets
+    pub fn write(&self, o: impl std::io::Write) -> std::io::Result<(String, usize)> {
+        let mut n = 0; self.each(&mut |_, _| { n += 1; Ok(()) })?; let mut o = Sha { o: std::io::BufWriter::with_capacity(1 << 18, o), h: sha2::Sha256::new() }; o.put(&Start::file_head(n, self.slot, self.forgot, Some(self.market)))?;
+        let mut m = 0; let mut b = Vec::with_capacity(1 << 16); self.each(&mut |k, _| { m += 1; b.extend(k.to_le_bytes()); if b.len() >= 1 << 16 { o.put(&b)?; b.clear(); } Ok(()) })?; o.put(&b)?; b.clear();
+        self.each(&mut |_, w| { for x in w { b.extend(x.to_le_bytes()); } if b.len() >= 1 << 16 { o.put(&b)?; b.clear(); } Ok(()) })?; o.put(&b)?; std::io::Write::flush(&mut o.o)?; if m != n { return Err(std::io::Error::other("its wallets were not the same twice")); }
+        Ok((o.h.finalize().iter().map(|x| format!("{x:02x}")).collect(), n))
+    }
+}
+
 pub struct Core {
+    nap: Option<Nap>, /// a sleeping record that could not be read: nothing this core says may be used any more
+    pub sick: Option<String>,
     own: FxHashSet<u64>, ix: FxHashMap<u64, u32>, c: Vec<Coin>, free: Vec<u32>, /// the create notices: slot, Mayhem or not
     born: FxHashMap<u64, (u32, bool)>, pub wx: FxHashMap<u64, u32>, key: Vec<u64>, w: Vec<[f64; NW]>, last: Vec<u32>,
     buf: Vec<Row>, tries: Vec<(u32, u64, u64)>, falls: VecDeque<(u32, u64, u32, f64, u32)>, t: u32, sq: u32, stamp: Vec<u32>, slot_of: Vec<u32>, hot: Vec<u32>, /// the market: SOL bought a slot (over 50 / 1,000 slots), what came back behind falls (100 / 1,000 falls), falls (1,000 slots), the slot's SOL so far; failed tries a slot (50)
@@ -56,19 +96,35 @@ fn add(x: &mut f32, y: f64) { *x = (*x as f64 + y) as f32; }
 impl Core {
     pub fn new(own: &[crate::tx::Pk], st: Start) -> Core {
         let n = st.key.len(); let m = st.market.unwrap_or_default(); let wx = st.key.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect();
-        Core { own: own.iter().map(id8).collect(), ix: FxHashMap::default(), c: Vec::new(), free: Vec::new(), born: FxHashMap::default(), wx, key: st.key, w: st.w, last: vec![0; n], buf: Vec::new(), tries: Vec::new(), falls: VecDeque::new(), t: 0, sq: 0,
+        Core { nap: None, sick: None, own: own.iter().map(id8).collect(), ix: FxHashMap::default(), c: Vec::new(), free: Vec::new(), born: FxHashMap::default(), wx, key: st.key, w: st.w, last: vec![0; n], buf: Vec::new(), tries: Vec::new(), falls: VecDeque::new(), t: 0, sq: 0,
             stamp: vec![0; n], slot_of: vec![0; n], hot: Vec::new(), e: [m[0], m[1], m[2], m[3], m[4], 0.0], t50: m[5], n: Cnt::default(), wmax: WMAX, every: 0, forgot: st.forgot, idle: IDLE }
     }
-    pub fn wallets(&self) -> usize { self.key.len() }
+    /// as `new`, the start file's wallets asleep in a nameless file in the folder `dir`. When that file cannot be made: all of them in memory as before, and why
+    pub fn asleep(own: &[crate::tx::Pk], mut st: Start, dir: &std::path::Path) -> (Core, Option<String>) {
+        let (k, w) = (std::mem::take(&mut st.key), std::mem::take(&mut st.w)); if k.len() != w.len() { st.key = k; st.w = w; return (Core::new(own, st), Some("no record for each wallet".into())); }
+        match Sleep::of(dir, &k, &mut |i, o| for x in &w[i] { o.extend(x.to_le_bytes()); }) { Ok(s) => { drop((k, w)); let mut c = Core::new(own, st); c.nap = Some(Nap::new(s)); (c, None) } Err(e) => { st.key = k; st.w = w; (Core::new(own, st), Some(e.to_string())) } }
+    }
+    pub fn wallets(&self) -> usize { self.key.len() + self.nap.as_ref().map_or(0, |n| n.left) }
+    /// the looks into the sleeping file: how many, median, 99 %, longest (us)
+    pub fn wake_us(&self) -> (u64, f32, f32, f32) { self.nap.as_ref().map_or((0, 0.0, 0.0, 0.0), |n| n.s.us()) }
+    /// for tests
+    #[doc(hidden)]
+    pub fn asleep_file(&self) -> Option<&Sleep<{ 8 * NW }>> { self.nap.as_ref().map(|n| &*n.s) }
+    /// of them in memory
+    pub fn awake(&self) -> usize { self.key.len() }
     pub fn coins(&self) -> usize { self.ix.len() }
     pub fn closed(&self) -> u32 { self.t }
-    pub fn bytes(&self) -> usize { self.key.capacity() * (8 + NW * 8 + 12 + 24) + self.c.iter().map(|c| c.a.capacity() * std::mem::size_of::<T>()).sum::<usize>() }
+    pub fn bytes(&self) -> usize { self.key.capacity() * (8 + NW * 8 + 12 + 24) + self.nap.as_ref().map_or(0, |n| n.s.bytes() + n.taken.len() * 8) + self.c.iter().map(|c| c.a.capacity() * std::mem::size_of::<T>()).sum::<usize>() }
     fn wid(&mut self, k: u64) -> u32 {
         if let Some(i) = self.wx.get(&k) { return *i; }
         let i = self.key.len() as u32; self.wx.insert(k, i);
         // (grows by an eighth, not to twice its size: a million wallets are 130 MB)
-        if self.key.len() == self.key.capacity() { let n = self.key.len() / 8 + 1_024; self.key.reserve_exact(n); self.w.reserve_exact(n); self.last.reserve_exact(n); self.stamp.reserve_exact(n); self.slot_of.reserve_exact(n); } self.key.push(k); self.w.push([0.0; NW]); self.last.push(self.t); self.stamp.push(0); self.slot_of.push(0); i
+        if self.key.len() == self.key.capacity() { let n = self.key.len() / 8 + 1_024; self.key.reserve_exact(n); self.w.reserve_exact(n); self.last.reserve_exact(n); self.stamp.reserve_exact(n); self.slot_of.reserve_exact(n); } self.key.push(k); let w = self.wake(k); self.w.push(w); self.last.push(self.t); self.stamp.push(0); self.slot_of.push(0); i
     }
+    fn ill(&mut self, e: std::io::Error) { if self.sick.is_none() { self.sick = Some(format!("a sleeping record could not be read: {e}")); } }
+    fn wake(&mut self, k: u64) -> [f64; NW] { match self.nap.as_mut().map(|n| n.wake(k)) { None | Some(Ok(None)) => [0.0; NW], Some(Ok(Some(w))) => w, Some(Err(e)) => { self.ill(e); [0.0; NW] } } }
+    /// the number of a wallet that is known, awake or asleep
+    fn known(&mut self, k: u64) -> Option<u32> { if let Some(i) = self.wx.get(&k) { return Some(*i); } match self.nap.as_ref()?.knows(k) { Ok(true) => Some(self.wid(k)), Ok(false) => None, Err(e) => { self.ill(e); None } } }
     pub fn create(&mut self, m: u64, slot: u32, mayhem: bool) { self.born.entry(m).or_insert((slot, mayhem)).1 |= mayhem; }
     pub fn trade(&mut self, r: &Row) { self.buf.push(*r); }
     /// one failed try of anybody on a coin (`m`: the coin's first 8 bytes; a coin we do not know counts for the wallet and the market)
@@ -158,27 +214,28 @@ impl Core {
         for (m, ci) in &self.ix { let c = &self.c[*ci as usize]; let last = c.a.last().map_or(if c.seen == NONE { c.cs } else { c.seen }, |x| x.s); if c.wait == 0 && last.saturating_add(self.idle) < t { gone.push((*m, *ci)); } }
         for (m, ci) in gone { self.ix.remove(&m); self.c[ci as usize] = Coin { m: 0, cs: 0, a: Vec::new(), fa: [0.0; 7], ts: [-1; 6], tc: [[0.0; 3]; 6], seen: NONE, broken: true, wait: 0 }; self.free.push(ci); self.n.coins_gone += 1; }
         self.born.retain(|_, b| b.0.saturating_add(1_200_000) > t);
-        if self.every > 0 && t >= self.forgot.saturating_add(self.every) { self.forgot = t; for w in &mut self.w { for x in w.iter_mut() { *x *= 0.75; } } self.thin(0.05); }
-        if self.key.len() > self.wmax { self.thin(1.0); }
+        if self.every > 0 && t >= self.forgot.saturating_add(self.every) { self.forgot = t; for w in &mut self.w { for x in w.iter_mut() { *x *= 0.75; } } if let Some(n) = self.nap.as_mut() { n.ev.push(None); } self.thin(0.05); }
+        if self.wallets() > self.wmax { self.thin(1.0); }
     }
     /// wallets with no more than `cut` in their record go, and more of them until a tenth of the bound is free
     fn thin(&mut self, mut cut: f64) {
         {
             // what a live coin's trades point at stays; of the others the least known go first
             let mut used = vec![false; self.key.len()]; for c in &self.c { for x in &c.a { used[x.u as usize] = true; } } for f in &self.falls { if f.4 != NONE { used[f.4 as usize] = true; } }
-            let sum = |w: &[f64; NW]| w.iter().sum::<f64>(); let keep = |i: usize, cut: f64, z: &Core| used[i] || sum(&z.w[i]) > cut;
-            while (0..self.key.len()).filter(|i| keep(*i, cut, self)).count() > self.wmax * 9 / 10 && cut < 1e6 { cut *= 2.0; }
-            let mut to = vec![NONE; self.key.len()]; let (mut key, mut w, mut last) = (Vec::new(), Vec::new(), Vec::new());
-            for i in 0..self.key.len() { if keep(i, cut, self) { to[i] = key.len() as u32; key.push(self.key[i]); w.push(self.w[i]); last.push(self.last[i]); } }
-            self.n.wallets_gone += (self.key.len() - key.len()) as u64;
+            let mut nap = self.nap.take(); let mut bad = None; let mut left = |cut: f64| nap.as_ref().map_or(0, |n| n.count(cut).unwrap_or_else(|e| { bad = Some(e); 0 })); let mut z = left(cut); let keep = |i: usize, cut: f64, z: &Core| used[i] || sum(&z.w[i]) > cut;
+            while (0..self.key.len()).filter(|i| keep(*i, cut, self)).count() + z > self.wmax * 9 / 10 && cut < 1e6 { cut *= 2.0; z = left(cut); }
+            // (in its own place: a second table beside it took 160 MB for a moment, and one grown row by row keeps room for twice its rows)
+            let l = self.key.len(); let mut to = vec![NONE; l]; let mut n = 0; for i in 0..l { if keep(i, cut, self) { to[i] = n as u32; self.key[n] = self.key[i]; self.w[n] = self.w[i]; self.last[n] = self.last[i]; n += 1; } }
+            if let Some(q) = nap.as_mut() { self.n.wallets_gone += (q.left - z) as u64; q.left = z; q.ev.push(Some(cut)); } self.nap = nap; if let Some(e) = bad { self.ill(e); }
+            self.n.wallets_gone += (l - n) as u64; self.key.truncate(n); self.w.truncate(n); self.last.truncate(n);
             for c in &mut self.c { for x in &mut c.a { x.u = to[x.u as usize]; } } for f in &mut self.falls { if f.4 != NONE { f.4 = to[f.4 as usize]; } }
-            self.wx = key.iter().enumerate().map(|(i, k)| (*k, i as u32)).collect(); let n = key.len(); self.key = key; self.w = w; self.last = last; self.stamp = vec![0; n]; self.slot_of = vec![0; n]; self.sq = 0;
+            self.wx = FxHashMap::default(); self.wx.reserve(n + n / 8); self.wx.extend(self.key.iter().enumerate().map(|(i, k)| (*k, i as u32))); for v in [&mut self.stamp, &mut self.slot_of] { v.truncate(n); v.fill(0); } self.sq = 0;
         }
     }
     /// THE 78 of holder `g8` on coin `m8` for landing slot t + 2, right behind `close(t)`. false: the coin or the holder is not known here (no forecast: not bought)
     pub fn ask(&mut self, m8: u64, g8: u64, x: &mut [f32; NX]) -> bool {
         self.n.asked += 1; *x = [0.0; NX]; let t = self.t as i64;
-        let (Some(ci), Some(g)) = (self.ix.get(&m8).copied(), self.wx.get(&g8).copied()) else { self.n.unknown += 1; return false };
+        let (Some(ci), Some(g)) = (self.ix.get(&m8).copied(), self.known(g8)) else { self.n.unknown += 1; return false };
         let c = &self.c[ci as usize]; let a = &c.a; if a.is_empty() || c.broken { self.n.unknown += 1; return false; }
         self.sq += 1; let sq = self.sq; let v = a[a.len() - 1].va;
         x[0] = (t + 2 - c.cs as i64) as f32; x[1] = (v / 1e9) as f32;
@@ -229,12 +286,16 @@ impl Core {
     pub(crate) fn number(&self, g8: u64) -> Option<u32> { self.wx.get(&g8).copied() }
     /// the records as a day's start file holds them: a quarter forgotten, wallets with next to nothing left out, by their number
     pub fn start(&self) -> Start { self.copy(0.75, 0.05) }
-    /// the records as they stand (a save while the run goes on), as a start file's bytes: one copy of them, not three
-    pub fn save_now(&self) -> Vec<u8> {
-        let mut o: Vec<u32> = (0..self.key.len() as u32).filter(|i| self.w[*i as usize].iter().sum::<f64>() > 0.0).collect(); o.sort_unstable_by_key(|i| self.key[*i as usize]);
-        let mut b = Start::file_head(o.len(), self.t, self.forgot, Some([self.e[0], self.e[1], self.e[2], self.e[3], self.e[4], self.t50])); b.reserve_exact(o.len() * (8 + 8 * NW)); for i in &o { b.extend(self.key[*i as usize].to_le_bytes()); } for x in o.iter().flat_map(|i| self.w[*i as usize]) { b.extend(x.to_le_bytes()); } b
+    /// the records as they stand (a save while the run goes on): what another thread needs to write them as a start file
+    pub fn save(&self) -> Save {
+        let mut up: Vec<(u64, [f64; NW])> = self.key.iter().zip(&self.w).filter(|x| sum(x.1) > 0.0).map(|x| (*x.0, *x.1)).collect(); up.sort_unstable_by_key(|x| x.0);
+        Save { slot: self.t, forgot: self.forgot, market: [self.e[0], self.e[1], self.e[2], self.e[3], self.e[4], self.t50], up, nap: self.nap.clone() }
     }
-    fn copy(&self, f: f64, min: f64) -> Start { let mut v: Vec<(u64, [f64; NW])> = self.key.iter().zip(&self.w).map(|(k, w)| (*k, w.map(|x| x * f))).filter(|x| x.1.iter().sum::<f64>() > min).collect(); v.sort_unstable_by_key(|x| x.0); Start { slot: self.t, forgot: self.t, market: None, key: v.iter().map(|x| x.0).collect(), w: v.into_iter().map(|x| x.1).collect(), sha256: String::new() } }
+    /// the same as bytes in memory (tools, tests)
+    pub fn save_now(&self) -> Vec<u8> { let mut b = Vec::new(); self.save().write(&mut b).expect("the sleeping records"); b }
+    fn copy(&self, f: f64, min: f64) -> Start {
+        let mut v: Vec<(u64, [f64; NW])> = self.key.iter().zip(&self.w).map(|(k, w)| (*k, *w)).collect(); if let Some(n) = &self.nap { n.each(&mut |k, w| { v.push((k, *w)); Ok(()) }).expect("the sleeping records"); }
+        let mut v: Vec<(u64, [f64; NW])> = v.into_iter().map(|(k, w)| (k, w.map(|x| x * f))).filter(|x| sum(&x.1) > min).collect(); v.sort_unstable_by_key(|x| x.0); Start { slot: self.t, forgot: self.t, market: None, key: v.iter().map(|x| x.0).collect(), w: v.into_iter().map(|x| x.1).collect(), sha256: String::new() } }
 }
 
 /// THE START FILE: b"BFS1\0\0\0\0", u32 length of the JSON head {wallets, slot}, the wallets' first 8 bytes (u64), their records (11 f64 each). Little endian, by the wallet's number

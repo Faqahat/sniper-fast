@@ -117,6 +117,25 @@ fn dip114_sl3_the_thread_dies_alone() {
     let t0 = Instant::now(); for i in 0..200_000 { z.feed(close(7_778 + i)); } assert!(t0.elapsed().as_secs() < 5 && z.json()["dead"] == true && z.json()["ready"] == false); let j = z.finish(); assert_eq!(j["dead"], true); std::thread::sleep(Duration::from_millis(50));
     assert!(rx.try_iter().any(|o| matches!(o, Out::Rec(r) if r["ev"] == "sl3_file" && r["what"] == "thread died" && r["err"] == "a fault of the test")));
 }
+/// dip115, THE WALLETS ASLEEP IN A FILE: a disk that is slow holds up SELLER 3's own thread alone (who feeds it never waits; its queue is bounded); a file that is cut is said aloud, once, and there is no pick from then on; SELLER2's records and offers are the same in every case
+#[test]
+fn dip115_sl3_asleep_slow_and_cut() {
+    let f = files("sl3z"); let k = keys(&f, 1.0, 3.0, 999_000); let ids: Vec<u64> = (1..=5_000).collect(); let mut st = Start { slot: 999_000, forgot: 999_000, key: ids, w: vec![[2.0; arbx::buyers::NW]; 5_000], ..Default::default() };
+    // (the made-up coins' wallets among them: their records come out of the file)
+    let mut hs: Vec<u64> = (0..=255u8).map(|b| arbx::seller::id8(&w(b))).filter(|h| *h > 5_000).collect(); hs.sort_unstable(); hs.dedup(); st.w.extend(vec![[3.0; arbx::buyers::NW]; hs.len()]); st.key.extend(hs); let (ps, ss) = f.put("a.bfs1", &st.to_bytes());
+    let k = { let mut j: serde_json::Value = serde_json::from_str(&format!("{{{k}}}")).unwrap(); j["sl3_state"] = ps.into(); j["sl3_state_sha256"] = ss.into(); let t = j.to_string(); t[1..t.len() - 1].to_string() }; let base = t2::keys_of(&f, "m12.sl2m", "v3.json", &k);
+    let go = |cut: bool| { let mut c = t2::K::new(&base); let mut coins = [Coin::new(w(0x71), 1_000_002, 1_000_040), Coin::new(w(0x72), 1_000_006, 1_000_048)]; c.play(&mut coins, 1_000_000, 1_000_020);
+        { let k = c.k.s3.as_ref().unwrap().ker.as_ref().unwrap(); let q = k.core.as_ref().unwrap(); assert!(q.awake() > 0 && q.awake() < 300 && q.wallets() >= 5_000 && q.wake_us().0 > 0, "{} {} {:?}", q.awake(), q.wallets(), q.wake_us()); if cut { q.asleep_file().unwrap().cut_for_test(64); } }
+        if cut { let g = arbx::tx::Pk::from([0xEE; 32]); c.k.s3.as_mut().unwrap().feed(G::Try(1_000_020, 1, arbx::seller::id8(&g))); } c.play(&mut coins, 1_000_021, 1_000_070); let j = c.k.finish(); c.pump(); (c, j) };
+    let ((a, ja), (b, jb)) = (go(false), go(true)); assert_eq!(own(&a), own(&b)); assert!(ja["picks"] == jb["picks"] && ja["paper"] == jb["paper"] && ja["sl3"]["ready"] == true); let late = |c: &t2::K| c.of("sl3_pick").iter().filter(|r| r["slot"].as_u64() > Some(1_000_023)).count();
+    assert!(late(&a) > 5 && late(&b) == 0 && jb["sl3"]["ready"] == false, "{} {}", late(&a), late(&b)); let e: Vec<_> = b.of("sl3_file").into_iter().filter(|r| r["ok"] == false).collect(); assert!(e.len() == 1 && e[0]["what"] == "state" && e[0]["err"].as_str().unwrap().contains("could not be read"), "{e:?}"); assert!(b.l.iter().any(|l| l.contains("could not be read") && l.contains("picks nothing")));
+    // SLOW: 20 ms a look, a real thread: 3,000 tries of new wallets are a minute's work for it; they are told in no time, and it goes on behind them
+    let (tx, _rx) = crossbeam_channel::unbounded(); let sh: Arc<Sh3> = Default::default(); let k3 = c_keys(&base); SLOW.store(20, Ordering::Relaxed); let mut z = Notes3::start(k3, vec![], tx, sh.clone(), false); let t0 = Instant::now(); let mut worst = Duration::ZERO;
+    for i in 0..3_000u64 { let t1 = Instant::now(); z.feed(G::Try(1_000_001, 1, i + 1)); if i % 100 == 99 { z.feed(G::Close(Box::new(Cl3 { t: 1_000_001 + (i / 100) as u32, ..Default::default() }))); } worst = worst.max(t1.elapsed()); } assert!(t0.elapsed() < Duration::from_millis(500) && worst < Duration::from_millis(100), "{:?} {worst:?}", t0.elapsed()); SLOW.store(0, Ordering::Relaxed); assert_eq!(z.json()["dead"], false);
+}
+/// ms that a look into the sleeping file takes in the threads that start now
+pub static SLOW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+fn c_keys(j: &str) -> Keys3 { ctl_parse(j.as_bytes(), &Keys2::default(), 1_000_000_000).unwrap().k.s3 }
 // ---------------------------------------------------------------------------------------------------------------- THE ONE WAY OUT
 /// a source file without its comments and its test parts
 fn code(t: &str) -> String { t.lines().map(|l| match l.find("//") { Some(i) if !l[..i].ends_with(':') => &l[..i], _ => l }).collect::<Vec<_>>().join("\n") }
