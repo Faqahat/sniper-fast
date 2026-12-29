@@ -63,7 +63,7 @@ pub struct Model2 { pub name: String, pub sha256: String, pub head: serde_json::
 pub fn sha_hex(b: &[u8]) -> String { sha2::Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect() }
 fn f32s(b: &[u8]) -> Vec<f32> { b.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect() }
 /// one model's arrays (the same bytes in <run>.mod and in SL2M)
-fn arrays(b: &[u8], name: &str, logistic: bool, base: f32, t: usize, k: usize, nf: usize) -> Result<Out, String> {
+pub(crate) fn arrays(b: &[u8], name: &str, logistic: bool, base: f32, t: usize, k: usize, nf: usize) -> Result<Out, String> {
     let c = t * k;
     let i2 = |o: usize, i: usize| i16::from_le_bytes([b[o + 2 * i], b[o + 2 * i + 1]]);
     let mut n = Vec::with_capacity(c);

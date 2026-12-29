@@ -730,6 +730,16 @@ pub fn try_tap_rx() -> crossbeam_channel::Receiver<TryTx> { try_chan().1.clone()
 pub fn try_tap_set(on: bool) { if on { try_chan(); } TRY_TAP_ON.store(on, Ordering::Release); }
 #[inline]
 pub fn try_tap_on() -> bool { TRY_TAP_ON.load(Ordering::Relaxed) }
+/// dip115: THE SECOND READER of the same tries (MARKHOR 2's thread, whatever SELLER and SELLER2 do): a channel and a switch of its own; a full one is its loss alone
+static TRY_TAP2_ON: AtomicBool = AtomicBool::new(false);
+static TRY_TAP2: std::sync::OnceLock<(crossbeam_channel::Sender<TryTx>, crossbeam_channel::Receiver<TryTx>)> = std::sync::OnceLock::new();
+pub static TRY_TAP2_DROPPED: AtomicU64 = AtomicU64::new(0);
+fn try_chan2() -> &'static (crossbeam_channel::Sender<TryTx>, crossbeam_channel::Receiver<TryTx>) { TRY_TAP2.get_or_init(|| crossbeam_channel::bounded(TRY_TAP_CAP)) }
+pub fn try_tap2_rx() -> crossbeam_channel::Receiver<TryTx> { try_chan2().1.clone() }
+pub fn try_tap2_set(on: bool) { if on { try_chan2(); } TRY_TAP2_ON.store(on, Ordering::Release); }
+/// anybody at all wants the tries (the feed threads ask this)
+#[inline]
+pub fn try_taps_on() -> bool { try_tap_on() || TRY_TAP2_ON.load(Ordering::Relaxed) }
 /// THE CHECK (pure), the arguments as `rec_tap_check`'s
 pub fn try_tap_check<'a>(slot: u64, idx: u64, ok: bool, logs: &[String], keys: &[Vec<u8>], loaded: (&[Vec<u8>], &[Vec<u8>]), tb: impl Iterator<Item = &'a str>) -> Option<TryTx> {
     crate::rectap::counted(ok, crate::rectap::names(logs))?;
@@ -752,6 +762,10 @@ pub fn try_tap_note<'a>(slot: u64, idx: u64, ok: bool, no_logs: bool, logs: &[St
     TRY_TAP_SEEN.fetch_add(1, Ordering::Relaxed);
     if no_logs { TRY_TAP_NOLOGS.fetch_add(1, Ordering::Relaxed); return; }
     let Some(x) = try_tap_check(slot, idx, ok, logs, keys, loaded, tb) else { return };
+    if TRY_TAP2_ON.load(Ordering::Relaxed) {
+        if !try_tap_on() { if try_chan2().0.try_send(x).is_err() { TRY_TAP2_DROPPED.fetch_add(1, Ordering::Relaxed); } return; }
+        if try_chan2().0.try_send(x.clone()).is_err() { TRY_TAP2_DROPPED.fetch_add(1, Ordering::Relaxed); }
+    }
     match try_chan().0.try_send(x) {
         Ok(()) => { TRY_TAP_SENT.fetch_add(1, Ordering::Relaxed); }
         Err(_) => { TRY_TAP_DROPPED.fetch_add(1, Ordering::Relaxed); }

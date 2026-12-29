@@ -208,7 +208,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
                 if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, z as f64 / tr.len() as f64); }
                 let (w, m) = tr[z]; z += 1;
                 let k = |h: u64| { let mut k = vec![0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k };
-                if arbx::feeds::try_tap_on() { arbx::feeds::try_tap_note(s, 100_000 + z as u64, true, false, &[], &[k(w), k(m)], (&[], &[]), std::iter::empty()); }
+                if arbx::feeds::try_taps_on() { arbx::feeds::try_tap_note(s, 100_000 + z as u64, true, false, &[], &[k(w), k(m)], (&[], &[]), std::iter::empty()); }
             }
             while zr < rt.len() && zr as f64 / rt.len() as f64 <= part {
                 let (w, m, kinds) = rt[zr]; zr += 1;
@@ -253,7 +253,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
-        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } }
+        if slot_ms == 0.0 { let trx = arbx::feeds::try_tap_rx(); while p.sl1.tap.iter().chain(p.sl2.tap.iter()).any(|t| !t.is_empty() || !trx.is_empty()) || p.sw1.tap.as_ref().is_some_and(|t| !t.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } if p.mk2.tap.is_some() { let t2 = arbx::feeds::try_tap2_rx(); while p.mk2.tap.as_ref().is_some_and(|t| !t.is_empty() || !t2.is_empty()) { std::thread::sleep(Duration::from_micros(20)); } } }
         keep(&mut out, &mut sm)?;
         if t0.elapsed().as_secs() >= last_say + 300 { last_say = t0.elapsed().as_secs(); let u = usage(); eprintln!("sl1 replay: slot {} of {n}, {} MB", i + 1, u["rss_mb"]); writeln!(out, "{}", serde_json::json!({"ev": "sl1_replay_use", "slot": s, "use": u, "t": now_ns()}))?; }
     }
