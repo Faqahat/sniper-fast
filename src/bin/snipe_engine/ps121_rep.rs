@@ -17,16 +17,17 @@ pub fn ptx(slot: u32, idx: u32, evs: Vec<(u8, Vec<u8>)>, signer: Pk, keys: Vec<P
 /// a wallet the tape knows only by its id (pool::id)
 pub fn wallet(id: u64) -> Pk { let mut k = [0u8; 32]; k[8..16].copy_from_slice(&id.to_le_bytes()); k }
 fn pool_key(p: u32) -> Pk { let mut k = [0xB0u8; 32]; k[..4].copy_from_slice(&p.to_le_bytes()); k }
-pub struct Tape { t: Vec<(u32, u32, u32)>, pt: Vec<u8>, pl: Vec<u8>, tb: Vec<u8>, uk: Vec<u64>, mints: Vec<Pk>, at: usize, /// the last place of a pump tx in each slot, from slot .0 on (IN_PREFIX.nm): told as a do-nothing tx, as the live stream shows them
+pub struct Tape { t: Vec<(u32, u32, u32)>, pt: Vec<u8>, pl: Vec<u8>, tb: Vec<u8>, uk: Vec<u64>, /// the same wallets' whole keys (IN_PREFIX.wk, tools/mk2p_wk.py; none: made from the id, and no trade names an account)
+    wk: Vec<Pk>, mints: Vec<Pk>, at: usize, /// the last place of a pump tx in each slot, from slot .0 on (IN_PREFIX.nm): told as a do-nothing tx, as the live stream shows them
     nm: (u32, Vec<u32>) }
 const PT: usize = 46; const PL: usize = 36; const TB: usize = 16;
 impl Tape {
     /// what of it lies in slots from..to
     pub fn open(p: &str, from: u32, to: u32, mint: &dyn Fn(u64) -> Pk) -> std::io::Result<Tape> {
-        let rd = |x: &str| std::fs::read(format!("{p}.{x}")); let (pt, pl, tb) = (rd("pt")?, rd("pl")?, rd("tb")?); let uk = rd("uk")?.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).collect(); let u4 = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap()); let mints = pl.chunks_exact(PL).map(|x| mint(u64::from_le_bytes(x[8..16].try_into().unwrap()))).collect();
+        let rd = |x: &str| std::fs::read(format!("{p}.{x}")); let (pt, pl, tb) = (rd("pt")?, rd("pl")?, rd("tb")?); let uk = rd("uk")?.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).collect(); let u4 = |b: &[u8]| u32::from_le_bytes(b[..4].try_into().unwrap()); let uk: Vec<u64> = uk; let wk: Vec<Pk> = std::fs::read(format!("{p}.wk")).ok().map_or(vec![], |b| b.chunks_exact(32).map(|x| x.try_into().unwrap()).collect()); if !wk.is_empty() && (wk.len() != uk.len() || wk.iter().zip(&uk).any(|(k, u)| arbx::pool::id(k) != *u)) { return Err(std::io::Error::other("IN_PREFIX.wk does not fit IN_PREFIX.uk")); } let mints = pl.chunks_exact(PL).map(|x| mint(u64::from_le_bytes(x[8..16].try_into().unwrap()))).collect();
         // (slot, kind: 0 a pool opens, 1 a trade, 2 a try; the row): in the order of the chain as far as the tape knows it
         let mut t = Vec::new(); for (i, x) in pl.chunks_exact(PL).enumerate() { t.push((u4(x), 0, i as u32)); } for (i, x) in pt.chunks_exact(PT).enumerate() { t.push((u4(x), 1, i as u32)); } for (i, x) in tb.chunks_exact(TB).enumerate() { t.push((u4(x), 2, i as u32)); }
-        t.retain(|x| x.0 >= from && x.0 < to); t.sort_by_key(|x| (x.0, x.1, if x.1 == 1 { let b = &pt[PT * x.2 as usize..]; (u16::from_le_bytes([b[4], b[5]]) as u32) << 8 | b[13] as u32 } else { 0 }, x.2)); let nm = std::fs::read(format!("{p}.nm")).ok().filter(|b| b.len() > 4).map_or((0, vec![]), |b| (u4(&b), b[4..].chunks_exact(4).map(u4).collect())); Ok(Tape { t, pt, pl, tb, uk, mints, at: 0, nm })
+        t.retain(|x| x.0 >= from && x.0 < to); t.sort_by_key(|x| (x.0, x.1, if x.1 == 1 { let b = &pt[PT * x.2 as usize..]; (u16::from_le_bytes([b[4], b[5]]) as u32) << 8 | b[13] as u32 } else { 0 }, x.2)); let nm = std::fs::read(format!("{p}.nm")).ok().filter(|b| b.len() > 4).map_or((0, vec![]), |b| (u4(&b), b[4..].chunks_exact(4).map(u4).collect())); Ok(Tape { t, pt, pl, tb, uk, wk, mints, at: 0, nm })
     }
     pub fn len(&self) -> usize { self.t.len() }
     /// slot s: its txs to `f`
@@ -34,7 +35,9 @@ impl Tape {
         let u4 = |b: &[u8], o: usize| u32::from_le_bytes(b[o..o + 4].try_into().unwrap()); let f4 = |b: &[u8], o: usize| f32::from_bits(u4(b, o)); let f8 = |b: &[u8], o: usize| f64::from_le_bytes(b[o..o + 8].try_into().unwrap());
         while let Some((x, k, r)) = self.t.get(self.at).copied().filter(|x| x.0 <= s) { self.at += 1; if x < s { continue; } let r = r as usize; match k {
             0 => { let b = &self.pl[PL * r..]; let c = wallet(u64::from_le_bytes(b[16..24].try_into().unwrap())); f(ptx(s, u4(b, 4), vec![(0, raw_create(&pool_key(r as u32), &self.mints[r], &arbx::gd::WSOL, &c, 206_900_000_000_000, 84_990_000_000))], [9; 32], vec![/* the pool's own token vault, as a real opening names it (the tape does not say the token's program: Token-2022) */ arbx::pda::ata(&pool_key(r as u32), &self.mints[r], &arbx::pda::TOKEN_2022)])); }
-            1 => { let b = &self.pt[PT * r..]; let p = u16::from_le_bytes([b[6], b[7]]) as u32; f(ptx(s, u16::from_le_bytes([b[4], b[5]]) as u32, vec![(b[13], raw_trade(b[12] & 1 != 0, &pool_key(p), &wallet(self.uk[u4(b, 8) as usize]), f4(b, 18) as u64, f4(b, 22) as u64, f4(b, 26) as u64, f8(b, 30) as u64, f8(b, 38) as u64, 0, (f4(b, 14) as f64 * 1e4).round() as u64))], [9; 32], vec![])); }
+            1 => { let b = &self.pt[PT * r..]; let p = u16::from_le_bytes([b[6], b[7]]) as u32; let w = u4(b, 8) as usize; let u = self.wk.get(w).copied().unwrap_or_else(|| wallet(self.uk[w])); let mut raw = raw_trade(b[12] & 1 != 0, &pool_key(p), &u, f4(b, 18) as u64, f4(b, 22) as u64, f4(b, 26) as u64, f8(b, 30) as u64, f8(b, 38) as u64, 0, (f4(b, 14) as f64 * 1e4).round() as u64);
+                // his token account, by the curve side's rule (ps100_replay: the wallet's key read backwards): the recorder keeps no accounts
+                if !self.wk.is_empty() { let mut a = u; a.reverse(); raw[184..216].copy_from_slice(&a); } f(ptx(s, u16::from_le_bytes([b[4], b[5]]) as u32, vec![(b[13], raw)], [9; 32], vec![])); }
             _ => { let b = &self.tb[TB * r..]; f(ptx(s, 0, vec![], wallet(u64::from_le_bytes(b[8..16].try_into().unwrap())), vec![self.mints[u4(b, 4) as usize]])); }
         } }
         if let Some(i) = s.checked_sub(self.nm.0).and_then(|i| self.nm.1.get(i as usize)) { f(ptx(s, *i, vec![], [9; 32], vec![])); }

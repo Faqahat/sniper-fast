@@ -73,7 +73,9 @@ fn mk2_the_price() {
     // (a pattern none of whose tries reached the slot buys nothing)
     for z in 0..PATS { assert_eq!(p.to[0][z], if pl.of(0, 0, z).is_empty() { -1 } else { 0 }, "pattern {z}"); } assert!(none < PATS / 4, "{none}");
     // the curve is full behind us: all of it is lost
-    let full = tx(101, 2, 9, 116e9, 76e9); let p = price(&[buy, sale(100, 500), full], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); assert!(near(p.st[0].plain as f64, -0.49));
+    let full = tx(101, 2, 9, 116e9, 76e9); let p = price(&[buy, sale(100, 500), full], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); assert!(near(p.st[0].plain as f64, -0.49) && p.st[0].exit == 101, "{:?}", p.st[0]);
+    // (also when what comes behind it would bring the price down again)
+    let down = Tx { s: 102, i: 1, g: 8, fee: 0, own: false, va: 60e9, ds: -56e9, dt: KC / 60e9 - KC / 116e9 }; let p = price(&[buy, sale(100, 500), full, down], 1, 100, 0.10, 0.49, 0, [1000, 1000], pl); assert!(near(p.st[0].plain as f64, -0.49) && p.st[0].exit == 101, "{:?}", p.st[0]);
 }
 fn offer(s: u32, m8: u64, g8: u64, e: f64, plain: f64, exit: u32, f1: f64) -> Offer { Offer { s, m8, g8, la: 1_000 + m8, lead: 0, c: Choice { e, u: 0.1, p: 0.01, lim: 0, size: 1, q: [0.1, 0.1] }, p: Priced { f1, to: [vec![0; PATS], vec![0; PATS]], st: vec![State { plain: (plain + COST) as f32, cautious: (plain / 2.0 + COST) as f32, exit }] } } }
 /// THE BOOK: two positions, a coin again 3 slots behind its sale, 0.8 SOL lost by a holder or a launcher, the sale that was seen, the fees, the five best coins

@@ -216,3 +216,7 @@ impl Desk {
     pub fn waiting(&self) -> usize { self.wait.len() }
     pub fn forget(&mut self) { self.b.forget(); self.n.lost += self.wait.len() as u64; self.wait.clear(); }
 }
+
+#[cfg(test)]
+#[path = "markhor_poolbook_tests.rs"]
+mod tests;

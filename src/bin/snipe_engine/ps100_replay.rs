@@ -197,6 +197,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         p.sl3.lv.caps_path = Some(f4);
         // dip115: MARKHOR 2's curve part's
         let f5 = format!("{outp}.mk2caps"); if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f5); } p.mk2.lv.caps_path = Some(f5);
+        // and its pools part's
+        let f6 = format!("{outp}.mk2pcaps"); if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f6); } p.mk2p.lv.caps_path = Some(f6);
         // dip107: GBX's caps file likewise, beside the replay's journal (a dry run with "gbx": "live" against an endpoint on this machine)
         let g = format!("{outp}.gbxcaps");
         if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&g); }
