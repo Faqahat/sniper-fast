@@ -7,7 +7,7 @@
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
 //   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
-//   seller3 RUNS.txt --run RUN --start ST.bfs1 --model M.sl3m --ask ASK.bin --ntx NTX.bin --out OUT.bin [--live] [--draws N] [--save ST.bfs1] [--most SOL [--own-slot]]     dip114: SELLER 3 (src/seller3.rs) for the study's list of a tape; --most: with the sending part's bound on what is out at once
+//   seller3 RUNS.txt --run RUN --start ST.bfs1 --model M.sl3m --ask ASK.bin --ntx NTX.bin --out OUT.bin [--live] [--draws N] [--save ST.bfs1] [--most SOL [--own-slot]] [--asleep DIR]     dip114: SELLER 3 (src/seller3.rs) for the study's list of a tape; --most: with the sending part's bound on what is out at once
 //        ASK row: slot u32, leader kind u32 (+ 256: a refused launch), coin u64, holder u64, V3's score f32, limit f32. OUT row: known u32, st1_V, f49, f98, f1 f32, size i32 (-1 not bought), part of the 240 patterns
 //        that buys, that buys in s+1, plain, cautious a buy (f32; 0 for a row it does not try), the same four with the tries that really leave
 //   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv[,BAR[,CUT]]]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
@@ -18,7 +18,7 @@
 //        THE ENGINE'S OWN DESK over one tape (`Desk::score_all`, `offers`, `done`), a desk for each --v: its picks against the study's list (PICKS.csv: every offer), with
 //        SELLER's own picks from that list; the golden rows' twelve outputs, score, limit and size; the time a slot; the paper of both ways and the load. LEADS: u32 slot,
 //        u32 leader kind
-//   buyers RUNS.txt --run RUN --start IN.bfs1 [--model M.bfm1] --ask ASK.bin --out OUT.bin [--save END.bfs1] [--live] [--from SLOT] [--idle SLOTS]      dip113 stage 2: the buyer forecast's own core (src/buyers.rs) over a tape; ASK (32
+//   buyers RUNS.txt --run RUN --start IN.bfs1 [--model M.bfm1] --ask ASK.bin --out OUT.bin [--save END.bfs1] [--live] [--from SLOT] [--idle SLOTS] [--asleep DIR]      dip113 stage 2: the buyer forecast's own core (src/buyers.rs) over a tape; ASK (32
 //        bytes, by slot: u32 slot, u32 leader kind, u64 coin, u64 holder, f32 score, f32 limit) is answered at the end of slot - 2; OUT: u32 known, f32 forecast %, 78 f32
 //   picks TABLE.json CANDS.bin OUT.bin          the ranking of every slot (CANDS: rows of `picks_in`)
 use arbx::seller::two::{self, model::Model2, pick, Two, Wt, Wts, NF2};
@@ -586,7 +586,7 @@ fn buyers(a: &[String]) -> anyhow::Result<()> {
     let m = arg(a, "--model").map(|p| std::fs::read(&p).map_err(|x| x.to_string()).and_then(|b| Model::from_bytes(&b, None))).transpose().map_err(e)?;
     let ask = std::fs::read(need("--ask")?)?; let n = ask.len() / 32; let mut out = std::io::BufWriter::new(std::fs::File::create(need("--out")?)?);
     let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect();
-    let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); } if let Some(x) = arg(a, "--idle") { c.idle = x.parse()?; }
+    let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = match arg(a, "--asleep") { Some(d) => { let (c, bad) = BC::asleep(&own, st, std::path::Path::new(&d)); if let Some(x) = bad { return Err(e(x)); } c } None => BC::new(&own, st) }; for l in &t.launches { c.create(l.0, l.2, l.3); } if let Some(x) = arg(a, "--idle") { c.idle = x.parse()?; }
     let g = tries(&gt)?; let (mut z, mut gi, mut q) = (0, g.partition_point(|x| x.0 < t.s0), 0); let (mut us, mut ua) = (Vec::<f32>::new(), Vec::<f32>::new()); let t0 = Instant::now(); let mut x = [0f32; NX]; let mut known = 0u64; let mut mb = 0usize;
     // --from SLOT: an engine that starts in the middle of the tape
     let from: u32 = arg(a, "--from").map_or(Ok(t.s0), |x| x.parse())?; z = t.rows.partition_point(|r| r.slot < from); gi = gi.max(g.partition_point(|x| x.0 < from));
@@ -603,7 +603,7 @@ fn buyers(a: &[String]) -> anyhow::Result<()> {
         if s % 20_000 == 0 { mb = mb.max(c.bytes() >> 20); }
     }
     while q < n { q += 1; out.write_all(&0u32.to_le_bytes())?; for _ in 0..NX + 1 { out.write_all(&f32::NAN.to_le_bytes())?; } }
-    out.flush()?; if let Some(p) = arg(a, "--save") { std::fs::write(p, c.start().to_bytes())?; }
+    out.flush()?; if let Some(p) = arg(a, "--save") { std::fs::write(&p, c.start().to_bytes())?; std::fs::write(format!("{p}.now"), c.save_now())?; } if let Some(x) = &c.sick { return Err(e(x.clone())); } println!("wallets awake {}, looks (n, median, 99 %, longest us) {:?}, {} MB", c.awake(), c.wake_us(), c.bytes() >> 20);
     println!("{run}: slots {} trades {} tries {} | questions {n}, known {known} | {:?} | wallets {} coins {} at most {mb} MB | {:.0} s", t.s1 - t.s0 + 1, z, gi, c.n, c.wallets(), c.coins(), t0.elapsed().as_secs_f64());
     println!("us a slot: {} | us a question: {}", pct(&mut us), pct(&mut ua)); Ok(())
 }
@@ -616,7 +616,7 @@ fn seller3(a: &[String]) -> anyhow::Result<()> {
     let st = Start::from_bytes(&std::fs::read(need("--start")?)?, None).map_err(e)?; println!("start: {} wallets, slot {}", st.key.len(), st.slot);
     let m = Model3::from_bytes(&std::fs::read(need("--model")?)?, None).map_err(e)?; let pl = Places3::embedded(); println!("model {} {}, {} trees; places {}", m.name, m.sha256, m.trees(), pl.sha256);
     let ask = std::fs::read(need("--ask")?)?; let n = ask.len() / 32; let ntx: FxHashMap<u32, u32> = std::fs::read(need("--ntx")?)?.chunks_exact(8).map(|b| (u4(b, 0), u4(b, 4))).collect(); let nt = |s: u32| ntx.get(&s).copied().unwrap_or(0);
-    let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect(); let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); }
+    let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect(); let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = match arg(a, "--asleep") { Some(d) => { let (c, bad) = BC::asleep(&own, st, std::path::Path::new(&d)); if let Some(x) = bad { return Err(e(x)); } c } None => BC::new(&own, st) }; for l in &t.launches { c.create(l.0, l.2, l.3); }
     let g = tries(&gt)?; let (mut z, mut gi, mut q, mut w) = (0, g.partition_point(|x| x.0 < t.s0), 0, 0); let mut x = [0f32; NX]; let mut o = vec![[0u32; 14]; n]; for y in &mut o { y[5] = u32::MAX; }
     let (mut us, mut up) = (Vec::<f32>::new(), Vec::<f32>::new()); let mut b = Books::new(arg(a, "--draws").map_or(Ok(12), |x| x.parse())?);
     if let Some(m) = arg(a, "--most") { b = b.most(m.parse()?, !has(a, "--own-slot")); println!("the sending part's bound: {m} SOL out at once, tries good for {}", if has(a, "--own-slot") { "their own slot" } else { "the next slot too" }); }
@@ -642,7 +642,7 @@ fn seller3(a: &[String]) -> anyhow::Result<()> {
         }
         if !f.is_empty() { b.slot(l, &mut f, pl); }
     }
-    std::fs::write(need("--out")?, o.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?; if let Some(p) = arg(a, "--save") { std::fs::write(p, c.start().to_bytes())?; }
+    std::fs::write(need("--out")?, o.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())?; if let Some(p) = arg(a, "--save") { std::fs::write(&p, c.start().to_bytes())?; std::fs::write(format!("{p}.now"), c.save_now())?; } if let Some(x) = &c.sick { return Err(e(x.clone())); } println!("wallets awake {}, looks (n, median, 99 %, longest us) {:?}, {} MB", c.awake(), c.wake_us(), c.bytes() >> 20);
     println!("{run}: slots {} questions {} known {} | over 6 m and worth it {} | not refused {}, at 0.98 {} | not priced {} | {:.0} s", t.s1 - t.s0 + 1, k[0], k[1], k[2], k[3], k[4], k[5], t0.elapsed().as_secs_f64());
     println!("us a forecast: {} | us a price: {}", pct(&mut us), pct(&mut up));
     for (h, nm) in SETS.iter().enumerate() { for j in 0..3 { println!("book {nm} from {} on: {:?}", KNOWN[j], b.money_at(h, j)); } println!("book {nm}, the worst: {:?}", b.money(h)); }
