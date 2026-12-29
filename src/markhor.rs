@@ -278,8 +278,8 @@ pub const KNOWN: [f64; 3] = [0.4, 0.6, 0.75];
 #[derive(Clone, Debug, Default)]
 pub struct Line { pub tried: u64, pub fills: u64, pub won: u64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, busy: [(i64, u64, i64); NPOS], by: [FxHashMap<u64, f64>; 2], due: VecDeque<(i64, u64, u64, f64)>, coins: FxHashMap<u64, (f64, f64)> }
 impl Line {
-    fn slot(&mut self, sl: i64, q: &[Offer], cut: f64, set: usize, z: usize, pl: &Places, out: &mut Vec<Buy>) {
-        let free = self.busy.iter().filter(|b| b.0 < sl).count();
+    fn slot(&mut self, sl: i64, q: &[Offer], cut: f64, set: usize, z: usize, pl: &Places, one: bool, out: &mut Vec<Buy>) {
+        let mut free = self.busy.iter().filter(|b| b.0 < sl).count(); if one && free < NPOS { free = 0; }
         while self.due.front().is_some_and(|d| d.0 + KNOW < sl) { let d = self.due.pop_front().unwrap(); *self.by[0].entry(d.1).or_default() += d.3; *self.by[1].entry(d.2).or_default() += d.3; }
         let mut n = 0;
         for (at, o) in q.iter().enumerate() {
@@ -304,13 +304,14 @@ impl Line {
 pub struct Money { pub known: f64, pub tried: f64, pub fills: f64, pub won: f64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, pub n5: f64, pub c5: f64, /// the worst and the best draw's cautious
     pub low: f64, pub high: f64 }
 /// THE TWO BOOKS ("all", "left"), each for the three guesses, each `draws` times
-pub struct Books { draws: usize, l: Vec<Line>, pub slots: u64, pub offers: u64 }
+pub struct Books { draws: usize, l: Vec<Line>, pub slots: u64, pub offers: u64, /// a question of the tape tool, never the engine's: nothing is tried while anything is held (the engine's one-position rule)
+    pub one: bool }
 impl Books {
-    pub fn new(draws: usize) -> Books { Books { draws, l: vec![Line::default(); 6 * draws], slots: 0, offers: 0 } }
+    pub fn new(draws: usize) -> Books { Books { draws, l: vec![Line::default(); 6 * draws], slots: 0, offers: 0, one: false } }
     /// a slot's offers, one a coin (any order; they come back best first). Every buy of the draws at the guess 0.6, for the two sets
     pub fn slot(&mut self, sl: u32, q: &mut [Offer], pl: &Places) -> [Vec<Buy>; 2] {
         q.sort_by(|a, b| b.c.e.total_cmp(&a.c.e).then(a.m8.cmp(&b.m8))); self.slots += 1; self.offers += q.len() as u64; let mut r = [Vec::new(), Vec::new()]; let mut no = Vec::new();
-        for set in 0..2 { for (k, cut) in KNOWN.iter().enumerate() { for z in 0..self.draws { no.clear(); self.l[(set * 3 + k) * self.draws + z].slot(sl as i64, q, *cut, set, z, pl, if k == 1 { &mut r[set] } else { &mut no }); } } }
+        for set in 0..2 { for (k, cut) in KNOWN.iter().enumerate() { for z in 0..self.draws { no.clear(); self.l[(set * 3 + k) * self.draws + z].slot(sl as i64, q, *cut, set, z, pl, self.one, if k == 1 { &mut r[set] } else { &mut no }); } } }
         r
     }
     /// a hole in the stream: what is open is not known any more; the money made stays

@@ -26,11 +26,11 @@
 //!         transaction compiled WITH the table (the allowlist account by index): the program's answer and its compute units for N
 //!         floors / a group A, with the table in the message. Simulated by default; --send (a wallet keypair) for a local rehearsal
 //! dip115, MARKHOR 2's pools (the engine's key "mk2p_table"; the list and the check: src/markhor_alt.rs):
-//!   buyalt_ops pools-list   --wallet PUBKEY [--allowlist PDA] [--payer PUBKEY]
+//!   buyalt_ops pools-list   --wallet PUBKEY --allowlist (PDA | none) [--payer PUBKEY]
 //!         NO NETWORK: the addresses, which of them could change, the table's size and rent, the transactions that would make it
-//!   buyalt_ops pools-create --cluster C --wallet PUBKEY [--allowlist PDA] (--payer PUBKEY | --payer-keypair KP) [--table T] [--cu-price MICRO] [--send]
+//!   buyalt_ops pools-create --cluster C --wallet PUBKEY --allowlist (PDA | none) (--payer PUBKEY | --payer-keypair KP) [--table T] [--cu-price MICRO] [--send]
 //!         without --send the first transaction is SIMULATED, nothing is sent. --send asks for the words of POOLS_WORD, typed on a terminal. --table T: a table left half made gets what it lacks
-//!   buyalt_ops pools-show   --cluster C --table T --wallet PUBKEY [--allowlist PDA]     the engine's own check on a finalized read
+//!   buyalt_ops pools-show   --cluster C --table T --wallet PUBKEY --allowlist (PDA | none)     the engine's own check on a finalized read
 //! --cluster: mainnet | devnet | testnet | localhost | an https URL.
 //! ADDED IS NOT USABLE. The runtime resolves a new address from the slot after its extension, and a SIMULATION passes from then on;
 //! but a BLOCK PRODUCER resolves the table against its ROOTED bank and silently DROPS a transaction whose table extension it has not
@@ -211,6 +211,8 @@ fn pools_print(list: &[ba::Entry], payer: Pk, cu_price: u64, recent: u64) -> Res
     for (i, (what, ixs)) in txs.iter().enumerate() { let m = build::compile_v0(payer, ixs, [0; 32], &[], &[]).map_err(|e| anyhow::anyhow!(e))?; let cu = u32::from_le_bytes(ixs[0].data[1..5].try_into().unwrap()) as u64; let f = 5_000 + (cu * cu_price).div_ceil(1_000_000); fees += f; println!("transaction {}: {what}, {} bytes, {f} lamports of fees at most", i + 1, build::tx_bytes(&m)); } println!("fees of all {}: {fees} lamports at most", txs.len()); Ok((table, txs))
 }
 
+/// the pools' table holds the guard's list of wallets, or not: said by the operator, never guessed (the engine takes the table only when both say the same): `--allowlist PDA` or `--allowlist none`
+fn pools_al(a: &Args) -> Result<Option<Pk>> { match a.get("--allowlist").as_deref() { None => bail!("--allowlist: the guard's list of wallets as the engine is started with it, or the word none (the wallet is compiled into the guard)"), Some("none") => Ok(None), Some(s) => Ok(Some(pk(s)?)) } }
 fn main() {
     if let Err(e) = run() { eprintln!("buyalt_ops: {e:#}"); std::process::exit(1); }
 }
@@ -422,11 +424,11 @@ fn run() -> Result<()> {
         }
         "pools-list" => {
             for f in ["--cluster", "--send", "--payer-keypair"] { if a.has(f) { bail!("pools-list asks no network and sends nothing: {f} has no place here"); } }
-            let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let payer = a.get("--payer").map(|s| pk(&s)).transpose()?.unwrap_or(wallet);
+            let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, pools_al(&a)?); let payer = a.get("--payer").map(|s| pk(&s)).transpose()?.unwrap_or(wallet);
             let price: u64 = a.get("--cu-price").map_or(Ok(10_000), |s| s.parse()).context("--cu-price")?; pools_print(&list, payer, price, 1)?; println!("DRY PRINT: nothing was asked, nothing was sent. The table's address depends on the slot it is made in.");
         }
         "pools-create" => {
-            let cx = Cx::new(&a)?; let wallet = pk(&a.need("--wallet")?)?; let (payer, key) = payer_of(&a)?; let mut list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let price: u64 = a.get("--cu-price").map_or(Ok(10_000), |s| s.parse()).context("--cu-price")?;
+            let cx = Cx::new(&a)?; let wallet = pk(&a.need("--wallet")?)?; let (payer, key) = payer_of(&a)?; let mut list = arbx::markhor_alt::list(&wallet, pools_al(&a)?); let price: u64 = a.get("--cu-price").map_or(Ok(10_000), |s| s.parse()).context("--cu-price")?;
             let (table, txs) = match a.get("--table") {
                 None => { let recent = cx.recent_slot()?; pools_print(&list, payer, price, recent)? }
                 Some(t) => { let table = pk(&t)?; let Some((Ok(t), _)) = cx.table(&table)? else { bail!("{t} is not a lookup table on {}", cx.name()) }; if t.authority != Some(payer) { bail!("only its owner can add to it"); } if let Some(k) = t.addrs.iter().find(|k| !list.iter().any(|e| e.key == **k)) { bail!("it holds {}, which is not on our list: the engine would never take it", b58(k)); }
@@ -439,7 +441,7 @@ fn run() -> Result<()> {
             println!("made. The engine takes it once it is {} slots behind the finalized slot (about half a minute): pools-show, then \"mk2p_table\": \"{}\"", ba::ROOT_MARGIN, b58(&table));
         }
         "pools-show" => {
-            let cx = Cx::new(&a)?; let table = pk(&a.need("--table")?)?; let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, a.get("--allowlist").map(|s| pk(&s)).transpose()?); let (t, slot) = cx.table_engine(&table, false)?;
+            let cx = Cx::new(&a)?; let table = pk(&a.need("--table")?)?; let wallet = pk(&a.need("--wallet")?)?; let list = arbx::markhor_alt::list(&wallet, pools_al(&a)?); let (t, slot) = cx.table_engine(&table, false)?;
             match arbx::markhor_alt::check(&t, &list, slot) { Ok(_) => println!("USABLE by the engine for wallet {}: exactly the {} addresses, finalized read at slot {slot}, {}", b58(&wallet), list.len(), t.authority.map_or("frozen for ever".into(), |k| format!("owner {}", b58(&k)))), Err(arbx::markhor_alt::No::Young(e)) => bail!("NOT YET: {e} (now {slot})"), Err(arbx::markhor_alt::No::Bad(e)) => bail!("NOT USABLE: {e}") }
         }
         x => bail!("unknown command {x} (pools-list | pools-create | pools-show | list | create | extend | freeze | show | probe | guard-probe)"),

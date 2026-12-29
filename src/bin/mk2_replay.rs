@@ -1,6 +1,7 @@
 // dip115 MARKHOR 2 (mk2): the offline tool: the engine's own core (src/markhor.rs) over one tape of the study. Reads files, sends nothing, no RPC.
 //   run RUNS.txt --run RUN --in PREFIX --model M.mk2m --leads LEADS.bin --ntx NTX.bin --la LA.bin --refuse REF.bin [--tries A_DIR | GT.npy] [--live] [--each-row] [--cut SLOT] [--rows OUT.bin] [--picks OUT.csv] [--draws 20] [--time]
 //      PREFIX.sl1s / .sl2s: the wallets' records at the tape's start. LEADS, NTX: u32 slot, u32 kind of leader / number of txs. LA: u64 coin, u64 launcher. REF: u64 coins the launch gate refuses.
+//      --one: nothing is tried while anything is held (the engine's one-position rule; two coins still fit in one slot).
 //      --live: the live rules (a coin must be seen born; it is dropped at its first trade off the curve, not as a whole). --each-row: a wallet its tries table holds twice counts twice, as in the study.
 //      --cut SLOT: the tape ends with that slot (its trades, tries and launches behind it are taken out before anything is read from them).
 //      --rows: 432 bytes for every holder the gate let through (tools/mk2_par.py reads them). --picks: every pick with its price over the 240 landing patterns.
@@ -42,7 +43,7 @@ fn main() -> anyhow::Result<()> {
     if !live { for l in &t.launches { born(&mut c, l); } }
     let mut rows = arg(a, "--rows").map(|p| std::fs::File::create(p).map(std::io::BufWriter::new)).transpose()?; let mut csv = arg(a, "--picks").map(|p| std::fs::File::create(p).map(std::io::BufWriter::new)).transpose()?;
     if let Some(f) = csv.as_mut() { writeln!(f, "slot,m8,g8,la,lead,lim,size,e,u,p,f1,f,plain,cautious,f_left,plain_left,cautious_left,lost,drawn")?; }
-    let mut d = Desk::new(arg(a, "--draws").map_or(Ok(20), |x| x.parse())?); let (mut z, mut gi, mut li) = (0, g.partition_point(|x| x.0 < t.s0), 0); let mut named: Vec<Named> = Vec::new(); let mut out = Vec::new(); let (mut us, mut uf, mut up): (Vec<f32>, Vec<f32>, Vec<f32>) = Default::default(); let t0 = Instant::now();
+    let mut d = Desk::new(arg(a, "--draws").map_or(Ok(20), |x| x.parse())?); d.b.one = has("--one"); let (mut z, mut gi, mut li) = (0, g.partition_point(|x| x.0 < t.s0), 0); let mut named: Vec<Named> = Vec::new(); let mut out = Vec::new(); let (mut us, mut uf, mut up): (Vec<f32>, Vec<f32>, Vec<f32>) = Default::default(); let t0 = Instant::now();
     for s in t.s0..=t.s1 {
         let t1 = Instant::now();
         if live { while li < lau.len() && lau[li].2 <= s { let l = lau[li]; li += 1; born(&mut c, &l); } }
