@@ -297,6 +297,23 @@ fn dip114_live_sale_fill_exit_and_caps() {
     done("fill"); done("fill2");
 }
 
+/// RA or BOTH want the coin we hold: sold at once ("sl2_yield" "ra") or not ("own"); the curve's end sells; a window that came behind ours owns the tokens a read finds
+#[test]
+fn dip114_live_the_other_ways_out() {
+    let _acct = acct_lock();
+    let mut c = live("both", ""); let mut z = c.token(90, 1000, &[]); let mut t = coin(&mut c, 12, 1080, &[]); let (w, pid) = fill(&mut c, &mut z, &mut t, 1084); let l = c.launches.clone(); let lo = move |m: &Pk| l.get(m).cloned();
+    for (live, x) in [(false, None), (true, Some("sl3-yield"))] { assert_eq!(c.p.x90_gate(SR1, &t.mint, 1084, t.v, live, &lo, &|_| false).unwrap_err().0, "blocked_position"); c.clock(&mut z, 1084, 1084); assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), x); } close(&mut c, &t.mint, w, pid, 1086, 0);
+    for (tag, y) in [("ya", true), ("yo", false)] {
+        let mut c = live(tag, if y { "" } else { r#""sl2_yield": "own""# }); let mut z = c.token(90, 1000, &[]); let mut t = c.token(1, 1000, &[(G, 8.0)]); let e = t.buy_tok(H, pct(7.0)); tb(&mut c, 1000, 50, e, HA, pct(7.0));
+        let mut y3 = pick(&t, 1004); y3.p.real = Some((HA, pct(7.0))); give(&mut c, &mut z, 1003, vec![y3]); let w = c.p.armed[&t.mint]; let sig = c.attempt(w, t.mint, 1003); let e = t.sell_tok(H, pct(7.0)); tb(&mut c, 1004, 5, e, HA, 0); c.fill(&mut t, sig, 1004, 9, 480_000_000);
+        for s in 1005..=1006 { let e = t.buy([0x2E; 32], 1_000_000); c.tx(s, 5, vec![e], vec![]); } assert!(c.p.pos[&t.mint].exit.is_none()); let e = t.buy([0x2E; 32], 1_000_000); c.tx(1007, 5, vec![e], vec![]); assert_eq!((c.p.pos[&t.mint].exit.map(|x| x.0), c.p.sl3.lv.n.yields), (y.then_some("sl3-yield"), y as u64)); done(tag);
+    }
+    let mut c = live("end", ""); let mut z = c.token(90, 1000, &[]); let mut t = coin(&mut c, 2, 1010, &[]); fill(&mut c, &mut z, &mut t, 1014); let e = t.buy(X, 90 * S); c.tx(1015, 3, vec![e], vec![]); assert_eq!(c.p.pos[&t.mint].exit.map(|x| x.0), Some("sl3-curve-end"));
+    let mut c = live("own", ""); let mut z = c.token(90, 1000, &[]); let t = coin(&mut c, 1, 1000, &[]); let w = arm(&mut c, &mut z, &t, 1004); assert_eq!(c.p.sl3_lv_whose(&t.mint), 0, "no try went out"); c.p.x90.arms[SL3].live.get_mut(&w).unwrap().sent = 1; assert_eq!(c.p.sl3_lv_whose(&t.mint), w);
+    c.p.wins.get_mut(&w).unwrap().id += 1; assert_eq!(c.p.sl3_lv_whose(&t.mint), 0); c.p.wins.get_mut(&w).unwrap().id -= 1; c.p.disarm(w, "superseded"); assert_eq!(c.p.sl3_lv_whose(&t.mint), 0);
+    for t in ["both", "end", "own"] { done(t); }
+}
+
 /// THE LOSS CAP, THE BUYS A DAY, a caps file that cannot be written, dead notes, SELLER2 off: back to log, said once, never up again by itself
 #[test]
 fn dip114_live_every_stop_goes_back_to_log() {
