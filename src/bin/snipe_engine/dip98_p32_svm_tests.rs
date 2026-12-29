@@ -526,3 +526,6 @@ fn dip98_p32_pays_whom_the_chain_pays() {
     drop(l);
     ACCT.realized.store(real0, Ordering::SeqCst);
 }
+/// dip115 MARKHOR 2's pool buy with the seller check in it
+#[path = "dip115_mk2p_svm.rs"]
+mod dip115_mk2p_svm;

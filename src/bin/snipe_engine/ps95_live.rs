@@ -662,7 +662,7 @@ pub fn live_thread(mut l: Lv, rx: crossbeam_channel::Receiver<LIn>, slot: Arc<Sh
 
 #[cfg(test)]
 #[path = "dip95_live_tests.rs"]
-mod dip95_live_tests;
+pub mod dip95_live_tests;
 #[cfg(test)]
 #[path = "dip98_p32_svm_tests.rs"]
 mod dip98_p32_svm_tests;

@@ -1,7 +1,7 @@
 // =====================================================================================================================
 // dip115 MARKHOR 2 ("mk2_mode"), THE NOTES OF ITS CURVE PART: off (absent: nothing of this runs, the engine is dip114's, byte for byte) | log. The rule, its models, prices and books are src/markhor.rs (the
 // study TENADAY, frozen 29 Dec). NOTHING HERE CAN SEND: this file holds no lane, no lock, no offer and no list that anything of the sending parts could read; `dip115_nothing_can_be_sent` reads its text.
-// "live" is refused aloud, for the curve ("mk2_mode") and for the pools ("mk2_pools"); the pools are not built yet: "log" is refused there too.
+// "live" is refused aloud. The pools part has keys of its own ("mk2_pools", "mk2p_*"), files and threads of its own: ps121_mk2p.rs.
 //
 // AN ARM OF ITS OWN  No score, pick or filter of SELLER, SELLER2, SELLER 3 or SWEEP comes in here and none of MARKHOR goes to them: its own thread ("mk2-core", below the main loop's priority), its own copy
 //   of the feed (the executed txs over its own queue, the others' tries over a second channel of the same tap), its own coins, records, files, keys and counts, whatever the modes of the others are. The
@@ -10,7 +10,7 @@
 //   told by then; the launchers, the launch gate's word and the leaders' kinds are known earlier. A slot judged when slot s has begun is "late": noted, never counted as money.
 // FAIL CLOSED  No file, a wrong sha256, other inputs, a model or records that are too old, trades or tries lost at a full queue, a hole in the feed, no try of anybody for a while, a coin not seen born, a
 //   holder whose trades are not all known: no pick; said once. Behind a hole the picks count again 300 slots later.
-// KEYS  mk2_mode off | log · mk2_pools off · mk2_model + _sha256 (MK2M, taught every morning) · mk2_model_age_h 36 · mk2_state + _sha256 (SL2S: the triers' records) · mk2_state_y + _sha256 (SL1S: the traders') ·
+// KEYS  mk2_mode off | log · mk2_model + _sha256 (MK2M, taught every morning) · mk2_model_age_h 36 · mk2_state + _sha256 (SL2S: the triers' records) · mk2_state_y + _sha256 (SL1S: the traders') ·
 //   mk2_state_age_h 24 · mk2_state_from newest | files · mk2_save (a path prefix: its own records every mk2_save_min 30 minutes and at the end) · mk2_grace_ms 10 · mk2_grace2_ms 25 · mk2_ours [our wallets]
 // RECORDS (every number of money is MODELLED and says so)  mk2_file (a file loaded, refused, written; a hole; the arm's end) · mk2_pick (part, slot, coin, holder, value, size, limit, chance; written when it is
 //   made) · mk2_buy (a pick whose check opened, 26 slots later: what a buy made, normal and cautious, when all tries leave and with the tries that really leave, and in how many of the 20 landing draws it was
@@ -47,7 +47,6 @@ const SAVE_STEP: usize = 12_000;
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
 pub const K_MODE: &str = "mk2_mode";
-pub const K_POOLS: &str = "mk2_pools";
 pub const KEYS: [&str; 14] = ["mk2_model", "mk2_model_sha256", "mk2_model_age_h", "mk2_state", "mk2_state_sha256", "mk2_state_y", "mk2_state_y_sha256", "mk2_state_age_h", "mk2_state_from", "mk2_save", "mk2_save_min", "mk2_grace_ms", "mk2_grace2_ms", "mk2_ours"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeysM { pub model: Fl, pub model_age_h: f64, pub state: Fl, pub state_y: Fl, pub state_age_h: f64, /// its own save may be the start file if it is newer
@@ -81,31 +80,31 @@ pub fn ctl_parse(b: &[u8], cur: &KeysM) -> Result<CtlM, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?; let o = v.as_object().ok_or("not an object")?; let mut errs = Vec::new(); let word = |k: &str| o.get(k).filter(|x| !x.is_null()).map(|x| x.as_str().unwrap_or("?").to_string());
     let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true),
         Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": \"live\": MARKHOR 2 has no sending part in this build: off | log"))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
-    match word(K_POOLS).as_deref() { None | Some("off") => {} Some("log") => errs.push((K_POOLS.into(), format!("\"{K_POOLS}\": \"log\": the pools part is not in this build (stage 2): off"))),
-        Some("live") => errs.push((K_POOLS.into(), format!("\"{K_POOLS}\": \"live\": MARKHOR 2 has no sending part in this build: off"))), Some(_) => errs.push((K_POOLS.into(), format!("\"{K_POOLS}\": {} (off)", o[K_POOLS]))) }
     let mut k = KeysM::default(); let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
     for key in KEYS {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v); } }
     }
-    for key in o.keys() { if key.starts_with("mk2") && key != K_MODE && key != K_POOLS && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown mk2 key"))); } }
-    Ok(CtlM { on, k, errs, any: o.keys().any(|k| k.starts_with("mk2")) })
+    for key in o.keys() { if is_ours(key) && key != K_MODE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown mk2 key"))); } }
+    Ok(CtlM { on, k, errs, any: o.keys().any(|k| is_ours(k)) })
 }
+/// a key of the curve part (the pools' are ps121_mk2p.rs's)
+fn is_ours(k: &str) -> bool { k.starts_with("mk2") && k != super::ps121_mk2p::K_POOLS && !k.starts_with(super::ps121_mk2p::PRE) }
 
 // ---------------------------------------------------------------------------------------------------------------- the files
 /// a file's sha256, read in pieces: the records are 150 MB, a second copy of them in memory is not wanted
-fn sha_file(p: &str) -> Result<String, String> {
+pub(super) fn sha_file(p: &str) -> Result<String, String> {
     use sha2::Digest; use std::io::Read;
     let mut f = std::fs::File::open(p).map_err(|e| format!("{p}: {e}"))?; let (mut h, mut b) = (sha2::Sha256::new(), vec![0u8; 1 << 20]);
     loop { let n = f.read(&mut b).map_err(|e| format!("{p}: {e}"))?; if n == 0 { break; } h.update(&b[..n]); }
     Ok(h.finalize().iter().map(|x| format!("{x:02x}")).collect())
 }
-fn checked(f: &Fl, key: &str) -> Result<String, String> {
+pub(super) fn checked(f: &Fl, key: &str) -> Result<String, String> {
     let p = f.path.clone().ok_or_else(|| format!("no \"{key}\""))?; let want = f.sha.as_ref().ok_or_else(|| format!("no \"{key}_sha256\""))?; let h = sha_file(&p)?;
     if h != *want { return Err(format!("{p}: sha256 {}.., the control file says {}..", &h[..12], &want[..12])); } Ok(p)
 }
 /// the last slot a records' file says in its head
-fn head_slot(p: &str) -> Option<u32> { super::ps111_sl2::head_slot(p) }
+pub(super) fn head_slot(p: &str) -> Option<u32> { super::ps111_sl2::head_slot(p) }
 struct Want { model: Option<Fl>, model_age_h: f64, state: Option<[Fl; 2]>, save: Option<String>, own: Vec<Pk>, at: u32, age_h: f64 }
 /// the counters with the wallets' records in them; `slot`, `n`: traders, triers
 pub struct Start { pub core: Core, pub two: Two, pub slot: [u32; 2], pub n: [usize; 2], pub mb: usize, pub from: [(&'static str, String); 2], pub not: Vec<String> }
@@ -148,7 +147,7 @@ impl Saver {
     fn put(&mut self, b: &[u8]) -> std::io::Result<()> { use sha2::Digest; use std::io::Write; self.h.update(b); self.f.write_all(b) }
     /// the next piece; true: all of them are written
     fn step(&mut self, w: &sl::Wallets, k: usize) -> std::io::Result<bool> {
-        let to = (self.at as usize + k).min(self.has.len() + 1); let mut b = Vec::with_capacity(k * 96);
+        let to = (self.at as usize + k).min(self.has.len() + 1); let mut b = Vec::with_capacity((to - self.at as usize) * 96);
         for g in self.at as usize..to { if self.has[g - 1] { b.extend(w.key(g as u32).to_le_bytes()); for v in w.get(g as u32).to_arr() { b.extend(v.to_le_bytes()); } } }
         self.x.update(&b); self.put(&b)?; self.at = to as u32; Ok(to == self.has.len() + 1)
     }
@@ -334,7 +333,7 @@ impl KerM {
     fn sum_json(&self) -> serde_json::Value {
         let f = |x: &Money| serde_json::json!({"known": x.known, "tried": r4(x.tried), "buys": r4(x.fills), "won": r4(x.won), "sol_bought": r4(x.sol), "fees": r9(x.fees), "normal": r9(x.plain), "cautious": r9(x.cautious), "without_5_best_coins": [r9(x.n5), r9(x.c5)], "cautious_of_the_draws": [r4(x.low), r4(x.high)]});
         let part = || { let mut j = serde_json::json!({}); for (s, n) in ["all_tries_leave", "tries_that_really_leave"].iter().enumerate() { j[*n] = serde_json::json!({"worst": f(&self.d.b.money(s)), "at": (0..KNOWN.len()).map(|k| f(&self.d.b.money_at(s, k))).collect::<Vec<_>>()}); } j }; let c = part();
-        serde_json::json!({"ev": "mk2_sum", "label": "MODELLED", "slot": self.closed, "sets": SETS, "curve": c, "pools": "not built (stage 2)", "both": c, "slots": self.d.b.slots, "offers": self.d.b.offers, "draws": DRAWS})
+        serde_json::json!({"ev": "mk2_sum", "label": "MODELLED", "slot": self.closed, "sets": SETS, "curve": c, "pools": "counted apart (mk2_pools)", "both": c, "slots": self.d.b.slots, "offers": self.d.b.offers, "draws": DRAWS})
     }
     pub fn json(&self) -> serde_json::Value {
         let pc = |r: &Ring| { let p = r.pct(); serde_json::json!([p.0, p.1]) }; let (n, o, c) = (&self.n, Ordering::Relaxed, &self.d.n);
@@ -396,7 +395,7 @@ impl PsLive {
         let cur = self.mk2.k.clone(); let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, &cur), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", &cur), Err(e) => Err(e.to_string()) }; self.mk2_apply(got, &path);
     }
     fn mk2_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip115").is_none() { r["dip115"] = true.into(); } r["t"] = now_ns().into(); self.rec(r); self.line(l); }
-    fn mk2_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.mk2.on { "log" } else { "off" }, K_POOLS: "off"}); for (k, v) in self.mk2.k.state() { j[k] = v; } j }
+    fn mk2_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.mk2.on { "log" } else { "off" }}); for (k, v) in self.mk2.k.state() { j[k] = v; } j }
     /// apply the parsed control keys (the tests call it directly)
     pub(super) fn mk2_apply(&mut self, got: Result<CtlM, String>, path: &str) {
         let c = match got { Ok(c) => c, Err(e) => { if self.mk2.used { self.mk2.ctl_errors += 1; self.mk2_out(false, serde_json::json!({"key": "the file", "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115: the control file is not taken ({e}): nothing changes")); } return } };

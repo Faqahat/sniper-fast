@@ -17,7 +17,7 @@ fn st0() -> PoolSt { PoolSt { base: 206_900_000_000_000, quote: 85_000_000_000, 
 fn id_of(p: Pk, m: Pk) -> PoolId { PoolId { pool: p, mint: m, coin_creator: [9; 32], base_prog: *arbx::pda::TOKEN_2022, fee_to: [0; 32] } }
 fn at(slot: u64, ms: u64) -> u64 { T0 + ((slot - S0) * SLOT + ms) * MS }
 
-pub(super) fn paths() -> Arc<send::Paths> {
+pub fn paths() -> Arc<send::Paths> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     let one = |s: &str| -> arbx::config::SendPath { toml::from_str(s).unwrap() };
     let v = vec![one("name = \"helius-ps\"\nkind = \"helius\"\nurl = \"http://127.0.0.1:1/fast?swqos_only=true\"\ntip_lamports = 100000\n"), one("name = \"staked-rpc\"\nkind = \"rpc\"\nurl = \"http://127.0.0.1:1/\"\n")];
@@ -25,7 +25,7 @@ pub(super) fn paths() -> Arc<send::Paths> {
 }
 pub(super) const LANES: &str = r#""pp1_lanes": [{"lane": "helius-ps", "cu_price": 25000}, {"lane": "staked-rpc", "cu_price": 25000}], "pp1_sell_lanes": [{"lane": "helius-ps", "cu_price": 25000}, {"lane": "staked-rpc", "cu_price": 25000}]"#;
 /// the process-wide things a send reads: the slot guard, a blockhash
-pub(super) fn globals() { let _ = SLOT_GUARD.set((GuardEnc { disc: 15, op: 4, acct: true }, 2)); *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5B; 32], Instant::now(), 1_000)); }
+pub fn globals() { let _ = SLOT_GUARD.set((GuardEnc { disc: 15, op: 4, acct: true }, 2)); *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5B; 32], Instant::now(), 1_000)); }
 
 struct L { l: Lv, rx: crossbeam_channel::Receiver<POut>, st: PoolSt, r: Vec<serde_json::Value>, now: u64, clock: u64, idx: u32 }
 impl L {
