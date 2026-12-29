@@ -383,7 +383,7 @@ impl KerP {
     fn status(&mut self, now: u64) {
         let mut j = self.json(); j["ev"] = "mk2_status".into(); let live = self.lv.as_ref().filter(|l| l.1.live.load(Ordering::SeqCst)).is_some(); j["mode"] = if live { "live" } else { "log" }.into(); if let Some(l) = &self.lv { j["live"] = l.1.stat.lock().unwrap_or_else(|e| e.into_inner()).clone(); } let l = |k: usize| self.d.b.money(k); let (a, b, z, n) = (l(0), l(1), l(pb::STUDY), &self.n);
         self.line(format!("MK2 status: MARKHOR 2 POOLS, {} | {} | slot {} | pools followed {} of {} opened, {} picks | MODELLED one name a try, 1.5 ◎: {:.1} buys {:+.3} / {:+.3} ◎ (normal / cautious), without the 5 best coins {:+.3} / {:+.3}; 0.5 ◎: {:+.3} / {:+.3}; the study's two names {:+.3} / {:+.3} | dropped {} + {} holes {} late {} | slot {:.0} / {:.0} us, {:.0} ms after its end",
-            if live { "LIVE" } else { "NOTES ONLY" }, if !self.ready() { format!("NOT READY: {}", self.errs.iter().map(|(k, e)| format!("{k}: {e}")).collect::<Vec<_>>().join("; ")) } else { self.m.as_ref().unwrap().0.name.clone() }, self.closed, self.ids.len(), n.creates, self.d.n.picks, a.fills, a.plain, a.cautious, a.n5, a.c5, b.plain, b.cautious, z.plain, z.cautious,
+            if live { "LIVE" } else { "THE NOTES" }, if !self.ready() { format!("NOT READY: {}", self.errs.iter().map(|(k, e)| format!("{k}: {e}")).collect::<Vec<_>>().join("; ")) } else { self.m.as_ref().unwrap().0.name.clone() }, self.closed, self.ids.len(), n.creates, self.d.n.picks, a.fills, a.plain, a.cautious, a.n5, a.c5, b.plain, b.cautious, z.plain, z.cautious,
             self.fsh.drop.load(Ordering::Relaxed), self.fsh.tap_drop.load(Ordering::Relaxed), n.holes.values().sum::<u64>(), n.closed_late, self.us_slot.pct().0, self.us_slot.pct().1, self.lag.pct().0)); self.rec(j, now);
     }
     pub fn finish(&mut self) -> serde_json::Value {
@@ -437,7 +437,7 @@ impl PsLive {
         let c = match got { Ok(c) => c, Err(e) => { if self.mk2p.used { self.mk2p.ctl_errors += 1; self.mk2p_out(false, serde_json::json!({"key": "the file", "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115 pools: the control file is not taken ({e}): nothing changes")); } return } };
         if c.any && (c.on == Some(true) || !c.errs.is_empty()) { self.mk2p.used = true; } if !self.mk2p.used { return; }
         for (k, e) in c.errs { self.mk2p.ctl_errors += 1; self.mk2p_out(false, serde_json::json!({"key": k, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115 pools: \"{k}\" REFUSED ({e}): the old value stays")); }
-        let was = self.mk2p_state(); let ch = self.mk2p.k != c.k; let feed = self.mk2p.k.feed != c.k.feed; self.mk2p.k = c.k; self.mk2p.on = c.on.unwrap_or(self.mk2p.on); self.mk2p.asked = c.live.unwrap_or(self.mk2p.asked);
+        let was = self.mk2p_state(); let ch = self.mk2p.k != c.k; let feed = self.mk2p.k.feed != c.k.feed; self.mk2p.k = c.k; self.mk2p.on = c.on.unwrap_or(self.mk2p.on); let asked = self.mk2p.asked; self.mk2p.asked = c.live.unwrap_or(asked); let sent = self.mk2p.lv.on;
         if !self.mk2p.on { self.mk2p.lv.stop_due = !self.mk2pl_idle(); if self.mk2p.lv.stop_due { self.line("  MARKHOR 2 POOLS OFF: a position or a try is still open: no buy from here, its stream stays until that is over".into()); } else { self.mk2p_threads_stop(); } } else if self.mk2p.tap.is_none() && !self.mk2p.dead { self.mk2p_threads_start(); } else if ch { self.mk2p.set_due = true; self.mk2p_set(); if feed && self.mk2p.tap.is_some() { self.mk2p_feed_stop(); self.mk2p_feed_start(); } }
         let now_s = self.mk2p_state(); if now_s != was { self.mk2p.ctl_changes += 1; let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
@@ -445,6 +445,11 @@ impl PsLive {
         self.mk2p_out(true, serde_json::json!({"dip115p": ch, "was": {"dip115p": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115 pools: {} ({path}) | {m}", txt.join(", ")));
         }
         if ch && self.mk2p.lv.on { self.mk2p.lv.set_due = true; } self.mk2pt_tick(); self.mk2pl_apply(path);
+        // "live" taken back by the control file is said too, whether it was live or refused (off: said above)
+        if asked && !self.mk2p.asked && self.mk2p.on {
+            let m = if sent { "no new buy from here; what it holds is still sold" } else { "it was not live (refused, waiting or put back before)" };
+            self.mk2p_out(true, serde_json::json!({"dip115p": {"mk2_pools": "log"}, "was": {"dip115p": {"mk2_pools": "live"}}, "sent": sent, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115 pools: mk2_pools \"live\" -> \"log\" ({path}) | MARKHOR 2 POOLS LOG: {m}"));
+        }
     }
     /// the core thread gets the buying part's queue
     pub(super) fn mk2p_to_core(&mut self) { if let (Some(t), Some(l)) = (self.mk2p.tap.as_ref(), self.mk2p.lv.tx.clone()) { let _ = t.try_send(PIn::Live(l, self.mk2p.lv.sh.clone())); } }

@@ -117,6 +117,10 @@ fn dip115_live_needs_and_the_wait() {
         key(&mut c, r#""mk2_mode": "on""#); assert!(c.p.mk2.lv.on); key(&mut c, r#""mk2_mode": "lve""#); assert!(c.p.mk2.lv.on); done(tag);
     }
     // its notes not ready, its 300 slots not over: it waits, said once each, and goes live by itself
+    // a "live" that never sent, taken back: said once; one that sent is said by what changed, once
+    { let mut c = ctx("back"); let n = |c: &Ctx| c.ev("presend_live_ledger_mode").into_iter().filter(|r| r["ok"] == true && r["dip115"]["mk2_mode"] == "log" && r["was"]["dip115"]["mk2_mode"] == "live").count();
+        key(&mut c, r#""mk2_mode": "log""#); key(&mut c, r#""mk2_mode": "live""#); assert!(!c.p.mk2.lv.on && n(&c) == 0); for _ in 0..2 { key(&mut c, r#""mk2_mode": "log""#); assert_eq!(n(&c), 1); } assert!(c.lines.iter().any(|l| l.contains("it was not live")));
+        go_live(&mut c, ""); for _ in 0..2 { key(&mut c, r#""mk2_mode": "log""#); assert_eq!(n(&c), 2); } done("back"); }
     let mut c = ctx("wait"); key(&mut c, r#""mk2_mode": "log""#); key(&mut c, r#""mk2_mode": "live""#); assert!(!c.p.mk2.lv.on && !c.p.mk2.lv.held && err(&c).contains("its notes are not ready"), "{}", err(&c)); let n = c.recs.len(); for _ in 0..3 { again(&mut c); }
     ready(&mut c); c.p.mk2.sh.closed.store(400, Ordering::Release); again(&mut c); assert_eq!((c.p.mk2.lv.on, c.recs.len(), c.p.mk2.lv.said.clone().unwrap().contains("100 slots left")), (false, n, true), "said once");
     c.p.mk2.sh.closed.store(500, Ordering::Release); again(&mut c); let r = c.ev("presend_live_ledger_mode").pop().unwrap(); assert!(c.p.mk2.lv.on && r["ok"] == true && r["dip115"]["mk2_mode"] == "live" && r["was"]["dip115"]["mk2_mode"] == "log", "{r}");

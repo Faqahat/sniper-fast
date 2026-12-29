@@ -654,6 +654,12 @@ impl PsLive {
                 Err(e) => return Some(format!("its caps file: {e}")),
             }
         }
+        // a buy that cannot fit under its limits is refused here, not by its thread a moment after "live" was said
+        if !self.mk2p.lv.on {
+            let sol = |x: u64| x as f64 / 1e9; let size = ((arbx::markhor_poolbook::SIZE * 1e9) as u64).min(k.size_cap.unwrap_or(0)).min(self.cfg.size_cap); let (o, l) = (k.out_cap.unwrap_or(0), k.loss_cap.unwrap_or(0));
+            if size > o { return Some(format!("a buy of {} SOL does not fit under mk2p_out_cap {}", sol(size), sol(o))); } if size > l { return Some(format!("a buy of {} SOL does not fit under mk2p_loss_cap {}", sol(size), sol(l))); }
+            if let Some((w, t)) = self.mk2p.lv.caps.as_ref().and_then(|c| c.over(&k.caps(), size)) { return Some(format!("a limit is reached: {} ({t})", w.replacen("sl1_", "mk2p_", 1))); }
+        }
         None
     }
     fn mk2pl_other(&self) -> Option<&'static str> { if self.pp1.mode == super::ps55_mh1::M3::Live { Some("the pool arm pp1 is live") } else if self.gd67.mode == super::ps52_predl7::Mode::Live || !self.gd67.pos.is_empty() { Some("the GD arm is live or holds a position") } else { None } }
