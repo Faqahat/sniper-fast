@@ -96,7 +96,7 @@ fn acct_lock() -> std::sync::MutexGuard<'static, ()> { ACCT_TESTS.lock().unwrap_
 
 #[test]
 fn dip111_the_fifth_arm() {
-    assert_eq!((SL2, KINDS.len(), KINDS[SL2], NAMES[SL2], TAGS[SL2]), (4, 7, "sl2", "SELLER2", " [sl2]"));
+    assert_eq!((SL2, KINDS.len(), KINDS[SL2], NAMES[SL2], TAGS[SL2]), (4, 8, "sl2", "SELLER2", " [sl2]"));
     let x = x90::X90::default();
     assert_eq!((&x.arms[SL2].k, x.arms[SL2].mode, x.any), (&x.arms[SL1].k, M3::Off, false));
     let a = p94::arms(); assert_eq!((a.len(), a[6].name, a[6].pass, p94::arm_name(6)), (8, "sl2", false, "sl2"));

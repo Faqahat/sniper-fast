@@ -54,7 +54,7 @@ fn dip115_mk2_keys() {
         let c = ctl_parse(format!(r#"{{"mk2_mode": "log", "{k}": {v}}}"#).as_bytes(), &was).unwrap(); assert_eq!((c.errs.len(), c.errs[0].0.as_str(), c.on), (1, k, Some(true)), "{k} {v}"); assert_eq!(c.k.state().into_iter().find(|x| x.0 == k), was.state().into_iter().find(|x| x.0 == k), "{k}");
     }
     // LIVE: refused aloud; another word; a misspelled key
-    for (j, k, w) in [(r#"{"mk2_mode": "live"}"#, K_MODE, "no sending part"), (r#"{"mk2_mode": 1}"#, K_MODE, "off | log"), (r#"{"mk2_size": 1}"#, "mk2_size", "unknown")] { let c = parse(j); assert!(c.errs.len() == 1 && c.errs[0].0 == k && c.errs[0].1.contains(w), "{j} {:?}", c.errs); assert_eq!(c.on, match j { j if j.contains(r#"mode": "log"#) => Some(true), j if j.contains("mk2_mode") => None, _ => Some(false) }, "{j}"); }
+    for (j, k, w) in [(r#"{"mk2_mode": "live"}"#, K_MODE, "was not started with"), (r#"{"mk2_mode": 1}"#, K_MODE, "off | log"), (r#"{"mk2_size": 1}"#, "mk2_size", "unknown")] { let c = parse(j); assert!(c.errs.len() == 1 && c.errs[0].0 == k && c.errs[0].1.contains(w), "{j} {:?}", c.errs); assert_eq!(c.on, match j { j if j.contains(r#"mode": "log"#) => Some(true), j if j.contains("mk2_mode") => None, _ => Some(false) }, "{j}"); }
     assert!(ctl_parse(br#"{"mk2_mode": "#, &was).is_err() && ctl_parse(b"[]", &was).is_err());
 }
 
@@ -64,7 +64,7 @@ fn dip115_mk2_the_engine_and_live() {
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let (mut p, rx) = engine(&[]); let a = |p: &mut PsLive, j: &str| { let k = p.mk2.k.clone(); p.mk2_apply(ctl_parse(j.as_bytes(), &k), "t"); };
     a(&mut p, r#"{"sl2": "off"}"#); assert!(recs(&rx).is_empty() && p.mk2_fs().is_none() && p.mk2_finish().is_none() && !p.mk2.used);
-    a(&mut p, r#"{"mk2_mode": "live"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "mk2_mode" && r[0]["err"].as_str().unwrap().contains("no sending part") && p.mk2.tap.is_none() && !p.mk2.on, "{r:?}");
+    a(&mut p, r#"{"mk2_mode": "live"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && r[0]["key"] == "mk2_mode" && r[0]["err"].as_str().unwrap().contains("was not started with") && p.mk2.tap.is_none() && !p.mk2.on, "{r:?}");
     a(&mut p, r#"{"mk2_mode": "log"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == true && r[0]["dip115"] == serde_json::json!({"mk2_mode": "log"}) && r[0]["was"]["dip115"]["mk2_mode"] == "off" && p.mk2.tap.is_some(), "{r:?}");
     a(&mut p, r#"{"mk2_mode": "live"}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["ok"] == false && p.mk2.on, "log stays log");
     a(&mut p, r#"{"mk2_mode": "log", "mk2_grace_ms": 12}"#); let r = recs(&rx); assert!(r.len() == 1 && r[0]["dip115"] == serde_json::json!({"mk2_grace_ms": 12})); let (mut k, q) = p.mk2.parked.take().unwrap(); for m in q.try_iter() { if let MIn::Set(x) = m { k.set(*x); } } assert_eq!(k.k, p.mk2.k);
@@ -150,20 +150,26 @@ fn dip115_mk2_fails_closed() {
 }
 
 fn code(t: &str) -> String { t.lines().map(|l| match l.find("//") { Some(i) if !l[..i].ends_with(':') => &l[..i], _ => l }).collect::<Vec<_>>().join("\n") }
-/// NOTHING CAN BE SENT FOR MARKHOR: its two files name nothing the sending parts are made of; no list of picks leaves its thread but as records; the rest of the engine touches this arm at its few hooks alone, and none of them reads a pick
+/// THE ONE WAY OUT: its notes' two files name nothing the sending parts are made of; a list of picks leaves its thread in one place, asked for by one flag, and one file of the engine takes it and sets the flag; the rest of the engine touches this arm
+/// at its few hooks alone
 #[test]
-fn dip115_nothing_can_be_sent() {
+fn dip115_the_one_way_out() {
     for (n, t) in [("ps120_mk2.rs", include_str!("ps120_mk2.rs")), ("markhor.rs", include_str!("../../markhor.rs"))] {
-        let c = code(t); for bad in ["Sh2", "Lv2", "ps102", "ps106", "ps112", "ps114", "ps116", "ps119", "ps62", "crate::send", "arbx::send", "Paths", "ALL_PATHS", "SigningKey", "Keypair", "sign(", "BLOCKHASH", "TcpStream", "UdpSocket", "reqwest", "hyper", "tokio", "http", "send_tx", "sendTransaction", "Attempt", "atx", "n_picks", ".wins", "Command::new", ".yes", "unsafe", ".sl1.", ".sl2.", ".sl3.", ".sw1."] { assert!(!c.contains(bad), "{n} names {bad}"); }
+        let c = code(t); let c = if n == "ps120_mk2.rs" { c.replace("super::ps124_mk2live::", "") } else { c }; for bad in ["Sh2", "Lv2", "ps102", "ps106", "ps112", "ps114", "ps116", "ps119", "ps62", "crate::send", "arbx::send", "Paths", "ALL_PATHS", "SigningKey", "Keypair", "sign(", "BLOCKHASH", "TcpStream", "UdpSocket", "reqwest", "hyper", "tokio", "http", "send_tx", "sendTransaction", "Attempt", "atx", "n_picks", ".wins", "Command::new", ".yes", "unsafe", ".sl1.", ".sl2.", ".sl3.", ".sw1.", "want.store"] { assert!(!c.contains(bad), "{n} names {bad}"); }
     }
-    // what its thread and the main loop share holds no pick: counters, flags and the coins whose launch is asked for
-    let c = code(include_str!("ps120_mk2.rs")); let i = c.find("pub struct ShM").unwrap(); let sh = &c[i..i + c[i..].find("\n#[derive").unwrap()]; assert!(!sh.contains("Pick") && !sh.contains("Mutex") && !sh.contains("Vec") && sh.contains("launch: super::ps115_launch::Ask"), "{sh}");
-    assert_eq!(c.matches("Sender<").count(), c.matches("Sender<Out>").count() + c.matches("Sender<MIn>").count() + c.matches("Sender<serde_json::Value>").count());
+    // what its thread and the main loop share: counters, flags, the coins whose launch is asked for, and the one list
+    let c = code(include_str!("ps120_mk2.rs")); let i = c.find("pub struct ShM").unwrap(); let sh = &c[i..i + c[i..].find("}\n").unwrap()]; assert_eq!((sh.matches("Mutex").count(), sh.matches("offers: Mutex<Vec<(u32, Vec<YesM>, u64)>>").count(), sh.matches("want: AtomicBool").count()), (1, 1, 1), "{sh}"); assert!(sh.contains("launch: super::ps115_launch::Ask") && !sh.contains("Pick"), "{sh}");
+    assert_eq!((c.matches("offers.lock()").count(), c.matches("n_offers.store").count(), c.matches(".give(").count(), c.matches("fn give(").count()), (1, 1, 1, 1)); assert_eq!(c.matches("Sender<").count(), c.matches("Sender<Out>").count() + c.matches("Sender<MIn>").count() + c.matches("Sender<serde_json::Value>").count());
     // who names this arm at all, and how
-    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let mut who = Vec::new();
-    for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps120_mk2.rs" || n.starts_with("ps121") || n.starts_with("ps122") || n.starts_with("ps123") || n.contains("_svm") { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); for (i, _) in c.match_indices("mk2").filter(|x| !c[x.0..].starts_with("mk2p")) { let l = c[..i].rfind('\n').map_or(0, |x| x + 1); let l = &c[l..i + c[i..].find('\n').unwrap_or(c.len() - i)]; who.push((n.clone(), l.trim().to_string())); } assert!(!c.replace("dip115_markhor2", "").contains("markhor"), "{n}"); }
-    let ok = ["mk2_start()", "mk2_tick()", "mk2_exec(a.slot, x)", "mk2_finish()", "mk2_fs()", "self.mk2.tap.is_some()", "self.mk2.sh.launch", "pub mod ps120_mk2;", "mk2: ps120_mk2::Mk2,", "mk2: Default::default()", "p.mk2.tap"]; for (n, l) in &who { assert!(ok.iter().any(|x| l.contains(x)), "{n}: {l}"); } let mut f: Vec<_> = who.iter().map(|x| x.0.as_str()).collect(); f.dedup(); f.sort(); f.dedup(); assert_eq!(f, ["ps100_replay.rs", "ps115_launch.rs", "psctl47.rs", "pslive.rs"]);
+    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let (mut who, mut take, mut want) = (Vec::new(), Vec::new(), Vec::new());
+    for e in std::fs::read_dir(&d).unwrap().flatten() {
+        let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps120_mk2.rs" || n.starts_with("ps121") || n.starts_with("ps122") || n.starts_with("ps123") || n.contains("_svm") { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap());
+        if c.contains("offers.lock()") { take.push(n.clone()); } if c.contains("mk2.sh") && c.contains("want.store(") || c.contains("mk2.sh.want") { want.push(n.clone()); } if n == "ps124_mk2live.rs" { continue; } if c.contains("ShM") || c.contains("YesM") { panic!("{n} names the list"); } if c.replace("mk2p", "").contains("mk2") { who.push(n); }
+    }
+    assert_eq!((take, want), (vec!["ps124_mk2live.rs".to_string()], vec!["ps124_mk2live.rs".to_string()])); who.sort(); assert_eq!(who, WHO);
 }
+/// the files that have a hook of the curve part: the queues, the clock and the end; the sender's own queue and count; who goes first; what a fill, a sale and a read of tokens belong to
+const WHO: [&str; 9] = ["ps100_replay.rs", "ps101_sim.rs", "ps101_sl1live.rs", "ps115_launch.rs", "ps119_sl3live.rs", "ps43.rs", "ps90_x.rs", "psctl47.rs", "pslive.rs"];
 
 fn passes(ctl_json: &str) -> Vec<(u8, Vec<String>)> {
     [(116u8, 5u64), (117, 0)].into_iter().map(|(tag, fe)| {
@@ -212,4 +218,52 @@ fn dip115_mk2_its_thread() {
     let mut feed = |p: &mut PsLive, n: u64| { for _ in 0..n { slot += 1; p.sh.slot.store(slot, Ordering::Relaxed); p.sl1_exec(slot, &buy(1)); if p.mk2.tap.is_some() { p.mk2_exec(slot, &buy(1)); } p.sl1_tick(); p.mk2_tick(); std::thread::sleep(Duration::from_millis(5)); } slot }; let s = feed(&mut p, 40); wait("it died", || { p.mk2_tick(); p.mk2.dead }); let r = recs(&rx);
     assert_eq!((r.iter().filter(|r| r["ev"] == "mk2_file" && r["what"] == "arm died" && r["err"] == "asked for by a test").count(), r.iter().filter(|r| r["ev"] == "mk2_file" && r["what"] == "thread died").count()), (1, 1)); assert!(sh.dead.load(Ordering::Relaxed) && p.mk2.tap.is_none() && !p.sl1.dead); wait("SELLER goes on", || p.sl1.sh.closed.load(Ordering::Relaxed) + 4 > s);
     a(&mut p, r#"{"mk2_mode": "off"}"#); a(&mut p, &kw); assert!(p.mk2.tap.is_none(), "off for this run"); assert_eq!(p.mk2_finish().unwrap()["dead"], true); s1(&mut p, "off"); let _ = MS;
+}
+/// THE END OF SLOT t IS JUDGED BY SLOT t ALONE (the way of dip114's own test of it): the same trades and tries in three orders of arrival, the 156 inputs of every holder at each close by their bits, the picks with
+/// their values, sizes and limits, the settled notes: the same. With half of each slot told as the slot's before, nothing of it is
+#[test]
+fn dip115_mk2_a_slot_is_judged_without_the_next_one() {
+    use arbx::seller::{KC, T1};
+    let f = files("order", 999_000); let q = two::input_names2(); let t0n = q.iter().position(|n| *n == "t0n").unwrap(); f.put("t.mk2m", &mk2_file(&q, "T", 999_000, 0.5, 0.02, [0.05, 0.03], (t0n, 3))); let key = keys_of(&f, "t.mk2m", "");
+    let (a, z, ids) = (GO + 1, GO + 131, 14u8); let who = |i: u8| w(0x20 + i); let coins = [w(0x71), w(0x72), w(0x73)]; let mut x = 88_172_645_463_325_252u64; let mut rnd = move |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+    let mut v = [30e9f64; 3]; let mut bag = vec![[0f64; 3]; ids as usize]; let mut tape: Vec<(Vec<STx>, Vec<TryTx>)> = Vec::new();
+    for s in a..=z {
+        let (mut tx, mut tr, mut i) = (Vec::new(), Vec::new(), 0u32);
+        for q in 0..3 {
+            let born = a + 2 + 3 * q as u32; if s < born { continue; }
+            for n in 0..if s == born { 1 } else { rnd(4) } {
+                let u = rnd(ids as u64) as usize; let tok = |v: f64| KC / v; let old = v[q]; let big = bag[u][q]; let sell = n > 0 && big > 0.0 && (rnd(3) == 0 || old > 75e9) && old > 33e9;
+                if sell { let part = if rnd(2) == 0 { big } else { big / 2.0 }; v[q] = KC / (tok(old) + part); bag[u][q] = big - part; } else { v[q] = old + if s == born { 1e9 } else { 2e8 + rnd(30) as f64 * 1e8 }; bag[u][q] += tok(old) - tok(v[q]); }
+                i += 1 + rnd(90) as u32; let t = T1 { mint: coins[q], user: who(u as u8), sol: (v[q] - old).abs() as u64, tok: (tok(old) - tok(v[q])).abs() as u64, vsol: v[q] as u64, vtok: tok(v[q]) as u64, buy: !sell };
+                tx.push(STx { slot: s, idx: i, fee: 5_000, cr: if s == born { vec![(coins[q], who(u as u8), false)] } else { vec![] }, tr: vec![(t, Some((w(0x90 + u as u8 * 3 + q as u8), bag[u][q] as u64)))] });
+            }
+            for _ in 0..rnd(7) { tr.push(TryTx { slot: s as u64, idx: 1_000 + rnd(1_000_000), payer: sl::id8(&who(rnd(ids as u64) as u8)), keys: vec![sl::id8(&coins[q])] }); }
+        }
+        tape.push((tx, tr));
+    }
+    enum E { X(STx), Y(TryTx) }
+    let go = |order: u8, fault: bool| {
+        let mut c = warm(&key); let (mut ins, mut held, mut early) = (Vec::new(), Vec::<E>::new(), 0usize); let first = c.k.closed; assert_eq!(first, a - 2);
+        for (n, (tx, tr)) in tape.iter().enumerate() {
+            let s = a + n as u32; let mut all: Vec<E> = Vec::new(); let (mut p, mut q) = (tx.iter(), tr.iter()); loop { let (x, y) = (p.next(), q.next()); if x.is_none() && y.is_none() { break; } all.extend(x.map(|x| E::X(x.clone()))); all.extend(y.map(|y| E::Y(y.clone()))); }
+            if fault { for e in all.iter_mut().step_by(2) { match e { E::X(x) if x.cr.is_empty() => x.slot -= 1, E::Y(y) => y.slot -= 1, _ => {} } } }
+            c.k.try_(&TryTx { slot: s as u64, idx: 0, payer: 1, keys: vec![] }, at(s, 1)); let tell = |c: &mut K, v: Vec<E>, ms: u64| for (i, e) in v.into_iter().enumerate() { match e { E::X(x) => c.k.tx(&x, at(s, ms + i as u64 / 4)), E::Y(y) => c.k.try_(&y, at(s, ms + i as u64 / 4)) } }; let mut late = Vec::new();
+            match order {
+                0 => late = all,
+                1 => { early += all.len(); tell(&mut c, all, 2); }
+                _ => { let rest = all.split_off(all.len() / 2); let (mut old, mut new) = (std::mem::replace(&mut held, rest).into_iter(), all.into_iter()); let mut mix = Vec::new(); loop { let (x, y) = (new.next(), old.next()); if x.is_none() && y.is_none() { break; } early += x.is_some() as usize; mix.extend(x); mix.extend(y); } tell(&mut c, mix, 2); }
+            }
+            c.k.tick(at(s, 60), s as u64); assert_eq!(c.k.closed, s - 1, "slot {} is closed while slot {s} runs", s - 1);
+            { let st = c.k.s.as_ref().unwrap(); for (n, x) in c.k.named.iter().zip(st.core.keep_x.as_ref().unwrap()) { let mut row = [0f32; two::NF2]; st.two.row(&st.core, n, x, &mut row); ins.push((s - 1, n.mint[0], n.rank, n.holder, n.broken, row.map(f32::to_bits))); } }
+            c.k.sh.launch.answer(|_| None); tell(&mut c, late, 61);
+        }
+        c.pump(); let bare = |ev: &str| -> Vec<String> { c.of(ev).into_iter().map(|r| { let mut r = r.clone(); for k in ["t", "clock"] { r.as_object_mut().unwrap().remove(k); } r.to_string() }).collect() }; (ins, bare("mk2_pick"), bare("mk2_buy"), early)
+    };
+    let (clean, before, mixed) = (go(0, false), go(1, false), go(2, false)); eprintln!("TEST holders {} | picks {} | settled {} | of the next slot before a close: {} / {} / {}", clean.0.len(), clean.1.len(), clean.2.len(), clean.3, before.3, mixed.3);
+    assert!(clean.0.len() > 800 && clean.1.len() > 60 && !clean.2.is_empty() && clean.3 == 0 && before.3 > 600 && mixed.3 > 300);
+    for (n, o) in [("all of t + 1 first", &before), ("mixed", &mixed)] {
+        for (x, y) in clean.0.iter().zip(&o.0) { assert!(x == y, "{n}: slot {} coin {:x} rank {}: {:?}", x.0, x.1, x.2, (0..two::NF2).filter(|i| x.5[*i] != y.5[*i]).map(|i| (q[i], f32::from_bits(x.5[i]), f32::from_bits(y.5[i]))).collect::<Vec<_>>()); } assert_eq!(clean.0.len(), o.0.len());
+        assert_eq!(clean.1, o.1, "{n}: the picks"); assert_eq!(clean.2, o.2, "{n}: the settled ones");
+    }
+    let bad = go(1, true); assert!(clean.0 != bad.0 && clean.1 != bad.1 && clean.2 != bad.2, "the fault made on purpose is not seen");
 }

@@ -82,7 +82,7 @@ pub const CAP_DEF: u64 = 300_000_000;
 pub fn arms() -> Vec<ArmDef> {
     let mut v = vec![ArmDef { name: "t2", pass: true }, ArmDef { name: "ra", pass: true }];
     // (dip114: SELLER 3 has no cell of its own: SELLER2's; the names a plan file may hold stay the eight they were)
-    v.extend(x90::KINDS.iter().enumerate().filter(|(i, _)| *i != x90::SL3).map(|(i, k)| ArmDef { name: k, pass: i == x90::REC1 || i == x90::SR1 }));
+    v.extend(x90::KINDS.iter().enumerate().filter(|(i, _)| *i != x90::SL3 && *i != x90::MK2).map(|(i, k)| ArmDef { name: k, pass: i == x90::REC1 || i == x90::SR1 }));
     v
 }
 pub fn arm_name(a: u8) -> &'static str { match a { 0 => "t2", 1 => "ra", x => x90::KINDS.get(x as usize - 2).copied().unwrap_or("?") } }
@@ -300,9 +300,9 @@ impl Snd94 {
         // dip111 SELLER2: the plan's cell "sl2" for this kind of leader, else "sl1", else today's ("sl2_plan_cell": auto; "sl1": never its own; "off": today's)
         // dip112 SWEEP: likewise, its own cell "sw1" and key "sw1_plan_cell"
         // dip114 SELLER 3: SELLER2's cell, by SELLER2's key
-        if arm as usize == 2 + x90::SL3 { pa = self.pa[p].get(2 + x90::SL2).copied().unwrap_or(255); }
-        if arm as usize == 2 + x90::SL2 || arm as usize == 2 + x90::SW1 || arm as usize == 2 + x90::SL3 {
-            let key = if arm as usize == 2 + x90::SL2 { &sh.f47.sw2.cell } else if arm as usize == 2 + x90::SL3 { &sh.f47.sw3.cell } else { &sh.f47.sww.k.cell };
+        if arm as usize == 2 + x90::SL3 || arm as usize == 2 + x90::MK2 { pa = self.pa[p].get(2 + x90::SL2).copied().unwrap_or(255); }
+        if arm as usize == 2 + x90::SL2 || arm as usize == 2 + x90::SW1 || arm as usize == 2 + x90::SL3 || arm as usize == 2 + x90::MK2 {
+            let key = if arm as usize == 2 + x90::SL2 { &sh.f47.sw2.cell } else if arm as usize == 2 + x90::SL3 { &sh.f47.sw3.cell } else if arm as usize == 2 + x90::MK2 { &sh.f47.swm.cell } else { &sh.f47.sww.k.cell };
             let has = |i: u8| i != 255 && plan.arms[i as usize].1.cell(lt as usize).is_some();
             let one = self.pa[p].get(2 + x90::SL1).copied().unwrap_or(255);
             pa = match key.load(Ordering::Relaxed) { 2 => 255, 0 if has(pa) => pa, _ if has(one) => one, 0 => pa, _ => 255 };

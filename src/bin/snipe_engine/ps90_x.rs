@@ -51,13 +51,15 @@ pub const SL2: usize = 4;
 pub const SW1: usize = 5;
 /// dip114 SELLER 3 (ps119_sl3live.rs): as SELLER2's, behind SELLER. Never live beside SELLER2 or SWEEP. It may have windows on more than one coin
 pub const SL3: usize = 6;
-pub const N: usize = 7;
-pub const KINDS: [&str; N] = ["bn1", "sr1", "rec1", "sl1", "sl2", "sw1", "sl3"];
-pub const NAMES: [&str; N] = ["BOUNCER", "SEER", "RECON", "SELLER", "SELLER2", "SWEEP", "SELLER 3"];
-pub const TAGS: [&str; N] = [" [bn1]", " [sr1]", " [rec1]", " [sl1]", " [sl2]", " [sw1]", " [sl3]"];
+/// dip115 MARKHOR 2's curve part (ps124_mk2live.rs): as SELLER 3's, behind it. Never live beside SELLER2 or SWEEP. Its windows' numbers come from a counter of its own
+pub const MK2: usize = 7;
+pub const N: usize = 8;
+pub const KINDS: [&str; N] = ["bn1", "sr1", "rec1", "sl1", "sl2", "sw1", "sl3", "mk2"];
+pub const NAMES: [&str; N] = ["BOUNCER", "SEER", "RECON", "SELLER", "SELLER2", "SWEEP", "SELLER 3", "MARKHOR 2"];
+pub const TAGS: [&str; N] = [" [bn1]", " [sr1]", " [rec1]", " [sl1]", " [sl2]", " [sw1]", " [sl3]", " [mk2]"];
 /// the arms whose tries are SELLER's sender function's (each: behind every other arm)
 #[inline]
-pub fn sellers(a: usize) -> bool { matches!(a, SL1 | SL2 | SW1 | SL3) }
+pub fn sellers(a: usize) -> bool { matches!(a, SL1 | SL2 | SW1 | SL3 | MK2) }
 /// ended live windows kept (a late fill, the position's records)
 const KEEP_ENDED: usize = 4096;
 
@@ -185,7 +187,7 @@ pub struct X90 {
     /// dip103, set by `--sl1-replay-live` alone: BOTH's live windows run in its dry sender beside SELLER's (a dry engine refuses "sr1": "live")
     pub dry_live: bool,
 }
-impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }], any: false, dry_live: false } } }
+impl Default for X90 { fn default() -> X90 { X90 { arms: [XArm::new(10), XArm::new(3), { let mut a = XArm::new(3); a.k = XKeys::rec1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }, { let mut a = XArm::new(1); a.k = XKeys::sl1(); a }], any: false, dry_live: false } } }
 
 /// what keeps a window from arming: (the reason, the state keeps waiting = one of the deferral rules, a detail for the record)
 pub type NoArm = (&'static str, bool, Option<&'static str>);
@@ -228,14 +230,16 @@ impl PsLive {
         if breaker_paused(&self.sh) { return Err(("breaker", false, None)); }
         // dip102: SELLER's window never stands in another state arm's way: it gives the coin up (only where that arm goes live now)
         // dip111: SELLER2's neither, SELLER is one of the others to it; its own gate leaves SELLER's window alone
-        if live { if let Some(&id) = self.armed.get(mint) { match self.x90_arm_of(id) { Some(SL1) if !sellers(a) => self.disarm(id, "superseded"), Some(o @ (SL2 | SW1 | SL3)) if a != o && (a == SL1 || !sellers(a)) => self.disarm(id, if a == SL1 { "seller_first" } else { "superseded" }), _ => {} } } }
+        if live { if let Some(&id) = self.armed.get(mint) { match self.x90_arm_of(id) { Some(SL1) if !sellers(a) => self.disarm(id, "superseded"), Some(o @ (SL2 | SW1 | SL3)) if a != o && (a == SL1 || !sellers(a)) => self.disarm(id, if a == SL1 { "seller_first" } else { "superseded" }),
+            // dip115: MARKHOR 2's gives the coin up to every other arm
+            Some(MK2) if a != MK2 => self.disarm(id, match a { SL1 => "seller_first", SL3 => "seller3_first", _ => "superseded" }), _ => {} } } }
         // one window per token in the engine
         // (dip102: a gate that only logs passes over SELLER's: it would have given the coin up)
         if let Some(&id) = self.armed.get(mint) { if live || !self.x90_arm_of(id).is_some_and(sellers) { return Err(("overlap_armed", false, Some(self.x90_kind_name(id)))); } }
         // the RA deferral rules (never two fills on a token): the state keeps waiting
         if let Some(b) = self.rearm_block(mint) {
             // dip102: held by a SELLER position: SELLER gives the coin up (its key "sl1_yield")
-            if live && !sellers(a) { self.sl1_lv_wanted(mint); self.sl2_lv_wanted(mint); self.sw1_lv_wanted(mint); self.sl3_lv_wanted(mint); }
+            if live && !sellers(a) { self.sl1_lv_wanted(mint); self.sl2_lv_wanted(mint); self.sw1_lv_wanted(mint); self.sl3_lv_wanted(mint); self.mk2_lv_wanted(mint); }
             return Err((match b { "ata_open" => "blocked_ata_open", "inflight" => "blocked_inflight", _ => "blocked_position" }, true, Some(b)));
         }
         // dip109: "sl1_inflight": "free" lets the others in, never a second SELLER window behind the first one's tries
@@ -244,6 +248,8 @@ impl PsLive {
         // dip112: SWEEP's likewise
         // dip114: SELLER 3's likewise
         if (a == SL2 || a == SW1 || a == SL3) && self.sl2_last_out(mint).max(self.sw1_last_out(mint)).max(self.sl3_last_out(mint)) >= self.sh.cur_slot() { return Err(("blocked_inflight", true, Some("inflight"))); }
+        // dip115: MARKHOR 2's waits for its own last tries and for those of all of them; nobody waits for its
+        if a == MK2 && self.sl1_last_out(mint) >= self.sh.cur_slot() { return Err(("blocked_inflight", true, Some("inflight"))); }
         if reactive_open(mint) { return Err(("blocked_reactive", true, None)); }
         let launch = launch_of(mint).or_else(|| self.launches.get(mint).cloned());
         if let Some(w) = psrearm::launch_refusal(launch.as_ref(), self.allow_holder) { return Err(("blocked_launch", false, Some(w))); }
@@ -267,8 +273,7 @@ impl PsLive {
         let k = keys.k.unwrap_or_else(|| self.d61_rearm_k());
         let (spend, drop, dry) = (keys.size, keys.limit, self.cfg.dry);
         let (vsol, vtok, fr, pos) = curve;
-        self.wid += 1;
-        let id = self.wid;
+        let id = self.x90_next_id(a);
         let arm_slot = self.rm.as_ref()?.clock.max(st_slot + 1);
         self.rm.as_mut()?.ext_id(id, spend);
         let st_ns = arbx::fast::mono_ns();
@@ -325,7 +330,7 @@ impl PsLive {
         // dip93: the sender refuses this window by name from here on (before the registry forgets it: ps93_both.rs)
         self.sh.f47.both.ended_put(id);
         // dip102: SELLER's own sender function too: its tries stop here
-        if a == SL1 { self.sh.f47.sl1.close(id); } else if a == SL2 { self.sh.f47.sl2.close(id); } else if a == SW1 { self.sh.f47.sw1.close(id); } else if a == SL3 { self.sh.f47.sl3.close(id); }
+        if a == SL1 { self.sh.f47.sl1.close(id); } else if a == SL2 { self.sh.f47.sl2.close(id); } else if a == SW1 { self.sh.f47.sw1.close(id); } else if a == SL3 { self.sh.f47.sl3.close(id); } else if a == MK2 { self.sh.f47.mk2.close(id); }
         del(id);
         let x = &mut self.x90.arms[a];
         let l = x.live.get_mut(&id)?;
@@ -359,7 +364,7 @@ impl PsLive {
         let Some(a) = self.x90_arm_of(w) else { return false };
         let n = &mut self.x90.arms[a].n;
         n.lands += 1; n.failed += 1; n.fee_failed += fee;
-        if a == SL1 { self.sl1_lv_failed(fee); } else if a == SL2 { self.sl2_lv_failed(fee); } else if a == SW1 { self.sw1_lv_failed(fee); } else if a == SL3 { self.sl3_lv_failed(fee); }
+        if a == SL1 { self.sl1_lv_failed(fee); } else if a == SL2 { self.sl2_lv_failed(fee); } else if a == SW1 { self.sw1_lv_failed(fee); } else if a == SL3 { self.sl3_lv_failed(fee); } else if a == MK2 { self.mk2_lv_failed(fee); }
         self.x90_budget(a);
         true
     }
@@ -371,7 +376,7 @@ impl PsLive {
         let l = x.live.get(&w)?;
         let mut j = l.tag.clone();
         j["cw"] = l.cw.into(); j["arm_slot"] = l.arm_slot.into(); j["name"] = NAMES[a].into();
-        if a == SL1 { self.sl1_lv_fill(w); } else if a == SL2 { self.sl2_lv_fill(w); } else if a == SW1 { self.sw1_lv_fill(w); } else if a == SL3 { self.sl3_lv_fill(w); }
+        if a == SL1 { self.sl1_lv_fill(w); } else if a == SL2 { self.sl2_lv_fill(w); } else if a == SW1 { self.sw1_lv_fill(w); } else if a == SL3 { self.sl3_lv_fill(w); } else if a == MK2 { self.mk2_lv_fill(w); }
         Some((a, j))
     }
     pub(super) fn x90_exit_note(&mut self, w: u64, why: &'static str) { if let Some(a) = self.x90_arm_of(w) { *self.x90.arms[a].n.exits.entry(why).or_default() += 1; } }
@@ -401,7 +406,7 @@ impl PsLive {
     /// tick: the realized results; -> true when one arrived
     pub(super) fn x90_drain(&mut self, a: usize) -> bool {
         let mut any = false;
-        while let Ok((w, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; if a == SR1 { self.b93_realized(w, pnl); } if a == SL1 { self.sl1_lv_result(w, pnl); } else if a == SL2 { self.sl2_lv_result(w, pnl); } else if a == SW1 { self.sw1_lv_result(w, pnl); } else if a == SL3 { self.sl3_lv_result(w, pnl); } }
+        while let Ok((w, pnl)) = self.x90.arms[a].rz_rx.try_recv() { let n = &mut self.x90.arms[a].n; n.realized += pnl; n.rz_n += 1; any = true; if a == SR1 { self.b93_realized(w, pnl); } if a == SL1 { self.sl1_lv_result(w, pnl); } else if a == SL2 { self.sl2_lv_result(w, pnl); } else if a == SW1 { self.sw1_lv_result(w, pnl); } else if a == SL3 { self.sl3_lv_result(w, pnl); } else if a == MK2 { self.mk2_lv_result(w, pnl); } }
         if any { self.x90_budget(a); }
         any
     }
@@ -412,12 +417,13 @@ impl PsLive {
         if a == SL2 { return self.sl2_lv_caps(); }
         if a == SW1 { return self.sw1_lv_caps(); }
         if a == SL3 { return self.sl3_lv_caps(); }
+        if a == MK2 { return self.mk2_lv_caps(); }
         let x = &self.x90.arms[a];
         if x.mode != M3::Live { return; }
         let (n, k, kd) = (&x.n, &x.k, KINDS[a]);
-        let hit: Option<(&'static str, String)> = if n.fills >= k.max_fills { Some((["bn1_max_fills", "sr1_max_fills", "rec1_max_fills", "sl1_max_fills", "sl2_max_fills", "sw1_buys", "sl3_buys_day"][a], format!("{} fills >= {}", n.fills, k.max_fills))) }
-            else if n.fee_failed >= k.fee_cap { Some((["bn1_fee_cap", "sr1_fee_cap", "rec1_fee_cap", "sl1_fee_cap", "sl2_fee_cap", "sw1_fees", "sl3_fee_cap"][a], format!("failed-try fees {:.4} >= {:.4} SOL", n.fee_failed as f64 / 1e9, k.fee_cap as f64 / 1e9))) }
-            else if -n.realized >= k.loss_cap as i64 { Some((["bn1_loss_cap", "sr1_loss_cap", "rec1_loss_cap", "sl1_loss_cap", "sl2_loss_cap", "sw1_loss", "sl3_loss_cap"][a], format!("realized {:+.4} SOL <= -{:.4}", n.realized as f64 / 1e9, k.loss_cap as f64 / 1e9))) }
+        let hit: Option<(&'static str, String)> = if n.fills >= k.max_fills { Some((["bn1_max_fills", "sr1_max_fills", "rec1_max_fills", "sl1_max_fills", "sl2_max_fills", "sw1_buys", "sl3_buys_day", "mk2_buys_day"][a], format!("{} fills >= {}", n.fills, k.max_fills))) }
+            else if n.fee_failed >= k.fee_cap { Some((["bn1_fee_cap", "sr1_fee_cap", "rec1_fee_cap", "sl1_fee_cap", "sl2_fee_cap", "sw1_fees", "sl3_fee_cap", "mk2_fee_cap"][a], format!("failed-try fees {:.4} >= {:.4} SOL", n.fee_failed as f64 / 1e9, k.fee_cap as f64 / 1e9))) }
+            else if -n.realized >= k.loss_cap as i64 { Some((["bn1_loss_cap", "sr1_loss_cap", "rec1_loss_cap", "sl1_loss_cap", "sl2_loss_cap", "sw1_loss", "sl3_loss_cap", "mk2_loss_cap"][a], format!("realized {:+.4} SOL <= -{:.4}", n.realized as f64 / 1e9, k.loss_cap as f64 / 1e9))) }
             else { None };
         let Some((why, what)) = hit else { return };
         let fills = n.fills;
@@ -429,6 +435,6 @@ impl PsLive {
         self.rec(serde_json::json!({"ev": "presend_live_ledger_mode", "ok": true, "dip90": {kd: "log"}, "was": {"dip90": {kd: "live"}}, "budget": why, "t": t}));
         self.line(format!("  {} BUDGET REACHED ({why}: {what}): back to LOG (open positions still exit); write \"{kd}\": \"log\", then \"live\" to resume", NAMES[a]));
         self.alert(arbx::alerts::Level::Warning, "dip_x90_budget", why, "⏸️", &format!("{} back to LOG: a budget was reached", NAMES[a]), arbx::alerts::format::Body::new().kv("budget", why.to_string()).kv("what", what));
-        self.x90_end_live(a, ["bn1_budget", "sr1_budget", "rec1_budget", "sl1_budget", "sl2_budget", "sw1_budget", "sl3_budget"][a]);
+        self.x90_end_live(a, ["bn1_budget", "sr1_budget", "rec1_budget", "sl1_budget", "sl2_budget", "sw1_budget", "sl3_budget", "mk2_budget"][a]);
     }
 }

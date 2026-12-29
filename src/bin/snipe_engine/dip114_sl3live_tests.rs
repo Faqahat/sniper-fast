@@ -75,8 +75,8 @@ fn caps(tag: &str) -> Caps { Caps::parse(&std::fs::read_to_string(caps_file(tag)
 
 #[test]
 fn dip114_live_the_seventh_arm() {
-    assert_eq!((SL3, KINDS.len(), KINDS[SL3], NAMES[SL3], TAGS[SL3]), (6, 7, "sl3", "SELLER 3", " [sl3]"));
-    let x = x90::X90::default(); assert_eq!((x.arms.len(), x.arms[SL3].mode, x.any), (7, M3::Off, false));
+    assert_eq!((SL3, KINDS.len(), KINDS[SL3], NAMES[SL3], TAGS[SL3]), (6, 8, "sl3", "SELLER 3", " [sl3]"));
+    let x = x90::X90::default(); assert_eq!((x.arms.len(), x.arms[SL3].mode, x.any), (8, M3::Off, false));
     // no plan file can name it, the other eight stand where they stood
     let a = p94::arms(); assert!(a.len() == 8 && a.iter().all(|a| a.name != "sl3"));
     for w in ["sl1_fee_cap", "sl1_loss_cap", "sl1_slot_over", "sl1_no_check", "sl1_busy", "sl1_ended", "sl1_sale_seen", "sl1_reserve_lane", "sl1_reserve_global"] { assert_eq!(ren(w), w.replace("sl1", "sl3")); } assert_eq!(ren("stopped"), "stopped");

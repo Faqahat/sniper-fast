@@ -1,7 +1,7 @@
 // =====================================================================================================================
 // dip115 MARKHOR 2 ("mk2_mode"), THE NOTES OF ITS CURVE PART: off (absent: nothing of this runs, the engine is dip114's, byte for byte) | log. The rule, its models, prices and books are src/markhor.rs (the
-// study TENADAY, frozen 29 Dec). NOTHING HERE CAN SEND: this file holds no lane, no lock, no offer and no list that anything of the sending parts could read; `dip115_nothing_can_be_sent` reads its text.
-// "live" is refused aloud. The pools part has keys of its own ("mk2_pools", "mk2p_*"), files and threads of its own: ps121_mk2p.rs.
+// study TENADAY, frozen 29 Dec). NOTHING HERE CAN SEND: this file holds no lane, no key and no socket. ONE list of picks leaves it (`ShM::give`), only while the sending part
+// (ps124_mk2live.rs) asks for it; `dip115_the_one_way_out` reads the text. "live" is refused aloud without the start option. The pools part has keys of its own ("mk2_pools", "mk2p_*"), files and threads of its own: ps121_mk2p.rs.
 //
 // AN ARM OF ITS OWN  No score, pick or filter of SELLER, SELLER2, SELLER 3 or SWEEP comes in here and none of MARKHOR goes to them: its own thread ("mk2-core", below the main loop's priority), its own copy
 //   of the feed (the executed txs over its own queue, the others' tries over a second channel of the same tap), its own coins, records, files, keys and counts, whatever the modes of the others are. The
@@ -44,24 +44,29 @@ pub const DRAWS: usize = 20;
 const SUM_SLOTS: u32 = 512;
 /// wallets written to the save in one slot
 const SAVE_STEP: usize = 12_000;
+/// a pick for the sending part (ps124_mk2live.rs): `limit`, `size` SOL as the rule chose them, `e` the expected money, `u` the value, `bag` what he holds by the count of his trades, `v` the coin's SOL at the end of slot - 2; `day`: the models' last slot
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YesM { pub mint: Pk, pub holder: Pk, pub g8: u64, pub la: u64, pub slot: u32, pub limit: f64, pub size: f64, pub e: f64, pub u: f32, pub bag: f64, pub v: f64, pub day: u32 }
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
 pub const K_MODE: &str = "mk2_mode";
 pub const KEYS: [&str; 14] = ["mk2_model", "mk2_model_sha256", "mk2_model_age_h", "mk2_state", "mk2_state_sha256", "mk2_state_y", "mk2_state_y_sha256", "mk2_state_age_h", "mk2_state_from", "mk2_save", "mk2_save_min", "mk2_grace_ms", "mk2_grace2_ms", "mk2_ours"];
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeysM { pub model: Fl, pub model_age_h: f64, pub state: Fl, pub state_y: Fl, pub state_age_h: f64, /// its own save may be the start file if it is newer
-    pub own_save: bool, pub save: Option<String>, pub save_min: u64, pub grace_ms: u64, pub grace2_ms: u64, pub ours: Vec<Pk> }
-impl Default for KeysM { fn default() -> KeysM { KeysM { model: Fl::default(), model_age_h: 36.0, state: Fl::default(), state_y: Fl::default(), state_age_h: 24.0, own_save: true, save: None, save_min: 30, grace_ms: 10, grace2_ms: 25, ours: Vec::new() } } }
+    pub own_save: bool, pub save: Option<String>, pub save_min: u64, pub grace_ms: u64, pub grace2_ms: u64, pub ours: Vec<Pk>, /// the sending part's
+    pub l: super::ps124_mk2live::LKeysM }
+impl Default for KeysM { fn default() -> KeysM { KeysM { model: Fl::default(), model_age_h: 36.0, state: Fl::default(), state_y: Fl::default(), state_age_h: 24.0, own_save: true, save: None, save_min: 30, grace_ms: 10, grace2_ms: 25, ours: Vec::new(), l: Default::default() } } }
 impl KeysM {
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         KEYS.into_iter().zip([self.model.path.clone().into(), self.model.sha.clone().into(), self.model_age_h.into(), self.state.path.clone().into(), self.state.sha.clone().into(), self.state_y.path.clone().into(), self.state_y.sha.clone().into(), self.state_age_h.into(),
-            if self.own_save { "newest" } else { "files" }.into(), self.save.clone().into(), self.save_min.into(), self.grace_ms.into(), self.grace2_ms.into(), serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())]).collect()
+            if self.own_save { "newest" } else { "files" }.into(), self.save.clone().into(), self.save_min.into(), self.grace_ms.into(), self.grace2_ms.into(), serde_json::json!(self.ours.iter().map(b58).collect::<Vec<_>>())]).chain(self.l.state()).collect()
     }
 }
 fn set_key(k: &mut KeysM, key: &str, x: &serde_json::Value) -> Result<(), String> {
     let i = |lo: u64, hi: u64| x.as_u64().filter(|v| (lo..=hi).contains(v)).ok_or_else(|| format!("an integer {lo}..{hi}"));
     let f = |lo: f64, hi: f64| x.as_f64().filter(|v| *v >= lo && *v <= hi).ok_or_else(|| format!("a number {lo}..{hi}"));
     let txt = || x.as_str().map(str::trim).filter(|s| !s.is_empty()).map(String::from).ok_or_else(|| "a text".to_string());
+    if let Some(r) = k.l.set(key, x) { return r; }
     let sha = || txt().and_then(|s| { let s = s.to_ascii_lowercase(); if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) { Ok(s) } else { Err("64 hex digits".into()) } });
     match key {
         "mk2_model" => k.model.path = Some(txt()?), "mk2_model_sha256" => k.model.sha = Some(sha()?), "mk2_state" => k.state.path = Some(txt()?), "mk2_state_sha256" => k.state.sha = Some(sha()?), "mk2_state_y" => k.state_y.path = Some(txt()?), "mk2_state_y_sha256" => k.state_y.sha = Some(sha()?),
@@ -77,15 +82,15 @@ pub struct CtlM { /// None: refused, the mode in force stays
     pub on: Option<bool>, pub k: KeysM, pub errs: Vec<(String, String)>, pub any: bool }
 /// the control file's mk2 keys (pure): absent = the default, refused = the value in force. Err: not a JSON object: nothing changes
 pub fn ctl_parse(b: &[u8], cur: &KeysM) -> Result<CtlM, String> {
-    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?; let o = v.as_object().ok_or("not an object")?; let mut errs = Vec::new(); let word = |k: &str| o.get(k).filter(|x| !x.is_null()).map(|x| x.as_str().unwrap_or("?").to_string());
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?; let o = v.as_object().ok_or("not an object")?; let mut errs = Vec::new(); let word = |k: &str| o.get(k).filter(|x| !x.is_null()).map(|x| x.as_str().unwrap_or("?").to_string()); let mut live = false;
     let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true),
-        Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": \"live\": MARKHOR 2 has no sending part in this build: off | log"))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
-    let mut k = KeysM::default(); let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS {
+        Some("live") => if super::ps124_mk2live::opened() { live = true; Some(true) } else { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {}", super::ps124_mk2live::NO_LIVE))); None } Some(_) => { live = cur.l.live; errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log | live)", o[K_MODE]))); None } };
+    let mut k = KeysM::default(); k.l.live = live; let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
+    for key in KEYS.into_iter().chain(super::ps124_mk2live::LKEYS) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v); } }
     }
-    for key in o.keys() { if is_ours(key) && key != K_MODE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown mk2 key"))); } }
+    for key in o.keys() { if is_ours(key) && key != K_MODE && !KEYS.contains(&key.as_str()) && !super::ps124_mk2live::LKEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown mk2 key"))); } }
     Ok(CtlM { on, k, errs, any: o.keys().any(|k| is_ours(k)) })
 }
 /// a key of the curve part (the pools' are ps121_mk2p.rs's)
@@ -168,7 +173,15 @@ impl Saver {
 /// what the main loop and the thread share
 #[derive(Default)]
 pub struct ShM { pub tap_drop: AtomicU64, pub closed: AtomicU64, pub warm: AtomicU64, pub ready: AtomicBool, pub dead: AtomicBool, /// what the live gate says of the picked coins' launches
-    pub launch: super::ps115_launch::Ask }
+    pub launch: super::ps115_launch::Ask, /// the sending part wants the slot's picks (set and cleared by it alone); they wait here: (slot, best first, when the slot before it began)
+    pub want: AtomicBool, pub offers: Mutex<Vec<(u32, Vec<YesM>, u64)>>, pub n_offers: std::sync::atomic::AtomicUsize }
+impl ShM {
+    /// THE ONE WAY OUT: a slot's picks, most expected money first, to the sending part, while it asks. Never waits long: the main loop holds the lock for a swap
+    fn give(&self, slot: u32, v: Vec<YesM>, t_slot: u64) {
+        if v.is_empty() || !self.want.load(Ordering::Acquire) { return; }
+        let mut g = self.offers.lock().unwrap_or_else(|e| e.into_inner()); g.retain(|x| x.0 >= slot); g.push((slot, v, t_slot)); self.n_offers.store(g.len(), Ordering::Release);
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct CntM { pub tx: u64, pub trades: u64, pub creates: u64, pub bad_slot: u64, pub forced: u64, pub holes: u64, pub saves: u64, pub save_errs: u64, pub closed: u64, pub closed_late: u64, pub swaps: u64, pub refused: u64, pub tries: u64, pub tries_twice: u64, pub tries_other: u64, pub tries_many: u64, pub tries_late: u64,
     pub blind: u64, pub cold: u64, pub launch_open: u64, pub buys: u64 }
@@ -292,6 +305,8 @@ impl KerM {
     fn close(&mut self, t: u32, now: u64) {
         #[cfg(test)]
         if self.panic_at == t { panic!("asked for by a test"); }
+        // when slot t + 1 began, as far as this thread saw
+        let t_slot = self.t_seen.range(t + 1..).next().into_iter().chain(self.t_seen2.range(t + 1..).next()).filter(|x| *x.0 == t + 1).map(|x| *x.1).min().unwrap_or(now);
         self.closed = t; self.n.closed += 1; if let Some(x) = self.t_seen.range(t + 1..).next().into_iter().chain(self.t_seen2.range(t + 1..).next()).map(|x| *x.1).min() { self.lag.add(now.saturating_sub(x) as f32 / 1e6); }
         for m in [&mut self.t_seen, &mut self.t_seen2] { while m.first_key_value().is_some_and(|x| *x.0 <= t) { m.pop_first(); } }
         let late = self.clock >= t + 2; self.n.closed_late += late as u64; let t0 = Instant::now();
@@ -308,6 +323,7 @@ impl KerM {
         }
         let us = t0.elapsed().as_nanos() as f32 / 1e3; self.us_slot.add(us); self.us_max = self.us_max.max(us);
         // ---- the picks are made: the records, then the money of those whose slot is long over
+        if !late { let day = self.m.as_ref().map_or(0, |m| m.0.slot); self.sh.give(t + 2, v.iter().map(|p| YesM { mint: p.mint, holder: p.holder, g8: p.g8, la: p.la, slot: t + 2, limit: LIMITS[p.c.lim as usize], size: SIZES6[p.c.size as usize], e: p.c.e, u: p.c.u, bag: p.bag, v: p.v, day }).collect(), t_slot); }
         for (i, p) in v.iter().enumerate() { self.rec(self.pick_json(p, i, v.len()), now); }
         if !v.is_empty() { self.sh.launch.ask(t + 2, v.iter().map(|p| p.mint)); } self.d.put(v);
         let (s, sh, ntx, open) = (self.s.as_ref().unwrap(), &self.sh, &mut self.ntx, &mut self.n.launch_open); let mut told = std::mem::take(&mut self.told); let op = std::cell::Cell::new(0u64);
@@ -381,10 +397,11 @@ fn core_thread(mut k: Box<KerM>, q: crossbeam_channel::Receiver<MIn>, tries: cro
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Mk2 { pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>, pub used: bool, pub on: bool, pub k: KeysM, /// its queue: Some = it runs (on_exec's one branch)
-    pub tap: Option<crossbeam_channel::Sender<MIn>>, h: Option<std::thread::JoinHandle<()>>, pub sh: Arc<ShM>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
+    pub tap: Option<crossbeam_channel::Sender<MIn>>, h: Option<std::thread::JoinHandle<()>>, pub sh: Arc<ShM>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool, /// the sending part (nothing until "mk2_mode" was live once)
+    pub lv: super::ps124_mk2live::LvM,
     #[cfg(test)]
     pub parked: Option<(Box<KerM>, crossbeam_channel::Receiver<MIn>)> }
-impl Default for Mk2 { fn default() -> Mk2 { Mk2 { ctl: None, used: false, on: false, k: KeysM::default(), tap: None, h: None, sh: Arc::new(ShM::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
+impl Default for Mk2 { fn default() -> Mk2 { Mk2 { ctl: None, used: false, on: false, k: KeysM::default(), tap: None, h: None, sh: Arc::new(ShM::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test), lv: Default::default(),
     #[cfg(test)]
     parked: None } } }
 impl PsLive {
@@ -394,8 +411,8 @@ impl PsLive {
         let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok(); if let Some(c) = self.mk2.ctl.as_mut() { c.2 = Instant::now(); } if !force && mt == mt0 { return; } if let Some(c) = self.mk2.ctl.as_mut() { c.1 = mt; }
         let cur = self.mk2.k.clone(); let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, &cur), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", &cur), Err(e) => Err(e.to_string()) }; self.mk2_apply(got, &path);
     }
-    fn mk2_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip115").is_none() { r["dip115"] = true.into(); } r["t"] = now_ns().into(); self.rec(r); self.line(l); }
-    fn mk2_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.mk2.on { "log" } else { "off" }}); for (k, v) in self.mk2.k.state() { j[k] = v; } j }
+    pub(super) fn mk2_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); if r.get("dip115").is_none() { r["dip115"] = true.into(); } r["t"] = now_ns().into(); self.rec(r); self.line(l); }
+    pub(super) fn mk2_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.mk2.on && self.mk2.lv.on { "live" } else if self.mk2.on { "log" } else { "off" }}); for (k, v) in self.mk2.k.state() { j[k] = v; } j }
     /// apply the parsed control keys (the tests call it directly)
     pub(super) fn mk2_apply(&mut self, got: Result<CtlM, String>, path: &str) {
         let c = match got { Ok(c) => c, Err(e) => { if self.mk2.used { self.mk2.ctl_errors += 1; self.mk2_out(false, serde_json::json!({"key": "the file", "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115: the control file is not taken ({e}): nothing changes")); } return } };
@@ -403,9 +420,14 @@ impl PsLive {
         for (k, e) in c.errs { self.mk2.ctl_errors += 1; self.mk2_out(false, serde_json::json!({"key": k, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115: \"{k}\" REFUSED ({e}): the old value stays")); }
         let was = self.mk2_state(); let ch = self.mk2.k != c.k; self.mk2.k = c.k; self.mk2.on = c.on.unwrap_or(self.mk2.on);
         if !self.mk2.on { self.mk2_thread_stop(); } else if self.mk2.tap.is_none() && !self.mk2.dead { self.mk2_thread_start(); } else if ch { self.mk2.set_due = true; self.mk2_set(); }
+        if self.mk2.k.l.live || self.mk2.lv.any() { self.mk2_live_apply(path); } else { self.mk2.lv.log = self.mk2.on && self.mk2.tap.is_some(); }
+        self.mk2_moved(was, path);
+    }
+    /// what changed is said, old -> new
+    pub(super) fn mk2_moved(&mut self, was: serde_json::Value, path: &str) {
         let now_s = self.mk2_state(); if now_s == was { return; } self.mk2.ctl_changes += 1; let (mut ch, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { ch[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
-        let m = if self.mk2.on { "MARKHOR 2 LOG: a model of its own; its curve picks and their money are noted (MODELLED), nothing is sent; the pools part is not in this build" } else { "MARKHOR 2 OFF: nothing" };
+        let m = if self.mk2.on && self.mk2.lv.on { "MARKHOR 2 LIVE on the curve, beside its notes" } else if self.mk2.on { "MARKHOR 2 LOG: a model of its own; its curve picks and their money are noted (MODELLED), nothing is sent; the pools part is not in this build" } else { "MARKHOR 2 OFF: nothing" };
         self.mk2_out(true, serde_json::json!({"dip115": ch, "was": {"dip115": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip115: {} ({path}) | {m}", txt.join(", ")));
     }
     /// the new keys to the thread; a full queue: again at the next tick
@@ -429,7 +451,7 @@ impl PsLive {
         if t.try_send(MIn::Tx(m)).is_err() { self.mk2.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.mk2.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     pub(super) fn mk2_tick(&mut self) {
-        self.mk2_ctl_check(false); self.mk2_set();
+        self.mk2_ctl_check(false); self.mk2_set(); if self.mk2.lv.any() { self.mk2_lv_tick(); }
         if self.mk2.tap.is_some() && !self.mk2.dead && (self.mk2.sh.dead.load(Ordering::Acquire) || self.mk2.h.as_ref().is_some_and(|h| h.is_finished())) {
             self.mk2.dead = true; self.mk2_thread_stop(); self.rec(serde_json::json!({"ev": "mk2_file", "ok": false, "what": "thread died", "t": now_ns()})); self.line("  MK2: its thread DIED: MARKHOR 2's notes are off for this run (nothing else is touched)".into());
         }
@@ -444,7 +466,7 @@ impl PsLive {
             Some(t) => { arbx::feeds::try_tap2_set(false); if t.send_timeout(MIn::Finish(tx), Duration::from_secs(1)).is_ok() { rx.recv_timeout(Duration::from_secs(4)).unwrap_or_else(|_| serde_json::json!({"err": "no answer from its thread"})) } else { serde_json::json!({"err": "its queue is full"}) } }
             None => serde_json::json!({}),
         };
-        let p = self.mk2.us_tap.pct(); j["mode"] = if self.mk2.on { "log" } else { "off" }.into(); j["dead"] = self.mk2.dead.into(); j["ctl_changes"] = self.mk2.ctl_changes.into(); j["ctl_errors"] = self.mk2.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["keys"] = self.mk2_state(); Some(j)
+        let p = self.mk2.us_tap.pct(); j["mode"] = self.mk2_state()[K_MODE].clone(); if self.mk2.lv.run { j["live"] = self.mk2_lv_json(); } j["dead"] = self.mk2.dead.into(); j["ctl_changes"] = self.mk2.ctl_changes.into(); j["ctl_errors"] = self.mk2.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["keys"] = self.mk2_state(); Some(j)
     }
 }
 #[cfg(test)]

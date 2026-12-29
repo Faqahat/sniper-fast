@@ -216,7 +216,7 @@ impl PsLive {
     /// tokens on a coin with no window named: ours, when our window on it sent tries and no other window came behind it (0: not ours)
     pub(super) fn sl2_lv_whose(&self, m: &Pk) -> u64 {
         let Some((w, l)) = self.x90.arms[SL2].live.iter().filter(|(_, l)| l.mint == *m && l.sent > 0).max_by_key(|x| *x.0) else { return 0 };
-        if matches!(l.ended, Some("superseded") | Some("seller_first")) || self.quiet.get(m).is_some_and(|q| *q > l.en_slot) || self.wins.values().any(|x| x.mint == *m && x.id > *w) { 0 } else { *w }
+        if matches!(l.ended, Some("superseded") | Some("seller_first")) || self.quiet.get(m).is_some_and(|q| *q > l.en_slot) || self.win_behind(m, *w) { 0 } else { *w }
     }
     pub(super) fn sl2_lv_result(&mut self, w: u64, pnl: i64) {
         let Some(m) = self.x90.arms[SL2].live.get(&w).map(|l| l.mint) else { return };

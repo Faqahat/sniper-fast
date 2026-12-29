@@ -159,7 +159,7 @@ fn dip115_pools_nothing_can_be_sent() {
     }
     let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let mut who = Vec::new();
     for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n.contains("_svm") || n.starts_with("ps121") || n.starts_with("ps122") || n.starts_with("ps123") { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); for l in c.lines().filter(|l| l.contains("mk2p") || l.contains("ps121")) { who.push((n.clone(), l.trim().to_string())); } }
-    let ok = ["mk2p_start()", "mk2p_tick()", "mk2p_exec(a.slot, x)", "mk2p_finish()", "mk2p_fs()", "self.mk2p.tap.is_some()", "self.mk2p.sh.launch", "pub mod ps121_", "mk2p: ps121_mk2p::Mk2p,", "mk2p: Default::default()", "p.mk2p.feed_tx", "ps121_rep::Tape::open", "ps121_mk2p::K_POOLS", "ps122_mk2plive::open(", "ps122_mk2plive;", "pub mod ps123_mk2ptab;", "ps122_mk2plive::FLAG", "mk2pl_block()", "mk2pl_idle()", "mk2pl_open()", "mk2pl_why()"]; for (n, l) in &who { assert!(ok.iter().any(|x| l.contains(x)), "{n}: {l}"); } let mut f: Vec<_> = who.iter().map(|x| x.0.as_str()).collect(); f.sort(); f.dedup(); assert_eq!(f, ["ps100_replay.rs", "ps115_launch.rs", "ps120_mk2.rs", "psctl47.rs", "pslive.rs"]);
+    let ok = ["mk2p_start()", "mk2p_tick()", "mk2p_exec(a.slot, x)", "mk2p_finish()", "mk2p_fs()", "self.mk2p.tap.is_some()", "self.mk2p.sh.launch", "pub mod ps121_", "mk2p: ps121_mk2p::Mk2p,", "mk2p: Default::default()", "p.mk2p.feed_tx", "ps121_rep::Tape::open", "ps121_mk2p::K_POOLS", "ps122_mk2plive::open(", "ps122_mk2plive;", "pub mod ps123_mk2ptab;", "#[path = \"ps123_mk2ptab.rs\"]", "ps122_mk2plive::FLAG", "mk2pl_block()", "mk2pl_idle()", "mk2pl_open()", "mk2pl_why()"]; for (n, l) in &who { assert!(ok.iter().any(|x| l.contains(x)), "{n}: {l}"); } let mut f: Vec<_> = who.iter().map(|x| x.0.as_str()).collect(); f.sort(); f.dedup(); assert_eq!(f, ["ps100_replay.rs", "ps115_launch.rs", "ps120_mk2.rs", "psctl47.rs", "pslive.rs"]);
 }
 fn passes(ctl_json: &str) -> Vec<(u8, Vec<String>)> {
     [(118u8, 5u64), (119, 0)].into_iter().map(|(tag, fe)| {
@@ -193,3 +193,47 @@ fn dip115_mk2p_its_queue_and_thread() {
     for _ in 0..40 { slot += 1; p.sh.slot.store(slot, Ordering::Relaxed); if let Some(q) = p.mk2p.feed_tx.as_ref() { let _ = q.try_send(Some((ptx(slot as u32, 3, vec![], w(9), vec![]), None))); } p.mk2p_tick(); std::thread::sleep(Duration::from_millis(5)); } wait("it died", || { p.mk2p_tick(); p.mk2p.dead }); let r = recs(&rx); assert_eq!((r.iter().filter(|r| r["what"] == "arm died" && r["err"] == "asked for by a test").count(), r.iter().filter(|r| r["what"] == "thread died").count()), (1, 1)); assert!(sh.dead.load(Ordering::Relaxed) && p.mk2p.tap.is_none()); a(&mut p, &kw); assert!(p.mk2p.tap.is_none()); assert_eq!(p.mk2p_finish().unwrap()["dead"], true);
 }
 fn slot_of(p: &PsLive) -> u32 { p.sh.cur_slot() as u32 }
+/// THE END OF SLOT t IS JUDGED BY SLOT t ALONE (the way of dip114's own test of it). The engine closes t some ms into t + 1, so trades and tries of t + 1 lie there already. Three orders of the same tape: t + 1 begins with
+/// an empty tx and nothing else of it comes before t is closed (as a tape run hands it over) · all of t + 1 is there first · t's last ones come mixed among the first of t + 1. The 201 inputs of every row behind the
+/// gate at each close, by their bits, the picks with their names and values and the settled notes must be the same. That this looks: with half of each slot's txs told as the slot's before, nothing of it is
+#[test]
+fn dip115_mk2p_a_slot_is_judged_without_the_next_one() {
+    let f = files("order"); let q: Vec<String> = names().iter().map(|s| s.to_string()).collect(); let t5 = q.iter().position(|n| n == "t0n").unwrap() as i16; f.put("t.mk2p", &mk2q_file(&q, "T", 999_000, 0.5, 0.3, 0.05, 0.8, (t5, 4))); let key = keys_of(&f, "t.mk2p", "");
+    // THE TAPE: three pools, one after the other; the holder's sale, others who buy, sell and try at random; drawn once
+    let mut x = 88_172_645_463_325_252u64; let mut rnd = move |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n }; let (a, z) = (A0, A0 + 130);
+    let mut v = [World::new(0x71, A0 + 5, A0 + 70), World::new(0x72, A0 + 9, A0 + 41), World::new(0x73, A0 + 22, A0 + 118)]; let mut bag = vec![[0u64; 3]; 12]; let mut tape: Vec<Vec<PTx>> = Vec::new();
+    for s in a..=z {
+        let mut n = Vec::new(); for (k, x) in v.iter_mut().enumerate() {
+            let mut i = 500; n.extend(x.txs(s)); if s <= x.o { continue; }
+            for _ in 0..rnd(4) { let u = rnd(12) as usize; let id = 0x80 + u as u8; let ac = 0xC0 + u as u8; i += 1 + rnd(90) as u32; let h = bag[u][k]; let e = if h > 0 && rnd(3) == 0 { let t = if rnd(2) == 0 { h } else { h / 2 }; bag[u][k] = h - t; x.tr(false, id, ac, t, h) } else { let t = (1 + rnd(30)) * 200_000_000_000; bag[u][k] = h + t; x.tr(true, id, ac, t, h) }; n.push(ptx(s, i, vec![e], w(id), vec![])); }
+            for _ in 0..rnd(7) { i += 1 + rnd(30) as u32; n.push(ptx(s, i, vec![], w(0x80 + rnd(12) as u8), vec![x.m])); }
+        }
+        n.sort_by_key(|x| x.idx); tape.push(n);
+    }
+    let go = |order: u8, fault: bool| {
+        let mut c = K::new(&key); let w3 = [World::new(0x71, A0 + 5, 0), World::new(0x72, A0 + 9, 0), World::new(0x73, A0 + 22, 0)]; let (mut rows, mut held, mut early) = (Vec::new(), Vec::<PTx>::new(), 0usize);
+        for (n, txs) in tape.iter().enumerate() {
+            let s = a + n as u32; let mut all = txs.clone(); if fault { for x in all.iter_mut().step_by(2).filter(|x| x.evs.first().is_none_or(|e| !matches!(pool::event(&e.1), Some(pool::Ev::Create(_))))) { x.slot -= 1; } }
+            // (the curve's side comes from the main loop, before the pool: the same in all three)
+            for x in &w3 { let (cr, t) = x.curve(s); if s == x.b { c.book.create(x.m, s as u64, [1; 32]); } for (m, e) in &t { let his = e.i == 7; c.book.post(&arbx::feeds::TokBal { mint: *m, owner: w(if his { HIS } else { 0x31 }), acct: w(if his { 0xA1 } else { 0xB1 }), amount: e.tok as u64 }, s as u64); } if !cr.is_empty() || !t.is_empty() { c.k.curve(s, 5, &cr, &t, at(s, 0)); } }
+            c.k.feed(ptx(s, 0, vec![], w(9), vec![]), None, at(s, 1)); let tell = |c: &mut K, v: Vec<PTx>, ms: u64| for (i, x) in v.into_iter().enumerate() { c.k.feed(x, None, at(s, ms + i as u64 / 4)); }; let mut late = Vec::new();
+            match order {
+                0 => late = all,
+                1 => { early += all.len(); tell(&mut c, all, 2); }
+                _ => { let rest = all.split_off(all.len() / 2); let (mut old, mut new) = (std::mem::replace(&mut held, rest).into_iter(), all.into_iter()); let mut mix = Vec::new(); loop { let (x, y) = (new.next(), old.next()); if x.is_none() && y.is_none() { break; } early += x.is_some() as usize; mix.extend(x); mix.extend(y); } tell(&mut c, mix, 2); }
+            }
+            c.k.tick(at(s, 90), s as u64); assert!(n == 0 || c.k.closed == s - 1, "slot {} is closed while slot {s} runs: {}", s - 1, c.k.closed);
+            if let Some(core) = c.k.c.as_ref() { let nx = names().len(); for (i, r) in c.k.rows.iter().enumerate() { rows.push((s - 1, *r, core.x[nx * i..nx * (i + 1)].iter().map(|x| x.to_bits()).collect::<Vec<u32>>())); } }
+            c.k.sh.launch.answer(|_| None); c.k.sh.accts.answer(Some(&c.book)); tell(&mut c, late, 91);
+        }
+        c.pump(); let bare = |ev: &str| -> Vec<String> { c.of(ev).into_iter().map(|r| { let mut r = r.clone(); for k in ["t", "clock"] { r.as_object_mut().unwrap().remove(k); } for n in r["names"].as_array_mut().into_iter().flatten() { n.as_object_mut().unwrap().remove("account"); } r.as_object_mut().unwrap().remove("sold_from"); r.to_string() }).collect() };
+        (rows, bare("mk2_pick"), bare("mk2_buy"), early)
+    };
+    let (clean, before, mixed) = (go(0, false), go(1, false), go(2, false)); eprintln!("TEST rows {} | picks {} | settled {} | of the next slot before a close: {} / {} / {}", clean.0.len(), clean.1.len(), clean.2.len(), clean.3, before.3, mixed.3);
+    assert!(clean.0.len() > 500 && clean.1.len() > 40 && clean.1.len() < 3 * 125 && !clean.2.is_empty() && clean.3 == 0 && before.3 > 600 && mixed.3 > 300);
+    for (n, o) in [("all of t + 1 first", &before), ("mixed", &mixed)] {
+        for (x, y) in clean.0.iter().zip(&o.0) { assert!(x == y, "{n}: slot {} {:?} / {:?}: {:?}", x.0, x.1, y.1, (0..x.2.len()).filter(|i| x.2[*i] != y.2[*i]).map(|i| (names()[i], f32::from_bits(x.2[i]), f32::from_bits(y.2[i]))).collect::<Vec<_>>()); } assert_eq!(clean.0.len(), o.0.len());
+        assert_eq!(clean.1, o.1, "{n}: the picks"); assert_eq!(clean.2, o.2, "{n}: the settled ones");
+    }
+    let bad = go(1, true); assert!(clean.0 != bad.0 && clean.1 != bad.1 && clean.2 != bad.2, "the fault made on purpose is not seen");
+}

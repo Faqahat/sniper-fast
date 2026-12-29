@@ -212,7 +212,7 @@ impl PsLive {
     /// tokens on a coin with no window named: ours, when our window on it sent tries and no other window came behind it (0: not ours)
     pub(super) fn sl3_lv_whose(&self, m: &Pk) -> u64 {
         let Some((w, l)) = self.x90.arms[SL3].live.iter().filter(|(_, l)| l.mint == *m && l.sent > 0).max_by_key(|x| *x.0) else { return 0 };
-        if matches!(l.ended, Some("superseded") | Some("seller_first")) || self.quiet.get(m).is_some_and(|q| *q > l.en_slot) || self.wins.values().any(|x| x.mint == *m && x.id > *w) { 0 } else { *w }
+        if matches!(l.ended, Some("superseded") | Some("seller_first")) || self.quiet.get(m).is_some_and(|q| *q > l.en_slot) || self.win_behind(m, *w) { 0 } else { *w }
     }
     pub(super) fn sl3_lv_result(&mut self, w: u64, pnl: i64) {
         let Some(m) = self.x90.arms[SL3].live.get(&w).map(|l| l.mint) else { return };
@@ -241,6 +241,8 @@ impl PsLive {
     pub(super) fn sl3_lv_wanted(&mut self, m: &Pk) { if self.sl3.lv.q.values().any(|x| x.0 == *m) { self.sl3.lv.wanted = Some(*m); } }
     /// SELLER took a coin-slot (on any coin): no further try of ours
     pub(super) fn sl3_seller_first(&mut self) { for id in self.sl3.lv.win.iter().map(|w| w.id).collect::<Vec<_>>() { self.disarm(id, "seller_first"); } }
+    /// dip115, for MARKHOR 2: the coin whose tries can land the longest, and until when
+    pub(super) fn sl3_out_at(&self) -> Option<(Pk, u64)> { self.sl3.lv.air.iter().map(|(m, a)| (*m, a.end)).max_by_key(|x| x.1) }
     /// what the other coins in the air cost, and how many they are, seen by a pick on `but` for slot `s`
     fn sl3_air(&self, but: &Pk, s: u64) -> (u64, u64) { self.sl3.lv.air.iter().filter(|(m, a)| *m != but && a.end + 1 >= s).fold((0, 0), |x, (_, a)| (x.0 + a.spend, x.1 + 1)) }
     fn sl3_try(&mut self, y: &Yes3, t_slot: u64, launch_of: &dyn Fn(&Pk) -> Option<Launch>, reactive_open: &dyn Fn(&Pk) -> bool) -> std::result::Result<(), No3> {
@@ -358,7 +360,7 @@ impl PsLive {
             self.sl3.lv.n.slots_offered += 1;
             for y in v {
                 self.sl3.lv.n.picks += 1;
-                let Err((why, det, next)) = self.sl3_try(&y, t_slot, launch_of, reactive_open) else { break };
+                let Err((why, det, next)) = self.sl3_try(&y, t_slot, launch_of, reactive_open) else { if self.mk2.lv.run { self.mk2_first_out("seller3_first"); } break };
                 *self.sl3.lv.n.skips.entry(why).or_default() += 1;
                 self.rec(serde_json::json!({"ev": "sl3_skip", "why": why, "by": det, "slot": y.slot, "mint": b58(&y.p.mint), "holder": b58(&y.p.holder), "score": y.p.sc, "size": y.size, "clock": self.sh.cur_slot(), "t": now_ns()}));
                 if !next { break; }
