@@ -148,6 +148,78 @@ fn dip114_sl3_the_yes_lists() {
     let c = ctl_parse(format!("{{\"sl2\": \"log\", {}}}", keys(&f, 1.0, 3.0, 1_000_000)).as_bytes(), &Keys2::default(), 1_000_000_000).unwrap(); for (late, n) in [(false, 1usize), (true, 0)] { let (sh, tx) = (Arc::new(Sh3::default()), crossbeam_channel::unbounded().0); sh.want.store(true, Ordering::Relaxed); let mut z = Ker3::new(c.k.s3.clone(), vec![], tx, sh.clone());
         z.msg(G::Row(Row { slot: 1_000_001, idx: 1, mint: w(1), user: w(2), fee: 0, vsol: 35_000_000_000, vtok: (arbx::seller::KC / 35e9) as u64, pre: 30e9, std: true })); z.msg(G::Close(Box::new(Cl3 { t: 1_000_001, late, t_slot: 7, picks: Some(vec![P3 { mint: w(1), holder: w(2), m8: arbx::seller::id8(&w(1)), g8: arbx::seller::id8(&w(2)), sc: 0.02, limit: 0.1, ..Default::default() }]), ..Default::default() }))); assert_eq!((z.n.picks, sh.yes.lock().unwrap().len()), (1, n), "late {late}"); }
 }
+/// THE END OF SLOT t IS JUDGED BY SLOT t ALONE. The engine closes t some ms into t + 1 (10 behind its first trade, 25 behind its first try), so trades, tries and balances of t + 1 lie there already. Three orders of
+/// the same tape: t + 1 begins with an empty try and nothing else of it comes before t is closed (as a tape run hands it over) · all of t + 1 is there first · t's last ones come mixed among the first of t + 1.
+/// Every one of the 78 inputs of every coin and wallet at each close, by its bits, V3's list with its scores, balances and prices, the yes-lists (forecasts, size, limit) and the settled notes must be the same.
+/// The proof that this looks: with half of each slot's trades and tries told as the slot's before (what a close that takes all it has would make of them) nothing of it is
+#[test]
+fn dip114_sl3_a_slot_is_judged_without_the_next_one() {
+    use arbx::feeds::TryTx; use super::super::ps100_sl1::STx; use arbx::seller::{T1, KC};
+    let f = files("sl3next"); let (a, z, ids) = (1_000_000u32, 1_000_130u32, 14u8); let who = |i: u8| w(0x20 + i); let coins = [w(0x71), w(0x72), w(0x73)];
+    // a model whose forecasts hang on the coin's price and its last slots, the tries, the holder's bag and record, the others' bags: 12 forests of 12 trees
+    let m = {
+        let cut = [(1u16, 38.0f64), (2, 0.0), (3, 0.02), (8, 0.4), (12, 0.2), (16, 1.5), (39, 0.5), (40, 6.5), (41, 4.5), (51, 1.5), (56, 6.5), (63, 3.0)];
+        let forest = |i: usize| { let mut o: Vec<u8> = (0..12u32).flat_map(|t| (3 * t).to_le_bytes()).collect(); for (t, (x, c)) in cut.iter().enumerate() { let v = if (i / 2 + t) % 2 == 0 { 0.3 } else { -0.3 }; for (v, c, y) in [(0.0f64, *c, [*x, 1, 2, 0u16]), (v, 0.0, [0, 0, 0, 1]), (-v, 0.0, [0, 0, 0, 1])] { o.extend(v.to_le_bytes()); o.extend(c.to_le_bytes()); for y in y { o.extend(y.to_le_bytes()); } } } o };
+        let b = model(1.0, 1.0, 999_000); let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize; let mut h: serde_json::Value = serde_json::from_slice(&b[12..12 + n]).unwrap(); let st1 = b[b.len() - h["st1_bytes"].as_u64().unwrap() as usize..].to_vec();
+        h["forests"] = vec![serde_json::json!({"base": 0.0, "trees": 12, "nodes": 36}); 12].into(); h["line"]["c49"] = serde_json::json!([1.7, 0, 0, 0, 1.0, 0, 0, 0, 0, 0]); h["line"]["c98"] = serde_json::json!([0.9, 0, 0, 0, 0, 1.0, 0, 0, 0, 0]);
+        let h = h.to_string(); let mut o = b[..8].to_vec(); o.extend((h.len() as u32).to_le_bytes()); o.extend(h.as_bytes()); for i in 0..12 { o.extend(forest(i)); } o.extend(st1); f.put("in.sl3m", &o)
+    };
+    let k = keys(&f, 1.0, 1.0, 999_000); let c = t2::parse(&format!("{{\"sl2\": \"log\", {k}}}")).unwrap().k.s3; let k = k.replace(c.model.path.as_ref().unwrap(), &m.0).replace(c.model.sha.as_ref().unwrap(), &m.1);
+    // THE TAPE: what each slot holds, trades in chain order and tries, drawn once
+    let mut x = 88_172_645_463_325_252u64; let mut rnd = move |n: u64| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; x % n };
+    let mut v = [30e9f64; 3]; let mut bag = vec![[0f64; 3]; ids as usize]; let mut tape: Vec<(Vec<STx>, Vec<TryTx>)> = Vec::new();
+    for s in a..=z {
+        let (mut tx, mut tr, mut i) = (Vec::new(), Vec::new(), 0u32);
+        for q in 0..3 {
+            let born = a + 2 + 3 * q as u32; if s < born { continue; }
+            for n in 0..if s == born { 1 } else { rnd(4) } {
+                let u = rnd(ids as u64) as usize; let tok = |v: f64| KC / v; let old = v[q]; let big = bag[u][q]; let sell = n > 0 && big > 0.0 && (rnd(3) == 0 || old > 75e9) && old > 33e9;
+                if sell { let part = if rnd(2) == 0 { big } else { big / 2.0 }; v[q] = KC / (tok(old) + part); bag[u][q] = big - part; } else { v[q] = old + if s == born { 1e9 } else { 2e8 + rnd(30) as f64 * 1e8 }; bag[u][q] += tok(old) - tok(v[q]); }
+                i += 1 + rnd(90) as u32; let t = T1 { mint: coins[q], user: who(u as u8), sol: (v[q] - old).abs() as u64, tok: (tok(old) - tok(v[q])).abs() as u64, vsol: v[q] as u64, vtok: tok(v[q]) as u64, buy: !sell };
+                tx.push(STx { slot: s, idx: i, fee: 5_000, cr: if s == born { vec![(coins[q], who(u as u8), false)] } else { vec![] }, tr: vec![(t, Some((w(0x90 + u as u8 * 3 + q as u8), bag[u][q] as u64)))] });
+            }
+            for _ in 0..rnd(7) { tr.push(TryTx { slot: s as u64, idx: 1_000 + rnd(1_000_000), payer: arbx::seller::id8(&who(rnd(ids as u64) as u8)), keys: vec![arbx::seller::id8(&coins[q])] }); }
+        }
+        tape.push((tx, tr));
+    }
+    enum E { X(STx), Y(TryTx) }
+    let go = |order: u8, fault: bool| {
+        let mut c = t2::K::new(&t2::keys_of(&f, "m12.sl2m", "v3.json", &k)); c.k.sh.s3.want.store(true, Ordering::Release); let (mut ins, mut yes, mut held, mut early) = (Vec::new(), Vec::new(), Vec::<E>::new(), 0usize);
+        // the files are taken before the first trade, in all three orders at the same place (what comes before them is not kept)
+        for s in a - 6..a { if s == a - 6 { c.k.tx(&STx { slot: s, idx: 1, fee: 0, cr: vec![(w(0x74), who(0), false)], tr: vec![] }, t2::at(s, 2)); } c.k.try_(&TryTx { slot: s as u64, idx: 0, payer: 1, keys: vec![] }, t2::at(s, 1)); c.k.tick(t2::at(s, 30), s as u64, None); }
+        assert!(c.k.s.is_some() && c.k.s3.as_ref().and_then(|n| n.ker.as_ref()).is_some_and(|k| k.core.is_some() && k.m.is_some()), "the files are there"); let first = c.k.closed; assert_eq!(first, a - 2);
+        for (n, (tx, tr)) in tape.iter().enumerate() {
+            let s = a + n as u32; let t = |ms: u64| t2::at(s, ms); let mut all: Vec<E> = Vec::new(); let (mut p, mut q) = (tx.iter(), tr.iter()); loop { let (x, y) = (p.next(), q.next()); if x.is_none() && y.is_none() { break; } all.extend(x.map(|x| E::X(x.clone()))); all.extend(y.map(|y| E::Y(y.clone()))); }
+            if fault { for (i, e) in all.iter_mut().enumerate().filter(|x| x.0 % 2 == 0) { match e { E::X(x) if x.cr.is_empty() => x.slot -= 1, E::Y(y) => y.slot -= 1, _ => {} } let _ = i; } }
+            // (its first try, on no coin: the feed says slot s has begun)
+            c.k.try_(&TryTx { slot: s as u64, idx: 0, payer: 1, keys: vec![] }, t(1));
+            let mut tell = |c: &mut t2::K, v: Vec<E>, ms: u64| for (i, e) in v.into_iter().enumerate() { match e { E::X(x) => c.k.tx(&x, t(ms + i as u64 / 4)), E::Y(y) => c.k.try_(&y, t(ms + i as u64 / 4)) } };
+            let mut late = Vec::new();
+            match order {
+                0 => late = all,
+                1 => { early += all.len(); tell(&mut c, all, 2); }
+                _ => { let rest = all.split_off(all.len() / 2); let mut old = std::mem::replace(&mut held, rest).into_iter(); let mut new = all.into_iter(); let mut mix = Vec::new(); loop { let (x, y) = (new.next(), old.next()); if x.is_none() && y.is_none() { break; } early += x.is_some() as usize; mix.extend(x); mix.extend(y); } tell(&mut c, mix, 2); }
+            }
+            c.k.tick(t(30), s as u64, None); assert!(c.k.closed == s - 1, "slot {} is closed while slot {s} runs", s - 1);
+            // ---- what is known at the end of slot s - 1
+            if let Some(core) = c.k.s3.as_mut().and_then(|n| n.ker.as_mut()).and_then(|k| k.core.as_mut()) { for q in &coins { for u in 0..ids { let mut x = [0f32; NX]; let y = core.ask(arbx::seller::id8(q), arbx::seller::id8(&who(u)), &mut x); ins.push((s - 1, q[0], u, y, x.map(f32::to_bits))); } } }
+            let h = &c.k.sh.s3; yes.extend(std::mem::take(&mut *h.yes.lock().unwrap()).into_iter().map(|(s, v, _)| (s, v))); h.n_yes.store(0, Ordering::Relaxed); for l in [&c.k.sh.launch, &h.launch] { l.answer(|_| None); }
+            tell(&mut c, late, 31);
+        }
+        c.pump(); let rec = |ev: &[&str]| -> Vec<String> { c.r.iter().filter(|r| ev.iter().any(|e| r["ev"] == *e)).map(|r| { let mut r = r.clone(); for k in ["t", "early_ms"] { r.as_object_mut().unwrap().remove(k); } r.to_string() }).collect() };
+        assert_eq!(c.k.n.late.iter().sum::<u64>(), 0, "nothing came behind its close"); (ins, yes, rec(&["sl2_pick", "sl2_would_fill"]), rec(&["sl3_pick"]), rec(&["sl3_settled"]), early)
+    };
+    let (clean, before, mixed) = (go(0, false), go(1, false), go(2, false));
+    let sizes: Vec<f64> = clean.1.iter().flat_map(|x| x.1.iter().map(|y| y.size)).collect(); let known = clean.0.iter().filter(|x| x.3).count();
+    eprintln!("inputs {} of them known {known} | yes-lists {} with {} buys, {} at 0.98 | sl2_pick {} sl3_pick {} settled {} | of the next slot before a close: {} / {} / {}", clean.0.len(), clean.1.len(), sizes.len(), sizes.iter().filter(|x| **x > 0.5).count(), clean.2.len(), clean.3.len(), clean.4.len(), clean.5, before.5, mixed.5);
+    assert!(known > 2_000 && sizes.len() > 40 && sizes.iter().any(|x| *x > 0.5) && sizes.iter().any(|x| *x < 0.5) && !clean.4.is_empty() && clean.5 == 0 && before.5 > 600 && mixed.5 > 300);
+    for (n, o) in [("all of t + 1 first", &before), ("mixed", &mixed)] {
+        for (x, y) in clean.0.iter().zip(&o.0) { assert!(x == y, "{n}: the inputs of slot {}, coin {:x}, wallet {}: {} {} {:?}", x.0, x.1, x.2, x.3, y.3, (0..NX).filter(|i| x.4[*i] != y.4[*i]).map(|i| (i, f32::from_bits(x.4[i]), f32::from_bits(y.4[i]))).collect::<Vec<_>>()); } assert_eq!(clean.0.len(), o.0.len());
+        assert_eq!(clean.1, o.1, "{n}: the yes-lists"); assert_eq!(clean.2, o.2, "{n}: V3's picks"); assert_eq!(clean.3, o.3, "{n}: the picks"); assert_eq!(clean.4, o.4, "{n}: the settled ones");
+    }
+    // (the fault, made on purpose: every part of it is seen)
+    let bad = go(1, true); assert!(clean.0 != bad.0 && clean.1 != bad.1 && clean.2 != bad.2 && clean.3 != bad.3 && clean.4 != bad.4);
+}
 /// THE ENGINE: "live" for SELLER 3 beside a live SELLER2 changes nothing but the word that it is refused
 #[test]
 fn dip114_live_is_refused_by_the_engine() {
