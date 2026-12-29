@@ -7,7 +7,7 @@
 //        --live: the live rules (a coin must be seen born, it is dropped at its first trade off the curve, not as a whole); --tries DIR: the tries of EVERY
 //        coin (A_<run>.bin of `rule`) instead of the tape's table, which holds none of the coins that ever leave the curve
 //   rule PREFIX LAUNCHES.jsonl GT.npy [--out A_RUN.bin] [--by-slot FILE] [--born-from SLOT] [--need-pump] [--by-prog FILE] [--drop-sets FILE] < raw collector lines          the live tap's own rule over a raw recording against the study's tries table
-//   seller3 RUNS.txt --run RUN --start ST.bfs1 --model M.sl3m --ask ASK.bin --ntx NTX.bin --out OUT.bin [--live] [--draws N] [--save ST.bfs1]     dip114: SELLER 3 (src/seller3.rs) for the study's list of a tape
+//   seller3 RUNS.txt --run RUN --start ST.bfs1 --model M.sl3m --ask ASK.bin --ntx NTX.bin --out OUT.bin [--live] [--draws N] [--save ST.bfs1] [--most SOL [--own-slot]]     dip114: SELLER 3 (src/seller3.rs) for the study's list of a tape; --most: with the sending part's bound on what is out at once
 //        ASK row: slot u32, leader kind u32 (+ 256: a refused launch), coin u64, holder u64, V3's score f32, limit f32. OUT row: known u32, st1_V, f49, f98, f1 f32, size i32 (-1 not bought), part of the 240 patterns
 //        that buys, that buys in s+1, plain, cautious a buy (f32; 0 for a row it does not try), the same four with the tries that really leave
 //   desk RUNS.txt --run RUN (--in PREFIX | --wallets WS.bin) --leads LEADS.bin --v NAME=MODEL.sl2m,TABLE.json[,SIZE_MAX[,PICKS.csv[,BAR[,CUT]]]] [--v ..] [--each-row] [--no-tries] [--live --tries DIR] [--start SLOT]
@@ -618,7 +618,9 @@ fn seller3(a: &[String]) -> anyhow::Result<()> {
     let ask = std::fs::read(need("--ask")?)?; let n = ask.len() / 32; let ntx: FxHashMap<u32, u32> = std::fs::read(need("--ntx")?)?.chunks_exact(8).map(|b| (u4(b, 0), u4(b, 4))).collect(); let nt = |s: u32| ntx.get(&s).copied().unwrap_or(0);
     let own: Vec<_> = seller_tape::OWN.iter().map(|s| arbx::tx::pk(s)).collect(); let t = seller_tape::load(r, !has(a, "--live"))?; let mut c = BC::new(&own, st); for l in &t.launches { c.create(l.0, l.2, l.3); }
     let g = tries(&gt)?; let (mut z, mut gi, mut q, mut w) = (0, g.partition_point(|x| x.0 < t.s0), 0, 0); let mut x = [0f32; NX]; let mut o = vec![[0u32; 14]; n]; for y in &mut o { y[5] = u32::MAX; }
-    let (mut us, mut up) = (Vec::<f32>::new(), Vec::<f32>::new()); let mut b = Books::new(arg(a, "--draws").map_or(Ok(12), |x| x.parse())?); let mut k = [0u64; 6]; let t0 = Instant::now();
+    let (mut us, mut up) = (Vec::<f32>::new(), Vec::<f32>::new()); let mut b = Books::new(arg(a, "--draws").map_or(Ok(12), |x| x.parse())?);
+    if let Some(m) = arg(a, "--most") { b = b.most(m.parse()?, !has(a, "--own-slot")); println!("the sending part's bound: {m} SOL out at once, tries good for {}", if has(a, "--own-slot") { "their own slot" } else { "the next slot too" }); }
+    let mut k = [0u64; 6]; let t0 = Instant::now();
     for s in t.s0..=t.s1 {
         while z < t.rows.len() && t.rows[z].slot == s { c.trade(&t.rows[z]); z += 1; }
         while gi < g.len() && g[gi].0 == s { c.tries_n(s, g[gi].2, g[gi].3, g[gi].1); gi += 1; }

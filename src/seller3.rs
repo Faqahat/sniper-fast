@@ -170,7 +170,8 @@ pub fn draw(s: u32, m8: u64, z: usize) -> usize {
 pub struct Offer { pub s: u32, pub m8: u64, pub g8: u64, pub score: f32, pub lead: u8, pub size: u8, pub p: Priced3 }
 /// one landing pattern's position and money
 #[derive(Clone, Debug, Default)]
-pub struct Line { pub tried: u64, pub fills: u64, pub won_n: u64, pub late: u64, pub air: u64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, busy: u32, pend: u32, last: VecDeque<(u64, u32)>, coins: FxHashMap<u64, (f64, f64)> }
+pub struct Line { pub tried: u64, pub fills: u64, pub won_n: u64, pub late: u64, pub air: u64, pub sol: f64, pub fees: f64, pub plain: f64, pub cautious: f64, busy: u32, pend: u32, last: VecDeque<(u64, u32)>, coins: FxHashMap<u64, (f64, f64)>, /// the sending part's bound on what is out at once (SOL, tries good for the next slot), only in the replay tool (0: the study's book), and the coins tried a moment ago: (coin, last slot a try can land in, SOL)
+    pub most: (f64, bool), tried_at: VecDeque<(u64, u32, f64)> }
 /// a buy of one draw
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Buy { pub at: usize, pub plain: f64, pub cautious: f64, pub exit: u32, pub late: bool, pub air: bool }
@@ -181,12 +182,20 @@ impl Line {
         self.last.retain(|x| x.1 + GAP >= sl);
         for (at, o) in q.iter().enumerate().filter(|x| keep(x.1)) {
             let air = self.pend == sl; if air { self.pend = 0; } else if open { continue; } else if self.last.iter().any(|x| x.0 == o.m8 && sl <= x.1 + GAP) { continue; }
+            let mut k = o.size as usize;
+            if self.most.0 > 0.0 {
+                if SIZES[k] > self.most.0 { k = 0; }
+                self.tried_at.retain(|x| x.1 + 1 >= sl); let own = self.tried_at.iter().filter(|x| x.0 == o.m8).fold(SIZES[k], |a, x| a.max(x.2));
+                if self.tried_at.iter().filter(|x| x.0 != o.m8).map(|x| x.2).sum::<f64>() + own > self.most.0 + 1e-9 { if air { self.pend = sl; } continue; }
+                self.tried_at.retain(|x| x.0 != o.m8); self.tried_at.push_back((o.m8, sl + self.most.1 as u32, own));
+            }
             if !air { open = true; }
             self.tried += 1; self.fees += pl.fee(set, o.lead as usize);
             // (the coin of the late buy itself: no second buy, its fee is gone)
             if air && self.last.iter().any(|x| x.0 == o.m8 && sl <= x.1) { continue; }
             let Some(s) = o.p.at(set, draw(sl, o.m8, z)) else { continue };
-            let k = o.size as usize; let c = s.cautious[k]; let p = if air { c } else { s.plain[k] };
+            if s.late && self.most.0 > 0.0 && !self.most.1 { continue; }
+            let c = s.cautious[k]; let p = if air { c } else { s.plain[k] };
             self.fills += 1; self.won_n += (p > 0.0) as u64; self.late += s.late as u64; self.air += air as u64; self.sol += SIZES[k]; self.plain += p; self.cautious += c; let e = self.coins.entry(o.m8).or_default(); e.0 += p; e.1 += c;
             self.busy = self.busy.max(s.exit); self.last.push_back((o.m8, s.exit)); if s.late { self.pend = sl + 1; }
             let b = Some(Buy { at, plain: p, cautious: c, exit: s.exit, late: s.late, air }); if any { got[1] = b; } else { got[0] = b; } any = true;
@@ -206,6 +215,8 @@ pub struct Money { pub tried: f64, pub fills: f64, pub won: f64, pub late: f64, 
 pub struct Books { draws: usize, l: Vec<Line>, pub slots: u64, pub offers: u64 }
 impl Books {
     pub fn new(draws: usize) -> Books { Books { draws, l: vec![Line::default(); 2 * 3 * draws], slots: 0, offers: 0 } }
+    /// the sending part's bound on what is out at once, for the replay tool
+    pub fn most(mut self, sol: f64, next: bool) -> Books { for l in &mut self.l { l.most = (sol, next); } self }
     /// a slot's offers (any order). Returns for the two sets every buy of the draws at the guess 0.6: (offer, plain, cautious, late, air), for the records; `q` comes back in the book's order
     pub fn slot(&mut self, sl: u32, q: &mut Vec<Offer>, pl: &Places3) -> [Vec<Buy>; 2] {
         q.sort_by(|a, b| b.score.total_cmp(&a.score).then(a.m8.cmp(&b.m8)).then(a.g8.cmp(&b.g8))); self.slots += 1; self.offers += q.len() as u64;

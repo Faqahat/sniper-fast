@@ -113,3 +113,13 @@ fn sl3_the_patterns_drawn_are_the_studys() {
     for (s, m, z, w) in HSH { assert_eq!(draw(s, m, z), w, "{s} {m} {z}"); }
 }
 const HSH: [(u32, u64, usize, usize); 12] = [(486419566, 17532960557476522087, 6, 158), (485104557, 17499493567006797779, 1, 218), (485747685, 7808994663829368905, 3, 25), (485819508, 7548391743784893131, 9, 141), (486931486, 508375908893262435, 6, 59), (487596764, 9926991973934144677, 9, 19), (487452633, 14543942512510424331, 3, 117), (485371754, 8365559505216998447, 3, 169), (487930717, 7436122093778941277, 1, 237), (487711615, 4838827058250644973, 2, 30), (485059467, 5172628594595239749, 9, 206), (486494735, 18091408128300000845, 5, 63)];
+/// THE BOUND of the sending part in the replay tool's book: absent it is the study's; with 0.49 the slot behind a try on another coin stays empty (two with tries good for the next slot), with 0.98 two buys of 0.49 or one of 0.98
+#[test]
+fn sl3_the_bound_in_the_book() {
+    let pl = Places3::embedded(); let none = Priced3 { f1: 9.0, ..Default::default() }; let o = |s: u32, m: u64, size: u8| Offer { s, m8: m, g8: 1, score: 1.0, lead: 0, size, p: none.clone() };
+    let tried = |most: Option<(f64, bool)>, sizes: [u8; 6]| { let mut b = Books::new(1); if let Some((x, n)) = most { b = b.most(x, n); } for i in 0..6u32 { b.slot(100 + i, &mut vec![o(100 + i, 10 + i as u64, sizes[i as usize])], pl); } b.money_at(0, 0).tried };
+    let (a, z) = ([0u8; 6], [1u8; 6]); assert_eq!([tried(None, a), tried(Some((0.49, false)), a), tried(Some((0.49, true)), a), tried(Some((0.98, false)), a), tried(Some((0.98, true)), a)], [6.0, 3.0, 2.0, 6.0, 4.0]);
+    assert_eq!([tried(None, z), tried(Some((0.98, false)), z), tried(Some((0.98, true)), z), tried(Some((0.49, false)), z)], [6.0, 3.0, 2.0, 3.0]);
+    // the same coin slot after slot is one buy
+    let mut b = Books::new(1).most(0.49, true); for s in 100..106 { b.slot(s, &mut vec![o(s, 7, 0)], pl); } assert_eq!(b.money_at(0, 0).tried, 6.0);
+}
