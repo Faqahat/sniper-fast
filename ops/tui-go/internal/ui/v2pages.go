@@ -616,7 +616,7 @@ func (x *V2) lanesLines(cw int) []string {
 	return out
 }
 
-// lockReading: the engine's own peak, floor and run P&L as its log last said them (the wallet's: pools in it, an open pool position missing),
+// lockReading: the engine's own peak, floor and run P&L as its log last said them (the wallet's: pools in it, open positions at cost),
 // in a run with pools; without its log line, the monitor's peak and floor.
 func (x *V2) lockReading() []string {
 	b, t := x.b, x.m.th

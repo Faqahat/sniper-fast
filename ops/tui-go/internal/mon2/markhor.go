@@ -18,7 +18,7 @@ package mon2
 // and mk2_position carries it): the positions' results minus the fees of the tries outside a position. (The sum of the positions minus the sum
 // of ALL failed tries' fees is a hair lower: the fee of a try that fails behind a fill is already in that position's costs.) The money is in
 // the same wallet, and the engine's kill switch and profit lock read the WALLET (dipmode.rs: balance + open - start), so their distances count
-// it (core.Ctx.SideNet).
+// it (core.Ctx.SideNet). An open position counts at its cost there (ps122_mk2plive.rs: PsAcct::open), as every arm's does.
 
 import (
 	"encoding/json"
@@ -767,8 +767,7 @@ func (A *Acc) poolPeak(series []int64, m0 int64) (int64, bool) {
 	return best, true
 }
 
-// armLimits: NEEDS YOU: SELLER 3 / MARKHOR POOLS close to a limit while live, a position that was not sold, and the room the profit lock and
-// the kill switch have for one open pool position (while it is open the engine reads the run by its size too low: nothing adds it back).
+// armLimits: NEEDS YOU: SELLER 3 / MARKHOR POOLS close to a limit while live, a position that was not sold, a dead live thread.
 func (b *Board) armLimits(A *Acc, add func(sev, s string)) {
 	for _, k := range []string{poolKey, "sl3"} {
 		a := A.state(k)
@@ -797,17 +796,5 @@ func (b *Board) armLimits(A *Acc, add func(sev, s string)) {
 		if P.Dead != "" {
 			add("bad", "MARKHOR POOLS "+P.Dead)
 		}
-	}
-	a := A.state(poolKey)
-	if a == nil || normMode(a.Mode) != "LIVE" || a.OutCap <= 0 {
-		return
-	}
-	out := int64(a.OutCap * lamF)
-	const room = int64(0.05 * lamF)
-	if b.HasLock && !b.LockFire && b.LockDist-out < room {
-		add("bad", fmt.Sprintf("PROFIT LOCK: an open pool buy (%.2f ◎) could trip it, the run is only %.3f ◎ above its floor", a.OutCap, float64(b.LockDist)/lamF))
-	}
-	if b.HasKill && b.KillDist-out < room {
-		add("bad", fmt.Sprintf("KILL SWITCH: an open pool buy (%.2f ◎) could trip it, it is only %.3f ◎ away", a.OutCap, float64(b.KillDist)/lamF))
 	}
 }

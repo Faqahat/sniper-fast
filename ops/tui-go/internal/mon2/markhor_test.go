@@ -261,25 +261,17 @@ func TestMarkhorLimits(t *testing.T) {
 	}
 }
 
-// The room of the profit lock for one open pool position (while it is open the engine's reading misses it).
-func TestMarkhorLockRoom(t *testing.T) {
+// The engine counts an open pool position at its cost (ps122_mk2plive.rs: PsAcct::open): no warning about the lock's or the kill switch's room for
+// one, however small it is.
+func TestMarkhorNoLockWarning(t *testing.T) {
 	A := NewAcc()
 	A.Sess = 0
 	a := A.st().arm(poolKey)
 	a.Mode, a.OutCap = "live", 0.5
-	b := &Board{HasLock: true, LockDist: 467_300_000, HasKill: true, KillDist: 1_022_600_000} // the engine's line of 8:43 PM: run +0.5226, floor +0.0553
-	add := func(sev, s string) { b.Needs = append(b.Needs, Need{sev, s}) }
-	b.armLimits(A, add)
-	if !hasNeed(b, "PROFIT LOCK") || hasNeed(b, "KILL SWITCH") {
+	b := &Board{HasLock: true, LockDist: 200_000_000, HasKill: true, KillDist: 200_000_000}
+	b.armLimits(A, func(sev, s string) { b.Needs = append(b.Needs, Need{sev, s}) })
+	if len(b.Needs) != 0 {
 		t.Errorf("%v", b.Needs)
-	}
-	b.Needs, b.LockDist = nil, 551_000_000
-	if b.armLimits(A, add); len(b.Needs) != 0 {
-		t.Errorf("room enough: %v", b.Needs)
-	}
-	b.LockDist, a.Mode = 1, "log"
-	if b.armLimits(A, add); len(b.Needs) != 0 {
-		t.Errorf("in log: %v", b.Needs)
 	}
 }
 
