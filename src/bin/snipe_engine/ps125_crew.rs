@@ -14,7 +14,7 @@
 //   start) · crew_state_from newest | files · crew_save (a path prefix: its own records at the day's turn, at the end, and every crew_save_min minutes if not 0) ·
 //   crew_turn_utc "03:45" (the day's turn: the tables a tape starts anew) · crew_tape (a replay only: the tape's tips, block sizes and times, tools/crew_tape.py)
 // RECORDS (every number of money is MODELLED and says so)  crew_file · crew_signal (every signal over .002) · crew_settled (a would-buy's paper, per landing delay) ·
-//   crew_sum each hour and at the end · crew_status · run_end and the filter state: "dip118_crew".
+//   crew_sum each hour and at the end (also when the key goes off) · crew_status 30 s after the first trade, then every 10 minutes · run_end and the filter state: "dip118_crew".
 // =====================================================================================================================
 use super::*;
 use arbx::crew::{self, Blocks, Core, Eval, Model, PRow, Tr, BAR_BLOCK, BAR_BUY, GAP, LIMIT, SIZE};
@@ -34,6 +34,8 @@ const FLIGHT_NS: u64 = 90_000_000;
 const KINDS: [&str; 3] = ["at_last_buy", "at_closed", "at_first_crossing"];
 const SUM_NS: u64 = 3_600_000_000_000;
 const STATUS_NS: u64 = 600_000_000_000;
+/// the first status record comes so long after the first trade (a check soon after a start has something to read)
+const STATUS_FIRST_NS: u64 = 30_000_000_000;
 /// a transaction whose feed time is so far off the clock comes from a replay
 const REPLAY_NS: u64 = 600_000_000_000;
 const NO_LIVE: &str = "CREW has no sending part: notes only (off | log)";
@@ -207,7 +209,7 @@ impl KerC {
         let t_deq = Instant::now(); self.n.txs += 1; self.virt = m.virt; let queue = t_deq.saturating_duration_since(m.at).as_nanos() as f32 / 1e3;
         let l = self.sh.tap_drop.load(Ordering::Relaxed); if l != self.lost { self.lost = l; self.hole("trades lost at a full queue", m.slot); }
         if self.top_slot != 0 && m.slot > self.top_slot.saturating_add(self.silent) { self.hole("no trade for more than 25 slots", m.slot); }
-        if self.first_slot == 0 { self.first_slot = m.slot; self.t0 = m.t_rx; self.next_sum = m.t_rx + SUM_NS; self.next_status = m.t_rx + STATUS_NS; self.next_save = m.t_rx + self.k.save_min * 60_000_000_000; let day = 86_400_000_000_000u64; let at = self.k.turn_utc as u64 * 60_000_000_000; self.next_turn = m.t_rx / day * day + at; if self.next_turn <= m.t_rx + 3_600_000_000_000 { self.next_turn += day; } }
+        if self.first_slot == 0 { self.first_slot = m.slot; self.t0 = m.t_rx; self.next_sum = m.t_rx + SUM_NS; self.next_status = m.t_rx + STATUS_FIRST_NS; self.next_save = m.t_rx + self.k.save_min * 60_000_000_000; let day = 86_400_000_000_000u64; let at = self.k.turn_utc as u64 * 60_000_000_000; self.next_turn = m.t_rx / day * day + at; if self.next_turn <= m.t_rx + 3_600_000_000_000 { self.next_turn += day; } }
         // what the feed has shown by now: the furthest place, when each slot was first seen
         self.feed_now = self.feed_now.max(m.t_rx);
         if m.slot > self.top_slot { let from = if self.top_slot == 0 { m.slot } else { self.top_slot + 1 }; for s in from.max(m.slot.saturating_sub(1023))..=m.slot { self.first_rx[s as usize % 1024] = (s, m.t_rx); } self.top_slot = m.slot; }
@@ -364,7 +366,7 @@ fn core_thread(mut k: Box<KerC>, q: crossbeam_channel::Receiver<CIn>, clock: Arc
         let mut n = 0;
         loop {
             let m = if n == 0 { match q.recv_timeout(Duration::from_millis(2)) { Ok(m) => m, Err(crossbeam_channel::RecvTimeoutError::Timeout) => break, Err(_) => return } } else { match q.try_recv() { Ok(m) => m, Err(crossbeam_channel::TryRecvError::Disconnected) => return, Err(_) => break } };
-            match m { CIn::Tx(x) => k.tx(&x), CIn::Set(x) => k.set(*x), CIn::Finish(r) => { let _ = r.send(k.finish()); return; } CIn::Stop => return }
+            match m { CIn::Tx(x) => k.tx(&x), CIn::Set(x) => k.set(*x), CIn::Finish(r) => { let _ = r.send(k.finish()); return; } CIn::Stop => { let _ = k.finish(); return; } }
             n += 1; if n >= 64 { break; }
         }
         k.tick(clock.cur_slot());

@@ -41,7 +41,8 @@ impl K {
     fn new(tag: &str, slot: u32, more: &str) -> K { let (f, j) = files(tag, slot); let j = format!("{}{more}}}", j.trim_end_matches('}')); let (tx, rx) = crossbeam_channel::unbounded(); let mut k = KerC::new(parse(&j).k, tx, Arc::new(ShC::default())); k.silent = u32::MAX; K { k, rx, _f: f } }
     /// (the main loop's word on a launch comes at the end of each tx)
     fn tx(&mut self, m: CTx) { self.k.tx(&m); if self.k.sh.launch.due() { self.k.sh.launch.answer(|m| (m[0] == 66).then_some("mayhem")); } }
-    fn recs(&self) -> Vec<serde_json::Value> { recs(&self.rx) }
+    /// (without the status records: one comes 30 s after the first trade, then every ten minutes)
+    fn recs(&self) -> Vec<serde_json::Value> { recs(&self.rx).into_iter().filter(|r| r["ev"] != "crew_status").collect() }
     /// three coins in which wallets 1 and 2 bought together and the price rose behind them: their pair has a paid record from slot 1300 on
     fn warm(&mut self) {
         for c in 1..=3u32 { self.tx(ctx(1000 + c, 1, c as u64, c, 900 + c, true, 1.0, 31.0)); }
