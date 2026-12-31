@@ -67,6 +67,8 @@ fn dip119_table_file_and_whose_row_it_is() {
     // two rows for one leader: both out, the others stay
     let t = tab(&format!("DRpbCBMx,BAM,159,147,18,80,84\n{LA},BAM,20,1,2,3,4\n{LC},Jito,414,208,60,166,164\n{LC},Jito,2,1,1,1,1\n7jtWrBuj,Harmonic,5,159,100,148,151\n"));
     assert_eq!((t.rows.len(), t.refused.len()), (1, 4), "{:?}", t.refused); assert!(t.refused.iter().all(|r| r.1 == "two_rows") && t.row_of(LA, &one).is_err() && t.row_of(LC, &one).is_err() && t.row_of(LD, &one).is_ok());
+    // (the file's reader lets no two such rows through; a table that held them all the same answers "ambiguous" for that leader)
+    let two = Table { rows: vec![Row { leader: "DRpbCBMx".into(), kind: 0, slots: 9, ms: [1; 4] }, Row { leader: LA.into(), kind: 0, slots: 9, ms: [2; 4] }], ..Table::default() }; assert_eq!(two.row_of(LA, &one).err(), Some("ambiguous")); assert_eq!(two.row_of(LB, &one).map(|r| r.ms[0]), Ok(1));
     // the whole file refused
     let p = |s: &str| parse_table(s.as_bytes(), "00").err().unwrap_or_default();
     assert!(p("leader,kind,slots,start_1st,start_2nd,start_3rd,start_4th\nDRpbCBMx,BAM,1,1,1,1,1\n").contains("head"), "no head");
@@ -195,6 +197,9 @@ async fn dip119_own_arm_through_the_real_sender() {
     // an arm that holds one cell only: the other kind of leader keeps SELLER2's cell, key or not
     let one = sp::parse(PLAN.replace(r#", "harmonic": {"prices": [{"cu_price": 1000, "n": 4}], "jito_tip": [{"lamports": 0, "tries": 1}, {"lamports": 6000, "tries": 1}, {"lamports": 50000, "tries": 1}, {"lamports": 250000, "tries": 1}]}}}}"#, "}}}").as_bytes(), &file_arms(), &t94::names()).unwrap(); assert!(one.arm(ARM).unwrap().cells[1].is_none() && one.arm(ARM).unwrap().cells[0].is_some());
     t94::put(&sh, Some(t94::state(true, p94::Ab::Off, &one, None))); assert_eq!(look(&mut t, ID3, true), vec![x[0].clone(), base[1].clone(), base[2].clone()]); t94::put(&sh, Some(t94::state(true, p94::Ab::Off, &plan119(), None)));
+    // a cell for Jito leaders in the arm (the file's check refuses it; put past the check here): still nobody's
+    let bad = sp::parse(PLAN.replace(r#""sl3": {"when": "all", "#, r#""sl3": {"when": "all", "jito": {"prices": [{"cu_price": 9000, "n": 13}]}, "#).as_bytes(), &file_arms(), &t94::names()).unwrap(); assert!(plan_ok(&bad).is_err() && bad.arm(ARM).unwrap().cells[2].is_some());
+    t94::put(&sh, Some(t94::state(true, p94::Ab::Off, &bad, None))); assert_eq!(look(&mut t, ID3, true)[2], base[2]); t94::put(&sh, Some(t94::state(true, p94::Ab::Off, &plan119(), None)));
     // no key again: no word of this part in a record
     sh.f47.p2.set(&K2::default()); let v = go(&mut t, Z, next(true), ID3, 0, 13); assert!(t94::prices(&v) == vec![60_000; 13] && v.iter().all(|r| r["sl3"].get("plan2").is_none()), "{}", v[0]);
     // the plan on log, or no plan: the keys alone send nothing other than before
