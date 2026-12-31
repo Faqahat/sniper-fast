@@ -240,3 +240,5 @@ fn dip115_mk2pl_small_print_switch() {
     let h = std::thread::spawn(|| {}); while !h.is_finished() { std::thread::yield_now(); } p.mk2p.lv.h = Some(h); recs(&rx); p.mk2pl_tick(); let r = recs(&rx); assert!(!p.mk2p.lv.on && p.mk2p.lv.dead && r.iter().any(|r| r["what"] == "live thread died")); p.mk2pl_tick(); assert!(recs(&rx).is_empty(), "said once"); a(&mut p, "log", &lim); a(&mut p, "live", &lim); assert!(!p.mk2p.lv.on && recs(&rx).iter().any(|r| r["err"].as_str().is_some_and(|e| e.contains("died"))));
     TEST_OPEN.with(|t| t.set(false)); let _ = std::fs::remove_dir_all(&dir);
 }
+#[path = "dip116_open_tests.rs"]
+mod dip116_open_tests;
