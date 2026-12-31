@@ -71,7 +71,11 @@ func (x *V2) Update(v *core.View, b *mon2.Board) {
 	m.view = v
 	m.runSer = v.PnL()
 	m.loading = false
-	m.heroPos, m.heroTarget, m.heroInit = float64(v.Total)/core.LAM, float64(v.Total)/core.LAM, true
+	m.heroAdd = 0
+	if b.HasPools { // the digits show the whole wallet: NET + the pools' own book
+		m.heroAdd = b.Pools
+	}
+	m.heroPos, m.heroTarget, m.heroInit = float64(m.heroTotal())/core.LAM, float64(m.heroTotal())/core.LAM, true
 	x.b = b
 	if b.Tags != nil { // (this run's: BOTH for the engine's SR1)
 		m.tagAlias = b.Tags
@@ -276,9 +280,9 @@ func (x *V2) heroExtra(cw int) []string {
 		ph = int64(v.PerHour)
 	}
 	var out []string
-	if b := x.b; b.HasPools { // MARKHOR POOLS: real money the engine books apart (never in the digits above)
-		s := t.Money(b.WithPools, true, true).Render(core.Sol(b.WithPools, true, 4, true)+" "+m.g("◎", "SOL")) + t.Lbl.Render("  pools ") + t.Money(b.Pools, true, false).Render(core.Sol(b.Pools, true, 4, true))
-		out = append(out, cut(m.kv("with pools", 11, s), cw))
+	if b := x.b; b.HasPools { // MARKHOR POOLS: the digits above are the whole wallet (NET + the pools' own book); this line says its two parts
+		s := t.Money(b.NET, true, false).Render(core.Sol(b.NET, true, 4, true)) + t.Lbl.Render("  pools ") + t.Money(b.Pools, true, false).Render(core.Sol(b.Pools, true, 4, true))
+		out = append(out, cut(m.kv("curve arms", 11, s), cw))
 	}
 	out = append(out, m.kv("per hour", 10, m.money(ph, v.HasPerHour, 4)))
 	t2 := t2Of(v)
@@ -809,7 +813,11 @@ func (x *V2) nowWide(w, bh int) string {
 	hero = append(hero, extra...)
 	ph := topH + 2
 	ct, _ := m.cardTitle() // (v1's right part is its "s: today" key: not in v2)
-	panels := []string{m.panel("RUN P&L", "", strings.Join(hero, "\n"), cw, ph), m.panel(ct, "", strings.Join(card, "\n"), cw, ph)}
+	heroRight := ""
+	if x.b.HasPools {
+		heroRight = "whole wallet"
+	}
+	panels := []string{m.panel("RUN P&L", heroRight, strings.Join(hero, "\n"), cw, ph), m.panel(ct, "", strings.Join(card, "\n"), cw, ph)}
 	if ncols == 4 {
 		panels = append(panels, m.panel("RUN", "", strings.Join(run, "\n"), cw, ph), m.panel("ARMS", "", strings.Join(arms, "\n"), lastW, ph))
 	} else {
@@ -852,6 +860,9 @@ func (x *V2) nowMedium(w, bh int) string {
 	}
 	hw += 3
 	side := []string{t.PanelTitle.Render("RUN P&L")}
+	if x.b.HasPools {
+		side[0] += t.Lbl.Render("  whole wallet")
+	}
 	side = append(side, x.heroExtra(w-hw)...)
 	if ath, low, _, fromShort, ok := m.athLines(10, "", w-hw); ok {
 		if s := ath + "  " + fromShort; ansi.StringWidth(s) <= w-hw {

@@ -127,13 +127,16 @@ func (m *Model) heroValue() float64 {
 	if m.anim && m.heroInit {
 		return m.heroPos
 	}
-	return float64(m.view.Total) / core.LAM
+	return float64(m.heroTotal()) / core.LAM
 }
+
+// heroTotal: what the big digits show, in lamports: the run's NET, plus the pools' own book in a run with pool trades (the whole wallet).
+func (m *Model) heroTotal() int64 { return m.view.Total + m.heroAdd }
 
 func (m *Model) heroStyle() lipgloss.Style {
 	t := m.th
 	v := m.view
-	st := t.Money(v.Total, true, true)
+	st := t.Money(v.Total+m.heroAdd, true, true)
 	if m.anim && !m.flashAt.IsZero() && m.now().Sub(m.flashAt) < 900*time.Millisecond && !t.Mono {
 		c := t.Green
 		if m.toastAmt < 0 {

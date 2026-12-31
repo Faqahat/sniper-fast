@@ -21,8 +21,8 @@
 │ net     +0.1390 ◎  +0.027/h         │ │ buys     9 · won 7                   │
 │ avg     +0.056 / -0.001             │ │ failed   -0.041 ◎ of tries           │
 │ failed  -0.0276 ◎ · 213 tries       │ │ since    Dec 31, 2:15 PM             │
-│ its own book: NOT in NET, in "with  │ │ whole    +1.996 ◎ incl. log          │
-│ pools"                              │ │ its notes, NORMAL: 0.5 ◎ a buy, one  │
+│ its own book: NOT in NET, in the    │ │ whole    +1.996 ◎ incl. log          │
+│ big digits (whole wallet)           │ │ its notes, NORMAL: 0.5 ◎ a buy, one  │
 │                                     │ │ name a try, a sale known for 60 %;   │
 │                                     │ │ never in NET                         │
 ╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯

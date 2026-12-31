@@ -1,11 +1,11 @@
 ╱╱ REWIND ╱╱  ● AMS r153  -0.0343 w.pools +0.1047
   1 NOW   2   3   4   5   6
 ● NO END RECORD  2:49 AM → ? PKT  (planned)
-    █▀█   █▀█ ▀▀█ █ █
-▀▀▀ █▄█ ▄ █▄█ ▄▄█ ▀▀█  SOL
-    ▀▀█   █▀█ █▀▀
-▀▀▀ █▄▄ ▄ █▄█ ▄▄█  USD
-with pools +0.1047 ◎  pools +0.1390
+ ▄  █▀█   ▄█  █▀█ █▀▀
+▀█▀ █▄█ ▄ ▄█▄ █▄█ ▄▄█  SOL
+ ▄  █▀▀   ▀▀█ █▀▀
+▀█▀ █▄█ ▄ █▄▄ █▄█  USD
+curve arms -0.0343  pools +0.1390
 per hour  -0.0008 SOL  -$0.05
 split     T2 +0.0162  RA +0.0000  SELLER 3 -0.0505
 re-arm    0 fills 0 W  T2 1 fills 1 W

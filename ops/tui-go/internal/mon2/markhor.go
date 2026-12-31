@@ -658,7 +658,7 @@ func (b *Board) ownArm(av *ArmView, A *Acc) {
 
 // poolCard: the LIVE card's own lines (its money is not NET's), its hours, the notes about the route test and what is wrong.
 func (b *Board) poolCard(av *ArmView, P *PoolAcc) {
-	av.LiveFoot = "its own book: NOT in NET, in \"with pools\""
+	av.LiveFoot = "its own book: NOT in NET, in the big digits (whole wallet)"
 	fees := P.net()
 	for _, q := range P.Pos {
 		if q.Done {
@@ -713,7 +713,7 @@ func (b *Board) poolTrades(A *Acc) {
 			add("result", fmt.Sprintf("%s ◎ (%+.1f%%) · exit %s", fmtS(float64(q.Net)/lamF, 4), r.Pct, q.Exit))
 			add("fees", fmt.Sprintf("%.4f ◎ in this trade", float64(q.Costs)/lamF))
 		}
-		add("book", "the pools' own book: not in NET, in \"with pools\"")
+		add("book", "the pools' own book: not in NET, in the big digits (whole wallet)")
 		b.Trades = append(b.Trades, r)
 	}
 	if len(P.Pos) > 0 {

@@ -2,11 +2,11 @@
 ╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
 ╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
   1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
-    █▀█   █▀█ ▀▀█ █ █        RUN P&L
-▀▀▀ █ █   █ █ ▀▀█ ▀▀█        with pools +0.1047 ◎  pools +0.1390
-    ▀▀▀ ▀ ▀▀▀ ▀▀▀   ▀  SOL   per hour  -0.0008 SOL  -$0.05
-    ▀▀█   █▀█ █▀▀            split     T2 +0.0162  RA +0.0000  SELLER 3 -0.0505
-▀▀▀ █▀▀   █ █ ▀▀█            re-arm    0 fills 0 W  T2 1 fills 1 W
+ ▄  █▀█   ▄█  █▀█ █▀▀        RUN P&L  whole wallet
+▀█▀ █ █    █  █ █ ▀▀█        curve arms -0.0343  pools +0.1390
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀ ▀▀▀  SOL   per hour  -0.0008 SOL  -$0.05
+ ▄  █▀▀   ▀▀█ █▀▀            split     T2 +0.0162  RA +0.0000  SELLER 3 -0.0505
+▀█▀ █▀█   █▀▀ █▀█            re-arm    0 fills 0 W  T2 1 fills 1 W
     ▀▀▀ ▀ ▀▀▀ ▀▀▀  USD       ATH       +0.006 SOL  $0.37 · 6:01 PM
                              Low       -0.051 SOL  -$3.02 · 7:31 PM
 ● NO END RECORD   2:49 AM → ? PKT  (planned)

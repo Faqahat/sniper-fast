@@ -155,6 +155,7 @@ type Model struct {
 	heroVel    float64
 	heroTarget float64
 	heroInit   bool
+	heroAdd    int64 // lamports on top of view.Total in the big digits: MARKHOR POOLS' own book, so the digits show the whole wallet (dipmon v2 sets it)
 	flashAt    time.Time
 	toastAmt   int64
 	toastAt    time.Time
@@ -288,7 +289,7 @@ func (m *Model) afterLoad() {
 		fmt.Fprintf(m.bellLog, "# loaded %.3f %d\n", float64(m.now().UnixNano())/1e9, src.Model.EventSeq)
 		_ = m.bellLog.Sync()
 	}
-	m.heroPos, m.heroTarget, m.heroInit = float64(m.view.Total)/core.LAM, float64(m.view.Total)/core.LAM, true
+	m.heroPos, m.heroTarget, m.heroInit = float64(m.heroTotal())/core.LAM, float64(m.heroTotal())/core.LAM, true
 }
 
 func (m *Model) rebuild() {
@@ -471,7 +472,7 @@ func (m *Model) onEvents() tea.Cmd {
 	if m.view != nil {
 		// the hero rolls (a Harmonica spring) only when trades close; other changes (fees of failed tries every few
 		// seconds) snap, so the frame loop runs only around real events and idle CPU stays tiny
-		target := float64(m.view.Total) / core.LAM
+		target := float64(m.heroTotal()) / core.LAM
 		if target != m.heroTarget {
 			m.heroTarget = target
 			if !m.anim || m.lastAnim.IsZero() || m.now().Sub(m.lastAnim) >= animSpan {

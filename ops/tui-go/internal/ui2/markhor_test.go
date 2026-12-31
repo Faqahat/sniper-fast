@@ -24,11 +24,11 @@ func TestMarkhorContent(t *testing.T) {
 	}
 	for _, sz := range [][2]int{{80, 40}, {120, 50}, {200, 60}} {
 		need(sz[0], sz[1], 2, "arm:mk2p", "MARKHOR POOLS (P)", "SELLER 3 (P)", "MARKHOR CURVE (P)", "SELLER2 (P)", "SWEEP (P)", "NOT in NET", "4 / 20", "0.300", "0.800", "of the route test")
-		need(sz[0], sz[1], 0, "", "with pools +", "MARKHOR POOLS 4f 3W")
+		need(sz[0], sz[1], 0, "", "curve arms -0.0343", "pools +0.1390", "whole wallet", "MARKHOR POOLS 4f 3W")
 		need(sz[0], sz[1], 1, "", "POOLS", "SELLER 3")
 	}
 	need(50, 30, 2, "arm:mk2p", "MARK", "POOL", "SELLER 3 (P)", " w.pools ")
-	need(50, 60, 0, "", "with pools +")
+	need(50, 60, 0, "", "curve arms -0.0343")
 }
 
 // The run list reads no journal: an ended run without a saved summary waits until it is opened (Learn), a running one until it has a snapshot.

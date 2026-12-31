@@ -402,8 +402,8 @@ func (m *Model) title() string {
 		return "REWIND v2 · " + run
 	}
 	s := fmt.Sprintf("REWIND v2 · %s · %s SOL", run, sol(m.board.NET))
-	if m.board.HasPools {
-		s += " · with pools " + sol(m.board.WithPools)
+	if m.board.HasPools { // the whole wallet first, as the big digits show it
+		s = fmt.Sprintf("REWIND v2 · %s · %s SOL · curve arms %s", run, sol(m.board.WithPools), sol(m.board.NET))
 	}
 	return s
 }

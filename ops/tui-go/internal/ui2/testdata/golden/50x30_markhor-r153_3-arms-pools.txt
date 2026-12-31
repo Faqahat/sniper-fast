@@ -22,9 +22,9 @@
 │ avg     +0.056 / -0… │ │ failed   -0.041 ◎ of… │
 │ failed  -0.0276 ◎ ·… │ │ since    Dec 31, 2:1… │
 │ its own book: NOT in │ │ whole    +1.996 ◎ in… │
-│ NET, in "with pools" │ │ its notes, NORMAL:    │
-│                      │ │ 0.5 ◎ a buy, one name │
-│                      │ │ a try, a sale known   │
+│ NET, in the big      │ │ its notes, NORMAL:    │
+│ digits (whole        │ │ 0.5 ◎ a buy, one name │
+│ wallet)              │ │ a try, a sale known   │
 │                      │ │ for 60 %; never in    │
  ▲ no DIP DONE / run_end in the files (incomplet…
  ↑/↓ select an arm · enter its trades   ♪ off  1s
