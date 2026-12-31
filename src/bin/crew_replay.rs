@@ -1,10 +1,12 @@
 // dip118 CREW: the core (src/crew.rs) over the study's extracted tapes, offline. Reads files, sends nothing; the engine never uses it.
 //   crew_replay OUT WRITEFROM [options] prefix:MMDDHHMM ...      the tapes in order, as the frozen builder takes them (crew4 OUT FIRSTDAY prefix:day ...)
 // writes, for each tape from WRITEFROM on: OUT/f_DAY.bin (the builder's file: every event's 117 numbers, in the order of the first buys)
-//                                          OUT/s_DAY.bin (an event a row: slot u32, place of the last buy u32, coin u64, ground u8 + whole u8 + rows u16, boosted f64, random f64)
+//                                          OUT/s_DAY.bin (an event a row: slot u32, place of the last buy u32, coin u64, ground u8 + whole u8 + rows u16, boosted f64, random f64, mint, score f32, blocked / starts a block / would-buy / launch refused u8 each)
 // options: --model DAY=FILE   score that tape's ground events with this model file (.crwm)
 //          --state-in FILE    start from a start file (.crws); --from DAY: the first tape to take (the ones before it are in the file)
+//          --state-at DAY=FILE  write the start file behind that tape too (more than one may be given)
 //          --state-out FILE   write the start file after the last tape; --to DAY: the last tape to take
+//          --refused FILE     the coins whose launch the study's rule refuses (their first 8 bytes, u64 each): they take no part in the block table
 //          --live-bad         a coin that leaves the standard curve is known only from that trade on (what a run sees); default: for the whole tape (the builder)
 //          --pump-sizes       block sizes as a run without the entries feed knows them (the highest place seen)
 //          --no-tape-borders  (a run's view) the tapes' windows and ends are not told; one turn a tape
@@ -29,10 +31,12 @@ fn row(b: &[u8], q: usize) -> T { let b = &b[72 * q..72 * q + 72]; let u4 = |o: 
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect(); if a.len() < 3 { die("crew_replay OUT WRITEFROM [options] prefix:day ..."); }
     let (out, wf) = (a[0].clone(), a[1].parse::<u64>().unwrap_or_else(|_| die("WRITEFROM")));
-    let (mut models, mut tapes): (Vec<(String, String)>, Vec<(String, String)>) = (Vec::new(), Vec::new()); let (mut st_in, mut st_out, mut from, mut to) = (None, None, 0u64, u64::MAX); let (mut live_bad, mut pump, mut noborder, mut steps) = (false, false, false, false);
+    let (mut models, mut tapes): (Vec<(String, String)>, Vec<(String, String)>) = (Vec::new(), Vec::new()); let mut state_at: Vec<(String, String)> = Vec::new(); let (mut st_in, mut st_out, mut from, mut to) = (None, None, 0u64, u64::MAX); let (mut live_bad, mut pump, mut noborder, mut steps) = (false, false, false, false); let mut refused: std::collections::HashSet<u64> = Default::default(); let mut blocks = crew::Blocks::default();
     let mut i = 2; while i < a.len() { match a[i].as_str() {
+        "--state-at" => { let (d, f) = a[i + 1].split_once('=').unwrap_or_else(|| die("--state-at DAY=FILE")); state_at.push((d.into(), f.into())); i += 1; }
         "--model" => { let (d, f) = a[i + 1].split_once('=').unwrap_or_else(|| die("--model DAY=FILE")); models.push((d.into(), f.into())); i += 1; }
         "--state-in" => { st_in = Some(a[i + 1].clone()); i += 1; } "--state-out" => { st_out = Some(a[i + 1].clone()); i += 1; } "--from" => { from = a[i + 1].parse().unwrap_or_else(|_| die("--from DAY")); i += 1; } "--to" => { to = a[i + 1].parse().unwrap_or_else(|_| die("--to DAY")); i += 1; }
+        "--refused" => { let b = std::fs::read(&a[i + 1]).unwrap_or_else(|e| die(&format!("{}: {e}", a[i + 1]))); refused = b.chunks_exact(8).map(|x| u64::from_le_bytes(x.try_into().unwrap())).collect(); i += 1; }
         "--live-bad" => live_bad = true, "--pump-sizes" => pump = true, "--no-tape-borders" => noborder = true, "--steps" => steps = true,
         x => { let c = x.rfind(':').unwrap_or_else(|| die(&format!("{x}: prefix:day"))); tapes.push((x[..c].into(), x[c + 1..].into())); } } i += 1; }
     std::fs::create_dir_all(&out).ok();
@@ -78,13 +82,17 @@ fn main() {
         if write {
             evs.sort_by_key(|e| e.seqx);
             let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{out}/f_{day}.bin")).unwrap()); for x in [evs.len() as i32, crew::NF as i32, 14, 0] { f.write_all(&x.to_le_bytes()).unwrap(); } for e in &evs { for v in e.feat.iter() { f.write_all(&v.to_le_bytes()).unwrap(); } }
-            let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{out}/s_{day}.bin")).unwrap()); for e in &evs { f.write_all(&e.slot.to_le_bytes()).unwrap(); f.write_all(&(e.y_i as u32).to_le_bytes()).unwrap(); f.write_all(&e.coin.to_le_bytes()).unwrap(); f.write_all(&[e.ground as u8, e.whole as u8]).unwrap(); f.write_all(&(e.rows.min(65535) as u16).to_le_bytes()).unwrap(); f.write_all(&e.h.to_le_bytes()).unwrap(); f.write_all(&e.e.to_le_bytes()).unwrap(); f.write_all(&e.mint).unwrap(); }
+            let mut f = std::io::BufWriter::new(std::fs::File::create(format!("{out}/s_{day}.bin")).unwrap()); for e in &evs { f.write_all(&e.slot.to_le_bytes()).unwrap(); f.write_all(&(e.y_i as u32).to_le_bytes()).unwrap(); f.write_all(&e.coin.to_le_bytes()).unwrap(); f.write_all(&[e.ground as u8, e.whole as u8]).unwrap(); f.write_all(&(e.rows.min(65535) as u16).to_le_bytes()).unwrap(); f.write_all(&e.h.to_le_bytes()).unwrap(); f.write_all(&e.e.to_le_bytes()).unwrap(); f.write_all(&e.mint).unwrap();
+                // the frozen form: a signal over .002 on a coin whose launch is not refused, in chain order
+                let rf = refused.contains(&u64::from_le_bytes(e.mint[..8].try_into().unwrap())); let v = if e.ground && !e.score.is_nan() && !rf { blocks.signal(e.coin, e.slot, e.score) } else { crew::Verdict { blocked: false, starts: false, would_buy: false } };
+                f.write_all(&e.score.to_le_bytes()).unwrap(); f.write_all(&[v.blocked as u8, v.starts as u8, v.would_buy as u8, rf as u8]).unwrap(); }
         }
         us.sort_unstable(); let pc = |q: f64| if us.is_empty() { 0.0 } else { us[((us.len() as f64 * q) as usize).min(us.len() - 1)] as f64 / 1e3 };
         let c = core.n;
         println!("{day} rows {} events {} ground {} closed {} cross {} approx {} late {} dup {} steps {steps_n} | wallets {} (awake {}) records {} prints {} (awake {}) launchers {} pairs {} coins {} | core {} MB (day's highest {} MB), process anon {} MB, highest {} MB | a row with a group: {:.1} us middle, {:.1} us 99 % | {:.1} s",
             c.rows - c0.rows, c.events - c0.events, c.ground - c0.ground, c.closed - c0.closed, c.cross - c0.cross, c.approx - c0.approx, c.late - c0.late, c.dup - c0.dup, core.wal.len(), core.wal.w.len(), core.wrec.len(), core.prints.len(), core.prints.awake.len(), core.launch.len(), core.pairs.len(), core.coins(),
             core.bytes() >> 20, peak_bytes >> 20, status("RssAnon:") >> 10, status("VmHWM:") >> 10, pc(0.5), pc(0.99), t0.elapsed().as_secs_f64());
+        if let Some((_, f)) = state_at.iter().find(|x| x.0 == *day) { let h = core.save(f, prev_end, serde_json::json!({"upto": day})).unwrap_or_else(|e| die(&format!("{f}: {e}"))); println!("start file {f}: {h}"); }
         std::io::stdout().flush().ok();
     }
     if let Some(f) = &st_out { let t0 = std::time::Instant::now(); let h = core.save(f, prev_end, serde_json::json!({"upto": tapes.iter().filter(|x| x.1.parse::<u64>().unwrap_or(0) <= to).next_back().map(|x| x.1.clone())})).unwrap_or_else(|e| die(&format!("{f}: {e}"))); println!("start file {f}: {h} ({:.1} s)", t0.elapsed().as_secs_f64()); }

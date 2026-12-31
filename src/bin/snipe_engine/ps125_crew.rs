@@ -34,6 +34,8 @@ const FLIGHT_NS: u64 = 90_000_000;
 const KINDS: [&str; 3] = ["at_last_buy", "at_closed", "at_first_crossing"];
 const SUM_NS: u64 = 3_600_000_000_000;
 const STATUS_NS: u64 = 600_000_000_000;
+/// a transaction whose feed time is so far off the clock comes from a replay
+const REPLAY_NS: u64 = 600_000_000_000;
 const NO_LIVE: &str = "CREW has no sending part: notes only (off | log)";
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
@@ -107,13 +109,13 @@ fn own_save(p: &str) -> Result<Option<(FlC, u32)>, String> {
     Ok(Some((FlC { path: Some(format!("{p}.crws")), sha: Some(j["sha256"].as_str().ok_or(format!("{l}: no sha256"))?.to_string()) }, j["slot"].as_u64().ok_or(format!("{l}: no slot"))? as u32)))
 }
 /// a replay's tape: tips, block sizes, block times (tools/crew_tape.py), read forward as the replay goes
-struct Tape { f: std::io::BufReader<std::fs::File>, bt: Vec<(u32, f64)>, next: Option<(u32, u32, u32)>, slot: u32, tips: FxHashMap<u32, u32>, pub missing: u64 }
+struct Tape { f: std::io::BufReader<std::fs::File>, bt: Vec<(u32, f64)>, next: Option<(u32, u32, u32)>, slot: u32, tips: FxHashMap<u32, u32> }
 impl Tape {
     fn open(p: &str) -> Result<Tape, String> {
         use std::io::Read; let mut f = std::io::BufReader::new(std::fs::File::open(p).map_err(|e| format!("{p}: {e}"))?); let mut b = [0u8; 12]; f.read_exact(&mut b).map_err(|e| format!("{p}: {e}"))?; if &b[..8] != b"CRWX\x01\0\0\0" { return Err(format!("{p}: not a CREW tape file")); }
         let n = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize; let mut h = vec![0u8; n.min(1 << 24)]; f.read_exact(&mut h).map_err(|e| format!("{p}: {e}"))?; let j: serde_json::Value = serde_json::from_slice(&h).map_err(|e| format!("{p}: {e}"))?;
         let bt = j["bt"].as_array().map(|a| a.iter().filter_map(|x| Some((x[0].as_u64()? as u32, x[1].as_f64()?))).collect()).unwrap_or_default();
-        let mut t = Tape { f, bt, next: None, slot: 0, tips: FxHashMap::default(), missing: 0 }; t.read(); Ok(t)
+        let mut t = Tape { f, bt, next: None, slot: 0, tips: FxHashMap::default() }; t.read(); Ok(t)
     }
     fn read(&mut self) { use std::io::Read; let mut b = [0u8; 12]; self.next = self.f.read_exact(&mut b).ok().map(|_| (u32::from_le_bytes(b[0..4].try_into().unwrap()), u32::from_le_bytes(b[4..8].try_into().unwrap()), u32::from_le_bytes(b[8..12].try_into().unwrap()))); }
     /// the tape up to `slot`: block sizes into the core, the slot's tips at hand
@@ -141,20 +143,25 @@ struct Lat { t_rx: u64, to_tap: f32, queue: f32, compute: f32 }
 impl Lat { fn ready(&self) -> f32 { self.to_tap + self.queue + self.compute } fn td(&self) -> u64 { self.t_rx + (self.ready() as f64 * 1e3) as u64 } }
 struct Step { slot: u32, last: Lat, rows: u32, /// the first buy of this group whose score was over the bar: (rows then, score, time, reserve, its place)
     cross: Option<(u32, f32, Lat)> }
-enum Vd { Asked(u32), Ok, No(&'static str) }
+enum Vd { Asked, Ok, No(&'static str) }
 #[derive(Default, Clone, Copy)]
-struct NC { txs: u64, trades: u64, steps: u64, events: u64, ground: u64, signals: u64, blocked: u64, starts: u64, would: u64, refused: u64, not_whole: u64, not_ready: u64, early: u64, early_whole_ok: u64, early_never: u64, settled: u64, holes: u64, tips_none: u64, saves: u64, turns: u64 }
+struct NC { txs: u64, trades: u64, steps: u64, events: u64, ground: u64, signals: u64, blocked: u64, starts: u64, would: u64, refused: u64, not_whole: u64, not_ready: u64, early: u64, early_whole_ok: u64, early_never: u64, settled: u64, holes: u64, tips_none: u64, saves: u64, turns: u64, sizes_told: u64 }
 
 pub struct KerC {
     k: KeysC, out: crossbeam_channel::Sender<Out>, sh: Arc<ShC>, core: Option<Box<Core>>, model_fl: FlC, model_slot: u32, state_from: String, tried: bool, said: Vec<String>, why_not: Option<String>,
     blocks: Blocks, blocks_c: Blocks, verdict: FxHashMap<u64, Vd>, asks: VecDeque<(Pk, u64, u32)>, steps: FxHashMap<u64, Step>, papers: Vec<Paper>, book: [[Line; 5]; 3],
     tip: (u32, u32), tiplog: VecDeque<(u64, u32, u32)>, first_rx: Vec<(u32, u64)>, top_slot: u32, feed_now: u64, virt: bool, tape: Option<Tape>, tape_said: bool, lost: u64, first_slot: u32, t0: u64,
-    us_tap: Ring, us_queue: Ring, us_compute: Ring, us_ready: Ring, us_closed: Ring, us_tx: Ring, n: NC, next_sum: u64, next_status: u64, next_turn: u64, next_save: u64, last_lat: Option<Lat>,
+    us_tap: Ring, us_queue: Ring, us_compute: Ring, us_ready: Ring, us_closed: Ring, us_tx: Ring, n: NC, size_slot: u32, next_sum: u64, next_status: u64, next_turn: u64, next_save: u64, last_lat: Option<Lat>, /// so many slots without a trade are a hole
+    pub silent: u32,
+    #[cfg(test)]
+    pub panic_at: u32,
 }
 impl KerC {
     pub fn new(k: KeysC, out: crossbeam_channel::Sender<Out>, sh: Arc<ShC>) -> KerC {
         KerC { k, out, sh, core: None, model_fl: FlC::default(), model_slot: 0, state_from: String::new(), tried: false, said: Vec::new(), why_not: None, blocks: Blocks::default(), blocks_c: Blocks::default(), verdict: FxHashMap::default(), asks: VecDeque::new(), steps: FxHashMap::default(), papers: Vec::new(), book: Default::default(),
-            tip: (0, 0), tiplog: VecDeque::new(), first_rx: vec![(0, 0); 1024], top_slot: 0, feed_now: 0, virt: false, tape: None, tape_said: false, lost: 0, first_slot: 0, t0: 0, us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_closed: Ring::default(), us_tx: Ring::default(), n: NC::default(), next_sum: 0, next_status: 0, next_turn: 0, next_save: 0, last_lat: None }
+            tip: (0, 0), tiplog: VecDeque::new(), first_rx: vec![(0, 0); 1024], top_slot: 0, feed_now: 0, virt: false, tape: None, tape_said: false, lost: 0, first_slot: 0, t0: 0, us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_closed: Ring::default(), us_tx: Ring::default(), n: NC::default(), size_slot: 0, next_sum: 0, next_status: 0, next_turn: 0, next_save: 0, last_lat: None, silent: SILENT,
+            #[cfg(test)]
+            panic_at: 0 }
     }
     fn rec(&self, ev: &str, mut v: serde_json::Value) { v["ev"] = ev.into(); v["t"] = now_ns().into(); let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
@@ -185,7 +192,7 @@ impl KerC {
             Err(e) => self.no("start file", e) }
     }
     fn ready(&self) -> bool { self.core.as_ref().is_some_and(|c| c.model.is_some() && !c.sick()) }
-    fn set(&mut self, k: KeysC) { let ch = k.model != self.k.model; self.k = k; if ch && self.core.is_some() { let at = self.top_slot; self.said.retain(|s| !s.starts_with("model|")); self.load_model(at); } }
+    fn set(&mut self, k: KeysC) { let ch = k.model != self.k.model; if self.core.is_none() && (k.state != self.k.state || k.save != self.k.save) { self.tried = false; self.said.clear(); } self.k = k; if ch && self.core.is_some() { let at = self.top_slot; self.said.retain(|s| !s.starts_with("model|")); self.load_model(at); } }
     fn hole(&mut self, why: &str, slot: u32) {
         self.n.holes += 1; if let Some(c) = self.core.as_mut() { c.hole_at(slot); } self.steps.clear();
         self.rec("crew_file", serde_json::json!({"what": "hole", "ok": false, "err": why, "slot": slot})); self.line(format!("  CREW: a hole at slot {slot} ({why}): the coins alive now give no pick, the next ones do"));
@@ -195,9 +202,11 @@ impl KerC {
 
     /// one executed pump tx from the main loop
     pub fn tx(&mut self, m: &CTx) {
+        #[cfg(test)]
+        if self.panic_at != 0 && m.slot >= self.panic_at { panic!("asked for by a test"); }
         let t_deq = Instant::now(); self.n.txs += 1; self.virt = m.virt; let queue = t_deq.saturating_duration_since(m.at).as_nanos() as f32 / 1e3;
         let l = self.sh.tap_drop.load(Ordering::Relaxed); if l != self.lost { self.lost = l; self.hole("trades lost at a full queue", m.slot); }
-        if self.top_slot != 0 && m.slot > self.top_slot + SILENT { self.hole("no trade for more than 25 slots", m.slot); }
+        if self.top_slot != 0 && m.slot > self.top_slot.saturating_add(self.silent) { self.hole("no trade for more than 25 slots", m.slot); }
         if self.first_slot == 0 { self.first_slot = m.slot; self.t0 = m.t_rx; self.next_sum = m.t_rx + SUM_NS; self.next_status = m.t_rx + STATUS_NS; self.next_save = m.t_rx + self.k.save_min * 60_000_000_000; let day = 86_400_000_000_000u64; let at = self.k.turn_utc as u64 * 60_000_000_000; self.next_turn = m.t_rx / day * day + at; if self.next_turn <= m.t_rx + 3_600_000_000_000 { self.next_turn += day; } }
         // what the feed has shown by now: the furthest place, when each slot was first seen
         self.feed_now = self.feed_now.max(m.t_rx);
@@ -208,10 +217,12 @@ impl KerC {
         let Some(mut core) = self.core.take() else { return };
         let mut tip = m.tip; let mut secs = m.t_rx as f64 / 1e9;
         if let Some(t) = self.tape.as_mut() { t.to(m.slot, &mut core); tip = t.tips.get(&m.idx).copied().unwrap_or(0); secs = t.secs(m.slot); } else if m.tip_none { self.n.tips_none += 1; }
+        // the entries feed's count of a block where it has one (taken with the same care as elsewhere in the engine), once a new slot
+        if self.tape.is_none() && m.slot != self.size_slot { self.size_slot = m.slot; for s in [4u32, 12, 24].map(|k| m.slot.saturating_sub(k)) { let (top, exact) = core.seen(s); if top > 0 && !exact { if let Some(x) = arbx::feeds::poh_index().slot_total(s as u64).filter(|x| x.valid && x.txs >= top as u64 && x.txs < 4 * top as u64 + 2_000) { core.size_exact(s, x.txs as u32); self.n.sizes_told += 1; } } } }
         core.saw(m.slot, m.idx);
         for (j, e) in m.tr.iter().enumerate() {
             self.n.trades += 1; let ck = crew::key(&e.mint);
-            if !self.verdict.contains_key(&ck) { self.verdict.insert(ck, Vd::Asked(m.slot)); self.sh.launch.ask(m.slot, std::iter::once(e.mint)); self.asks.push_back((e.mint, ck, m.slot)); }
+            if !self.verdict.contains_key(&ck) { self.verdict.insert(ck, Vd::Asked); self.sh.launch.ask(m.slot, std::iter::once(e.mint)); self.asks.push_back((e.mint, ck, m.slot)); }
             let tr = Tr { s: m.slot, i: m.idx, j: j.min(255) as u8, buy: e.buy, mint: e.mint, user: e.user, payer: m.payer, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, fee: m.fee, tip, fbp: e.fbp, nev: m.tr.len().min(65535) as u16 };
             core.row(&tr, true, secs);
             let lat = Lat { t_rx: m.t_rx, to_tap: m.to_tap_us, queue, compute: t_deq.elapsed().as_nanos() as f32 / 1e3 }; self.last_lat = Some(lat);
@@ -240,16 +251,16 @@ impl KerC {
         self.n.events += 1; let st = self.steps.remove(&e.seqx); if !e.ground { return; } self.n.ground += 1;
         if e.score.is_nan() || !self.ready_now() { self.n.not_ready += 1; if self.model_slot != 0 { if let Some(er) = age_err(self.top_slot, self.model_slot, self.k.model_age_h, "crew_model_age_h") { self.no("model in force", er); } } return; }
         let Some(st) = st else { return }; let last = st.last;
+        self.us_tap.add(last.to_tap); self.us_queue.add(last.queue); self.us_compute.add(last.compute); self.us_ready.add(last.ready()); let closed = (now.t_rx.saturating_sub(last.t_rx)) as f32 / 1e3 + now.ready(); self.us_closed.add(closed);
         let early = st.cross.filter(|c| c.0 < e.rows);
         if let Some(c) = st.cross { if c.0 < e.rows { self.n.early += 1; if e.score > BAR_BUY { self.n.early_whole_ok += 1; } } }
         if !(e.score > BAR_BLOCK) { if early.is_some() { self.n.early_never += 1; } return; }
-        self.n.signals += 1; self.us_tap.add(last.to_tap); self.us_queue.add(last.queue); self.us_compute.add(last.compute); self.us_ready.add(last.ready());
-        let closed = (now.t_rx.saturating_sub(last.t_rx)) as f32 / 1e3 + now.ready(); self.us_closed.add(closed);
+        self.n.signals += 1;
         let refused: Option<&'static str> = match self.verdict.get(&e.coin) { Some(Vd::Ok) => None, Some(Vd::No(r)) => Some(r), _ => Some("not judged yet") };
         let mut v = crew::Verdict { blocked: false, starts: false, would_buy: false };
         if refused.is_some() { self.n.refused += 1; } else if !e.whole { self.n.not_whole += 1; } else { v = self.blocks.signal(e.coin, e.slot, e.score); let _ = self.blocks_c.signal(e.coin, e.slot, e.score); }
         if v.blocked { self.n.blocked += 1; } if v.starts { self.n.starts += 1; } if v.would_buy { self.n.would += 1; }
-        let x: Vec<f32> = self.core.as_ref().and_then(|c| c.model.as_ref()).map(|m| m.inputs(&e.feat).to_vec()).unwrap_or_default();
+        let x: Vec<f32> = crew::inputs(&e.feat).to_vec();
         self.rec("crew_signal", serde_json::json!({"slot": e.slot, "place": e.y_i, "first_place": e.x_i, "mint": b58(&e.mint), "wallets": e.wpk.iter().map(b58).collect::<Vec<_>>(), "rows": e.rows, "boost": e.h, "rand": e.e, "score": e.score, "blocked": v.blocked, "starts_block": v.starts, "would_buy": v.would_buy,
             "launch": refused, "whole": e.whole, "reserve": e.v1, "us": {"to_tap": last.to_tap, "queue": last.queue, "compute": last.compute, "ready": last.ready(), "closed": closed},
             "first_over_bar": st.cross.map(|c| serde_json::json!({"rows": c.0, "score": c.1, "us_ready": c.2.ready()})), "x": x}));
@@ -263,7 +274,7 @@ impl KerC {
         self.steps.retain(|_, s| s.slot + 2 >= slot);
         if now >= self.next_sum && self.next_sum != 0 { self.next_sum += SUM_NS; let j = self.sum_json(); self.line(self.say(&j)); self.rec("crew_sum", j); }
         if now >= self.next_status && self.next_status != 0 { self.next_status += STATUS_NS; let j = self.json(); self.rec("crew_status", j); }
-        if now >= self.next_turn && self.next_turn != 0 && self.core.is_some() { self.next_turn += 86_400_000_000_000; self.turn(slot); }
+        if now >= self.next_turn && self.next_turn != 0 && self.core.is_some() { while self.next_turn <= now { self.next_turn += 86_400_000_000_000; } self.turn(slot); }
         else if self.k.save_min > 0 && now >= self.next_save && self.core.is_some() { self.next_save = now + self.k.save_min * 60_000_000_000; self.save(slot, false); }
     }
     /// one paper as far as the feed's time allows. true: every line of it is done
@@ -296,7 +307,7 @@ impl KerC {
         let Some(mut c) = self.core.take() else { return }; let t0 = Instant::now(); let mb0 = c.bytes() >> 20;
         // (what the groups of this slot were is fixed first: their events are written as any other)
         c.turn(slot); let outs: Vec<crew::Out> = c.out.drain(..).collect(); self.core = Some(c); if let Some(l) = self.last_lat { for o in outs { if let crew::Out::Final(e) = o { self.on_final(&e, l, None); } } }
-        self.blocks.forget(slot.saturating_sub(GAP)); self.blocks_c.forget(slot.saturating_sub(GAP)); self.verdict.retain(|_, v| !matches!(v, Vd::No("not judged"))); self.n.turns += 1;
+        self.blocks.forget(slot.saturating_sub(GAP)); self.blocks_c.forget(slot.saturating_sub(GAP)); { let c = self.core.as_ref().unwrap(); self.verdict.retain(|k, v| c.has_coin(*k) && !matches!(v, Vd::No("not judged"))); } self.n.turns += 1;
         let slept = self.save(slot, true); let mb = self.core.as_ref().map_or(0, |c| c.bytes() >> 20);
         self.rec("crew_file", serde_json::json!({"what": "turn", "ok": true, "slot": slot, "asleep_again": slept, "mb_before": mb0, "mb": mb, "ms": t0.elapsed().as_millis() as u64}));
         self.line(format!("  CREW: the day's turn at slot {slot} (the tables a tape starts anew); {} ms; {mb0} -> {mb} MB{}", t0.elapsed().as_millis(), if slept { "" } else { "; the idle records stay awake (no \"crew_save\")" }));
@@ -313,7 +324,7 @@ impl KerC {
     /// the caller's clock: the papers go on when the feed is silent; a slot that has long begun closes the groups before it
     pub fn tick(&mut self, slot: u64) {
         if !self.virt && self.feed_now != 0 { self.feed_now = self.feed_now.max(now_ns()); }
-        if let Some(mut c) = self.core.take() { let s = slot as u32; if s > c.cur + 2 && c.cur != 0 && s < c.cur + 100_000 { c.tick(s - 2); } let outs: Vec<crew::Out> = c.out.drain(..).collect(); self.core = Some(c); if let Some(mut l) = self.last_lat { if !outs.is_empty() { if !self.virt { l = Lat { t_rx: now_ns(), to_tap: 0.0, queue: 0.0, compute: 0.0 }; } for o in outs { if let crew::Out::Final(e) = o { self.on_final(&e, l, None); } } } } }
+        if let Some(mut c) = self.core.take() { let s = slot as u32; if !self.virt && s > c.cur + 2 && c.cur != 0 && s < c.cur + 100_000 { c.tick(s - 2); } let outs: Vec<crew::Out> = c.out.drain(..).collect(); self.core = Some(c); if let Some(mut l) = self.last_lat { if !outs.is_empty() { if !self.virt { l = Lat { t_rx: now_ns(), to_tap: 0.0, queue: 0.0, compute: 0.0 }; } for o in outs { if let crew::Out::Final(e) = o { self.on_final(&e, l, None); } } } } }
         if self.top_slot != 0 { self.after(self.top_slot); }
     }
     fn sum_json(&self) -> serde_json::Value {
@@ -322,8 +333,8 @@ impl KerC {
         serde_json::json!({"label": "MODELLED", "notes_only": true, "hours": (hours * 100.0).round() / 100.0, "slot": self.top_slot, "txs": n.txs, "trades": n.trades, "groups": n.events, "on_the_ground": n.ground, "signals_over_002": n.signals, "blocked": n.blocked, "block_starts": n.starts, "would_buys": n.would, "launch_refused": n.refused, "coin_not_whole": n.not_whole, "no_model": n.not_ready,
             "unfinished_group_over_003": {"groups": n.early, "of_them_over_003_when_whole": n.early_whole_ok, "of_them_no_signal_when_whole": n.early_never}, "papers_open": self.papers.len(), "papers_settled": n.settled,
             "money": money, "size": SIZE, "costs": {"round_trip": crew::TRIP_COST, "refused_try": crew::REFUSED_COST, "each_way": 0.0125},
-            "us": {"to_tap": p(&self.us_tap), "queue": p(&self.us_queue), "compute": p(&self.us_compute), "ready": p(&self.us_ready), "closed": p(&self.us_closed), "a_tx": p(&self.us_tx), "what": "middle, 99 %: feed shows the group's last buy -> its score is ready; closed: -> the group is known to be whole"},
-            "block_sizes_guessed": c.approx, "records_crossing_a_slot": c.cross, "tips_not_told": n.tips_none, "late_trades": c.late, "twice": c.dup, "off_curve_trades": c.bad_rows, "holes": n.holes, "lost_at_the_queue": self.lost})
+            "us": {"to_tap": p(&self.us_tap), "queue": p(&self.us_queue), "compute": p(&self.us_compute), "ready": p(&self.us_ready), "closed": p(&self.us_closed), "a_tx": p(&self.us_tx), "what": "middle, 99 % over the last 4,096 scored groups: feed shows the group's last buy -> its score is ready; closed: -> the group is known to be whole"},
+            "block_sizes_guessed": c.approx, "block_sizes_told": n.sizes_told, "records_crossing_a_slot": c.cross, "tips_not_told": n.tips_none, "late_trades": c.late, "twice": c.dup, "off_curve_trades": c.bad_rows, "holes": n.holes, "lost_at_the_queue": self.lost})
     }
     fn json(&self) -> serde_json::Value {
         let mut j = self.sum_json(); let c = self.core.as_ref();
@@ -397,24 +408,30 @@ impl PsLive {
     /// the new keys to the thread; a full queue: again at the next tick
     fn crew_set(&mut self) { if !std::mem::take(&mut self.crew.set_due) { return; } if let Some(t) = self.crew.tap.as_ref() { self.crew.set_due = matches!(t.try_send(CIn::Set(Box::new(self.crew.k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))); } }
     fn crew_thread_start(&mut self) {
-        let sh = Arc::new(ShC::default()); let ker = Box::new(KerC::new(self.crew.k.clone(), self.out.clone(), sh.clone())); self.crew.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<CIn>(Q_TAP);
+        let sh = Arc::new(ShC::default()); let ker = Box::new(KerC::new(self.crew.k.clone(), self.out.clone(), sh.clone())); self.crew.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<CIn>(Q_TAP); arbx::feeds::crew_tap_set(true, None);
         #[cfg(test)]
         if self.crew.no_threads { self.crew.tap = Some(tx); self.crew.parked = Some((ker, rx)); return; }
         let clock = self.sh.clone();
         match std::thread::Builder::new().name("crew-core".into()).spawn(move || core_thread(ker, rx, clock)) {
-            Ok(h) => { self.crew.tap = Some(tx); self.crew.h = Some(h); arbx::feeds::crew_tap_set(true, None); }
-            Err(e) => { self.rec(serde_json::json!({"ev": "crew_file", "ok": false, "what": "no thread", "err": e.to_string(), "t": now_ns()})); self.line(format!("  CREW: no thread ({e}): off")); }
+            Ok(h) => { self.crew.tap = Some(tx); self.crew.h = Some(h); }
+            Err(e) => { arbx::feeds::crew_tap_set(false, None); self.rec(serde_json::json!({"ev": "crew_file", "ok": false, "what": "no thread", "err": e.to_string(), "t": now_ns()})); self.line(format!("  CREW: no thread ({e}): off")); }
         }
     }
     /// (never waits: the thread ends on the Stop, or when the queue's sender goes, and gives its memory back itself)
     fn crew_thread_stop(&mut self) { if let Some(t) = self.crew.tap.take() { arbx::feeds::crew_tap_set(false, None); if !self.crew.no_threads { let _ = t.try_send(CIn::Stop); } } self.crew.h = None; }
     /// ONE EXECUTED TX to its thread: a copy over its own queue, never a wait; a full queue loses it for this arm alone
-    pub(super) fn crew_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
+    /// `launch_of`: the main loop's knowledge of a coin's launch: the live gate's word on the coins its thread asked about is given here (nothing that sends reads the answer)
+    pub(super) fn crew_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {
+        if self.crew.tap.is_none() { return; }
+        if self.crew.sh.launch.due() { self.crew.sh.launch.answer(|m| { let l = launch_of(m).or_else(|| self.launches.get(m).cloned()); psrearm::launch_refusal(l.as_ref(), self.allow_holder) }); }
         let Some(t) = self.crew.tap.as_ref() else { return }; if !x.ok || x.trades.is_empty() { return; } let t0 = Instant::now();
-        let tip = arbx::feeds::crew_tip_take(&a.tx.sig);
-        let m = CTx { slot: a.slot as u32, idx: x.index.min(u32::MAX as u64) as u32, fee: x.fee.min(u32::MAX as u64) as u32, tip: tip.unwrap_or(0).min(u32::MAX as u64) as u32, tip_none: tip.is_none(), t_rx: a.t_rx, to_tap_us: now_ns().saturating_sub(a.t_rx) as f32 / 1e3, at: t0, virt: arbx::feeds::clock::virtual_time().is_some(),
+        // (a feed time more than ten minutes off the clock: not a run but a replay of recorded slots; the engine's replay does not set the virtual clock)
+        let tip = arbx::feeds::crew_tip_take(&a.tx.sig); let now = now_ns(); let virt = arbx::feeds::clock::virtual_time().is_some() || now.abs_diff(a.t_rx) > REPLAY_NS;
+        let m = CTx { slot: a.slot as u32, idx: x.index.min(u32::MAX as u64) as u32, fee: x.fee.min(u32::MAX as u64) as u32, tip: tip.unwrap_or(0).min(u32::MAX as u64) as u32, tip_none: tip.is_none(), t_rx: a.t_rx, to_tap_us: if virt { 0.0 } else { now.saturating_sub(a.t_rx) as f32 / 1e3 }, at: t0, virt,
             payer: a.tx.keys.first().copied().unwrap_or_default(), tr: x.trades.iter().filter(|e| e.vsol > 0).map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, fbp: (e.fbps + e.cbps).min(65535) as u16 }).collect() };
-        if t.try_send(CIn::Tx(m)).is_err() { self.crew.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.crew.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
+        // (a replay is not real time: there, and only there, a full queue is waited for; a run never waits)
+        let lost = if m.virt { t.send_timeout(CIn::Tx(m), Duration::from_secs(30)).is_err() } else { t.try_send(CIn::Tx(m)).is_err() };
+        if lost { self.crew.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.crew.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     pub(super) fn crew_tick(&mut self) {
         self.crew_ctl_check(false); self.crew_set();

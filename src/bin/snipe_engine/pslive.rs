@@ -4828,9 +4828,9 @@ impl PsLive {
         // dip115: MARKHOR 2's own copy of this tx to its thread, behind every arm's work (one branch while "mk2_mode" is off)
         if self.mk2.tap.is_some() { self.mk2_exec(a.slot, x); }
         // dip118: CREW's own copy of this tx to its thread, behind every arm's work (one branch while "crew_mode" is off)
-        if self.crew.tap.is_some() { self.crew_exec(a, x); }
+        if self.crew.tap.is_some() { self.crew_exec(a, x, &launch_of); }
         if self.mk2p.tap.is_some() { self.mk2p_exec(a.slot, x); if self.mk2p.sh.accts.due() { self.mk2p.sh.accts.answer(self.d43.book.as_ref()); } if self.mk2p.lv.sh.bl.due() { self.mk2pl_block(); } }
-        if self.sl2.tap.is_some() || self.sw1.tap.is_some() || self.mk2.tap.is_some() || self.mk2p.tap.is_some() || self.crew.tap.is_some() { self.launch115(&launch_of); }
+        if self.sl2.tap.is_some() || self.sw1.tap.is_some() || self.mk2.tap.is_some() || self.mk2p.tap.is_some() { self.launch115(&launch_of); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
         if self.bh90.gate.on { self.gate90_drain(slot_now); }
         self.tick(slot_now, first);

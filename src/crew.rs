@@ -25,6 +25,8 @@ pub const NAMES: [&str; NF] = ["w", "rows", "span", "pos", "R0", "R1", "jump", "
 /// the models' 60 inputs in the order of crew/src/final.py (C2)
 pub const INPUTS: [&str; 60] = ["w", "R0", "R1", "jump", "age", "pn", "ptied", "pp30", "psh", "pew", "pwin", "mxsh", "mxew", "tiedmax", "wpmean", "wpmax", "wroi", "q1sh", "q1n", "q2sh", "q0sh", "phold", "prun", "ssol", "offpeak", "nbuyers", "b20", "gap", "m20", "top1", "gtok", "lbsh", "hour", "pos", "span",
     "psh2", "pew2", "mxsh2", "mxew2", "wp2mean", "wp2max", "wp2min", "q0sh2", "q1sh2", "q1ew2", "q2sh2", "lbsh2", "mkt2", "wcmin", "wcmax", "wamin", "tip", "tipmax", "fee", "feemax", "b5", "slast", "smax", "n100", "othersg"];
+/// the models' 60 inputs out of an event's 117 numbers
+pub fn inputs(f: &[f32; NF]) -> [f32; 60] { use std::sync::OnceLock; static C: OnceLock<[usize; 60]> = OnceLock::new(); C.get_or_init(|| INPUTS.map(col)).map(|i| f[i]) }
 pub fn col(name: &str) -> usize { NAMES.iter().position(|n| *n == name).expect("a name of the 117") }
 
 /// SOL x tokens of the standard curve, as the builder writes it
@@ -35,6 +37,8 @@ const AGE0: u32 = 30;
 const PLS: i64 = 105;
 /// an event's results enter the records when a trade more than so many slots later is seen
 pub const CLOSE: u32 = 65;
+/// a coin not traded for so many slots (about a day) leaves the table of the day's coins at the day's turn
+pub const RETIRE: u32 = 400_000;
 
 #[inline]
 pub fn fm(mut x: u64) -> u64 { x ^= x >> 33; x = x.wrapping_mul(0xff51afd7ed558ccd); x ^= x >> 33; x = x.wrapping_mul(0xc4ceb9fe1a85ec53); x ^= x >> 33; x }
@@ -131,7 +135,8 @@ struct Row { s: u32, i: u16, j: u8, buy: bool, u: u64, sg: u64, v: f64, t: f64, 
 struct Pos { hold: f64, spent: f32, tok: f32, s0: u32, meta: u32 }
 struct Chain { x: u64, y: u64, s: u32, seqx: u64, pks: Vec<Pk>, eval: Option<Box<Eval>> }
 struct Coin {
-    key: u64, pk: Pk, s0: u32, launcher: u64, peak: f64, last_s: u32, broken: bool,
+    key: u64, pk: Pk, s0: u32, launcher: u64, peak: f64, last_s: u32, broken: bool, /// its turn among this run's trades when it was first met, + 1 (0: it comes from the start file)
+    seq0: u64,
     /// rows so far (never reset); the tape's first row; the rows kept and the number of the first one
     n: u64, a: u64, first_s: u32, ring: VecDeque<Row>, base: u64,
     applied: u64, nbuyers: u32, hold: FxHashMap<u32, Pos>, hseq: u32, nb: u32, lastb: u32, chain: Option<Chain>, open: u32, keep: u64,
@@ -151,10 +156,10 @@ pub struct Count { pub rows: u64, pub late: u64, pub dup: u64, pub bad_rows: u64
 pub struct Core {
     pub wal: Wallets, pub wrec: Tab<Rec, 48>, pub prints: Tab<Rec, 48>, pub launch: Tab<Rec, 48>, pub old: Tab<Old, 20>, pub pairs: FxHashMap<(u64, u64), Pair>,
     coins: Vec<Coin>, cix: FxHashMap<u64, u32>, pub bad: FxHashSet<u64>,
-    pq: VecDeque<Ev>, pub mk: f64, pub mk2: f64, /// the tape's (the day's) first slot
+    pq: VecDeque<Ev>, pub mk: f64, pub mq: f64, /// the tape's (the day's) first slot
     pub lo: u32, pub cur: u32, seq: u64, undo: Vec<(u64, u32, Wal)>, open: Vec<u32>, sizes: Vec<(u32, u32, u32)>,
-    /// a hole in the stream at this slot: coins born before it are not whole
-    pub hole: u32, /// a coin that leaves the standard curve is known as such from that trade on (a run); else the caller names them first (a tape, as the builder)
+    /// a hole in the stream at this slot: the coins met before it are not whole (`hole_mark`: how many trades this run had taken then)
+    pub hole: u32, hole_mark: u64, /// a coin that leaves the standard curve is known as such from that trade on (a run); else the caller names them first (a tape, as the builder)
     pub live_bad: bool, pub steps: bool, pub model: Option<Model>, pub out: Vec<Out>, pub n: Count, sweep_at: u32,
 }
 impl Default for Core { fn default() -> Core { Core::new() } }
@@ -162,7 +167,7 @@ const NS: usize = 2048;
 impl Core {
     pub fn new() -> Core {
         Core { wal: Wallets::default(), wrec: Tab::default(), prints: Tab::default(), launch: Tab::default(), old: Tab::default(), pairs: FxHashMap::default(), coins: Vec::new(), cix: FxHashMap::default(), bad: FxHashSet::default(),
-            pq: VecDeque::new(), mk: 0.0, mk2: 0.0, lo: 0, cur: 0, seq: 0, undo: Vec::new(), open: Vec::new(), sizes: vec![(0, 0, 0); NS], hole: 0, live_bad: true, steps: false, model: None, out: Vec::new(), n: Count::default(), sweep_at: 0 }
+            pq: VecDeque::new(), mk: 0.0, mq: 0.0, lo: 0, cur: 0, seq: 0, undo: Vec::new(), open: Vec::new(), sizes: vec![(0, 0, 0); NS], hole: 0, hole_mark: 0, live_bad: true, steps: false, model: None, out: Vec::new(), n: Count::default(), sweep_at: 0 }
     }
     pub fn sick(&self) -> bool { self.wal.sick || self.wrec.sick || self.prints.sick || self.launch.sick || self.old.sick }
     pub fn coins(&self) -> usize { self.coins.len() }
@@ -171,6 +176,8 @@ impl Core {
     pub fn size_exact(&mut self, slot: u32, n: u32) { let e = &mut self.sizes[slot as usize % NS]; if e.0 != slot { *e = (slot, 0, 0); } e.1 = n; }
     /// a transaction at place `i` of `slot` was seen
     pub fn saw(&mut self, slot: u32, i: u32) { let e = &mut self.sizes[slot as usize % NS]; if e.0 != slot { *e = (slot, 0, 0); } e.2 = e.2.max(i + 1); }
+    /// the highest place seen in `slot`, + 1 (0: nothing of it was seen); is its block's size known?
+    pub fn seen(&self, slot: u32) -> (u32, bool) { let e = self.sizes[slot as usize % NS]; if e.0 == slot { (e.2, e.1 > 0) } else { (0, false) } }
     fn size(&mut self, slot: u32) -> i64 { let e = self.sizes[slot as usize % NS]; if e.0 != slot { return 0; } if e.1 > 0 { e.1 as i64 } else { if e.2 > 0 { self.n.approx += 1; } e.2 as i64 } }
     /// places from row a to row b of a coin (b not before a)
     fn dist(&mut self, a: &Row, b: &Row) -> i64 { let mut d = b.i as i64 - a.i as i64; let mut s = a.s; while s < b.s { d += self.size(s); s += 1; if b.s - s > NS as u32 { return i64::MAX / 2; } } d }
@@ -182,14 +189,14 @@ impl Core {
         if inwin { self.close_due(t.s); }
         let ck = key(&t.mint);
         if self.bad.contains(&ck) { self.n.bad_rows += 1; return; }
-        if self.live_bad && !standard(t.vsol, t.vtok) { self.n.bad_rows += 1; self.bad.insert(ck); if let Some(c) = self.cix.get(&ck).copied() { let c = &mut self.coins[c as usize]; c.broken = true; c.chain = None; } return; }
+        if self.live_bad && !standard(t.vsol, t.vtok) { self.n.bad_rows += 1; self.bad.insert(ck); if let Some(c) = self.cix.get(&ck).copied() { let c = &mut self.coins[c as usize]; c.broken = true; c.chain = None; c.hold = FxHashMap::default(); if c.open == 0 { c.base = c.n; c.ring = VecDeque::new(); } } return; }
         let uk = key(&t.user);
         let r = Row { s: t.s, i: t.i.min(65535) as u16, j: t.j, buy: t.buy, u: uk, sg: if t.payer == t.user { uk } else { key(&t.payer) }, v: t.vsol as f64 / 1e9, t: t.tok as f64 / 1e6, sol: (t.sol as f64 / 1e9) as f32, fee: t.fee, tip: t.tip, fbp: t.fbp, nev: t.nev };
         let ci = match self.cix.get(&ck) { Some(c) => *c as usize, None => {
             let before = if r.buy { r.v - r.sol as f64 } else { r.v + r.sol as f64 };
             let o = match self.old.peek(ck) { Some(o) => *o, None => Old { s0: r.s, peak: 30.0, launcher: if (before - 30.0).abs() < 0.01 { uk } else { 0 }, last: 0 } };
             self.old.awake.remove(&ck);
-            self.coins.push(Coin { key: ck, pk: t.mint, s0: o.s0, launcher: o.launcher, peak: o.peak as f64, last_s: 0, broken: false, n: 0, a: 0, first_s: r.s, ring: VecDeque::new(), base: 0, applied: 0, nbuyers: 0, hold: FxHashMap::default(), hseq: 0, nb: 0, lastb: 0, chain: None, open: 0, keep: u64::MAX });
+            let known = o.last != 0 || o.s0 != r.s; self.coins.push(Coin { key: ck, pk: t.mint, s0: o.s0, launcher: o.launcher, peak: o.peak as f64, last_s: 0, broken: false, seq0: if known { 0 } else { self.seq + 1 }, n: 0, a: 0, first_s: r.s, ring: VecDeque::new(), base: 0, applied: 0, nbuyers: 0, hold: FxHashMap::default(), hseq: 0, nb: 0, lastb: 0, chain: None, open: 0, keep: u64::MAX });
             self.cix.insert(ck, self.coins.len() as u32 - 1); self.coins.len() - 1 } };
         { let c = &mut self.coins[ci];
           if c.n > c.a { let p = c.ring.back().unwrap(); let (a, b) = ((p.s, p.i, p.j), (r.s, r.i, r.j)); if b == a { self.n.dup += 1; return; } if b < a { self.n.late += 1; c.broken = true; return; } }
@@ -230,7 +237,9 @@ impl Core {
     /// the group is over (a row that does not belong to it, or the slot's end): the event, if it is one; its rows into the coin's tables
     fn finalize(&mut self, ci: usize) {
         let Some(h) = self.coins[ci].chain.take() else { return };
-        if h.y > h.x { if let Some(e) = h.eval {
+        if h.y > h.x { if let Some(mut e) = h.eval {
+            // (a row of the coin that came out of order, or a hole, since the last buy was scored)
+            { let c = &self.coins[ci]; e.whole = c.launcher != 0 && c.seq0 > self.hole_mark && !c.broken; }
             let c = &mut self.coins[ci]; c.nb += 1; c.lastb = h.s; c.open += 1; c.keep = c.keep.min(h.y);
             let ev = Ev { c: ci as u32, s: h.s, seqx: h.seqx, y: h.y, v1: e.v1, nw: e.nw, w: e.w, pk3: e.pk3 };
             let at = self.pq.iter().rposition(|x| x.seqx < ev.seqx).map_or(0, |i| i + 1); self.pq.insert(at, ev);
@@ -280,7 +289,7 @@ impl Core {
         { let c = &mut self.coins[ci]; c.open -= 1; if c.open == 0 { c.keep = u64::MAX; } }
         // the builder's closeEv
         let lo = self.lo; let coin = self.coins[ci].key as u32;
-        if pay.is_nan() { self.mk *= 0.99; self.mk2 *= 0.99; } else { self.mk = (pay as f64).mul_add(0.01, self.mk * 0.99); self.mk2 = self.mk2 * 0.99 + pay2 as f64 * 0.01; }
+        if pay.is_nan() { self.mk *= 0.99; self.mq *= 0.99; } else { self.mk = (pay as f64).mul_add(0.01, self.mk * 0.99); self.mq = self.mq * 0.99 + pay2 as f64 * 0.01; }
         let nw = e.nw as usize;
         for p in 0..nw {
             upd(self.wrec.entry(e.w[p]), e.s, coin, pay, run, hold, pay2, lo);
@@ -328,7 +337,7 @@ impl Core {
         // the fee prints: the last wallet's (fee, tip); all (fee, tip) in order; all sizes in order
         l.sort_unstable(); l2.sort_unstable(); let (mut h1, mut h2) = (7u64, 11u64); for z in &l { h1 = fm(h1 ^ z).wrapping_add(1); } for z in &l2 { h2 = fm(h2 ^ z).wrapping_add(1); }
         let pk3 = [fm(((ry.fee as u64) << 32) | ry.tip as u64) | 1, h1 | 1, h2 | 1];
-        let (mint, ckey, broken) = (c.pk, c.key, c.broken); let whole = la != 0 && s0 > self.hole && !broken;
+        let (mint, ckey, broken) = (c.pk, c.key, c.broken); let whole = la != 0 && c.seq0 > self.hole_mark && !broken;
         let wpk: Vec<Pk> = { let h = c.chain.as_ref().unwrap(); let mut v: Vec<Pk> = Vec::new(); let mut seen: Vec<u64> = Vec::new(); for p in &h.pks { let k = key(p); if !seen.contains(&k) { seen.push(k); v.push(*p); } } v.truncate(12); v };
         // ---- the records, as of just before the group's first buy
         let ws = rx.s;
@@ -364,7 +373,7 @@ impl Core {
         let lr = if la != 0 { self.launch.peek(la).copied() } else { None }; let o = lr.as_ref().map_or([0.0, 0.0, 0.0, 0.35], stat);
         let lw = if la != 0 { let i = self.wal.id(la); Some(self.wal_at(i, seqx)) } else { None };
         add!(o[0]); add!(o[1]); add!(o[2]); add!((lw.map_or(0, |g| g.nc) as f64).ln_1p()); add!(lw.map_or(0.0, |g| g.pnl / (g.spent + 1.0))); add!(lw.filter(|g| g.first != 0).map_or(0.0, |g| (1.0 + ws as f64 - g.first as f64).log10()));
-        add!(self.mk * 1e3); add!(self.mk2 * 1e3);
+        add!(self.mk * 1e3); add!(self.mq * 1e3);
         add!(b.map_or(0.0, |r| (r.sum2 / (r.np as f32 + 3.0)) as f64 * 1e3)); add!(b.filter(|r| r.np != 0).map_or(0.0, |r| r.ew2 as f64 * 1e3)); add!(a1); add!(a2); add!(w2s / nwf); add!(w2x); add!(w2n);
         for r in &qr { add!(r.map_or(0.0, |r| (r.sum2 / (r.np as f32 + 3.0)) as f64 * 1e3)); add!(r.map_or(0.0, |r| r.ew2 as f64 * 1e3)); }
         add!(lr.map_or(0.0, |r| (r.sum2 / (r.np as f32 + 3.0)) as f64 * 1e3));
@@ -393,11 +402,17 @@ impl Core {
         let o = std::mem::take(&mut self.open); for c in o { self.finalize(c as usize); } self.undo.clear();
         let lim = slot.wrapping_sub(1_600_000); self.pairs.retain(|_, g| !(g.rec.n <= 1 && g.rec.last < lim));
         self.bad.clear(); let cur = self.cur; self.tape_start(slot); self.cur = cur;
+        // coins nobody traded for a day go back to the idle ones (the events still open name their coin by its place in the table)
+        if self.coins.iter().any(|c| c.open == 0 && c.last_s + RETIRE < slot) {
+            let old = std::mem::take(&mut self.coins); let mut at = vec![u32::MAX; old.len()]; self.cix.clear();
+            for (i, c) in old.into_iter().enumerate() { if c.open == 0 && c.last_s + RETIRE < slot { self.old.awake.insert(c.key, Old { s0: c.s0, peak: c.peak as f32, launcher: c.launcher, last: c.last_s }); } else { at[i] = self.coins.len() as u32; self.cix.insert(c.key, at[i]); self.coins.push(c); } }
+            for e in self.pq.iter_mut() { e.c = at[e.c as usize]; } self.cix.shrink_to_fit();
+        }
     }
     /// forget what the day has shown of coins (after a hole): they are not whole any more
-    pub fn hole_at(&mut self, slot: u32) { self.hole = self.hole.max(slot); }
+    pub fn hole_at(&mut self, slot: u32) { self.hole = self.hole.max(slot); self.hole_mark = self.seq; }
     pub fn mint_of(&self, coin: u64) -> Option<Pk> { self.cix.get(&coin).map(|c| self.coins[*c as usize].pk) }
-    /// the coin's rows from (slot, place, event) on, as the notes' paper needs them: (slot, place, buy, reserve after)
+    pub fn has_coin(&self, coin: u64) -> bool { self.cix.contains_key(&coin) }
     pub fn bytes(&self) -> usize {
         let mut b = self.wal.bytes() + self.wrec.bytes() + self.prints.bytes() + self.launch.bytes() + self.old.bytes() + self.pairs.capacity() * 89 + self.cix.capacity() * 13 + self.coins.capacity() * std::mem::size_of::<Coin>() + self.bad.capacity() * 9 + NS * 12;
         for g in self.pairs.values() { b += g.ring.len() * 4 + 16; }
@@ -445,7 +460,7 @@ impl Forest {
         let first: Vec<u32> = (0..nt).map(|i| u4(&b[24..], i)).collect(); let o = 24 + 4 * nt;
         let nd: Vec<Node> = (0..nn).map(|i| { let p = &b[o + 16 * i..o + 16 * i + 16]; Node { v: f64::from_le_bytes(p[0..8].try_into().unwrap()), r: u32::from_le_bytes(p[8..12].try_into().unwrap()), f: u16::from_le_bytes([p[12], p[13]]), g: u16::from_le_bytes([p[14], p[15]]) } }).collect();
         for t in 0..nt { let (a, z) = (first[t] as usize, if t + 1 < nt { first[t + 1] as usize } else { nn }); if a >= z || z > nn { return Err(format!("tree {t}: its place")); }
-            for i in a..z { let n = &nd[i]; if n.v.is_nan() { return Err(format!("tree {t}: no number")); } if n.f == 65535 { continue; } if n.f as usize >= nin || i + 1 >= z || (n.r as usize) <= i - a || a + n.r as usize >= z { return Err(format!("tree {t} node {}: a bad split", i - a)); } } }
+            for i in a..z { let n = &nd[i]; if n.v.is_nan() { return Err(format!("tree {t}: no number")); } if n.f == 65535 { continue; } if n.f as usize >= nin || i + 1 >= z || (n.r as usize) <= i - a + 1 || a + n.r as usize >= z { return Err(format!("tree {t} node {}: a bad split", i - a)); } } }
         Ok((Forest { first, nd, base, div }, end))
     }
     /// sklearn's walk: an input (as f64) at or under the cut goes left; the leaves are added in tree order
@@ -543,7 +558,7 @@ fn put_tab<T: Bytes<N>, const N: usize>(o: &mut BufWriter<File>, awake: &mut dyn
     io(o.write_all(&n.to_le_bytes()))?;
     for pass in 0..2 {
         let mut i = 0; let mut from = 0; let mut buf: Vec<u8> = Vec::new(); let mut wrote = 0u64;
-        let mut one = |k: u64, rec: Option<&T>, raw: &[u8], buf: &mut Vec<u8>| { if pass == 0 { buf.extend_from_slice(&k.to_le_bytes()); } else if let Some(r) = rec { r.put(buf); } else { buf.extend_from_slice(raw); } };
+        let one = |k: u64, rec: Option<&T>, raw: &[u8], buf: &mut Vec<u8>| { if pass == 0 { buf.extend_from_slice(&k.to_le_bytes()); } else if let Some(r) = rec { r.put(buf); } else { buf.extend_from_slice(raw); } };
         while from < ns { let (k, b) = io(asleep.unwrap().rows(from, P))?;
             for (q, x) in k.iter().enumerate() { while i < a.len() && a[i].0 < *x { one(a[i].0, Some(&a[i].1), &[], &mut buf); wrote += 1; i += 1; } if i < a.len() && a[i].0 == *x { one(*x, Some(&a[i].1), &[], &mut buf); i += 1; } else { one(*x, None, &b[q * N..q * N + N], &mut buf); } wrote += 1; }
             from += k.len(); io(o.write_all(&buf))?; buf.clear(); }
@@ -564,7 +579,7 @@ impl Core {
     /// write the records to `path` (through a .tmp beside it). `slot`: the last slot they know; `extra`: more words for the head
     pub fn save(&mut self, path: &str, slot: u32, extra: serde_json::Value) -> Result<serde_json::Value, String> {
         let tmp = format!("{path}.tmp"); let f = io(File::create(&tmp))?; let mut o = BufWriter::with_capacity(1 << 20, f);
-        let mut head = serde_json::json!({"crew_state": 1, "slot": slot, "lo": self.lo, "mk_bits": self.mk.to_bits(), "mk2_bits": self.mk2.to_bits(), "mk": self.mk, "mk2": self.mk2, "pairs": self.pairs.len(), "open_events_dropped": self.pq.len()});
+        let mut head = serde_json::json!({"crew_state": 1, "slot": slot, "lo": self.lo, "mk_bits": self.mk.to_bits(), "mk2_bits": self.mq.to_bits(), "mk": self.mk, "mk2": self.mq, "pairs": self.pairs.len(), "open_events_dropped": self.pq.len()});
         if let (Some(h), Some(e)) = (head.as_object_mut(), extra.as_object()) { for (k, v) in e { h.insert(k.clone(), v.clone()); } }
         // (the head's place is kept; the tables' sizes are written into it at the end)
         let hl = 1024usize; io(o.write_all(STATE_MAGIC))?; io(o.write_all(&(hl as u32).to_le_bytes()))?; io(o.write_all(&vec![b' '; hl]))?;
@@ -605,8 +620,12 @@ impl Core {
         c.pairs.reserve(np); let mut p = [0u8; 68];
         for _ in 0..np { io(r.read_exact(&mut p))?; let k = (u64::from_le_bytes(p[0..8].try_into().unwrap()), u64::from_le_bytes(p[8..16].try_into().unwrap())); let rec = Rec::get(&p[16..64]); let rl = u4(&p[64..], 0) as usize; if rl > 30 { return Err("a pair's results".into()); } let mut rb = vec![0u8; 4 * rl]; io(r.read_exact(&mut rb))?; c.pairs.insert(k, Pair { rec, ring: (0..rl).map(|i| f4(&rb, i)).collect() }); }
         let mut one = [0u8; 1]; if io(r.read(&mut one))? != 0 { return Err("more bytes than its tables".into()); }
-        c.mk = head["mk_bits"].as_u64().map(f64::from_bits).ok_or("no \"mk_bits\"")?; c.mk2 = head["mk2_bits"].as_u64().map(f64::from_bits).ok_or("no \"mk2_bits\"")?; c.lo = head["slot"].as_u64().ok_or("no \"slot\"")? as u32; c.cur = c.lo; c.hole = c.lo;
+        c.mk = head["mk_bits"].as_u64().map(f64::from_bits).ok_or("no \"mk_bits\"")?; c.mq = head["mk2_bits"].as_u64().map(f64::from_bits).ok_or("no \"mk2_bits\"")?; c.lo = head["slot"].as_u64().ok_or("no \"slot\"")? as u32; c.cur = c.lo; c.hole = c.lo;
         for (k, n) in [("wallets", c.wal.len()), ("wallet_records", c.wrec.len()), ("prints", c.prints.len()), ("launchers", c.launch.len()), ("coins", c.old.len()), ("pairs", c.pairs.len())] { if head[k].as_u64() != Some(n as u64) { return Err(format!("its head says {} {k}, the file holds {n}", head[k])); } }
         Ok((c, head))
     }
 }
+
+#[cfg(test)]
+#[path = "crew_tests.rs"]
+mod crew_tests;
