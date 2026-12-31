@@ -99,7 +99,8 @@ pub struct Lv3 {
 }
 impl Lv3 { #[inline] pub fn any(&self) -> bool { self.run || self.asked } }
 #[derive(Default)]
-pub struct Sl3 { pub lv: Lv3 }
+pub struct Sl3 { pub lv: Lv3, /// dip119: the start table of its sending plan 2 (ps125_sl3plan2.rs)
+    pub p2: super::ps125_sl3plan2::Main }
 /// a pick that is not tried: why, a detail, the next one may have the slot
 type No3 = (&'static str, Option<&'static str>, bool);
 
@@ -151,6 +152,7 @@ impl PsLive {
     }
     /// the control file was read, or the tick asks again: is it live now? What is said is said once
     pub(super) fn sl3_apply(&mut self, path: &str) {
+        self.p2_apply();
         let (notes, live) = (self.sl2.mode != M3::Off && self.sl2.k.s3.on, self.sl2.k.s3.live);
         let was_log = std::mem::replace(&mut self.sl3.lv.log, notes);
         self.sl3.lv.asked = notes && live;
@@ -194,7 +196,7 @@ impl PsLive {
     fn sl3_meaning(&self) -> String {
         let (k, l, sol) = (&self.sl2.k.s3, &self.sl2.k.l, |x: Option<u64>| x.unwrap_or(0) as f64 / 1e9);
         format!("  SELLER 3 LIVE{}: buys of 0.49 or 0.98 SOL by its forecast, never over {} SOL, which is also the most that is out at once; behind V3's named holders, {TRIES} tries for each coin-slot from {} ms into the slot before{}, every try with the check on his balance and the slot, no nozomi; T2 / RA / BOTH / SELLER first; sold after {QUIET} slots without a buy, {HOLD} at the latest{}; blocklist {}; back to log at {} SOL fees of failed tries, {} SOL lost, {} buys in 24 hours",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if k.min_sold > 0 { format!("; HIS SALE must have brought at least {} SOL before the fee (a smaller bag: {})", k.min_sold as f64 / 1e9, if k.small_skip { "no try" } else { "nine tenths of it gone" }) } else { String::new() }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0))
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if k.min_sold > 0 { format!("; HIS SALE must have brought at least {} SOL before the fee (a smaller bag: {})", k.min_sold as f64 / 1e9, if k.small_skip { "no try" } else { "nine tenths of it gone" }) } else { String::new() }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0)) + &k.p2.words()
     }
 
     // ---- the limits ----
@@ -279,6 +281,9 @@ impl PsLive {
         if self.sl3.lv.sold.iter().any(|(m, x)| *m == p.mint && s <= *x + GAP as u64) { return one("just_sold"); }
         // ---- the size: the forecast's under the cap; an open window signs with the size of its opening: never more than the pick asks for
         let (cap, id) = (self.sl3_cap(), self.sl3.lv.win.iter().find(|w| w.mint == p.mint).map(|w| w.id));
+        // dip119 part 1 ("sl3_start"; None without the key: the start above, as ever): the start by the slot's leader and its place in his turn, never before now
+        let st3 = self.p2_start(id.unwrap_or(self.wid + 1), s, l.start_ms, t0, gap);
+        let t0 = st3.as_ref().map_or(t0, |x| x.0);
         let want = ((y.size * 1e9).round() as u64).min(cap);
         if want == 0 { return all("no_size"); }
         let spend = match id { None => want, Some(id) => match self.x90.arms[SL3].live.get(&id) { Some(l) if l.ended.is_none() => if l.spend > want { return one("window_is_bigger") } else { l.spend }, _ => return one("window_over") } };
@@ -314,6 +319,7 @@ impl PsLive {
         let shot = Shot { slot: s, min_out, acct, b, lim, t0, gap, n: k, sent: 0, stop: None, dl };
         let mut j = serde_json::json!({"slot": s, "holder": b58(&p.holder), "acct": b58(&acct), "real": bal, "b": b, "score": p.sc, "f49": y.f[0], "f98": y.f[1], "limit": y.limit, "share": SHARE, "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
             "ms_left": t0 as f64 / 1e6 - arbx::fast::mono_ns() as f64 / 1e6, "dl": dl, "air": [n, sol as f64 / 1e9]});
+        if let Some((_, x)) = st3.as_ref().filter(|x| x.1.table) { j["start_ms"] = x.ms.into(); }
         if let Some((l, v, t)) = least { j["min_sold"] = serde_json::json!({"sol": min as f64 / 1e9, "tokens": l.tokens, "small": l.tokens.is_none(), "bag_sol": arbx::dip::pump_sell_quote(v, t, bal).map(|x| x.0 as f64 / 1e9), "vsol": v, "vtok": t}); }
         // ---- the window is there: one more coin-slot; else it opens
         let id = if let Some(w) = self.sl3.lv.win.iter_mut().find(|w| w.mint == p.mint) {
@@ -341,6 +347,7 @@ impl PsLive {
         let a = self.sl3.lv.air.entry(p.mint).or_insert(Air { end: 0, spend: 0 }); *a = Air { end: a.end.max(shot.end()), spend: own };
         let c = &mut self.sl3.lv.n; c.most = c.most.max(sol + own); c.coins = c.coins.max(n + 1); c.slots += 1;
         let mut r = j;
+        if let Some((_, x)) = &st3 { r["start"] = self.p2_note(id, s, x); }
         r["ev"] = "sl3_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into(); r["size"] = (spend as f64 / 1e9).into();
         self.rec(r);
         Ok(())
@@ -419,6 +426,7 @@ impl PsLive {
             "most_out": sol(l.n.most), "most_coins": l.n.coins, "built_dry": s.dry.load(o), "sent": s.sent.load(o), "not_sent": *s.skips.lock().unwrap_or_else(|e| e.into_inner()), "gave_way": w.gave_way.load(o), "blocklist_would": [l.n.bl_would, w.bl_would.load(o)], "tries": self.sh.f47.more3.json(), "arm": self.x90.arms[SL3].live_json(), "budget": self.x90.arms[SL3].budget,
             "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "buys_24h": c.day(self.sl3_now()), "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))});
         if k.min_sold > 0 { j["limits"]["min_sold"] = sol(k.min_sold).into(); j["limits"]["min_sold_small"] = if k.small_skip { "skip" } else { "all" }.into(); }
+        if let Some(x) = self.p2_json() { j["plan2"] = x; }
         j
     }
     /// tick (once the file asked for live): a live that waited; the threads it lives on; the results, the limits, its status each minute
