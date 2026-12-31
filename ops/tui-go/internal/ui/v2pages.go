@@ -66,6 +66,8 @@ func (x *V2) SetScreen(on bool) { x.m.screenMode = on }
 // Update: the view and the board of this refresh (the same view dipmon v2 built; nothing is computed twice).
 func (x *V2) Update(v *core.View, b *mon2.Board) {
 	m := x.m
+	x.b = b
+	v = x.poolView(v)
 	m.view = v
 	m.runSer = v.PnL()
 	m.loading = false
@@ -78,6 +80,29 @@ func (x *V2) Update(v *core.View, b *mon2.Board) {
 	for i := range b.Trades {
 		x.rows[b.Trades[i].ID] = &b.Trades[i]
 	}
+}
+
+// poolView: the view with MARKHOR POOLS' positions among its trades (a copy: TRADES and LAST TRADES list them; NET, the card, the
+// chart and the counts are the sessions' and do not see them).
+func (x *V2) poolView(v *core.View) *core.View {
+	var add []*core.Trade
+	for _, r := range x.b.Trades {
+		if !r.Pool {
+			continue
+		}
+		tr := &core.Trade{ID: r.ID, Kind: "PS", PSKind: r.Arm, T: r.T, Mint: r.Mint, Spend: core.IntNum(r.Spend), SolIn: core.IntNum(r.Spend), Pnl: r.Pnl, HasPnl: r.HasPnl,
+			PExit: r.Exit, HasPExit: r.Exit != "", Client: "pool"}
+		if r.HasPnl {
+			tr.Slots = core.IntNum(r.Held)
+		}
+		add = append(add, tr)
+	}
+	if len(add) == 0 {
+		return v
+	}
+	c := *v
+	c.Trades = append(append(make([]*core.Trade, 0, len(v.Trades)+len(add)), v.Trades...), add...)
+	return &c
 }
 
 // Row: the board's row of a trade (nil = none).
@@ -250,7 +275,12 @@ func (x *V2) heroExtra(cw int) []string {
 	if v.HasPerHour {
 		ph = int64(v.PerHour)
 	}
-	out := []string{m.kv("per hour", 10, m.money(ph, v.HasPerHour, 4))}
+	var out []string
+	if b := x.b; b.HasPools { // MARKHOR POOLS: real money the engine books apart (never in the digits above)
+		s := t.Money(b.WithPools, true, true).Render(core.Sol(b.WithPools, true, 4, true)+" "+m.g("◎", "SOL")) + t.Lbl.Render("  pools ") + t.Money(b.Pools, true, false).Render(core.Sol(b.Pools, true, 4, true))
+		out = append(out, cut(m.kv("with pools", 11, s), cw))
+	}
+	out = append(out, m.kv("per hour", 10, m.money(ph, v.HasPerHour, 4)))
 	t2 := t2Of(v)
 	t2s := t.Lbl.Render("off")
 	if t2.Active {
@@ -281,11 +311,11 @@ func (x *V2) heroExtra(cw int) []string {
 func (x *V2) otherName() string {
 	name, n := "other", 0
 	for _, a := range x.b.Arms {
-		if a.Key == "t2" || a.Key == "rearm" || !a.HasLive || a.Live == 0 {
+		if a.Key == "t2" || a.Key == "rearm" || a.Key == "mk2p" || !a.HasLive || a.Live == 0 {
 			continue
 		}
 		n++
-		if a.Key == "both" || a.Key == "sl1" {
+		if a.Key == "both" || a.Key == "sl1" || a.Key == "sl2" || a.Key == "sl3" || a.Key == "sw1" || a.Key == "mk2" {
 			name = a.Name
 		}
 	}
@@ -312,7 +342,11 @@ func (x *V2) runPanelLines(cw int) []string {
 		if b.KillDist < int64(0.15*core.LAM) {
 			ks = t.Bad
 		}
-		out = append(out, m.kv("kill sw.", 10, ks.Render(core.F(float64(b.KillDist)/core.LAM, 3))+t.Lbl.Render(" away (start "+m.g("−", "-")+" limit)")))
+		note := " away (start " + m.g("−", "-") + " limit)"
+		if b.HasPools {
+			note = " away (with pools)"
+		}
+		out = append(out, m.kv("kill sw.", 10, ks.Render(core.F(float64(b.KillDist)/core.LAM, 3))+t.Lbl.Render(note)))
 	}
 	if b.HasLock {
 		if b.LockFire {
@@ -407,6 +441,12 @@ func (x *V2) armCells() []string {
 			cnt = fmt.Sprintf("%df %dW", a.Fills, a.Wins)
 		case a.HasWould:
 			cnt = fmt.Sprintf("%dw", a.Would)
+		}
+		if (a.Key == "mk2p" || a.Key == "sl3") && a.Fills > 0 { // (back in log too: the money shown is its real fills')
+			cnt = fmt.Sprintf("%df %dW", a.Fills, a.Wins)
+		}
+		if len(cnt) >= 6 && len(a.Name) > 5 {
+			cnt = " " + cnt
 		}
 		val := t.Dim.Render(m.g("—", "-"))
 		switch {
@@ -576,6 +616,22 @@ func (x *V2) lanesLines(cw int) []string {
 	return out
 }
 
+// lockReading: the engine's own peak, floor and run P&L as its log last said them (the wallet's: pools in it, an open pool position missing),
+// in a run with pools; without its log line, the monitor's peak and floor.
+func (x *V2) lockReading() []string {
+	b, t := x.b, x.m.th
+	if !b.HasPools {
+		return nil
+	}
+	s := func(v int64) string { return core.Sol(v, true, 3, true) }
+	if b.EngLock {
+		return []string{x.m.kv("engine", 10, t.Money(b.EngPnL, true, false).Render(s(b.EngPnL))+t.Lbl.Render(" run · floor "+s(b.Floor))),
+			x.m.kv("", 10, t.Lbl.Render("peak "+s(b.EngPeak)+" · pools in it"))}
+	}
+	return []string{x.m.kv("wallet", 10, t.Money(b.WithPools, true, false).Render(s(b.WithPools))+t.Lbl.Render(" run · floor "+s(b.Floor))),
+		x.m.kv("", 10, t.Lbl.Render("peak "+s(b.Peak)+" · pools in it"))}
+}
+
 // safetyLines: the kill switch, the profit lock, the fees against the budget, FLEETSHIELD.
 func (x *V2) safetyLines(cw int) []string {
 	m := x.m
@@ -596,7 +652,12 @@ func (x *V2) safetyLines(cw int) []string {
 	case b.LockFire:
 		out = append(out, m.kv("lock", 10, t.Bad.Render("FIRED: no new buys")))
 	case b.HasLock:
-		out = append(out, m.kv("lock", 10, t.Val.Render(core.F(float64(b.LockDist)/core.LAM, 3))+t.Lbl.Render(" SOL away")))
+		ls := t.Val
+		if b.LockDist < int64(0.05*core.LAM) {
+			ls = t.Bad
+		}
+		out = append(out, m.kv("lock", 10, ls.Render(core.F(float64(b.LockDist)/core.LAM, 3))+t.Lbl.Render(" SOL away")))
+		out = append(out, x.lockReading()...)
 	default:
 		out = append(out, m.kv("lock", 10, t.Lbl.Render("off")))
 	}
@@ -950,6 +1011,54 @@ func (x *V2) tradesBlock(w, h int) string {
 	return head + "\n" + tb
 }
 
+// wideType: a wider type column when a row's arm has a long name (SELLER 3, MARKHOR POOLS): the whole name, else "MK POOLS",
+// for which the fv, riv and via columns give way in turn, else as it is (the short name). The last column keeps 4 cells or more.
+func (m *Model) wideType(cols []tcol, fixed, w int, rows []*core.Trade) ([]tcol, int) {
+	long := 0
+	for _, tr := range rows {
+		if tr.Skip == nil {
+			long = max(long, len(m.kindTag(tr)))
+		}
+	}
+	at := -1
+	for i, c := range cols {
+		if c.title == "type" || c.title == "typ" {
+			at = i
+		}
+	}
+	if long <= 6 || at < 0 || cols[len(cols)-1].w != 0 {
+		return cols, fixed
+	}
+	was := cols[at].w
+	set := func(want int) ([]tcol, int) {
+		cols[at].w = max(was, want)
+		return cols, fixed + cols[at].w - was
+	}
+	const why = 16 + 1 + 22 // (what the "why" column needs: tradeTable)
+	for _, need := range []int{why, 6} {
+		for _, want := range []int{long, 8} {
+			if w-fixed-(want-was) >= need {
+				return set(want)
+			}
+		}
+	}
+	try, tf := append([]tcol(nil), cols...), fixed
+	for _, give := range []string{"fv", "riv", "via"} {
+		for i := range try {
+			if try[i].title == give {
+				tf -= try[i].w + 1
+				try = append(try[:i:i], try[i+1:]...)
+				break
+			}
+		}
+		if w-tf-(8-was) >= 4 {
+			cols, fixed = try, tf
+			return set(8)
+		}
+	}
+	return cols, fixed
+}
+
 // tradeTable: v1's trades table (the same columns, styles, zebra, flag dots, links) plus a "why" column when it fits;
 // true = the column is in.
 func (x *V2) tradeTable(w int, rows []*core.Trade, sel int) (string, bool) {
@@ -996,6 +1105,7 @@ func (x *V2) tradeTable(w int, rows []*core.Trade, sel int) (string, bool) {
 			dotInType = true
 		}
 	}
+	cols, fixed = m.wideType(cols, fixed, w, rows)
 	// the why column: the last (flexible) column keeps up to 16 cells, why takes the rest (>= 22)
 	hasWhy := false
 	if last := &cols[len(cols)-1]; last.w == 0 {

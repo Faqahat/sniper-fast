@@ -458,6 +458,9 @@ type Ctx struct {
 	V5All     bool
 	ProbeTape *ProbeTape
 	Multi     *MultiRuns
+	// dipmon v2: this session's money that is in the wallet but not in NET (MARKHOR's pools: the engine books them apart, and its kill
+	// switch and profit lock read the wallet); nil = none
+	SideNet func() int64
 }
 
 // CalibTable: the calibration the Filters tab applies (nil = off).
@@ -559,6 +562,7 @@ type View struct {
 	HasRunStartBal             bool
 	STotal                     int64
 	EstNow                     int64
+	SideNet                    int64 // (Ctx.SideNet: in EstNow, never in Total / STotal)
 	HasEstNow                  bool
 	KillLevel                  int64
 	HasKillLevel               bool
@@ -887,8 +891,11 @@ func BuildView(ctx *Ctx, scope int) *View {
 		v.RunStartBal, v.HasRunStartBal = S.StartBal, S.HasStartBal
 	}
 	v.STotal = S.Total()
+	if ctx.SideNet != nil {
+		v.SideNet = ctx.SideNet()
+	}
 	if S.HasStartBal {
-		v.EstNow, v.HasEstNow = S.StartBal+v.STotal, true
+		v.EstNow, v.HasEstNow = S.StartBal+v.STotal+v.SideNet, true
 	}
 	v.KillLevel, v.HasKillLevel = S.KillLevel, S.HasKillLevel
 	v.LossCapN = S.LossCap()

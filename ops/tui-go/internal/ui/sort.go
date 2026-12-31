@@ -236,7 +236,7 @@ func (m *Model) runTotals() map[int]int64 {
 	var run int64
 	fi := 0
 	for _, tr := range tl {
-		if !tr.HasPnl && !tr.HasRent {
+		if tr.PSKind == "mk2p" || !tr.HasPnl && !tr.HasRent { // (MARKHOR POOLS: not in NET, no running total on its rows)
 			continue
 		}
 		for tm := fmin(tr.T); fi < len(fees) && fees[fi].Min <= tm; fi++ {

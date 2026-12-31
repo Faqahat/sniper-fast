@@ -1275,6 +1275,9 @@ func (m *Model) header(w, h int) string {
 	// one line: the wordmark, the run, the status, the run P&L
 	left := m.logoLine(2) + "  " + dot + " " + t.Lbl.Render(m.runTag())
 	pnl := t.Money(v.Total, true, true).Render(core.SolS(v.Total) + " SOL")
+	if v.SideNet != 0 { // dipmon v2: MARKHOR POOLS' money, booked apart (NET first, then the sum)
+		pnl = t.Money(v.Total, true, true).Render(core.SolS(v.Total)) + t.Lbl.Render(" w.pools ") + t.Money(v.Total+v.SideNet, true, true).Render(core.SolS(v.Total+v.SideNet))
+	}
 	r := pnl
 	if w >= 70 {
 		r = st + sep + pnl

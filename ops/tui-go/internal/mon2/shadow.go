@@ -14,6 +14,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"math"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -169,7 +170,13 @@ func ObsPath(journal string) string {
 
 // NewRAShadow follows an observatory file (it may appear later).
 func NewRAShadow(path string) *RAShadow {
-	return &RAShadow{Path: path, Name: filepath.Base(path), tail: core.NewTail(path)}
+	return &RAShadow{Path: path, Name: filepath.Base(path), tail: raTail(path)}
+}
+
+func raTail(path string) *core.Tail {
+	t := core.NewTail(path)
+	t.DropCache = true
+	return t
 }
 
 // Step reads what the file wrote since the last step (at most max bytes; <= 0 = all of it).
@@ -181,7 +188,7 @@ func (r *RAShadow) Step(maxBytes int64) {
 	for maxBytes <= 0 || read < maxBytes {
 		lines := r.tail.Read(8 << 20)
 		if r.tail.Reset {
-			r.tail = core.NewTail(r.Path)
+			r.tail = raTail(r.Path)
 			r.Wins = nil
 			continue
 		}
@@ -197,6 +204,8 @@ func (r *RAShadow) Step(maxBytes int64) {
 		}
 	}
 }
+
+func fileThere(p string) bool { _, err := os.Stat(p); return err == nil }
 
 func (r *RAShadow) feed(line []byte) {
 	var o struct {
@@ -316,6 +325,9 @@ func shadowPapers(key string, A *Acc, X Extras, liveSize float64) ([]shPaper, fl
 		R := X.RA
 		if R == nil {
 			return nil, 0, "", ""
+		}
+		if !R.Found && R.tail != nil && R.tail.Off == 0 && fileThere(R.Path) {
+			return nil, 0, "", "its old paper is in " + R.Name + ", read only when the old paper is shown (p)"
 		}
 		if !R.Found {
 			return nil, 0, "", "no observatory file (" + R.Name + "): the re-arm paper is in it"

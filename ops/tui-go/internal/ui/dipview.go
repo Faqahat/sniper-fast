@@ -70,13 +70,15 @@ type RunSum struct {
 	T2Net, T2Fills, T2Wins, T2Real     int64
 	RegFires, RegFills, RegWins, RegNF int64
 	RegTotal                           int64
-	Trades, Wins, Losses               int
-	StartBal, EstNow                   int64
-	HasStartBal, HasEstNow             bool
-	Cfg                                []core.CfgItem
-	Price                              float64
-	NSess                              int
-	Err                                string
+	// MARKHOR POOLS' result, in the wallet but not in Total (dipmon v2)
+	Pools                  int64 `json:",omitempty"`
+	Trades, Wins, Losses   int
+	StartBal, EstNow       int64
+	HasStartBal, HasEstNow bool
+	Cfg                    []core.CfgItem
+	Price                  float64
+	NSess                  int
+	Err                    string
 }
 
 // ListRuns reads dir: every run (newest first by its start, else the files' time), with the running ones marked.
@@ -187,6 +189,7 @@ func Summarize(ctx *core.Ctx) *RunSum {
 		s.T2Net, s.T2Fills, s.T2Wins, s.T2Real = v.T2.Net, v.T2.Fills, v.T2.Wins, v.T2.NReal
 	}
 	s.Cfg = append([]core.CfgItem(nil), v.CfgItems...)
+	s.Pools = v.SideNet
 	for _, tr := range v.Trades {
 		s.Trades++
 		if tr.HasPnl && tr.Pnl > 0 {
@@ -229,6 +232,10 @@ type Explorer struct {
 	// dipmon v2 (v2export.go): a summary cache and the runs' loader (nil = dipmon v1's own full load, no cache)
 	Cache  SumCache
 	NewCtx func(path string, price *core.Price) *core.Ctx
+	// CacheOnly (dipmon v2): the list never reads a run's journal for its numbers: an ended run without a saved summary says so until the
+	// owner opens it; a running one is followed only from a snapshot (CanFollow). BuildAll (--build-missing) puts the old way back.
+	CacheOnly bool
+	CanFollow func(r RunEntry) bool
 }
 
 // NewExplorer: the explorer of dir.
@@ -270,6 +277,9 @@ func (e *Explorer) next() (RunEntry, bool) {
 			return false
 		}
 		s := e.sums[r.Tag]
+		if e.CacheOnly && (!r.Running || (e.live[r.Tag] == nil && (e.CanFollow == nil || !e.CanFollow(r)))) {
+			return false
+		}
 		if s == nil {
 			return true
 		}
@@ -373,7 +383,16 @@ func (e *Explorer) Runs() ([]RunEntry, map[string]*RunSum) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	sums := make(map[string]*RunSum, len(e.sums))
+	now := 0.0
+	if e.CacheOnly && e.Price != nil { // a saved summary: in USD at today's price, not at its day's
+		now, _, _, _, _, _ = e.Price.Get()
+	}
 	for k, v := range e.sums {
+		if now != 0 && v != nil && v.Price != now {
+			c := *v
+			c.Price = now
+			v = &c
+		}
 		sums[k] = v
 	}
 	return append([]RunEntry(nil), e.runs...), sums
@@ -388,6 +407,9 @@ func (e *Explorer) ListText() string {
 		st, eng, res, extra := "ended", "?", "?", ""
 		if r.Running {
 			st = "running"
+		}
+		if s == nil && e.CacheOnly {
+			res = "not read yet"
 		}
 		if s != nil {
 			eng = s.Build
@@ -698,6 +720,9 @@ func (x *exModel) listPanel(runs []RunEntry, sums map[string]*RunSum, sel, w, h,
 		rw := inner - 2
 		if showRes {
 			res := t.Dim.Render(c.g("…", "~"))
+			if x.e.CacheOnly {
+				res = t.Dim.Render("not read")
+			}
 			if s != nil {
 				res = t.Money(s.Total, true, false).Render(x.money(s.Total, s.Price))
 			} else if !r.HasJ {
@@ -748,6 +773,9 @@ func (x *exModel) overviewPanel(runs []RunEntry, sums map[string]*RunSum, sel, w
 	lw := 10
 	if s == nil {
 		msg := "reading the run " + c.g("…", "...")
+		if x.e.CacheOnly {
+			msg = "not read yet: enter opens it and reads it once, slowly"
+		}
 		if !r.HasJ {
 			msg = "no records file (log only): nothing to show"
 		}
@@ -778,6 +806,9 @@ func (x *exModel) overviewPanel(runs []RunEntry, sums map[string]*RunSum, sel, w
 		res += "  " + t.Money(s.Total, true, false).Render(core.Usd(s.Total, true, s.Price, true, 2))
 	}
 	ls = append(ls, c.kv("result", lw, res))
+	if s.Pools != 0 {
+		ls = append(ls, c.kv("w. pools", lw, t.Money(s.Total+s.Pools, true, true).Render(core.SolS(s.Total+s.Pools)+" SOL")+t.Lbl.Render("  pools ")+t.Money(s.Pools, true, false).Render(core.SolS(s.Pools))))
+	}
 	if s.HasPerHour {
 		ls = append(ls, c.kv("per hour", lw, t.Money(int64(s.PerHour), true, false).Render(x.money(int64(s.PerHour), s.Price)+" /h")))
 	}
@@ -869,7 +900,10 @@ func Explore(e *Explorer) string {
 	}
 	e.mu.Lock()
 	if x.open != "" {
-		e.paused = true // dipmon reads the run itself; the background loads wait
+		e.paused = true  // dipmon reads the run itself; the background loads wait
+		if e.CacheOnly { // (one model of a run in memory, not two: the list follows it again from its snapshot)
+			e.live = map[string]*core.Ctx{}
+		}
 	}
 	e.mu.Unlock()
 	return x.open

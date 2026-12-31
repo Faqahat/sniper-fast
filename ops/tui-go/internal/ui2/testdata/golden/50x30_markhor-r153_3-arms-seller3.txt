@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r153  -0.0343 w.pools +0.1047
+  1   2   3 ARMS   4   5   6
+╭─ ARMS ────────────────────────────────── 3/10 ─╮
+│    arm                   live    paper  money  │
+│  ● T2 (P)              +0.016        —  ⣀⣀⣀⣸ ▲ │
+│  ● RA (P)              +0.000        —  ····   │
+│ ▸● SELLER 3 (P)        -0.051        —  ⠉⠉⠉⢹ ▼ │
+│  ▲ MARKHOR POOLS (P)   +0.139   +0.217  ⣀⣀⣀⣸ ▲ │
+│  ◐ MARKHOR CURVE (P)        —   +7.438  ⠤⠤⠴⠋ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ SELLER 3 · SELLER, model 3 · pre-send ────────╮
+│ SELLER's idea with a third model: tries right  │
+│ behind the sale of a holder it expects to sell │
+│ since Dec 31, 6:01 PM  ·  0.49 ◎               │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER ───────────────╮
+│ fills   3  1 W · 2 L │ │ no paper for this arm │
+│ win     33%          │ │                       │
+│ net     -0.0505 ◎  … │ │                       │
+│ avg     +0.006 / -0… │ │                       │
+│ realized + rent -    │ │                       │
+│ failed tries         │ │                       │
+╰──────────────────────╯ ╰───────────────────────╯
+╭─ LIMITS ───────────────────────────────────────╮
+│ fees                    ━━━━━─  0.849 / 1.000… │
+│ loss                    ──────  0.000 / 0.400… │
+│ buys in 24 h            ━━━━━━────  45 / 80    │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

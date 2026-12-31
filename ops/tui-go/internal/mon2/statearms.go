@@ -25,8 +25,20 @@ import (
 )
 
 // stParts: the filter state's part of each of these arms -> the arm's control key.
-var stParts = []struct{ part, key string }{
-	{"dip90_seer", "sr1"}, {"dip100_seller", "sl1"}, {"dip92_recon", "rec1"}, {"dip87_mc3", "mc3"}, {"dip90_bouncer", "bn1"}}
+// mode = the key that holds its mode ("" = the control key itself); change = its object in a presend_live_ledger_mode record (markhor.go)
+var stParts = []stPart{
+	{part: "dip90_seer", key: "sr1"}, {part: "dip100_seller", key: "sl1"}, {part: "dip92_recon", key: "rec1"}, {part: "dip87_mc3", key: "mc3"}, {part: "dip90_bouncer", key: "bn1"},
+	{part: "dip111_seller2", key: "sl3", mode: "sl3_mode", change: "dip111"}, {part: "dip115_markhor2_pools", key: poolKey, mode: "mk2_pools", change: "dip115p"},
+	{part: "dip115_markhor2", key: "mk2", mode: "mk2_mode", change: "dip115"}, {part: "dip111_seller2", key: "sl2", change: "dip111"}, {part: "dip112_sweep", key: "sw1", change: "dip112"}}
+
+type stPart struct{ part, key, mode, change string }
+
+func (p stPart) modeKey() string {
+	if p.mode != "" {
+		return p.mode
+	}
+	return p.key
+}
 
 // stStatus: the arms' own minute records -> the control key.
 var stStatus = map[string]string{"sr1_both_status": "sr1", "sr1_status": "sr1", "rec1_status": "rec1", "mc3_status": "mc3", "bn1_status": "bn1"}
@@ -43,14 +55,18 @@ type StArm struct {
 	Real  float64
 	// the limits (0 = not said)
 	MaxFills, FeeCap, LossCap float64
+	// the buys of the last 24 hours and their limit, the most SOL out at once and what is out now (SELLER 3, MARKHOR POOLS)
+	Day, DayCap, Out, OutCap float64
 }
 
 // StAcc: these arms' records.
 type StAcc struct {
-	Sess int               // the session of Arms
-	Arms map[string]*StArm // by control key
-	Both bool              // "sr1" ran as BOTH (sticky: its fills are BOTH's)
-	Sl   *SellerAcc        // SELLER's own records (nil = none)
+	Sess int                // the session of Arms
+	Arms map[string]*StArm  // by control key
+	Both bool               // "sr1" ran as BOTH (sticky: its fills are BOTH's)
+	Sl   *SellerAcc         // SELLER's own records (nil = none)
+	Own  map[string]*OwnAcc // the own notes of MARKHOR POOLS / CURVE, SELLER2, SWEEP (markhor.go)
+	Pool *PoolAcc           // MARKHOR POOLS' real money (nil = none)
 }
 
 // SellerNums: one session's running numbers (sl1_status).
@@ -140,6 +156,9 @@ func (A *Acc) stFeed(e string, line []byte) bool {
 	case "presend_live_filter_state":
 		A.stState(line)
 		return false
+	case "presend_live_ledger_mode":
+		A.stChange(line)
+		return false
 	case "run_end":
 		if bytes.Contains(line, []byte(`"dip100_seller"`)) {
 			A.sellerEnd(line)
@@ -201,7 +220,7 @@ func (A *Acc) stFeed(e string, line []byte) bool {
 	if strings.HasPrefix(e, "sl1_") {
 		return A.sellerFeed(e, line)
 	}
-	return false
+	return A.ownFeed(e, line)
 }
 
 // keys: the arm's size, tries and limits (its hot keys: "<key>_size", ..).
@@ -214,11 +233,13 @@ func (a *StArm) keys(k string, m map[string]json.RawMessage) {
 			*to = x
 		}
 	}
-	set(&a.Size, k+"_size", k+"_size_base")
+	set(&a.Size, k+"_size", k+"_size_base", k+"_size_cap")
 	set(&a.K, k+"_k")
-	set(&a.MaxFills, k+"_max_fills")
-	set(&a.FeeCap, k+"_fee_cap")
-	set(&a.LossCap, k+"_loss_cap")
+	set(&a.MaxFills, k+"_max_fills", k+"_buys")
+	set(&a.FeeCap, k+"_fee_cap", k+"_fees")
+	set(&a.LossCap, k+"_loss_cap", k+"_loss")
+	set(&a.DayCap, k+"_buys_day")
+	set(&a.OutCap, k+"_out_cap")
 }
 
 // budgetWhy: "sr1_loss_cap" in words ("" = none).
@@ -232,6 +253,10 @@ func budgetWhy(s string) string {
 		return "back to log: its fee limit is reached"
 	case strings.HasSuffix(s, "_loss_cap"):
 		return "back to log: its loss limit is reached"
+	case strings.HasSuffix(s, "_buys_day"):
+		return "back to log: its buys of 24 hours are used"
+	case strings.HasSuffix(s, "_sell_fail_max"):
+		return "back to log: sales did not land"
 	}
 	return "back to log: " + strings.ReplaceAll(s, "_", " ")
 }
@@ -249,7 +274,7 @@ func (A *Acc) stState(line []byte) {
 		if m == nil {
 			continue
 		}
-		mode := strings.ToLower(rawS(m, p.key))
+		mode := strings.ToLower(rawS(m, p.modeKey()))
 		if mode == "" {
 			continue
 		}
@@ -540,7 +565,7 @@ func StateArm(k string) bool {
 }
 
 // stStrip: the arms of this file that stand on the NOW strip whatever their mode (when not off).
-func stStrip(k string) bool { return k == "both" || k == "sl1" }
+func stStrip(k string) bool { return k == "both" || k == "sl1" || k == poolKey }
 
 // stRows: the rows of these arms on the strip and ARMS: BOTH and SELLER in log or live (off: the strip's "off" list, a row on ARMS),
 // any of them live, any with money or paper in this run.
@@ -556,10 +581,16 @@ func (b *Board) stRows(A *Acc, rows map[string]*ArmRow, get func(string) *ArmRow
 		if k == "sl1" {
 			sv = A.sellerView()
 		}
-		if rows[k] == nil && !(mode == "LIVE" || (stStrip(k) && mode != "OFF") || (sv != nil && sv.Has)) {
+		if k == poolKey && mode == "OFF" && !A.poolOf().has() && A.ownOf(k) == nil { // a run before dip115
+			continue
+		}
+		if rows[k] == nil && !((k == poolKey && A.poolOf().has()) || mode == "LIVE" || (stStrip(k) && mode != "OFF") || (sv != nil && sv.Has)) {
 			continue
 		}
 		r := get(k)
+		if k == poolKey {
+			A.poolRow(r)
+		}
 		live := r.Mode == "LIVE"
 		if a != nil {
 			live = mode == "LIVE"
@@ -574,6 +605,8 @@ func (b *Board) stRows(A *Acc, rows map[string]*ArmRow, get func(string) *ArmRow
 		case sv != nil && sv.Has:
 			r.Would, r.HasWould, r.Paper, r.HasPaper = sv.Fills, true, sv.Net, true
 			r.PaperWhy = paperRule(k)
+		case ownKey(k):
+			A.ownRow(r)
 		case k == "both":
 			if v := b.p70View(k, A, live); v != nil && v.HasPaper && !v.Unsupported() {
 				r.Paper, r.HasPaper, r.PaperWhy = v.Paper, true, paperRule(k)
@@ -613,7 +646,11 @@ func (b *Board) stOnly(A *Acc) []ArmRow {
 		if a == nil || a.Mode == "" || have[k] {
 			continue
 		}
-		out = append(out, ArmRow{Key: k, Name: armName(k), Desc: armDesc[k], Type: ArmType(k), Mode: normMode(a.Mode), Status: A.stStatusOf(p.key)})
+		r := ArmRow{Key: k, Name: armName(k), Desc: armDesc[k], Type: ArmType(k), Mode: normMode(a.Mode), Status: A.stStatusOf(p.key)}
+		if ownKey(k) && A.ownRow(&r) && r.Mode != "OFF" {
+			r.Count = fmt.Sprintf("%d would", r.Would)
+		}
+		out = append(out, r)
 	}
 	return out
 }
@@ -645,7 +682,7 @@ func (b *Board) stView(av *ArmView, A *Acc) {
 			parts = append(parts, fmt.Sprintf("%.0f tries/slot", a.K))
 		}
 		av.Setup = strings.Join(parts, " · ")
-		if normMode(a.Mode) == "LIVE" {
+		if normMode(a.Mode) == "LIVE" || (av.HasLive && a.DayCap > 0) { // (SELLER 3, MARKHOR POOLS: in log too once they traded: what sent them back)
 			if a.MaxFills > 0 {
 				av.Budgets = append(av.Budgets, Budget{"fills", a.Fills, a.MaxFills, ""})
 			}
@@ -654,6 +691,12 @@ func (b *Board) stView(av *ArmView, A *Acc) {
 			}
 			if a.LossCap > 0 {
 				av.Budgets = append(av.Budgets, Budget{"loss", math.Max(0, -a.Real), a.LossCap, "◎"})
+			}
+			if a.DayCap > 0 {
+				av.Budgets = append(av.Budgets, Budget{"buys in 24 h", a.Day, a.DayCap, ""})
+			}
+			if a.OutCap > 0 {
+				av.Budgets = append(av.Budgets, Budget{"most out at once", a.Out, a.OutCap, "◎"})
 			}
 		}
 	}
@@ -666,6 +709,9 @@ func (b *Board) stView(av *ArmView, A *Acc) {
 		default:
 			av.Empty = "in log, no paper window yet: its numbers start with the first one"
 		}
+	}
+	if ownKey(av.Key) {
+		b.ownArm(av, A)
 	}
 	switch av.Key {
 	case "both":
@@ -773,7 +819,7 @@ func (A *Acc) stTags() map[string]string {
 	if A.St == nil {
 		return TagAlias
 	}
-	m := map[string]string{"SL1": "SELLER", "REC1": "RECON", "BN1": "BOUNCER"}
+	m := map[string]string{"SL1": "SELLER", "REC1": "RECON", "BN1": "BOUNCER", "SL2": "SELLER2", "SL3": "SELLER 3", "SW1": "SWEEP", "MK2": "MARKHOR CURVE", "MK2P": "MARKHOR POOLS"}
 	if A.hasBoth() {
 		m["SR1"] = "BOTH"
 	}

@@ -1,0 +1,30 @@
+    ams · run 153 · dip37+    ● NO END RECORD  ·  8:46:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
+╭─ ARMS ──────────────────────────────────────────────────────────────── 3/10 ─╮
+│    arm                   live    paper  money                                │
+│  ● T2 (P)              +0.016        —  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣸ ▲                     │
+│  ● RA (P)              +0.000        —  ··············                       │
+│ ▸● SELLER 3 (P)        -0.051        —  ⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⠉⢹ ▼                     │
+│  ▲ MARKHOR POOLS (P)   +0.139   +0.217  ⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣠⠼ ▲                     │
+│  ◐ MARKHOR CURVE (P)        —   +7.438  ⣠⠤⠤⠤⠤⠤⠴⠶⠒⠒⠒⠚⠉⠉ ▲                     │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ SELLER 3 · SELLER, model 3 · pre-send ───────────────────────────── ● LIVE ─╮
+│ SELLER's idea with a third model: tries right behind the sale of a holder it │
+│ expects to sell                                                              │
+│ since Dec 31, 6:01 PM  ·  0.49 ◎                                             │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭─ LIVE ──────────────────────────────╮ ╭─ PAPER ──────────────────────────────╮
+│ fills   3  1 W · 2 L                │ │ no paper for this arm                │
+│ win     33%                         │ │                                      │
+│ net     -0.0505 ◎  -0.001/h         │ │                                      │
+│ avg     +0.006 / -0.028             │ │                                      │
+│ realized + rent - failed tries      │ │                                      │
+╰─────────────────────────────────────╯ ╰──────────────────────────────────────╯
+╭─ RECENT FILLS ─────────────────────────────────────────── enter: its trades ─╮
+│  7:31 PM  3i5FNRSk   -0.0129   -3%  landed 52 tx behind                      │
+│  7:16 PM  Cmi1PYBi   -0.0437   -9%  landed 80 tx behind                      │
+╰──────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select an arm · enter its trades · s money lines · M mouse       ♪ off  1s

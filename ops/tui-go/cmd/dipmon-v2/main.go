@@ -232,6 +232,8 @@ func main() {
 	showVersion := fs.Bool("version", false, "print the version")
 	view := fs.Bool("view", strings.HasPrefix(filepath.Base(os.Args[0]), "dipview"), "the run list (every run in --dir; enter opens one)")
 	listOnly := fs.Bool("list", false, "with --view: print the runs as text, then exit")
+	buildMissing := fs.Bool("build-missing", false, "with --view / --list: also read every run without a saved summary (GBs; never on the live server)")
+	warm := fs.Bool("warm", false, "read the run once, write its snapshot into --cache, then exit (on another machine, from a copy of the run)")
 	timing := fs.Bool("timing", false, "with --snapshot: print the load time and the checkpoint use to stderr")
 	_ = fs.Parse(os.Args[1:])
 	if *showVersion {
@@ -260,7 +262,7 @@ func main() {
 	mopt := mon2.Options{Full: *full, CacheDir: *cacheDir}
 
 	if *view {
-		os.Exit(runList(*dir, uo, o2, mopt, usd, *noUSD, *listOnly, *screen, *screensColor, nowF))
+		os.Exit(runList(*dir, uo, o2, mopt, usd, *noUSD, *listOnly, *buildMissing, *screen, *screensColor, nowF))
 	}
 	path := findRun(*file, *dir, *region, run)
 	price := core.NewPrice(usd.v, !*noUSD)
@@ -284,6 +286,10 @@ func main() {
 	L := mon2.NewLoader(ctx, mopt)
 	normal(ctx, &o2, mopt.CacheDir)
 	o2.Side = o2.Side.ForRun(obsFor(path))
+	o2.Side.WantRA = wantRA(L)
+	if *warm {
+		os.Exit(warmUp(L, ctx))
+	}
 	if *snapshot || *screens != "" || *screen != "" {
 		t0 := time.Now()
 		duty := *loadDuty
@@ -309,7 +315,7 @@ func main() {
 			if ck != nil && ck.Err != "" {
 				s += "; " + ck.Err
 			}
-			fmt.Fprintln(os.Stderr, s)
+			fmt.Fprintln(os.Stderr, s+"; "+readIO())
 		}
 		if *screens != "" {
 			var sz [][2]int
@@ -356,6 +362,38 @@ func main() {
 	os.Exit(ui2.Run(ctx, L, o2))
 }
 
+// wantRA: the observatory file is read at once only when it was asked for by name, or when it holds the run's only re-arm paper.
+func wantRA(L *mon2.Loader) func() bool {
+	return func() bool { return obsFlag != "" || L.Acc.P70 == nil }
+}
+
+// readIO: what this process has read so far (/proc/self/io): rchar = through read calls, read_bytes = from the disk.
+func readIO() string {
+	b, err := os.ReadFile("/proc/self/io")
+	if err != nil {
+		return "io unknown"
+	}
+	return "io " + strings.Join(strings.Fields(string(b))[:4], " ") + " " + strings.Join(strings.Fields(string(b))[8:10], " ")
+}
+
+// warmUp: the whole run read here, its snapshot written: next to the original journal on the live server the monitor starts from it.
+func warmUp(L *mon2.Loader, ctx *core.Ctx) int {
+	t0 := time.Now()
+	mon2.CkMinBytes = 0
+	L.LoadAll(mon2.Chunk, 0)
+	ck := L.Checkpoint()
+	if ck == nil {
+		die("--warm needs --cache DIR")
+	}
+	if ck.Saved == 0 {
+		if err := ck.Save(L); err != nil {
+			die("--warm: %v", err)
+		}
+	}
+	fmt.Printf("%s: read to byte %d (log %d) in %.0f s; snapshot %s, %d bytes; %s\n", ctx.Src.JSONL, ctx.Src.TJ.Off, ctx.Src.TL.Off, time.Since(t0).Seconds(), ck.Path, ck.Bytes, readIO())
+	return 0
+}
+
 // normal: the previous runs' win rate from the run list's cache (the NOW line's "normal").
 func normal(ctx *core.Ctx, o *ui2.Options, cacheDir string) {
 	if !ctx.Src.HasRun {
@@ -393,7 +431,7 @@ func obsFor(journal string) string {
 }
 
 // runList: the run list; Enter opens a run in dipmon v2, quitting it comes back.
-func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd floatFlag, noUSD, list bool, screen string, ansiOut bool, nowF floatFlag) int {
+func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd floatFlag, noUSD, list, missing bool, screen string, ansiOut bool, nowF floatFlag) int {
 	if f, err := os.Open(dir); err != nil {
 		if os.IsPermission(err) {
 			die("cannot read %s (the run files are root-only: sudo dipmon-v2 --view)", dir)
@@ -412,6 +450,7 @@ func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd f
 		e.Fixed = nowF.v
 	}
 	e.Duty = uo.LoadDuty
+	e.CacheOnly = !missing
 	e.Scan()
 	e.SeedCache()
 	if list || screen != "" {
@@ -441,6 +480,11 @@ func runList(dir string, uo ui.Options, o2 ui2.Options, mopt mon2.Options, usd f
 		oo := o2
 		normal(ctx, &oo, mopt.CacheDir)
 		oo.Side = o2.Side.ForRun(obsFor(path))
+		oo.Side.WantRA = wantRA(L)
+		if !ctx.Engine.Alive() && len(core.FindEngines()) > 0 { // an older run, opened next to a live engine: slowly
+			oo.LoadDuty = max(oo.LoadDuty, 3)
+		}
+		oo.Loaded = func() { e.Learn(path, ctx) }
 		ui2.Run(ctx, L, oo)
 	}
 }

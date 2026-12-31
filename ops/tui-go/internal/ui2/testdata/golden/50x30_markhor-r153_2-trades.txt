@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r153  -0.0343 w.pools +0.1047
+  1   2 TRADES   3   4   5   6
+TRADES all  (8)                        5W  +0.1324
+       ▼time ty mint      P&L SOL     USD exit
+▸ 7:35:09 PM T2 3pfH7k   +0.0162   +$0.97 time
+  7:31:09 PM S● 3i5FNR   -0.0129   -$0.77 quie
+  7:16:56 PM S● Cmi1PY   -0.0437   -$2.61 quie
+  7:03:33 PM MP 4fapQc   +0.1218   +$7.28 quie
+  6:01:44 PM S3 6f4DRW   +0.0062   +$0.37 quie
+  5:44:08 PM MP HfcfN1   +0.0004   +$0.02 quie
+  4:18:53 PM MP MAKE1N   +0.0450   +$2.69 cap
+ 10:40:19 PM MP 3oNEif   -0.0005   -$0.03 cap
+
+
+
+
+
+
+
+
+╭─ DETAIL ───────────────── enter: full details ─╮
+│ 3pfH7kaQ  ·  T2 · +0.016 ◎   Dec 31, 7:35:09 … │
+│ why      landed 20 tx behind                   │
+│ setup    whale DFFXHcmT 8% dumped 2.96 ◎ ·     │
+│          dip 14%                               │
+│ our buy  0.49 ◎ · next slot · 20 tx behind ·   │
+│          flashblock · HarmonicAgave            │
+╰────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select           3pfH7kaQ: lande…  ♪ off  1s

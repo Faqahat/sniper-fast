@@ -1,0 +1,30 @@
+    ams · run 153 · dip37+    ● NO END RECORD  ·  8:46:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀█ █▀▀ █ █ █ █ █▄ █ █▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▄ ██▄ ▀▄▀▄▀ █ █ ▀█ █▄▀ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
+    █▀█   █▀█ ▀▀█ █ █        RUN P&L
+▀▀▀ █ █   █ █ ▀▀█ ▀▀█        with pools +0.1047 ◎  pools +0.1390
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀   ▀  SOL   per hour  -0.0008 SOL  -$0.05
+    ▀▀█   █▀█ █▀▀            split     T2 +0.0162  RA +0.0000  SELLER 3 -0.0505
+▀▀▀ █▀▀   █ █ ▀▀█            re-arm    0 fills 0 W  T2 1 fills 1 W
+    ▀▀▀ ▀ ▀▀▀ ▀▀▀  USD       ATH       +0.006 SOL  $0.37 · 6:01 PM
+                             Low       -0.051 SOL  -$3.02 · 7:31 PM
+● NO END RECORD   2:49 AM → ? PKT  (planned)
+kill sw. 0.605 away   lock 0.605 away
+THIS RUN · AMS r153  profit +0.0224 SOL  $1.34   loss -0.0567 SOL  $3.39
+buy 4 / sell 0   fees +0.000 · rent +0.000 → net -0.0343
+T2 1 fills · 1 W   re-arm 0 fills · 0 W +0.0000   windows 0 now
+● SELLER 3 3f 1W -0.051  ·  ◐ MARKHOR POOLS 4f 3W +0.139 ▲  ·  ◐ BOTH        —
+◐ SELLER       —  ·  ○ off: MC1, PF2
+▲ MARKHOR POOLS back to log after 4 live fills
+▲ market weak: last hour 1 of 3 won
+Run P&L over time (SOL) ──────────────────────────────────────────── now -0.034
+      0┼⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⡇
+ -0.051┤                                                                       ⢳
+        2:49 AM              4:36 PM                5:48 AM              7:35 PM
+LAST TRADES ───────────────────────────────────────────────────────────────────
+         time typ      mint      P&L SOL      USD     total exit  d→land client
+   7:35:09 PM T2       3pfH7k   +0.0162    +$0.97   -0.0343 time-        Harmo…
+●  7:31:09 PM SELLER 3 3i5FNR   -0.0129    -$0.77   -0.0505 quiet        BAM
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ 1-6 tabs · enter newest trade · M mouse · ? help · q quit            ♪ off  1s

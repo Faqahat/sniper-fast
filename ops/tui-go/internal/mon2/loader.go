@@ -80,6 +80,8 @@ func NewLoader(ctx *core.Ctx, o Options) *Loader {
 		src.Model.Lean = leanMask
 	}
 	src.Filter = L.filter
+	src.TJ.DropCache, src.TL.DropCache = true, true // what is read is handed back: the cache is the engine's (core/dropcache.go)
+	ctx.SideNet = func() int64 { return L.Acc.SideNet() }
 	L.resets = src.Resets
 	if o.CacheDir != "off" && !o.Full {
 		L.ck = OpenCheckpoint(src.JSONL, src.Log, o.CacheDir)
@@ -124,7 +126,11 @@ func (L *Loader) Begin() {
 	}
 	if st, ok := L.ck.Load(); ok {
 		src := L.Ctx.Src
+		fee, feeSrc := src.Model.FailBuyFee, src.Model.FailBuyFeeSrc
 		st.Apply(src)
+		if feeSrc == "cmdline" { // (a snapshot made on another machine: the running engine's fee, not that one's default)
+			src.Model.FailBuyFee, src.Model.FailBuyFeeSrc = fee, feeSrc
+		}
 		L.Acc = st.Acc
 		if L.Lean {
 			src.Model.Lean = leanMask

@@ -1,0 +1,50 @@
+    ams · run 153 · dip37+                                                                                    ● NO END RECORD  ·  8:46:40 PM PKT  ·  SOL $59.79
+╱╱╱ █▀▀▀▄ █▀▀▀▀ █   █ ▀█▀ █▄  █ █▀▀▀▄ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ █▀▀▀▄ █▀▀▀  █ ▄ █  █  █ ▀▄█ █   █ ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+╱╱╱ ▀   ▀ ▀▀▀▀▀  ▀ ▀  ▀▀▀ ▀   ▀ ▀▀▀▀  ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱
+  1 NOW   2 TRADES   3 ARMS   4 FILTERS   5 OTHER   6 LOG
+TRADES all  (8)                                                                  5W  +0.1324   o sort  O order  f filter  t skips  / find  c copy  enter details
+         ▼time type     mint      size    P&L SOL       USD       %      total exit   held d→land s→seen blk after  whale via   fv     riv client     path
+▸   7:35:09 PM T2       3pfH7kaQ  0.49   +0.0162     +$0.97   +3.3%    -0.0343 time-   0sl           125        +1   7.8% FL    52   6/old Harmonic   flashbl…
+ ●  7:31:09 PM SELLER 3 3i5FNRSk  0.49   -0.0129     -$0.77   -2.6%    -0.0505 quiet   6sl            82        +3        FL    52         BAM        flashbl…
+ ●  7:16:56 PM SELLER 3 Cmi1PYBi  0.49   -0.0437     -$2.61   -8.9%    -0.0376 quiet   6sl            90        +6        FL    52         BAM        flashbl…
+    7:03:33 PM MK POOLS 4fapQcJf  0.50   +0.1218     +$7.28  +24.4%            quiet  24sl                                                 pool
+    6:01:44 PM SELLER 3 6f4DRWAm  0.49   +0.0062     +$0.37   +1.3%    +0.0062 quiet  15sl           115       +10        FL    52         Harmonic   flashbl…
+    5:44:08 PM MK POOLS HfcfN1Vr  0.50   +0.0004     +$0.02   +0.1%            quiet   5sl                                                 pool
+    4:18:53 PM MK POOLS MAKE1NxJ  0.50   +0.0450     +$2.69   +9.0%            cap    25sl                                                 pool
+   10:40:19 PM MK POOLS 3oNEifVc  0.00   -0.0005     -$0.03  -51.3%            cap    25sl                                                 pool
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+╭─ DETAIL ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────── enter: full details ─╮
+│ 3pfH7kaQ  ·  T2 · +0.016 ◎   Dec 31, 7:35:09 PM                                                                                                              │
+│ why      landed 20 tx behind                                                                                                                                 │
+│ setup    whale DFFXHcmT 8% dumped 2.96 ◎ · dip 14%                                                                                                           │
+│ our buy  0.49 ◎ · next slot · 20 tx behind · flashblock · HarmonicAgave                                                                                      │
+│ result   +0.0162 ◎ (+3.3%) · exit time-ms                                                                                                                    │
+│ filters  none flagged it                                                                                                                                     │
+│ holders  DkowhVYn 3.3% · J3DWAxTZ 2.3%                                                                                                                       │
+│ whale    DFFXHcmT · 15 trades with us · net +0.330 ◎                                                                                                         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ ▲ no DIP DONE / run_end in the files (incomplete copy?)
+ ↑/↓ select · enter details · o/O sort · f filter · t skips · x flagged by · / find · c copy · 1-6 tabs · ? help       3pfH7kaQ: landed 20 tx behind  ♪ off  1s

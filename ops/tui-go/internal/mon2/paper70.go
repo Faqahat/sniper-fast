@@ -863,7 +863,11 @@ func (b *Board) paper70(A *Acc) {
 	if !x.Stale {
 		for _, k := range P.Order {
 			if v := b.p70View(k, A, false); v != nil && v.Mode == "live" && v.DriftOn {
-				x.Drift = append(x.Drift, v.Name)
+				name := v.Name
+				if armKnown(k) {
+					name = armName(k)
+				}
+				x.Drift = append(x.Drift, name)
 			}
 		}
 	}

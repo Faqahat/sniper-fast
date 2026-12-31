@@ -80,6 +80,9 @@ type TradeRow struct {
 	PaperC    float64 `json:"paper_c,omitempty"` // its net if filled (SOL)
 	HasPaperC bool    `json:"has_paper_c,omitempty"`
 	HasPaperE bool    `json:"has_paper_e,omitempty"`
+	// MARKHOR POOLS: a position of the pools' own book (in the list, not in NET); its held slots
+	Pool bool  `json:"pool,omitempty"`
+	Held int64 `json:"held,omitempty"`
 }
 
 // DetailLine: a label and its text (the DETAIL pane).
@@ -156,35 +159,44 @@ type SideText struct {
 
 // Board: the five screens' data.
 type Board struct {
-	Region   string     `json:"region"`
-	Run      int        `json:"run"`
-	HasRun   bool       `json:"has_run"`
-	Build    string     `json:"build"`
-	Status   string     `json:"status"`
-	Running  bool       `json:"running"`
-	Up       float64    `json:"up"`
-	HasUp    bool       `json:"has_up"`
-	NowNS    float64    `json:"now_ns"`
-	Price    float64    `json:"price"`
-	NET      int64      `json:"net"`
-	PerHour  float64    `json:"per_hour"`
-	HasPerHr bool       `json:"has_per_hour"`
-	Wins     int        `json:"wins"`
-	Closed   int        `json:"closed"`
-	Open     int        `json:"open"`
-	Normal   float64    `json:"normal"` // the previous runs' win rate (0..1)
-	NormalN  int        `json:"normal_n"`
-	HasNorm  bool       `json:"has_normal"`
-	Market   string     `json:"market"` // ok | weak | quiet
-	MktNote  string     `json:"market_note"`
-	KillDist int64      `json:"kill_dist"`
-	HasKill  bool       `json:"has_kill"`
-	KillSrc  string     `json:"kill_src"`
-	LockDist int64      `json:"lock_dist"`
-	HasLock  bool       `json:"has_lock"`
-	LockFire bool       `json:"lock_fired"`
-	Peak     int64      `json:"peak"`
-	HasPeak  bool       `json:"has_peak"`
+	Region  string  `json:"region"`
+	Run     int     `json:"run"`
+	HasRun  bool    `json:"has_run"`
+	Build   string  `json:"build"`
+	Status  string  `json:"status"`
+	Running bool    `json:"running"`
+	Up      float64 `json:"up"`
+	HasUp   bool    `json:"has_up"`
+	NowNS   float64 `json:"now_ns"`
+	Price   float64 `json:"price"`
+	NET     int64   `json:"net"`
+	// MARKHOR POOLS' result (its own book) and NET with it; only in a run with pool trades (markhor.go)
+	HasPools  bool    `json:"has_pools,omitempty"`
+	Pools     int64   `json:"pools_net,omitempty"`
+	WithPools int64   `json:"net_with_pools,omitempty"`
+	PerHour   float64 `json:"per_hour"`
+	HasPerHr  bool    `json:"has_per_hour"`
+	Wins      int     `json:"wins"`
+	Closed    int     `json:"closed"`
+	Open      int     `json:"open"`
+	Normal    float64 `json:"normal"` // the previous runs' win rate (0..1)
+	NormalN   int     `json:"normal_n"`
+	HasNorm   bool    `json:"has_normal"`
+	Market    string  `json:"market"` // ok | weak | quiet
+	MktNote   string  `json:"market_note"`
+	KillDist  int64   `json:"kill_dist"`
+	HasKill   bool    `json:"has_kill"`
+	KillSrc   string  `json:"kill_src"`
+	LockDist  int64   `json:"lock_dist"`
+	HasLock   bool    `json:"has_lock"`
+	LockFire  bool    `json:"lock_fired"`
+	Peak      int64   `json:"peak"`
+	HasPeak   bool    `json:"has_peak"`
+	// the engine's own reading (its newest "lock: peak .., floor .., run PnL .." line): the wallet's
+	EngLock  bool       `json:"engine_lock,omitempty"`
+	EngPeak  int64      `json:"engine_peak,omitempty"`
+	Floor    int64      `json:"lock_floor,omitempty"`
+	EngPnL   int64      `json:"engine_run_pnl,omitempty"`
 	Needs    []Need     `json:"needs"`
 	Arms     []ArmRow   `json:"arms"`
 	ArmsOff  []string   `json:"arms_off"`
@@ -220,6 +232,7 @@ func Build(ctx *core.Ctx, v *core.View, A *Acc, X Extras) *Board {
 		A = NewAcc()
 	}
 	b.Tags = A.stTags()
+	b.poolMoney(A)
 	b.trades(v, A)
 	b.money(v, A)
 	b.Normal, b.NormalN, b.HasNorm = X.Normal, X.NormalN, X.HasNormal
@@ -230,6 +243,7 @@ func Build(ctx *core.Ctx, v *core.View, A *Acc, X Extras) *Board {
 	b.paper70(A)
 	b.side(v, A, X)
 	b.needs(v, A)
+	b.poolTrades(A) // (after the counts, the market line and the lanes: those are NET's)
 	b.armViews(v, A, X)
 	return b
 }
@@ -253,20 +267,31 @@ func (b *Board) money(v *core.View, A *Acc) {
 	if !has || v.Total > peak {
 		peak, has = v.Total, true
 	}
+	if p, ok := A.poolPeak(v.Series, v.SeriesM0); ok { // the kill switch and the lock read the wallet: the pools' money is in it
+		peak, has = max(p, b.WithPools), true
+	}
 	b.Peak, b.HasPeak = peak, has && len(v.Trades) > 0
 	// kill switch: the engine's level from its log when there is one, else the run_start limit (start balance - kill)
 	if v.HasKillDist {
 		b.KillDist, b.HasKill, b.KillSrc = v.KillDist, true, "engine"
 	} else if k := killOf(v, A); k > 0 {
-		b.KillDist, b.HasKill, b.KillSrc = v.Total+k, true, "limit"
+		b.KillDist, b.HasKill, b.KillSrc = v.Total+b.Pools+k, true, "limit"
 	}
 	// profit lock: the engine's (its status line / our P&L line) when its log has the lock; else run_start's limit
 	if v.Lock.On {
 		b.LockDist, b.HasLock, b.LockFire = v.Lock.Dist, true, v.Lock.Fired
+		b.Floor = v.Lock.Floor
+		if v.Lock.Engine {
+			b.EngLock, b.EngPeak, b.EngPnL = true, v.Lock.Peak, v.Lock.PnL
+			if b.HasPools {
+				b.Peak = v.Lock.Peak
+			}
+		}
 	} else if A.HasLock {
 		capL := killOf(v, A)
 		fl := core.LockFloor(max(peak, 0), int64(math.Round(A.LockMin*lamF)), A.LockF, capL, capL > 0)
-		b.LockDist, b.HasLock = v.Total-fl, true
+		b.LockDist, b.HasLock = v.Total+b.Pools-fl, true
+		b.Floor = fl
 	}
 }
 
@@ -316,7 +341,7 @@ func (b *Board) market() {
 // (same records), ARMS no more. "reg" = the regular (M2) buys (regular.go), "lc" = dip71's LEADCOPY, "gdp" = dip70a's GD-P (paper only).
 // "pf2" = PF1 and PF2 as ONE row named PF2 (owner 8 Dec ~10:10 PM PKT: "Keep the PF2 references"; armCanon).
 // "both" = dip93's BOTH (the engine's kind "sr1"), "sl1" = dip100's SELLER (statearms.go).
-var armOrder = []string{"t2", "rearm", "both", "sl1", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf2",
+var armOrder = []string{"t2", "rearm", poolKey, "sl3", "mk2", "both", "sl1", "sl2", "sw1", "sch", "gd", "gdp", "hm1", "mh1", "lr1", "devx", "split", "bt1", "bt2", "predl7", "pd7v4", "pd7v6", "wf1", "pf2",
 	"mc1", "lc", "reg", "mh3"}
 
 // armCanon: the ARMS row an engine arm kind counts under. PF1 and PF2 are one arm (PF2 = PF1's engine path on the lean profile: the
@@ -346,7 +371,7 @@ var armDesc = map[string]string{"rearm": "re-arm", "gd": "grad-dump", "gdp": "gr
 	"split": "split sell", "bt1": "busy token", "bt2": "busy token", "predl7": "pre-dump", "pd7v4": "pre-dump v4", "pd7v6": "pre-dump v6", "wf1": "wallet follow",
 	"pf2": "payer first", "mc1": "mcmc-copy", "mh3": "FRA", "hm1": "holder model", "crowdexit": "crowd exit", "sch": "scheduled dumper",
 	"reg": "regular buy", "lc": "leadcopy", "both": "model + rivals", "sl1": "big holder sells", "rec1": "good rivals' tries", "mc3": "mcmc-copy, retrained",
-	"bn1": "dump rebounds", "sr1": "the model alone"}
+	"bn1": "dump rebounds", "sr1": "the model alone", poolKey: "behind a sale, in a pool", "mk2": "behind a sale, on the curve", "sl2": "SELLER, model 2", "sl3": "SELLER, model 3", "sw1": "repeat sellers"}
 
 // armType: each arm's type, read from the engine's source (never a guess: a kind not here shows "?").
 //
@@ -382,12 +407,17 @@ var armType = map[string]string{
 	"wide":   "P", // snipe_engine/psdl.rs:24,34 WIDE-DUMPER live: "the window opens through the T2 path itself" (log: no window, no paper)
 	"qf2":    "P", // psdl.rs:29,34 QF2: the same
 	// the arms that report their own state (statearms.go; /home/it/sniper-dip100-seller snipe_engine/)
-	"both": "P", // ps93_both.rs:2 "Pre-sent limit buys on a token in the slots where the .. SEER model .. says ON and the listed rivals' record strength is high"
-	"sr1":  "P", // ps90_sr1.rs: SEER's would-windows (log only); BOTH's engine kind
-	"sl1":  "P", // ps101_sl1live.rs: the tries of slot s leave before the holder's sale is seen; ps100_sl1.rs scores the slot ahead
-	"rec1": "P", // ps92_recon.rs:2 "THE REC ARM: pre-sent limit buys on ANY standard pump token while rivals with a good recent record are trying it"
-	"mc3":  "P", // ps87_mc3.rs: MC1's arm with the retrained scorer, "a live pre-send window on THE PF1 MACHINERY"
-	"bn1":  "P", // ps90_bn1.rs: "a live pre-send window on the re-arm path"
+	"both":  "P", // ps93_both.rs:2 "Pre-sent limit buys on a token in the slots where the .. SEER model .. says ON and the listed rivals' record strength is high"
+	"sr1":   "P", // ps90_sr1.rs: SEER's would-windows (log only); BOTH's engine kind
+	"sl1":   "P", // ps101_sl1live.rs: the tries of slot s leave before the holder's sale is seen; ps100_sl1.rs scores the slot ahead
+	"rec1":  "P", // ps92_recon.rs:2 "THE REC ARM: pre-sent limit buys on ANY standard pump token while rivals with a good recent record are trying it"
+	"mc3":   "P", // ps87_mc3.rs: MC1's arm with the retrained scorer, "a live pre-send window on THE PF1 MACHINERY"
+	"sl2":   "P", // /home/it/sniper-dip115 ps112_sl2live.rs: SELLER's way, the tries of slot s leave ahead of the sale
+	"sl3":   "P", // ps119_sl3live.rs: "behind the sale", the tries of a slot leave before the sale is known
+	"sw1":   "P", // ps114_sw1live.rs: the same way for SWEEP's picks
+	"mk2":   "P", // ps120_mk2.rs: MARKHOR 2 on the curve (notes; kind "mk2")
+	poolKey: "P", // ps122_mk2plive.rs: "For a pick of slot s: 13 tries .. from .. slot s-1 on", ended when the sale is seen
+	"bn1":   "P", // ps90_bn1.rs: "a live pre-send window on the re-arm path"
 	// filters
 	"crowdexit": "F", // src/crowdexit.rs:2 "fail our T2 / re-arm buy when a crowd of small holders is already leaving at landing"
 }
@@ -445,6 +475,16 @@ func armName(k string) string {
 		return "RECON"
 	case "bn1":
 		return "BOUNCER"
+	case poolKey:
+		return "MARKHOR POOLS"
+	case "mk2":
+		return "MARKHOR CURVE"
+	case "sl2":
+		return "SELLER2"
+	case "sl3":
+		return "SELLER 3"
+	case "sw1":
+		return "SWEEP"
 	}
 	return core.KindName(k)
 }
@@ -1582,7 +1622,7 @@ func (b *Board) needs(v *core.View, A *Acc) {
 	}
 	for _, r := range b.Arms {
 		if (strings.HasPrefix(r.Status, "stopped") || strings.HasPrefix(r.Status, "back to") || strings.HasPrefix(r.Status, "HELD") ||
-			(r.Key == "sch" && strings.HasPrefix(r.Status, "ledger NOT"))) && r.Key != "t2" {
+			strings.HasPrefix(r.Status, "asked live") || (r.Key == "sch" && strings.HasPrefix(r.Status, "ledger NOT"))) && r.Key != "t2" {
 			add("warn", r.Name+" "+r.Status)
 		}
 	}
@@ -1606,6 +1646,7 @@ func (b *Board) needs(v *core.View, A *Acc) {
 			add("warn", s+": "+cut(x.Refused, 70))
 		}
 	}
+	b.armLimits(A, add)
 	for _, t := range b.Trades {
 		if t.Alert && t.HasPnl && t.Pct <= -14 && b.NowNS-float64(t.T) < 6*3600e9 {
 			add("warn", fmt.Sprintf("%s %s %+.0f%%: %s (attack check)", t.Kind, core.Short(t.Mint, 8), t.Pct, t.Why))

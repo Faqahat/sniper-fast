@@ -13,13 +13,16 @@ type SideFiles struct {
 	FRA     *Acc
 	fra     *core.Tail
 	RA      *RAShadow
+	// WantRA: is the observatory file wanted now? nil = yes. (It can be hundreds of MB, and only the OLD re-arm paper is in it: a run with
+	// the new paper reads it when p is pressed.)
+	WantRA func() bool
 }
 
 // ForRun: a copy following the run's observatory file too (obs "" = none).
 func (s *SideFiles) ForRun(obs string) *SideFiles {
 	c := &SideFiles{}
 	if s != nil {
-		c.FRAName, c.FRA, c.fra = s.FRAName, s.FRA, s.fra
+		c.FRAName, c.FRA, c.fra, c.WantRA = s.FRAName, s.FRA, s.fra, s.WantRA
 	}
 	if obs != "" {
 		c.RA = NewRAShadow(obs)
@@ -32,9 +35,13 @@ func (s *SideFiles) StepAll() {
 	if s == nil {
 		return
 	}
-	s.RA.Step(0)
+	if s.wantRA() {
+		s.RA.Step(0)
+	}
 	s.Step()
 }
+
+func (s *SideFiles) wantRA() bool { return s.RA != nil && (s.WantRA == nil || s.WantRA()) }
 
 // NewSideFiles: fra = an FRA journal ("" = none).
 func NewSideFiles(fra string) *SideFiles {
@@ -52,7 +59,9 @@ func (s *SideFiles) Step() {
 	if s == nil {
 		return
 	}
-	s.RA.Step(64 << 20)
+	if s.wantRA() {
+		s.RA.Step(64 << 20)
+	}
 	if s.fra == nil {
 		return
 	}

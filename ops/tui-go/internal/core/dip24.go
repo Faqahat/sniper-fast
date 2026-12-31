@@ -348,6 +348,10 @@ func (v *View) d24View(S *Sess) {
 				pk = max(pk, x)
 			}
 			L.Peak, L.PnL = pk, v.STotal
+			if v.SideNet != 0 { // the lock reads the wallet
+				L.PnL += v.SideNet
+				L.Peak = max(pk, L.PnL)
+			}
 			L.Floor = LockFloor(pk, d.LockM, d.LockF, capL, hasCap)
 		}
 		L.Dist = L.PnL - L.Floor

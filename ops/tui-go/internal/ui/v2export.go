@@ -58,6 +58,24 @@ type SumCache interface {
 // RunKey: the key a run's summary is computed for (its files' size and newest mtime).
 func RunKey(r RunEntry) string { return runKey(r) }
 
+// Learn puts an opened run's numbers on the list and into the cache (dipmon v2: the run was just read in full).
+func (e *Explorer) Learn(path string, ctx *core.Ctx) {
+	runs, _ := e.Runs()
+	for _, r := range runs {
+		if r.JSONL != path {
+			continue
+		}
+		s := Summarize(ctx)
+		s.Key = runKey(r)
+		if e.Cache != nil && !(r.Running && s.Status != "ENDED") {
+			e.Cache.Put(r, s)
+		}
+		e.mu.Lock()
+		e.sums[r.Tag] = s
+		e.mu.Unlock()
+	}
+}
+
 // SeedCache puts the cached summaries of the listed runs in (a finished run whose files did not change is not read).
 func (e *Explorer) SeedCache() int {
 	if e.Cache == nil {

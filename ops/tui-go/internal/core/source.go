@@ -137,8 +137,10 @@ func (s *Source) Step(maxBytes int64) int64 {
 
 func (s *Source) reset() {
 	s.Resets++
+	drop := s.TJ.DropCache
 	s.TJ = NewTail(s.JSONL)
 	s.TL = NewTail(s.Log)
+	s.TJ.DropCache, s.TL.DropCache = drop, drop
 	lean := s.Model.Lean
 	s.Model = NewModel(s.FailBuyFee, s.LogKeep)
 	s.Model.Lean = lean

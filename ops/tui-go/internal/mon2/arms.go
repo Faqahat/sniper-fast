@@ -364,6 +364,10 @@ type ArmView struct {
 	P70 *P70View `json:"paper70,omitempty"`
 	// dip100 SELLER's card (its paper is its own records': statearms.go)
 	Seller *SellerView `json:"seller,omitempty"`
+	// MARKHOR POOLS / CURVE, SELLER2, SWEEP: the card of their own notes; the LIVE card's own lines (markhor.go)
+	Own      *OwnCard     `json:"own,omitempty"`
+	LiveMore []DetailLine `json:"live_more,omitempty"`
+	LiveFoot string       `json:"live_foot,omitempty"`
 }
 
 var armLines = map[string]string{
@@ -382,7 +386,12 @@ var armLines = map[string]string{
 	"lc":   "LEADCOPY: pre-sent tries behind a precursor's buy, filled only while a leader holds (the guard)",
 	"both": "buys a big holder's dump where our model and the good rivals' tries agree", "sl1": "buys right behind a big holder's sale that two models see coming",
 	"rec1": "buys where rivals with a good recent record are trying", "mc3": "copies MCMC5fP2's dump-rebound trades (the retrained model)",
-	"bn1": "buys the next dump of a holder whose earlier dumps bounced", "sr1": "the model of BOTH alone, over more windows (log only)",
+	poolKey: "tries to buy in a PumpSwap pool right behind the sale of a holder its model expects to sell; sold after 2 slots without a buyer, 25 at most",
+	"mk2":   "the same on the bonding curve: tries behind a holder's expected sale",
+	"sl2":   "SELLER's idea with a second model: buys right behind a holder's expected sale",
+	"sl3":   "SELLER's idea with a third model: tries right behind the sale of a holder it expects to sell",
+	"sw1":   "buys behind the expected sale of a wallet that sells often",
+	"bn1":   "buys the next dump of a holder whose earlier dumps bounced", "sr1": "the model of BOTH alone, over more windows (log only)",
 }
 
 // paperRule: how an arm's paper SOL is made (one muted line).
@@ -406,7 +415,9 @@ func paperRule(k string) string {
 		return "paper = the engine's regular paper tracker: net of its costs, no-fill 0.5 mSOL, at the start's size"
 	case "sl1":
 		return "paper = its own records, after the failed tries' fees"
-	case "both", "sr1", "rec1", "mc3", "bn1":
+	case poolKey, "mk2", "sl2", "sw1":
+		return ownRule[k]
+	case "both", "sr1", "rec1", "mc3", "bn1", "sl3":
 		return "paper = the engine's paper status"
 	}
 	return "paper = row 10, followers x0.8, minus the would-send tries"
@@ -570,6 +581,9 @@ func (b *Board) armViews(v *core.View, A *Acc, X Extras) {
 	sort.SliceStable(b.ArmViews, func(i, j int) bool {
 		a, c := b.ArmViews[i], b.ArmViews[j]
 		la, lc := a.Mode == "LIVE" || a.Mode == "PROBE", c.Mode == "LIVE" || c.Mode == "PROBE"
+		if !la && !lc && (a.Key == poolKey && a.HasLive) != (c.Key == poolKey && c.HasLive) { // MARKHOR POOLS back in log: its real money stays right under the live arms
+			return a.Key == poolKey && a.HasLive
+		}
 		if la != lc {
 			return la
 		}

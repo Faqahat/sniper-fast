@@ -24,6 +24,7 @@ type Options struct {
 	Sound              string // all | off
 	Version            string
 	Extras             mon2.Extras
+	Loaded             func()          // called once when the run is read to its end (the run list saves its summary)
 	Side               *mon2.SideFiles // optional FRA / FLASH / payout files, followed live
 }
 
@@ -95,6 +96,12 @@ func New(ctx *core.Ctx, L *mon2.Loader, o Options) *Model {
 	m.logv = ui.NewLogView(ctx, uo)
 	m.kit = ui.NewV2(ctx, uo)
 	m.th = m.kit.Theme()
+	if s := o.Side; s != nil { // the observatory file: only for the old re-arm paper (a run without the new paper, or p)
+		asked := s.WantRA
+		s.WantRA = func() bool {
+			return (asked != nil && asked()) || m.L == nil || m.L.Acc.P70 == nil || m.kit.OldPaper()
+		}
+	}
 	return m
 }
 
@@ -144,6 +151,10 @@ func (m *Model) afterLoad() {
 	m.opt.Side.StepAll() // the observatory file to its end once (the re-arm paper); then 64 MB a rebuild
 	m.rebuild()
 	m.evSeen = m.ctx.Src.Model.EventSeq
+	if m.opt.Loaded != nil {
+		m.opt.Loaded()
+		m.opt.Loaded = nil
+	}
 }
 
 func (m *Model) rebuild() {
@@ -226,7 +237,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case tea.MouseClickMsg:
 		mm := msg.Mouse()
-		if mm.Button == tea.MouseLeft && m.tab == tabArms && m.armY > 0 && mm.Y >= m.armY && (m.w < 120 || mm.X < max(50, min(58, m.w*34/100))) {
+		if mm.Button == tea.MouseLeft && m.tab == tabArms && m.armY > 0 && mm.Y >= m.armY && (m.w < 120 || mm.X < m.kit.ArmsListW(m.w)) {
 			if i := m.armTop + mm.Y - m.armY; i >= 0 && i < m.kit.ArmsN() {
 				m.armSel = i
 			}
@@ -305,6 +316,10 @@ func (m *Model) onKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.kit.ToggleSpark()
 		case "p": // dip70: the new paper <-> the old one (shadow row c, RA obs, the arms' records) during the transition
 			m.say(m.kit.TogglePaper())
+			if m.kit.OldPaper() { // its observatory file is read now, not before
+				m.opt.Side.StepAll()
+				m.rebuild()
+			}
 		case "enter": // TRADES with this arm's positions
 			if key, name := m.kit.ArmKey(m.armSel); key != "" {
 				m.kit.SetArmFilter(key, name)
@@ -386,7 +401,11 @@ func (m *Model) title() string {
 	if m.board == nil {
 		return "REWIND v2 · " + run
 	}
-	return fmt.Sprintf("REWIND v2 · %s · %s SOL", run, sol(m.board.NET))
+	s := fmt.Sprintf("REWIND v2 · %s · %s SOL", run, sol(m.board.NET))
+	if m.board.HasPools {
+		s += " · with pools " + sol(m.board.WithPools)
+	}
+	return s
 }
 
 // Run: the interactive monitor until q; the checkpoint is saved on the way out.

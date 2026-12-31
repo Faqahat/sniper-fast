@@ -20,6 +20,9 @@ type Tail struct {
 	Reset  bool
 	Exists bool
 	Err    string
+	// dipmon v2: hand the file cache back behind the reader (dropcache.go); dropped = the bytes before it are handed back
+	DropCache bool
+	dropped   int64
 }
 
 // NewTail starts at offset 0.
@@ -83,7 +86,11 @@ func (t *Tail) Read(maxBytes int64) [][]byte {
 	if got <= 0 {
 		return nil
 	}
+	if t.dropped == 0 { // (a resumed reader: only what it reads itself)
+		t.dropped = t.Off &^ 4095
+	}
 	t.Off += int64(got)
+	t.drop(f)
 	data = data[:len(t.Buf)+got]
 	lines := bytes.Split(data, []byte{'\n'})
 	last := lines[len(lines)-1]

@@ -1,9 +1,10 @@
 package mon2
 
 // The checkpoint: a snapshot of the loaded state (the v1 model, v2's accumulator, both files' offsets) written next to
-// the journals (<dir>/.dipmon2/<run>.v2state; the user's cache dir when that is not writable). A restart reads it and
+// the journals (<dir>/.dipmon2/<run>.v3state; the user's cache dir when that is not writable). A restart reads it and
 // continues from its offsets instead of reading the journal from its start. It is used only when the files are the
-// same ones (device + inode, the journal's first 64 KB and the 4 KB before the offset, the log's the same) and the build
+// same ones (the journal's name, its first 64 KB and the 4 KB before the offset, the log's the same; NOT the inode, so a snapshot
+// made from a copy on another machine can be put next to the original: `--warm`) and the build
 // has the same state layout (a schema hash). Journals under CkMinBytes are not checkpointed (they load in well under a
 // second); the newest CkKeep snapshots in a directory are kept, older ones removed.
 
@@ -34,6 +35,9 @@ var (
 )
 
 const ckMagic = "dipmon2-state"
+
+// (The file's name ends in .v3state since MARKHOR: the build before writes .v2state with another layout; under one name each would throw
+// away the other's and read the whole live journal again.)
 
 type ckState struct {
 	Model *core.Model
@@ -156,7 +160,7 @@ func OpenCheckpoint(jsonl, log, dir string) *Checkpoint {
 }
 
 func (c *Checkpoint) base() string {
-	return strings.TrimSuffix(filepath.Base(c.jsonl), ".jsonl") + ".v2state"
+	return strings.TrimSuffix(filepath.Base(c.jsonl), ".jsonl") + ".v3state"
 }
 
 func fileID(p string) (dev, ino uint64, size int64, ok bool) {
@@ -256,7 +260,7 @@ func (c *Checkpoint) Save(L *Loader) error {
 		c.Path = filepath.Join(d, c.base())
 	}
 	st := &ckState{Model: src.Model, Acc: L.Acc, JOff: src.TJ.Off, JBuf: src.TJ.Buf, LOff: src.TL.Off, LBuf: src.TL.Buf}
-	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".tmp-*.v2state")
+	tmp, err := os.CreateTemp(filepath.Dir(c.Path), ".tmp-*.v3state")
 	if err != nil {
 		return err
 	}
@@ -336,6 +340,7 @@ func (c *Checkpoint) Load() (*ckState, bool) {
 		c.Err = "checkpoint: decode failed"
 		return nil, false
 	}
+	core.Fadvise(f, 0, m.Body+1024)
 	c.lastOff, c.lastSave = m.Off, time.Unix(m.Saved, 0)
 	c.LoadMs = time.Since(t0).Milliseconds()
 	c.Bytes = m.Body + 1024
@@ -349,25 +354,42 @@ func (c *Checkpoint) check(m ckMeta) string {
 	if m.Schema != schemaHash {
 		return "written by another build"
 	}
-	absA, _ := filepath.Abs(m.Journal)
-	absB, _ := filepath.Abs(c.jsonl)
-	if absA != absB {
+	if filepath.Base(m.Journal) != filepath.Base(c.jsonl) {
 		return "another journal"
 	}
-	dev, ino, size, ok := fileID(c.jsonl)
-	if !ok || dev != m.Dev || ino != m.Ino || size < m.Off {
+	_, _, size, ok := fileID(c.jsonl)
+	if !ok || size < m.Off {
 		return "the journal was replaced or truncated"
 	}
 	if hashRange(c.jsonl, 0, min(m.Off, 64<<10)) != m.Head || hashRange(c.jsonl, max(0, m.Off-4096), m.Off) != m.Tail {
 		return "the journal's bytes differ"
 	}
 	if m.LOff > 0 {
-		ldev, lino, lsize, ok := fileID(c.log)
-		if !ok || ldev != m.LDev || lino != m.LIno || lsize < m.LOff || hashRange(c.log, max(0, m.LOff-4096), m.LOff) != m.LTail {
+		_, _, lsize, ok := fileID(c.log)
+		if !ok || lsize < m.LOff || hashRange(c.log, max(0, m.LOff-4096), m.LOff) != m.LTail {
 			return "the log was replaced or truncated"
 		}
 	}
 	return ""
+}
+
+// Usable: a snapshot of this run is there and fits its files (its header and 72 KB of the journal are read, not its body).
+func (c *Checkpoint) Usable() bool {
+	if c == nil || c.Path == "" {
+		return false
+	}
+	f, err := os.Open(c.Path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	h := make([]byte, 1024)
+	if _, err := io.ReadFull(f, h); err != nil {
+		return false
+	}
+	var m ckMeta
+	i := strings.IndexByte(string(h), '\n')
+	return i >= 0 && json.Unmarshal(h[:i], &m) == nil && c.check(m) == ""
 }
 
 // Apply puts the state into a fresh source (before its first read).
@@ -377,7 +399,19 @@ func (s *ckState) Apply(src *core.Source) {
 	src.TL.Off, src.TL.Buf = s.LOff, s.LBuf
 }
 
-// prune keeps the newest CkKeep snapshots in dir (the current one always) and removes stale temporary files.
+// newestRun: the snapshot file of the highest run number in dir ("" = none): the live run's, most of the time. Opening older runs must
+// not push it out: the next start would read the live journal from its beginning.
+func newestRun(names []string) string {
+	best, bn := "", -1
+	for _, n := range names {
+		if _, r, ok := core.RunInfo(strings.TrimSuffix(n, ".v3state") + ".jsonl"); ok && r > bn {
+			best, bn = n, r
+		}
+	}
+	return best
+}
+
+// prune keeps the newest CkKeep snapshots in dir (the current one and the newest run's always) and removes stale temporary files.
 func prune(dir, keep string) {
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -388,6 +422,13 @@ func prune(dir, keep string) {
 		t time.Time
 	}
 	var fs []fe
+	var names []string
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".v3state") && !strings.HasPrefix(e.Name(), ".") {
+			names = append(names, e.Name())
+		}
+	}
+	newest := newestRun(names)
 	for _, e := range ents {
 		n := e.Name()
 		info, err := e.Info()
@@ -399,7 +440,7 @@ func prune(dir, keep string) {
 			os.Remove(p)
 			continue
 		}
-		if strings.HasSuffix(n, ".v2state") && p != keep {
+		if strings.HasSuffix(n, ".v3state") && p != keep && n != newest {
 			fs = append(fs, fe{p, info.ModTime()})
 		}
 	}

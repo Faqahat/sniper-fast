@@ -24,6 +24,16 @@ type sumFile struct {
 	Region string     `json:"region"`
 	N      int        `json:"n"`
 	Sum    *ui.RunSum `json:"sum"`
+	// JSize: the journal's size when the summary was made (an ended run with the same one is the same run, whatever its file times: a summary
+	// made from a copy on another machine fits too)
+	JSize int64 `json:"jsize,omitempty"`
+}
+
+func jsize(p string) int64 {
+	if st, err := os.Stat(p); err == nil {
+		return st.Size()
+	}
+	return -1
 }
 
 // NewSumCache: the cache of a runs directory (nil when no directory is writable).
@@ -56,10 +66,10 @@ func (c *SumCache) Get(r ui.RunEntry) *ui.RunSum {
 		return nil
 	}
 	var f sumFile
-	if json.Unmarshal(data, &f) != nil || f.Sum == nil || f.Key != ui.RunKey(r) {
+	if json.Unmarshal(data, &f) != nil || f.Sum == nil || (f.Key != ui.RunKey(r) && !(f.JSize > 0 && !r.Running && f.JSize == jsize(r.JSONL))) {
 		return nil
 	}
-	f.Sum.Key = f.Key
+	f.Sum.Key = ui.RunKey(r)
 	return f.Sum
 }
 
@@ -68,7 +78,7 @@ func (c *SumCache) Put(r ui.RunEntry, s *ui.RunSum) {
 	if c == nil || s == nil {
 		return
 	}
-	data, err := json.Marshal(sumFile{Key: ui.RunKey(r), Region: r.Region, N: r.N, Sum: s})
+	data, err := json.Marshal(sumFile{Key: ui.RunKey(r), Region: r.Region, N: r.N, Sum: s, JSize: jsize(r.JSONL)})
 	if err != nil {
 		return
 	}
@@ -129,6 +139,13 @@ func Explorer(dir string, o ui.Options, price *core.Price, cacheDir string) (*ui
 	c := NewSumCache(dir, cacheDir)
 	if c != nil {
 		e.Cache = c
+	}
+	e.CacheOnly = true
+	e.CanFollow = func(r ui.RunEntry) bool {
+		if cacheDir == "off" {
+			return false
+		}
+		return mon2.OpenCheckpoint(r.JSONL, r.Log, cacheDir).Usable()
 	}
 	e.NewCtx = func(path string, price *core.Price) *core.Ctx {
 		ctx := mon2.NewCtx(path, "", "", price, false, 50)

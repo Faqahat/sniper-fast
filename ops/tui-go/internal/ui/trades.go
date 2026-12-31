@@ -63,13 +63,17 @@ func (m *Model) d43Of(tr *core.Trade) *core.D43Fill {
 }
 
 // typeShorts: the arm names wider than a type column, as short names of 4, 3 and 2 cells (a plain cut reads wrong: "BOT", "SELL").
-var typeShorts = map[string][3]string{"BOTH": {"BOTH", "BTH", "BO"}, "SELLER": {"SELR", "SLR", "SE"}, "RECON": {"RECN", "RCN", "RE"}, "BOUNCER": {"BNCR", "BNC", "BN"}}
+var typeShorts = map[string][3]string{"BOTH": {"BOTH", "BTH", "BO"}, "SELLER": {"SELR", "SLR", "SE"}, "RECON": {"RECN", "RCN", "RE"}, "BOUNCER": {"BNCR", "BNC", "BN"},
+	"SELLER 3": {"SL3", "SL3", "S3"}, "SELLER2": {"SL2", "SL2", "S2"}, "SWEEP": {"SWP", "SWP", "SW"}, "MARKHOR POOLS": {"MKP", "MKP", "MP"}, "MARKHOR CURVE": {"MKC", "MKC", "MC"}}
 
 // typeShort: a trade type in w cells (def when it has no short name or fits).
 func typeShort(typ string, w int, def string) string {
 	sh, ok := typeShorts[typ]
 	if !ok || len(typ) <= w {
 		return def
+	}
+	if w >= 8 { // the wide type column (wideType)
+		return strings.Replace(typ, "MARKHOR ", "MK ", 1)
 	}
 	return sh[max(0, min(2, 4-w))]
 }
@@ -163,8 +167,12 @@ func (m *Model) tradeCells(tr *core.Trade, cols []tcol) ([]string, []lipgloss.St
 		pct = core.PctS(float64(p)/float64(spend), true, 1, true)
 	}
 	ex := core.TradeExit(tr)
-	if e := strings.TrimPrefix(tr.PExit, "sl1-"); e != tr.PExit && ex != "open" {
-		ex = core.RuneSlice(e, 5) // SELLER's exits (dip102): quiet, cap, yield
+	if ex != "open" {
+		for _, pre := range []string{"sl1-", "sl2-", "sl3-", "sw1-", "mk2-"} { // SELLER's exits and its followers' (dip102): quiet, cap, yield
+			if e := strings.TrimPrefix(tr.PExit, pre); e != tr.PExit {
+				ex = core.RuneSlice(e, 5)
+			}
+		}
 	}
 	exS := t.Val
 	switch ex {

@@ -39,6 +39,7 @@ func stateRuns() []stateRun {
 		{"seller-refused", "testdata/arms_r147.jsonl", "147", armsNow, []string{sellerRefused}, []statePage{{"1-now", 0, ""}, {"3-arms-seller", 2, "arm:sl1"}, {"5-other", 4, ""}}},
 		{"both-r146", "testdata/both_r146.jsonl", "146", bothNow, nil, []statePage{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms-both", 2, "arm:both"}, {"3-arms-both-old", 2, "arm:both+old"}}},
 		{"seller-live", "testdata/seller_live.jsonl", "149", armsNow, nil, []statePage{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms-seller", 2, "arm:sl1"}, {"5-other", 4, ""}}},
+		{"markhor-r153", "testdata/markhor_r153.jsonl", "153", 1798732000, nil, []statePage{{"1-now", 0, ""}, {"2-trades", 1, ""}, {"3-arms-pools", 2, "arm:mk2p"}, {"3-arms-curve", 2, "arm:mk2"}, {"3-arms-seller3", 2, "arm:sl3"}}},
 	}
 }
 
@@ -124,7 +125,7 @@ func TestStateContent(t *testing.T) {
 	}
 }
 
-var reArmRow = regexp.MustCompile(`^│ .([●◐○]) (\S+) \((P|R)\)\s+(\S+)\s+(\S+)`)
+var reArmRow = regexp.MustCompile(`^│ .([●◐○]) (\S+(?: \S+)?) \((P|R)\)\s+(\S+)\s+(\S+)`)
 
 // ARMS' TOTAL lines are the sums of the rows as printed, the new arms among them: live = NET's pre-send, paper = the arms in log (a live
 // arm's paper stands on its row only: the screen's rule since dip70)

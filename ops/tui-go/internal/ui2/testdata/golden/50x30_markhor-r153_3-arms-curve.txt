@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r153  -0.0343 w.pools +0.1047
+  1   2   3 ARMS   4   5   6
+╭─ ARMS ────────────────────────────────── 5/10 ─╮
+│    arm                   live    paper  money  │
+│  ● T2 (P)              +0.016        —  ⣀⣀⣀⣸ ▲ │
+│  ● RA (P)              +0.000        —  ····   │
+│  ● SELLER 3 (P)        -0.051        —  ⠉⠉⠉⢹ ▼ │
+│  ▲ MARKHOR POOLS (P)   +0.139   +0.217  ⣀⣀⣀⣸ ▲ │
+│ ▸◐ MARKHOR CURVE (P)        —   +7.438  ⠤⠤⠴⠋ ▲ │
+╰────────────────────────────────────────────────╯
+╭─ MARKHOR CURVE · behind a sale, on the curve …─╮
+│ the same on the bonding curve: tries behind a  │
+│ holder's expected sale                         │
+│ since Dec 30, 2:53 AM                          │
+╰────────────────────────────────────────────────╯
+╭─ LIVE ───────────────╮ ╭─ PAPER · its own ─────╮
+│ not live in this run │ │ normal   +7.4380 ◎    │
+│                      │ │ cautious +2.6304 ◎    │
+│                      │ │ buys     391 · won 2… │
+│                      │ │ failed   -1.755 ◎ of… │
+│                      │ │ per day  +4.39 ◎      │
+│                      │ │ its notes, NORMAL:    │
+│                      │ │ all tries leave, a    │
+│                      │ │ sale known for 60 %;  │
+│                      │ │ never in NET          │
+╰──────────────────────╯ ╰───────────────────────╯
+
+
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ ↑/↓ select an arm · enter its trades   ♪ off  1s

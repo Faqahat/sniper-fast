@@ -1,0 +1,30 @@
+╱╱ REWIND ╱╱  ● AMS r153  -0.0343 w.pools +0.1047
+  1 NOW   2   3   4   5   6
+● NO END RECORD  2:49 AM → ? PKT  (planned)
+    █▀█   █▀█ ▀▀█ █ █
+▀▀▀ █▄█ ▄ █▄█ ▄▄█ ▀▀█  SOL
+    ▀▀█   █▀█ █▀▀
+▀▀▀ █▄▄ ▄ █▄█ ▄▄█  USD
+with pools +0.1047 ◎  pools +0.1390
+per hour  -0.0008 SOL  -$0.05
+split     T2 +0.0162  RA +0.0000  SELLER 3 -0.0505
+re-arm    0 fills 0 W  T2 1 fills 1 W
+kill 0.60 · lock 0.60 · peak +0.152
+win 50% of 4
+NEEDS YOU ───────────────────────────────────────
+▲ MARKHOR POOLS back to log after 4 live fills
+▲ market weak: last hour 1 of 3 won
+ARMS ────────────────────────────────────────────
+T2 1 fills · 1 W   re-arm 0 fills · 0 W +0.0000
+● SELLER 3 3f 1W -0.051
+◐ MARKHOR POOLS 4f 3W +0.139 ▲  ·  ◐ BOTH        —
+◐ SELLER       —  ·  ○ off: MC1, PF2
+LAST TRADES ─────────────────────────────────────
+       time ty mint      P&L SOL     USD exit
+ 7:35:09 PM T2 3pfH7k   +0.0162   +$0.97 time
+ 7:31:09 PM S● 3i5FNR   -0.0129   -$0.77 quie
+ 7:16:56 PM S● Cmi1PY   -0.0437   -$2.61 quie
+ 7:03:33 PM MP 4fapQc   +0.1218   +$7.28 quie
+  ▲ 4 more (↓ / pgdown)
+ ▲ no DIP DONE / run_end in the files (incomplet…
+ 1-6 tabs · enter newest trade          ♪ off  1s

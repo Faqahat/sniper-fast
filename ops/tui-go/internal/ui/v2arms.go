@@ -179,6 +179,27 @@ func (x *V2) spark(pts []mon2.Pt, t0, t1 int64, n int) string {
 // ToggleSpark: the ARMS list's money lines on / off (s).
 func (x *V2) ToggleSpark() { x.noSpark = !x.noSpark }
 
+// ArmsListW: the ARMS list's width next to the arm's view (120+ columns): a name like MARKHOR POOLS needs a few cells more.
+func (x *V2) ArmsListW(w int) int {
+	lw := max(50, min(58, w*34/100))
+	if x.b != nil && x.nameW() > 9 {
+		lw = max(lw, 57)
+	}
+	return lw
+}
+
+// nameW: the widest arm name.
+func (x *V2) nameW() int {
+	n := 0
+	for _, a := range x.b.ArmViews {
+		n = max(n, ansi.StringWidth(a.Name))
+	}
+	return n
+}
+
+// shortNames: the names over 9 cells where the list has no room for them (a phone).
+var shortNames = map[string]string{"MARKHOR POOLS": "MARK.POOL", "MARKHOR CURVE": "MARK.CURV"}
+
 // Arms: the ARMS tab at w x bh, arm sel selected; listTop is the first list row shown (kept on screen with sel).
 func (x *V2) Arms(w, bh, sel int, listTop *int) (string, int) {
 	m := x.m
@@ -189,7 +210,7 @@ func (x *V2) Arms(w, bh, sel int, listTop *int) (string, int) {
 	sel = max(0, min(sel, len(x.b.ArmViews)-1))
 	a := x.b.ArmViews[sel]
 	if w >= 120 {
-		lw := max(50, min(58, w*34/100))
+		lw := x.ArmsListW(w)
 		rw := w - lw - 1
 		list, y0 := x.armList(lw, bh, sel, listTop)
 		view := x.armView(a, rw, bh)
@@ -226,6 +247,9 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	for _, a := range x.b.ArmViews {
 		nw = max(nw, min(9, ansi.StringWidth(a.Name)))
 	}
+	if long := x.nameW(); long > nw && (inner-(3+long+4+18+tw)-4 >= 4 || (x.noSpark && inner >= 3+long+4+18+tw)) {
+		nw = long // (MARKHOR POOLS: the whole name where the money line still fits)
+	}
 	full := inner-(3+nw+4+18+tw)-4 >= 4 || (x.noSpark && inner >= 3+nw+4+18+tw)
 	cw := 3 + nw + 2 // the mark, the icon, a space, the name cell
 	if full {
@@ -238,6 +262,9 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	}
 	nameCell := func(a mon2.ArmView) string {
 		n := a.Name
+		if s, ok := shortNames[n]; ok && ansi.StringWidth(n) > nw {
+			n = s
+		}
 		if ansi.StringWidth(n) > nw {
 			n = ansi.Truncate(n, nw, "…")
 		}
@@ -313,11 +340,21 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 	if !inTitle {
 		foot = append(foot, t.Dim.Render(cut(legend, inner)))
 	}
-	for len(foot) > 0 && free < 4+len(foot) {
+	var pools *mon2.ArmView // MARKHOR POOLS: its money is real but not NET's: a TOTAL line of its own
+	tail := 2
+	for i := range x.b.ArmViews {
+		if a := &x.b.ArmViews[i]; a.Key == "mk2p" && a.HasLive {
+			pools = a
+			if free >= 5 {
+				tail = 3
+			}
+		}
+	}
+	for len(foot) > 0 && free < 2+tail+len(foot) {
 		foot = foot[1:]
 	}
 	if len(foot) > 0 {
-		for len(ls) < rows-2-len(foot) {
+		for len(ls) < rows-tail-len(foot) {
 			ls = append(ls, "")
 		}
 		ls = append(ls, foot...)
@@ -328,6 +365,9 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 		var lv int64
 		var pv float64
 		for _, a := range x.b.ArmViews {
+			if a.Key == "mk2p" && a.HasLive {
+				continue
+			}
 			if a.Key == "reg" { // the regular buys: not pre-send (their live is in NET, not in NET's pre-send)
 				if np || !a.HasPaper {
 					continue
@@ -351,12 +391,16 @@ func (x *V2) armList(w, h, sel int, listTop *int) (string, int) {
 				pv += a.Paper
 			}
 		}
-		for len(ls) < rows-2 {
+		for len(ls) < rows-tail {
 			ls = append(ls, "")
 		}
 		ls = append(ls, m.subRule("TOTAL", inner))
 		ls = append(ls, t.Good.Render(m.g("●", "*"))+t.Lbl.Render(fmt.Sprintf(" live  %2d arms ", ln))+t.Money(lv, true, true).Render(padLeft(core.Sol(lv, true, 3, true), 9))+
 			t.Lbl.Render("  = NET's pre-send"))
+		if tail == 3 {
+			ls = append(ls, t.Good.Render(m.g("●", "*"))+t.Lbl.Render(" live   pools  ")+t.Money(pools.Live, true, true).Render(padLeft(core.Sol(pools.Live, true, 3, true), 9))+
+				t.Lbl.Render("  not in NET; with it ")+t.Money(x.b.WithPools, true, false).Render(core.Sol(x.b.WithPools, true, 3, true)))
+		}
 		pst := lipgloss.NewStyle().Foreground(t.Violet).Bold(true)
 		ls = append(ls, t.Warn.Render(m.g("◐", "o"))+t.Lbl.Render(fmt.Sprintf(" paper %2d arms ", pn))+pst.Render(padLeft(core.FS(pv, 3), 9))+t.Lbl.Render("  never in NET"))
 	}
@@ -469,8 +513,11 @@ func (x *V2) armView(a mon2.ArmView, w, h int) string {
 	cardH := ch + 2
 	paperT := "PAPER"
 	switch {
-	case a.Seller != nil:
+	case a.Seller != nil || a.Own != nil:
 		paperT = "PAPER " + m.g("·", "|") + " its own"
+		if p := a.P70; p != nil && p.Mixed {
+			paperT = "PAPER " + m.g("·", "|") + " live period"
+		}
 	case np:
 		paperT = "PAPER " + m.g("·", "|") + " new"
 		if p := a.P70; p != nil && p.Model != "" {
@@ -682,7 +729,14 @@ func (x *V2) liveCard(a mon2.ArmView, iw int) []string {
 			return out
 		}
 	}
-	for _, l := range core.WrapText("realized + rent - failed tries", max(10, iw), 0) {
+	for _, d := range a.LiveMore {
+		out = append(out, m.kv(d.Label, 8, t.Val.Render(cut(d.Text, max(4, iw-8)))))
+	}
+	foot := "realized + rent - failed tries"
+	if a.LiveFoot != "" {
+		foot = a.LiveFoot
+	}
+	for _, l := range core.WrapText(foot, max(10, iw), 0) {
 		out = append(out, t.Dim.Render(l))
 	}
 	return out
@@ -724,7 +778,38 @@ func (x *V2) sellerCard(a mon2.ArmView, iw int) []string {
 	return out
 }
 
+// ownCard: the PAPER card of an arm with its own notes (MARKHOR POOLS / CURVE, SELLER2, SWEEP).
+func (x *V2) ownCard(a mon2.ArmView, iw int) []string {
+	m := x.m
+	t := m.th
+	c := a.Own
+	money := func(v float64) string {
+		st := lipgloss.NewStyle().Foreground(t.Violet).Bold(true)
+		if v < 0 {
+			st = t.Neg
+		}
+		return st.Render(core.FS(v, 4) + " " + m.g("◎", "SOL"))
+	}
+	const lw = 9
+	out := []string{m.kv("normal", lw, money(c.Net))}
+	if c.HasC {
+		out = append(out, m.kv("cautious", lw, money(c.Cautious)))
+	}
+	for _, d := range c.Lines {
+		out = append(out, m.kv(d.Label, lw, t.Val.Render(cut(d.Text, max(4, iw-lw)))))
+	}
+	for i, l := range core.WrapText(c.Foot, max(10, iw), 0) {
+		if i < 4 {
+			out = append(out, t.Dim.Render(l))
+		}
+	}
+	return out
+}
+
 func (x *V2) paperCard(a mon2.ArmView, iw int) []string {
+	if a.Own != nil {
+		return x.ownCard(a, iw)
+	}
 	if a.Seller != nil {
 		return x.sellerCard(a, iw)
 	}
@@ -1011,6 +1096,9 @@ func (x *V2) HasPaper70() bool { return x.b != nil && x.b.P70 != nil }
 // NewPaper: ARMS shows dip70's new paper (the default when the run has it; p shows the old paper during the transition).
 func (x *V2) NewPaper() bool { return x.HasPaper70() && !x.oldPaper }
 
+// OldPaper: p was pressed (whatever the run has).
+func (x *V2) OldPaper() bool { return x.oldPaper }
+
 // TogglePaper: p, the new paper <-> the old one (shadow row c, the RA observatory paper, the arms' own paper records); a note.
 func (x *V2) TogglePaper() string {
 	if !x.HasPaper70() {
@@ -1136,6 +1224,9 @@ var p70Notes = map[string]string{
 
 // paper70Card: the PAPER card in the new paper (the engine's paper_status entry of the arm: the common shape).
 func (x *V2) paper70Card(a mon2.ArmView, iw int) []string {
+	if a.Own != nil {
+		return x.ownCard(a, iw)
+	}
 	if a.Seller != nil {
 		return x.sellerCard(a, iw)
 	}
