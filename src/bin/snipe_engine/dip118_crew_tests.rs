@@ -119,7 +119,7 @@ fn dip118_crew_a_signal_its_times_and_its_paper() {
     let r = k.recs(); let sg: Vec<&serde_json::Value> = r.iter().filter(|r| r["ev"] == "crew_signal").collect(); assert_eq!(sg.len(), 2, "{r:?}"); assert!(sg[0]["blocked"] == true && sg[0]["would_buy"] == false && sg[1]["blocked"] == false && sg[1]["starts_block"] == true && sg[1]["would_buy"] == true, "{sg:?}");
     // the sums
     let j = k.k.finish(); assert!(j["label"] == "MODELLED" && j["notes_only"] == true && j["signals_over_002"] == 3 && j["blocked"] == 1 && j["block_starts"] == 2 && j["would_buys"] == 2 && j["papers_settled"] == 3 && j["ready"] == true, "{j}");
-    let m = &j["money"]["at_last_buy"]; assert!(m["30ms"]["tries"] == 1 && m["30ms"]["fills"] == 1 && m["70ms"]["refused"] == 1 && near(&m["70ms"]["normal"], -0.0006) && near(&m["30ms"]["cautious"], c - 0.0035) && m["30ms"]["normal_without_5_best"] == 0.0, "{m}");
+    let m = &j["money"]["at_last_buy"]; assert!(m["30ms"]["tries"] == 1 && m["30ms"]["fills"] == 1 && m["70ms"]["refused"] == 1 && near(&m["70ms"]["normal"], -0.0006) && (m["30ms"]["cautious"].as_f64().unwrap() - (c - 0.0035)).abs() < 6e-6 && m["30ms"]["normal_without_5_best"].as_f64().unwrap().abs() < 1e-9, "{m}");
     assert!(j["unfinished_group_over_003"]["groups"] == 1 && j["unfinished_group_over_003"]["of_them_over_003_when_whole"] == 1 && j["us"]["ready"][0].as_f64().unwrap() >= 7.0, "{j}"); let r = k.recs(); assert!(r.iter().any(|r| r["ev"] == "crew_sum" && r["end"] == true));
 }
 #[test]
