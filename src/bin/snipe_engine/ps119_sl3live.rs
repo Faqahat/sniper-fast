@@ -15,6 +15,10 @@
 // TRIES   13 for a coin-slot, at SELLER2's start time, price, plan cell and lanes (its keys, read at every change; its number of tries is not taken). Those over 8 are "extra" ones: they leave half of a
 //   lane's own limit free (ps116_more.rs). A NOZOMI LANE IS PASSED OVER, whoever names it. No GBX. No lane of its own. In the sender's pass they come behind every other arm's.
 //   sl3_next_slot off | on (default off): the tries of slot s are good for s + 1 too, where RA does not look at the coin then.
+//   sl3_min_sold SOL (dip116; absent or 0: his account may hold 0.99 of what it held at the pick, dip115's tries byte for byte; else 0.1 to 10): the check asks for a sale of at least so much. THE SOL IS
+//   WHAT THE CURVE PAYS OUT BEFORE THE FEE (the TradeEvent's "sol"), and all he sold since the pick counts together. `most_left`: the fewest tokens that bring it on the curve as our newest trade left
+//   it, off his balance at the pick, never looser than 0.99. It is fixed when a coin-slot's tries are made, for all 13 of them and the next slot; another value in the file: from the next coin-slot on.
+//   sl3_min_sold_small all | skip (default all): his whole bag brings less than that: nine tenths of it must be gone, or the pick is not tried ("bag_small", the next one may have the slot).
 // WHO GOES FIRST  T2, RA, BOTH, SELLER: as SELLER2 (its "sl2_ra_look", "sl2_yield", "sl2_inflight", "sl2_give_way", "sl2_blocklist" count here too).
 // PICKS   only the notes' yes-list of the slot, best score first; a pick that cannot be tried for a reason of its own lets the next one in. A hole, a lost queue, an old model, an unknown holder: the notes
 //   give nothing. Their thread or SELLER2's dead: back to log.
@@ -58,6 +62,18 @@ pub fn opened() -> bool {
 /// NOZOMI NEVER: most of its tries fail on purpose (its FAQ says not to send such ones), and it carries our sales
 pub fn lane_no(name: &str, kind: arbx::config::SendKind, host: &str) -> bool { let nz = |s: &str| { let s = s.to_ascii_lowercase(); s.contains("nozomi") || s.contains("temporal") }; kind == arbx::config::SendKind::Nozomi || nz(name) || nz(host) }
 pub fn lane_ok(p: &crate::send::Path) -> std::result::Result<(), &'static str> { if lane_no(&p.name, p.kind, p.host()) { Err("nozomi_never") } else { Ok(()) } }
+
+/// dip116: a bag that brings less than the minimum: at most this part of it may be left
+const SMALL_LEFT: f64 = 0.10;
+/// dip116 "sl3_min_sold": the most he may still hold; the fewest tokens whose sale brings the minimum (None: the whole bag brings less)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Left { pub b: u64, pub tokens: Option<u64> }
+/// `bal`: what he held at the pick; `share`: today's bound (0.99 of it); (v, t): the curve; `sol`: the minimum in lamports, before the fee. The curve pays floor(q x v / (t + q)) (arbx::dip::pump_sell_quote), so the
+/// fewest q for `sol` is ceil(sol x t / (v - sol)). None: a small bag, and those are not tried
+pub fn most_left(bal: u64, share: u64, v: u64, t: u64, sol: u64, small_skip: bool) -> Option<Left> {
+    let q = if sol < v { u64::try_from((sol as u128 * t as u128).div_ceil((v - sol) as u128)).ok() } else { None }.filter(|q| *q < bal);
+    match q { Some(q) => Some(Left { b: share.min(bal - q), tokens: Some(q) }), None if small_skip => None, None => Some(Left { b: share.min((bal as f64 * SMALL_LEFT).floor() as u64), tokens: None }) }
+}
 
 #[derive(Clone, Copy)]
 struct Cv { v: u64, t: u64, fr: f64, pos: (u64, u32, i32) }
@@ -177,8 +193,8 @@ impl PsLive {
     }
     fn sl3_meaning(&self) -> String {
         let (k, l, sol) = (&self.sl2.k.s3, &self.sl2.k.l, |x: Option<u64>| x.unwrap_or(0) as f64 / 1e9);
-        format!("  SELLER 3 LIVE{}: buys of 0.49 or 0.98 SOL by its forecast, never over {} SOL, which is also the most that is out at once; behind V3's named holders, {TRIES} tries for each coin-slot from {} ms into the slot before{}, every try with the check on his balance and the slot, no nozomi; T2 / RA / BOTH / SELLER first; sold after {QUIET} slots without a buy, {HOLD} at the latest; blocklist {}; back to log at {} SOL fees of failed tries, {} SOL lost, {} buys in 24 hours",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0))
+        format!("  SELLER 3 LIVE{}: buys of 0.49 or 0.98 SOL by its forecast, never over {} SOL, which is also the most that is out at once; behind V3's named holders, {TRIES} tries for each coin-slot from {} ms into the slot before{}, every try with the check on his balance and the slot, no nozomi; T2 / RA / BOTH / SELLER first; sold after {QUIET} slots without a buy, {HOLD} at the latest{}; blocklist {}; back to log at {} SOL fees of failed tries, {} SOL lost, {} buys in 24 hours",
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if k.min_sold > 0 { format!("; HIS SALE must have brought at least {} SOL before the fee (a smaller bag: {})", k.min_sold as f64 / 1e9, if k.small_skip { "no try" } else { "nine tenths of it gone" }) } else { String::new() }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0))
     }
 
     // ---- the limits ----
@@ -279,6 +295,13 @@ impl PsLive {
         let Some((acct, bal)) = p.real else { return one("no_balance") };
         let b = (bal as f64 * SHARE).floor() as u64;
         if b == 0 || b >= bal { return one("no_balance"); }
+        // dip116: at least "sl3_min_sold" of SOL must have come out of his bag
+        let (min, small) = (self.sl2.k.s3.min_sold, self.sl2.k.s3.small_skip);
+        let (b, least) = if min == 0 { (b, None) } else {
+            let Some(c) = self.sl3.lv.cur.get(&p.mint) else { return one("no_curve") };
+            let Some(l) = most_left(bal, b, c.v, c.t, min, small) else { return one("bag_small") }; if l.b == 0 { return one("no_balance"); }
+            (l.b, Some((l, c.v, c.t)))
+        };
         match self.d43.book.as_ref().and_then(|q| q.one_account(&p.mint, &p.holder)) { Some((a, _)) if a != acct => return one("account_moved"), Some((_, q)) if q <= b => return one("sale_seen"), Some(_) => {} None => return one("no_balance") }
         if self.bl.is_some() { if let Some((_, role, _, _)) = self.bl_hit(&p.mint, &p.holder, "holder", None) { if l.bl_live { return Err(("blocklist", Some(role), true)); } self.sl3.lv.n.bl_would += 1; } }
         // ---- the fixed limit: from the price at the end of s-2, on this coin's curve
@@ -289,8 +312,9 @@ impl PsLive {
         let Some((min_out, lim, lim_v)) = pl::limit_min_out(p.v as u64, vt, spend, c.fr, y.limit) else { return one("untradeable") };
         let dl = if self.sl2.k.s3.next && (l.ra_try || !self.sl1_lv_ra(&p.mint, s + 1)) { 1 } else { 0 };
         let shot = Shot { slot: s, min_out, acct, b, lim, t0, gap, n: k, sent: 0, stop: None, dl };
-        let j = serde_json::json!({"slot": s, "holder": b58(&p.holder), "acct": b58(&acct), "real": bal, "b": b, "score": p.sc, "f49": y.f[0], "f98": y.f[1], "limit": y.limit, "share": SHARE, "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
+        let mut j = serde_json::json!({"slot": s, "holder": b58(&p.holder), "acct": b58(&acct), "real": bal, "b": b, "score": p.sc, "f49": y.f[0], "f98": y.f[1], "limit": y.limit, "share": SHARE, "vsol2": p.v, "lim_vsol": lim_v, "min_out": min_out, "tries": k, "gap_ms": gap as f64 / 1e6, "start_ms": l.start_ms,
             "ms_left": t0 as f64 / 1e6 - arbx::fast::mono_ns() as f64 / 1e6, "dl": dl, "air": [n, sol as f64 / 1e9]});
+        if let Some((l, v, t)) = least { j["min_sold"] = serde_json::json!({"sol": min as f64 / 1e9, "tokens": l.tokens, "small": l.tokens.is_none(), "bag_sol": arbx::dip::pump_sell_quote(v, t, bal).map(|x| x.0 as f64 / 1e9), "vsol": v, "vtok": t}); }
         // ---- the window is there: one more coin-slot; else it opens
         let id = if let Some(w) = self.sl3.lv.win.iter_mut().find(|w| w.mint == p.mint) {
             if !w.sh.shots.put(shot) { return one("window_over"); }
@@ -391,9 +415,11 @@ impl PsLive {
     pub(super) fn sl3_lv_json(&self) -> serde_json::Value {
         let (l, s, w, k, o) = (&self.sl3.lv, &self.sh.f47.sl3, &self.sh.f47.sw3, &self.sl2.k.s3, Ordering::Relaxed);
         let sol = |x: u64| x as f64 / 1e9;
-        serde_json::json!({"on": l.on, "held": !l.on && l.held, "why": l.said, "limits": {"size_cap": sol(self.sl3_cap()), "fees": k.fee_cap.map(sol), "loss": k.loss_cap.map(sol), "buys_day": k.buys_day}, "next_slot": k.next, "dry": self.cfg.dry, "slots_offered": l.n.slots_offered, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields,
+        let mut j = serde_json::json!({"on": l.on, "held": !l.on && l.held, "why": l.said, "limits": {"size_cap": sol(self.sl3_cap()), "fees": k.fee_cap.map(sol), "loss": k.loss_cap.map(sol), "buys_day": k.buys_day}, "next_slot": k.next, "dry": self.cfg.dry, "slots_offered": l.n.slots_offered, "picks": l.n.picks, "slots": l.n.slots, "skips": l.n.skips, "sales_seen": l.n.sales, "yields": l.n.yields,
             "most_out": sol(l.n.most), "most_coins": l.n.coins, "built_dry": s.dry.load(o), "sent": s.sent.load(o), "not_sent": *s.skips.lock().unwrap_or_else(|e| e.into_inner()), "gave_way": w.gave_way.load(o), "blocklist_would": [l.n.bl_would, w.bl_would.load(o)], "tries": self.sh.f47.more3.json(), "arm": self.x90.arms[SL3].live_json(), "budget": self.x90.arms[SL3].budget,
-            "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "buys_24h": c.day(self.sl3_now()), "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))})
+            "caps": l.caps.as_ref().map(|c| serde_json::json!({"fills": c.fills, "buys_24h": c.day(self.sl3_now()), "fees": c.fees, "realized": c.realized, "orphan": c.orphan, "open": c.open.len(), "starts": c.starts}))});
+        if k.min_sold > 0 { j["limits"]["min_sold"] = sol(k.min_sold).into(); j["limits"]["min_sold_small"] = if k.small_skip { "skip" } else { "all" }.into(); }
+        j
     }
     /// tick (once the file asked for live): a live that waited; the threads it lives on; the results, the limits, its status each minute
     pub(super) fn sl3_tick(&mut self) {

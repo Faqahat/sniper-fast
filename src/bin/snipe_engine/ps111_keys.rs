@@ -79,6 +79,8 @@ fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<
         // (its limits for "live": no word for "none", no default)
         "sl3_size_cap" => k.s3.size_cap = Some(lam(flt(x, 0.001, top.min(super::ps119_sl3live::SIZE_TOP))?)), "sl3_fee_cap" => k.s3.fee_cap = Some(lam(flt(x, 0.001, 10.0)?)), "sl3_loss_cap" => k.s3.loss_cap = Some(lam(flt(x, 0.001, 5.0)?)), "sl3_buys_day" => k.s3.buys_day = Some(int(x, 1, 5_000)?),
         "sl3_next_slot" => k.s3.next = match x.as_str() { Some("off") => false, Some("on") => true, _ => return Err("off | on".into()) },
+        // dip116: SOL the curve pays him before the fee; 0 = as without the key
+        "sl3_min_sold" => k.s3.min_sold = if x.as_f64() == Some(0.0) { 0 } else { lam(flt(x, 0.1, 10.0).map_err(|e| format!("{e}, or 0"))?) }, "sl3_min_sold_small" => k.s3.small_skip = match x.as_str() { Some("all") => false, Some("skip") => true, _ => return Err("all | skip".into()) },
         "sl2_cut" => k.cut = Some(flt(x, 0.0, 1.0)?), "sl2_versions" => k.vers = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
         "sl2_own" => k.own = match x.as_str() { Some("leave") => OwnM::Leave, Some("take") => OwnM::Take, Some("off") => OwnM::Off, _ => return Err("leave | take | off".into()) },
         "sl2_order" => k.by_score = match x.as_str() { Some("seller") => false, Some("score") => true, _ => return Err("seller | score".into()) },

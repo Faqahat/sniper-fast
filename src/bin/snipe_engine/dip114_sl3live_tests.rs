@@ -459,3 +459,5 @@ fn dip114_words_of_a_start() {
     crate::check_flags(&a).unwrap(); let cap = (v("--max-sol").unwrap().parse::<f64>().unwrap() * 1e9) as u64; let c = pslive::Cfg::from_argv(&a, &arbx::presend::Params::default(), a.iter().any(|x| x == "--live"), cap).unwrap().unwrap();
     assert!(c.c43.tbal && c.rearm.on, "what SELLER 3 needs besides"); println!("{} words read; {:?} -> may be live: {:?}", a.len(), v(FLAG), open(v(FLAG)));
 }
+#[path = "dip116_minsold_tests.rs"]
+mod dip116_minsold_tests;
