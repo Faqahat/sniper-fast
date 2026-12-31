@@ -428,6 +428,23 @@ pub fn hm1_tx(slot: u64, idx: u64, t: u64, ok: bool, m: &PbMeta, pb: &PbTransact
     Some(crate::feeds::Hm1Tx { slot, idx: idx as u32, t_rx: t, ok, payer, cup: None, trades: Vec::new(), creates: Vec::new(), mayhem: false, tb: Vec::new(), sol_up: Vec::new(), light, keys: all })
 }
 
+/// dip118 CREW: the positive SOL deltas of the collector's tip accounts in one executed tx (the model file's list, or a base58 key starting with
+/// "noz"), as the study's tape has them (collect.py "tips"). Pure
+pub fn crew_tip(m: &PbMeta, pb: &PbTransaction, lw: &[Vec<u8>], lr: &[Vec<u8>]) -> u64 {
+    let keys: &[Vec<u8>] = pb.message.as_ref().map_or(&[], |x| &x.account_keys[..]);
+    let n = m.pre_balances.len().min(m.post_balances.len()).min(keys.len() + lw.len() + lr.len());
+    let tips = crate::feeds::crew_tips();
+    let mut tip = 0u64;
+    for j in 0..n {
+        let (a, b) = (m.pre_balances[j], m.post_balances[j]);
+        if b <= a { continue; }
+        let k = keys.get(j).or_else(|| lw.get(j.wrapping_sub(keys.len()))).or_else(|| lr.get(j.wrapping_sub(keys.len() + lw.len())));
+        let Some(k) = k.and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok()) else { continue };
+        if tips.as_ref().is_some_and(|t| t.contains(&k)) || bs58::encode(k).into_string().starts_with("noz") { tip += b - a; }
+    }
+    tip
+}
+
 /// dip77 LWR3: one executed OK pump tx as the study's tape held it (collect.py + xa.cpp; src/lwr3.rs decode): its first 12 "Program data:"
 /// payloads, its changed token accounts (the pre balances' accounts first, then post-only ones; pre != post), its fee, its CU price (a v1
 /// tx: none, as getBlock's JSON shows no ComputeBudget price), the positive SOL deltas of the collector's tip accounts (the preload's
@@ -504,6 +521,8 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
         if crate::feeds::TBAL_ON.get().is_some() { crate::feeds::tbal_note(&info.signature, tok_bals(m, &pb, &lw, &lr)); }
         // dip77 LWR3 TAP (off unless the engine's "lwr3" key turned it on: one relaxed load): the tx's extras for the LWR3 book (side channel)
         if !trades.is_empty() && crate::feeds::lw3_is_on() { crate::feeds::lw3_note(&info.signature, lw3_tx(m, &pb, tx.as_ref(), &lw, &lr)); }
+        // dip118 CREW TIP TAP (off unless "crew_mode" is on: one relaxed load): the tx's tips for CREW's thread (side channel)
+        if !trades.is_empty() && crate::feeds::crew_tap_is_on() { crate::feeds::crew_tip_note(&info.signature, crew_tip(m, &pb, &lw, &lr)); }
         // dip68 MC1 (off unless MC1 turned it on): a create's name / uri / the tx's first instruction name, by mint (side channel)
         if !creates.is_empty() && crate::feeds::CMETA_ON.get().is_some() { crate::feeds::cmeta_note_logs(&m.log_messages); }
         Some(Arc::new(crate::feeds::ExecInfo { index: info.index, fee: m.fee, ok, trades, creates, mayhem }))

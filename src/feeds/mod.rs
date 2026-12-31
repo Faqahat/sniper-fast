@@ -442,6 +442,37 @@ pub fn tbal_take(sig: &[u8; 64]) -> Option<Vec<TokBal>> {
     TBAL.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig)
 }
 
+/// dip118 CREW TIP TAP (off unless "crew_mode" is on: one relaxed load per executed pump tx, nothing else): what a tx paid to the collector's tip
+/// accounts (the model file's list, or an address that starts with "noz"), by signature. The executed feed's ExecInfo does not carry tips; CREW's
+/// inputs and fee prints need them as the study's tape had them. The main loop takes it at the tx (bounded, as TBAL); off: the map is emptied
+pub static CREW_ON: AtomicBool = AtomicBool::new(false);
+static CREW_TIPS: RwLock<Option<Arc<HashSet<Pk>>>> = RwLock::new(None);
+type CrewMap = (rustc_hash::FxHashMap<[u8; 64], u64>, std::collections::VecDeque<[u8; 64]>);
+static CREW: std::sync::LazyLock<std::sync::Mutex<CrewMap>> = std::sync::LazyLock::new(Default::default);
+pub const CREW_MAX: usize = 20_000;
+/// turn the tap on or off; a list replaces the tip accounts
+pub fn crew_tap_set(on: bool, tips: Option<Vec<Pk>>) {
+    if let Some(t) = tips { *CREW_TIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(t.into_iter().collect())); }
+    CREW_ON.store(on, Ordering::SeqCst);
+    if !on { let mut g = CREW.lock().unwrap_or_else(|e| e.into_inner()); *g = Default::default(); }
+}
+#[inline]
+pub fn crew_tap_is_on() -> bool { CREW_ON.load(Ordering::Relaxed) }
+pub fn crew_tips() -> Option<Arc<HashSet<Pk>>> { CREW_TIPS.read().unwrap_or_else(|e| e.into_inner()).clone() }
+/// the feed's side: one executed OK pump tx's tips (lamports)
+pub fn crew_tip_note(sig: &[u8], tip: u64) {
+    let Ok(s) = <[u8; 64]>::try_from(sig) else { return };
+    let mut g = CREW.lock().unwrap_or_else(|e| e.into_inner());
+    let (m, order) = &mut *g;
+    if m.insert(s, tip).is_none() { order.push_back(s); }
+    while order.len() > CREW_MAX { if let Some(k) = order.pop_front() { m.remove(&k); } }
+}
+/// the tips of `sig` (taken). None: the feed told none (the tap was off then, or the tx is older than the map holds)
+pub fn crew_tip_take(sig: &[u8; 64]) -> Option<u64> {
+    if !crew_tap_is_on() { return None; }
+    CREW.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig)
+}
+
 /// dip77 LWR3 TAP (off unless snipe_engine's "lwr3" key turned it on: one relaxed load per executed pump tx): the tx's extras the study's
 /// tape had and the executed feed's ExecInfo does not (src/lwr3.rs LwTx: the first 12 "Program data" payloads' SOL-curve rows with the
 /// TradeEvent's creator / fees / the user's token balance after the tx, nev, the CU price, the tips to the collector's tip accounts), by

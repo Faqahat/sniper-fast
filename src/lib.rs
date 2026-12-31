@@ -20,6 +20,8 @@ pub mod commit;
 pub mod config;
 pub mod control;
 pub mod crowding;
+/// dip118 CREW (notes only): the frozen CREWMODEL's core, pure (src/bin/snipe_engine/ps125_crew.rs is its thread)
+pub mod crew;
 pub mod cu_table;
 pub mod dip;
 pub mod dip_imit;
