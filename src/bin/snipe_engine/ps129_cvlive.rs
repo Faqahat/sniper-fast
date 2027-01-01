@@ -17,7 +17,7 @@
 //   on; a pool that never shows: the chain is asked every 50 slots, said aloud after 300; the thread dies, a run ends with tokens: SELL BY HAND, aloud. A start of the engine reads the bags file: what was
 //   left open is found, its account read, and sold (the forecast's history is gone with the engine: no rule could hold it).
 // LIMITS  cv_size · cv_out (SOL in bags and buys on their way) · cv_bags · cv_fee_cap (fees of buys that failed) · cv_loss_cap (lost so far + everything out + the next buy must fit) · cv_buys_day (24
-//   rolling hours). None has a default. Fees, losses, buys a day, three sales in a row that did not land, or a bags file that cannot be written: back to log, HELD, said aloud; bags still leave.
+//   rolling hours). None has a default. Fees, losses, buys a day, five sales in a row that did not land (about 15 slots: two skipping leaders are not enough), or a bags file that cannot be written: back to log, HELD, said aloud; bags still leave.
 // BOOKS  A bag stands in the run's accounts once at every moment: on its way (in flight), from the fill at what it cost (open), until its sale is seen. In flight only while something of it is on
 //   its way, so that the profit lock still takes its peak with bags open. A bag found again at a start: the start balance does not have it, so `carried` takes it out again.
 // RECORDS  cv_skip · cv_buy · cv_land · cv_sale (its word and every round) · cv_sell (the result, all fees in) · cv_bag (found again, waits, given up) · cv_limit · cv_live_status each minute.
@@ -42,7 +42,7 @@ const CU_SELL_POOL: u32 = 140_000;
 /// a sale not seen to land: again after 2 slots this many times, then every 50
 const QUICK_SELLS: u32 = 20;
 const MAX_CLOSES: u32 = 5;
-const SELL_FAIL_MAX: u64 = 3;
+const SELL_FAIL_MAX: u64 = 5;
 /// our account's rent (Token-2022), back when the account is closed
 const RENT: u64 = crate::T22_ATA_RENT;
 /// a full curve without a pool: the chain is asked from here on, every so often; said aloud from there on
@@ -716,7 +716,9 @@ impl PsLive {
     }
     pub(super) fn cvl_finish(&mut self) -> Option<serde_json::Value> {
         let t = self.cv.lv.tx.take()?; *self.cv.lv.tie.tx.lock().unwrap_or_else(|e| e.into_inner()) = None; let last = self.cvl_json(); #[cfg(test)] if self.cv.lv.test.is_some() { return Some(last); } let (tx, rx) = crossbeam_channel::bounded(1);
-        Some(if self.cv.lv.dead || t.send_timeout(LIn::Finish(tx), Duration::from_secs(1)).is_err() { serde_json::json!({"err": "no live thread", "last": last}) } else { rx.recv_timeout(Duration::from_secs(2)).unwrap_or(last) })
+        let v = if self.cv.lv.dead || t.send_timeout(LIn::Finish(tx), Duration::from_secs(1)).is_err() { serde_json::json!({"err": "no live thread", "last": last}) } else { rx.recv_timeout(Duration::from_secs(2)).unwrap_or_else(|_| last.clone()) };
+        // the last word of the part in this run's journal: what the minute's record says, at the end
+        let mut j = last; if let (Some(a), Some(b)) = (j.as_object_mut(), v.as_object()) { for (k, x) in b { a.insert(k.clone(), x.clone()); } } self.rec(serde_json::json!({"ev": "cv_live_status", "part": "live", "end": true, "live": j, "t": now_ns()})); Some(v)
     }
 
     // ---- the lookup table of its pool buys ----

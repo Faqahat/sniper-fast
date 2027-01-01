@@ -305,6 +305,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             if arrivals { p.on_arrival(&a, s); }
             p.on_exec(&a, &x, s, launch, &|k| crew_dry.as_ref().is_some_and(|c| c.holds(k)), None);
             if let Some(c) = crew_dry.as_mut() { c.trades(&x.trades); c.pump(&mut p, s); }
+            ps131_cvdry::trades(&x.trades);
             let u = t1.elapsed().as_nanos() as f32 / 1e3;
             let c2 = thread_cost();
             us.push(u); cpu.push((c2.0 - c1.0) as f32 / 1e3);
