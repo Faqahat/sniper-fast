@@ -34,6 +34,8 @@ fn cv_half_is_numpys() {
 fn cv_lightgbm_text_and_the_model_file() {
     let t = lgb_text(10, 0.9, -0.1, 0.2); let m = Lgb::parse(&t).unwrap(); assert_eq!((m.trees(), m.nodes(), m.nf), (1, 1, 137)); let mut x = [0f32; NX];
     assert_eq!(m.predict(&x), -0.1); x[10] = 0.9; assert_eq!(m.predict(&x), -0.1, "the input goes in as f64: 0.9f32 is just under the cut 0.9"); x[10] = 0.900_000_1; assert_eq!(m.predict(&x), 0.2); x[10] = f32::NAN; assert_eq!(m.predict(&x), -0.1, "no missing-value kind: a NaN is 0");
+    // an input that stands exactly AT a cut goes left ("<=")
+    let half_cut = Lgb::parse(&lgb_text(10, 0.5, -0.1, 0.2)).unwrap(); x[10] = 0.5; assert_eq!(half_cut.predict(&x), -0.1); x[10] = 0.500_000_06; assert_eq!(half_cut.predict(&x), 0.2);
     // two trees add up; a tree of one leaf
     let two = t.replace("\n\nend of trees", "Tree=1\nnum_leaves=1\nnum_cat=0\nleaf_value=0.5\nshrinkage=1\n\nend of trees"); let m2 = Lgb::parse(&two).unwrap(); assert_eq!(m2.trees(), 2); x[10] = 1.0; assert_eq!(m2.predict(&x), 0.2 + 0.5);
     // what the walk does not know is refused, never guessed
@@ -201,4 +203,11 @@ fn cv_a_replays_tape() {
     assert_eq!((t.tip(100, 5), t.tip(100, 6), t.tip(101, 9), t.tip(101, 2), t.tip(102, 1)), (1000, 0, 3000, 2000, 0));
     let mut got = Vec::new(); t.pools(101, 8, &mut |s, i, fee, e| got.push((s, i, fee, e.len()))); assert_eq!(got, vec![(101, 4, 6000, 2)], "a pool's opening and its trade in one transaction; what stands at (101, 8) is not in front of it"); t.pools(200, 0, &mut |s, i, fee, e| { assert!(matches!(e[0], PoolEv::Trade { pool: 31, user: 21, base: 1000, q: 2000, y: 3000, x: 4000, virt: -5, lp_bps: 20, .. })); got.push((s, i, fee, e.len())); }); assert_eq!(got.len(), 3);
     std::fs::write(p, &b[..b.len() - 1]).unwrap(); assert!(Tape::open(p).is_err()); std::fs::remove_dir_all(&d).ok();
+}
+/// the sale needs a moment BEHIND our landing: a sale forecast on the row that stands exactly AT the landing place does not sell (the buy lands there, behind the row in front of it); the next one does
+#[test]
+fn cv_a_moment_at_the_landing_place_does_not_sell() {
+    let mut c = core("at"); launch(&mut c, 1, 100); c.row(&cr(200, 10, 1, 11, 40.0, 41.0)); assert_eq!(picks(&take(&mut c).1), vec![1]);
+    c.row(&cr(200, 13, 1, 12, 41.0, 40.5)); let (m, o) = take(&mut c); assert_eq!(m[0].dec, half(-0.1)); assert!(matches!(&o[0], Out::Land { id: 1, j, lost: None, .. } if j.i == 10), "{o:?}"); assert!(!o.iter().any(|x| matches!(x, Out::Sell { .. })), "the row at place 13 is not behind place 13");
+    c.row(&cr(200, 14, 1, 13, 40.5, 40.0)); assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { id: 1, why: "forecast", .. })));
 }
