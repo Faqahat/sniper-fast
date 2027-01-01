@@ -27,23 +27,23 @@ fn take(c: &mut Core) -> (Vec<Mom>, Vec<Out>) { (std::mem::take(&mut c.moms), st
 
 #[test]
 fn cv_half_is_numpys() {
-    for (x, h) in [(0.05, 0.0500183105468750), (0.049999, 0.0499877929687500), (-0.031, -0.0310058593750000), (-9.0, -9.0), (0.3333333, 0.333251953125), (1e-5, 1.001358032226562e-05), (0.0, 0.0), (1.0, 1.0), (0.2, 0.199951171875), (-0.1, -0.0999755859375)] { assert_eq!(half(x), h, "{x}"); }
+    for (x, h) in [(0.05, 0.04998779296875), (0.049999, 0.04998779296875), (0.050004, 0.050018310546875), (-0.031, -0.0310058593750000), (-9.0, -9.0), (0.3333333, 0.333251953125), (1e-5, 1.0013580322265625e-05), (0.0, 0.0), (1.0, 1.0), (0.2, 0.199951171875), (-0.1, -0.0999755859375)] { assert_eq!(half(x), h, "{x}"); }
     assert!(half(0.0500030) <= BAR_BUY && half(0.0500032) > BAR_BUY, "the study's bar after its rounding"); assert_eq!(half(70000.0), f64::INFINITY);
 }
 #[test]
 fn cv_lightgbm_text_and_the_model_file() {
     let t = lgb_text(10, 0.9, -0.1, 0.2); let m = Lgb::parse(&t).unwrap(); assert_eq!((m.trees(), m.nodes(), m.nf), (1, 1, 137)); let mut x = [0f32; NX];
-    assert_eq!(m.predict(&x), -0.1); x[10] = 0.9; assert_eq!(m.predict(&x), 0.2, "the input goes in as f64: 0.9f32 is over the cut 0.9"); x[10] = 0.899_999_9; assert_eq!(m.predict(&x), -0.1); x[10] = f32::NAN; assert_eq!(m.predict(&x), -0.1, "no missing-value kind: a NaN is 0");
+    assert_eq!(m.predict(&x), -0.1); x[10] = 0.9; assert_eq!(m.predict(&x), -0.1, "the input goes in as f64: 0.9f32 is just under the cut 0.9"); x[10] = 0.900_000_1; assert_eq!(m.predict(&x), 0.2); x[10] = f32::NAN; assert_eq!(m.predict(&x), -0.1, "no missing-value kind: a NaN is 0");
     // two trees add up; a tree of one leaf
     let two = t.replace("\n\nend of trees", "Tree=1\nnum_leaves=1\nnum_cat=0\nleaf_value=0.5\nshrinkage=1\n\nend of trees"); let m2 = Lgb::parse(&two).unwrap(); assert_eq!(m2.trees(), 2); x[10] = 1.0; assert_eq!(m2.predict(&x), 0.2 + 0.5);
     // what the walk does not know is refused, never guessed
     for (a, b) in [("decision_type=2", "decision_type=0"), ("decision_type=2", "decision_type=10"), ("num_cat=0", "num_cat=1"), ("objective=regression", "objective=binary sigmoid:1"), ("end of trees", "end"), ("split_feature=10", "split_feature=137"), ("left_child=-1", "left_child=-3"), ("shrinkage=1\n", ""), ("leaf_value=-0.1 0.2", "leaf_value=-0.1"), ("num_class=1", "num_class=3"), ("objective=regression\n", "objective=regression\naverage_output\n")] { assert!(t.contains(a)); assert!(Lgb::parse(&t.replace(a, b)).is_err(), "{b}"); }
     // the model file: the four texts as they are, each with its sha256, and test rows that must come out to the bit
     let b = toy_models(); let m = Models::read(&b).unwrap(); assert_eq!((m.m.len(), m.tested, m.sha.len()), (4, 8, 4)); let mut x = [0f32; NX]; x[10] = 2.0; assert_eq!(m.predict(&x), [0.2, 0.1, 0.1, 0.1]);
-    let at = b.windows(9).position(|w| w == b"threshold").unwrap(); let mut c = b.clone(); c[at + 10] = b'1'; assert!(Models::read(&c).unwrap_err().contains("sha256"), "a changed text");
-    let mut c = b.clone(); let n = c.len(); c[n - 1] ^= 0x40; assert!(Models::read(&c).unwrap_err().contains("is not LightGBM's"), "a test row's answer"); assert!(Models::read(&b[..b.len() - 3]).is_err()); let mut c = b.clone(); c.push(0); assert!(Models::read(&c).is_err()); assert!(Models::read(b"CVM?").is_err());
-    let tx = [("a", t.as_str()), ("b", t.as_str()), ("c", t.as_str())]; assert!(Models::read(&Models::pack("x", &tx, &[([0.0; NX], [0.0; 4])])).unwrap_err().contains("not 4"));
-    let t136 = t.replace("max_feature_idx=136", "max_feature_idx=116"); let tx = [("a", t136.as_str()); 4]; assert!(Models::read(&Models::pack("x", &tx, &[([0.0; NX], [-0.1; 4])])).unwrap_err().contains("inputs"));
+    let at = b.windows(9).position(|w| w == b"threshold").unwrap(); let mut c = b.clone(); c[at + 10] = b'1'; assert!(Models::read(&c).err().unwrap().contains("sha256"), "a changed text");
+    let mut c = b.clone(); let n = c.len(); c[n - 1] ^= 0x40; assert!(Models::read(&c).err().unwrap().contains("is not LightGBM's"), "a test row's answer"); assert!(Models::read(&b[..b.len() - 3]).is_err()); let mut c = b.clone(); c.push(0); assert!(Models::read(&c).is_err()); assert!(Models::read(b"CVM?").is_err());
+    let tx = [("a", t.as_str()), ("b", t.as_str()), ("c", t.as_str())]; assert!(Models::read(&Models::pack("x", &tx, &[([0.0; NX], [0.0; 4])])).err().unwrap().contains("not 4"));
+    let t136 = t.replace("max_feature_idx=136", "max_feature_idx=116"); let tx = [("a", t136.as_str()); 4]; assert!(Models::read(&Models::pack("x", &tx, &[([0.0; NX], [-0.1; 4])])).err().unwrap().contains("inputs"));
 }
 #[test]
 fn cv_the_table_file_asleep() {
@@ -53,7 +53,7 @@ fn cv_the_table_file_asleep() {
     t.cut_for_test(0); assert_eq!(t.get(6), None); assert!(t.sick);
     // a file that is not ours, cut, out of order, with too few landings: refused
     let b = std::fs::read(p).unwrap(); let q = d.join("bad.cvt"); let q = q.to_str().unwrap(); std::fs::write(q, &b[..b.len() - 5]).unwrap(); assert!(Table::load(q, &d).is_err()); std::fs::write(q, b"CVX\x01....").unwrap(); assert!(Table::load(q, &d).is_err());
-    let mut h = toy_head(1); h["land"] = serde_json::json!([[1, 0, 1]]); Table::write(q, h, &toy_rows()).unwrap(); assert!(Table::load(q, &d).unwrap_err().contains("landings"));
+    let mut h = toy_head(1); h["land"] = serde_json::json!([[1, 0, 1]]); Table::write(q, h, &toy_rows()).unwrap(); assert!(Table::load(q, &d).err().unwrap().contains("landings"));
     let mut c = b.clone(); let n = c.len(); c[n - 3 * REC + 48] = 9; std::fs::write(q, &c).unwrap(); assert!(Table::load(q, &d).is_err(), "a group that is none");
     // the landing draw (core.py place): the 60 tries around the trigger's place in the block, one by the row's number
     let mut l = Land::default(); for k in 0..200i64 { l.lt.push(k * 5); l.lg.push(k % 3); l.lo.push(10 + k); }
@@ -99,19 +99,19 @@ fn cv_the_moment() {
 }
 #[test]
 fn cv_the_inputs_of_a_hand_made_coin() {
-    let mut c = core("inp"); c.all_inputs = true; launch(&mut c, 1, 100); let lp = |v: f64| (v * v / K0 as f32 as f64).ln(); let e0 = (900.0f64 / 32_190_000.0).ln();
+    let mut c = core("inp"); c.all_inputs = true; launch(&mut c, 1, 100); let lp = |v: f64| { let v = v as f32 as f64; (v * v / K0 as f32 as f64).ln() }; let e0 = (900.0f64 / 32_190_000.0).ln();
     // slot 100: wallet 5 (scores .01 .. .06) buys 2 SOL inside the launch's first slots; slot 110: wallet 6 (a good wallet of group 1) buys 1; slot 110: wallet 5 sells half
     c.row(&cr(100, 3, 1, 5, 30.0, 32.0)); c.row(&cr(110, 1, 1, 6, 32.0, 33.0)); let h = (K0 / 30.0 - K0 / 32.0) as f32 as f64; let sell = -(h / 2.0); let mut r = cr(110, 9, 1, 5, 33.0, 32.2); r.dq = -sell as f32; r.nev = 3; r.fee = 0.0011; c.row(&r);
     let m = take(&mut c).0; assert_eq!(m.len(), 2, "the first row is too young"); let (a, x) = (&m[0].x, &m[1].x); let f = |v: f64| v as f32;
     // the second row (wallet 6 buys 1 SOL at slot 110)
     assert_eq!([a[0], a[1], a[2], a[3], a[6], a[9], a[10], a[11], a[12], a[16], a[17], a[22], a[23], a[24], a[25]], [33.0, 0.0, 10.0, 2.0, 10.0, 1.0, 1.0, f(1.0 / 33.0), 5e-6, 1.0, 0.0, 1.0, 2.0, 1.0, 10.0]);
-    assert_eq!(a[4], 0.0, "at its highest price"); assert_eq!(a[7], 3010.0, "no buy of .5 SOL before: 3,000 slots + the coin's age"); assert_eq!(a[26], f(lp(33.0) - lp(32.0)), "r1: against the row 10 slots back"); assert_eq!(a[32], f(lp(33.0) - lp(32.0)), "r1000: the same row"); 
+    assert_eq!(a[4], 0.0, "at its highest price"); assert_eq!((a[7], a[8]), (10.0, 3010.0), "the last buy of .5 SOL: the first row; no sale of .5 SOL yet: 3,000 slots + the coin's age"); assert_eq!(a[26], f(lp(33.0) - lp(32.0)), "r1: against the row 10 slots back"); assert_eq!((a[28], a[29], a[32]), (f(lp(33.0) - lp(32.0)), f(lp(33.0) - e0), f(lp(33.0) - e0)), "r10: the same row; r30, r1000: no row that far back: the curve's first price");
     let d15 = (-10.0f64 / 1.5).exp(); assert_eq!((a[33], a[34], a[36], a[37]), (f(2.0 * d15 + 1.0), 0.0, f(d15 + 1.0), 0.0), "the sums of the 1.5-slot clock"); assert_eq!(a[38], f(lp(33.0) - (e0 + (lp(32.0) - e0) * (1.0 - (-1.0f64 / 1.5).exp()))), "the price against its running mean");
     let d6 = (-10.0f64 / 6.0).exp(); assert_eq!((a[69], a[73]), (f(0.01 * d6), f(2.0 * d6 + 1.0)), "the buyers' score, new buyers' SOL on the 6-slot clock"); assert_eq!(a[87], 2.0, "two holders"); assert_eq!(a[90], f(h / (h + (K0 / 32.0 - K0 / 33.0) as f32 as f64)), "bought within 2 slots of the launch");
     assert_eq!(&a[102..108], &[0.0; 6], "wallet 6 has no score"); assert_eq!([a[108], a[110], a[111], a[112]], [0.0, 0.0, 0.00161, 12.0]); assert_eq!([a[18], a[113], a[114], a[115], a[116]], [0.0; 5], "the five struck inputs");
     assert_eq!(&a[117..122], &[1.0, 0.0, 5000.0, 1.0, 0.0], "group 1: one holds, opened now, never closed, 1 SOL in"); assert_eq!(&a[122..127], &[0.0, 5000.0, 5000.0, 0.0, 0.0]);
     // the third row (wallet 5 sells half of its bag in the same slot)
-    assert_eq!([x[0], x[3], x[6], x[9], x[10], x[12], x[16], x[19], x[20], x[21], x[22], x[23], x[24]], [32.2, 3.0, 0.0, -1.0, f(0.8f32 as f64), 0.0011, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 3.0]); assert_eq!(x[14], 0.5, "sold half"); assert_eq!(x[15], f((h * (32.0 * 32.0 / K0 as f32 as f64 / 1e3 * (33.0f64 * 33.0 / (32.0 * 32.0)) * (32.2f64 * 32.2 / (33.0 * 33.0))) - 2.0) / 2.0), "its paper gain before the sale, at this row's price");
+    assert_eq!([x[0], x[3], x[6], x[9], x[10], x[12], x[16], x[19], x[20], x[21], x[22], x[23], x[24]], [32.2, 3.0, 0.0, -1.0, f(0.8f32 as f64), 0.0011, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 3.0]); assert_eq!(x[14], 0.5, "sold half"); assert_eq!(x[15], f((h * (32.2f32 as f64 * 32.2f32 as f64 / K0 as f32 as f64 / 1e3) - 2.0) / 2.0), "its paper gain before the sale, at this row's price");
     assert_eq!(&x[102..108], &[0.01, 0.02, 0.03, 0.04, 0.05, 0.06]); assert_eq!(x[8], 3010.0, "a sale of .8 SOL: the last big sale is this one only for later rows"); assert_eq!(x[4], f(lp(32.2) - lp(33.0)), "under its highest"); assert_eq!(x[5], 0.0);
     // a later row sees the sale of .8 as the last big sale and the top 12 slots back
     c.row(&cr(122, 1, 1, 8, 32.2, 32.5)); let y = take(&mut c).0.remove(0).x; assert_eq!((y[8], y[5], y[7], y[6]), (12.0, 12.0, 12.0, 12.0)); assert_eq!(y[95], f(-0.8f32 as f64 / 32.5f32 as f64), "the largest sale of the last 300 slots");
@@ -132,20 +132,21 @@ fn cv_the_book_buys_and_sells() {
     let mut c = core("book"); launch(&mut c, 1, 100); let x = SIZE / (1.0 + FEE); let f = |v: f64| v as f32 as f64; let k = K0 as f32 as f64;
     c.row(&cr(200, 10, 1, 11, 40.0, 41.0)); let (m, o) = take(&mut c); assert_eq!(m[0].dec, half(0.2)); assert!(matches!(o[0], Out::Pick { id: 1, coin: 1, land: (200, 13), open: 1, .. }), "{o:?}"); assert_eq!(c.open_bags, 1);
     // a row in front of the landing (place 12) moves the price we pay; a second would-buy before the landing is not a second bag
-    c.row(&cr(200, 12, 1, 12, 41.0, 42.5)); assert!(take(&mut c).1.is_empty()); c.row(&cr(200, 20, 1, 13, 42.5, 42.7)); let o = take(&mut c).1;
+    c.row(&cr(200, 12, 1, 12, 41.0, 42.5)); assert!(take(&mut c).1.is_empty()); c.row(&cr(200, 20, 1, 13, 42.5, 42.6)); let o = take(&mut c).1;
     let tok = k * 1e3 / f(42.5) - k * 1e3 / (f(42.5) + x); assert!(matches!(&o[0], Out::Land { id: 1, j, rows_front: 1, tok: t, lost: None, .. } if (j.s, j.i) == (200, 12) && *t == tok), "{o:?}"); assert_eq!((c.n.picks, c.n.bought), (1, 1));
     // a moment under the bar that stands in front of our landing does not sell; the first behind it does. Its place: 3 behind, then .1 slot of a slot of 1,000 places
-    c.row(&cr(201, 5, 1, 14, 42.7, 42.2)); let (m, o) = take(&mut c); assert_eq!(m[0].dec, half(-0.1)); assert!(matches!(&o[0], Out::Sell { id: 1, why: "forecast", mom: Some(_), .. })); assert_eq!(c.n.sells, 1);
+    c.row(&cr(201, 5, 1, 14, 42.6, 42.1)); let (m, o) = take(&mut c); assert_eq!(m[0].dec, half(-0.1)); assert!(matches!(&o[0], Out::Sell { id: 1, why: "forecast", mom: Some(_), .. })); assert_eq!(c.n.sells, 1);
     // (a would-buy between the sale's trigger and its landing: the bag is still open)
-    c.row(&cr(201, 50, 1, 15, 42.2, 43.5)); assert!(picks(&take(&mut c).1).is_empty()); c.row(&cr(201, 107, 1, 16, 43.5, 43.6)); assert!(take(&mut c).1.is_empty(), "place 107 is in front of 108");
-    c.row(&cr(201, 108, 1, 17, 43.6, 45.0)); let o = take(&mut c).1; let g = { let v = f(43.6) + x; let q = k * 1e3 / v; v - v * q / (q + tok) }; let g2 = { let t2 = k * 1e3 / f(41.0) - k * 1e3 / (f(41.0) + x); let v = f(42.2) + x; let q = k * 1e3 / v; v - v * q / (q + t2) };
+    c.row(&cr(201, 50, 1, 15, 42.1, 43.4)); assert!(picks(&take(&mut c).1).is_empty()); c.row(&cr(201, 107, 1, 16, 43.4, 43.5)); assert!(take(&mut c).1.is_empty(), "place 107 is in front of 108");
+    c.row(&cr(201, 108, 1, 17, 43.5, 43.6)); let o = take(&mut c).1; assert!(picks(&o).is_empty(), "the row AT the sale's landing place is not behind it");
+    let g = { let v = f(43.5) + x; let q = k * 1e3 / v; v - v * q / (q + tok) }; let g2 = { let t2 = k * 1e3 / f(41.0) - k * 1e3 / (f(41.0) + x); let v = f(42.1) + x; let q = k * 1e3 / v; v - v * q / (q + t2) };
     let e = exits(&o); assert_eq!(e.len(), 1); let Out::Exit { why, at, z, sold_at, net, trig_net, never, kq, .. } = e[0] else { unreachable!() }; assert_eq!((*why, *at, (z.s, z.i), sold_at.map(|r| (r.s, r.i)), *never, kq.map(|r| r.i)), ("forecast", (201, 108), (201, 107), Some((201, 107)), false, Some(5)));
     assert_eq!(*net, Some(g * (1.0 - FEE) - SIZE - FIX)); assert_eq!(*trig_net, Some(g2 * (1.0 - FEE) - SIZE - FIX)); assert_eq!((c.n.exits, c.open_bags), (1, 0));
-    // the row that passed the sale's landing is itself a would-buy again: the next bag
-    assert_eq!(picks(&o), vec![2]); assert!(o.iter().any(|x| matches!(x, Out::After { id: 1, rows: 5, .. })) || true);
+    // the first would-buy behind the sale's landing is the next bag
+    c.row(&cr(201, 109, 1, 17, 43.6, 45.1)); assert_eq!(picks(&take(&mut c).1), vec![2]);
     // what others did behind the first would-buy: 1, 3, 10 rows on and to the end of the next slot
-    for i in 0..8 { c.row(&cr(203, 10 + i, 1, 18, 45.0 + 0.01 * i as f64, 45.01 + 0.01 * i as f64)); } let o = take(&mut c).1; let a: Vec<&Out> = o.iter().filter(|x| matches!(x, Out::After { id: 1, .. })).collect(); assert_eq!(a.len(), 1);
-    let Out::After { marks, next_slot, rows, .. } = a[0] else { unreachable!() }; assert_eq!(marks[0], Some((1.5, 0.0)), "1 row: 1.5 SOL bought"); assert_eq!(marks[1].unwrap().1, 0.5, "3 rows: the .5 SOL sale among them"); assert_eq!((next_slot.0, *rows), (6, 10)); assert!((next_slot.1 - (1.5 + 0.2f32 as f64 + 1.3f32 as f64 + 0.1f32 as f64 + 1.4f32 as f64)).abs() < 1e-5);
+    for i in 0..8 { c.row(&cr(203, 10 + i, 1, 18, 45.1 + 0.01 * i as f64, 45.11 + 0.01 * i as f64)); } let o = take(&mut c).1; let a: Vec<&Out> = o.iter().filter(|x| matches!(x, Out::After { id: 1, .. })).collect(); assert_eq!(a.len(), 1);
+    let Out::After { marks, next_slot, rows, .. } = a[0] else { unreachable!() }; assert_eq!(marks[0], Some((1.5, 0.0)), "1 row: 1.5 SOL bought"); assert_eq!(marks[1].unwrap().1, 0.5, "3 rows: the .5 SOL sale among them"); assert_eq!((next_slot.0, *rows), (7, 10)); assert!((next_slot.1 - (1.5 + 0.1 + 1.3 + 0.1 + 0.1 + 1.5)).abs() < 1e-4 && (next_slot.2 - 0.5).abs() < 1e-5, "{next_slot:?}");
 }
 /// a buy that finds the curve full at its landing is lost; the rows since its trigger are looked at again (the next would-buy among them); the 1,000 slots; the pool behind a full curve; the day's turn
 #[test]
@@ -156,21 +157,21 @@ fn cv_the_book_lost_late_and_the_pool() {
     c.row(&cr(200, 13, 1, 14, 114.6, 108.5)); let o = take(&mut c).1; assert!(matches!(&o[0], Out::Land { id: 1, lost: Some("curve_full"), tok, .. } if *tok == 0.0), "{o:?}"); assert_eq!(picks(&o), vec![2]); assert_eq!((c.n.lost, c.open_bags), (1, 1));
     c.row(&cr(200, 14, 1, 15, 108.5, 108.6)); let o = take(&mut c).1; assert!(matches!(&o[0], Out::Land { id: 2, j, lost: None, rows_front: 2, .. } if j.i == 13), "bought behind the row at place 13: {o:?}");
     // no moment under the bar for 1,000 slots: sold at the last row in front of (landing + 1,000 slots)
-    c.row(&cr(700, 1, 1, 16, 108.6, 109.0)); assert!(exits(&take(&mut c).1).is_empty()); c.row(&cr(1200, 13, 1, 17, 109.0, 109.5)); assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { id: 2, why: "1000_slots", mom: None, .. })));
-    c.row(&cr(1200, 14, 1, 18, 109.5, 109.6)); let o = take(&mut c).1; let e = exits(&o); let Out::Exit { why, at, z, kq, .. } = e[0] else { unreachable!() }; assert_eq!((*why, *at, (z.s, z.i), kq.map(|r| r.i)), ("1000_slots", (1200, 14), (1200, 13), Some(13)));
+    c.row(&cr(700, 1, 1, 16, 108.6, 108.7)); assert!(take(&mut c).1.is_empty()); c.row(&cr(1200, 13, 1, 17, 108.7, 108.8)); assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { id: 2, why: "1000_slots", mom: None, .. })));
+    c.row(&cr(1200, 14, 1, 18, 108.8, 108.9)); let o = take(&mut c).1; let e = exits(&o); let Out::Exit { why, at, z, kq, .. } = e[0] else { unreachable!() }; assert_eq!((*why, *at, (z.s, z.i), kq.map(|r| r.i)), ("1000_slots", (1200, 14), (1200, 13), Some(13)));
     // ---- a full curve at the sale: the pool, and 15 slots
-    let mut c = core("grad"); launch(&mut c, 2, 100); c.row(&cr(300, 10, 2, 11, 100.0, 101.0)); c.row(&cr(300, 20, 2, 12, 101.0, 101.2)); take(&mut c); c.row(&cr(301, 1, 2, 13, 101.2, 100.9));
-    assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { why: "forecast", .. }))); c.row(&cr(301, 50, 2, 14, 100.9, 114.8)); c.row(&cr(301, 200, 2, 15, 114.8, 114.85)); let o = take(&mut c).1; assert!(o.iter().any(|x| matches!(x, Out::Grad { what: "curve_full_waits_for_pool", at, .. } if at.i == 50)), "{o:?}"); assert!(exits(&o).is_empty());
+    let mut c = core("grad"); launch(&mut c, 2, 100); c.row(&cr(300, 10, 2, 11, 100.0, 101.0)); c.row(&cr(300, 20, 2, 12, 101.0, 101.1)); take(&mut c); c.row(&cr(301, 1, 2, 13, 101.1, 100.8));
+    assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { why: "forecast", .. }))); c.row(&cr(301, 50, 2, 14, 100.8, 114.8)); c.row(&cr(301, 200, 2, 15, 114.8, 114.85)); let o = take(&mut c).1; assert!(o.iter().any(|x| matches!(x, Out::Grad { what: "curve_full_waits_for_pool", at, .. } if at.i == 50)), "{o:?}"); assert!(exits(&o).is_empty());
     let kp = 9e7; c.row(&pr(400, 1, 2, 16, 84.0, 85.0, kp)); assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Grad { what: "pool_first_trade", .. }))); c.row(&pr(410, 1, 2, 17, 85.0, 86.0, kp)); c.row(&pr(415, 9, 2, 18, 86.0, 87.0, kp)); assert!(exits(&take(&mut c).1).is_empty());
     c.row(&pr(416, 1, 2, 19, 87.0, 88.0, kp)); let o = take(&mut c).1; let e = exits(&o); let Out::Exit { sold_at, net, bag, never, .. } = e[0] else { unreachable!() }; assert_eq!((sold_at.map(|r| (r.s, r.i, r.pool)), *never), (Some((415, 9, true)), false));
     let (v, kk) = (87.0f32 as f64, kp as f32 as f64); let q = kk * 1e3 / v; assert_eq!(*net, Some((v - v * q / (q + bag.tok)) * (1.0 - FEE) - SIZE - FIX), "sold in the pool: our SOL is not in it");
     // ---- no pool before the day's turn: never sold; an open bag at the turn is valued at the coin's last row
-    let mut c = core("turn"); launch(&mut c, 3, 100); launch(&mut c, 4, 100); c.row(&cr(300, 10, 3, 11, 100.0, 101.0)); c.row(&cr(300, 20, 3, 12, 101.0, 101.2)); c.row(&cr(301, 1, 3, 13, 101.2, 100.9)); c.row(&cr(301, 50, 3, 14, 100.9, 114.8)); c.row(&cr(301, 200, 3, 15, 114.8, 114.85));
-    c.row(&cr(302, 10, 4, 11, 50.0, 51.0)); c.row(&cr(302, 20, 4, 12, 51.0, 51.2)); take(&mut c); assert_eq!(c.open_bags, 2); c.turn(5000); let o = take(&mut c).1; let e = exits(&o); assert_eq!(e.len(), 2);
+    let mut c = core("turn"); launch(&mut c, 3, 100); launch(&mut c, 4, 100); c.row(&cr(300, 10, 3, 11, 100.0, 101.0)); c.row(&cr(300, 20, 3, 12, 101.0, 101.1)); c.row(&cr(301, 1, 3, 13, 101.1, 100.8)); c.row(&cr(301, 50, 3, 14, 100.8, 114.8)); c.row(&cr(301, 200, 3, 15, 114.8, 114.85));
+    c.row(&cr(302, 10, 4, 11, 50.0, 51.0)); c.row(&cr(302, 20, 4, 12, 51.0, 51.1)); take(&mut c); assert_eq!(c.open_bags, 2); c.turn(5000); let o = take(&mut c).1; let e = exits(&o); assert_eq!(e.len(), 2);
     assert!(e.iter().any(|x| matches!(x, Out::Exit { coin: 3, never: true, net: Some(n), sold_at: None, .. } if *n == -SIZE - FIX))); assert!(e.iter().any(|x| matches!(x, Out::Exit { coin: 4, why: "day_turn", never: false, sold_at: Some(r), .. } if r.i == 20)));
     assert_eq!((c.coins(), c.launches(), c.open_bags, c.since(), c.n.turns, c.n.never), (0, 0, 0, (5000, false), 1, 1));
     // after the turn the old coin's launch is not known: a moment without a forecast, never bought
-    c.row(&cr(5001, 1, 4, 11, 51.2, 53.0)); assert!(take(&mut c).1.is_empty()); assert_eq!(c.n.no_launch, 1);
+    c.row(&cr(5001, 1, 4, 11, 51.1, 53.0)); assert!(take(&mut c).1.is_empty()); assert_eq!(c.n.no_launch, 1);
 }
 #[test]
 fn cv_a_hole_and_a_late_start() {

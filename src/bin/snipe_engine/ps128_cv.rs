@@ -185,6 +185,8 @@ impl KerV {
         if self.k.tape.is_some() && self.tape.is_none() && !self.tape_said { self.tape_said = true; if !m.virt { self.no("tape", "\"cv_tape\" is for a replay only".into()); } else { match Tape::open(self.k.tape.as_deref().unwrap()) { Ok(t) => { if let Some(c) = self.core.as_mut() { c.sizes.exact = Some(t.sizes.clone()); c.day_start(m.slot, false); } self.tape = Some(t); } Err(e) => self.no("tape", e) } } }
         if self.k.dump.is_some() && self.dump.is_none() && !self.said.iter().any(|s| s.starts_with("dump|")) { if !m.virt { self.no("dump", "\"cv_dump\" is for a replay only".into()); } else { let p = self.k.dump.clone().unwrap(); let f = |x: &str| std::fs::File::create(format!("{p}.{x}")).map(|f| std::io::BufWriter::with_capacity(1 << 22, f)); match (f("moms.bin"), f("inputs.f4")) { (Ok(a), Ok(b)) => { self.dump = Some((a, b)); if let Some(c) = self.core.as_mut() { c.all_inputs = true; } } _ => self.no("dump", format!("{p}: cannot be written")) } } }
         let Some(mut core) = self.core.take() else { return };
+        // (a sleeping record of the tables that could not be read: nothing more is forecast in this run)
+        if core.sick() { self.core = Some(core); self.no("tables", "a sleeping record could not be read".into()); return; }
         let (mut tip, mut cap) = (0u64, usize::MAX);
         if let Some(t) = self.tape.as_mut() {
             // a replay: the launch table, the pools and the tips come from the tape, in the order of the chain
@@ -198,19 +200,21 @@ impl KerV {
                 None => { if !m.tr.is_empty() { self.n.tips_none += 1; } self.n.launch_no_note += m.cr.len() as u64; }
             }
         }
+        // (a replay: what the tape's pool trades made is written without a time: they came with this pump tx only because the tape is read that way)
+        let t_c = if self.tape.is_some() { self.core = Some(core); self.drain(None); core = self.core.take().unwrap(); Instant::now() } else { t_deq };
         if m.slot > self.top_slot { self.top_slot = m.slot; core.clock(m.slot); }
         core.saw(m.slot, m.idx);
         for (mint, _) in &m.cr { self.mint_of.entry(cv::key(mint)).or_insert(*mint); }
         let evs: Vec<CurveEv> = m.tr.iter().take(cap).map(|e| { let coin = cv::key(&e.mint); self.mint_of.entry(coin).or_insert(e.mint); CurveEv { coin, user: cv::key(&e.user), buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok } }).collect();
         if !evs.is_empty() { core.curve_tx(m.slot, m.idx, m.fee + tip, cv::key(&m.payer), &evs); }
-        let lat = Lat { t_rx: m.t_rx, to_tap: m.to_tap_us, queue, compute: t_deq.elapsed().as_nanos() as f32 / 1e3 };
-        self.core = Some(core); self.drain(Some(lat)); self.us_tx.add(t_deq.elapsed().as_nanos() as f32 / 1e3); self.after(m.slot);
+        let lat = Lat { t_rx: m.t_rx, to_tap: m.to_tap_us, queue, compute: t_c.elapsed().as_nanos() as f32 / 1e3 };
+        self.core = Some(core); self.drain(Some(lat)); self.us_tx.add(t_c.elapsed().as_nanos() as f32 / 1e3); self.after(m.slot);
     }
     /// one successful PumpSwap tx from its own stream
     pub fn pool(&mut self, x: &feed::PTx, at: Instant) {
         let t_deq = Instant::now(); self.n.pool_txs += 1; self.n.beyond += x.beyond as u64; let queue = t_deq.saturating_duration_since(at).as_nanos() as f32 / 1e3; self.feed_now = self.feed_now.max(x.t);
         let l = self.sh.pool_drop.load(Ordering::Relaxed); if l != self.plost { self.plost = l; self.hole("pool trades lost at its full queue", x.slot as u32); }
-        if !self.k.pools { return; } let Some(mut core) = self.core.take() else { return }; let (s, i) = (x.slot as u32, x.idx);
+        if !self.k.pools { return; } let Some(mut core) = self.core.take() else { return }; let (s, i) = (x.slot as u32, x.idx); if core.sick() { self.core = Some(core); self.no("tables", "a sleeping record could not be read".into()); return; }
         for (k, m) in &x.mints { self.mint_of.entry(*k).or_insert(*m); }
         core.saw(s, i); core.pool_tx(s, i, x.fee + x.tip, &x.evs);
         let lat = Lat { t_rx: x.t, to_tap: 0.0, queue, compute: t_deq.elapsed().as_nanos() as f32 / 1e3 };
