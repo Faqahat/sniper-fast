@@ -1,0 +1,36 @@
+dipmode.rs	Crew { score: f32, rows: u32, cross: bool, from: u64 } }
+dipmode.rs	Crew(Box<pslive::ps126_crewlive::CrewMsg>) }
+dipmode.rs	FireLine::Crew { score, rows, cross, from } => eprintln!("  DIP CREW FIRE {} score {:.4} group of {} rows{} | {:.3} SOL | guard from slot {} | route {} leader {} ({}) | buy {}{nnote}", b58(&mint), score, rows,
+dipmode.rs	Msg::Crew(_) => {}
+dipmode.rs	Msg::Crew(m) => crew_msg!(m),
+dipmode.rs	Some(Msg::Crew(m)) => crew_msg!(m),
+dipmode.rs	Some(l) => match if e.defer || crew_from.is_some() { f.prepare_nonce_route(&launch, crew_from.unwrap_or(a.slot), min_out, cr, Some(spend_p), (l.key, l.value), fan.clone(), meta.clone(), keys) }
+dipmode.rs	else if regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst) + pslive::ps126_crewlive::CREW_LANDED.load(Ordering::SeqCst)) { "max_buys" } else if probe_done_at.is_some() { "probes_done" } else { "no_new_buys" };
+dipmode.rs	fn kind(&self) -> Option<&'static str> { if self.reg { Some("reg") } else { self.lr1.map(|l| if pslive::ps126_crewlive::is_crew(l.id) { "crew" } else { match (lwr3ctl::is_lw(l.id), l.probe) { (true, true) => "lwr3probe", (true, false) => "lwr3", (false, true) => "lr1probe", (false, false) => "lr1" } }) } }
+dipmode.rs	if crew_from.is_some() && nprep.is_none() { eprintln!("  DIP CREW {} not sent: {}", b58(&mint), nonce_fb.as_deref().unwrap_or("no durable nonce in this run")); return Err(()); }
+dipmode.rs	if let Some(l) = lr1.filter(|_| !lw && !crew) { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+dipmode.rs	if let Some(l) = lr1.filter(|_| crew) { fj["kind"] = "crew".into(); fj["crew_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); fj["guard_from"] = crew_from.into(); }
+dipmode.rs	if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::CREW_LANDED.fetch_add(1, Ordering::SeqCst); if let Some(ps) = ps.as_mut() { ps.crew_lv_fill(&mint, ls, "rpc_poll"); } }
+dipmode.rs	if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::CREW_LANDED.fetch_add(1, Ordering::SeqCst); if let Some(ps) = pslive.as_mut() { ps.crew_lv_fill(&e.mint, a.slot, "exec"); } }
+dipmode.rs	if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::rz_watch(mint); if let Some(ps) = ps.as_mut() { let (why, xs, _, _) = p.exit.unwrap_or(("?", 0, f64::NAN, 0)); ps.crew_lv_sold(&mint, sold, why, xs, out.last_qty); } }
+dipmode.rs	if let Some(x) = p.lr1 { if pslive::ps126_crewlive::is_crew(x.id) { if let Some(ps) = ps.as_mut() { ps.crew_lv_failed(&mint, l.land_slot, l.err.as_ref().map(|e| e.to_string())); } }
+dipmode.rs	let crew = lr1.is_some_and(|l| pslive::ps126_crewlive::is_crew(l.id));
+dipmode.rs	let crew_from: Option<u64> = match &line { FireLine::Crew { from, .. } => Some(*from), _ => None };
+dipmode.rs	let lw = !crew && lr1.is_some_and(|l| lwr3ctl::is_lw(l.id));
+dipmode.rs	let sp63 = if crew_from.is_some() { None } else { sendctl::reactive_for(if lr1.is_some() { sendctl::ArmK::Lr1 } else { sendctl::ArmK::Regular }, &mint) };
+dipmode.rs	macro_rules! crew_msg { ($m:expr) => { if let Some(p) = pslive.as_mut() {
+dipmode.rs	pslive::ps126_crewlive::on_msg(*$m, p, &pslive::ps126_crewlive::LoopCx { env: fenv.as_ref(), toks: &toks, path, max_inflight, slot_now, key: &key_arc, user, rpc, mtx: &mtx, log: &log }, &mut open, &mut pend);
+dipmode.rs	pub use pslive::ps126_crewlive::rz_hook as crew_rz_hook;
+dipmode.rs	|| regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst) + pslive::ps126_crewlive::CREW_LANDED.load(Ordering::SeqCst))
+ps100_replay.rs	ps126_crewlive::open(arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
+psctl47.rs	if let Some(j) = self.crew_fs() { put("dip118_crew", j); }
+pslive.rs	const BLSFLAGS: [&str; 6] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve", "--presend-live-crew"];
+pslive.rs	crew: ps125_crew::Crew,
+pslive.rs	if let Some(j) = self.crew_finish() { fin["dip118_crew"] = j; }
+pslive.rs	if ps126_crewlive::open(crate::arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CREW can be made live in this run".into()); }
+pslive.rs	if self.crew.ctl.is_some() || self.crew.used { self.crew_tick(); }
+pslive.rs	if self.crew.tap.is_some() { self.crew_exec(a, x, &launch_of); }
+pslive.rs	p.crew_start();
+pslive.rs	p.crew_start();
+pslive.rs	pub mod ps125_crew;
+pslive.rs	pub mod ps126_crewlive;

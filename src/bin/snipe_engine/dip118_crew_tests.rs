@@ -15,11 +15,11 @@ use arbx::feeds::ExecInfo;
 
 type POut = pslive::Out;
 /// the feed's tip tap is one switch for the whole process: the tests that turn it or look at it go one at a time
-static TAP: Mutex<()> = Mutex::new(());
+pub static TAP: Mutex<()> = Mutex::new(());
 const S: u64 = 1_000_000_000;
 const MS: u64 = 1_000_000;
 const T0: u64 = 1_800_000_000 * S;
-fn pk(n: u32, kind: u8) -> Pk { let mut p = [kind; 32]; p[..4].copy_from_slice(&n.to_le_bytes()); p[8..12].copy_from_slice(&(n ^ 0x5bd1_e995).to_le_bytes()); p }
+pub fn pk(n: u32, kind: u8) -> Pk { let mut p = [kind; 32]; p[..4].copy_from_slice(&n.to_le_bytes()); p[8..12].copy_from_slice(&(n ^ 0x5bd1_e995).to_le_bytes()); p }
 fn parse(j: &str) -> CtlC { ctl_parse(j.as_bytes(), &KeysC::default()).unwrap() }
 /// a model that says 0.008 when the best pair met in 3 coins or more, else 0: one tree in each forest
 fn model_file(slot: u32) -> Vec<u8> {
@@ -33,18 +33,19 @@ fn files(tag: &str, slot: u32) -> (Files, String) {
     let k = format!(r#"{{"crew_mode": "log", "crew_model": "{m}", "crew_model_sha256": "{ms}", "crew_state": "{st}", "crew_state_sha256": "{ss}"}}"#); (f, k)
 }
 /// one trade as its thread gets it: at `ms` after T0, leaving the coin's reserve at `v` SOL
-fn ctx(slot: u32, idx: u32, ms: u64, coin: u32, user: u32, buy: bool, sol: f64, v: f64) -> CTx {
-    let vsol = (v * 1e9) as u64; CTx { slot, idx, fee: 5_000, tip: 0, tip_none: false, t_rx: T0 + ms * MS, to_tap_us: 7.0, at: Instant::now(), virt: true, payer: pk(user, 2), tr: vec![CT { mint: pk(coin, 1), user: pk(user, 2), buy, sol: (sol * 1e9) as u64, tok: (sol * 3.0e13) as u64, vsol, vtok: (3.219e25 / vsol as f64) as u64, fbp: 125 }] }
+pub fn sig_of(slot: u32, idx: u32) -> [u8; 64] { let mut s = [0x5Cu8; 64]; s[..4].copy_from_slice(&slot.to_le_bytes()); s[4..8].copy_from_slice(&idx.to_le_bytes()); s }
+pub fn ctx(slot: u32, idx: u32, ms: u64, coin: u32, user: u32, buy: bool, sol: f64, v: f64) -> CTx {
+    let vsol = (v * 1e9) as u64; CTx { slot, idx, fee: 5_000, tip: 0, tip_none: false, t_rx: T0 + ms * MS, to_tap_us: 7.0, at: Instant::now(), virt: true, payer: pk(user, 2), sig: sig_of(slot, idx), tr: vec![CT { mint: pk(coin, 1), user: pk(user, 2), buy, sol: (sol * 1e9) as u64, tok: (sol * 3.0e13) as u64, vsol, vtok: (3.219e25 / vsol as f64) as u64, fbp: 125 }] }
 }
-struct K { k: KerC, rx: crossbeam_channel::Receiver<POut>, _f: Files }
+pub struct K { pub k: KerC, pub rx: crossbeam_channel::Receiver<POut>, _f: Files }
 impl K {
-    fn new(tag: &str, slot: u32, more: &str) -> K { let (f, j) = files(tag, slot); let j = format!("{}{more}}}", j.trim_end_matches('}')); let (tx, rx) = crossbeam_channel::unbounded(); let mut k = KerC::new(parse(&j).k, tx, Arc::new(ShC::default())); k.silent = u32::MAX; K { k, rx, _f: f } }
+    pub fn new(tag: &str, slot: u32, more: &str) -> K { let (f, j) = files(tag, slot); let j = format!("{}{more}}}", j.trim_end_matches('}')); let (tx, rx) = crossbeam_channel::unbounded(); let mut k = KerC::new(parse(&j).k, tx, Arc::new(ShC::default())); k.silent = u32::MAX; K { k, rx, _f: f } }
     /// (the main loop's word on a launch comes at the end of each tx)
-    fn tx(&mut self, m: CTx) { self.k.tx(&m); if self.k.sh.launch.due() { self.k.sh.launch.answer(|m| (m[0] == 66).then_some("mayhem")); } }
+    pub fn tx(&mut self, m: CTx) { self.k.tx(&m); if self.k.sh.launch.due() { self.k.sh.launch.answer(|m| (m[0] == 66).then_some("mayhem")); } }
     /// (without the status records: one comes 30 s after the first trade, then every ten minutes)
-    fn recs(&self) -> Vec<serde_json::Value> { recs(&self.rx).into_iter().filter(|r| r["ev"] != "crew_status").collect() }
+    pub fn recs(&self) -> Vec<serde_json::Value> { recs(&self.rx).into_iter().filter(|r| r["ev"] != "crew_status").collect() }
     /// three coins in which wallets 1 and 2 bought together and the price rose behind them: their pair has a paid record from slot 1300 on
-    fn warm(&mut self) {
+    pub fn warm(&mut self) {
         for c in 1..=3u32 { self.tx(ctx(1000 + c, 1, c as u64, c, 900 + c, true, 1.0, 31.0)); }
         for c in 1..=3u32 { let s = 1040 + 2 * c; let t = 10_000 + 400 * c as u64; self.tx(ctx(s, 300, t, c, 1, true, 0.5, 31.5)); self.tx(ctx(s, 301, t + 1, c, 2, true, 0.5, 32.0)); self.tx(ctx(s + 1, 200, t + 200, c, 5, true, 4.0, 36.0)); }
         self.tx(ctx(1300, 1, 60_000, 50, 950, true, 1.0, 31.0));
@@ -164,17 +165,32 @@ fn dip118_nothing_can_be_sent() {
             ".sl1.", ".sl2.", ".sl3.", ".sw1.", ".mk2.", ".mk2p.", ".pp1.", "seller", "markhor", "buyers::", "lwr3", "want.store", ".give(", "fn give(", "offers", "Fast", "fastfire", "prepare_", "Lane", "nonce", "rtwin", "bl_hit", "blocklist"] { assert!(!c.contains(bad), "{n} names {bad}"); }
     }
     // what its thread and the main loop share: two counters and the coins whose launch is asked about. No list of picks, no lock of its own
-    let c = code(include_str!("ps125_crew.rs")); let i = c.find("pub struct ShC").unwrap(); let sh = &c[i..i + c[i..].find("}\n").unwrap()]; assert_eq!(sh.trim(), "pub struct ShC { pub tap_drop: AtomicU64, pub dead: AtomicBool, pub launch: super::ps115_launch::Ask"); assert_eq!(c.matches("Mutex").count(), 0);
+    // (stage 2: and the sending part's one handle, ps126_crewlive::ShL; what that can do: dip118_crewlive_tests.rs)
+    let c = code(include_str!("ps125_crew.rs")); let i = c.find("pub struct ShC").unwrap(); let sh = &c[i..i + c[i..].find("}\n").unwrap()]; assert_eq!(sh.trim(), "pub struct ShC { pub tap_drop: AtomicU64, pub dead: AtomicBool, pub launch: super::ps115_launch::Ask, pub lv: lv::ShL"); assert_eq!(c.matches("Mutex").count(), 0);
+    // (stage 2: a pick leaves this file at ONE place, through that handle, and only while `want`)
+    assert_eq!(c.matches("sh.lv.tell(").count(), 1); assert_eq!(c.matches("self.pick(").count(), 2); assert!(c.contains("if self.sh.lv.want() && self.sh.lv.cross() { self.pick(") && c.contains("if v.would_buy && self.sh.lv.want() && !self.sh.lv.cross() && !st.sent { self.pick("));
     assert_eq!(c.matches("Sender<").count(), c.matches("Sender<Out>").count() + c.matches("Sender<CIn>").count() + c.matches("Sender<serde_json::Value>").count()); assert_eq!(c.matches("launch_refusal").count(), 1, "the gate's word is asked, never set");
-    // every word of the mode but off | log is refused; the kit's "live" writes nothing
+    // every word of the mode but off | log is refused (stage 2: "live" unless the engine was started for it, `lv::asked`); the kit's "live" writes nothing
     assert!(c.contains(r#"Some("live") => { errs.push"#) && c.matches(r#"Some("log") => Some(true)"#).count() == 1 && !c.contains("\"live\" }"));
     // who names this arm at all, and with which lines
     let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let (mut who, mut lines) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps125_crew.rs" { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); if c.to_lowercase().contains("crew") { who.push(n.clone()); for l in c.lines().filter(|l| l.to_lowercase().contains("crew")) { lines.push(l.trim().to_string()); } } }
-    who.sort(); assert_eq!(who, ["psctl47.rs", "pslive.rs"]); let mut want: Vec<String> = HOOKS.iter().map(|s| s.to_string()).collect(); want.sort(); lines.retain(|l| !l.contains("crew: Default::default()")); lines.sort(); assert_eq!(lines, want);
+    // (stage 2: the main loop and the replay tool name it too; ps126_crewlive.rs is its own. Every such line, by file: dip118_hooks.txt)
+    who.retain(|n| n != "ps126_crewlive.rs"); who.sort(); assert_eq!(who, ["dipmode.rs", "ps100_replay.rs", "psctl47.rs", "pslive.rs"]);
+    let mut pl: Vec<String> = hooks_of(&["pslive.rs", "psctl47.rs"]); let mut want: Vec<String> = HOOKS.iter().map(|s| s.to_string()).chain(HOOKS2.iter().map(|s| s.to_string())).collect(); want.sort(); pl.sort(); assert_eq!(pl, want);
+    let mut all = hooks_of(&["dipmode.rs", "ps100_replay.rs", "psctl47.rs", "pslive.rs"]); all.sort(); let fix: Vec<String> = include_str!("dip118_hooks.txt").lines().map(|l| l.split_once('\t').unwrap().1.to_string()).collect(); let mut fix2 = fix.clone(); fix2.sort(); assert_eq!(all, fix2, "a line of the shared engine that names CREW changed: dip118_hooks.txt is the list");
+    let _ = lines;
     for f in ["src/feeds/mod.rs", "src/feeds/grpc.rs"] { let c = code(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(f)).unwrap()); let n = c.lines().filter(|l| l.contains("crew_tip_note(")).count(); assert_eq!(n, 1, "{f}"); }
     let g = code(&std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/feeds/grpc.rs")).unwrap()); assert!(g.contains("if !trades.is_empty() && crate::feeds::crew_tap_is_on() { crate::feeds::crew_tip_note(&info.signature, crew_tip(m, &pb, &lw, &lr)); }"), "the feed's side does nothing while the tap is off");
 }
+/// the lines of the named engine files that name CREW (comments cut), but the two constructors' defaults
+fn hooks_of(files: &[&str]) -> Vec<String> {
+    let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let mut v = Vec::new();
+    for f in files { let c = code(&std::fs::read_to_string(d.join(f)).unwrap()); for l in c.lines().filter(|l| l.to_lowercase().contains("crew") && !l.contains("crew: Default::default()")) { v.push(l.trim().to_string()); } } v
+}
+/// stage 2's lines in pslive.rs: the module, the start option's name, its word at the start
+const HOOKS2: [&str; 3] = ["pub mod ps126_crewlive;", r#"const BLSFLAGS: [&str; 6] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve", "--presend-live-crew"];"#,
+    r#"if ps126_crewlive::open(crate::arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CREW can be made live in this run".into()); }"#];
 /// the engine's lines that name CREW (each runs nothing while "crew_mode" is absent)
 const HOOKS: [&str; 8] = ["pub mod ps125_crew;", "crew: ps125_crew::Crew,", "p.crew_start();", "p.crew_start();", "if self.crew.tap.is_some() { self.crew_exec(a, x, &launch_of); }", "if self.crew.ctl.is_some() || self.crew.used { self.crew_tick(); }", r#"if let Some(j) = self.crew_finish() { fin["dip118_crew"] = j; }"#, r#"if let Some(j) = self.crew_fs() { put("dip118_crew", j); }"#];
 
