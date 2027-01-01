@@ -18,7 +18,9 @@ use arbx::gd::{self, PoolSt};
 use arbx::snipe_build as sb;
 
 #[derive(Clone)]
-pub struct Params { pub land: u64, pub lose: u64, pub dark: u64, pub alt: Option<Arc<build::Alt>> }
+pub struct Params { pub land: u64, pub lose: u64, pub dark: u64, pub alt: Option<Arc<build::Alt>>, /// `--sl1-replay-cv-port`: every copy ALSO goes the real way out, to the dry run's lanes (closed ports of this machine, checked at the start): for the times alone
+    pub port: Option<tokio::runtime::Handle>, /// from handing a copy over to its task's first step, us
+    pub step: Arc<Mutex<Vec<f32>>> }
 static SET: Mutex<Option<Params>> = Mutex::new(None);
 pub fn set(p: Option<Params>) { *SET.lock().unwrap_or_else(|e| e.into_inner()) = p; }
 pub fn params() -> Option<Params> { SET.lock().unwrap_or_else(|e| e.into_inner()).clone() }
@@ -104,25 +106,29 @@ impl Sim {
         let ours = r.close.iter().any(|a| [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].iter().any(|p| pda::ata(&self.user, &m, p) == *a)); let left = have.unwrap() - amt; if ours && left > 0 { no(x, i + 1, 11); return; }
         if ours { self.have.remove(&m); } else { self.have.insert(m, left); } x.ok = true; x.trade = Some((id, false, amt, out)); x.delta = Some(out as i64 - paid + if ours { RENT } else { 0 });
     }
-    pub fn json(&self) -> serde_json::Value { let n = &self.n; serde_json::json!({"label": "MODELLED", "transactions": n.sent, "copies": n.copies, "bought": n.bought, "sold": n.sold, "failed": n.failed, "dead_copies": n.dead, "lost": n.lost, "dark": n.dark, "not_ours": n.bad, "wallet": n.wallet, "accounts_left": self.have.len(), "land": self.p.land}) }
+    /// the real way out, to a closed port of this machine
+    pub fn port(&self, path: &Arc<send::Path>, raw: &Arc<Vec<u8>>) { let Some(h) = &self.p.port else { return }; let (path, raw, s, t) = (path.clone(), raw.clone(), self.p.step.clone(), Instant::now()); h.spawn(async move { { let mut v = s.lock().unwrap_or_else(|e| e.into_inner()); if v.len() < 100_000 { v.push(t.elapsed().as_secs_f32() * 1e6); } } let _ = path.send_prepaid(&raw, None).await; }); }
+    pub fn json(&self) -> serde_json::Value { let n = &self.n; let mut v = self.p.step.lock().unwrap_or_else(|e| e.into_inner()).clone(); v.sort_by(f32::total_cmp); let q = |x: f64| v.get((v.len() as f64 * x) as usize).copied(); serde_json::json!({"label": "MODELLED", "transactions": n.sent, "copies": n.copies, "bought": n.bought, "sold": n.sold, "failed": n.failed, "dead_copies": n.dead, "lost": n.lost, "dark": n.dark, "not_ours": n.bad, "wallet": n.wallet, "accounts_left": self.have.len(), "us_handed_over_to_its_tasks_first_step": [q(0.5), q(0.99), v.len()], "land": self.p.land}) }
 }
 fn now_ns() -> u64 { arbx::feeds::clock::now_ns() }
 
 // ---------------------------------------------------------------------------------------------------------------- where the main loop stands in a run
 /// THE REPLAY TOOL's stand-in for the main loop: it takes CV's questions for a coin from the queue the loop would take them from and hands them to the same code (`cv_ask`). `--sl1-replay-cv-live`; `-land N`
 /// (a transaction lands N slots behind its send, default 1), `-lose N`, `-dark N` (every N-th transaction never lands / lands unseen)
-pub struct Pump { mrx: tokio::sync::mpsc::UnboundedReceiver<Msg>, alt: build::Alt, pub asks: u64 }
+pub struct Pump { mrx: tokio::sync::mpsc::UnboundedReceiver<Msg>, alt: build::Alt, pub asks: u64, /// `--sl1-replay-cv-stop N`: the program ends itself on the spot, nothing wound down, once CV has N bags open (the proof of a restart)
+    stop: u64 }
 impl Pump {
     pub fn start(p: &mut PsLive, lanes: &Arc<send::Paths>, outp: &str, argv: &[String]) -> anyhow::Result<Pump> {
         let arg = |k: &str, d: u64| argv.iter().position(|x| x == k).and_then(|i| argv.get(i + 1)).and_then(|x| x.parse().ok()).unwrap_or(d); if !p.cfg.dry { anyhow::bail!("--sl1-replay-cv-live: only in a dry run (--sl1-replay-live)"); } let user = p.user;
         let nonces: Vec<(Pk, [u8; 32])> = (0..16u8).map(|i| { let (mut a, mut v) = ([0xD0u8; 32], [0x1Eu8; 32]); a[0] = i; v[0] = i; (a, v) }).collect(); let _ = noncefan::POOL.set(Arc::new(noncefan::Pool::new(&nonces)));
         let list: Vec<Pk> = arbx::markhor_alt::list(&user, p.cx68.allowlist).into_iter().map(|e| e.key).collect(); let alt = build::Alt::new([0xA7; 32], &list);
-        if let Some(spec) = argv.iter().position(|x| x == "--sl1-replay-crew-routes").and_then(|i| argv.get(i + 1)) { let r = lat::parse_routes(spec, lanes)?; let _ = lat::ROUTES.set(r); }
-        set(Some(Params { land: arg("--sl1-replay-cv-land", 1), lose: arg("--sl1-replay-cv-lose", 0), dark: arg("--sl1-replay-cv-dark", 0), alt: Some(Arc::new(build::Alt::new([0xA7; 32], &list))) }));
+        if let Some(spec) = argv.iter().position(|x| x == "--sl1-replay-cv-routes").and_then(|i| argv.get(i + 1)) { let r = lat::parse_routes(spec, lanes)?; let _ = lat::ROUTES.set(r); }
+        set(Some(Params { land: arg("--sl1-replay-cv-land", 1), lose: arg("--sl1-replay-cv-lose", 0), dark: arg("--sl1-replay-cv-dark", 0), alt: Some(Arc::new(build::Alt::new([0xA7; 32], &list))), step: Default::default(), port: if argv.iter().any(|x| x == "--sl1-replay-cv-port") { if let Some(l) = lanes.list.iter().find(|l| !l.host().starts_with("127.0.0.1")) { anyhow::bail!("--sl1-replay-cv-port: lane {} is not on this machine", l.name); } Some(tokio::runtime::Handle::try_current()?) } else { None } }));
         let (mtx, mrx) = tokio::sync::mpsc::unbounded_channel::<Msg>(); p.mtx = mtx; p.path = lanes.list.first().cloned(); let f = format!("{outp}.cvbook"); if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f); } p.cv.lv.path = Some(f); p.cv_start();
-        eprintln!("sl1 replay: CV's dry chain is on: a transaction lands {} slot(s) behind its send (MODELLED); lanes {}", arg("--sl1-replay-cv-land", 1), lanes.list.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join("+")); Ok(Pump { mrx, alt, asks: 0 })
+        eprintln!("sl1 replay: CV's dry chain is on: a transaction lands {} slot(s) behind its send (MODELLED); lanes {}", arg("--sl1-replay-cv-land", 1), lanes.list.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join("+")); Ok(Pump { mrx, alt, asks: 0, stop: arg("--sl1-replay-cv-stop", 0) })
     }
     pub fn msgs(&mut self, p: &mut PsLive) {
+        if self.stop > 0 && p.cvl_open() as u64 >= self.stop { eprintln!("sl1 replay: STOPPED HARD at slot {} with {} of CV's bags open", p.sh.slot.load(Ordering::Relaxed), p.cvl_open()); std::process::exit(9); }
         while let Ok(m) = self.mrx.try_recv() { if let Msg::Cv(a) = m { self.asks += 1; p.cv_ask(*a, &|_| false); } }
         if p.cv.lv.k.alt.is_some() && p.cv.on && p.cv.lv.sh.alt.lock().unwrap_or_else(|e| e.into_inner()).is_none() { let a = build::Alt { key: self.alt.key, index: self.alt.index.clone() }; p.cvl_alt_is(Some(a)); }
     }

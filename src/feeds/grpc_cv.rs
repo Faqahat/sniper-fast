@@ -202,4 +202,13 @@ mod tests {
         assert!(pool_tx(synth(9, 4, true, 5_900, &[user], &[], &[], &[]), 0, None).is_none(), "one that did nothing");
         let many: Vec<Vec<u8>> = (0..15).map(|_| buy.clone()).collect(); let x = pool_tx(synth(9, 5, true, 5_000, &[user], &[], &many, &[]), 0, None).unwrap(); assert_eq!((x.evs.len(), x.beyond), (12, 3));
     }
+    /// dip122: our own transactions, landed and failed: what the wallet's SOL changed by, where it failed; nobody else's. And what a pool's opening and trade say for a transaction of ours
+    #[test]
+    fn dip122_our_own_transactions_and_the_pools_addresses() {
+        let (us, pool, mint) = (pk(0x5A), pk(0x50), pk(0x52)); let u = synth(9, 4, true, 5_900, &[us, pk(3)], &[(1_000_000, 400_000)], &[vec![1, 2, 3]], &[]); let x = own_tx(&u, 77, &us).unwrap(); assert_eq!((x.slot, x.idx, x.t, x.ok, x.fee, x.delta, x.evs.len(), x.err), (9, 4, 77, true, 5_900, -600_000, 1, None)); assert!(own_tx(&u, 77, &pk(3)).is_none(), "named, not the payer: not ours");
+        let mut f = synth(9, 5, false, 5_000, &[us], &[(1_000, 900)], &[vec![1]], &[]); let mut e = 8u32.to_le_bytes().to_vec(); e.push(4); e.extend(25u32.to_le_bytes()); e.extend(6005u32.to_le_bytes()); f.transaction.as_mut().unwrap().meta.as_mut().unwrap().err = Some(PbTxError { err: e }); let x = own_tx(&f, 1, &us).unwrap(); assert_eq!((x.ok, x.err, x.err_ix, x.delta, x.evs.len()), (false, Some(6005), Some(4), -100, 0)); assert!(pool_tx_lv(f, 1, None, true).is_none(), "a failed one is no row"); let mut v = u.clone(); v.transaction.as_mut().unwrap().is_vote = true; assert!(own_tx(&v, 1, &us).is_none());
+        let st = crate::gd::PoolSt { base: 900_000_000_000_000, quote: 80_000_000_000, vq: 3, lp: 20, proto: 5, cr: 100 }; let (buy, after) = crate::pool::synth::buy(&pool, &pk(7), 1_000_000_000, 0, &st); let cr = crate::pool::synth::create(&pool, &mint, &crate::gd::WSOL, 900_000_000_000_000, 80_000_000_000);
+        for prog in [*crate::pda::TOKEN_2022, *crate::pda::TOKEN_PROGRAM] { let acc = crate::pda::ata(&pool, &mint, &prog); let x = pool_tx_lv(synth(9, 4, true, 5_900, &[pk(7), acc], &[], &[cr.clone(), buy.clone()], &[]), 1, None, true).unwrap(); assert!(x.lv.len() == 2 && x.lv[0].mint == Some(mint) && x.lv[0].pool == pool && x.lv[0].prog == prog, "{:?}", x.lv); assert!(x.lv[1].mint.is_none() && x.lv[1].pool == pool && x.lv[1].user == pk(7) && (x.lv[1].st.base, x.lv[1].st.quote) == (after.base, after.quote)); }
+        assert!(pool_tx(synth(9, 4, true, 5_900, &[pk(7)], &[], &[buy], &[]), 1, None).unwrap().lv.is_empty(), "without the start option nothing of it is made");
+    }
 }
