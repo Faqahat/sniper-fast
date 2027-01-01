@@ -62,9 +62,10 @@ pub struct SimN { pub sent: u64, pub copies: u64, pub bought: u64, pub sold: u64
 /// the tape's trades, for a bag found again at a start
 pub fn trades(v: &[arbx::dip::TradeEvent]) { if let Some(t) = params().and_then(|p| p.tape) { let mut m = t.lock().unwrap_or_else(|e| e.into_inner()); for x in v { m.insert(x.mint, (x.vsol, x.vtok)); } } }
 pub struct Sim { p: Params, user: Pk, g: ps43_guard::G43, nonces: Option<Arc<noncefan::Pool>>, vals: FxHashMap<Pk, [u8; 32]>, coins: FxHashMap<Pk, Coin>, /// our accounts: tokens in them
-    have: FxHashMap<Pk, u64>, q: Vec<(u64, Read)>, sigs: FxHashSet<[u8; 64]>, asked: Vec<(u64, u64, Pk, bool)>, pub recs: Vec<serde_json::Value>, pub n: SimN, k: u64, slot: u64 }
+    have: FxHashMap<Pk, u64>, q: Vec<(u64, Read)>, sigs: FxHashSet<[u8; 64]>, asked: Vec<(u64, u64, Pk, bool)>, pub recs: Vec<serde_json::Value>, pub n: SimN, k: u64, slot: u64, /// a sale that failed at its floor: what it would have brought, its floor
+    would: Option<(u64, u64)> }
 impl Sim {
-    pub fn of(user: Pk, nonces: Option<Arc<noncefan::Pool>>, g: (Pk, Option<Pk>)) -> Option<Sim> { let p = params()?; let g = super::ps101_sl1live::guard(g.0, g.1); Some(Sim { p, user, g, nonces, vals: FxHashMap::default(), coins: FxHashMap::default(), have: FxHashMap::default(), q: Vec::new(), sigs: FxHashSet::default(), asked: Vec::new(), recs: Vec::new(), n: SimN::default(), k: 0, slot: 0 }) }
+    pub fn of(user: Pk, nonces: Option<Arc<noncefan::Pool>>, g: (Pk, Option<Pk>)) -> Option<Sim> { let p = params()?; let g = super::ps101_sl1live::guard(g.0, g.1); Some(Sim { p, user, g, nonces, vals: FxHashMap::default(), coins: FxHashMap::default(), have: FxHashMap::default(), q: Vec::new(), sigs: FxHashSet::default(), asked: Vec::new(), recs: Vec::new(), n: SimN::default(), k: 0, slot: 0, would: None }) }
     /// a bag an earlier engine left: its tokens are in the model's wallet
     pub fn holds(&mut self, m: Pk, tokens: u64) { self.have.insert(m, tokens); }
     pub fn sees(&mut self, m: Pk, curve: Option<(u64, u64)>, pool: Option<(PoolI, PoolSt)>, v: f64, slot: u64) { let c = self.coins.entry(m).or_default(); if let Some(x) = curve { c.curve = x; c.v = v; } if pool.is_some() { c.pool = pool; } c.slot = slot; }
@@ -103,11 +104,11 @@ impl Sim {
             match self.have.iter().find(|(m, _)| [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].iter().any(|p| pda::ata(&self.user, m, p) == *a)).map(|(m, t)| (*m, *t)) { Some((m, 0)) => { self.have.remove(&m); x.ok = true; x.delta = Some(RENT - fee as i64 - r.tip as i64); } _ => no(&mut x, 2, 11) }
         }
         if x.ok { match x.trade { Some((_, true, ..)) => self.n.bought += 1, Some(_) => self.n.sold += 1, None => {} } } else { self.n.failed += 1; } self.n.wallet += x.delta.unwrap_or(0);
-        self.recs.push(serde_json::json!({"ev": "cv_dry_land", "label": "MODELLED", "sig": bs58::encode(&x.sig).into_string(), "slot": slot, "ok": x.ok, "err": x.err, "err_ix": x.err_ix, "trade": x.trade.map(|t| serde_json::json!([b58(&t.0), t.1, t.2, t.3])), "delta": x.delta, "dark": dark})); Some((x, dark))
+        self.recs.push(serde_json::json!({"ev": "cv_dry_land", "label": "MODELLED", "sig": bs58::encode(&x.sig).into_string(), "slot": slot, "ok": x.ok, "err": x.err, "err_ix": x.err_ix, "trade": x.trade.map(|t| serde_json::json!([b58(&t.0), t.1, t.2, t.3])), "delta": x.delta, "dark": dark, "under_its_floor": self.would.take()})); Some((x, dark))
     }
     #[allow(clippy::too_many_arguments)]
     fn sale(&mut self, x: &mut OwnTx, r: &Read, m: Pk, id: Pk, amt: u64, least: u64, i: u8, out: u64, paid: i64, no: &mut dyn FnMut(&mut OwnTx, u8, u32)) {
-        let have = self.have.get(&m).copied(); if have.is_none() { no(x, i, 3012); return; } if have != Some(amt) && amt > have.unwrap_or(0) { no(x, i, 1); return; } if out < least { no(x, i, 6004); return; }
+        let have = self.have.get(&m).copied(); if have.is_none() { no(x, i, 3012); return; } if have != Some(amt) && amt > have.unwrap_or(0) { no(x, i, 1); return; } if out < least { self.would = Some((out, least)); no(x, i, 6004); return; }
         let ours = r.close.iter().any(|a| [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].iter().any(|p| pda::ata(&self.user, &m, p) == *a)); let left = have.unwrap() - amt; if ours && left > 0 { no(x, i + 1, 11); return; }
         if ours { self.have.remove(&m); } else { self.have.insert(m, left); } x.ok = true; x.trade = Some((id, false, amt, out)); x.delta = Some(out as i64 - paid + if ours { RENT } else { 0 });
     }

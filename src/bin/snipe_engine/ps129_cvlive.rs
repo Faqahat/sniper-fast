@@ -12,7 +12,7 @@
 //   deadline (trigger slot + "cv_deadline_n") in our guard program, and the create of the coin's account that fails when it is there.
 // THE SALE (cv.rs' rule): at a later moment of the coin behind our buy with p under -.031; 1,000 slots after the buy at the latest; the day's turn. On the curve, or in the pool when the pool trades.
 //   A curve that is full (V over 114.5) waits for the pool and 15 slots from its first trade. No node is asked between the word and the send: the cached blockhash, the amount of the fill. Again every
-//   2 slots until it is SEEN (its own stream shows our transactions, failed ones too), with no floor from the third time on.
+//   2 slots until it is SEEN (its own stream shows our transactions, failed ones too) . NO FLOOR on a sale, from the first one on (the frozen form has none: a floor of 25 % stopped one sale in five on 26 Dec and cost 4.7 SOL in the replay).
 // WHAT CAN GO WRONG AND WHO SAYS SO  a buy not seen by its deadline + 3: our account is read (again every 10 slots until somebody answers: it stays counted); a sale not seen: read from the second try
 //   on; a pool that never shows: the chain is asked every 50 slots, said aloud after 300; the thread dies, a run ends with tokens: SELL BY HAND, aloud. A start of the engine reads the bags file: what was
 //   left open is found, its account read, and sold (the forecast's history is gone with the engine: no rule could hold it).
@@ -43,6 +43,8 @@ const CU_SELL_POOL: u32 = 140_000;
 const QUICK_SELLS: u32 = 20;
 const MAX_CLOSES: u32 = 5;
 const SELL_FAIL_MAX: u64 = 5;
+/// the least SOL a sale asks for: any price (the frozen form sells at what is there)
+const LEAST_SOL: u64 = 1;
 /// our account's rent (Token-2022), back when the account is closed
 const RENT: u64 = crate::T22_ATA_RENT;
 /// a full curve without a pool: the chain is asked from here on, every so often; said aloud from there on
@@ -407,16 +409,16 @@ impl Lv {
         let all = self.lanes(true); let lanes: Vec<Arc<send::Path>> = all.iter().filter(|p| p.fast_budget()).cloned().collect(); let b = self.bags.get_mut(&n).unwrap(); b.waits = false;
         // no lane has room now: nothing is sent, and it is due again at every step as the same try
         if lanes.is_empty() { if b.lane_wait.is_none() { b.lane_wait = Some(clock); *self.n.skips.entry("sale_waits_for_a_lane").or_default() += 1; } return; }
-        if round || b.lane_wait.is_some() { b.tries += 1; } b.lane_wait = None; b.last_sell = clock; let k = b.tries; let slip = match k { 1 => 0.25, 2 => 0.5, _ => 1.0 }; let (f, fbp, curve, st, clean) = (b.f.clone(), b.fbp, b.curve, b.st, b.closes == 0); let price = self.k.cu_price + k as u64;
+        if round || b.lane_wait.is_some() { b.tries += 1; } b.lane_wait = None; b.last_sell = clock; let k = b.tries; let (f, fbp, curve, st, clean) = (b.f.clone(), b.fbp, b.curve, b.st, b.closes == 0); let price = self.k.cu_price + k as u64;
         // the account goes with the sale (its rent comes back); from the third try on it is left open: a token of somebody else's in it would fail the close, and the sale with it
         let close = k <= 2 && clean; let pool = way == Way::Pool;
-        let (ixs, est) = if pool { let p = f.pool.unwrap(); let keys = gd::PoolKeys::new(p.pool, f.mint, p.creator, p.prog); let est = st.and_then(|s| s.sell_out(f.tokens)).unwrap_or(0); (gd::sell_tx_ixs(&keys, self.user, &self.recipients(&p), f.tokens, floor(est, slip).max(1), CU_SELL_POOL, price, close), est) }
-            else { let est = (arbx::dip::sell_sol_out(curve.0, curve.1, f.tokens) as f64 * (1.0 - fbp as f64 / 1e4)) as u64; let mut v = snipe_build::sell_message_ixs(self.user, &launch(&f), f.tokens, floor(est, slip), CU_SELL_CURVE, price, false); if !close { v.pop(); } (v, est) };
+        let (ixs, est) = if pool { let p = f.pool.unwrap(); let keys = gd::PoolKeys::new(p.pool, f.mint, p.creator, p.prog); let est = st.and_then(|s| s.sell_out(f.tokens)).unwrap_or(0); (gd::sell_tx_ixs(&keys, self.user, &self.recipients(&p), f.tokens, LEAST_SOL, CU_SELL_POOL, price, close), est) }
+            else { let est = (arbx::dip::sell_sol_out(curve.0, curve.1, f.tokens) as f64 * (1.0 - fbp as f64 / 1e4)) as u64; let mut v = snipe_build::sell_message_ixs(self.user, &launch(&f), f.tokens, LEAST_SOL, CU_SELL_CURVE, price, false); if !close { v.pop(); } (v, est) };
         let bh = crate::cached_blockhash(Duration::from_secs(20)).map(|x| x.0); let r = bh.ok_or("no_blockhash").and_then(|h| { let mut l = lanes.clone(); loop { match self.sign(Vec::new(), ixs.clone(), &l, h, None, &[]) { Err("tx_size") if l.len() > 1 => { l.pop(); } r => return r.map(|x| (x, l)) } } });
         match r {
             Ok(((raw, sig, tip, tips), l)) => { self.n.sells += 1; self.n.bytes = self.n.bytes.max(raw.len()); let t = now_ns(); self.pend.insert(sig, Tr { n, kind: Kind::Sell(k), slot: clock, tip, tips, lane: l.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join("+"), t, close }); let raw = Arc::new(raw); let names: Vec<String> = l.iter().map(|p| p.name.clone()).collect(); let bytes = raw.len(); for p in l { self.put(p, raw.clone()); }
                 let t2 = now_ns(); let b = self.bags.get_mut(&n).unwrap(); b.acc.selling(true); if k == 1 { b.sell_us = t2.saturating_sub(b.t_exit) as f32 / 1e3; }
-                self.rec("cv_sale", serde_json::json!({"id": n, "what": "sent", "try": k, "venue": if pool { "pool" } else { "curve" }, "tokens": f.tokens, "est": est, "floor": floor(est, slip), "closes_account": close, "slot": clock, "sig": bs58::encode(&sig).into_string(), "lanes": names, "tip": tip, "bytes": bytes})); }
+                self.rec("cv_sale", serde_json::json!({"id": n, "what": "sent", "try": k, "venue": if pool { "pool" } else { "curve" }, "tokens": f.tokens, "est": est, "closes_account": close, "slot": clock, "sig": bs58::encode(&sig).into_string(), "lanes": names, "tip": tip, "bytes": bytes})); }
             Err(e) => { self.rec("cv_sale", serde_json::json!({"id": n, "what": "not_sent", "try": k, "why": e, "slot": clock})); *self.n.skips.entry("sale_not_sent").or_default() += 1; }
         }
         // the second try means that none of the first was seen to land: what does our account hold?
@@ -548,7 +550,6 @@ impl Lv {
     #[cfg(test)]
     pub fn states(&self) -> Vec<(u64, String)> { self.bags.values().map(|b| (b.f.n, format!("{:?}", b.s))).collect() }
 }
-fn floor(est: u64, slip: f64) -> u64 { (est as f64 * (1.0 - slip)).floor().max(0.0) as u64 }
 /// the curve's accounts of a bag's coin
 fn launch(f: &BagF) -> Launch { let mut l = snipe_build::launch_from_target(f.mint, f.creator); if f.bb != [0u8; 32] { l.buyback_fee_recipient = f.bb; } l }
 /// what the chain says of a coin's curve and of the pool pump's migration opens for it
