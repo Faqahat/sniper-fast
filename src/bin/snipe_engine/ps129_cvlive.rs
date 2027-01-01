@@ -199,7 +199,8 @@ pub struct Lv {
     bags: BTreeMap<u64, Bag>, by: FxHashMap<u64, u64>, pend: FxHashMap<[u8; 64], Tr>, pub n: Cnt, rc: gd::Recipients, clock: u64, ans: Ans, pub asks: Vec<u64>, pub book: Book, said: FxHashMap<(u64, &'static str), u64>, late: FxHashMap<u64, Pk>, /// coins our wallet has an account of that nobody of us tracks: every buy would fail at its create
     bad: FxHashSet<u64>, blind: bool, errs: Arc<Mutex<BTreeMap<String, u64>>>,
     us_ask: Ring, us_ans: Ring, us_out: Ring, us_sell: Ring, ms_land: Ring, /// when the run's stop was first seen
-    stop_at: Option<Instant>, /// tests: the clock of the buys a day runs ahead
+    stop_at: Option<Instant>, /// bags booked by an estimate (nobody showed the sale): what was taken as come in
+    guess: FxHashMap<u64, i64>, /// tests: the clock of the buys a day runs ahead
     pub ahead: u64, next: u64,
 }
 fn sol(x: u64) -> f64 { x as f64 / 1e9 }
@@ -208,7 +209,7 @@ impl Lv {
     #[allow(clippy::too_many_arguments)]
     pub fn new(k: LKeysV, user: Pk, key: Arc<SigningKey>, rpc: Arc<rpc::Rpc>, out: crossbeam_channel::Sender<Out>, sh: Arc<LSh>, tie: Arc<Tie>, wire: Wire, dry: bool, size_top: u64, g: (Pk, Option<Pk>), path: Option<Arc<send::Path>>, nonces: Option<Arc<noncefan::Pool>>, wake: Wake, book: Book) -> Lv {
         let next = book.c.last_n; Lv { k, user, key, rpc, out, sh, tie, wire, dry, size_top, g: super::ps101_sl1live::guard(g.0, g.1), path, nonces, wake, bags: BTreeMap::new(), by: FxHashMap::default(), pend: FxHashMap::default(), n: Cnt::default(), rc: gd::Recipients::default(), clock: 0, ans: Ans::default(), asks: Vec::new(), book, said: FxHashMap::default(), late: FxHashMap::default(), bad: FxHashSet::default(), blind: false,
-            errs: Default::default(), us_ask: Ring::default(), us_ans: Ring::default(), us_out: Ring::default(), us_sell: Ring::default(), ms_land: Ring::default(), stop_at: None, ahead: 0, next }
+            errs: Default::default(), us_ask: Ring::default(), us_ans: Ring::default(), us_out: Ring::default(), us_sell: Ring::default(), ms_land: Ring::default(), stop_at: None, guess: FxHashMap::default(), ahead: 0, next }
     }
     fn rec(&self, ev: &str, mut v: serde_json::Value) { v["ev"] = ev.into(); v["part"] = "live".into(); v["t"] = now_ns().into(); if self.dry { v["dry"] = true.into(); } let _ = self.out.send(Out::Rec(v)); }
     fn line(&self, l: String) { let _ = self.out.send(Out::Line(l)); }
@@ -340,7 +341,8 @@ impl Lv {
         // a transaction of a bag that is over (a second sale that came too late, a copy of a buy behind its deadline): its fee is paid all the same
         let alive = self.bags.get(&tr.n).is_some_and(|b| match tr.kind { Kind::Buy => matches!(b.s, S::Fly | S::Doubt), Kind::Sell(_) => b.s == S::Exit, Kind::Close => true });
         if !alive && tr.kind == Kind::Buy { if x.ok { self.rec("cv_bag", serde_json::json!({"id": tr.n, "what": "A BUY LANDED BEHIND ITS END: SELL BY HAND", "land": land})); self.line(format!("  CV #{}: A BUY OF OURS LANDED after it was given up: SELL BY HAND: {land}", tr.n)); self.aloud(arbx::alerts::Level::Critical, "dip_cv_late", "late", "CV: a buy landed after it was given up", land.to_string()); self.money(x.delta.unwrap_or(-(paid as i64))); } else { self.fee_of(x.fee); } self.limits(); return; }
-        if !alive { self.money(x.delta.unwrap_or(-(paid as i64))); return; }
+        // (the sale of a bag that was booked by an estimate shows after all: what was guessed is taken back, or the sale would count twice)
+        if !alive { let guess = if x.ok && matches!(tr.kind, Kind::Sell(_)) { self.guess.remove(&tr.n).unwrap_or(0) } else { 0 }; self.money(x.delta.unwrap_or(-(paid as i64)) - guess); return; }
         match tr.kind {
             Kind::Buy => { self.pend.retain(|_, t| !(t.n == tr.n && t.kind == Kind::Buy)); match x.trade.filter(|e| x.ok && e.1 && self.bags.get(&tr.n).is_some_and(|b| b.f.mint == e.0 || b.f.pool.is_some_and(|p| p.pool == e.0))) {
                 Some((_, _, tokens, sol)) => { let cost = x.delta.map(|d| (-d).max(0) as u64).filter(|c| *c >= sol).unwrap_or(sol + paid + RENT); self.filled(tr.n, (x.slot, x.idx), tokens, sol, cost, x.delta.is_none().then_some(x.sig), "stream", land); }
@@ -422,7 +424,7 @@ impl Lv {
     }
     /// the sale is seen (or the account read empty): the bag's result. `out` stands in the bag already; None `land`: no sale was seen, valued at the last price
     fn sold(&mut self, n: u64, at: (u64, u32), land: Option<serde_json::Value>, closed: bool) {
-        let Some(b) = self.bags.get_mut(&n) else { return }; let seen = land.is_some(); if !seen { let st = if b.in_pool { b.st.and_then(|s| s.sell_out(b.f.tokens)).unwrap_or(0) } else { (arbx::dip::sell_sol_out(b.curve.0, b.curve.1, b.f.tokens) as f64 * (1.0 - b.fbp as f64 / 1e4)) as u64 }; b.out += st as i64 + if closed { RENT as i64 } else { 0 } - 1_500_000; }
+        let Some(b) = self.bags.get_mut(&n) else { return }; let seen = land.is_some(); if !seen { let st = if b.in_pool { b.st.and_then(|s| s.sell_out(b.f.tokens)).unwrap_or(0) } else { (arbx::dip::sell_sol_out(b.curve.0, b.curve.1, b.f.tokens) as f64 * (1.0 - b.fbp as f64 / 1e4)) as u64 }; b.out += st as i64 + if closed { RENT as i64 } else { 0 } - 1_500_000; self.guess.insert(n, b.out); }
         let net = b.out - b.f.cost as i64; b.acc.done(at.0); let to_pool = !b.f.in_pool && b.in_pool; let (f, out, tries, restart, cv_id) = (b.f.clone(), b.out, b.tries, b.restart, b.cv_id); ACCT.realized.fetch_add(net, Ordering::SeqCst); self.book.step(serde_json::json!({"e": "sold", "n": n, "net": net})); self.n.sold += 1; self.n.sell_fail = 0; self.n.wins += (net > 0) as u64; self.n.to_pool += to_pool as u64;
         let ex = f.exit.clone().unwrap_or_default(); let fs = f.fill.map_or(0, |x| x.0);
         self.rec("cv_sell", serde_json::json!({"id": n, "cv_id": cv_id, "mint": b58(&f.mint), "pnl": net, "net": net, "src": if seen { "wallet" } else { "estimated: no sale was seen, the account is empty" }, "bought": if f.in_pool { "pool" } else { "curve" }, "sold": if to_pool || f.in_pool { "pool" } else { "curve" }, "curve_to_pool": to_pool, "why": ex.0, "fill_slot": fs, "word_slot": ex.1, "sold_slot": at.0, "sold_idx": at.1, "held": at.0.saturating_sub(fs), "size": f.size, "sol_in": f.sol, "cost": f.cost, "sol_back": out, "tries": tries, "after_a_restart": restart, "land": land, "run_net": self.book.c.net, "fees_failed": self.book.c.fees}));
