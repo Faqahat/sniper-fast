@@ -340,7 +340,7 @@ impl LvT {
     }
     /// A REPLAY: the tape knows a pool by 8 bytes of its address and no fee accounts: the rest is made up (nothing is ever sent from a replay)
     fn tape(&mut self, s: u32, i: u32, evs: &[cv::PoolEv], moms: &[Mom], t_rx: u64, mints: &FxHashMap<u64, Pk>) {
-        let pk = |k: u64, n: u8| { let mut p = [n; 32]; p[..8].copy_from_slice(&k.to_le_bytes()); p }; self.decs.clear(); for m in moms.iter().filter(|m| (m.row.s, m.row.i) == (s, i) && !m.no) { self.decs.push((m.row.coin, m.dec, m.holed, m.row.v as f64, m.id)); }
+        let pk = |k: u64, n: u8| { let mut p = [n; 32]; p[..8].copy_from_slice(&k.to_le_bytes()); p }; self.decs.clear(); for m in moms.iter().rev().take_while(|m| (m.row.s, m.row.i) == (s, i)).filter(|m| !m.no) { self.decs.push((m.row.coin, m.dec, m.holed, m.row.v as f64, m.id)); } self.decs.reverse();
         let v: Vec<feed::PoolLv> = evs.iter().filter_map(|e| match *e { cv::PoolEv::Create { pool, coin, .. } => Some(feed::PoolLv { pool: pk(pool, 0xA0), mint: Some(pk(coin, 0)), prog: *pda::TOKEN_2022, st: PoolSt::default(), creator: pk(coin, 0xC0), fee_to: [0; 32], user: [0; 32] }),
             cv::PoolEv::Trade { pool, user, buy, base, q, y, x, virt, lp_bps } => { let (b, qq) = if buy { (y.saturating_sub(base), x + q) } else { (y + base, x.saturating_sub(q)) }; let (quote, vq) = if virt < 0 { (qq.saturating_sub(virt.unsigned_abs()), 0) } else { (qq, virt as u64) }; Some(feed::PoolLv { pool: pk(pool, 0xA0), mint: None, prog: [0; 32], st: PoolSt { base: b, quote, vq, lp: lp_bps, proto: 5, cr: 100 }, creator: [0; 32], fee_to: [0; 32], user: pk(user, 0xE0) }) } cv::PoolEv::Bad => None }).collect();
         self.opened(&v, evs); self.pool(s as u64, i, &v, t_rx, mints);
@@ -443,7 +443,7 @@ impl PsLive {
         else if !self.cv.on { self.cv_thread_stop(); } else if self.cv.tap.is_none() && !self.cv.dead { self.cv_thread_start(); } else { if ch { self.cv.set_due = true; self.cv_set(); } if pools { self.cv_feed_stop(); self.cv_feed_start(); } }
         self.cvl_apply(path); let now_s = self.cv_state(); if now_s == was { return; } self.cv.ctl_changes += 1; let (mut chg, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { chg[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
-        let m = if self.cv.on { format!("CV LOG: a model of its own; its forecasts, would-buys and their paper money are noted (MODELLED), NOTHING IS SENT{}", if self.cv.k.pools { "" } else { "; cv_pools off: curve trades only" }) } else { "CV OFF: nothing".to_string() };
+        let m = if self.cv.on && self.cv.lv.on { format!("CV IS LIVE{}: its limits and levers hold from now on", if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }) } else if self.cv.on { format!("CV LOG: a model of its own; its forecasts, would-buys and their paper money are noted (MODELLED), NOTHING IS SENT{}", if self.cv.k.pools { "" } else { "; cv_pools off: curve trades only" }) } else { "CV OFF: nothing".to_string() };
         self.cv_out(true, serde_json::json!({"dip121": chg, "was": {"dip121": old}, "path": path, "by": self.cv.k.by}), format!("  PRESEND LIVE LEDGER MODES dip121: {} ({path}) | {m}", txt.join(", ")));
     }
     /// the new keys to the thread; a full queue: again at the next tick
