@@ -66,8 +66,8 @@ pub struct Sim { p: Params, user: Pk, g: ps43_guard::G43, nonces: Option<Arc<non
     would: Option<(u64, u64)> }
 impl Sim {
     pub fn of(user: Pk, nonces: Option<Arc<noncefan::Pool>>, g: (Pk, Option<Pk>)) -> Option<Sim> { let p = params()?; let g = super::ps101_sl1live::guard(g.0, g.1); Some(Sim { p, user, g, nonces, vals: FxHashMap::default(), coins: FxHashMap::default(), have: FxHashMap::default(), q: Vec::new(), sigs: FxHashSet::default(), asked: Vec::new(), recs: Vec::new(), n: SimN::default(), k: 0, slot: 0, would: None }) }
-    /// a bag an earlier engine left: its tokens are in the model's wallet
-    pub fn holds(&mut self, m: Pk, tokens: u64) { self.have.insert(m, tokens); }
+    /// a bag an earlier engine left: its tokens are in the model's wallet; its pool, when the bags file names one, stands at a MADE-UP state (as pools open: nobody has shown it to this engine)
+    pub fn holds(&mut self, m: Pk, tokens: u64, pool: Option<PoolI>) { self.have.insert(m, tokens); if let Some(p) = pool { self.coins.entry(m).or_default().pool = Some((p, PoolSt { base: 206_900_000_000_000, quote: 85_000_000_000, vq: 0, lp: 20, proto: 5, cr: 95 })); } }
     pub fn sees(&mut self, m: Pk, curve: Option<(u64, u64)>, pool: Option<(PoolI, PoolSt)>, v: f64, slot: u64) { let c = self.coins.entry(m).or_default(); if let Some(x) = curve { c.curve = x; c.v = v; } if pool.is_some() { c.pool = pool; } c.slot = slot; }
     pub fn sent(&mut self, lane: &str, raw: &[u8], clock: u64) {
         self.n.copies += 1; let r = match read(raw, &self.user, &self.g, self.p.alt.as_deref(), clock) { Ok(r) => r, Err(e) => { self.n.bad.push(e.clone()); self.recs.push(serde_json::json!({"ev": "cv_dry_tx", "lane": lane, "err": e})); return } };
