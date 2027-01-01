@@ -22,6 +22,8 @@ pub mod control;
 pub mod crowding;
 /// dip118 CREW (notes only): the frozen CREWMODEL's core, pure (src/bin/snipe_engine/ps125_crew.rs is its thread)
 pub mod crew;
+/// dip121 CV (Coin Value): the pure core
+pub mod cv;
 pub mod cu_table;
 pub mod dip;
 pub mod dip_imit;
