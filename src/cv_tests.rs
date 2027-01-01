@@ -74,7 +74,7 @@ fn cv_rows_as_the_packer_makes_them() {
     c.curve_tx(102, 1, 5_000, 777, &[ev(41, 15, true, 35 * g, 37 * g)]); assert_eq!((rows(&c), c.n.ours), (3, 1)); c.curve_tx(102, 2, 5_000, 1, &[ev(41, 777, true, 37 * g, 38 * g)]); assert_eq!((rows(&c), c.n.ours), (3, 2));
     c.curve_tx(103, 1, 5_000, 1, &[ev(41, 16, true, 38 * g, 39 * g)]); assert_eq!(take(&mut c).0[0].row.ds, 4.0, "the chain of the reserves runs over what was left out");
     // a reserve off the standard curve: the coin is marked from that row on (no moment ever)
-    let mut off = ev(41, 17, true, 39 * g, 40 * g); off.vtok += off.vtok / 1000; c.curve_tx(104, 1, 5_000, 1, &[off]); c.curve_tx(105, 1, 5_000, 1, &[ev(41, 18, true, 40 * g, 41 * g)]); assert!(take(&mut c).0.is_empty()); assert_eq!(rows(&c), 6); assert_eq!(c.n.moments, 4);
+    let mut off = ev(41, 17, true, 39 * g, 40 * g); off.vtok += off.vtok / 1000; c.curve_tx(104, 1, 5_000, 1, &[off]); c.curve_tx(105, 1, 5_000, 1, &[ev(41, 18, true, 40 * g, 41 * g)]); c.curve_tx(106, 1, 5_000, 1, &[ev(41, 19, true, 41 * g, 42 * g)]); assert!(take(&mut c).0.is_empty(), "and stays marked when its reserves stand on the curve again"); assert_eq!(rows(&c), 7); assert_eq!(c.n.moments, 4);
     // ---- pools: only a coin's first pool against SOL, opened with more than 50 SOL and 1e14 units
     let open = |pool: u64, coin: u64, wsol: bool, base: u64, quote: u64| PoolEv::Create { pool, coin, wsol, base, quote }; let big = 200_000_000_000_000u64;
     c.pool_tx(200, 1, 5_000, &[open(1, 50, true, big, 84 * g), open(2, 51, false, big, 84 * g), open(3, 52, true, big, 50 * g), open(4, 53, true, MIN_BASE, 84 * g), open(5, 50, true, big, 90 * g)]); assert_eq!((c.pools(), c.n.pools, c.n.pool_other), (1, 1, 4));
@@ -83,7 +83,9 @@ fn cv_rows_as_the_packer_makes_them() {
     let m = take(&mut c).0; assert_eq!(m.len(), 1); let r = m[0].row; let y0 = 84e9; let y1a = y0 + 1e9 * 1.002; let _ = y1a; let y1 = (85e9 - 3e9) - 0.5e9 * (1.0 - 0.002); let b1 = (big - 1_000_000_000_000) as f64 + 5e11;
     assert_eq!((r.coin, r.user, r.nev, r.pool, r.s, r.i), (50, 22, 2, true, 201, 3)); assert_eq!(r.v, (y1 / 1e9) as f32); assert_eq!(r.k, (y1 * b1 / 1e18) as f32); assert_eq!(r.ds, ((y1 - y0) / 1e9) as f32); assert_eq!(r.dq, ((b1 - big as f64) / 1e9) as f32); assert_eq!(r.fee, 6e-6);
     // a buy that takes the whole base, a pool worth under 1 SOL, a trade of ours: no row
-    let n = rows(&c); c.pool_tx(202, 1, 5_000, &[tr(1, 23, true, big, g, big, 84 * g, 0)]); c.pool_tx(202, 2, 5_000, &[tr(1, 23, false, 5, g, big, g, -1)]); c.pool_tx(202, 3, 5_000, &[tr(1, 777, false, 5, g, big, 84 * g, 0)]); assert_eq!(rows(&c), n);
+    let n = rows(&c); c.pool_tx(202, 1, 5_000, &[tr(1, 23, true, big, g, big, 84 * g, 0)]); assert_eq!(c.n.dropped, 0, "left out before a row is made, not a row that fails"); c.pool_tx(202, 2, 5_000, &[tr(1, 23, false, 5, g, big, g, -1)]); c.pool_tx(202, 3, 5_000, &[tr(1, 777, false, 5, g, big, 84 * g, 0)]); assert_eq!(rows(&c), n);
+    // a buy alone: the quote that enters the pool carries the LP's fee
+    c.pool_tx(202, 9, 5_000, &[tr(1, 24, true, 1_000_000_000_000, g, big, 84 * g, 0)]); let r = take(&mut c).0.pop().unwrap().row; assert_eq!((r.v, r.ds), (((84e9 + 1e9 * 1.002) / 1e9) as f32, (1e9 * 1.002 / 1e9) as f32)); let n = rows(&c);
     c.pool_tx(202, 4, 5_000, &[tr(1, 23, false, 5, g, big, g, 1)]); assert_eq!(rows(&c), n + 1, "a sale in a pool worth just over 1 SOL is a row");
 }
 #[test]

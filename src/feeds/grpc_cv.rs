@@ -156,6 +156,8 @@ mod tests {
         // on: kept by signature, taken once; off again: emptied
         tap_set(true, Some(vec![tipk])); note(&sig, &m, &pb, &[], &[], true); let got = take(&sig).unwrap(); assert_eq!(got.tip, 500); assert_eq!(take(&sig), None); note(&sig, &m, &pb, &[], &[], true); tap_set(false, None); assert_eq!(take(&sig), None);
         tap_set(true, None); assert_eq!(take(&sig), None, "turning it off emptied the map"); tap_set(false, None);
+        // off: nothing is handed out, even a note that a decoder call stored just behind the switch
+        note(&sig, &m, &pb, &[], &[], true); assert_eq!(take(&sig), None); tap_set(false, None);
     }
     /// the pool stream's reader: the events of the first 12 log lines, fee and tips; failed and empty ones are nothing
     #[test]
