@@ -56,10 +56,15 @@ pub fn opened() -> bool {
 pub fn asked(word: Option<&str>) -> bool { word == Some("live") && opened() }
 /// the mode's word in the records
 pub fn word(notes: bool, live: bool) -> &'static str { if live { "live" } else if notes { "log" } else { "off" } }
+static DRY_PATH: AtomicBool = AtomicBool::new(false);
+/// the replay tool's dry pump alone says this (never a run)
+pub fn dry_path_on() { DRY_PATH.store(true, Ordering::Relaxed); }
 /// the run can send a reactive buy on a durable nonce under the slot guard: (the fast path, the nonce pool, the guard)
 fn path_there() -> (bool, bool, bool) {
     #[cfg(test)]
     if TEST_PATH.with(|t| t.get()) { return (true, true, true); }
+    // (the replay tool's dry pump, ps127_crewdry.rs, stands where the run's fast path stands: its own sender on the dry lanes)
+    if DRY_PATH.load(Ordering::Relaxed) { return (true, noncefan::get().is_some(), SLOT_GUARD.get().is_some()); }
     (fastfire::get().is_some(), noncefan::get().is_some(), SLOT_GUARD.get().is_some())
 }
 /// NOZOMI and Helius never carry a try of CREW

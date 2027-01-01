@@ -22,11 +22,18 @@
 // dip115: --sl1-replay-pools IN_PREFIX = the tape's PumpSwap pools for MARKHOR 2's pools part (ps121_rep.rs; IN_PREFIX: tools/mk2p_in.py)
 // A holder's token account is made up here (his wallet's bytes turned round) and his balance is the sum of his trades: the tapes do not have either.
 // =====================================================================================================================
+//   --sl1-replay-crew-live      dip120, with --sl1-replay-live and --sl1-replay-paths: CREW's messages are taken as the engine's main loop takes them (ps127_crewdry.rs: the real
+//                               fire_exec and fast sender on the dry lanes; made-up nonces; landings and sales played from the tape, MODELLED). --sl1-replay-crew-land N (a buy
+//                               lands N slots behind its fire, default 1), --sl1-replay-crew-n N (the guard's N, default 1), --sl1-replay-crew-inflight N (--max-inflight, default 1),
+//                               --sl1-replay-crew-routes SPEC (the reactive path's --route-by-client table over the dry lanes)
 use super::*;
 use arbx::dip::{CreateEvent, TradeEvent};
 use std::io::Write as _;
 #[path = "ps101_sim.rs"]
 mod sim;
+// dip120: a dry run only (--sl1-replay-crew-live): CREW's messages taken as the engine's main loop takes them
+#[path = "ps127_crewdry.rs"]
+mod crewdry;
 
 struct Ev { idx: u32, t: Vec<TradeEvent>, c: Vec<CreateEvent>, mayhem: bool, fee: u32, pay: Pk }
 
@@ -177,6 +184,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     let late: u64 = arg("--sl1-replay-late").map_or(Ok(0), |x| x.parse())?;
     // dip102: the sending part, dry
     let mut sm = dry.then(|| { let mut s = sim::Sim::new(place); s.epoch = (epoch, from as u64); s.late.0 = late; s });
+    let (crew_lanes, crew_key) = (lanes.clone(), key.clone());
     let snd = if dry {
         p.x90.dry_live = true;
         *BLOCKHASH_CACHE.lock().unwrap() = Some(([0x5A; 32], Instant::now(), 1));
@@ -217,6 +225,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         p.sw1_ctl_check(true);
         Some(rt.block_on(sim::sender_dry(&p, key, cfg, lanes))?)
     } else { None };
+    // dip120 --sl1-replay-crew-live: CREW's pump (nothing without the flag)
+    let mut crew_dry = match (argv.iter().any(|x| x == "--sl1-replay-crew-live"), crew_lanes.as_ref()) { (false, _) => None, (true, Some(l)) => Some(crewdry::Dry::start(&mut p, &crew_key, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-crew-live needs --sl1-replay-live and --sl1-replay-paths") };
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
         if let Some(m) = sm { return m.take(&orx, out, &mut lg, &mut n_rec); }
         for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
@@ -246,13 +256,16 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let top = v.last().map_or(1_500, |e| e.idx + 1).max(1_500) as f64;
         // the slot's events by their place in the block; the tries spread evenly over it
         let mut z = 0usize;
-        let wait = |p: &mut PsLive, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; } std::thread::sleep(Duration::from_secs_f64(d.min(0.005))); p.tick(s - (part == 0.0) as u64, None); } } };
-        wait(&mut p, 0.0);
+        let wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
+            // (with CREW's pump the 5 ms of a wait are slept in pieces of 0.2 ms, its messages looked at between them: a pick does not wait for the tape's next tx)
+            match c.as_mut() { None => std::thread::sleep(Duration::from_secs_f64(d.min(0.005))), Some(c) => { let end = Instant::now() + Duration::from_secs_f64(d.min(0.005)); while Instant::now() < end { std::thread::sleep(Duration::from_micros(200)); c.msgs(p); } } }
+            p.tick(s - (part == 0.0) as u64, None); if let Some(c) = c.as_mut() { c.pump(p, s - (part == 0.0) as u64); } } } };
+        wait(&mut p, &mut crew_dry, 0.0);
         if let (Some(t), Some(f)) = (ptape.as_mut(), p.mk2p.feed_tx.as_ref()) { if slot_ms > 0.0 { t.send(s as u32, f, false); } }
         for e in v.into_iter().map(Some).chain([None]) {
             let part = e.as_ref().map_or(1.0, |e| e.idx as f64 / top);
             while z < tr.len() && z as f64 / tr.len() as f64 <= part {
-                if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, z as f64 / tr.len() as f64); }
+                if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, &mut crew_dry, z as f64 / tr.len() as f64); }
                 let (w, m) = tr[z]; z += 1;
                 let k = |h: u64| { let mut k = vec![0u8; 32]; k[..8].copy_from_slice(&h.to_le_bytes()); k };
                 if arbx::feeds::try_taps_on() { arbx::feeds::try_tap_note(s, 100_000 + z as u64, true, false, &[], &[k(w), k(m)], (&[], &[]), std::iter::empty()); }
@@ -266,7 +279,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
                 }
             }
             let Some(mut e) = e else { break };
-            wait(&mut p, part);
+            wait(&mut p, &mut crew_dry, part);
             if sm.is_some() { keep(&mut out, &mut sm)?; let m = sm.as_mut().unwrap(); m.before(&mut p, &atx, s, e.idx, &bal, &launch); m.shift(&mut e.t); }
             let mut sig = [0u8; 64]; sig[..8].copy_from_slice(&s.to_be_bytes()); sig[8..12].copy_from_slice(&e.idx.to_be_bytes()); sig[12] = 0x71;
             let mut tb: Vec<arbx::feeds::TokBal> = Vec::new();
@@ -286,7 +299,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
             let t1 = Instant::now();
             // dip115 --sl1-replay-arrivals: the arrival's hooks too, as a run has them (the old arms' slot clock hangs on them: without it BT never lets a coin go and its memory grows all day)
             if arrivals { p.on_arrival(&a, s); }
-            p.on_exec(&a, &x, s, launch, &|_| false, None);
+            p.on_exec(&a, &x, s, launch, &|k| crew_dry.as_ref().is_some_and(|c| c.holds(k)), None);
+            if let Some(c) = crew_dry.as_mut() { c.trades(&x.trades); c.pump(&mut p, s); }
             let u = t1.elapsed().as_nanos() as f32 / 1e3;
             let c2 = thread_cost();
             us.push(u); cpu.push((c2.0 - c1.0) as f32 / 1e3);
@@ -300,6 +314,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if let Some((_, arx)) = snd.as_ref() { for a in arx.try_iter() { if a.wst == ps105_gbx::WST { n_gbx += 1; let _ = atx.send(a); } else { anyhow::bail!("a try was registered as sent in a dry run"); } } }
         if s % 20 == 0 && has("--sl1-replay-table") { ps121_rep::Tables::read(&p, s as u64); }
         p.tick(s, None);
+        if let Some(c) = crew_dry.as_mut() { c.pump(&mut p, s); }
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)
@@ -316,6 +331,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     }
     let end = from as u64 + n as u64;
     let u = usage();
+    if let Some(c) = crew_dry.as_mut() { c.pump(&mut p, end); c.finish(&mut p); }
     p.tick(end + 100, None);
     let fin = p.finish(end + 200, None);
     let _ = p.take_cmds();

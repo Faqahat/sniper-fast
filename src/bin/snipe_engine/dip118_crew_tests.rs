@@ -176,7 +176,7 @@ fn dip118_nothing_can_be_sent() {
     let d = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bin/snipe_engine"); let (mut who, mut lines) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps125_crew.rs" { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); if c.to_lowercase().contains("crew") { who.push(n.clone()); for l in c.lines().filter(|l| l.to_lowercase().contains("crew")) { lines.push(l.trim().to_string()); } } }
     // (stage 2: the main loop and the replay tool name it too; ps126_crewlive.rs is its own. Every such line, by file: dip118_hooks.txt)
-    who.retain(|n| n != "ps126_crewlive.rs"); who.sort(); assert_eq!(who, ["dipmode.rs", "ps100_replay.rs", "psctl47.rs", "pslive.rs"]);
+    who.retain(|n| n != "ps126_crewlive.rs" && n != "ps127_crewdry.rs"); who.sort(); assert_eq!(who, ["dipmode.rs", "ps100_replay.rs", "psctl47.rs", "pslive.rs"]);
     let mut pl: Vec<String> = hooks_of(&["pslive.rs", "psctl47.rs"]); let mut want: Vec<String> = HOOKS.iter().map(|s| s.to_string()).chain(HOOKS2.iter().map(|s| s.to_string())).collect(); want.sort(); pl.sort(); assert_eq!(pl, want);
     let mut all = hooks_of(&["dipmode.rs", "ps100_replay.rs", "psctl47.rs", "pslive.rs"]); all.sort(); let fix: Vec<String> = include_str!("dip118_hooks.txt").lines().map(|l| l.split_once('\t').unwrap().1.to_string()).collect(); let mut fix2 = fix.clone(); fix2.sort(); assert_eq!(all, fix2, "a line of the shared engine that names CREW changed: dip118_hooks.txt is the list");
     let _ = lines;

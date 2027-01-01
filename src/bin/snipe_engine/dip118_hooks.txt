@@ -22,7 +22,19 @@ dipmode.rs	macro_rules! crew_msg { ($m:expr) => { if let Some(p) = pslive.as_mut
 dipmode.rs	pslive::ps126_crewlive::on_msg(*$m, p, &pslive::ps126_crewlive::LoopCx { env: fenv.as_ref(), toks: &toks, path, max_inflight, slot_now, key: &key_arc, user, rpc, mtx: &mtx, log: &log }, &mut open, &mut pend);
 dipmode.rs	pub use pslive::ps126_crewlive::rz_hook as crew_rz_hook;
 dipmode.rs	|| regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst) + pslive::ps126_crewlive::CREW_LANDED.load(Ordering::SeqCst))
+ps100_replay.rs	#[path = "ps127_crewdry.rs"]
+ps100_replay.rs	if let Some(c) = crew_dry.as_mut() { c.pump(&mut p, end); c.finish(&mut p); }
+ps100_replay.rs	if let Some(c) = crew_dry.as_mut() { c.pump(&mut p, s); }
+ps100_replay.rs	if let Some(c) = crew_dry.as_mut() { c.trades(&x.trades); c.pump(&mut p, s); }
+ps100_replay.rs	if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, &mut crew_dry, z as f64 / tr.len() as f64); }
+ps100_replay.rs	let (crew_lanes, crew_key) = (lanes.clone(), key.clone());
+ps100_replay.rs	let mut crew_dry = match (argv.iter().any(|x| x == "--sl1-replay-crew-live"), crew_lanes.as_ref()) { (false, _) => None, (true, Some(l)) => Some(crewdry::Dry::start(&mut p, &crew_key, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-crew-live needs --sl1-replay-live and --sl1-replay-paths") };
+ps100_replay.rs	let wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
+ps100_replay.rs	mod crewdry;
+ps100_replay.rs	p.on_exec(&a, &x, s, launch, &|k| crew_dry.as_ref().is_some_and(|c| c.holds(k)), None);
 ps100_replay.rs	ps126_crewlive::open(arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
+ps100_replay.rs	wait(&mut p, &mut crew_dry, 0.0);
+ps100_replay.rs	wait(&mut p, &mut crew_dry, part);
 psctl47.rs	if let Some(j) = self.crew_fs() { put("dip118_crew", j); }
 pslive.rs	const BLSFLAGS: [&str; 6] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve", "--presend-live-crew"];
 pslive.rs	crew: ps125_crew::Crew,

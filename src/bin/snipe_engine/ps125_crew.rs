@@ -441,7 +441,7 @@ impl PsLive {
     }
     /// the new keys to the thread; a full queue: again at the next tick
     fn crew_set(&mut self) { if !std::mem::take(&mut self.crew.set_due) { return; } if let Some(t) = self.crew.tap.as_ref() { self.crew.set_due = matches!(t.try_send(CIn::Set(Box::new(self.crew.k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))); } }
-    fn crew_thread_start(&mut self) {
+    pub(super) fn crew_thread_start(&mut self) {
         let sh = Arc::new(ShC::default()); let ker = Box::new(KerC::new(self.crew.k.clone(), self.out.clone(), sh.clone())); self.crew.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<CIn>(Q_TAP); arbx::feeds::crew_tap_set(true, None);
         // stage 2: its way into the main loop, only in a run started for it; a position that is open is told to the new thread
         self.crew_lv_thread(&tx);
@@ -454,7 +454,7 @@ impl PsLive {
         }
     }
     /// (never waits: the thread ends on the Stop, or when the queue's sender goes, and gives its memory back itself)
-    fn crew_thread_stop(&mut self) { if let Some(t) = self.crew.tap.take() { arbx::feeds::crew_tap_set(false, None); if !self.crew.no_threads { let _ = t.try_send(CIn::Stop); } } self.crew.h = None; }
+    pub(super) fn crew_thread_stop(&mut self) { if let Some(t) = self.crew.tap.take() { arbx::feeds::crew_tap_set(false, None); if !self.crew.no_threads { let _ = t.try_send(CIn::Stop); } } self.crew.h = None; }
     /// ONE EXECUTED TX to its thread: a copy over its own queue, never a wait; a full queue loses it for this arm alone
     /// `launch_of`: the main loop's knowledge of a coin's launch: the live gate's word on the coins its thread asked about is given here (nothing that sends reads the answer)
     pub(super) fn crew_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {

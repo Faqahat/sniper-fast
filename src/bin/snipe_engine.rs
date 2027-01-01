@@ -6924,7 +6924,7 @@ mod fastfire {
     }
 
     /// dip76 tests: a FAST path with no connection (every path the async kind; nothing can be written: the tests only prepare and sign)
-    #[cfg(test)]
+    /// dip120: also the replay tool's dry pump for CREW (ps127_crewdry.rs; never a run: a run's fast path is `init`)
     pub fn for_test(key: &SigningKey, user: Pk, paths: &[Arc<send::Path>]) -> Fast {
         Fast { key: key.clone(), user, main: paths[0].clone(), fps: paths.iter().map(|p| Fp { path: p.clone(), kind: Kind::Slow }).collect(), templates: Mutex::new(HashMap::new()),
             ntemplates: Mutex::new(HashMap::new()), handle: tokio::runtime::Handle::current(), junk: false, verify: false, trace: None, next_id: AtomicU64::new(1),
