@@ -436,6 +436,8 @@ impl PsLive {
         if self.crew.lv.k.live || self.crew.lv.asked || self.crew.lv.on { self.crew_lv_apply(path); } else { self.crew.lv.log = self.crew.on; }
         let now_s = self.crew_state(); if now_s == was { return; } self.crew.ctl_changes += 1; let (mut chg, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { chg[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
+        // (a key of the sending part that went out of the file is back at its default: said as "-> null", like a key that comes is said as "null ->")
+        for (key, v) in was.as_object().unwrap() { if now_s.get(key).is_none() { chg[key] = serde_json::Value::Null; old[key] = v.clone(); txt.push(format!("{key} {v} -> null")); } }
         let m = if self.crew.lv.on { self.crew_meaning() } else if self.crew.on { "CREW LOG: a model of its own; its signals and their paper money are noted (MODELLED), nothing is sent".to_string() } else { "CREW OFF: nothing".to_string() };
         self.crew_out(true, serde_json::json!({"dip118": chg, "was": {"dip118": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip118: {} ({path}) | {m}", txt.join(", ")));
     }

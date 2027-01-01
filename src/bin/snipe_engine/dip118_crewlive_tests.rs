@@ -91,6 +91,8 @@ fn dip118_live_needs_the_option_its_limits_the_path_and_is_held() {
     apply(&mut p, &format!(r#"{{"crew_mode": "live", {LIM}, "crew_at": "cross", "crew_deadline": "same_slot"}}"#)); assert!(p.crew.lv.on && p.crew.sh.lv.cross() && p.crew.lv.k.same_slot); let r = last(&rx).unwrap(); assert!(r["dip118"]["crew_at"] == "cross" && r["dip118"]["crew_deadline"] == "same_slot", "{r}");
     let m = p.crew_meaning(); assert!(m.contains("NOT the frozen rule") && m.contains("the group's own slot"), "{m}");
     apply(&mut p, &format!(r#"{{"crew_mode": "live", {LIM}}}"#)); assert!(p.crew.lv.on && !p.crew.sh.lv.cross() && !p.crew.lv.k.same_slot);
+    // (taken back = said too: the key is gone from the file, the record says "-> null")
+    let r = last(&rx).unwrap(); assert!(r["ok"] == true && r["dip118"]["crew_at"].is_null() && r["dip118"].get("crew_at").is_some() && r["was"]["dip118"]["crew_at"] == "cross" && r["was"]["dip118"]["crew_deadline"] == "same_slot", "{r}");
     // 8. log: at once; off: its thread goes, nothing is wanted
     apply(&mut p, &format!(r#"{{"crew_mode": "log", {LIM}}}"#)); assert!(!p.crew.lv.on && !p.crew.sh.lv.want() && p.crew.on); let r = last(&rx).unwrap(); assert!(r["dip118"]["crew_mode"] == "log" && r["was"]["dip118"]["crew_mode"] == "live", "{r}");
     apply(&mut p, &format!(r#"{{"crew_mode": "live", {LIM}}}"#)); assert!(p.crew.lv.on, "log, then live: live again"); apply(&mut p, "{}"); assert!(!p.crew.lv.on && !p.crew.on && !p.crew.sh.lv.want() && p.crew.tap.is_none());
