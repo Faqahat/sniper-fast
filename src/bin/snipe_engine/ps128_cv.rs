@@ -103,7 +103,7 @@ impl Lat { fn ready(&self) -> f32 { self.to_tap + self.queue + self.compute } fn
 #[derive(Default, Clone, Copy)]
 struct NV { txs: u64, pool_txs: u64, tips_none: u64, launch_no_note: u64, launch_mayhem: u64, capped: u64, beyond: u64, holes: u64, status: u64, files: u64, pool_conns: u64 }
 #[derive(Default, Clone)]
-struct Paper { bags: u64, net: f64, trig: f64, wins: u64, never: u64, to_pool: u64, by: BTreeMap<&'static str, (u64, f64)> }
+struct Paper { bags: u64, net: f64, trig: f64, up: u64, never: u64, to_pool: u64, by: BTreeMap<&'static str, (u64, f64)> }
 pub struct KerV {
     k: KeysV, out: crossbeam_channel::Sender<Out>, pub sh: Arc<ShV>, pub core: Option<Box<Core>>, model_fl: FlV, table_fl: FlV, heads: serde_json::Value, tried: bool, said: Vec<String>, why_not: Option<String>,
     tape: Option<Tape>, tape_said: bool, mint_of: FxHashMap<u64, Pk>, picks: FxHashMap<u64, serde_json::Value>, sells: FxHashMap<u64, serde_json::Value>, top_slot: u32, feed_now: u64, virt: bool, first_slot: u32, t0: u64, lost: u64, plost: u64,
@@ -137,7 +137,7 @@ impl KerV {
                     let tips: Vec<Pk> = tab.head["tips"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().and_then(|s| bs58::decode(s).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok())).collect()).unwrap_or_default();
                     self.rec("cv_file", serde_json::json!({"what": "table", "ok": true, "path": f.path, "sha256": f.sha, "wallets": tab.n, "groups": tab.head["group_sizes"], "w_tapes": tab.head["w_tapes"], "roll_tapes": tab.head["roll_tapes"], "last_tape": tab.head["last_tape"], "last_slot": tab.last_slot, "landings": tab.land.len(), "tips": tips.len(), "ms": t0.elapsed().as_millis() as u64}));
                     self.line(format!("  CV tables taken: {} ({} wallets; they END WITH THE TAPE OF {} and get older every day; {} landings, {} tip accounts)", f.path.clone().unwrap_or_default(), tab.n, tab.head["last_tape"].as_str().unwrap_or("?"), tab.land.len(), tips.len()));
-                    *self.sh.tips.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tips.iter().copied().collect())); feed::tap_set(true, Some(tips));
+                    *self.sh.tips.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tips.iter().copied().collect())); if !self.sh.stop.load(Ordering::Acquire) { feed::tap_set(true, Some(tips)); }
                     let model = self.core.take().and_then(|c| c.model); let mut c = Box::new(Core::new(tab)); c.model = model; c.pools_on = self.k.pools; for w in &self.k.ours { if let Some(k) = bs58::decode(w).into_vec().ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) { c.ours.push(cv::key(&k)); } }
                     self.table_fl = f; self.core = Some(c); self.why_not = None;
                 }
@@ -244,7 +244,7 @@ impl KerV {
                     let mut j = self.sells.remove(&id).unwrap_or_else(|| serde_json::json!({})); let pick = self.picks.remove(&id); let (net, trig) = (net.unwrap_or(0.0), trig_net.unwrap_or(0.0)); let to_pool = !bag.j.pool && sold_at.is_some_and(|r| r.pool);
                     j["id"] = id.into(); j["mint"] = self.mint(coin).into(); j["why"] = why.into(); j["trigger_of_the_buy"] = pick.unwrap_or_default(); j["bought_behind"] = Self::rowl(&bag.j); j["landing_of_the_buy"] = serde_json::json!([bag.land.0, bag.land.1]); j["landing_of_the_sale"] = serde_json::json!([at.0, at.1]); j["sale_decided_at"] = kq.as_ref().map(Self::rowl).into(); j["last_row_in_front_of_the_sale"] = Self::rowl(&z); j["sold_at"] = sold_at.as_ref().map(Self::rowl).into();
                     j["never_sold"] = never.into(); j["curve_to_pool"] = to_pool.into(); j["slots_held"] = (at.0 as i64 - bag.land.0 as i64).into(); j["net_at_landing"] = r6(net).into(); j["net_at_trigger"] = r6(trig).into(); j["size"] = cv::SIZE.into(); j["costs"] = serde_json::json!({"each_way": cv::FEE, "round": cv::FIX}); j["label"] = "MODELLED".into();
-                    let p = &mut self.paper; p.bags += 1; p.net += net; p.trig += trig; p.wins += (net > 0.0) as u64; p.never += never as u64; p.to_pool += to_pool as u64; let e = p.by.entry(why).or_insert((0, 0.0)); e.0 += 1; e.1 += net; self.rec("cv_exit", j);
+                    let p = &mut self.paper; p.bags += 1; p.net += net; p.trig += trig; p.up += (net > 0.0) as u64; p.never += never as u64; p.to_pool += to_pool as u64; let e = p.by.entry(why).or_insert((0, 0.0)); e.0 += 1; e.1 += net; self.rec("cv_exit", j);
                     if to_pool || never { self.rec("cv_grad", serde_json::json!({"id": id, "mint": self.mint(coin), "what": if never { "no_pool_seen: never sold" } else { "sold_in_the_pool" }, "at": sold_at.as_ref().map(Self::rowl), "net_at_landing": r6(net), "label": "MODELLED"})); }
                 }
                 Bk::Grad { id, coin, what, at } => self.rec("cv_grad", serde_json::json!({"id": id, "mint": self.mint(coin), "what": what, "at": Self::rowl(&at), "label": "MODELLED"})),
@@ -276,7 +276,7 @@ impl KerV {
             "seen": {"pump_txs": self.n.txs, "pool_txs": self.n.pool_txs, "rows": n.rows, "pool_rows": n.rows_pool, "launches": n.launches, "launches_refused": n.refused, "pools_followed": n.pools, "pools_not_followed": n.pool_other},
             "moments": n.moments, "moments_in_pools": n.moments_pool, "moments_without_a_known_launch": n.no_launch, "forecasts": n.forecasts,
             "decisions": {"would_buys": n.picks, "bought": n.bought, "lost_at_the_landing": n.lost, "would_sales": n.sells, "closed": n.exits, "never_sold": n.never, "bags_open": c.map_or(0, |c| c.open_bags), "would_buys_not_taken_after_a_hole": n.holed_buys},
-            "paper": {"bags": self.paper.bags, "net_at_landing": r6(self.paper.net), "net_at_trigger": r6(self.paper.trig), "up": self.paper.wins, "never_sold": self.paper.never, "curve_to_pool": self.paper.to_pool, "by_reason": self.paper.by.iter().map(|(k, v)| (k.to_string(), serde_json::json!([v.0, r6(v.1)]))).collect::<serde_json::Map<_, _>>(), "size": cv::SIZE},
+            "paper": {"bags": self.paper.bags, "net_at_landing": r6(self.paper.net), "net_at_trigger": r6(self.paper.trig), "up": self.paper.up, "never_sold": self.paper.never, "curve_to_pool": self.paper.to_pool, "by_reason": self.paper.by.iter().map(|(k, v)| (k.to_string(), serde_json::json!([v.0, r6(v.1)]))).collect::<serde_json::Map<_, _>>(), "size": cv::SIZE},
             "drops": {"lost_at_the_queue": sh.tap_drop.load(Ordering::Relaxed), "pool_txs_lost_at_the_queue": sh.pool_drop.load(Ordering::Relaxed), "holes": self.n.holes, "rows_out_of_order": n.late, "curve_rows_behind_a_pool_row": n.curve_after_pool, "rows_dropped": n.dropped, "trades_of_ours_left_out": n.ours, "tips_not_told": self.n.tips_none, "launches_not_told": self.n.launch_no_note, "launches_mayhem": self.n.launch_mayhem, "launches_seen_late": n.launch_late, "txs_over_12_events": self.n.capped, "pool_events_beyond_12_lines": self.n.beyond, "slot_sizes_guessed": c.map_or(0, |c| c.sizes.guessed)},
             "us": {"to_tap": p(&self.us_tap), "queue": p(&self.us_queue), "compute": p(&self.us_compute), "ready": p(&self.us_ready), "a_pump_tx": p(&self.us_tx), "a_pool_tx": p(&self.us_pool), "what": "middle, 99 % over the last 4,096: ready = the feed shows the trade -> its forecast is there"},
             "memory": {"core_mb": c.map_or(0, |c| c.bytes()) as f64 / 1048576.0, "coins": c.map_or(0, |c| c.coins()), "wallets": c.map_or((0, 0), |c| c.wallets()).0, "wallets_with_a_score": c.map_or((0, 0), |c| c.wallets()).1, "launches": c.map_or(0, |c| c.launches()), "pools": c.map_or(0, |c| c.pools()), "process": arbx::memsay::now()},
@@ -296,9 +296,10 @@ impl KerV {
 /// what its thread is told
 pub struct CT { pub mint: Pk, pub user: Pk, pub buy: bool, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64 }
 pub struct VTx { pub slot: u32, pub idx: u32, pub fee: u64, pub t_rx: u64, pub to_tap_us: f32, pub at: Instant, pub virt: bool, pub payer: Pk, pub mayhem: bool, pub note: Option<feed::Note>, pub tr: Vec<CT>, pub cr: Vec<(Pk, Pk)> }
-pub enum VIn { Tx(VTx), Pool(Box<feed::PTx>, Instant), Conn, Set(Box<KeysV>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
+pub enum VIn { Tx(Box<VTx>), Pool(Box<feed::PTx>, Instant), Conn, Set(Box<KeysV>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
 #[derive(Default)]
-pub struct ShV { pub tap_drop: AtomicU64, pub pool_drop: AtomicU64, pub dead: AtomicBool, pub msgs: AtomicU64, pub bytes: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>, /// messages and bytes of each whole minute of its stream
+pub struct ShV { pub tap_drop: AtomicU64, pub pool_drop: AtomicU64, pub dead: AtomicBool, /// the main loop has ended this thread ("cv_mode" off): it must not turn the feed's side channel on any more
+    pub stop: AtomicBool, pub msgs: AtomicU64, pub bytes: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>, /// messages and bytes of each whole minute of its stream
     pub per_min: Mutex<Vec<(u32, u64)>>, pub tips: std::sync::RwLock<Option<Arc<std::collections::HashSet<Pk>>>> }
 /// ON ITS OWN THREAD: a panic in here ends this arm alone
 fn core_thread(mut k: Box<KerV>, q: crossbeam_channel::Receiver<VIn>, clock: Arc<Shared>) {
@@ -312,8 +313,9 @@ fn core_thread(mut k: Box<KerV>, q: crossbeam_channel::Receiver<VIn>, clock: Arc
         }
         k.tick(clock.cur_slot());
     }));
-    feed::tap_set(false, None);
+    // (the feed's side channel is turned off by the main loop, at the switch; here only when this thread dies by itself)
     if let Err(e) = r {
+        feed::tap_set(false, None);
         let why = e.downcast_ref::<String>().cloned().or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string())).unwrap_or_default(); sh.dead.store(true, Ordering::Release);
         let _ = out.send(Out::Rec(serde_json::json!({"ev": "cv_file", "ok": false, "what": "arm died", "err": why, "t": now_ns()}))); let _ = out.send(Out::Line(format!("  CV: its thread DIED ({why}): CV's notes are off for this run (nothing else is touched)")));
     }
@@ -390,7 +392,7 @@ impl PsLive {
         self.rec(serde_json::json!({"ev": "cv_file", "ok": ok, "what": "pool stream", "feed": name, "include": "PumpSwap", "failed": false, "t": now_ns()})); self.line(format!("  CV pool STREAM: its own PumpSwap stream on {name}'s endpoint {} (successful transactions only)", if ok { "started" } else { "FAILED TO START" }));
     }
     /// (never waits: the threads end by themselves and give their memory back)
-    pub(super) fn cv_thread_stop(&mut self) { self.cv_feed_stop(); if let Some(t) = self.cv.tap.take() { feed::tap_set(false, None); if !self.cv.no_threads { let _ = t.try_send(VIn::Stop); } } self.cv.h = None; }
+    pub(super) fn cv_thread_stop(&mut self) { self.cv_feed_stop(); if let Some(t) = self.cv.tap.take() { self.cv.sh.stop.store(true, Ordering::Release); feed::tap_set(false, None); if !self.cv.no_threads { let _ = t.try_send(VIn::Stop); } } self.cv.h = None; }
     /// ONE EXECUTED TX to its thread: a copy over its own queue, never a wait; a full queue loses it for this arm alone
     pub(super) fn cv_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
         let Some(t) = self.cv.tap.as_ref() else { return }; if !x.ok || (x.trades.is_empty() && x.creates.is_empty()) { return; } let t0 = Instant::now();
@@ -399,11 +401,13 @@ impl PsLive {
         let m = VTx { slot: a.slot as u32, idx: x.index.min(u32::MAX as u64) as u32, fee: x.fee, t_rx: a.t_rx, to_tap_us: if virt { 0.0 } else { now.saturating_sub(a.t_rx) as f32 / 1e3 }, at: t0, virt, payer: a.tx.keys.first().copied().unwrap_or_default(), mayhem: x.mayhem, note: feed::take(&a.tx.sig),
             tr: x.trades.iter().map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok }).collect(), cr: x.creates.iter().map(|c| (c.mint, c.creator)).collect() };
         // (a replay is not real time: there, and only there, a full queue is waited for; a run never waits)
-        let lost = if m.virt { t.send_timeout(VIn::Tx(m), Duration::from_secs(30)).is_err() } else { t.try_send(VIn::Tx(m)).is_err() };
+        let lost = if m.virt && !self.cv.no_threads { t.send_timeout(VIn::Tx(Box::new(m)), Duration::from_secs(30)).is_err() } else { t.try_send(VIn::Tx(Box::new(m))).is_err() };
         if lost { self.cv.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.cv.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     pub(super) fn cv_tick(&mut self) {
         self.cv_ctl_check(false); self.cv_set();
+        // (a thread that was ended in the moment it read its files may have turned the side channel on behind the switch: off)
+        if self.cv.tap.is_none() && feed::tap_is_on() { feed::tap_set(false, None); }
         if self.cv.tap.is_some() && !self.cv.dead && (self.cv.sh.dead.load(Ordering::Acquire) || self.cv.h.as_ref().is_some_and(|h| h.is_finished())) {
             self.cv.dead = true; self.cv_thread_stop(); self.rec(serde_json::json!({"ev": "cv_file", "ok": false, "what": "thread died", "t": now_ns()})); self.line("  CV: its thread DIED: CV's notes are off for this run (nothing else is touched)".into());
         }

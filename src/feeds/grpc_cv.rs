@@ -133,7 +133,7 @@ pub fn synth(slot: u64, idx: u64, ok: bool, fee: u64, keys: &[Pk], bal: &[(u64, 
 mod tests {
     use super::*;
     fn pk(n: u8) -> Pk { [n; 32] }
-    fn create_ev(name: &str, mint: Pk) -> Vec<u8> { let mut b = crate::dip::CREATE_EVENT_DISC.to_vec(); for s in [name, "SYM", "https://x/y"] { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); } for k in [mint, pk(0xB2), pk(0xC3), pk(0xD4)] { b.extend(k); } b }
+    fn create_ev(name: &str, mint: Pk) -> Vec<u8> { let mut b = crate::dip::CREATE_EVENT_DISC.to_vec(); for s in [name, "SYM", "ipfs://x/y"] { b.extend((s.len() as u32).to_le_bytes()); b.extend(s.as_bytes()); } for k in [mint, pk(0xB2), pk(0xC3), pk(0xD4)] { b.extend(k); } b }
     /// the side channel: off = no note at all; on = the tips of the listed accounts, the create's facts, the cap of 12
     #[test]
     fn dip121_side_channel() {
