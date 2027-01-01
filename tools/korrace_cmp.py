@@ -434,7 +434,8 @@ def render(r, out_file="", journals=()):
     if r["first_feed"]:
         tot = sum(r["first_feed"].values())
         say("  our first feed today, where the record names every feed: " + ", ".join("%s %.0f %%" % (f, 100.0 * n / tot) for f, n in sorted(r["first_feed"].items(), key=lambda x: -x[1])))
-    say('  ("%s" in the landing records is the executed feed: it shows a transaction after it ran, so it is late by design)' % r["exec_feed"])
+    if r["exec_feed"] in r["vs_feed"]:
+        say('  ("%s" is the executed feed: it shows a transaction after it ran, so it is late by design)' % r["exec_feed"])
     say("")
     say("5. BY THE LEADER'S CLIENT (against our first feed)")
     if r["by_client"]:
