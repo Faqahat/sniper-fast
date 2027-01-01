@@ -68,7 +68,7 @@ fn main() -> anyhow::Result<()> {
         _ => anyhow::bail!("cv_replay pk | raw"),
     }
     let mem1 = arbx::memsay::now(); let (coins, wal, pos, bytes) = (c.coins(), c.wallets(), c.positions(), c.bytes());
-    c.end_books(); sink.take(&mut c)?; sink.moms.flush()?; sink.book.flush()?; if let Some(f) = sink.inputs.as_mut() { f.flush()?; }
+    c.end_books("tape_end"); sink.take(&mut c)?; sink.moms.flush()?; sink.book.flush()?; if let Some(f) = sink.inputs.as_mut() { f.flush()?; }
     sink.us.sort_by(|x, y| x.partial_cmp(y).unwrap()); let q = |p: f64| sink.us.get(((sink.us.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(0.0);
     let j = serde_json::json!({"mode": mode, "tape": pre, "n": format!("{:?}", c.n), "moments_written": sink.n, "coins": coins, "wallets": wal.0, "wallets_with_a_score": wal.1, "positions": pos, "core_bytes": bytes, "sizes_guessed": c.sizes.guessed, "sick": c.sick(), "asleep_us": format!("{:?}", c.tab.us()),
         "moment_us": {"middle": q(0.5), "p99": q(0.99), "p999": q(0.999), "longest": q(1.0)}, "mem_before": mem0, "mem_at_the_end": mem1, "wall_s": t0.elapsed().as_secs_f64()});

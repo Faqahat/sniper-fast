@@ -523,6 +523,8 @@ pub fn tx_stream_item(u: UpdateTx, t: u64, rec: &crate::rec::Rec, roles: Option<
         if !trades.is_empty() && crate::feeds::lw3_is_on() { crate::feeds::lw3_note(&info.signature, lw3_tx(m, &pb, tx.as_ref(), &lw, &lr)); }
         // dip118 CREW TIP TAP (off unless "crew_mode" is on: one relaxed load): the tx's tips for CREW's thread (side channel)
         if !trades.is_empty() && crate::feeds::crew_tap_is_on() { crate::feeds::crew_tip_note(&info.signature, crew_tip(m, &pb, &lw, &lr)); }
+        // dip121 CV SIDE CHANNEL (off unless "cv_mode" is on: one relaxed load): the tx's tips, a create's facts for CV's thread (grpc_cv.rs)
+        if cv::tap_is_on() { cv::note(&info.signature, m, &pb, &lw, &lr, !creates.is_empty()); }
         // dip68 MC1 (off unless MC1 turned it on): a create's name / uri / the tx's first instruction name, by mint (side channel)
         if !creates.is_empty() && crate::feeds::CMETA_ON.get().is_some() { crate::feeds::cmeta_note_logs(&m.log_messages); }
         Some(Arc::new(crate::feeds::ExecInfo { index: info.index, fee: m.fee, ok, trades, creates, mayhem }))
@@ -793,6 +795,9 @@ pub async fn gd_once(url: &str, token: Option<&str>, header: Option<&str>, inclu
 /// dip95: the pool arm's own PumpSwap stream (its decoder and subscription; a child module: it shares this file's connection code)
 #[path = "grpc_pool.rs"]
 pub mod pool;
+/// dip121 CV: its side channel of the main feed and its own PumpSwap stream (dead until "cv_mode" leaves off)
+#[path = "grpc_cv.rs"]
+pub mod cv;
 
 /// What the state stream subscribes to besides the accounts (WP-03 items 6, 7)
 #[derive(Clone, Copy, Debug, Default)]

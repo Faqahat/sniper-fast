@@ -191,7 +191,8 @@ struct Launch { cs: u32, cre: u64, cn: f64, cres: f64, same: f64, cfee: f64, nix
 /// a forecast moment
 #[derive(Clone, Debug)]
 pub struct Mom { pub id: u64, pub row: Row, pub x: Box<[f32; NX]>, pub p: [f64; 4], /// the largest of the four as the book compares it (half precision; -9: a curve coin without a known launch, or outside the judged time)
-    pub dec: f64, pub no: bool, pub age: f32, pub n: u32 }
+    pub dec: f64, pub no: bool, pub age: f32, pub n: u32, /// the coin lived through a hole of the feed: its would-buy is not taken
+    pub holed: bool }
 
 // ---------------------------------------------------------------------------------------------------------------- the coin
 #[derive(Clone, Copy)]
@@ -214,11 +215,11 @@ impl Holders {
 struct Grp { n: [f64; 5], lo: [f64; 5], lc: [f64; 5], so: [f64; 5], ex: [f64; 5], w: Vec<(u32, f64, f64)> }
 pub struct Coin {
     a: [[f64; 4]; 6], em: [f64; 6], g: [[f64; 6]; 3], s2: f64, s1: f64, cb: f64, bb: f64, crs: f64, tc: f64, hr1: f64, hf: f64, mx: f64, ssb: f64, sss: f64, lp0: f64, vprev: f64, qprev: f64, la: Launch,
-    cre: u32, s0: u32, tm: u32, ls: u32, lb5: i64, ls5: i64, n: u32, ssn: u32, hold: i32, last: (u32, u32), bad: bool, pool0: bool, in_pool: bool, has_prev: bool, hist: VecDeque<H>, holders: Holders, grp: Option<Box<Grp>>, book: Option<Box<Book>>,
+    cre: u32, s0: u32, tm: u32, ls: u32, lb5: i64, ls5: i64, n: u32, ssn: u32, hold: i32, last: (u32, u32), bad: bool, pool0: bool, in_pool: bool, has_prev: bool, holed: bool, hist: VecDeque<H>, holders: Holders, grp: Option<Box<Grp>>, book: Option<Box<Book>>,
 }
 const EM0: f64 = 30.0 * 30.0 / 32190000.0;
 impl Coin {
-    fn new() -> Coin { Coin { a: [[0.0; 4]; 6], em: [EM0.ln(); 6], g: [[0.0; 6]; 3], s2: 0.0, s1: 0.0, cb: 0.0, bb: 0.0, crs: 0.0, tc: 0.0, hr1: 0.0, hf: 0.0, mx: 0.0, ssb: 0.0, sss: 0.0, lp0: 0.0, vprev: 0.0, qprev: 0.0, la: Launch::default(), cre: u32::MAX, s0: 0, tm: 0, ls: 0, lb5: 0, ls5: 0, n: 0, ssn: 0, hold: 0, last: (0, 0), bad: false, pool0: false, in_pool: false, has_prev: false, hist: VecDeque::new(), holders: Holders::default(), grp: None, book: None } }
+    fn new() -> Coin { Coin { a: [[0.0; 4]; 6], em: [EM0.ln(); 6], g: [[0.0; 6]; 3], s2: 0.0, s1: 0.0, cb: 0.0, bb: 0.0, crs: 0.0, tc: 0.0, hr1: 0.0, hf: 0.0, mx: 0.0, ssb: 0.0, sss: 0.0, lp0: 0.0, vprev: 0.0, qprev: 0.0, la: Launch::default(), cre: u32::MAX, s0: 0, tm: 0, ls: 0, lb5: 0, ls5: 0, n: 0, ssn: 0, hold: 0, last: (0, 0), bad: false, pool0: false, in_pool: false, has_prev: false, holed: false, hist: VecDeque::new(), holders: Holders::default(), grp: None, book: None } }
     fn bytes(&self) -> usize { std::mem::size_of::<Coin>() + 16 + self.hist.capacity() * 16 + self.holders.bytes() + self.grp.as_ref().map_or(0, |g| 200 + g.w.capacity() * 24) + self.book.as_ref().map_or(0, |_| 600) }
     /// rows no later look can ask for: all before the last one that is 1,000 slots old
     fn prune(&mut self, now: u32) { while self.hist.len() >= 2 && self.hist[1].s as i64 <= now as i64 - 1000 { self.hist.pop_front(); } if self.hist.capacity() > 64 && self.hist.capacity() > 4 * self.hist.len() { self.hist.shrink_to(2 * self.hist.len()); } }
@@ -238,7 +239,7 @@ struct Place { s: u32, i: i64, late: bool, /// never at or before this place (th
 enum Val { Wait, Pool, Slots { until: u32, last: RowL }, Done { g: f64, at: RowL, never: bool } }
 #[derive(Clone, Debug)]
 pub struct Bag { pub id: u64, pub coin: u64, pub k: RowL, pub mom: u64, pub p: f64, pub land: (u32, i64), pub j: RowL, pub tok: f64, pub tok_trig: f64 }
-struct Closing { fresh: bool, bag: Bag, why: &'static str, kq: Option<RowL>, mom: Option<u64>, p: f64, place: Place, z: RowL, landed: bool, at: (u32, i64), land: Val, trig: Val, told_wait: bool, told_pool: bool }
+struct Closing { fresh: bool, bag: Bag, why: &'static str, kq: Option<RowL>, place: Place, z: RowL, landed: bool, at: (u32, i64), land: Val, trig: Val, told_wait: bool, told_pool: bool }
 enum St { Idle, Pending { bag: Bag, last: RowL, buf: Vec<RowM> }, Open { bag: Bag, last: RowL } }
 /// what others did behind a would-buy's trigger
 struct After { id: u64, s: u32, n: u32, buy: f64, sell: f64, marks: [Option<(f64, f64)>; 3], next: Option<(u32, f64, f64)> }
@@ -286,7 +287,7 @@ impl Place {
 
 // ---------------------------------------------------------------------------------------------------------------- the core
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Counts { pub rows: u64, pub rows_pool: u64, pub moments: u64, pub moments_pool: u64, pub no_launch: u64, pub forecasts: u64, pub picks: u64, pub lost: u64, pub bought: u64, pub sells: u64, pub exits: u64, pub never: u64, pub late: u64, pub curve_after_pool: u64, pub dropped: u64, pub ours: u64, pub pools: u64, pub pool_other: u64, pub launches: u64, pub refused: u64, pub launch_late: u64, pub turns: u64, pub capped: u64 }
+pub struct Counts { pub rows: u64, pub rows_pool: u64, pub moments: u64, pub moments_pool: u64, pub no_launch: u64, pub forecasts: u64, pub picks: u64, pub lost: u64, pub bought: u64, pub sells: u64, pub exits: u64, pub never: u64, pub late: u64, pub curve_after_pool: u64, pub dropped: u64, pub ours: u64, pub pools: u64, pub pool_other: u64, pub launches: u64, pub refused: u64, pub launch_late: u64, pub turns: u64, pub capped: u64, pub holes: u64, pub holed_buys: u64 }
 #[derive(Clone, Copy)]
 struct Wal { ws: u32, g: u8 }
 struct Day { wid: FxHashMap<u64, u32>, wal: Vec<Wal>, ws: Vec<[f64; 6]>, coins: FxHashMap<u64, Box<Coin>>, pools: FxHashMap<u64, u64>, pooled: FxHashMap<u64, u64>, launch: FxHashMap<u64, Launch>, ncre: FxHashMap<u64, u32>, nname: FxHashMap<u64, u32>, since: u32, late_start: bool, active: Vec<u64>, swept: u32 }
@@ -453,7 +454,8 @@ impl Core {
                 match &c.grp { Some(g) => for q in 0..4 { f[h + q * 5] = g.n[q + 1] as f32; f[h + q * 5 + 1] = (s as f64 - g.lo[q + 1]).min(5000.0) as f32; f[h + q * 5 + 2] = (s as f64 - g.lc[q + 1]).min(5000.0) as f32; f[h + q * 5 + 3] = g.so[q + 1] as f32; f[h + q * 5 + 4] = g.ex[q + 1] as f32; }, None => for q in 0..4 { f[h + q * 5 + 1] = 5000.0; f[h + q * 5 + 2] = 5000.0; } }
                 let p = match (&self.model, no) { (Some(m), false) => { self.n.forecasts += 1; m.predict(&f) } _ => [f64::NAN; 4] };
                 let dec = if no || !ok { -9.0 } else { half(p[0].max(p[1]).max(p[2]).max(p[3])) };
-                self.mids += 1; self.moms.push(Mom { id: mid, row: *r, x: f, p, dec, no, age: if cs > 0 { (s - cs as i64) as f32 } else { 1e6 }, n: c.n }); ret = Some((mid, dec));
+                self.mids += 1; let holed = c.holed && dec > BAR_BUY; if holed { self.n.holed_buys += 1; }
+                self.moms.push(Mom { id: mid, row: *r, x: f, p, dec, no, age: if cs > 0 { (s - cs as i64) as f32 } else { 1e6 }, n: c.n, holed }); ret = Some((mid, if holed { BAR_BUY } else { dec }));
             } else if no { self.mids += 1; ret = Some((mid, -9.0)); }
         }
         for q in 0..6 { c.em[q] += (lp - c.em[q]) * (1.0 - (-dt.max(1.0) / TS[q]).exp()); }
@@ -471,6 +473,8 @@ impl Core {
         if r.s >= self.day.swept + 256 { self.sweep(r.s); }
         ret.map(|m| m.0)
     }
+    /// the feed had a hole (trades lost, a stream that came back): the coins alive now miss rows; none of them gives a would-buy until the day's turn. Later coins do
+    pub fn hole(&mut self) { self.n.holes += 1; for c in self.day.coins.values_mut() { c.holed = true; } }
     /// once in 256 slots: the quiet coins' old rows go
     fn sweep(&mut self, now: u32) { self.day.swept = now; for c in self.day.coins.values_mut() { if c.hist.len() > 1 { c.prune(now); } } }
     /// the feed stands at slot `s`: the book's places that lie two slots back are passed for every coin (its own next row says so sooner)
@@ -481,12 +485,12 @@ impl Core {
             if b.idle() { self.day.active.retain(|k| *k != coin); } else { c.book = Some(b); } }
     }
     /// the day's turn (a tape's end): open bags are valued at the coin's last row, as the study values them; then everything a tape does not know is forgotten
-    pub fn turn(&mut self, slot: u32) { self.end_books(); self.n.turns += 1; self.day = Day::new(slot, false); }
+    pub fn turn(&mut self, slot: u32) { self.end_books("day_turn"); self.n.turns += 1; self.day = Day::new(slot, false); }
     /// every bag and sale of the book to its end (a tape's end)
-    pub fn end_books(&mut self) {
+    pub fn end_books(&mut self, why: &'static str) {
         let act = std::mem::take(&mut self.day.active);
         for coin in act { let Some(c) = self.day.coins.get_mut(&coin) else { continue }; let Some(mut b) = c.book.take() else { continue };
-            let mut cx = Cx { land: &self.tab.land, sizes: &mut self.sizes, out: &mut self.out, n: &mut self.n, ids: &mut self.ids, coin, open: &mut self.open_bags }; b.end(&mut cx); }
+            let mut cx = Cx { land: &self.tab.land, sizes: &mut self.sizes, out: &mut self.out, n: &mut self.n, ids: &mut self.ids, coin, open: &mut self.open_bags }; b.end(&mut cx, why); }
         self.open_bags = 0;
     }
 }
@@ -538,7 +542,7 @@ impl Book {
         let place = match draw { Some(d) => Place { s: d.0, i: d.1, late: true, floor: Some(bag.land) }, None => Place { s: bag.land.0 + TMAX, i: bag.land.1, late: false, floor: Some(bag.land) } };
         cx.n.sells += 1; cx.out.push(Out::Sell { id: bag.id, coin: cx.coin, why, mom: kq.map(|k| k.1), p, kq: kq.map(|k| k.0) });
         let trig = kq.map_or(Val::Wait, |k| Val::start(&k.0));
-        self.closing.push(Closing { fresh: self.depth > 0, bag, why, kq: kq.map(|k| k.0), mom: kq.map(|k| k.1), p, place, z, landed: false, at: (0, 0), land: Val::Wait, trig, told_wait: false, told_pool: false }); self.fs = Some(place); self.st = St::Idle;
+        self.closing.push(Closing { fresh: self.depth > 0, bag, why, kq: kq.map(|k| k.0), place, z, landed: false, at: (0, 0), land: Val::Wait, trig, told_wait: false, told_pool: false }); self.fs = Some(place); self.st = St::Idle;
     }
     /// one closing's two prices a row (or the clock, or the end) further
     fn val(cx: &mut Cx, c: &mut Closing, r: Option<&RowL>, end: u8) {
@@ -565,11 +569,56 @@ impl Book {
         let mut i = 0; while i < self.after.len() { let a = &mut self.after[i]; if s > a.s + 3 && a.next.is_none() { a.next = Some((a.n, a.buy, a.sell)); } if s > a.s + 50 { let a = self.after.swap_remove(i); cx.out.push(Out::After { id: a.id, coin: cx.coin, marks: a.marks, next_slot: a.next.unwrap(), rows: a.n }); } else { i += 1; } }
     }
     /// the tape's end / the day's turn
-    fn end(&mut self, cx: &mut Cx) {
+    fn end(&mut self, cx: &mut Cx, why: &'static str) {
         while let St::Pending { .. } = &self.st { self.resolve(cx); }
-        if let St::Open { bag, last } = &self.st { let (bag, last) = (bag.clone(), *last); self.close(cx, bag, "day_turn", None, None, f64::NAN, last); }
+        if let St::Open { bag, last } = &self.st { let (bag, last) = (bag.clone(), *last); self.close(cx, bag, why, None, None, f64::NAN, last); }
         for mut c in std::mem::take(&mut self.closing) { if !c.landed { c.landed = true; c.at = c.place.at(cx.sizes); c.land = Val::start(&c.z); if c.kq.is_none() { c.kq = Some(c.z); c.trig = Val::start(&c.z); } } Self::val(cx, &mut c, None, 1); Self::done(cx, &mut c); }
         for a in std::mem::take(&mut self.after) { cx.out.push(Out::After { id: a.id, coin: cx.coin, marks: a.marks, next_slot: a.next.unwrap_or((a.n, a.buy, a.sell)), rows: a.n }); }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------- a replay's tape (tools/cv_tape.py)
+pub const TAPE_MAGIC: &[u8; 8] = b"CVX\x01\0\0\0\0";
+/// what a replay of recorded slots has no other way to know: the sizes of the slots, the launch table, the tips of the pump transactions, the PumpSwap pools
+/// and their trades. Read forward as the replay goes (nothing of it lies in memory but the sizes)
+pub struct Tape { pub head: serde_json::Value, pub sizes: (u32, Vec<u32>), la: Sec<40>, tip: Sec<12>, pl: Sec<48>, pt: Sec<80>, tip_slot: u32, tips: FxHashMap<u32, u32>, pub turn_at: Vec<u32> }
+struct Sec<const N: usize> { f: std::io::BufReader<std::fs::File>, left: u64, next: Option<[u8; N]> }
+impl<const N: usize> Sec<N> {
+    fn open(p: &str, at: u64, n: u64) -> std::io::Result<Sec<N>> { use std::io::{Seek, SeekFrom}; let mut f = std::fs::File::open(p)?; f.seek(SeekFrom::Start(at))?; let mut s = Sec { f: std::io::BufReader::with_capacity(1 << 16, f), left: n, next: None }; s.read(); Ok(s) }
+    fn read(&mut self) { use std::io::Read; self.next = None; if self.left > 0 { let mut b = [0u8; N]; if self.f.read_exact(&mut b).is_ok() { self.next = Some(b); self.left -= 1; } else { self.left = 0; } } }
+    fn at(&self) -> Option<(u32, u32)> { self.next.as_ref().map(|b| (u32::from_le_bytes(b[0..4].try_into().unwrap()), u32::from_le_bytes(b[4..8].try_into().unwrap()))) }
+}
+impl Tape {
+    pub fn open(p: &str) -> Result<Tape, String> {
+        use std::io::Read; let e = |x: std::io::Error| format!("{p}: {x}"); let mut f = std::fs::File::open(p).map_err(e)?; let mut b = [0u8; 12]; f.read_exact(&mut b).map_err(e)?; if &b[..8] != TAPE_MAGIC { return Err(format!("{p}: not a CV tape file")); }
+        let hl = u32::from_le_bytes(b[8..12].try_into().unwrap()) as usize; let mut h = vec![0u8; hl.min(1 << 20)]; f.read_exact(&mut h).map_err(e)?; let head: serde_json::Value = serde_json::from_slice(&h).map_err(|x| format!("{p}: its head: {x}"))?;
+        let n = |k: &str| head["counts"][k].as_u64().ok_or_else(|| format!("{p}: no count of {k}")); let (nm, la, tip, pl, pt) = (n("nm")?, n("la")?, n("tip")?, n("pl")?, n("pt")?); let mut at = (12 + hl) as u64;
+        let mut sb = vec![0u8; nm as usize * 4]; f.read_exact(&mut sb).map_err(e)?; let sizes = (head["s0"].as_u64().ok_or("no s0")? as u32, sb.chunks_exact(4).map(|x| u32::from_le_bytes(x.try_into().unwrap())).collect()); at += nm * 4;
+        let la_ = Sec::open(p, at, la).map_err(e)?; at += la * 40; let tip_ = Sec::open(p, at, tip).map_err(e)?; at += tip * 12; let pl_ = Sec::open(p, at, pl).map_err(e)?; at += pl * 48; let pt_ = Sec::open(p, at, pt).map_err(e)?; at += pt * 80;
+        if f.metadata().map_err(e)?.len() != at { return Err(format!("{p}: its length is not what its head says")); }
+        let turn_at = head["turn_at"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64().map(|x| x as u32)).collect()).unwrap_or_default();
+        Ok(Tape { head, sizes, la: la_, tip: tip_, pl: pl_, pt: pt_, tip_slot: 0, tips: FxHashMap::default(), turn_at })
+    }
+    /// the launches up to slot `s`, in the order of the chain
+    pub fn launches(&mut self, s: u32, f: &mut dyn FnMut(LaunchIn)) {
+        while let Some(b) = self.la.next { let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()); let cs = u32::from_le_bytes(b[24..28].try_into().unwrap()); if cs > s { break; }
+            f(LaunchIn { coin: u(0), slot: cs, creator: u(8), name: u(16), cfee: f32::from_le_bytes(b[32..36].try_into().unwrap()), nix: b[36], refused: b[37] & 1 == 1, cre_in_day: b[37] & 2 == 2 }); self.la.read(); }
+    }
+    /// the tips (lamports) of the pump transaction at (s, i)
+    pub fn tip(&mut self, s: u32, i: u32) -> u32 {
+        if s != self.tip_slot { self.tip_slot = s; self.tips.clear(); while let Some((ts, ti)) = self.tip.at() { if ts > s { break; } if ts == s { self.tips.insert(ti, u32::from_le_bytes(self.tip.next.unwrap()[8..12].try_into().unwrap())); } self.tip.read(); } }
+        self.tips.get(&i).copied().unwrap_or(0)
+    }
+    /// the PumpSwap transactions in front of place (s, i): slot, place, fee + tips, events (a pool's opening first)
+    pub fn pools(&mut self, s: u32, i: u32, f: &mut dyn FnMut(u32, u32, u64, &[PoolEv])) {
+        let mut evs: Vec<PoolEv> = Vec::new();
+        loop {
+            let at = match (self.pl.at(), self.pt.at()) { (Some(a), Some(b)) => a.min(b), (Some(a), None) | (None, Some(a)) => a, (None, None) => break }; if at >= (s, i) { break; } evs.clear(); let mut fee = 0u64;
+            while self.pl.at() == Some(at) { let b = self.pl.next.unwrap(); let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()); evs.push(PoolEv::Create { pool: u(8), coin: u(16), base: u(24), quote: u(32), wsol: b[40] == 1 }); self.pl.read(); }
+            while self.pt.at() == Some(at) { let b = self.pt.next.unwrap(); let u = |o: usize| u64::from_le_bytes(b[o..o + 8].try_into().unwrap()); fee = u32::from_le_bytes(b[72..76].try_into().unwrap()) as u64;
+                evs.push(PoolEv::Trade { pool: u(12), user: u(20), base: u(28), q: u(36), y: u(44), x: u(52), virt: u(60) as i64, lp_bps: u32::from_le_bytes(b[68..72].try_into().unwrap()) as u64, buy: b[9] == 1 }); self.pt.read(); }
+            f(at.0, at.1, fee, &evs);
+        }
     }
 }
 
