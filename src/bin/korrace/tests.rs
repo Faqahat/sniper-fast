@@ -336,14 +336,18 @@ async fn the_program_ends_cleanly_on_a_signal() {
         wait("200 messages sent", 10_000, || m.sent.lock().unwrap().len() >= 200).await;
         // SAFETY: a signal to the child this test started
         unsafe { libc::kill(child.id() as i32, sig) };
+        let t_sig = mock::now_ns();
         let t = Instant::now();
         let st = tokio::task::spawn_blocking(move || child.wait().unwrap()).await.unwrap();
         assert!(st.success(), "signal {sig} (SIGINT ignored at start: {ignore_int}): {st:?}");
         assert!(t.elapsed() < Duration::from_secs(2), "ended {:?} after the signal", t.elapsed());
         let f = read(&out);
         assert!(f.all.last().unwrap().ends_with(" signal"), "{:?}", f.all.last());
-        assert!(f.lines.len() >= 200 && f.lines.iter().all(|l| l.keys.len() == 2), "{} lines", f.lines.len());
         let sent = m.sent.lock().unwrap().clone();
+        // everything sent up to 50 ms before the signal is in the file (a message in flight at the signal need not be)
+        let before = sent.iter().filter(|x| x.t + 50_000_000 < t_sig).count();
+        assert!(before >= 150 && f.lines.len() >= before && f.lines.len() <= sent.len(), "{} lines, {before} messages sent 50 ms before the signal, {} in all", f.lines.len(), sent.len());
+        assert!(f.lines.iter().all(|l| l.keys.len() == 2));
         for (x, l) in sent.iter().zip(&f.lines) { assert_eq!((&l.keys, l.slot), (&x.keys, x.slot)); assert!(l.t >= x.t && l.t - x.t < 100_000_000); }
         let log = std::fs::read_to_string(format!("{}.log", out.display())).unwrap();
         assert!(log.contains(" END why=signal "), "{log}");
