@@ -25,15 +25,16 @@ pub const KEYS5: [&str; 14] = ["sl3_mode", "sl3_model", "sl3_model_sha256", "sl3
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys3 { pub on: bool, pub live: bool, pub model: Fl, pub state: Fl, pub age_h: f64, pub save: Option<String>, pub size_cap: Option<u64>, pub fee_cap: Option<u64>, pub loss_cap: Option<u64>, pub buys_day: Option<u64>, /// its tries are good for the next slot too
     pub next: bool, /// dip116 (ps119_sl3live.rs): the least SOL his sale must have brought (lamports, 0: not asked); a bag worth less: no try (false: 90 % of it must be gone)
-    pub min_sold: u64, pub small_skip: bool }
-impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, live: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None, size_cap: None, fee_cap: None, loss_cap: None, buys_day: None, next: false, min_sold: 0, small_skip: false } } }
+    pub min_sold: u64, pub small_skip: bool, /// dip119 (ps125_sl3plan2.rs): how its tries leave; all off without its keys
+    pub p2: super::ps125_sl3plan2::K2 }
+impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, live: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None, size_cap: None, fee_cap: None, loss_cap: None, buys_day: None, next: false, min_sold: 0, small_skip: false, p2: Default::default() } } }
 impl Keys3 {
     /// only what differs from "absent" stands in the state
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         let sol = |x: Option<u64>| serde_json::Value::from(x.map(|x| x as f64 / 1e9));
         let v = |k: &Keys3| -> [serde_json::Value; 14] { [if k.live { "live" } else if k.on { "log" } else { "off" }.into(), k.model.path.clone().into(), k.model.sha.clone().into(), k.state.path.clone().into(), k.state.sha.clone().into(), k.age_h.into(), k.save.clone().into(),
             sol(k.size_cap), sol(k.fee_cap), sol(k.loss_cap), k.buys_day.into(), if k.next { "on" } else { "off" }.into(), (k.min_sold as f64 / 1e9).into(), if k.small_skip { "skip" } else { "all" }.into()] };
-        KEYS5.into_iter().zip(v(self)).zip(v(&Keys3::default())).filter(|x| x.0 .1 != x.1).map(|x| x.0).collect()
+        KEYS5.into_iter().zip(v(self)).zip(v(&Keys3::default())).filter(|x| x.0 .1 != x.1).map(|x| x.0).chain(self.p2.state()).collect()
     }
 }
 const DRAWS: usize = 12;

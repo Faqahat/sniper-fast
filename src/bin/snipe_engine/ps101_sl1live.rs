@@ -254,7 +254,9 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
     let (rn, rk0) = ps62g::plan(&act, rs.len(), w.n as usize + w.id as usize);
     let at = |k: usize| ps62g::at(&act, k);
     let ri0 = at(rk0);
-    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; if j.arm == x90::SL3 || j.arm == x90::MK2 { ps119_sl3live::lane_ok(&r.path)?; } rate_ok(&*global, &r.bucket, t0)?; if extra { ps116_more::half(r.path.budget_room())?; } take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
+    // dip119 part 4 ("sl3_all13"; one relaxed load without a key): SELLER 3's tries 9 to 13 do not ask the half rule; one it would have left out never takes a Nozomi or Helius lane
+    let (all13, out13) = (extra && j.arm == x90::SL3 && sh.f47.p2.all13(w.id), std::cell::Cell::new(false));
+    let (rs, bits, ri, own_lane, path0) = match ps82_kestrel::pick(rn, rk0, |k| { let r = &mut rs[at(k)]; if j.arm == x90::SL3 || j.arm == x90::MK2 { ps119_sl3live::lane_ok(&r.path)?; } rate_ok(&*global, &r.bucket, t0)?; if extra { let h = ps116_more::half(r.path.budget_room()); if !all13 { h?; } else { if h.is_err() && ps125_sl3plan2::never_lane(&r.path) { sh.f47.p2.never.fetch_add(1, Ordering::Relaxed); return Err("all13_never_lane"); } out13.set(h.is_err()); } } take_rate(&mut *global, &mut r.bucket, t0, || r.path.fast_budget()) }) {
         Ok(k) => { let ri = at(k); let p0 = (ri != ri0).then(|| rs[ri0].path.name.clone()); (rs, bits, ri, false, p0) }
         Err(why) => {
             // dip113: NO USUAL LANE HAS ROOM: an extra try asks its own lanes, by the same rule and the same common limit
@@ -314,6 +316,13 @@ fn send_try(sh: &Arc<Shared>, g105: &mut super::ps105_gbx::Snd105, sc: &mut SCfg
         kind: {"for": s.slot, "try": s.sent, "of": s.n, "acct": b58(&s.acct), "b": s.b, "late_ms": t0.saturating_sub(s.t0 + (s.sent.max(1) - 1) as u64 * s.gap) as f64 / 1e6}});
     if let Some(p0) = path0 { rec["path_orig"] = p0.into(); }
     if more.is_some() { rec[kind]["extra"] = extra.into(); if own_lane { rec[kind]["own_lane"] = true.into(); } }
+    // dip119: which start, which cell, whether part 4 let it out (only while one of its keys is there)
+    if j.arm == x90::SL3 && sh.f47.p2.any() {
+        let own = p94.as_ref().zip(plan.as_ref()).is_some_and(|(t, p)| p.own3(t));
+        if own { if let Some(c) = sh.f47.p2.own.get(match class { "bam" => 0, "harmonic" => 1, _ => 9 }) { c.fetch_add(1, Ordering::Relaxed); } }
+        if out13.get() { sh.f47.p2.let_out.fetch_add(1, Ordering::Relaxed); }
+        rec[kind]["plan2"] = sh.f47.p2.rec(w.id, s.slot, class, own, out13.get());
+    }
     if let (Some(t), Some(p)) = (&p94, plan.as_ref()) { p.note(out, &mut rec, t, &client, kind); }
     let _ = out.send(Out::Rec(rec));
     // dip112 GBX (one relaxed load without the key "gbx"; the normal try is with its lane and recorded): on a connected leader's slot the try's copy as a one-transaction bundle:

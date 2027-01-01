@@ -543,6 +543,8 @@ pub mod ps118_sl3;
 /// dip114 SELLER 3, the sending part (nothing until "sl3_mode" was live once, which needs its start option)
 #[path = "ps119_sl3live.rs"]
 pub mod ps119_sl3live;
+/// dip119: SELLER 3's sending plan 2 (four parts, each behind a key of its own)
+pub mod ps125_sl3plan2;
 /// dip98 SIZE BY FLAGS on T2 / RE-ARM tries ("flag_size" absent or off = nothing), E1's log; src/flagsize.rs is its pure core
 #[path = "ps98_fsz.rs"]
 pub mod ps98_fsz;

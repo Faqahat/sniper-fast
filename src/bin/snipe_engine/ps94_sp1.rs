@@ -307,6 +307,8 @@ impl Snd94 {
             let one = self.pa[p].get(2 + x90::SL1).copied().unwrap_or(255);
             pa = match key.load(Ordering::Relaxed) { 2 => 255, 0 if has(pa) => pa, _ if has(one) => one, 0 => pa, _ => 255 };
         }
+        // dip119 (ps125_sl3plan2.rs, "sl3_plan_bam" / "sl3_plan_harmonic"; one relaxed load without them): SELLER 3's OWN arm of the plan, and only its cell of this very kind of leader
+        if arm as usize == 2 + x90::SL3 && sh.f47.p2.own_cell(w.id, lt) { if let Some(i) = plan.arms.iter().position(|a| a.0 == super::ps125_sl3plan2::ARM).filter(|i| plan.arms[*i].1.cells.get(lt as usize).is_some_and(|c| c.is_some())) { pa = i as u8; } }
         d.why = if pa == 255 { "no_arm" } else if self.lt.is_none() { "no_leader" } else if w.fab.is_some() { "fee_ab" } else {
             let a = &plan.arms[pa as usize].1;
             match a.cell(lt as usize) {
@@ -375,6 +377,8 @@ impl Snd94 {
         let c = self.st.as_ref()?.plans[tp.p as usize].as_ref()?.0.arms.get(tp.pa as usize)?.1.cells.get(tp.cell as usize)?.as_ref()?;
         if c.gbx_fee.is_empty() { None } else { Some(c.gbx_fee[i as usize % c.gbx_fee.len()]) }
     }
+    /// dip119: this try was priced by the plan's arm "sl3" (SELLER 3's own)
+    pub fn own3(&self, tp: &Tp) -> bool { tp.t.grp == G_PLAN && self.st.as_ref().and_then(|s| s.plans[tp.p as usize].as_ref()).and_then(|p| p.0.arms.get(tp.pa as usize)).is_some_and(|a| a.0 == super::ps125_sl3plan2::ARM) }
     /// dip96: "tip_min_floors"
     #[inline]
     pub fn min_floors(&self) -> u8 { self.st.as_ref().map_or(sp::MIN_FLOORS as u8, |s| s.tip.floors) }
@@ -845,7 +849,8 @@ pub fn plan_of(b: &[u8], sha: &str, lanes: &[String]) -> std::result::Result<(Pl
 pub fn plan_of_max(b: &[u8], sha: &str, lanes: &[String], max_tries: u32) -> std::result::Result<(Plan, String), String> {
     let got = sp::sha256_hex(b);
     if got != sha { return Err(format!("its sha256 is {got}, \"{K_SHA}\" says {sha}")); }
-    sp::parse_max(b, &arms(), lanes, max_tries).map(|p| (p, got))
+    // dip119: a file may name SELLER 3's own arm "sl3" too (cells "bam" and "harmonic" only); nobody takes it without SELLER 3's keys
+    sp::parse_max(b, &super::ps125_sl3plan2::file_arms(), lanes, max_tries).and_then(|p| super::ps125_sl3plan2::plan_ok(&p).map(|_| (p, got)))
 }
 /// THE REALIZED TASK's side: the filling try's part on the realized record, the result back to the main loop
 pub fn realized(t: &T94, rec: &mut serde_json::Value, sh: &Sp1Sh, pnl: i64) { rec["sp1"] = t.json(); let _ = sh.rz_tx.send((*t, pnl)); }

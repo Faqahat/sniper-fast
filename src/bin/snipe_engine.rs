@@ -6282,6 +6282,9 @@ mod lat {
         }
     }
 
+    /// dip119: how many leaders of the book have a key that begins with `p` (a start table's short row must mean one leader only)
+    pub fn leaders_like(p: &str) -> usize { BOOK.read().unwrap().as_ref().map_or(0, |b| b.names.iter().filter(|n| n.starts_with(p)).count()) }
+
     /// (leader, clientId) of `slot` from the cached book (no network)
     pub fn leader_of(slot: u64) -> Option<(String, String)> {
         let g = BOOK.read().unwrap();

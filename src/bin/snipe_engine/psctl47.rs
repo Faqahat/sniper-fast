@@ -444,7 +444,8 @@ pub struct Sh47 { pub ver: AtomicU64, pub ov: Mutex<Option<(Option<psbd::Gate>, 
     /// dip114 SELLER 3: its live windows' coin-slots, SELLER2's sending keys copied for it, its tries over 8 counted (ps119_sl3live.rs)
     pub sl3: super::ps101_sl1live::ShS, pub sw3: super::ps112_sl2live::Sw2, pub more3: super::ps116_more::More,
     /// dip115 MARKHOR 2's curve part: the same three of its own (ps124_mk2live.rs)
-    pub mk2: super::ps101_sl1live::ShS, pub swm: super::ps112_sl2live::Sw2, pub morem: super::ps116_more::More }
+    pub mk2: super::ps101_sl1live::ShS, pub swm: super::ps112_sl2live::Sw2, pub morem: super::ps116_more::More, /// dip119 SELLER 3's sending plan 2: its keys for the sender (ps125_sl3plan2.rs)
+    pub p2: super::ps125_sl3plan2::Sh2 }
 
 impl Sh47 {
     #[inline]

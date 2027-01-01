@@ -86,6 +86,8 @@ fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<
         "sl2_order" => k.by_score = match x.as_str() { Some("seller") => false, Some("score") => true, _ => return Err("seller | score".into()) },
         "sl2_state_from" => k.own_save = match x.as_str() { Some("newest") => true, Some("files") => false, _ => return Err("newest | files".into()) },
         "sl2_place" => k.place = int(x, 0, 2_000)? as u32, "sl2_log_bar" => k.log_bar = flt(x, 0.0, 1.0)?, "sl2_log_share" => k.log_share = flt(x, 0.0, 1.0)?, "sl2_log_mb" => k.log_mb = flt(x, 0.0, 2_000.0)?,
+        // dip119: SELLER 3's sending plan 2
+        _ if super::ps125_sl3plan2::KEYS.contains(&key) => k.s3.p2.set(key, x)?,
         _ => return k.l.set(key, x),
     }
     Ok(())
@@ -102,7 +104,7 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
     let mut k = Keys2::default();
     if k.size_max * 1e9 > cap as f64 { k.size_max = cap as f64 / 1e9; }
     let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
-    for key in KEYS.into_iter().chain(KEYS3).chain(super::ps117_fcst::KEYS4).chain(super::ps118_sl3::KEYS5).chain(LKEYS2).chain(LKEYS3) {
+    for key in KEYS.into_iter().chain(KEYS3).chain(super::ps117_fcst::KEYS4).chain(super::ps118_sl3::KEYS5).chain(super::ps125_sl3plan2::KEYS).chain(LKEYS2).chain(LKEYS3) {
         let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue };
         if let Err(w) = set_key(&mut k, key, x, cap) {
             errs.push((key.to_string(), format!("\"{key}\": {x} ({w})")));
@@ -119,7 +121,7 @@ pub fn ctl_parse(b: &[u8], cur: &Keys2, cap: u64) -> std::result::Result<Ctl2, S
     if k.fc.mode == super::ps117_fcst::FMode::On && k.bar != Some(0.0) { errs.push(("sl2_forecast".into(), "\"sl2_forecast\": \"on\" needs \"sl2_bar\": 0 (the cut is \"sl2_cut\")".into())); if cur.fc.mode == super::ps117_fcst::FMode::On { k.bar = cur.bar; k.cut = cur.cut; } else { k.fc.mode = cur.fc.mode; } }
     for key in o.keys() { if key.starts_with("sl2") && key != K_MODE && !KEYS.contains(&key.as_str()) && !KEYS3.contains(&key.as_str()) && !super::ps117_fcst::KEYS4.contains(&key.as_str()) && !LKEYS2.contains(&key.as_str()) && !LKEYS3.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl2 key"))); } }
     // dip114: SELLER 3's notes are made in SELLER2's thread's wake, from its V3 scores
-    for key in o.keys() { if key.starts_with("sl3") && !super::ps118_sl3::KEYS5.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl3 key"))); } }
+    for key in o.keys() { if key.starts_with("sl3") && !super::ps118_sl3::KEYS5.contains(&key.as_str()) && !super::ps125_sl3plan2::KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown sl3 key"))); } }
     if k.s3.on && !matches!(mode, Kv::Val(M3::Log | M3::Live) | Kv::Bad) { errs.push(("sl3_mode".into(), "\"sl3_mode\": \"log\" and \"live\" need SELLER2 (\"sl2\": \"log\" or \"live\"): SELLER 3's list is V3's".into())); k.s3.on = false; k.s3.live = false; }
     let any = o.keys().any(|k| k.starts_with("sl2") || k.starts_with("sl3"));
     let unset = MONEY2.into_iter().filter(|m| o.get(*m).is_none_or(|x| x.is_null()) || errs.iter().any(|e| e.0 == *m)).collect();
