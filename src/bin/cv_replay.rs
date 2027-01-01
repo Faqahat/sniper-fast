@@ -4,6 +4,7 @@
 //     the rows of their slot. Out: DIR/moms.bin (one record a moment: the row's number in the study's table, slot, place, the four forecasts, the
 //     number the book compares), DIR/inputs.f4 with --inputs (137 numbers a moment), DIR/book.jsonl (the paper book), DIR/sum.json.
 //     --cre-live: the creator's score as a run takes it (from the table at the launch), not only for a creator who trades that day (the study)
+//     --own-draw: the landing draws by the core's own count (as a run), not by the row's number in the study's table
 //     --start SLOT: nothing before that slot is seen (a run that starts in the middle of a day); --cut SLOT: nothing behind it
 //   cv_replay raw TR_PREFIX --tape TAPE.cvx ... : the same from the pump trade events (TR_PREFIX.tr.bin / .keys.bin) and a CV tape file (tools/cv_tape.py):
 //     the rows are made by the core as the engine's thread makes them
@@ -53,14 +54,14 @@ fn main() -> anyhow::Result<()> {
             let mut rw = Vec::new(); zstd::stream::read::Decoder::new(std::fs::File::open(format!("{pre}.rw.zst"))?)?.read_to_end(&mut rw)?; let n = rw.len() / 40;
             // the row's number in the study's table: sorted by coin, curve before pool, slot (stable)
             let key = |k: usize| { let b = &rw[40 * k..]; ((u4(b, 8) as u64) << 33) | (((b[6] & 1) as u64) << 32) | u4(b, 0) as u64 }; let mut ord: Vec<u32> = (0..n as u32).collect(); ord.sort_by_key(|k| key(*k as usize)); let mut kx = vec![0u32; n]; for (p, k) in ord.iter().enumerate() { kx[*k as usize] = p as u32; } drop(ord);
-            let cre_live = has(&a, "--cre-live"); let mut li = 0; let nl = la.len() / 72; c.day_start(u4(&rw, 0).max(start), start != 0);
+            let (cre_live, own_draw) = (has(&a, "--cre-live"), has(&a, "--own-draw")); let mut li = 0; let nl = la.len() / 72; c.day_start(u4(&rw, 0).max(start), start != 0);
             let mut slot = 0u32;
             for k in 0..n {
                 let b = &rw[40 * k..40 * k + 40]; let s = u4(b, 0); if s < start { continue; } if s > cut { break; }
                 while li < nl { let l = &la[72 * li..72 * li + 72]; let cs = u4(l, 56); if cs > s { break; } li += 1; if cs < start { continue; } let cr = u8_(l, 16);
                     c.launch(&LaunchIn { coin: u8_(l, 0), slot: cs, creator: cr, name: u8_(l, 32), cfee: f4(l, 64), nix: l[68], refused: l[71] & 1 == 1, cre_in_day: cre_live || uk.binary_search(&cr).is_ok() }); }
                 if s != slot { slot = s; c.clock(s); }
-                let r = Row { s, i: u16::from_le_bytes([b[4], b[5]]) as u32, pool: b[6] & 1 == 1, bad: b[6] & 2 == 2, nev: b[7], coin: uk[u4(b, 8) as usize], user: uk[u4(b, 12) as usize], fee: f4(b, 20), v: f4(b, 24), k: f4(b, 28), ds: f4(b, 32), dq: f4(b, 36), kx: kx[k] as u64 + 1 };
+                let r = Row { s, i: u16::from_le_bytes([b[4], b[5]]) as u32, pool: b[6] & 1 == 1, bad: b[6] & 2 == 2, nev: b[7], coin: uk[u4(b, 8) as usize], user: uk[u4(b, 12) as usize], fee: f4(b, 20), v: f4(b, 24), k: f4(b, 28), ds: f4(b, 32), dq: f4(b, 36), kx: if own_draw { 0 } else { kx[k] as u64 + 1 } };
                 let t = std::time::Instant::now(); let m = c.row(&r); if m.is_some() && sink.us.len() < 4_000_000 { sink.us.push(t.elapsed().as_nanos() as f32 / 1e3); }
                 if !c.moms.is_empty() || !c.out.is_empty() { sink.take(&mut c)?; }
             }

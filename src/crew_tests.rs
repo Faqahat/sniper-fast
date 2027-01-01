@@ -141,3 +141,27 @@ fn crew_ground_blocks_and_paper() {
     let (n3, _) = money(&rows, 0, 3, 0.49); assert!(n3 < n, "a sale in front of ours takes from it");
     assert_eq!((TRIP_COST, REFUSED_COST, LIMIT, SIZE, GAP, BAR_BLOCK, BAR_BUY, QUIET, HOLD_MAX, CLOSE), (0.0035, 0.0006, 1.02, 0.49, 200, 0.002, 0.003, 2, 200, 65), "the frozen form's numbers");
 }
+/// dip121 (a fault run found the line unguarded): a sleeping record of a TABLE (wallets' records, fee prints, launchers, old coins) that cannot be read makes the core SICK, by each of the
+/// three ways a table is asked; it is never taken for "a key nobody knows". (A key in front of the file's first needs no read: that one is simply unknown.) The engine's thread is ready
+/// only while the core is not sick (ps125_crew.rs `ready`; dip118_crew_a_table_that_cannot_be_read_gives_no_pick)
+#[test]
+fn crew_a_table_whose_sleeping_record_cannot_be_read_makes_the_core_sick() {
+    let dir = std::env::temp_dir().join(format!("crew-tab-{}", std::process::id())); std::fs::create_dir_all(&dir).unwrap(); let p = dir.join("a.crws"); let p = p.to_str().unwrap();
+    let mut a = Core::new(); let mut n = 0; for k in 0..20u32 { let s = 100 + 80 * k; a.size_exact(s + 40, 500); a.size_exact(s + 41, 500); group(&mut a, 1 + k % 5 + 10 * (k / 5), s, s + 40, 10, 1, &[1 + k % 3, 2 + k % 3, 40 + k % 4]); a.row(&tr(s + 42, 0, 1 + k % 5 + 10 * (k / 5), 77, true, 3.0, 35.5), true, 0.0); n += finals(&mut a).len(); }
+    assert!(n >= 15); a.tape_end(100 + 80 * 20); a.save(p, 100 + 80 * 20, serde_json::json!({"upto": "test"})).unwrap();
+    let mut seen = 0;
+    for which in 0..3 { for ask in 0..3 {
+        let (mut s, _) = Core::load(p, &dir).unwrap(); assert!(!s.sick());
+        { let t = match which { 0 => &mut s.wrec, 1 => &mut s.prints, _ => &mut s.launch }; assert!(t.asleep.as_ref().is_some_and(|x| !x.is_empty()), "table {which} has sleeping records"); assert!(t.awake.is_empty());
+          assert!(t.peek(0).is_none() && !t.sick, "a key in front of the file's first: unknown, and no read"); t.asleep.as_ref().unwrap().cut_for_test(0);
+          match ask { 0 => assert!(t.peek(u64::MAX).is_none()), 1 => assert!(!t.has(u64::MAX)), _ => { let _ = t.entry(u64::MAX); } }
+          assert!(t.sick, "table {which}, asked in way {ask}: the read failed and it is not sick"); }
+        assert!(s.sick(), "table {which}, way {ask}: the core is not sick"); seen += 1;
+    } }
+    assert_eq!(seen, 9);
+    // the old coins' table (another record length): the same line
+    let (mut s, _) = Core::load(p, &dir).unwrap(); if s.old.asleep.as_ref().is_some_and(|x| !x.is_empty()) { s.old.asleep.as_ref().unwrap().cut_for_test(0); assert!(!s.old.has(u64::MAX)); assert!(s.old.sick && s.sick()); }
+    // a record that is there and can be read leaves it healthy
+    let (mut s, _) = Core::load(p, &dir).unwrap(); let (k, _) = s.prints.asleep.as_ref().unwrap().rows(0, 1).unwrap(); assert!(s.prints.has(k[0]) && !s.prints.sick && !s.sick() && s.prints.awake.len() == 1);
+    std::fs::remove_dir_all(&dir).ok();
+}

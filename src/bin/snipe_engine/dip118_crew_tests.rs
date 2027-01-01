@@ -156,6 +156,20 @@ fn dip118_crew_the_days_turn_and_its_own_save() {
     arbx::feeds::crew_tap_set(false, None);
 }
 fn code(t: &str) -> String { t.lines().map(|l| match l.find("//") { Some(i) if !l[..i].ends_with(':') => &l[..i], _ => l }).collect::<Vec<_>>().join("\n") }
+/// dip121 (a fault run found crew.rs `Tab::wake`'s error arm unguarded): a sleeping record of a table that cannot be read -> the core is sick -> its thread is NOT READY: no pick can leave
+/// (the sending part takes a pick only while `ready`); before the read fails it is ready
+#[test]
+fn dip118_crew_a_table_that_cannot_be_read_gives_no_pick() {
+    let _tap = TAP.lock().unwrap_or_else(|e| e.into_inner());
+    // a start file with records in it: the warmed-up core of another thread, saved
+    let mut a = K::new("sk0", 990, ""); a.warm(); for (i, u) in [1u32, 2].iter().enumerate() { a.tx(ctx(1400, 20 + i as u32, 80_000 + i as u64, 4, *u, true, 0.5, 31.5 + 0.5 * i as f64)); } a.tx(ctx(1500, 0, 90_000, 58, 958, true, 1.0, 31.0));
+    let f = Files::new("crewsk1"); let st = f.p("w.crws"); a.k.core.as_mut().unwrap().save(&st, 1500, serde_json::json!({"upto": "test"})).unwrap(); let ss = sha_file(&st).unwrap();
+    let mut k = K::new("sk2", 1500, &format!(r#", "crew_state": "{st}", "crew_state_sha256": "{ss}""#)); k.tx(ctx(1510, 1, 200_000, 60, 960, true, 1.0, 31.0));
+    assert!(k.k.ready(), "{:?}", k.k.why_not); let c = k.k.core.as_mut().unwrap(); assert!(!c.sick());
+    let t = if c.prints.asleep.as_ref().is_some_and(|x| !x.is_empty()) { &mut c.prints } else { &mut c.wrec }; assert!(t.asleep.as_ref().is_some_and(|x| !x.is_empty()), "the start file has sleeping records");
+    t.asleep.as_ref().unwrap().cut_for_test(0); assert!(t.peek(u64::MAX).is_none()); assert!(c.sick()); assert!(!k.k.ready(), "a sick core is not ready: no pick");
+    k.tx(ctx(1511, 1, 200_200, 60, 961, true, 1.0, 31.5)); assert!(!k.k.sh.lv.ready(), "what the sending part reads (a pick is taken only while ready) says no");
+}
 /// NOTHING CAN BE SENT, AND NOTHING OF ANOTHER ARM IS IN IT: the text of CREW's two files; who names it in the engine, and with which lines
 #[test]
 fn dip118_nothing_can_be_sent() {

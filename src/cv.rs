@@ -172,7 +172,7 @@ impl Table {
 // ---------------------------------------------------------------------------------------------------------------- rows and what comes in
 /// one row of the study's table
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Row { pub s: u32, pub i: u32, pub pool: bool, pub bad: bool, pub nev: u8, pub coin: u64, pub user: u64, pub fee: f32, pub v: f32, pub k: f32, pub ds: f32, pub dq: f32, /// the row's number in the study's table + 1 (a replay of it: the landing draw takes it); 0: the core counts itself
+pub struct Row { pub s: u32, pub i: u32, pub pool: bool, pub bad: bool, pub nev: u8, pub coin: u64, pub user: u64, pub fee: f32, pub v: f32, pub k: f32, pub ds: f32, pub dq: f32, /// the row's number in the study's table + 1 (a replay of it: the landing draw takes it); 0: the draw takes the moment's own running number
     pub kx: u64 }
 /// a pump trade event: reserves right behind it
 #[derive(Clone, Copy, Debug)]
@@ -294,7 +294,7 @@ struct Day { wid: FxHashMap<u64, u32>, wal: Vec<Wal>, ws: Vec<[f64; 6]>, coins: 
 impl Day { fn new(since: u32, late_start: bool) -> Day { Day { wid: FxHashMap::default(), wal: Vec::new(), ws: Vec::new(), coins: FxHashMap::default(), pools: FxHashMap::default(), pooled: FxHashMap::default(), launch: FxHashMap::default(), ncre: FxHashMap::default(), nname: FxHashMap::default(), since, late_start, active: Vec::new(), swept: 0 } } }
 const ZERO6: [f64; 6] = [0.0; 6];
 pub struct Core {
-    pub tab: Table, pub model: Option<Models>, day: Day, pub out: Vec<Out>, pub moms: Vec<Mom>, pub n: Counts, pub sizes: Sizes, pub ours: Vec<u64>, seq: u64, ids: u64, mids: u64, pub top: u32,
+    pub tab: Table, pub model: Option<Models>, day: Day, pub out: Vec<Out>, pub moms: Vec<Mom>, pub n: Counts, pub sizes: Sizes, pub ours: Vec<u64>, ids: u64, mids: u64, pub top: u32,
     /// a replay for the parity: the inputs of every moment are made (also where no forecast is asked); moments before this slot are outside the judged time
     pub all_inputs: bool, pub ok_from: u32, /// the book is kept (off: forecasts only)
     pub book: bool, /// pool rows come in ("cv_pools"); off: curve only, a full curve never sells
@@ -302,7 +302,7 @@ pub struct Core {
     pub open_bags: u32,
 }
 impl Core {
-    pub fn new(tab: Table) -> Core { let ours = tab.ours.clone(); Core { tab, model: None, day: Day::new(0, true), out: Vec::new(), moms: Vec::new(), n: Counts::default(), sizes: Sizes::default(), ours, seq: 0, ids: 0, mids: 0, top: 0, all_inputs: false, ok_from: 0, book: true, pools_on: true, open_bags: 0 } }
+    pub fn new(tab: Table) -> Core { let ours = tab.ours.clone(); Core { tab, model: None, day: Day::new(0, true), out: Vec::new(), moms: Vec::new(), n: Counts::default(), sizes: Sizes::default(), ours, ids: 0, mids: 0, top: 0, all_inputs: false, ok_from: 0, book: true, pools_on: true, open_bags: 0 } }
     pub fn sick(&self) -> bool { self.tab.sick }
     pub fn since(&self) -> (u32, bool) { (self.day.since, self.day.late_start) }
     pub fn coins(&self) -> usize { self.day.coins.len() }
@@ -464,7 +464,7 @@ impl Core {
         c.prune(r.s);
         // ---- the book
         if self.book && self.model.is_some() && (c.book.is_some() || ret.is_some_and(|m| m.1 > BAR_BUY)) {
-            let rl = RowL { s: r.s, i: r.i, kx: if r.kx != 0 { r.kx - 1 } else { self.seq += 1; self.seq }, v, k, pool: r.pool, bad: r.bad };
+            let rl = RowL { s: r.s, i: r.i, kx: if r.kx != 0 { r.kx - 1 } else { mid }, v, k, pool: r.pool, bad: r.bad };
             let mut b = c.book.take().unwrap_or_else(|| { self.day.active.push(r.coin); Box::new(Book { st: St::Idle, fs: None, closing: Vec::new(), after: Vec::new(), depth: 0 }) });
             let mut cx = Cx { land: &self.tab.land, sizes: &mut self.sizes, out: &mut self.out, n: &mut self.n, ids: &mut self.ids, coin: r.coin, open: &mut self.open_bags };
             b.row(&mut cx, RowM { r: rl, m: ret }, x);
