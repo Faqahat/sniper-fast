@@ -1,7 +1,8 @@
 // =====================================================================================================================
-// dip118 CREW ("crew_mode"), NOTES ONLY: off (absent: nothing of this runs, the engine is dip116's) | log. "live" is refused aloud: there is no sending part.
-// The rule is src/crew.rs (the frozen CREWMODEL in the frozen form of sniper-crewopt-1231). NOTHING HERE CAN SEND: this file holds no lane, no key and no socket, and
-// nothing leaves it but journal records and lines (`dip118_nothing_can_be_sent` reads the text).
+// dip118 CREW ("crew_mode"), THE NOTES: off (absent: nothing of this runs, the engine is dip116's) | log. "live" is refused aloud unless the engine was started for it; what "live"
+// does is ps126_crewlive.rs (stage 2). The rule is src/crew.rs (the frozen CREWMODEL in the frozen form of sniper-crewopt-1231). NOTHING HERE CAN SEND: this file holds no lane, no key
+// and no socket; what leaves it are journal records, lines, and (only while ps126's `want` is set) a pick or a sale's word through ps126's one handle (`dip118_nothing_can_be_sent`
+// reads the text).
 //
 // AN ARM OF ITS OWN  No score, pick or filter of any other arm comes in here and none of CREW goes to them: its own thread ("crew-core", below the main loop's priority), its own
 //   copy of each executed pump tx over its own queue, its own coins, records, files, keys and counts. The main loop never waits for it: a full queue is this arm's loss alone;
@@ -19,6 +20,7 @@
 use super::*;
 use arbx::crew::{self, Blocks, Core, Eval, Model, PRow, Tr, BAR_BLOCK, BAR_BUY, GAP, LIMIT, SIZE};
 use arbx::feeds::clock::now_ns;
+use super::ps126_crewlive::{self as lv, LKeys, LvIn, ThL};
 use std::collections::{BTreeMap, VecDeque};
 
 const CTL_EVERY: Duration = Duration::from_secs(10);
@@ -38,7 +40,6 @@ const STATUS_NS: u64 = 600_000_000_000;
 const STATUS_FIRST_NS: u64 = 30_000_000_000;
 /// a transaction whose feed time is so far off the clock comes from a replay
 const REPLAY_NS: u64 = 600_000_000_000;
-const NO_LIVE: &str = "CREW has no sending part: notes only (off | log)";
 
 // ---------------------------------------------------------------------------------------------------------------- the keys
 pub const K_MODE: &str = "crew_mode";
@@ -71,15 +72,22 @@ fn set_key(k: &mut KeysC, key: &str, x: &serde_json::Value) -> Result<(), String
 }
 #[derive(Debug, PartialEq)]
 pub struct CtlC { /// None: refused, the mode in force stays
-    pub on: Option<bool>, pub k: KeysC, pub errs: Vec<(String, String)>, pub any: bool }
+    pub on: Option<bool>, pub k: KeysC, pub errs: Vec<(String, String)>, pub any: bool, /// stage 2: the sending part's keys (ps126)
+    pub lk: LKeys }
 /// the control file's crew keys (pure): absent = the default, refused = the value in force. Err: not a JSON object: nothing changes
-pub fn ctl_parse(b: &[u8], cur: &KeysC) -> Result<CtlC, String> {
+pub fn ctl_parse(b: &[u8], cur: &KeysC) -> Result<CtlC, String> { ctl_parse2(b, cur, &LKeys::default()) }
+/// `ctl_parse` with the sending part's keys in force (`cur_l`)
+pub fn ctl_parse2(b: &[u8], cur: &KeysC, cur_l: &LKeys) -> Result<CtlC, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?; let o = v.as_object().ok_or("not an object")?; let mut errs = Vec::new(); let word = |k: &str| o.get(k).filter(|x| !x.is_null()).map(|x| x.as_str().unwrap_or("?").to_string());
-    let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true), Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {NO_LIVE}"))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
+    let asked = lv::asked(word(K_MODE).as_deref());
+    let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true), Some(_) if asked => Some(true), Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {}", lv::NO_LIVE))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
     let mut k = KeysC::default(); let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
     for key in KEYS { let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue }; if let Err(w) = set_key(&mut k, key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v); } } }
-    for key in o.keys() { if key.starts_with("crew") && key != K_MODE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown crew key"))); } }
-    Ok(CtlC { on, k, errs, any: o.keys().any(|k| k.starts_with("crew")) })
+    // stage 2: the sending part's keys (absent = its default, refused = the value in force)
+    let mut lk = LKeys { live: asked, ..LKeys::default() }; let lwas: BTreeMap<&str, serde_json::Value> = cur_l.state().into_iter().collect();
+    for key in lv::LKEYS { let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue }; if let Err(w) = lv::set_key(&mut lk, key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = lwas.get(key) { let _ = lv::set_key(&mut lk, key, v); } } }
+    for key in o.keys() { if key.starts_with("crew") && key != K_MODE && !KEYS.contains(&key.as_str()) && !lv::LKEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown crew key"))); } }
+    Ok(CtlC { on, k, errs, any: o.keys().any(|k| k.starts_with("crew")), lk })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the files
@@ -144,16 +152,21 @@ impl Line {
 struct Lat { t_rx: u64, to_tap: f32, queue: f32, compute: f32 }
 impl Lat { fn ready(&self) -> f32 { self.to_tap + self.queue + self.compute } fn td(&self) -> u64 { self.t_rx + (self.ready() as f64 * 1e3) as u64 } }
 struct Step { slot: u32, last: Lat, rows: u32, /// the first buy of this group whose score was over the bar: (rows then, score, time, reserve, its place)
-    cross: Option<(u32, f32, Lat)> }
+    cross: Option<(u32, f32, Lat)>, /// stage 2: the group's last buy as the feed gave it; a pick of this group left already
+    at: At, sent: bool }
+/// a buy as the feed gave it: its place, signature, buyer, the curve right behind it, pump's fee
+#[derive(Clone, Copy)]
+pub struct At { pub idx: u32, pub sig: [u8; 64], pub user: Pk, pub vsol: u64, pub vtok: u64, pub fbp: u16 }
 enum Vd { Asked, Ok, No(&'static str) }
 #[derive(Default, Clone, Copy)]
 struct NC { txs: u64, trades: u64, steps: u64, events: u64, ground: u64, signals: u64, blocked: u64, starts: u64, would: u64, refused: u64, not_whole: u64, not_ready: u64, early: u64, early_whole_ok: u64, early_never: u64, settled: u64, holes: u64, tips_none: u64, saves: u64, turns: u64, sizes_told: u64 }
 
 pub struct KerC {
-    k: KeysC, out: crossbeam_channel::Sender<Out>, sh: Arc<ShC>, core: Option<Box<Core>>, model_fl: FlC, model_slot: u32, state_from: String, tried: bool, said: Vec<String>, why_not: Option<String>,
+    k: KeysC, out: crossbeam_channel::Sender<Out>, pub sh: Arc<ShC>, core: Option<Box<Core>>, model_fl: FlC, model_slot: u32, state_from: String, tried: bool, said: Vec<String>, why_not: Option<String>,
     blocks: Blocks, blocks_c: Blocks, verdict: FxHashMap<u64, Vd>, asks: VecDeque<(Pk, u64, u32)>, steps: FxHashMap<u64, Step>, papers: Vec<Paper>, book: [[Line; 5]; 3],
     tip: (u32, u32), tiplog: VecDeque<(u64, u32, u32)>, first_rx: Vec<(u32, u64)>, top_slot: u32, feed_now: u64, virt: bool, tape: Option<Tape>, tape_said: bool, lost: u64, first_slot: u32, t0: u64,
-    us_tap: Ring, us_queue: Ring, us_compute: Ring, us_ready: Ring, us_closed: Ring, us_tx: Ring, n: NC, size_slot: u32, next_sum: u64, next_status: u64, next_turn: u64, next_save: u64, last_lat: Option<Lat>, /// so many slots without a trade are a hole
+    us_tap: Ring, us_queue: Ring, us_compute: Ring, us_ready: Ring, us_closed: Ring, us_tx: Ring, n: NC, size_slot: u32, next_sum: u64, next_status: u64, next_turn: u64, next_save: u64, last_lat: Option<Lat>, /// stage 2: its side of a live position (empty unless a pick left)
+    pub lv: ThL, /// so many slots without a trade are a hole
     pub silent: u32,
     #[cfg(test)]
     pub panic_at: u32,
@@ -161,7 +174,7 @@ pub struct KerC {
 impl KerC {
     pub fn new(k: KeysC, out: crossbeam_channel::Sender<Out>, sh: Arc<ShC>) -> KerC {
         KerC { k, out, sh, core: None, model_fl: FlC::default(), model_slot: 0, state_from: String::new(), tried: false, said: Vec::new(), why_not: None, blocks: Blocks::default(), blocks_c: Blocks::default(), verdict: FxHashMap::default(), asks: VecDeque::new(), steps: FxHashMap::default(), papers: Vec::new(), book: Default::default(),
-            tip: (0, 0), tiplog: VecDeque::new(), first_rx: vec![(0, 0); 1024], top_slot: 0, feed_now: 0, virt: false, tape: None, tape_said: false, lost: 0, first_slot: 0, t0: 0, us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_closed: Ring::default(), us_tx: Ring::default(), n: NC::default(), size_slot: 0, next_sum: 0, next_status: 0, next_turn: 0, next_save: 0, last_lat: None, silent: SILENT,
+            tip: (0, 0), tiplog: VecDeque::new(), first_rx: vec![(0, 0); 1024], top_slot: 0, feed_now: 0, virt: false, tape: None, tape_said: false, lost: 0, first_slot: 0, t0: 0, us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_closed: Ring::default(), us_tx: Ring::default(), n: NC::default(), size_slot: 0, next_sum: 0, next_status: 0, next_turn: 0, next_save: 0, last_lat: None, lv: ThL::default(), silent: SILENT,
             #[cfg(test)]
             panic_at: 0 }
     }
@@ -230,7 +243,9 @@ impl KerC {
             let lat = Lat { t_rx: m.t_rx, to_tap: m.to_tap_us, queue, compute: t_deq.elapsed().as_nanos() as f32 / 1e3 }; self.last_lat = Some(lat);
             let row = PRow { s: m.slot, i: m.idx, j: j.min(255) as u8, buy: e.buy, v: e.vsol as f64 / 1e9 };
             for p in self.papers.iter_mut() { if p.coin == ck { p.rows.push(row); } }
-            if !core.out.is_empty() { let outs: Vec<crew::Out> = core.out.drain(..).collect(); for o in outs { match o { crew::Out::Step(e) => self.on_step(&e, lat), crew::Out::Final(e) => self.on_final(&e, lat, Some((ck, row))) } } }
+            if !self.lv.idle() { self.lv.trade(&e.mint, e.buy, m.slot as u64); }
+            let at = At { idx: m.idx, sig: m.sig, user: e.user, vsol: e.vsol, vtok: e.vtok, fbp: e.fbp };
+            if !core.out.is_empty() { let outs: Vec<crew::Out> = core.out.drain(..).collect(); for o in outs { match o { crew::Out::Step(e) => self.on_step(&e, lat, at), crew::Out::Final(e) => self.on_final(&e, lat, Some((ck, row))) } } }
         }
         // the launch gate's answers
         while let Some((mint, ck, s)) = self.asks.front().copied() { match self.sh.launch.get(&mint, s) { Some(r) => { self.verdict.insert(ck, r.map_or(Vd::Ok, Vd::No)); self.asks.pop_front(); } None => if s + 90 < m.slot { self.verdict.insert(ck, Vd::No("not judged")); self.asks.pop_front(); } else { break } } }
@@ -239,13 +254,15 @@ impl KerC {
         self.after(m.slot);
     }
     /// a group grew by a buy and stands on the ground
-    fn on_step(&mut self, e: &Eval, lat: Lat) {
+    fn on_step(&mut self, e: &Eval, lat: Lat, at: At) {
         self.n.steps += 1; if e.score.is_nan() { return; }
-        let st = self.steps.entry(e.seqx).or_insert(Step { slot: e.slot, last: lat, rows: 0, cross: None }); st.last = lat; st.rows = e.rows;
+        let st = self.steps.entry(e.seqx).or_insert(Step { slot: e.slot, last: lat, rows: 0, cross: None, at, sent: false }); st.last = lat; st.rows = e.rows; st.at = at;
         if e.score > BAR_BUY && st.cross.is_none() { st.cross = Some((e.rows, e.score, lat));
             // the watch row: acting at this buy, not knowing whether the group goes on
             let ok = e.whole && matches!(self.verdict.get(&e.coin), Some(Vd::Ok)) && self.ready_now();
-            if ok && self.blocks_c.signal(e.coin, e.slot, e.score).would_buy { self.papers.push(Paper { kind: 2, mint: e.mint, coin: e.coin, slot: e.slot, score: e.score, v_ref: e.v1, td: lat.td(), rows: vec![PRow { s: e.slot, i: e.y_i as u32, j: e.y_j, buy: true, v: e.v1 }], sorted: 1, var: Default::default(), rows_then: e.rows }); } }
+            if ok && self.blocks_c.signal(e.coin, e.slot, e.score).would_buy { self.papers.push(Paper { kind: 2, mint: e.mint, coin: e.coin, slot: e.slot, score: e.score, v_ref: e.v1, td: lat.td(), rows: vec![PRow { s: e.slot, i: e.y_i as u32, j: e.y_j, buy: true, v: e.v1 }], sorted: 1, var: Default::default(), rows_then: e.rows });
+                // stage 2, "crew_at" cross (a test row, not the frozen rule): the pick leaves at this buy
+                if self.sh.lv.want() && self.sh.lv.cross() { self.pick(e, lat, at, true); if let Some(s) = self.steps.get_mut(&e.seqx) { s.sent = true; } } } }
     }
     fn ready_now(&self) -> bool { self.model_slot != 0 && age_err(self.top_slot, self.model_slot, self.k.model_age_h, "crew_model_age_h").is_none() }
     /// the group is whole: the frozen event. `row`: the trade that ended it, if it is one of a coin (it stands behind the group)
@@ -266,11 +283,20 @@ impl KerC {
         self.rec("crew_signal", serde_json::json!({"slot": e.slot, "place": e.y_i, "first_place": e.x_i, "mint": b58(&e.mint), "wallets": e.wpk.iter().map(b58).collect::<Vec<_>>(), "rows": e.rows, "boost": e.h, "rand": e.e, "score": e.score, "blocked": v.blocked, "starts_block": v.starts, "would_buy": v.would_buy,
             "launch": refused, "whole": e.whole, "reserve": e.v1, "us": {"to_tap": last.to_tap, "queue": last.queue, "compute": last.compute, "ready": last.ready(), "closed": closed},
             "first_over_bar": st.cross.map(|c| serde_json::json!({"rows": c.0, "score": c.1, "us_ready": c.2.ready()})), "x": x}));
+        // stage 2, the frozen rule: the group is whole and starts a block over the bar: the pick leaves now (unless one left at an earlier buy of it)
+        if v.would_buy && self.sh.lv.want() && !self.sh.lv.cross() && !st.sent { self.pick(e, last, st.at, false); }
         if v.would_buy { for (kind, td) in [(0, last.td()), (1, now.td().max(last.td()))] { let mut rows = vec![PRow { s: e.slot, i: e.y_i as u32, j: e.y_j, buy: true, v: e.v1 }]; if let Some((ck, r)) = row { if ck == e.coin && (r.s, r.i, r.j) > (e.slot, e.y_i as u32, e.y_j) { rows.push(r); } }
             self.papers.push(Paper { kind, mint: e.mint, coin: e.coin, slot: e.slot, score: e.score, v_ref: e.v1, td, rows, sorted: 1, var: Default::default(), rows_then: e.rows }); } }
     }
+    /// stage 2: a pick leaves through ps126's handle (which exists only in a run started for it, and is asked only while `want`)
+    fn pick(&mut self, e: &Eval, lat: Lat, at: At, cross: bool) {
+        self.lv.pick(e.mint, e.slot as u64);
+        self.sh.lv.tell(lv::CrewMsg::Pick(Box::new(lv::Pick { mint: e.mint, slot: e.slot as u64, idx: at.idx as u64, t_rx: lat.t_rx, sig: at.sig, user: at.user, wallets: e.wpk.clone(), vsol: at.vsol, vtok: at.vtok, fbp: at.fbp, score: e.score, rows: e.rows, cross, t_ready: now_ns(), us_ready: lat.ready() })));
+    }
     /// the papers whose time has come; the hour's sum; the day's turn; the saves
     fn after(&mut self, slot: u32) {
+        self.sh.lv.ready_is(self.ready() && self.ready_now());
+        if !self.lv.idle() { self.lv.clock(slot as u64, &self.sh.lv); }
         let now = self.feed_now;
         let mut i = 0; while i < self.papers.len() { if self.settle(i, now) { let p = self.papers.swap_remove(i); self.settled(p); } else { i += 1; } }
         self.steps.retain(|_, s| s.slot + 2 >= slot);
@@ -327,6 +353,7 @@ impl KerC {
     pub fn tick(&mut self, slot: u64) {
         if !self.virt && self.feed_now != 0 { self.feed_now = self.feed_now.max(now_ns()); }
         if let Some(mut c) = self.core.take() { let s = slot as u32; if !self.virt && s > c.cur + 2 && c.cur != 0 && s < c.cur + 100_000 { c.tick(s - 2); } let outs: Vec<crew::Out> = c.out.drain(..).collect(); self.core = Some(c); if let Some(mut l) = self.last_lat { if !outs.is_empty() { if !self.virt { l = Lat { t_rx: now_ns(), to_tap: 0.0, queue: 0.0, compute: 0.0 }; } for o in outs { if let crew::Out::Final(e) = o { self.on_final(&e, l, None); } } } } }
+        if !self.lv.idle() && !self.virt { self.lv.clock(slot, &self.sh.lv); }
         if self.top_slot != 0 { self.after(self.top_slot); }
     }
     fn sum_json(&self) -> serde_json::Value {
@@ -355,10 +382,10 @@ impl KerC {
 }
 /// what its thread is told
 pub struct CT { pub mint: Pk, pub user: Pk, pub buy: bool, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64, pub fbp: u16 }
-pub struct CTx { pub slot: u32, pub idx: u32, pub fee: u32, pub tip: u32, pub tip_none: bool, pub t_rx: u64, pub to_tap_us: f32, pub at: Instant, pub virt: bool, pub payer: Pk, pub tr: Vec<CT> }
-pub enum CIn { Tx(CTx), Set(Box<KeysC>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
+pub struct CTx { pub slot: u32, pub idx: u32, pub fee: u32, pub tip: u32, pub tip_none: bool, pub t_rx: u64, pub to_tap_us: f32, pub at: Instant, pub virt: bool, pub payer: Pk, pub sig: [u8; 64], pub tr: Vec<CT> }
+pub enum CIn { Tx(CTx), Set(Box<KeysC>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop, /** stage 2: the fate of a pick (ps126) */ Lv(LvIn) }
 #[derive(Default)]
-pub struct ShC { pub tap_drop: AtomicU64, pub dead: AtomicBool, pub launch: super::ps115_launch::Ask }
+pub struct ShC { pub tap_drop: AtomicU64, pub dead: AtomicBool, pub launch: super::ps115_launch::Ask, pub lv: lv::ShL }
 /// ON ITS OWN THREAD: a panic in here ends this arm alone
 fn core_thread(mut k: Box<KerC>, q: crossbeam_channel::Receiver<CIn>, clock: Arc<Shared>) {
     arbx::runtime::nice_this_thread(CORE_NICE); let (sh, out) = (k.sh.clone(), k.out.clone());
@@ -366,7 +393,7 @@ fn core_thread(mut k: Box<KerC>, q: crossbeam_channel::Receiver<CIn>, clock: Arc
         let mut n = 0;
         loop {
             let m = if n == 0 { match q.recv_timeout(Duration::from_millis(2)) { Ok(m) => m, Err(crossbeam_channel::RecvTimeoutError::Timeout) => break, Err(_) => return } } else { match q.try_recv() { Ok(m) => m, Err(crossbeam_channel::TryRecvError::Disconnected) => return, Err(_) => break } };
-            match m { CIn::Tx(x) => k.tx(&x), CIn::Set(x) => k.set(*x), CIn::Finish(r) => { let _ = r.send(k.finish()); return; } CIn::Stop => { let _ = k.finish(); return; } }
+            match m { CIn::Tx(x) => k.tx(&x), CIn::Set(x) => k.set(*x), CIn::Lv(x) => k.lv.told(x), CIn::Finish(r) => { let _ = r.send(k.finish()); return; } CIn::Stop => { let _ = k.finish(); return; } }
             n += 1; if n >= 64 { break; }
         }
         k.tick(clock.cur_slot());
@@ -380,10 +407,11 @@ fn core_thread(mut k: Box<KerC>, q: crossbeam_channel::Receiver<CIn>, clock: Arc
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Crew { pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>, pub used: bool, pub on: bool, pub k: KeysC, /// its queue: Some = it runs (on_exec's one branch)
-    pub tap: Option<crossbeam_channel::Sender<CIn>>, h: Option<std::thread::JoinHandle<()>>, pub sh: Arc<ShC>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
+    pub tap: Option<crossbeam_channel::Sender<CIn>>, h: Option<std::thread::JoinHandle<()>>, pub sh: Arc<ShC>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool, /// stage 2: the sending part's state (ps126)
+    pub lv: lv::Lv,
     #[cfg(test)]
     pub parked: Option<(Box<KerC>, crossbeam_channel::Receiver<CIn>)> }
-impl Default for Crew { fn default() -> Crew { Crew { ctl: None, used: false, on: false, k: KeysC::default(), tap: None, h: None, sh: Arc::new(ShC::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
+impl Default for Crew { fn default() -> Crew { Crew { ctl: None, used: false, on: false, k: KeysC::default(), tap: None, h: None, sh: Arc::new(ShC::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test), lv: lv::Lv::default(),
     #[cfg(test)]
     parked: None } } }
 impl PsLive {
@@ -391,26 +419,32 @@ impl PsLive {
     pub(super) fn crew_ctl_check(&mut self, force: bool) {
         let Some((path, mt0, at)) = self.crew.ctl.clone() else { return }; if !(force || at.elapsed() >= CTL_EVERY) { return; }
         let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok(); if let Some(c) = self.crew.ctl.as_mut() { c.2 = Instant::now(); } if !force && mt == mt0 { return; } if let Some(c) = self.crew.ctl.as_mut() { c.1 = mt; }
-        let cur = self.crew.k.clone(); let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, &cur), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", &cur), Err(e) => Err(e.to_string()) }; self.crew_apply(got, &path);
+        let (cur, cl) = (self.crew.k.clone(), self.crew.lv.k.clone()); let got = match std::fs::read(&path) { Ok(b) => ctl_parse2(&b, &cur, &cl), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse2(b"{}", &cur, &cl), Err(e) => Err(e.to_string()) }; self.crew_apply(got, &path);
     }
     fn crew_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); r["t"] = now_ns().into(); self.rec(r); self.line(l); }
-    pub(super) fn crew_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.crew.on { "log" } else { "off" }}); for (k, v) in self.crew.k.state() { j[k] = v; } j }
+    pub(super) fn crew_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: lv::word(self.crew.on, self.crew.lv.on)}); for (k, v) in self.crew.k.state() { j[k] = v; } for (k, v) in self.crew.lv.k.state() { j[k] = v; } j }
     /// apply the parsed control keys (the tests call it directly)
     pub(super) fn crew_apply(&mut self, got: Result<CtlC, String>, path: &str) {
         let c = match got { Ok(c) => c, Err(e) => { if self.crew.used { self.crew.ctl_errors += 1; self.crew_out(false, serde_json::json!({"dip118": true, "key": "the file", "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip118: the control file is not taken ({e}): nothing changes")); } return } };
         if c.any && (c.on == Some(true) || !c.errs.is_empty()) { self.crew.used = true; } if !self.crew.used { return; }
         for (k, e) in c.errs { self.crew.ctl_errors += 1; self.crew_out(false, serde_json::json!({"dip118": true, "key": k, "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip118: \"{k}\" REFUSED ({e}): the old value stays")); }
         let was = self.crew_state(); let ch = self.crew.k != c.k; self.crew.k = c.k; self.crew.on = c.on.unwrap_or(self.crew.on);
+        // (a mode word that was refused leaves the sending part's word as it was)
+        let live = if c.on.is_some() { c.lk.live } else { self.crew.lv.k.live }; self.crew.lv.k = LKeys { live, ..c.lk };
         if !self.crew.on { self.crew_thread_stop(); } else if self.crew.tap.is_none() && !self.crew.dead { self.crew_thread_start(); } else if ch { self.crew.set_due = true; self.crew_set(); }
+        // stage 2: is it live now? (one branch unless "live" is or was written in a run started for it)
+        if self.crew.lv.k.live || self.crew.lv.asked || self.crew.lv.on { self.crew_lv_apply(path); } else { self.crew.lv.log = self.crew.on; }
         let now_s = self.crew_state(); if now_s == was { return; } self.crew.ctl_changes += 1; let (mut chg, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { chg[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
-        let m = if self.crew.on { "CREW LOG: a model of its own; its signals and their paper money are noted (MODELLED), nothing is sent" } else { "CREW OFF: nothing" };
+        let m = if self.crew.lv.on { self.crew_meaning() } else if self.crew.on { "CREW LOG: a model of its own; its signals and their paper money are noted (MODELLED), nothing is sent".to_string() } else { "CREW OFF: nothing".to_string() };
         self.crew_out(true, serde_json::json!({"dip118": chg, "was": {"dip118": old}, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip118: {} ({path}) | {m}", txt.join(", ")));
     }
     /// the new keys to the thread; a full queue: again at the next tick
     fn crew_set(&mut self) { if !std::mem::take(&mut self.crew.set_due) { return; } if let Some(t) = self.crew.tap.as_ref() { self.crew.set_due = matches!(t.try_send(CIn::Set(Box::new(self.crew.k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))); } }
     fn crew_thread_start(&mut self) {
         let sh = Arc::new(ShC::default()); let ker = Box::new(KerC::new(self.crew.k.clone(), self.out.clone(), sh.clone())); self.crew.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<CIn>(Q_TAP); arbx::feeds::crew_tap_set(true, None);
+        // stage 2: its way into the main loop, only in a run started for it; a position that is open is told to the new thread
+        self.crew_lv_thread(&tx);
         #[cfg(test)]
         if self.crew.no_threads { self.crew.tap = Some(tx); self.crew.parked = Some((ker, rx)); return; }
         let clock = self.sh.clone();
@@ -425,18 +459,20 @@ impl PsLive {
     /// `launch_of`: the main loop's knowledge of a coin's launch: the live gate's word on the coins its thread asked about is given here (nothing that sends reads the answer)
     pub(super) fn crew_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {
         if self.crew.tap.is_none() { return; }
-        if self.crew.sh.launch.due() { self.crew.sh.launch.answer(|m| { let l = launch_of(m).or_else(|| self.launches.get(m).cloned()); psrearm::launch_refusal(l.as_ref(), self.allow_holder) }); }
+        if self.crew.sh.launch.due() { let mut kept: Vec<Launch> = Vec::new(); let keep = lv::opened();
+            self.crew.sh.launch.answer(|m| { let l = launch_of(m).or_else(|| self.launches.get(m).cloned()); let r = psrearm::launch_refusal(l.as_ref(), self.allow_holder); if keep && r.is_none() { kept.extend(l); } r });
+            for l in kept { self.crew_lv_launch(&l.mint.clone(), &l, a.slot); } }
         let Some(t) = self.crew.tap.as_ref() else { return }; if !x.ok || x.trades.is_empty() { return; } let t0 = Instant::now();
         // (a feed time more than ten minutes off the clock: not a run but a replay of recorded slots; the engine's replay does not set the virtual clock)
         let tip = arbx::feeds::crew_tip_take(&a.tx.sig); let now = now_ns(); let virt = arbx::feeds::clock::virtual_time().is_some() || now.abs_diff(a.t_rx) > REPLAY_NS;
         let m = CTx { slot: a.slot as u32, idx: x.index.min(u32::MAX as u64) as u32, fee: x.fee.min(u32::MAX as u64) as u32, tip: tip.unwrap_or(0).min(u32::MAX as u64) as u32, tip_none: tip.is_none(), t_rx: a.t_rx, to_tap_us: if virt { 0.0 } else { now.saturating_sub(a.t_rx) as f32 / 1e3 }, at: t0, virt,
-            payer: a.tx.keys.first().copied().unwrap_or_default(), tr: x.trades.iter().filter(|e| e.vsol > 0).map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, fbp: (e.fbps + e.cbps).min(65535) as u16 }).collect() };
+            payer: a.tx.keys.first().copied().unwrap_or_default(), sig: a.tx.sig, tr: x.trades.iter().filter(|e| e.vsol > 0).map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, fbp: (e.fbps + e.cbps).min(65535) as u16 }).collect() };
         // (a replay is not real time: there, and only there, a full queue is waited for; a run never waits)
         let lost = if m.virt { t.send_timeout(CIn::Tx(m), Duration::from_secs(30)).is_err() } else { t.try_send(CIn::Tx(m)).is_err() };
         if lost { self.crew.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.crew.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     pub(super) fn crew_tick(&mut self) {
-        self.crew_ctl_check(false); self.crew_set();
+        self.crew_ctl_check(false); self.crew_set(); self.crew_lv_tick();
         if self.crew.tap.is_some() && !self.crew.dead && (self.crew.sh.dead.load(Ordering::Acquire) || self.crew.h.as_ref().is_some_and(|h| h.is_finished())) {
             self.crew.dead = true; self.crew_thread_stop(); self.rec(serde_json::json!({"ev": "crew_file", "ok": false, "what": "thread died", "t": now_ns()})); self.line("  CREW: its thread DIED: CREW's notes are off for this run (nothing else is touched)".into());
         }
@@ -452,9 +488,9 @@ impl PsLive {
             None => serde_json::json!({}),
         };
         arbx::feeds::crew_tap_set(false, None);
-        let p = self.crew.us_tap.pct(); j["mode"] = self.crew_state()[K_MODE].clone(); j["dead"] = self.crew.dead.into(); j["ctl_changes"] = self.crew.ctl_changes.into(); j["ctl_errors"] = self.crew.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["tap_lost"] = self.crew.sh.tap_drop.load(Ordering::Relaxed).into(); j["keys"] = self.crew_state(); Some(j)
+        let p = self.crew.us_tap.pct(); j["mode"] = self.crew_state()[K_MODE].clone(); j["dead"] = self.crew.dead.into(); j["ctl_changes"] = self.crew.ctl_changes.into(); j["ctl_errors"] = self.crew.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["tap_lost"] = self.crew.sh.tap_drop.load(Ordering::Relaxed).into(); j["keys"] = self.crew_state(); if self.crew.lv.run || self.crew.lv.asked { j["live"] = self.crew_lv_json(); } Some(j)
     }
 }
 #[cfg(test)]
 #[path = "dip118_crew_tests.rs"]
-mod dip118_crew_tests;
+pub mod dip118_crew_tests;

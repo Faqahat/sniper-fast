@@ -121,7 +121,8 @@ const H2FLAGS: [&str; 2] = ["--presend-live-m2seen-log", "--presend-live-m2seen-
 /// dip37 FEE A/B: its flags (each needs --presend-live; the parameters after the first need --presend-live-fee-ab on; psfeeab.rs)
 /// dip37c: the per-send blocklist's flag (needs --presend-live-blocklist)
 /// dip114: these (ps116_more::FLAG, ps119_sl3live::FLAG; dip115: ps122_mk2plive::FLAG) are written out: check_flags reads every "--flag" literal of this file's source; with the names of the constants here a real start was refused
-const BLSFLAGS: [&str; 5] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve"];
+/// dip118: ps126_crewlive::FLAG likewise
+const BLSFLAGS: [&str; 6] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve", "--presend-live-crew"];
 
 const FABFLAGS: [&str; 6] = ["--presend-live-fee-ab", "--presend-live-ab-cu-price-micro", "--presend-live-ab-cu-limit", "--presend-live-ab-tip-lamports",
     "--presend-live-ab-clients", "--presend-live-ab-split"];
@@ -516,6 +517,8 @@ pub mod ps113_sw1;
 /// dip115 MARKHOR 2 (mk2), notes only: a model of its own over a copy of the feed of its own ("mk2_mode" absent or off = nothing)
 pub mod ps120_mk2;
 pub mod ps125_crew;
+/// dip118 CREW, the sending part (nothing unless the engine was started with --presend-live-crew on and "crew_mode" is live)
+pub mod ps126_crewlive;
 /// dip115 MARKHOR 2, its pools part, notes only: threads, stream, files and keys of its own ("mk2_pools" absent or off = nothing)
 pub mod ps121_mk2p;
 /// dip115 MARKHOR 2, the pools' buying and selling (nothing of it runs without its own start option and "mk2_pools": "live")
@@ -3674,6 +3677,8 @@ impl PsLive {
         if ps119_sl3live::open(crate::arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("SELLER 3 can be made live in this run".into()); }
         if ps124_mk2live::open(crate::arg(ps124_mk2live::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("MARKHOR 2's curve part can be made live in this run".into()); }
         if ps122_mk2plive::open(crate::arg(ps122_mk2plive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("MARKHOR 2's pools can be made live in this run".into()); }
+        // dip118: CREW may be made live in this run (never by itself: ps126_crewlive.rs says what else it takes)
+        if ps126_crewlive::open(crate::arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CREW can be made live in this run".into()); }
         desc.sort();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let out = spawn_writer(log.clone());

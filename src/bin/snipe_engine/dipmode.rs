@@ -51,6 +51,8 @@ pub use lr1ctl::rz_hook as lr1_rz_hook;
 #[path = "lwr3ctl.rs"]
 mod lwr3ctl;
 pub use lwr3ctl::rz_hook as lwr3_rz_hook;
+// dip118: a CREW position's realized result (ps126_crewlive.rs; false and one load while no CREW position was ever sold)
+pub use pslive::ps126_crewlive::rz_hook as crew_rz_hook;
 // dip80 THE REACTIVE LWR3 TWIN LANDING TEST (owner OK 16 Dec 2026): its hot keys / pure rules (rtwinctl.rs) and its engine side (rtwin.rs: the
 // test's own wallet, two real twins per accepted LWR3 pick, their landings and sells). Nothing of it runs while no "rtwin*" key is in the
 // ledger control file
@@ -129,7 +131,8 @@ fn var_json(v: &Var) -> serde_json::Value { serde_json::json!({"sig": v.sig, "ti
 impl LivePos {
     /// dip62s: the records' "kind" (None: a plain regular buy, dip62r's records unchanged)
     /// dip77: an LWR3 buy (an Lr1Pos with an LWR3 id) "lwr3" / "lwr3probe"
-    fn kind(&self) -> Option<&'static str> { if self.reg { Some("reg") } else { self.lr1.map(|l| match (lwr3ctl::is_lw(l.id), l.probe) { (true, true) => "lwr3probe", (true, false) => "lwr3", (false, true) => "lr1probe", (false, false) => "lr1" }) } }
+    /// dip118: a CREW buy (an Lr1Pos with a CREW id, asked first) "crew"
+    fn kind(&self) -> Option<&'static str> { if self.reg { Some("reg") } else { self.lr1.map(|l| if pslive::ps126_crewlive::is_crew(l.id) { "crew" } else { match (lwr3ctl::is_lw(l.id), l.probe) { (true, true) => "lwr3probe", (true, false) => "lwr3", (false, true) => "lr1probe", (false, false) => "lr1" } }) } }
     /// our buy's signature: the one tx, or (NONCE) any of its variants
     fn ours(&self, sig: &[u8; 64]) -> bool { self.buy_sig_b == *sig || self.vars.iter().any(|v| v.sig_b == *sig) }
     /// NONCE: the variant `sig` (seen on chain) becomes THE buy: its signature (the realized PnL reads that tx) and its one
@@ -153,7 +156,10 @@ enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg),
     /// dip76: a paired twin's land poll (its LR1 id)
     TwinLand(u64, Landed),
     /// dip80: the reactive twin test's land polls / sells / wallet load / balance reads (routed by the event loop to rtwin, never on_msg)
-    Rt(rtwin::RtMsg) }
+    Rt(rtwin::RtMsg),
+    /// dip118: CREW's pick or its sale's word (routed by the event loop to ps126_crewlive, never on_msg). None exists unless the engine was started with
+    /// --presend-live-crew on and "crew_mode" is live
+    Crew(Box<pslive::ps126_crewlive::CrewMsg>) }
 
 const TXC: f64 = 0.0008;    // the replay's per-tx cost (value math for TP / SL, as the study)
 /// dip15: the run ends this long after the pre-send stop even if its bookkeeping never goes idle (AMS run 17, 10-25: 9 attempts
@@ -701,15 +707,20 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
     let mut lag_all: Vec<u64> = Vec::new();
     let mut lag_by: HashMap<u16, Vec<u64>> = HashMap::new();
     let mut q_exec: Vec<u64> = Vec::new();
+    // dip118: a message of CREW (its pick / its sale's word) with what it needs of this loop; the same at both places the loop takes messages
+    macro_rules! crew_msg { ($m:expr) => { if let Some(p) = pslive.as_mut() {
+        let fenv = fast.filter(|_| live).map(|f| FireEnv { f, npool, defer, wclock, first_seen: &first_seen, feed_names: &feed_names, held: &held, log: &log, rpc, mtx: &mtx, user });
+        pslive::ps126_crewlive::on_msg(*$m, p, &pslive::ps126_crewlive::LoopCx { env: fenv.as_ref(), toks: &toks, path, max_inflight, slot_now, key: &key_arc, user, rpc, mtx: &mtx, log: &log }, &mut open, &mut pend);
+    } } }
     loop {
         let stopping = deadline.is_some_and(|d| Instant::now() >= d) || stop.load(Ordering::Relaxed) || DIP_NO_FIRE.load(Ordering::Relaxed)
-            // dip62r: the hot regular arm's live fills do not count (REG_LANDED; 0 without it = dip62q)
-            || regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst))
+            // dip62r: the hot regular arm's live fills do not count (REG_LANDED; 0 without it = dip62q); dip118: nor CREW's (CREW_LANDED; 0 without a CREW fill)
+            || regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst) + pslive::ps126_crewlive::CREW_LANDED.load(Ordering::SeqCst))
             || probe_done_at.is_some_and(|t| t.elapsed() > Duration::from_secs(5));
         // dip24: the first reason (for run_end)
         if stopping && DIP_STOP_WHY.get().is_none() {
             let why = if deadline.is_some_and(|d| Instant::now() >= d) { "minutes" } else if stop.load(Ordering::Relaxed) { "signal" }
-                else if regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst)) { "max_buys" } else if probe_done_at.is_some() { "probes_done" } else { "no_new_buys" };
+                else if regctl::max_buys_hit(max_buys, ACCT.landed_buys.load(Ordering::SeqCst), regctl::REG_LANDED.load(Ordering::SeqCst) + lr1ctl::LR1_LANDED.load(Ordering::SeqCst) + lwr3ctl::LWR3_LANDED.load(Ordering::SeqCst) + pslive::ps126_crewlive::CREW_LANDED.load(Ordering::SeqCst)) { "max_buys" } else if probe_done_at.is_some() { "probes_done" } else { "no_new_buys" };
             let _ = DIP_STOP_WHY.set(why);
         }
         // PRE-SEND LIVE: its positions finish their exit and its attempts resolve before the run ends
@@ -807,7 +818,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
             if let Some(m) = msg {
                 match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
                     Msg::Rt(m) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
-                    m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3) }
+                    Msg::Crew(m) => crew_msg!(m),
+                    m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3, pslive.as_mut()) }
                 continue;
             }
             if closed {
@@ -827,7 +839,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 match m {
                     Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
                     Some(Msg::Rt(m)) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
-                    Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3),
+                    Some(Msg::Crew(m)) => crew_msg!(m),
+                    Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3, pslive.as_mut()),
                     None => {}
                 }
                 continue;
@@ -1049,7 +1062,9 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                         if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), &log); }
                         // dip62s: an LR1 fill (its budget; not counted by --max-buys); a probe can never fill: loud, sold by its exit
                         // dip77: an LWR3 fill (its own budget; not counted by --max-buys)
-                        if let Some(l) = p.lr1 { if lwr3ctl::is_lw(l.id) { lwr3ctl::LWR3_LANDED.fetch_add(1, Ordering::SeqCst); lwr3_fill(&mut lwr3, l, &e.mint, a.slot, "exec", &log); }
+                        // dip118: a CREW fill (its own limits; not counted by --max-buys), asked first
+                        if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::CREW_LANDED.fetch_add(1, Ordering::SeqCst); if let Some(ps) = pslive.as_mut() { ps.crew_lv_fill(&e.mint, a.slot, "exec"); } }
+                            else if lwr3ctl::is_lw(l.id) { lwr3ctl::LWR3_LANDED.fetch_add(1, Ordering::SeqCst); lwr3_fill(&mut lwr3, l, &e.mint, a.slot, "exec", &log); }
                             else { lr1ctl::LR1_LANDED.fetch_add(1, Ordering::SeqCst); lr1_fill(&mut lr1, l, &e.mint, a.slot, "exec", &log); } }
                     } else if !e.buy {
                         p.sell_land = Some((a.slot, x.index, a.t_rx, e.sol));
@@ -1701,7 +1716,10 @@ struct FireReq<'a> {
 /// the FIRE line's own part (written after the writes)
 enum FireLine { Dump { age: f64, sell: f64, drop: f64 }, Lr1 { pred: f64, sol: f64, ntr: f32, probe: bool },
     /// dip77: an LWR3 pick's buy (its score, the trigger's SOL, the token's age in slots)
-    Lwr3 { score: f64, sol: f64, age: u64, probe: bool } }
+    Lwr3 { score: f64, sol: f64, age: u64, probe: bool },
+    /// dip118: a CREW pick's buy (its score, the group's rows, acted at the first crossing; `from`: THE SLOT ITS GUARD COUNTS FROM (lands at or before from + N) instead of
+    /// the deciding tx's slot. Only this line carries one: every other buy's guard is the deciding tx's slot + N, as before)
+    Crew { score: f32, rows: u32, cross: bool, from: u64 } }
 
 /// dip62s: the executed path's FIRE, moved here UNCHANGED from run_dip's dump loop (the --dip-regular live buy and dip62r's hot
 /// regular buy) so that the LR1 arm's live and probe buys go through the very same code: FAST prepare (a READY durable nonce's
@@ -1714,9 +1732,12 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     let FireReq { a, idx, mint, launch, sig, min_out, spend: spend_p, fan, meta, keys, lat: [t_loop, t_d0, t_d1], score, vsol, vtok, dev, reg, lr1, line, twin } = q;
     let (f, npool, log, user) = (e.f, e.npool, e.log, e.user);
     let probe = lr1.is_some_and(|l| l.probe);
+    // dip118: a CREW buy (None for every other buy: nothing below changes): the slot its guard counts from; it goes on the caller's lanes, never on a send profile,
+    // and never without a durable nonce
+    let crew_from: Option<u64> = match &line { FireLine::Crew { from, .. } => Some(*from), _ => None };
     // dip63: this buy's REACTIVE SEND PROFILE ("send_regular" / "send_lr1"; A/B by the mint): its lanes instead of the fan, its CU limit /
     // fixed CU price / lane tips, ONE signed tx to all its lanes, no nonce variants. None (every arm on base: one snapshot load) = today's
-    let sp63 = sendctl::reactive_for(if lr1.is_some() { sendctl::ArmK::Lr1 } else { sendctl::ArmK::Regular }, &mint);
+    let sp63 = if crew_from.is_some() { None } else { sendctl::reactive_for(if lr1.is_some() { sendctl::ArmK::Lr1 } else { sendctl::ArmK::Regular }, &mint) };
     // dip72: a "probe_only" profile (lanes kept out of live trading: solami) serves LR1 probes only; any other buy goes on base
     let (sp63, sp_dropped) = sendctl::probe_only_gate(sp63, probe);
     // dip62s: an LR1 buy's own CU price for its prepare (None: --cu-price-micro, as every other buy); dip63: a profile's price first
@@ -1732,13 +1753,15 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     let mut nonce_fb: Option<String> = if npool.is_some() && lease.is_none() && !sp_on { Some("no nonce account ready".into()) } else { None };
     let nprep = match &lease {
         // B2 (--dip-defer): the route computed above (same slot) instead of a second lookup
-        Some(l) => match if e.defer { f.prepare_nonce_route(&launch, a.slot, min_out, cr, Some(spend_p), (l.key, l.value), fan.clone(), meta.clone(), keys) }
+        Some(l) => match if e.defer || crew_from.is_some() { f.prepare_nonce_route(&launch, crew_from.unwrap_or(a.slot), min_out, cr, Some(spend_p), (l.key, l.value), fan.clone(), meta.clone(), keys) }
                          else { f.prepare_nonce(&launch, a.slot, min_out, cr, Some(spend_p), (l.key, l.value)) } {
             Ok(p) => Some(p), Err(err) => { nonce_fb = Some(format!("{err:#}")); None }
         },
         None => None,
     };
     if nprep.is_none() { if let (Some(np), Some(l)) = (npool, lease.as_ref()) { np.give_back(l); } }
+    // dip118: a CREW buy never goes as the multi-tip tx without a nonce: nothing is sent
+    if crew_from.is_some() && nprep.is_none() { eprintln!("  DIP CREW {} not sent: {}", b58(&mint), nonce_fb.as_deref().unwrap_or("no durable nonce in this run")); return Err(()); }
     let mut prep = match nprep {
         Some(p) => p,
         None => match f.prepare_on(&launch, a.slot, min_out, cr, sp63.as_ref().and_then(|s| s.fan.clone()), Some(spend_p)) { Ok(p) => p, Err(err) => { eprintln!("  DIP prepare {} failed: {err:#}", b58(&mint)); return Err(()); } },
@@ -1789,7 +1812,9 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
         speed16::first_write_rt(&rec.w), e.feed_names));
     let tag = if speed16::route_on() { prep.id } else { 0 };
     // dip77: an LWR3 buy's names (its Lr1Pos id >= LW_ID_BASE)
-    let lw = lr1.is_some_and(|l| lwr3ctl::is_lw(l.id));
+    // dip118: a CREW buy's (asked first: its id is above LWR3's)
+    let crew = lr1.is_some_and(|l| pslive::ps126_crewlive::is_crew(l.id));
+    let lw = !crew && lr1.is_some_and(|l| lwr3ctl::is_lw(l.id));
     pend.push(Pend { kind: if probe { if lw { "lwr3_probe" } else { "lr1_probe" } } else { "fire" }, mint: b58(&mint), buy_sig: prep.meta.sig.clone(), dump_sig_b: a.tx.sig, buy_sig_b: prep.sig, t_dump_rx: a.t_rx, t_fire,
                      due: Instant::now() + Duration::from_secs(3), more: vars.iter().skip(1).map(|v| v.sig_b).collect(), via: "", win: win.clone(), tag });
     let mut fj = serde_json::json!({"ev": if probe { if lw { "lwr3_probe_fire" } else { "lr1_probe_fire" } } else { "fire" }, "mint": b58(&mint), "dump_sig": sig, "buy_sig": prep.meta.sig, "slot": a.slot, "t_dump_rx": a.t_rx, "t_fire": t_fire,
@@ -1808,7 +1833,9 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
     // dip62r: a hot live regular buy (its paper twin is the regular_paper_pick with the same dump_sig, at the start's size)
     if reg { fj["kind"] = "reg".into(); }
     // dip62s: an LR1 buy (its decision record lr1_decision has the same id; "dump_sig" is the trigger's signature) and its CU price
-    if let Some(l) = lr1.filter(|_| !lw) { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+    if let Some(l) = lr1.filter(|_| !lw && !crew) { fj["kind"] = (if l.probe { "lr1probe" } else { "lr1" }).into(); fj["lr1_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
+    // dip118: a CREW buy (its crew_buy record has the same id)
+    if let Some(l) = lr1.filter(|_| crew) { fj["kind"] = "crew".into(); fj["crew_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); fj["guard_from"] = crew_from.into(); }
     // dip77: an LWR3 buy (its lwr3_decision has the same id)
     if let Some(l) = lr1.filter(|_| lw) { fj["kind"] = (if l.probe { "lwr3probe" } else { "lwr3" }).into(); fj["lwr3_id"] = l.id.into(); fj["exit_slots"] = l.hold.into(); fj["cu_price"] = l.cu.into(); }
     // dip76: a paired base probe's pair fields (its records say recipe "base" and the pair; a skip says why it went alone)
@@ -1845,6 +1872,8 @@ fn fire_exec(e: &FireEnv, q: FireReq, open: &mut HashMap<Pk, LivePos>, pend: &mu
         FireLine::Lwr3 { score, sol, age, probe } => eprintln!("  DIP LWR3 {} {} score {:.4} trigger {:.2} SOL age {} slots | {:.3} SOL{} | route {} leader {} ({}) | buy {}{nnote}", if probe { "PROBE" } else { "FIRE" },
             b58(&mint), score, sol, age, spend_p as f64 / 1e9, if probe { " min_out MAX (can never fill)" } else { " [lwr3]" }, prep.meta.route, &prep.meta.leader[..8.min(prep.meta.leader.len())],
             prep.meta.client, prep.meta.sig),
+        FireLine::Crew { score, rows, cross, from } => eprintln!("  DIP CREW FIRE {} score {:.4} group of {} rows{} | {:.3} SOL | guard from slot {} | route {} leader {} ({}) | buy {}{nnote}", b58(&mint), score, rows,
+            if cross { " (at the first crossing)" } else { "" }, spend_p as f64 / 1e9, from, prep.meta.route, &prep.meta.leader[..8.min(prep.meta.leader.len())], prep.meta.client, prep.meta.sig),
         FireLine::Lr1 { pred, sol, ntr, probe } => eprintln!("  DIP LR1 {} {} pred {:+.2} mSOL trigger {:.2} SOL trade #{} | {:.3} SOL{} | route {} leader {} ({}) | buy {}{nnote}", if probe { "PROBE" } else { "FIRE" },
             b58(&mint), pred, sol, ntr, spend_p as f64 / 1e9, if probe { " min_out MAX (can never fill)" } else { " [lr1]" }, prep.meta.route, &prep.meta.leader[..8.min(prep.meta.leader.len())],
             prep.meta.client, prep.meta.sig),
@@ -2199,8 +2228,11 @@ fn lr1_tick(lr1: &mut lr1ctl::Lr1, slot_now: u64, log: &DipLog) {
 fn reg_kind(mut j: serde_json::Value, kind: Option<&'static str>) -> serde_json::Value { if let Some(k) = kind { j["kind"] = k.into(); } j }
 
 #[allow(clippy::too_many_arguments)]
-fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: &mut u64, rpc: &Arc<rpc::Rpc>, reg: &mut regctl::Reg, lr1: &mut lr1ctl::Lr1, lwr3: &mut lwr3ctl::Lwr3) {
+fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: &mut u64, rpc: &Arc<rpc::Rpc>, reg: &mut regctl::Reg, lr1: &mut lr1ctl::Lr1, lwr3: &mut lwr3ctl::Lwr3,
+          mut ps: Option<&mut pslive::PsLive>) {
     match m {
+        // dip118: routed by the event loop to CREW (never here)
+        Msg::Crew(_) => {}
         // PRE-SEND LIVE: routed to the probe by the event loop (never here)
         Msg::Ps(_) => {}
         // dip76: a paired twin's land poll
@@ -2227,7 +2259,9 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 if p.reg { regctl::REG_LANDED.fetch_add(1, Ordering::SeqCst); reg_emit(reg.on_fill(), log); }
                 // dip62s: an LR1 fill (its budget; not counted by --max-buys); a probe can never fill (min_out u64::MAX): loud, sold by its exit
                 // dip77: an LWR3 fill (its own budget; not counted by --max-buys)
-                if let Some(l) = p.lr1 { if lwr3ctl::is_lw(l.id) { lwr3ctl::LWR3_LANDED.fetch_add(1, Ordering::SeqCst); lwr3_fill(lwr3, l, &mint, ls, "rpc_poll", log); }
+                // dip118: a CREW fill (its own limits), asked first
+                if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::CREW_LANDED.fetch_add(1, Ordering::SeqCst); if let Some(ps) = ps.as_mut() { ps.crew_lv_fill(&mint, ls, "rpc_poll"); } }
+                    else if lwr3ctl::is_lw(l.id) { lwr3ctl::LWR3_LANDED.fetch_add(1, Ordering::SeqCst); lwr3_fill(lwr3, l, &mint, ls, "rpc_poll", log); }
                     else { lr1ctl::LR1_LANDED.fetch_add(1, Ordering::SeqCst); lr1_fill(lr1, l, &mint, ls, "rpc_poll", log); } }
             } else {
                 // failed (guard / deadline) or never landed: release and close the record
@@ -2244,7 +2278,9 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 if p.reg { if l.land_slot.is_some() { reg_emit(reg.on_failed(fail_fee), log); } else { reg.on_not_landed(); } }
                 // dip62s: an LR1 buy's failed fee / not landed into its budget; a probe's landing record (when the executed feed did not write it)
                 // dip77: an LWR3 buy's failed fee / not landed / probe landing into its own budget
-                if let Some(x) = p.lr1 { if lwr3ctl::is_lw(x.id) { lwr3_resolve(lwr3, &p, x, l.land_slot, fail_fee, l.err.as_ref().map(|e| e.to_string()), log); }
+                // dip118: a CREW buy's failed fee / not landed into its own limits, asked first
+                if let Some(x) = p.lr1 { if pslive::ps126_crewlive::is_crew(x.id) { if let Some(ps) = ps.as_mut() { ps.crew_lv_failed(&mint, l.land_slot, l.err.as_ref().map(|e| e.to_string())); } }
+                    else if lwr3ctl::is_lw(x.id) { lwr3_resolve(lwr3, &p, x, l.land_slot, fail_fee, l.err.as_ref().map(|e| e.to_string()), log); }
                     else { lr1_resolve(lr1, &p, x, l.land_slot, fail_fee, l.err.as_ref().map(|e| e.to_string()), log); } }
                 eprintln!("  DIP BUY {} {} ({})", b58(&mint), if l.land_slot.is_some() { "FAILED on chain" } else { "did not land" }, l.err.map(|e| e.to_string()).unwrap_or_default());
             }
@@ -2261,7 +2297,9 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
                 if p.reg { regctl::rz_watch(mint); }
                 // dip62s: an LR1 position's realized result comes back to its budget (lr1ctl::rz_hook)
                 // dip77: an LWR3 position's to its own budget (lwr3ctl::rz_hook)
-                if let Some(l) = p.lr1 { if lwr3ctl::is_lw(l.id) { lwr3ctl::rz_watch(mint); } else { lr1ctl::rz_watch(mint); } }
+                // dip118: a CREW position's to its own limits (ps126_crewlive::rz_hook), asked first; not sold: the engine's background retry goes on
+                if let Some(l) = p.lr1 { if pslive::ps126_crewlive::is_crew(l.id) { pslive::ps126_crewlive::rz_watch(mint); if let Some(ps) = ps.as_mut() { let (why, xs, _, _) = p.exit.unwrap_or(("?", 0, f64::NAN, 0)); ps.crew_lv_sold(&mint, sold, why, xs, out.last_qty); } }
+                    else if lwr3ctl::is_lw(l.id) { lwr3ctl::rz_watch(mint); } else { lr1ctl::rz_watch(mint); } }
                 spawn_realized_x((**rpc).clone(), mint, p.buy_sig.clone(), out.sigs.clone(), (est, "feed"), Some((p.spend, p.fired_at.elapsed().as_secs_f64(), None, p.tips, 5_000)));
                 drop(pos);
             }
