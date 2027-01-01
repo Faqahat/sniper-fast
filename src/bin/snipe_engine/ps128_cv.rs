@@ -421,7 +421,7 @@ impl Default for Cv { fn default() -> Cv { Cv { ctl: None, used: false, on: fals
     #[cfg(test)]
     parked: None } } }
 impl PsLive {
-    pub(super) fn cv_start(&mut self) { self.cv = Cv { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() }; self.cvl_start(); self.cv_ctl_check(true); }
+    pub(super) fn cv_start(&mut self) { let bags = self.cv.lv.path.take(); self.cv = Cv { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() }; self.cv.lv.path = bags; self.cvl_start(); self.cv_ctl_check(true); }
     pub(super) fn cv_ctl_check(&mut self, force: bool) {
         let Some((path, mt0, at)) = self.cv.ctl.clone() else { return }; if !(force || at.elapsed() >= CTL_EVERY) { return; }
         let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok(); if let Some(c) = self.cv.ctl.as_mut() { c.2 = Instant::now(); } if !force && mt == mt0 { return; } if let Some(c) = self.cv.ctl.as_mut() { c.1 = mt; }
