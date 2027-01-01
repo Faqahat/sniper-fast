@@ -213,3 +213,19 @@ fn cv_a_moment_at_the_landing_place_does_not_sell() {
     c.row(&cr(200, 13, 1, 12, 41.0, 40.5)); let (m, o) = take(&mut c); assert_eq!(m[0].dec, half(-0.1)); assert!(matches!(&o[0], Out::Land { id: 1, j, lost: None, .. } if j.i == 10), "{o:?}"); assert!(!o.iter().any(|x| matches!(x, Out::Sell { .. })), "the row at place 13 is not behind place 13");
     c.row(&cr(200, 14, 1, 13, 40.5, 40.0)); assert!(take(&mut c).1.iter().any(|x| matches!(x, Out::Sell { id: 1, why: "forecast", .. })));
 }
+/// dip122: a coin that lay in the file gives the same inputs, forecasts and book to the bit as one that stayed in memory; holes reach it; a record that cannot be read makes the core sick
+#[test]
+fn cv_a_quiet_coin_sleeps_and_wakes_the_same() {
+    let d = dir("bed"); let p = d.join("t.cvt"); let p = p.to_str().unwrap(); Table::write(p, toy_head(1000), &toy_rows()).unwrap();
+    let mk = |on: bool| { let mut c = Core::new(Table::load(p, &d).unwrap()); c.model = Some(Models::read(&toy_models()).unwrap()); c.sizes.exact = Some((0, vec![1000; 40_000])); c.all_inputs = true; c.bed.off = !on; c };
+    // 40 coins, their trades spread so that most are quiet for 3,000 slots and more between them; wallets 5, 6, 7 have scores and groups; coin 3 goes to its pool; coin 9's book is open over a quiet time
+    let run = |c: &mut Core, hole: bool| { let mut o: Vec<(u64, [u64; 4], u64, Vec<u32>, bool)> = Vec::new(); let mut bk = Vec::new(); let mut v = [30.0f64; 40];
+        for k in 1..40u64 { launch(c, k, 1_000 + k as u32); } let mut h = 12_345u64; let mut next = || { h = h.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); h >> 33 };
+        for n in 0..3_000u32 { let s = 1_100 + n * 11; let k = 1 + (next() % 6 + (n as u64 / 200) * 13) % 39; let u = 5 + next() % 60; let x = (next() % 400) as f64 / 100.0 - 1.6; let a = v[k as usize]; let b = (a + x).clamp(31.0, 109.0); if hole && n == 1_500 { c.hole(); } let r = if k == 3 && n > 900 { pr(s, next() as u32 % 900, k, u, a, b, 20_000.0) } else { cr(s, next() as u32 % 900, k, u, a, b) }; v[k as usize] = b; c.row(&r); c.clock(s);
+            for m in c.moms.drain(..) { o.push((m.row.coin, m.p.map(|p| p.to_bits()), m.dec.to_bits(), m.x.iter().map(|x| x.to_bits()).collect(), m.holed)); } for x in c.out.drain(..) { bk.push(format!("{x:?}")); } } c.end_books("end"); for x in c.out.drain(..) { bk.push(format!("{x:?}")); } (o, bk) };
+    for hole in [false, true] { let (mut a, mut b) = (mk(false), mk(true)); let (x, y) = (run(&mut a, hole), run(&mut b, hole)); assert!(x.0.len() > 1_000 && x.1.len() > 20, "{} {}", x.0.len(), x.1.len()); assert!(b.bed.slept > 60 && b.bed.woke > 40, "slept {} woke {}", b.bed.slept, b.bed.woke); assert_eq!(a.bed.slept, 0); assert!(x.0 == y.0, "every input, every forecast, to the bit"); assert_eq!(x.1, y.1); assert_eq!(a.coins(), b.coins()); assert!(b.awake() < a.awake() && b.bytes() < a.bytes()); assert!(!hole || y.0.iter().any(|m| m.4), "a hole reaches the sleeping coins"); assert!(b.n == a.n);
+        // the day's turn empties the file; a launch told late finds the coin asleep
+        b.turn(40_000); assert_eq!((b.coins(), b.bed.len(), b.bed.file_bytes()), (0, 0, 0)); assert!(!b.sick()); }
+    let mut c = mk(true); c.row(&cr(2_000, 1, 77, 5, 30.0, 40.0)); let _ = take(&mut c); c.row(&cr(6_000, 1, 78, 5, 30.0, 40.0)); assert!(c.bed.len() == 1 && c.awake() == 1, "{} {}", c.bed.len(), c.awake()); launch(&mut c, 77, 1_990); assert_eq!((c.bed.len(), c.n.launch_late), (0, 1));
+    let mut c = mk(true); c.row(&cr(2_000, 1, 77, 5, 30.0, 40.0)); c.row(&cr(6_000, 1, 78, 5, 30.0, 40.0)); let _ = take(&mut c); c.bed.cut_for_test(); assert!(!c.sick()); assert_eq!(c.row(&cr(6_010, 1, 77, 5, 40.0, 45.0)), None); assert!(c.sick(), "never a coin nobody knows"); std::fs::remove_dir_all(&d).ok();
+}

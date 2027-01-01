@@ -123,6 +123,8 @@ const H2FLAGS: [&str; 2] = ["--presend-live-m2seen-log", "--presend-live-m2seen-
 /// dip114: these (ps116_more::FLAG, ps119_sl3live::FLAG; dip115: ps122_mk2plive::FLAG) are written out: check_flags reads every "--flag" literal of this file's source; with the names of the constants here a real start was refused
 /// dip118: ps126_crewlive::FLAG likewise
 const BLSFLAGS: [&str; 6] = ["--presend-live-blocklist-send", "--presend-live-extra-lanes", "--presend-live-seller3", "--presend-live-markhor2-pools", "--presend-live-markhor2-curve", "--presend-live-crew"];
+/// dip122: CV's start option (needs --presend-live; ps129_cvlive.rs)
+const CVLFLAGS: [&str; 1] = ["--presend-live-cv"];
 
 const FABFLAGS: [&str; 6] = ["--presend-live-fee-ab", "--presend-live-ab-cu-price-micro", "--presend-live-ab-cu-limit", "--presend-live-ab-tip-lamports",
     "--presend-live-ab-clients", "--presend-live-ab-split"];
@@ -521,6 +523,10 @@ pub mod ps125_crew;
 pub mod ps126_crewlive;
 /// dip121 CV, Coin Value: forecasts and a paper book, notes only (nothing until "cv_mode" leaves off; it has no sending part)
 pub mod ps128_cv;
+/// dip122 CV, its buying and selling (nothing unless the engine was started with --presend-live-cv on and "cv_mode" is live), and the same-coin lock every arm asks
+pub mod ps129_cvlive;
+pub mod ps130_cvlock;
+pub mod ps131_cvdry;
 /// dip115 MARKHOR 2, its pools part, notes only: threads, stream, files and keys of its own ("mk2_pools" absent or off = nothing)
 pub mod ps121_mk2p;
 /// dip115 MARKHOR 2, the pools' buying and selling (nothing of it runs without its own start option and "mk2_pools": "live")
@@ -987,7 +993,7 @@ impl Cfg {
         ps43_b::needs_presend_live(argv)?;
         ps51::needs_presend_live(argv)?;
         if !has("--presend-live") {
-            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).chain(D62MFLAGS.iter()).chain(D62NFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
+            if let Some(f) = FLAGS.iter().chain(QFLAGS.iter()).chain(RFLAGS.iter()).chain(FPFLAGS.iter()).chain(FABFLAGS.iter()).chain(WHFLAGS.iter()).chain(H2FLAGS.iter()).chain(HLFLAGS.iter()).chain(BLSFLAGS.iter()).chain(CVLFLAGS.iter()).chain(D38FLAGS.iter()).chain(S1FLAGS.iter()).chain(BDFLAGS.iter()).chain(DLFLAGS.iter()).chain(F2FLAGS.iter()).chain(Q1FLAGS.iter()).chain(A43FLAGS.iter()).chain(G43FLAGS.iter()).chain(D46FLAGS.iter()).chain(F45FLAGS.iter()).chain(D48FLAGS.iter()).chain(D49FLAGS.iter()).chain(D47FLAGS.iter()).chain(D51FLAGS.iter()).chain(D52FLAGS.iter()).chain(D53FLAGS.iter()).chain(D55FLAGS.iter()).chain(D55SFLAGS.iter()).chain(D56FLAGS.iter()).chain(D57FLAGS.iter()).chain(D58FLAGS.iter()).chain(D59FLAGS.iter()).chain(D60FLAGS.iter()).chain(D61FLAGS.iter()).chain(D62FLAGS.iter()).chain(D62FFLAGS.iter()).chain(D62HFLAGS.iter()).chain(D62IFLAGS.iter()).chain(D62KFLAGS.iter()).chain(D62LFLAGS.iter()).chain(D62MFLAGS.iter()).chain(D62NFLAGS.iter()).find(|f| has(f)) { bail!("{f} needs --presend-live"); }
             return Ok(None);
         }
         if !has("--presend-shadow") { bail!("--presend-live needs --presend-shadow (its records are the comparison)"); }
@@ -1933,6 +1939,8 @@ fn sender(sh: Arc<Shared>, mut sc: SCfg, out: crossbeam_channel::Sender<Out>, at
             for w in g.iter_mut() {
                 if w.done { continue; }
                 any = true;
+                // dip122: a coin CV has gets no try of anybody (one load while CV has none)
+                if ps130_cvlock::has(&w.mint) { sh.skip("cv_has_the_coin"); continue; }
                 // dip78 MC2: its own pace (per-slot tries by the slot leader's client), never a send profile (one relaxed load while MC2 has no window;
                 // the main loop registers a window before it pushes it and removes it before it unregisters it: never seen half-registered)
                 if let Some(m) = sh.m2.get(w.id) {
@@ -3685,6 +3693,8 @@ impl PsLive {
         if ps122_mk2plive::open(crate::arg(ps122_mk2plive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("MARKHOR 2's pools can be made live in this run".into()); }
         // dip118: CREW may be made live in this run (never by itself: ps126_crewlive.rs says what else it takes)
         if ps126_crewlive::open(crate::arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CREW can be made live in this run".into()); }
+        // dip122: CV may be made live in this run (never by itself: ps129_cvlive.rs says what else it takes)
+        if ps129_cvlive::open(crate::arg(ps129_cvlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CV can be made live in this run".into()); }
         desc.sort();
         let slot_ns = arbx::feeds::entries::SLOT_US.load(Ordering::Relaxed) * 1_000;
         let out = spawn_writer(log.clone());
@@ -4155,6 +4165,7 @@ impl PsLive {
     /// the reactive bot must not buy `mint` now (a pre-send position on it / any while one is open with one position per server /
     /// attempts armed or in flight on it): the reason
     pub fn blocks_reactive(&self, mint: &Pk) -> Option<&'static str> {
+        if ps130_cvlock::has(mint) { return Some("cv_has_the_coin"); }
         if self.pos.contains_key(mint) { return Some("presend_position"); }
         // dip55: an MH1 position is not in the one-position rule (without the interlock: any open position, dip54)
         if self.cfg.one_position && self.mh1_other_pos_open() { return Some("presend_position_open"); }
@@ -4177,13 +4188,13 @@ impl PsLive {
     pub fn idle(&self) -> bool {
         // after a stop the sender must have left its loop (an attempt built at that moment is still registered and watched)
         (self.stopped.is_none() || self.sh.exited.load(Ordering::SeqCst)) && self.arx.is_empty() && self.pos.is_empty() && self.checks == 0
-            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle() && self.pp1_idle() && self.mk2pl_idle()
+            && self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle() && self.pp1_idle() && self.mk2pl_idle() && self.cvl_idle()
     }
 
     /// the run may end: idle, or no pre-send position open and `grace` since the stop. dip15 fix: AMS run 17 (10-25) sent 3,429
     /// attempts, resolved 3,420 and never went idle, so the engine never exited; finish() resolves what is left as unseen
     pub fn can_end(&self, grace: Duration) -> bool {
-        self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.pp1_open() == 0 && self.mk2pl_open() == 0 && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
+        self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.pp1_open() == 0 && self.mk2pl_open() == 0 && self.cvl_open() == 0 && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))
     }
 
     /// which idle() condition still holds the run (the forced end's log line)
@@ -4195,6 +4206,7 @@ impl PsLive {
         if !self.gd67.idle() { v.push(format!("GD: {} position(s) open, {} send(s) unresolved", self.gd67.pos.len(), self.gd67.pend.values().filter(|c| !c.done).count())); }
         if !self.pp1_idle() { v.push(self.pp1_why()); }
         if !self.mk2pl_idle() { v.push(self.mk2pl_why()); }
+        if !self.cvl_idle() { v.push(self.cvl_why()); }
         if self.checks != 0 { v.push(format!("{} token-account check(s) pending", self.checks)); }
         let un = self.atts.values().filter(|x| !x.1).count();
         if un > 0 { v.push(format!("{un} attempt(s) unresolved")); }
@@ -4529,6 +4541,8 @@ impl PsLive {
     pub fn on_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, slot_now: u64, launch_of: impl Fn(&Pk) -> Option<Launch>,
                    reactive_open: &dyn Fn(&Pk) -> bool, first: Option<&FxHashMap<u64, (u64, u16)>>) {
         let t0 = Instant::now();
+        // dip122: "does another book of this wallet hold the coin?" is answered with CV's coins too (one load while CV has none)
+        let with_cv = |m: &Pk| reactive_open(m) || ps130_cvlock::has(m); let reactive_open: &dyn Fn(&Pk) -> bool = &with_cv;
         // dip63: the executed feed's slot (an RPC-landed setup flips once the feed passed its slot; nothing while none waits)
         if a.slot > self.sp63.exec_slot { self.exec_slot63(a.slot); }
         // dip107: the same for GBX's book of copies, guarded (one branch while the book is empty)
@@ -4842,7 +4856,7 @@ impl PsLive {
         // dip118: CREW's own copy of this tx to its thread, behind every arm's work (one branch while "crew_mode" is off)
         if self.crew.tap.is_some() { self.crew_exec(a, x, &launch_of); }
         // dip121: CV's own copy of this tx to its thread, behind every arm's work (one branch while "cv_mode" is off)
-        if self.cv.tap.is_some() { self.cv_exec(a, x); }
+        if self.cv.tap.is_some() { self.cv_exec(a, x, &launch_of); }
         if self.mk2p.tap.is_some() { self.mk2p_exec(a.slot, x); if self.mk2p.sh.accts.due() { self.mk2p.sh.accts.answer(self.d43.book.as_ref()); } if self.mk2p.lv.sh.bl.due() { self.mk2pl_block(); } }
         if self.sl2.tap.is_some() || self.sw1.tap.is_some() || self.mk2.tap.is_some() || self.mk2p.tap.is_some() { self.launch115(&launch_of); }
         // dip90 part 3 GATE TAP (only with the tap on: one branch otherwise): the feed's gate tries into the per-token book, LAST as well
@@ -5637,6 +5651,7 @@ impl PsLive {
 
     /// a message back from a sell round / a token-account read / a close (`reactive_open`: the reactive bot holds this mint)
     pub fn on_msg(&mut self, m: PsMsg, reactive_open: &dyn Fn(&Pk) -> bool) {
+        let with_cv = |m: &Pk| reactive_open(m) || ps130_cvlock::has(m); let reactive_open: &dyn Fn(&Pk) -> bool = &with_cv;
         match m {
             PsMsg::Sold(mint, pid, round, out) => self.on_sold(mint, pid, round, out),
             PsMsg::Read(mint, why, min_slot, n, crate::Tok::Unknown) => {

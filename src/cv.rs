@@ -15,6 +15,7 @@
 use crate::markhor_sleep::Sleep;
 use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
+use std::os::unix::fs::FileExt;
 
 pub const NF: usize = 117;
 pub const NX: usize = 137;
@@ -141,7 +142,8 @@ impl Land {
     }
 }
 /// scores (f1.scores: 6 numbers) and group (roll.groups: 0 none, 1..4) of every wallet the earlier tapes know; the records sleep in a nameless copy
-pub struct Table { pub head: serde_json::Value, asleep: Sleep<REC>, pub sick: bool, pub land: Land, pub ours: Vec<u64>, pub last_slot: u32, pub n: usize }
+pub struct Table { pub head: serde_json::Value, asleep: Sleep<REC>, pub sick: bool, pub land: Land, pub ours: Vec<u64>, pub last_slot: u32, pub n: usize, /// the folder its files lie in
+    pub dir: std::path::PathBuf }
 impl Table {
     pub fn load(path: &str, dir: &std::path::Path) -> Result<Table, String> {
         use std::io::Read; let e = |x: std::io::Error| x.to_string(); let mut f = std::fs::File::open(path).map_err(e)?; let mut b = [0u8; 12]; f.read_exact(&mut b).map_err(e)?; if &b[..8] != TAB_MAGIC { return Err("not a CV table file".into()); }
@@ -152,7 +154,7 @@ impl Table {
         let mut land = Land::default(); for x in head["land"].as_array().ok_or("no landings in its head")? { land.lt.push(x[0].as_i64().ok_or("a landing")?); land.lg.push(x[1].as_i64().ok_or("a landing")?); land.lo.push(x[2].as_i64().ok_or("a landing")?); }
         if land.len() < 60 || land.lt.windows(2).any(|w| w[0] > w[1]) || land.lg.iter().any(|g| *g < 0) { return Err("its landings".into()); }
         let ours = head["ours"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default(); let last_slot = head["last_slot"].as_u64().ok_or("no last_slot in its head")? as u32;
-        Ok(Table { head, asleep, sick: false, land, ours, last_slot, n })
+        Ok(Table { head, asleep, sick: false, land, ours, last_slot, n, dir: dir.to_path_buf() })
     }
     /// the wallet's record. A read that fails makes the table sick: never "a wallet nobody knows"
     pub fn get(&mut self, k: u64) -> Option<([f64; 6], u8)> {
@@ -225,6 +227,58 @@ impl Coin {
     fn prune(&mut self, now: u32) { while self.hist.len() >= 2 && self.hist[1].s as i64 <= now as i64 - 1000 { self.hist.pop_front(); } if self.hist.capacity() > 64 && self.hist.capacity() > 4 * self.hist.len() { self.hist.shrink_to(2 * self.hist.len()); } }
 }
 
+// ---------------------------------------------------------------------------------------------------------------- the quiet coins' bed (dip122)
+/// a coin nobody traded for so many slots (11 minutes) lies in a file until its next trade, every number of it as it was, bit for bit. Of 46,000 coins of a day a few thousand are awake
+pub const QUIET: u32 = 3_000;
+/// THE BED: a nameless file beside the tables. A record: everything of `Coin` but its book (a coin with a book never sleeps)
+#[derive(Default)]
+pub struct Bed { dir: std::path::PathBuf, f: Option<std::fs::File>, end: u64, /// coin -> (where, how long, the holes there had been)
+    at: FxHashMap<u64, (u64, u32, u32)>, buf: Vec<u8>, pub slept: u64, pub woke: u64, pub sick: bool, off: bool }
+impl Bed {
+    fn new(dir: &std::path::Path) -> Bed { Bed { dir: dir.to_path_buf(), ..Default::default() } }
+    /// the day's turn: everything forgotten, the file given back
+    fn clear(&mut self) { self.f = None; self.end = 0; self.at = FxHashMap::default(); self.buf = Vec::new(); }
+    fn put(&mut self, coin: u64, c: &Coin, holes: u32) -> bool {
+        if self.off { return false; } self.buf.clear(); c.write(&mut self.buf);
+        let r = (|| -> std::io::Result<()> { if self.f.is_none() { static NR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0); let p = self.dir.join(format!(".cv-bed-{}-{}.tmp", std::process::id(), NR.fetch_add(1, std::sync::atomic::Ordering::Relaxed))); let f = std::fs::File::options().read(true).write(true).create_new(true).open(&p)?; std::fs::remove_file(&p)?; self.f = Some(f); } self.f.as_ref().unwrap().write_all_at(&self.buf, self.end) })();
+        // (no room, no file: nobody sleeps any more, the coins stay in memory)
+        if r.is_err() { self.off = true; return false; } self.at.insert(coin, (self.end, self.buf.len() as u32, holes)); self.end += self.buf.len() as u64; self.slept += 1; true
+    }
+    /// the coin awake again. A record that cannot be read makes the core sick: never "a coin nobody knows"
+    fn get(&mut self, coin: u64, holes: u32) -> Option<Box<Coin>> {
+        let (o, l, h) = self.at.remove(&coin)?; self.buf.resize(l as usize, 0); let ok = self.f.as_ref().is_some_and(|f| f.read_exact_at(&mut self.buf, o).is_ok()); let c = if ok { Coin::read(&self.buf) } else { None };
+        match c { Some(mut c) => { self.woke += 1; if h != holes { c.holed = true; } Some(Box::new(c)) } None => { self.sick = true; None } }
+    }
+    pub fn len(&self) -> usize { self.at.len() }
+    pub fn is_empty(&self) -> bool { self.at.is_empty() }
+    pub fn file_bytes(&self) -> u64 { self.end }
+    fn bytes(&self) -> usize { self.at.capacity() * 25 + self.buf.capacity() }
+    #[doc(hidden)]
+    pub fn cut_for_test(&self) { if let Some(f) = &self.f { let _ = f.set_len(0); } }
+}
+/// what a record is made of: fixed numbers in this order, then the rows, the holders, the good wallets' part
+impl Coin {
+    fn write(&self, b: &mut Vec<u8>) {
+        let f = |b: &mut Vec<u8>, v: f64| b.extend(v.to_le_bytes()); let u = |b: &mut Vec<u8>, v: u32| b.extend(v.to_le_bytes()); let l = |b: &mut Vec<u8>, v: u64| b.extend(v.to_le_bytes());
+        for q in &self.a { for v in q { f(b, *v); } } for v in &self.em { f(b, *v); } for q in &self.g { for v in q { f(b, *v); } } for v in [self.s2, self.s1, self.cb, self.bb, self.crs, self.tc, self.hr1, self.hf, self.mx, self.ssb, self.sss, self.lp0, self.vprev, self.qprev] { f(b, v); }
+        let a = &self.la; u(b, a.cs); l(b, a.cre); for v in [a.cn, a.cres, a.same, a.cfee, a.nix] { f(b, v); } for v in [self.cre, self.s0, self.tm, self.ls, self.n, self.ssn, self.hold as u32, self.last.0, self.last.1] { u(b, v); } l(b, self.lb5 as u64); l(b, self.ls5 as u64);
+        b.push(self.bad as u8 | (self.pool0 as u8) << 1 | (self.in_pool as u8) << 2 | (self.has_prev as u8) << 3 | (self.holed as u8) << 4 | (a.refused as u8) << 5 | (self.grp.is_some() as u8) << 6);
+        u(b, self.hist.len() as u32); for h in &self.hist { u(b, h.s); b.extend(h.ds.to_le_bytes()); f(b, h.lp); } u(b, self.holders.n); for (k, v) in self.holders.k.iter().zip(&self.holders.v) { if *k != 0 { u(b, *k); f(b, v[0]); f(b, v[1]); } }
+        if let Some(g) = &self.grp { for q in [&g.n, &g.lo, &g.lc, &g.so, &g.ex] { for v in q { f(b, *v); } } u(b, g.w.len() as u32); for w in &g.w { u(b, w.0); f(b, w.1); f(b, w.2); } }
+    }
+    fn read(b: &[u8]) -> Option<Coin> {
+        struct R<'a>(&'a [u8]); impl R<'_> { fn t<const N: usize>(&mut self) -> Option<[u8; N]> { let (a, z) = self.0.split_at_checked(N)?; self.0 = z; a.try_into().ok() } fn f(&mut self) -> Option<f64> { Some(f64::from_le_bytes(self.t()?)) } fn u(&mut self) -> Option<u32> { Some(u32::from_le_bytes(self.t()?)) } fn l(&mut self) -> Option<u64> { Some(u64::from_le_bytes(self.t()?)) } }
+        let mut r = R(b); let mut c = Coin::new(); for q in c.a.iter_mut() { for v in q { *v = r.f()?; } } for v in c.em.iter_mut() { *v = r.f()?; } for q in c.g.iter_mut() { for v in q { *v = r.f()?; } }
+        for v in [&mut c.s2, &mut c.s1, &mut c.cb, &mut c.bb, &mut c.crs, &mut c.tc, &mut c.hr1, &mut c.hf, &mut c.mx, &mut c.ssb, &mut c.sss, &mut c.lp0, &mut c.vprev, &mut c.qprev] { *v = r.f()?; }
+        c.la.cs = r.u()?; c.la.cre = r.l()?; for v in [&mut c.la.cn, &mut c.la.cres, &mut c.la.same, &mut c.la.cfee, &mut c.la.nix] { *v = r.f()?; } for v in [&mut c.cre, &mut c.s0, &mut c.tm, &mut c.ls, &mut c.n, &mut c.ssn] { *v = r.u()?; } c.hold = r.u()? as i32; c.last = (r.u()?, r.u()?); c.lb5 = r.l()? as i64; c.ls5 = r.l()? as i64;
+        let [x] = r.t::<1>()?; c.bad = x & 1 != 0; c.pool0 = x & 2 != 0; c.in_pool = x & 4 != 0; c.has_prev = x & 8 != 0; c.holed = x & 16 != 0; c.la.refused = x & 32 != 0;
+        let n = r.u()? as usize; c.hist = VecDeque::with_capacity(n + 1); for _ in 0..n { c.hist.push_back(H { s: r.u()?, ds: f32::from_le_bytes(r.t()?), lp: r.f()? }); }
+        let n = r.u()? as usize; if n > 0 { let m = ((n + 1) * 4 / 3 + 1).next_power_of_two().max(4); c.holders.k = vec![0; m]; c.holders.v = vec![[0.0; 2]; m]; for _ in 0..n { let k = r.u()?; let v = [r.f()?, r.f()?]; let (i, _) = c.holders.at((k & 0x7fff_ffff).checked_sub(1)?); c.holders.k[i] = k; c.holders.v[i] = v; } c.holders.n = n as u32; }
+        if x & 64 != 0 { let mut g = Box::new(Grp { n: [0.0; 5], lo: [0.0; 5], lc: [0.0; 5], so: [0.0; 5], ex: [0.0; 5], w: Vec::new() }); for q in [&mut g.n, &mut g.lo, &mut g.lc, &mut g.so, &mut g.ex] { for v in q { *v = r.f()?; } } let n = r.u()? as usize; g.w.reserve_exact(n); for _ in 0..n { g.w.push((r.u()?, r.f()?, r.f()?)); } c.grp = Some(g); }
+        r.0.is_empty().then_some(c)
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------- the paper book (core.py run, one coin)
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowL { pub s: u32, pub i: u32, pub kx: u64, pub v: f64, pub k: f64, pub pool: bool, pub bad: bool }
@@ -294,7 +348,7 @@ struct Day { wid: FxHashMap<u64, u32>, wal: Vec<Wal>, ws: Vec<[f64; 6]>, coins: 
 impl Day { fn new(since: u32, late_start: bool) -> Day { Day { wid: FxHashMap::default(), wal: Vec::new(), ws: Vec::new(), coins: FxHashMap::default(), pools: FxHashMap::default(), pooled: FxHashMap::default(), launch: FxHashMap::default(), ncre: FxHashMap::default(), nname: FxHashMap::default(), since, late_start, active: Vec::new(), swept: 0 } } }
 const ZERO6: [f64; 6] = [0.0; 6];
 pub struct Core {
-    pub tab: Table, pub model: Option<Models>, day: Day, pub out: Vec<Out>, pub moms: Vec<Mom>, pub n: Counts, pub sizes: Sizes, pub ours: Vec<u64>, ids: u64, mids: u64, pub top: u32,
+    pub tab: Table, pub model: Option<Models>, pub bed: Bed, day: Day, pub out: Vec<Out>, pub moms: Vec<Mom>, pub n: Counts, pub sizes: Sizes, pub ours: Vec<u64>, ids: u64, mids: u64, pub top: u32,
     /// a replay for the parity: the inputs of every moment are made (also where no forecast is asked); moments before this slot are outside the judged time
     pub all_inputs: bool, pub ok_from: u32, /// the book is kept (off: forecasts only)
     pub book: bool, /// pool rows come in ("cv_pools"); off: curve only, a full curve never sells
@@ -302,19 +356,28 @@ pub struct Core {
     pub open_bags: u32,
 }
 impl Core {
-    pub fn new(tab: Table) -> Core { let ours = tab.ours.clone(); Core { tab, model: None, day: Day::new(0, true), out: Vec::new(), moms: Vec::new(), n: Counts::default(), sizes: Sizes::default(), ours, ids: 0, mids: 0, top: 0, all_inputs: false, ok_from: 0, book: true, pools_on: true, open_bags: 0 } }
-    pub fn sick(&self) -> bool { self.tab.sick }
+    pub fn new(tab: Table) -> Core { let ours = tab.ours.clone(); let bed = Bed::new(&tab.dir); Core { tab, model: None, bed, day: Day::new(0, true), out: Vec::new(), moms: Vec::new(), n: Counts::default(), sizes: Sizes::default(), ours, ids: 0, mids: 0, top: 0, all_inputs: false, ok_from: 0, book: true, pools_on: true, open_bags: 0 } }
+    pub fn sick(&self) -> bool { self.tab.sick || self.bed.sick }
     pub fn since(&self) -> (u32, bool) { (self.day.since, self.day.late_start) }
-    pub fn coins(&self) -> usize { self.day.coins.len() }
+    pub fn coins(&self) -> usize { self.day.coins.len() + self.bed.len() }
+    pub fn awake(&self) -> usize { self.day.coins.len() }
     pub fn wallets(&self) -> (usize, usize) { (self.day.wal.len(), self.day.ws.len()) }
     pub fn pools(&self) -> usize { self.day.pools.len() }
     pub fn launches(&self) -> usize { self.day.launch.len() }
     pub fn positions(&self) -> u64 { self.day.coins.values().map(|c| c.holders.n as u64).sum() }
     pub fn bytes(&self) -> usize {
-        let d = &self.day; d.coins.values().map(|c| c.bytes()).sum::<usize>() + d.coins.capacity() * 17 + d.wid.capacity() * 13 + d.wal.capacity() * 8 + d.ws.capacity() * 48 + (d.pools.capacity() + d.pooled.capacity()) * 17 + d.launch.capacity() * 73 + (d.ncre.capacity() + d.nname.capacity()) * 13 + self.tab.bytes() + self.model.as_ref().map_or(0, |m| m.bytes()) + 4096 * 8 + self.sizes.exact.as_ref().map_or(0, |e| e.1.capacity() * 4)
+        let d = &self.day; d.coins.values().map(|c| c.bytes()).sum::<usize>() + d.coins.capacity() * 17 + d.wid.capacity() * 13 + d.wal.capacity() * 8 + d.ws.capacity() * 48 + (d.pools.capacity() + d.pooled.capacity()) * 17 + d.launch.capacity() * 73 + (d.ncre.capacity() + d.nname.capacity()) * 13 + self.tab.bytes() + self.bed.bytes() + self.model.as_ref().map_or(0, |m| m.bytes()) + 4096 * 8 + self.sizes.exact.as_ref().map_or(0, |e| e.1.capacity() * 4)
+    }
+    /// where the bytes lie: coins, their fixed part, rows kept (and room), holders (and room), the good wallets' parts
+    pub fn parts(&self) -> serde_json::Value {
+        let d = &self.day; let (mut h, mut hc, mut n, mut nc, mut g, mut z, mut q, mut qh) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
+        for c in d.coins.values() { h += c.hist.len(); hc += c.hist.capacity(); n += c.holders.n as usize; nc += c.holders.k.capacity(); g += c.grp.as_ref().map_or(0, |g| 200 + g.w.capacity() * 24); z += c.holders.v.iter().zip(&c.holders.k).filter(|(v, k)| **k != 0 && v[0] == 0.0 && v[1] == 0.0).count(); if c.ls + 3_000 < self.top { q += 1; qh += c.holders.n as usize; } }
+        serde_json::json!({"coins": d.coins.len(), "coin_bytes": std::mem::size_of::<Coin>(), "rows": h, "rows_room": hc, "holders": n, "holders_room": nc, "holders_at_zero": z, "good_wallets_bytes": g, "quiet_coins": q, "quiet_holders": qh, "wallets": d.wal.len(), "wid_room": d.wid.capacity(), "scores": d.ws.len(), "launches": d.launch.len(), "table": self.tab.bytes(), "model": self.model.as_ref().map_or(0, |m| m.bytes()), "all": self.bytes()})
     }
     /// the day begins at `slot` (a tape's start, the day's turn): nothing from before is known
-    pub fn day_start(&mut self, slot: u32, late: bool) { self.day = Day::new(slot, late); }
+    pub fn day_start(&mut self, slot: u32, late: bool) { self.day = Day::new(slot, late); self.bed.clear(); }
+    /// a quiet coin is awake again before anybody looks at it
+    fn wake(&mut self, coin: u64) { if self.bed.at.contains_key(&coin) { if let Some(c) = self.bed.get(coin, self.n.holes as u32) { self.day.coins.insert(coin, c); } } }
     fn wid(&mut self, k: u64) -> u32 {
         if let Some(i) = self.day.wid.get(&k) { return *i; } let i = self.day.wal.len() as u32;
         let w = match self.tab.get(k) { Some((ws, g)) => { let j = if ws == ZERO6 { u32::MAX } else { self.day.ws.push(ws); self.day.ws.len() as u32 - 1 }; Wal { ws: j, g } } None => Wal { ws: u32::MAX, g: 0 } };
@@ -326,6 +389,7 @@ impl Core {
         let cn = { let e = self.day.ncre.entry(l.creator).or_insert(0); *e += 1; *e - 1 }; let same = { let e = self.day.nname.entry(l.name).or_insert(0); *e += 1; *e - 1 };
         let cres = if l.cre_in_day && !l.refused { self.tab.get(l.creator).map_or(0.0, |w| w.0[4]) } else { 0.0 };
         let la = Launch { cs: if l.refused { 0 } else { l.slot }, cre: l.creator, cn: cn as f64, cres, same: same as f64, cfee: l.cfee as f64, nix: l.nix as f64, refused: l.refused };
+        self.wake(l.coin);
         // (a refused launch has no slot, creator or facts in the study's arrays: it is only never bought)
         let la = if l.refused { Launch { refused: true, ..Launch::default() } } else { la };
         self.day.launch.insert(l.coin, la);
@@ -342,7 +406,7 @@ impl Core {
             let (mut first, mut last, mut nev): (Option<&CurveEv>, Option<&CurveEv>, u32) = (None, None, 0);
             for x in &evs[a..] { if x.coin != e.coin { continue; } if self.ours.contains(&x.user) { self.n.ours += 1; continue; } if first.is_none() { first = Some(x); } last = Some(x); nev += 1; }
             let (Some(f), Some(l)) = (first, last) else { continue };
-            let (v, q) = (l.vsol as f64, l.vtok as f64); let sg = if f.buy { 1.0 } else { -1.0 }; let (v0, q0) = (f.vsol as f64 - sg * f.sol as f64, f.vtok as f64 + sg * f.tok as f64);
+            self.wake(e.coin); let (v, q) = (l.vsol as f64, l.vtok as f64); let sg = if f.buy { 1.0 } else { -1.0 }; let (v0, q0) = (f.vsol as f64 - sg * f.sol as f64, f.vtok as f64 + sg * f.tok as f64);
             let c = self.day.coins.get(&e.coin); let (vb, qb) = match c { Some(c) if c.has_prev => (c.vprev, c.qprev), _ => (v0, q0) }; let was_bad = c.is_some_and(|c| c.bad);
             let bad = was_bad || (v * q / KC - 1.0).abs() > 1e-6 || (vb * qb / KC - 1.0).abs() > 1e-5;
             let r = Row { s, i, pool: false, bad, nev: nev.min(255) as u8, coin: e.coin, user: l.user, fee: (fee as f64 / 1e9) as f32, v: (v / 1e9) as f32, k: (v * q / 1e18) as f32, ds: ((v - vb) / 1e9) as f32, dq: ((q - qb) / 1e9) as f32, kx: 0 };
@@ -370,6 +434,7 @@ impl Core {
         }
     }
     fn coin_mut(&mut self, coin: u64, s: u32) -> &mut Coin {
+        self.wake(coin);
         if !self.day.coins.contains_key(&coin) { let mut c = Box::new(Coin::new()); c.s0 = s; c.tm = s; c.ls = s; c.lb5 = s as i64 - 3000; c.ls5 = s as i64 - 3000; if let Some(l) = self.day.launch.get(&coin).copied() { c.la = l; if !l.refused { c.cre = self.wid(l.cre); } } self.day.coins.insert(coin, c); }
         self.day.coins.get_mut(&coin).unwrap()
     }
@@ -379,7 +444,7 @@ impl Core {
         if self.day.since == 0 { self.day.since = r.s; } if r.s > self.top { self.top = r.s; }
         self.n.rows += 1; if r.pool { self.n.rows_pool += 1; }
         let y = self.wid(r.user); let w = self.day.wal[y as usize]; let ws = if w.ws == u32::MAX { ZERO6 } else { self.day.ws[w.ws as usize] };
-        self.coin_mut(r.coin, r.s); let all = self.all_inputs; let mid = self.mids;
+        self.coin_mut(r.coin, r.s); if self.bed.sick { return None; } let all = self.all_inputs; let mid = self.mids;
         let c = self.day.coins.get_mut(&r.coin).unwrap();
         if (r.s, r.i) < c.last && c.n > 0 { self.n.late += 1; } if c.in_pool && !r.pool { self.n.curve_after_pool += 1; } if r.pool { c.in_pool = true; } c.last = (r.s, r.i);
         let (s, x, v, k) = (r.s as i64, r.ds as f64, r.v as f64, r.k as f64); let lp = (v * v / k).ln(); let dt = (s - c.ls as i64) as f64;
@@ -476,7 +541,9 @@ impl Core {
     /// the feed had a hole (trades lost, a stream that came back): the coins alive now miss rows; none of them gives a would-buy until the day's turn. Later coins do
     pub fn hole(&mut self) { self.n.holes += 1; for c in self.day.coins.values_mut() { c.holed = true; } }
     /// once in 256 slots: the quiet coins' old rows go
-    fn sweep(&mut self, now: u32) { self.day.swept = now; for c in self.day.coins.values_mut() { if c.hist.len() > 1 { c.prune(now); } } }
+    fn sweep(&mut self, now: u32) { self.day.swept = now; for c in self.day.coins.values_mut() { if c.hist.len() > 1 { c.prune(now); } }
+        // (dip122) the quiet ones go to bed
+        let bed = &mut self.bed; let holes = self.n.holes as u32; self.day.coins.retain(|k, c| c.book.is_some() || c.ls.saturating_add(QUIET) >= now || !bed.put(*k, c, holes)); if self.day.coins.capacity() > 4 * self.day.coins.len().max(1_024) { let n = self.day.coins.len(); self.day.coins.shrink_to(2 * n); } }
     /// the feed stands at slot `s`: the book's places that lie two slots back are passed for every coin (its own next row says so sooner)
     pub fn clock(&mut self, s: u32) {
         if self.day.active.is_empty() { return; } let act = self.day.active.clone();
@@ -485,7 +552,7 @@ impl Core {
             if b.idle() { self.day.active.retain(|k| *k != coin); } else { c.book = Some(b); } }
     }
     /// the day's turn (a tape's end): open bags are valued at the coin's last row, as the study values them; then everything a tape does not know is forgotten
-    pub fn turn(&mut self, slot: u32) { self.end_books("day_turn"); self.n.turns += 1; self.day = Day::new(slot, false); }
+    pub fn turn(&mut self, slot: u32) { self.end_books("day_turn"); self.n.turns += 1; self.day = Day::new(slot, false); self.bed.clear(); }
     /// every bag and sale of the book to its end (a tape's end)
     pub fn end_books(&mut self, why: &'static str) {
         let act = std::mem::take(&mut self.day.active);

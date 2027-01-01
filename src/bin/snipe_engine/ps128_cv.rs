@@ -20,11 +20,17 @@
 // RECORDS  cv_start · cv_switch · cv_file · cv_pick (a would-buy) · cv_land (its paper buy: bought or lost) · cv_after (what others did behind it) · cv_exit (a
 //   would-sale and its paper result at the landing and at the trigger) · cv_grad (curve full, the pool's first trade) · cv_status 30 s after the first trade, then every
 //   10 minutes, and at the end · run_end and the filter state: "dip121_cv".
+// dip122  "live" exists only in a run started with `--presend-live-cv on`: the buying and selling part is ps129_cvlive.rs. This file still holds no lane, no key and no signer: what leaves it for that
+//   part is a pick (only while it asks for them: `Tie::want`) and the trades of the coins it has. Without the option everything here is dip121's. Files that change while it runs: the old ones are
+//   let go BEFORE the new ones are read (never two sets in memory).
 // =====================================================================================================================
+use super::ps129_cvlive as lv;
 use super::*;
 use arbx::cv::{self, Core, CurveEv, LaunchIn, Models, Mom, Out as Bk, Table, Tape};
 use arbx::feeds::clock::now_ns;
 use arbx::feeds::grpc::cv as feed;
+use arbx::cv_live::PoolI;
+use arbx::gd::PoolSt;
 use std::collections::BTreeMap;
 
 const CTL_EVERY: Duration = Duration::from_secs(10);
@@ -71,15 +77,18 @@ fn set_key(k: &mut KeysV, key: &str, x: &serde_json::Value) -> Result<(), String
 }
 #[derive(Debug, PartialEq)]
 pub struct CtlV { /// None: refused, the mode in force stays
-    pub on: Option<bool>, pub k: KeysV, pub errs: Vec<(String, String)>, pub any: bool }
+    pub on: Option<bool>, /// dip122: "live" is written, and its keys (only in a run started with the option)
+    pub live: bool, pub l: lv::LKeysV, pub k: KeysV, pub errs: Vec<(String, String)>, pub any: bool }
 /// the control file's cv keys (pure): absent = the default, refused = the value in force. Err: not a JSON object: nothing changes
-pub fn ctl_parse(b: &[u8], cur: &KeysV) -> Result<CtlV, String> {
+pub fn ctl_parse(b: &[u8], cur: &KeysV) -> Result<CtlV, String> { ctl_parse_l(b, cur, &lv::LKeysV::default()) }
+pub fn ctl_parse_l(b: &[u8], cur: &KeysV, curl: &lv::LKeysV) -> Result<CtlV, String> {
     let v: serde_json::Value = serde_json::from_slice(b).map_err(|e| format!("bad JSON: {e}"))?; let o = v.as_object().ok_or("not an object")?; let mut errs = Vec::new(); let word = |k: &str| o.get(k).filter(|x| !x.is_null()).map(|x| x.as_str().unwrap_or("?").to_string());
-    let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true), Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": \"live\" {NO_LIVE}"))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
+    let on = match word(K_MODE).as_deref() { None | Some("off") => Some(false), Some("log") => Some(true), Some("live") if lv::opened() => Some(true), Some("live") => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": \"live\" {NO_LIVE}"))); None } Some(_) => { errs.push((K_MODE.into(), format!("\"{K_MODE}\": {} (off | log)", o[K_MODE]))); None } };
     let mut k = KeysV::default(); let was: BTreeMap<&str, serde_json::Value> = cur.state().into_iter().collect();
     for key in KEYS { let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue }; if let Err(w) = set_key(&mut k, key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = set_key(&mut k, key, v); } } }
-    for key in o.keys() { if key.starts_with("cv_") && key != K_MODE && !KEYS.contains(&key.as_str()) { errs.push((key.clone(), format!("\"{key}\": unknown cv key"))); } }
-    Ok(CtlV { on, k, errs, any: o.keys().any(|k| k.starts_with("cv_")) })
+    let (live, mut l) = (lv::opened() && word(K_MODE).as_deref() == Some("live"), lv::LKeysV::default()); if lv::opened() { let was: BTreeMap<&str, serde_json::Value> = curl.state().into_iter().collect(); for key in lv::KEYS_L { let Some(x) = o.get(key).filter(|x| !x.is_null()) else { continue }; if let Some(Err(w)) = l.set(key, x) { errs.push((key.to_string(), format!("\"{key}\": {x} ({w})"))); if let Some(v) = was.get(key).filter(|v| !v.is_null()) { let _ = l.set(key, v); } } } }
+    for key in o.keys() { if key.starts_with("cv_") && key != K_MODE && !KEYS.contains(&key.as_str()) && !(lv::opened() && lv::KEYS_L.contains(&key.as_str())) { errs.push((key.clone(), format!("\"{key}\": unknown cv key"))); } }
+    Ok(CtlV { on, live, l, k, errs, any: o.keys().any(|k| k.starts_with("cv_")) })
 }
 
 // ---------------------------------------------------------------------------------------------------------------- the files
@@ -108,13 +117,18 @@ pub struct KerV {
     k: KeysV, out: crossbeam_channel::Sender<Out>, pub sh: Arc<ShV>, pub core: Option<Box<Core>>, model_fl: FlV, table_fl: FlV, heads: serde_json::Value, tried: bool, said: Vec<String>, why_not: Option<String>,
     tape: Option<Tape>, tape_said: bool, mint_of: FxHashMap<u64, Pk>, picks: FxHashMap<u64, serde_json::Value>, sells: FxHashMap<u64, serde_json::Value>, top_slot: u32, feed_now: u64, virt: bool, first_slot: u32, t0: u64, lost: u64, plost: u64,
     us_tap: Ring, us_queue: Ring, us_compute: Ring, us_ready: Ring, us_tx: Ring, us_pool: Ring, n: NV, next_status: u64, next_turn: u64, paper: Paper, pool_quiet: bool, dump: Option<(std::io::BufWriter<std::fs::File>, std::io::BufWriter<std::fs::File>)>,
+    /// dip122 (None: a run without the start option): the live thread; the coins it has; the coins' creators with the launch gate's word; the pools followed by their key, and each coin's; the last transaction's forecasts
+    pub lv: Option<Box<LvT>>,
     #[cfg(test)]
     pub panic_at: u32,
 }
+/// what the notes' thread keeps for the live part
+#[derive(Default)]
+pub struct LvT { pub tie: Arc<lv::Tie>, pub watch: FxHashSet<u64>, pub makers: FxHashMap<u64, (Pk, bool)>, pub pools: FxHashMap<u64, (u64, PoolI, Option<u64>)>, pub decs: Vec<(u64, f64, bool, f64, u64)> }
 impl KerV {
     pub fn new(k: KeysV, out: crossbeam_channel::Sender<Out>, sh: Arc<ShV>) -> KerV {
         KerV { k, out, sh, core: None, model_fl: FlV::default(), table_fl: FlV::default(), heads: serde_json::Value::Null, tried: false, said: Vec::new(), why_not: None, tape: None, tape_said: false, mint_of: FxHashMap::default(), picks: FxHashMap::default(), sells: FxHashMap::default(), top_slot: 0, feed_now: 0, virt: false, first_slot: 0, t0: 0, lost: 0, plost: 0,
-            us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_tx: Ring::default(), us_pool: Ring::default(), n: NV::default(), next_status: 0, next_turn: 0, paper: Paper::default(), pool_quiet: false, dump: None,
+            us_tap: Ring::default(), us_queue: Ring::default(), us_compute: Ring::default(), us_ready: Ring::default(), us_tx: Ring::default(), us_pool: Ring::default(), n: NV::default(), next_status: 0, next_turn: 0, paper: Paper::default(), pool_quiet: false, dump: None, lv: None,
             #[cfg(test)]
             panic_at: 0 }
     }
@@ -132,13 +146,17 @@ impl KerV {
         self.tried = true; let t0 = Instant::now();
         if self.core.is_none() || self.k.table != self.table_fl {
             let f = self.k.table.clone();
-            match checked(&f, "cv_table").and_then(|p| { let dir = std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); Table::load(&p, &dir).map_err(|e| format!("{p}: {e}")) }) {
+            // (dip122: a good file first, then the old tables and coins go, then the new ones are read: never two sets in memory. The paper's open bags end there)
+            let ok = checked(&f, "cv_table"); let model = if ok.is_ok() && self.core.is_some() { if let Some(c) = self.core.as_mut() { c.end_books("new_files"); } self.drain(None); self.picks.clear(); self.sells.clear(); self.mint_of = FxHashMap::default(); if let Some(l) = self.lv.as_mut() { l.makers = FxHashMap::default(); l.pools = FxHashMap::default(); } self.core.take().and_then(|c| c.model) } else { None };
+            match ok.and_then(|p| { let dir = std::path::Path::new(&p).parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).to_path_buf(); Table::load(&p, &dir).map_err(|e| format!("{p}: {e}")) }) {
                 Ok(tab) => {
                     let tips: Vec<Pk> = tab.head["tips"].as_array().map(|a| a.iter().filter_map(|s| s.as_str().and_then(|s| bs58::decode(s).into_vec().ok()).and_then(|v| <[u8; 32]>::try_from(v).ok())).collect()).unwrap_or_default();
                     self.rec("cv_file", serde_json::json!({"what": "table", "ok": true, "path": f.path, "sha256": f.sha, "wallets": tab.n, "groups": tab.head["group_sizes"], "w_tapes": tab.head["w_tapes"], "roll_tapes": tab.head["roll_tapes"], "last_tape": tab.head["last_tape"], "last_slot": tab.last_slot, "landings": tab.land.len(), "tips": tips.len(), "ms": t0.elapsed().as_millis() as u64}));
                     self.line(format!("  CV tables taken: {} ({} wallets; they END WITH THE TAPE OF {} and get older every day; {} landings, {} tip accounts)", f.path.clone().unwrap_or_default(), tab.n, tab.head["last_tape"].as_str().unwrap_or("?"), tab.land.len(), tips.len()));
                     *self.sh.tips.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(tips.iter().copied().collect())); if !self.sh.stop.load(Ordering::Acquire) { feed::tap_set(true, Some(tips)); }
-                    let model = self.core.take().and_then(|c| c.model); let mut c = Box::new(Core::new(tab)); c.model = model; c.pools_on = self.k.pools; for w in &self.k.ours { if let Some(k) = bs58::decode(w).into_vec().ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) { c.ours.push(cv::key(&k)); } }
+                    let model = model.or_else(|| self.core.take().and_then(|c| c.model)); let mut c = Box::new(Core::new(tab)); c.model = model; c.pools_on = self.k.pools; for w in &self.k.ours { if let Some(k) = bs58::decode(w).into_vec().ok().and_then(|v| <[u8; 32]>::try_from(v).ok()) { c.ours.push(cv::key(&k)); } }
+                    // (dip122: our own wallet's trades are no rows of the study's, as those of the wallets before it)
+                    if let Some(w) = self.lv.as_ref().and_then(|l| l.tie.user.get()) { let k = cv::key(w); if !c.ours.contains(&k) { c.ours.push(k); } }
                     self.table_fl = f; self.core = Some(c); self.why_not = None;
                 }
                 Err(e) => self.no("table", e),
@@ -155,7 +173,7 @@ impl KerV {
                 Err(e) => self.no("model", e),
             }
         }
-        if self.ready() { let j = self.start_json(); self.rec("cv_start", j); }
+        self.sh.ready.store(self.ready(), Ordering::Release); if self.ready() { let j = self.start_json(); self.rec("cv_start", j); }
     }
     fn start_json(&self) -> serde_json::Value { let c = self.core.as_ref(); serde_json::json!({"mode": "log", "by": self.k.by, "model": self.heads, "model_file": self.model_fl.path, "table_file": self.table_fl.path, "table_sha256": self.table_fl.sha, "w_tapes": c.map(|c| c.tab.head["w_tapes"].clone()), "roll_tapes": c.map(|c| c.tab.head["roll_tapes"].clone()), "turn_utc": format!("{:02}:{:02}", self.k.turn_utc / 60, self.k.turn_utc % 60), "bars": {"buy": cv::BAR_BUY, "sell": cv::BAR_SELL, "size": cv::SIZE, "max_slots": cv::TMAX}, "label": "MODELLED"}) }
     pub fn ready(&self) -> bool { self.core.as_ref().is_some_and(|c| c.model.is_some() && !c.sick()) }
@@ -191,7 +209,7 @@ impl KerV {
         if let Some(t) = self.tape.as_mut() {
             // a replay: the launch table, the pools and the tips come from the tape, in the order of the chain
             if t.turn_at.first().is_some_and(|s| *s <= m.slot) { t.turn_at.remove(0); core.turn(m.slot); }
-            t.launches(m.slot, &mut |l| core.launch(&l)); let (n, on) = (&mut self.n, self.k.pools); t.pools(m.slot, m.idx, &mut |s, i, fee, evs| { if on { n.pool_txs += 1; core.saw(s, i); core.pool_tx(s, i, fee, evs); } }); tip = t.tip(m.slot, m.idx) as u64;
+            t.launches(m.slot, &mut |l| core.launch(&l)); let (n, on, lvt, mm) = (&mut self.n, self.k.pools, &mut self.lv, &self.mint_of); t.pools(m.slot, m.idx, &mut |s, i, fee, evs| { if on { n.pool_txs += 1; core.saw(s, i); core.pool_tx(s, i, fee, evs); } if let Some(l) = lvt.as_mut() { l.tape(s, i, evs, &core.moms, m.t_rx, mm); } }); tip = t.tip(m.slot, m.idx) as u64;
         } else {
             match m.note.as_ref() {
                 Some(n) => { tip = n.tip; if n.n12 != 255 { cap = n.n12 as usize; if cap < m.tr.len() { self.n.capped += 1; } }
@@ -205,20 +223,21 @@ impl KerV {
         if m.slot > self.top_slot { self.top_slot = m.slot; core.clock(m.slot); }
         core.saw(m.slot, m.idx);
         for (mint, _) in &m.cr { self.mint_of.entry(cv::key(mint)).or_insert(*mint); }
+        if let Some(l) = self.lv.as_mut() { l.decs.clear(); for (i, (mint, creator)) in m.cr.iter().enumerate() { l.makers.entry(cv::key(mint)).or_insert((*creator, i < 64 && m.lok >> i & 1 == 1)); } }
         let evs: Vec<CurveEv> = m.tr.iter().take(cap).map(|e| { let coin = cv::key(&e.mint); self.mint_of.entry(coin).or_insert(e.mint); CurveEv { coin, user: cv::key(&e.user), buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok } }).collect();
         if !evs.is_empty() { core.curve_tx(m.slot, m.idx, m.fee + tip, cv::key(&m.payer), &evs); }
         let lat = Lat { t_rx: m.t_rx, to_tap: m.to_tap_us, queue, compute: t_c.elapsed().as_nanos() as f32 / 1e3 };
-        self.core = Some(core); self.drain(Some(lat)); self.us_tx.add(t_c.elapsed().as_nanos() as f32 / 1e3); self.after(m.slot);
+        self.core = Some(core); self.drain(Some(lat)); if self.lv.is_some() { self.lv_curve(m, lat); } self.us_tx.add(t_c.elapsed().as_nanos() as f32 / 1e3); self.after(m.slot);
     }
     /// one successful PumpSwap tx from its own stream
     pub fn pool(&mut self, x: &feed::PTx, at: Instant) {
         let t_deq = Instant::now(); self.n.pool_txs += 1; self.n.beyond += x.beyond as u64; let queue = t_deq.saturating_duration_since(at).as_nanos() as f32 / 1e3; self.feed_now = self.feed_now.max(x.t);
         let l = self.sh.pool_drop.load(Ordering::Relaxed); if l != self.plost { self.plost = l; self.hole("pool trades lost at its full queue", x.slot as u32); }
         if !self.k.pools { return; } let Some(mut core) = self.core.take() else { return }; let (s, i) = (x.slot as u32, x.idx); if core.sick() { self.core = Some(core); self.no("tables", "a sleeping record could not be read".into()); return; }
-        for (k, m) in &x.mints { self.mint_of.entry(*k).or_insert(*m); }
+        for (k, m) in &x.mints { self.mint_of.entry(*k).or_insert(*m); } if let Some(l) = self.lv.as_mut() { l.decs.clear(); l.opened(&x.lv, &x.evs); }
         core.saw(s, i); core.pool_tx(s, i, x.fee + x.tip, &x.evs);
         let lat = Lat { t_rx: x.t, to_tap: 0.0, queue, compute: t_deq.elapsed().as_nanos() as f32 / 1e3 };
-        self.core = Some(core); self.drain(Some(lat)); self.us_pool.add(t_deq.elapsed().as_nanos() as f32 / 1e3);
+        self.core = Some(core); self.drain(Some(lat)); if let Some(l) = self.lv.as_mut() { l.pool(s as u64, i, &x.lv, x.t, &self.mint_of); } self.us_pool.add(t_deq.elapsed().as_nanos() as f32 / 1e3);
     }
     /// its stream connected: the first time nothing; again: what came in between is missing
     fn conn(&mut self) { self.n.pool_conns += 1; if self.n.pool_conns > 1 && self.k.pools { self.hole("its pool stream came back: pool trades in between are missing", self.top_slot); } }
@@ -233,6 +252,7 @@ impl KerV {
     fn drain(&mut self, lat: Option<Lat>) {
         let Some(core) = self.core.as_mut() else { return }; if core.moms.is_empty() && core.out.is_empty() { return; } let (moms, outs) = (std::mem::take(&mut core.moms), std::mem::take(&mut core.out));
         if let Some((a, b)) = self.dump.as_mut() { use std::io::Write as _; for m in &moms { let mut r = [0u8; 72]; r[8..12].copy_from_slice(&m.row.s.to_le_bytes()); r[12..16].copy_from_slice(&m.row.i.to_le_bytes()); r[16..24].copy_from_slice(&m.dec.to_le_bytes()); for h in 0..4 { r[24 + 8 * h..32 + 8 * h].copy_from_slice(&m.p[h].to_le_bytes()); } r[56..64].copy_from_slice(&m.row.coin.to_le_bytes()); r[64] = m.no as u8; r[65] = m.row.pool as u8; r[68..72].copy_from_slice(&(m.id as u32).to_le_bytes()); let _ = a.write_all(&r); for v in m.x.iter() { let _ = b.write_all(&v.to_le_bytes()); } } }
+        if let Some(l) = self.lv.as_mut() { for m in &moms { if !m.no { l.decs.push((m.row.coin, m.dec, m.holed, m.row.v as f64, m.id)); } } }
         if let Some(l) = lat { for _ in 0..moms.len() { self.us_tap.add(l.to_tap); self.us_queue.add(l.queue); self.us_compute.add(l.compute); self.us_ready.add(l.ready()); } }
         for o in outs {
             match o {
@@ -259,7 +279,7 @@ impl KerV {
         if !self.virt && now >= self.next_turn && self.next_turn != 0 && self.core.is_some() { while self.next_turn <= now { self.next_turn += 86_400_000_000_000; } self.turn(slot); }
     }
     fn turn(&mut self, slot: u32) {
-        let (coins, mb) = self.core.as_ref().map_or((0, 0), |c| (c.coins(), c.bytes() >> 20)); if let Some(c) = self.core.as_mut() { c.turn(slot); } self.drain(None); self.mint_of.clear(); self.mint_of.shrink_to_fit(); self.picks.clear(); self.sells.clear();
+        let (coins, mb) = self.core.as_ref().map_or((0, 0), |c| (c.coins(), c.bytes() >> 20)); if let Some(c) = self.core.as_mut() { c.turn(slot); } self.drain(None); if let Some(l) = self.lv.as_mut() { l.tie.tell(lv::LIn::Turn); l.makers = FxHashMap::default(); l.pools = FxHashMap::default(); } self.mint_of.clear(); self.mint_of.shrink_to_fit(); self.picks.clear(); self.sells.clear();
         self.rec("cv_file", serde_json::json!({"what": "turn", "ok": true, "slot": slot, "coins_forgotten": coins, "mb_before": mb})); self.line(format!("  CV: the day's turn at slot {slot}: {coins} coins, their holders, the launches and the pools of the day are forgotten ({mb} MB), as a tape of the study starts anew"));
     }
     /// the caller's clock: the book's places go on when no pump trade comes; a silent pool stream is a hole
@@ -293,13 +313,62 @@ impl KerV {
         let j = self.json(); if self.n.txs > 0 { self.line(Self::say(&j)); let mut e = j.clone(); e["end"] = true.into(); self.rec("cv_status", e); } j
     }
 }
+impl LvT {
+    /// pools that opened (the same rule as the core's: against SOL, more than 50 of it, a coin's first one)
+    fn opened(&mut self, v: &[feed::PoolLv], evs: &[cv::PoolEv]) {
+        for c in v.iter().filter(|c| c.mint.is_some()) { let (k, coin) = (cv::key(&c.pool), cv::key(&c.mint.unwrap())); if !evs.iter().any(|e| matches!(e, cv::PoolEv::Create { pool, wsol: true, base, quote, .. } if *pool == k && *quote > cv::MIN_OPEN && *base > cv::MIN_BASE)) || self.pools.values().any(|p| p.0 == coin) { continue; }
+            let p = PoolI { pool: c.pool, creator: c.creator, prog: c.prog, fee_to: [0; 32] }; self.pools.insert(k, (coin, p, None)); if self.watch.contains(&coin) { self.tie.tell(lv::LIn::Pool(coin, p)); } }
+    }
+    /// what became of the coins the live part let go
+    fn let_go(&mut self) { for c in self.tie.take_gone() { self.watch.remove(&c); } }
+    /// a forecast of the coin behind this transaction: the number the book compares, its number, was the coin through a hole
+    fn dec(&self, coin: u64) -> Option<(f64, bool, f64, u64)> { self.decs.iter().rev().find(|d| d.0 == coin).map(|d| (d.1, d.2, d.3, d.4)) }
+    /// the pools' trades of one transaction: the state behind the last one of each pool
+    fn pool(&mut self, s: u64, i: u32, v: &[feed::PoolLv], t_rx: u64, mints: &FxHashMap<u64, Pk>) {
+        self.let_go(); for (j, c) in v.iter().enumerate().filter(|(_, c)| c.mint.is_none()) {
+            if v[j + 1..].iter().any(|x| x.mint.is_none() && x.pool == c.pool) { continue; } let Some(e) = self.pools.get_mut(&cv::key(&c.pool)) else { continue }; e.1.creator = c.creator; if c.fee_to != [0; 32] { e.1.fee_to = c.fee_to; } let first = *e.2.get_or_insert(s); let (coin, p) = (e.0, e.1);
+            self.tell(coin, s, i, c.st.qv(), None, 0, Some((p, c.st)), Some(first), c.user, t_rx, None, mints);
+        }
+    }
+    /// one coin's trade to the live thread: the row when it has the coin, a pick when the forecast asks for one
+    #[allow(clippy::too_many_arguments)]
+    fn tell(&mut self, coin: u64, s: u64, i: u32, v: f64, curve: Option<(u64, u64)>, fbp: u64, pool: Option<(PoolI, PoolSt)>, first: Option<u64>, user: Pk, t_rx: u64, creator: Option<Pk>, mints: &FxHashMap<u64, Pk>) {
+        let d = self.dec(coin); let t = now_ns();
+        if self.watch.contains(&coin) { self.tie.tell(lv::LIn::Row(Box::new(lv::RowV { coin, slot: s, idx: i, v, dec: d.map(|d| d.0), curve, pool, t_ready: t }))); return; }
+        let Some((p, holed, vm, id)) = d.filter(|d| d.0 > cv::BAR_BUY && !d.1) else { return }; let _ = holed; if !self.tie.want.load(Ordering::Acquire) { return; } let Some(mint) = mints.get(&coin).copied() else { return };
+        self.watch.insert(coin); if !self.tie.tell(lv::LIn::Pick(Box::new(lv::Pick { coin, mint, slot: s, idx: i, p, v: if curve.is_some() { v } else { vm }, user, curve: curve.unwrap_or((0, 0)), fbp, creator, pool, first, t_rx, t_ready: t, cv_id: id }))) { self.watch.remove(&coin); }
+    }
+    /// A REPLAY: the tape knows a pool by 8 bytes of its address and no fee accounts: the rest is made up (nothing is ever sent from a replay)
+    fn tape(&mut self, s: u32, i: u32, evs: &[cv::PoolEv], moms: &[Mom], t_rx: u64, mints: &FxHashMap<u64, Pk>) {
+        let pk = |k: u64, n: u8| { let mut p = [n; 32]; p[..8].copy_from_slice(&k.to_le_bytes()); p }; self.decs.clear(); for m in moms.iter().filter(|m| (m.row.s, m.row.i) == (s, i) && !m.no) { self.decs.push((m.row.coin, m.dec, m.holed, m.row.v as f64, m.id)); }
+        let v: Vec<feed::PoolLv> = evs.iter().filter_map(|e| match *e { cv::PoolEv::Create { pool, coin, .. } => Some(feed::PoolLv { pool: pk(pool, 0xA0), mint: Some(pk(coin, 0)), prog: *pda::TOKEN_2022, st: PoolSt::default(), creator: pk(coin, 0xC0), fee_to: [0; 32], user: [0; 32] }),
+            cv::PoolEv::Trade { pool, user, buy, base, q, y, x, virt, lp_bps } => { let (b, qq) = if buy { (y.saturating_sub(base), x + q) } else { (y + base, x.saturating_sub(q)) }; let (quote, vq) = if virt < 0 { (qq.saturating_sub(virt.unsigned_abs()), 0) } else { (qq, virt as u64) }; Some(feed::PoolLv { pool: pk(pool, 0xA0), mint: None, prog: [0; 32], st: PoolSt { base: b, quote, vq, lp: lp_bps, proto: 5, cr: 100 }, creator: [0; 32], fee_to: [0; 32], user: pk(user, 0xE0) }) } cv::PoolEv::Bad => None }).collect();
+        self.opened(&v, evs); self.pool(s as u64, i, &v, t_rx, mints);
+    }
+}
+/// our own transaction as the stream's decoder hands it over -> the coin trade in it
+fn own_of(o: feed::Own) -> lv::OwnTx {
+    let trade = o.evs.iter().find_map(|r| if let Some(e) = arbx::dip::trade_event_raw(r) { Some((e.mint, e.buy, e.tok, e.sol)) } else { match arbx::gd::decode(r) { Some(arbx::gd::Ev::Pool(p)) => Some((p.pool, p.buy, p.base, p.user_sol())), _ => None } });
+    lv::OwnTx { sig: o.sig, slot: o.slot, idx: o.idx, ok: o.ok, err: o.err, err_ix: o.err_ix, fee: o.fee, delta: Some(o.delta), trade, t: o.t }
+}
+impl KerV {
+    /// the live part's side of one pump transaction: the state behind each coin's last trade in it
+    fn lv_curve(&mut self, m: &VTx, lat: Lat) {
+        let Some(l) = self.lv.as_mut() else { return }; l.let_go(); let _ = lat;
+        for (j, e) in m.tr.iter().enumerate() { if m.tr[j + 1..].iter().any(|x| x.mint == e.mint) { continue; } let coin = cv::key(&e.mint); let c = l.makers.get(&coin).copied().filter(|c| c.1).map(|c| c.0);
+            l.tell(coin, m.slot as u64, m.idx, e.vsol as f64 / 1e9, Some((e.vsol, e.vtok)), e.fbp, None, None, e.user, m.t_rx, c, &self.mint_of); }
+    }
+}
 /// what its thread is told
-pub struct CT { pub mint: Pk, pub user: Pk, pub buy: bool, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64 }
-pub struct VTx { pub slot: u32, pub idx: u32, pub fee: u64, pub t_rx: u64, pub to_tap_us: f32, pub at: Instant, pub virt: bool, pub payer: Pk, pub mayhem: bool, pub note: Option<feed::Note>, pub tr: Vec<CT>, pub cr: Vec<(Pk, Pk)> }
+pub struct CT { pub mint: Pk, pub user: Pk, pub buy: bool, pub sol: u64, pub tok: u64, pub vsol: u64, pub vtok: u64, /// dip122: the trade's whole fee, basis points
+    pub fbp: u64 }
+pub struct VTx { pub slot: u32, pub idx: u32, pub fee: u64, pub t_rx: u64, pub to_tap_us: f32, pub at: Instant, pub virt: bool, pub payer: Pk, pub mayhem: bool, pub note: Option<feed::Note>, pub tr: Vec<CT>, pub cr: Vec<(Pk, Pk)>, /// dip122: bit i = the live gate lets the launch of cr[i] through (0 without the start option)
+    pub lok: u64 }
 pub enum VIn { Tx(Box<VTx>), Pool(Box<feed::PTx>, Instant), Conn, Set(Box<KeysV>), Finish(crossbeam_channel::Sender<serde_json::Value>), Stop }
 #[derive(Default)]
 pub struct ShV { pub tap_drop: AtomicU64, pub pool_drop: AtomicU64, pub dead: AtomicBool, /// the main loop has ended this thread ("cv_mode" off): it must not turn the feed's side channel on any more
-    pub stop: AtomicBool, pub msgs: AtomicU64, pub bytes: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>, /// messages and bytes of each whole minute of its stream
+    pub stop: AtomicBool, /// dip122: its files are read and it forecasts
+    pub ready: AtomicBool, pub msgs: AtomicU64, pub bytes: AtomicU64, pub conns: AtomicU64, pub errs: AtomicU64, pub last_rx: AtomicU64, pub last_err: Mutex<String>, /// messages and bytes of each whole minute of its stream
     pub per_min: Mutex<Vec<(u32, u64)>>, pub tips: std::sync::RwLock<Option<Arc<std::collections::HashSet<Pk>>>> }
 /// ON ITS OWN THREAD: a panic in here ends this arm alone
 fn core_thread(mut k: Box<KerV>, q: crossbeam_channel::Receiver<VIn>, clock: Arc<Shared>) {
@@ -321,17 +390,18 @@ fn core_thread(mut k: Box<KerV>, q: crossbeam_channel::Receiver<VIn>, clock: Arc
     }
 }
 /// ITS POOL STREAM'S THREAD: its own connection, reconnecting until told to stop. It waits for the tables (the tip accounts are in them)
-fn feed_thread(f: arbx::config::Feed, stop: Arc<AtomicBool>, sh: Arc<ShV>, tx: crossbeam_channel::Sender<VIn>) {
+fn feed_thread(f: arbx::config::Feed, stop: Arc<AtomicBool>, sh: Arc<ShV>, tx: crossbeam_channel::Sender<VIn>, tie: Option<Arc<lv::Tie>>) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return }; let url = f.url.clone().unwrap_or_default(); let token = f.token().ok().flatten();
     let err = |e: String| { sh.errs.fetch_add(1, Ordering::Relaxed); *sh.last_err.lock().unwrap_or_else(|x| x.into_inner()) = redact(&e).chars().take(200).collect(); };
     let (mut min, mut nm, mut nb) = (0u64, 0u32, 0u64);
     while !stop.load(Ordering::SeqCst) {
         let Some(tips) = sh.tips.read().unwrap_or_else(|e| e.into_inner()).clone() else { std::thread::sleep(Duration::from_millis(200)); continue };
         sh.conns.fetch_add(1, Ordering::Relaxed); while tx.send_timeout(VIn::Conn, Duration::from_millis(200)).is_err() { if stop.load(Ordering::SeqCst) { return; } }
-        let r = rt.block_on(feed::pool_once(&url, token.as_deref(), f.token_header.as_deref(), Some(tips), &mut |bytes, x, _lag| {
+        let r = rt.block_on(feed::pool_once(&url, token.as_deref(), f.token_header.as_deref(), Some(tips), tie.as_ref().and_then(|t| t.user.get().copied()), &mut |bytes, x, own, _lag| {
             if stop.load(Ordering::Relaxed) { return false; }
             let t = now_ns(); sh.msgs.fetch_add(1, Ordering::Relaxed); sh.bytes.fetch_add(bytes as u64, Ordering::Relaxed); sh.last_rx.store(t, Ordering::Relaxed);
             let m = t / 60_000_000_000; if m != min { if min != 0 { let mut g = sh.per_min.lock().unwrap_or_else(|e| e.into_inner()); if g.len() >= 2_880 { g.remove(0); } g.push((nm, nb)); } min = m; nm = 0; nb = 0; } nm += 1; nb += bytes as u64;
+            if let (Some(o), Some(t)) = (own, tie.as_ref()) { t.tell(lv::LIn::Own(Box::new(own_of(o)))); }
             if let Some(x) = x { if tx.try_send(VIn::Pool(Box::new(x), Instant::now())).is_err() { sh.pool_drop.fetch_add(1, Ordering::Relaxed); } }
             true
         }));
@@ -343,37 +413,44 @@ fn feed_thread(f: arbx::config::Feed, stop: Arc<AtomicBool>, sh: Arc<ShV>, tx: c
 
 // ---------------------------------------------------------------------------------------------------------------- the main loop's side
 pub struct Cv { pub ctl: Option<(String, Option<std::time::SystemTime>, Instant)>, pub used: bool, pub on: bool, pub k: KeysV, /// its queue: Some = it runs (on_exec's one branch)
-    pub tap: Option<crossbeam_channel::Sender<VIn>>, h: Option<std::thread::JoinHandle<()>>, feed_stop: Option<Arc<AtomicBool>>, pub sh: Arc<ShV>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool,
+    pub tap: Option<crossbeam_channel::Sender<VIn>>, h: Option<std::thread::JoinHandle<()>>, feed_stop: Option<Arc<AtomicBool>>, pub sh: Arc<ShV>, pub dead: bool, set_due: bool, pub us_tap: Ring, pub ctl_changes: u64, pub ctl_errors: u64, pub no_threads: bool, /// dip122: the buying and selling part
+    pub lv: lv::Lm,
     #[cfg(test)]
     pub parked: Option<(Box<KerV>, crossbeam_channel::Receiver<VIn>)> }
-impl Default for Cv { fn default() -> Cv { Cv { ctl: None, used: false, on: false, k: KeysV::default(), tap: None, h: None, feed_stop: None, sh: Arc::new(ShV::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test),
+impl Default for Cv { fn default() -> Cv { Cv { ctl: None, used: false, on: false, k: KeysV::default(), tap: None, h: None, feed_stop: None, sh: Arc::new(ShV::default()), dead: false, set_due: false, us_tap: Ring::default(), ctl_changes: 0, ctl_errors: 0, no_threads: cfg!(test), lv: lv::Lm::default(),
     #[cfg(test)]
     parked: None } } }
 impl PsLive {
-    pub(super) fn cv_start(&mut self) { self.cv = Cv { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() }; self.cv_ctl_check(true); }
+    pub(super) fn cv_start(&mut self) { self.cv = Cv { ctl: self.cfg.ledger_ctl.clone().map(|p| (p, None, Instant::now())), ..Default::default() }; self.cvl_start(); self.cv_ctl_check(true); }
     pub(super) fn cv_ctl_check(&mut self, force: bool) {
         let Some((path, mt0, at)) = self.cv.ctl.clone() else { return }; if !(force || at.elapsed() >= CTL_EVERY) { return; }
         let mt = std::fs::metadata(&path).and_then(|m| m.modified()).ok(); if let Some(c) = self.cv.ctl.as_mut() { c.2 = Instant::now(); } if !force && mt == mt0 { return; } if let Some(c) = self.cv.ctl.as_mut() { c.1 = mt; }
-        let cur = self.cv.k.clone(); let got = match std::fs::read(&path) { Ok(b) => ctl_parse(&b, &cur), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse(b"{}", &cur), Err(e) => Err(e.to_string()) }; self.cv_apply(got, &path);
+        let (cur, curl) = (self.cv.k.clone(), self.cv.lv.k.clone()); let got = match std::fs::read(&path) { Ok(b) => ctl_parse_l(&b, &cur, &curl), Err(e) if e.kind() == std::io::ErrorKind::NotFound => ctl_parse_l(b"{}", &cur, &curl), Err(e) => Err(e.to_string()) }; self.cv_apply(got, &path);
     }
-    fn cv_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { let mut s = r.clone(); s["ev"] = "cv_switch".into(); s["ok"] = ok.into(); s["t"] = now_ns().into(); self.rec(s); r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); r["t"] = now_ns().into(); self.rec(r); self.line(l); }
-    pub(super) fn cv_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.cv.on { "log" } else { "off" }}); for (k, v) in self.cv.k.state() { j[k] = v; } j }
+    pub(super) fn cv_out(&mut self, ok: bool, mut r: serde_json::Value, l: String) { let mut s = r.clone(); s["ev"] = "cv_switch".into(); s["ok"] = ok.into(); s["t"] = now_ns().into(); self.rec(s); r["ev"] = "presend_live_ledger_mode".into(); r["ok"] = ok.into(); r["t"] = now_ns().into(); self.rec(r); self.line(l); }
+    pub(super) fn cv_state(&self) -> serde_json::Value { let mut j = serde_json::json!({K_MODE: if self.cv.on { "log" } else { "off" }}); for (k, v) in self.cv.k.state() { j[k] = v; } if lv::opened() { for (k, v) in self.cv.lv.k.state() { j[k] = v; } } j }
     /// apply the parsed control keys (the tests call it directly)
     pub(super) fn cv_apply(&mut self, got: Result<CtlV, String>, path: &str) {
         let c = match got { Ok(c) => c, Err(e) => { if self.cv.used { self.cv.ctl_errors += 1; self.cv_out(false, serde_json::json!({"dip121": true, "key": "the file", "err": e, "path": path}), format!("  PRESEND LIVE LEDGER MODES dip121: the control file is not taken ({e}): nothing changes")); } return } };
         if c.any && (c.on == Some(true) || !c.errs.is_empty()) { self.cv.used = true; } if !self.cv.used { return; }
-        for (k, e) in c.errs { self.cv.ctl_errors += 1; self.cv_out(false, serde_json::json!({"dip121": true, "key": k, "err": e, "path": path, "by": c.k.by}), format!("  PRESEND LIVE LEDGER MODES dip121: \"{k}\" REFUSED ({e}): the old value stays")); }
-        let was = self.cv_state(); let ch = self.cv.k != c.k; let pools = self.cv.k.pools != c.k.pools || self.cv.k.feed != c.k.feed; self.cv.k = c.k; self.cv.on = c.on.unwrap_or(self.cv.on);
-        if !self.cv.on { self.cv_thread_stop(); } else if self.cv.tap.is_none() && !self.cv.dead { self.cv_thread_start(); } else { if ch { self.cv.set_due = true; self.cv_set(); } if pools { self.cv_feed_stop(); self.cv_feed_start(); } }
-        let now_s = self.cv_state(); if now_s == was { return; } self.cv.ctl_changes += 1; let (mut chg, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
+        let mut c = c; for (k, e) in std::mem::take(&mut c.errs) { self.cv.ctl_errors += 1; self.cv_out(false, serde_json::json!({"dip121": true, "key": k, "err": e, "path": path, "by": c.k.by}), format!("  PRESEND LIVE LEDGER MODES dip121: \"{k}\" REFUSED ({e}): the old value stays")); }
+        // (dip122: a bag may need its pool: "cv_pools" off waits until CV is not live and has none)
+        if self.cv.k.pools && !c.k.pools && (self.cv.lv.on || !self.cvl_idle()) { c.k.pools = true; self.cv_out(false, serde_json::json!({"dip122": true, "key": "cv_pools", "err": "CV is live or has bags: write \"cv_mode\" log and wait for its last sale", "path": path}), "  PRESEND LIVE LEDGER MODES dip122: \"cv_pools\" off is NOT taken: CV is live or has bags".into()); }
+        let was = self.cv_state(); let ch = self.cv.k != c.k; let files = self.cv.k.model != c.k.model || self.cv.k.table != c.k.table; let pools = self.cv.k.pools != c.k.pools || self.cv.k.feed != c.k.feed; self.cv.k = c.k; self.cv.on = c.on.unwrap_or(self.cv.on); self.cv.lv.k = c.l; if c.on.is_some() { self.cv.lv.asked = c.live; }
+        if files && self.cv.on && self.cv.tap.is_some() && !self.cvl_idle() && !self.cv.lv.files_wait { self.cv.lv.files_wait = true; self.line("  CV: the new files WAIT until its last bag is gone (its forecasts are what sells the bags); no new buy until then".into()); } if self.cv.on { self.cv.lv.off_due = false; }
+        // (dip122: "off" with bags open: no buy, everything sold now; the notes end when the last one is gone)
+        if !self.cv.on && self.cv.tap.is_some() && !self.cvl_idle() { if !std::mem::replace(&mut self.cv.lv.off_due, true) { self.line("  CV OFF: its bags are sold now; the notes end when the last one is gone".into()); } }
+        else if !self.cv.on { self.cv_thread_stop(); } else if self.cv.tap.is_none() && !self.cv.dead { self.cv_thread_start(); } else { if ch { self.cv.set_due = true; self.cv_set(); } if pools { self.cv_feed_stop(); self.cv_feed_start(); } }
+        self.cvl_apply(path); let now_s = self.cv_state(); if now_s == was { return; } self.cv.ctl_changes += 1; let (mut chg, mut old, mut txt) = (serde_json::json!({}), serde_json::json!({}), Vec::new());
         for (key, v) in now_s.as_object().unwrap() { if was.get(key) != Some(v) { chg[key] = v.clone(); old[key] = was.get(key).cloned().unwrap_or_default(); txt.push(format!("{key} {} -> {v}", was.get(key).cloned().unwrap_or_default())); } }
         let m = if self.cv.on { format!("CV LOG: a model of its own; its forecasts, would-buys and their paper money are noted (MODELLED), NOTHING IS SENT{}", if self.cv.k.pools { "" } else { "; cv_pools off: curve trades only" }) } else { "CV OFF: nothing".to_string() };
         self.cv_out(true, serde_json::json!({"dip121": chg, "was": {"dip121": old}, "path": path, "by": self.cv.k.by}), format!("  PRESEND LIVE LEDGER MODES dip121: {} ({path}) | {m}", txt.join(", ")));
     }
     /// the new keys to the thread; a full queue: again at the next tick
-    fn cv_set(&mut self) { if !std::mem::take(&mut self.cv.set_due) { return; } if let Some(t) = self.cv.tap.as_ref() { self.cv.set_due = matches!(t.try_send(VIn::Set(Box::new(self.cv.k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))); } }
+    pub(super) fn cv_set_again(&mut self) { self.cv.set_due = true; self.cv_set(); }
+    fn cv_set(&mut self) { if self.cv.lv.files_wait || !std::mem::take(&mut self.cv.set_due) { return; } if let Some(t) = self.cv.tap.as_ref() { self.cv.set_due = matches!(t.try_send(VIn::Set(Box::new(self.cv.k.clone()))), Err(crossbeam_channel::TrySendError::Full(_))); } }
     pub(super) fn cv_thread_start(&mut self) {
-        let sh = Arc::new(ShV::default()); let ker = Box::new(KerV::new(self.cv.k.clone(), self.out.clone(), sh.clone())); self.cv.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<VIn>(Q_TAP);
+        let sh = Arc::new(ShV::default()); let mut ker = Box::new(KerV::new(self.cv.k.clone(), self.out.clone(), sh.clone())); if lv::opened() { ker.lv = Some(Box::new(LvT { tie: self.cv.lv.tie.clone(), ..Default::default() })); } self.cv.sh = sh; let (tx, rx) = crossbeam_channel::bounded::<VIn>(Q_TAP);
         #[cfg(test)]
         if self.cv.no_threads { self.cv.tap = Some(tx); self.cv.parked = Some((ker, rx)); return; }
         let clock = self.sh.clone();
@@ -388,34 +465,36 @@ impl PsLive {
         let Some(tx) = self.cv.tap.clone() else { return }; if !self.cv.k.pools || self.cv.no_threads { return; } let want = self.cv.k.feed.clone();
         let f = super::ps95_pp1::PP1_FEEDS.get().and_then(|v| match &want { Some(n) => v.iter().find(|f| f.name == *n).cloned(), None => v.first().cloned() });
         let Some(f) = f else { self.rec(serde_json::json!({"ev": "cv_file", "ok": false, "what": "pool stream", "err": "no such yellowstone-tx feed in the run's config: no pool is seen (curve trades only)", "want": want, "t": now_ns()})); self.line(format!("  CV pool STREAM: NONE ({}): no pool is seen, curve trades only", want.map_or("no yellowstone-tx [[feed]] in the run's config".into(), |n| format!("no yellowstone-tx [[feed]] named {n}")))); return };
-        let (name, sh, stop) = (f.name.clone(), self.cv.sh.clone(), Arc::new(AtomicBool::new(false))); self.cv.feed_stop = Some(stop.clone()); let ok = std::thread::Builder::new().name("cv-feed".into()).spawn(move || feed_thread(f, stop, sh, tx)).is_ok();
+        let (name, sh, stop, tie) = (f.name.clone(), self.cv.sh.clone(), Arc::new(AtomicBool::new(false)), lv::opened().then(|| self.cv.lv.tie.clone())); self.cv.feed_stop = Some(stop.clone()); let ok = std::thread::Builder::new().name("cv-feed".into()).spawn(move || feed_thread(f, stop, sh, tx, tie)).is_ok();
         self.rec(serde_json::json!({"ev": "cv_file", "ok": ok, "what": "pool stream", "feed": name, "include": "PumpSwap", "failed": false, "t": now_ns()})); self.line(format!("  CV pool STREAM: its own PumpSwap stream on {name}'s endpoint {} (successful transactions only)", if ok { "started" } else { "FAILED TO START" }));
     }
     /// (never waits: the threads end by themselves and give their memory back)
     pub(super) fn cv_thread_stop(&mut self) { self.cv_feed_stop(); if let Some(t) = self.cv.tap.take() { self.cv.sh.stop.store(true, Ordering::Release); feed::tap_set(false, None); if !self.cv.no_threads { let _ = t.try_send(VIn::Stop); } } self.cv.h = None; }
     /// ONE EXECUTED TX to its thread: a copy over its own queue, never a wait; a full queue loses it for this arm alone
-    pub(super) fn cv_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo) {
+    pub(super) fn cv_exec(&mut self, a: &arbx::feeds::Arrival, x: &arbx::feeds::ExecInfo, launch_of: &dyn Fn(&Pk) -> Option<Launch>) {
+        if self.cv.lv.tx.is_some() { self.cvl_trade(a, x); }
         let Some(t) = self.cv.tap.as_ref() else { return }; if !x.ok || (x.trades.is_empty() && x.creates.is_empty()) { return; } let t0 = Instant::now();
         // (a feed time more than ten minutes off the clock: not a run but a replay of recorded slots)
         let now = now_ns(); let virt = arbx::feeds::clock::virtual_time().is_some() || now.abs_diff(a.t_rx) > REPLAY_NS;
         let m = VTx { slot: a.slot as u32, idx: x.index.min(u32::MAX as u64) as u32, fee: x.fee, t_rx: a.t_rx, to_tap_us: if virt { 0.0 } else { now.saturating_sub(a.t_rx) as f32 / 1e3 }, at: t0, virt, payer: a.tx.keys.first().copied().unwrap_or_default(), mayhem: x.mayhem, note: feed::take(&a.tx.sig),
-            tr: x.trades.iter().map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok }).collect(), cr: x.creates.iter().map(|c| (c.mint, c.creator)).collect() };
+            tr: x.trades.iter().map(|e| CT { mint: e.mint, user: e.user, buy: e.buy, sol: e.sol, tok: e.tok, vsol: e.vsol, vtok: e.vtok, fbp: e.fbps + e.cbps }).collect(), cr: x.creates.iter().map(|c| (c.mint, c.creator)).collect(),
+            lok: if lv::opened() { x.creates.iter().take(64).enumerate().filter(|(_, c)| launch_of(&c.mint).is_some_and(|l| psrearm::launch_refusal(Some(&l), self.allow_holder).is_none())).fold(0u64, |a, (i, _)| a | 1 << i) } else { 0 } };
         // (a replay is not real time: there, and only there, a full queue is waited for; a run never waits)
         let lost = if m.virt && !self.cv.no_threads { t.send_timeout(VIn::Tx(Box::new(m)), Duration::from_secs(30)).is_err() } else { t.try_send(VIn::Tx(Box::new(m))).is_err() };
         if lost { self.cv.sh.tap_drop.fetch_add(1, Ordering::Relaxed); } self.cv.us_tap.add(t0.elapsed().as_nanos() as f32 / 1e3);
     }
     pub(super) fn cv_tick(&mut self) {
-        self.cv_ctl_check(false); self.cv_set();
+        self.cv_ctl_check(false); self.cv_set(); self.cvl_tick();
         // (a thread that was ended in the moment it read its files may have turned the side channel on behind the switch: off)
         if self.cv.tap.is_none() && feed::tap_is_on() { feed::tap_set(false, None); }
         if self.cv.tap.is_some() && !self.cv.dead && (self.cv.sh.dead.load(Ordering::Acquire) || self.cv.h.as_ref().is_some_and(|h| h.is_finished())) {
-            self.cv.dead = true; self.cv_thread_stop(); self.rec(serde_json::json!({"ev": "cv_file", "ok": false, "what": "thread died", "t": now_ns()})); self.line("  CV: its thread DIED: CV's notes are off for this run (nothing else is touched)".into());
+            self.cv.dead = true; self.cvl_notes_gone(); self.cv_thread_stop(); self.rec(serde_json::json!({"ev": "cv_file", "ok": false, "what": "thread died", "t": now_ns()})); self.line("  CV: its thread DIED: CV's notes are off for this run (nothing else is touched)".into());
         }
     }
     pub(super) fn cv_fs(&self) -> Option<serde_json::Value> { self.cv.used.then(|| self.cv_state()) }
     /// run_end: the arm's numbers (waits up to 30 s: it writes its last records first); None: "cv_mode" never on
     pub(super) fn cv_finish(&mut self) -> Option<serde_json::Value> {
-        if !self.cv.used { return None; } let (tx, rx) = crossbeam_channel::bounded(1); self.cv_feed_stop();
+        let live = self.cvl_finish(); if !self.cv.used { return live.map(|l| serde_json::json!({"live": l})); } let (tx, rx) = crossbeam_channel::bounded(1); self.cv_feed_stop();
         let mut j = match self.cv.tap.take() {
             #[cfg(test)]
             Some(_) if self.cv.no_threads => { let s = self.sh.cur_slot(); self.cv.parked.as_mut().map(|p| p.0.finish(s)).unwrap_or_else(|| serde_json::json!({})) }
@@ -423,7 +502,7 @@ impl PsLive {
             None => serde_json::json!({}),
         };
         feed::tap_set(false, None);
-        let p = self.cv.us_tap.pct(); j["mode"] = self.cv_state()[K_MODE].clone(); j["dead"] = self.cv.dead.into(); j["ctl_changes"] = self.cv.ctl_changes.into(); j["ctl_errors"] = self.cv.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["tap_lost"] = self.cv.sh.tap_drop.load(Ordering::Relaxed).into(); j["keys"] = self.cv_state(); Some(j)
+        let p = self.cv.us_tap.pct(); j["mode"] = self.cv_state()[K_MODE].clone(); j["dead"] = self.cv.dead.into(); j["ctl_changes"] = self.cv.ctl_changes.into(); j["ctl_errors"] = self.cv.ctl_errors.into(); j["tap_us"] = serde_json::json!([p.0, p.1]); j["tap_lost"] = self.cv.sh.tap_drop.load(Ordering::Relaxed).into(); j["keys"] = self.cv_state(); if let Some(l) = live { j["live"] = l; } Some(j)
     }
 }
 #[cfg(test)]

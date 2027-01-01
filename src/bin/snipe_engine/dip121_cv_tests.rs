@@ -2,7 +2,7 @@
 // dip121 engine tests: CV's notes "cv_mode" (ps128_cv.rs; the pure core's own tests: src/cv_tests.rs; the feed's side: src/feeds/grpc_cv.rs; the tapes: src/bin/cv_replay.rs)
 //  * the keys, the defaults, refusals: "live" is REFUSED ALOUD (CV has no sending part); off <-> log while it runs; log -> off at once
 //  * the kernel without a thread: files (sha256, missing: said once), a would-buy with its records and times, its paper, the pool, the day's turn, holes, a sick table
-//  * NOTHING CAN BE SENT: the text of its files, who names it, with which lines
+//  * (NOTHING CAN BE SENT, who names it: since dip122 `dip122_cv_has_one_way_out`, dip122_cvlive_tests.rs)
 //  * THE GOLDEN: absent / off = the engine without the key; log = the same once its own records are cut
 //  * the threads: its own queue and thread; the side channel; a full queue; a panic ends CV alone
 // =====================================================================================================================
@@ -39,10 +39,10 @@ fn files(tag: &str) -> (Files, String) {
     (f, format!(r#"{{"cv_mode": "log", "cv_model": "{m}", "cv_model_sha256": "{ms}", "cv_table": "{t}", "cv_table_sha256": "{ts}", "cv_by": "a test"}}"#))
 }
 /// a pump trade that moves the coin's reserve from `v0` to `v1` SOL on the standard curve
-fn ct(coin: u32, user: u32, v0: f64, v1: f64) -> CT { let (a, b) = ((v0 * 1e9) as u64, (v1 * 1e9) as u64); let (q0, q1) = ((KC / a as f64).round() as u64, (KC / b as f64).round() as u64); CT { mint: pk(coin, 1), user: pk(user, 2), buy: b > a, sol: b.abs_diff(a), tok: q1.abs_diff(q0), vsol: b, vtok: q1 } }
+fn ct(coin: u32, user: u32, v0: f64, v1: f64) -> CT { let (a, b) = ((v0 * 1e9) as u64, (v1 * 1e9) as u64); let (q0, q1) = ((KC / a as f64).round() as u64, (KC / b as f64).round() as u64); CT { mint: pk(coin, 1), user: pk(user, 2), buy: b > a, sol: b.abs_diff(a), tok: q1.abs_diff(q0), vsol: b, vtok: q1, fbp: 125 } }
 fn note(tip: u64) -> Option<feed::Note> { Some(feed::Note { tip, n12: 255, create: None }) }
 /// one pump tx as its thread gets it, `ms` after T0 (a replay's kind of time: no clock of the day)
-fn vtx(slot: u32, idx: u32, ms: u64, tr: Vec<CT>) -> VTx { VTx { slot, idx, fee: 5_000, t_rx: T0 + ms * MS, to_tap_us: 7.0, at: Instant::now(), virt: true, payer: tr.first().map_or(pk(1, 2), |t| t.user), mayhem: false, note: note(0), tr, cr: vec![] } }
+fn vtx(slot: u32, idx: u32, ms: u64, tr: Vec<CT>) -> VTx { VTx { slot, idx, fee: 5_000, t_rx: T0 + ms * MS, to_tap_us: 7.0, at: Instant::now(), virt: true, payer: tr.first().map_or(pk(1, 2), |t| t.user), mayhem: false, note: note(0), tr, cr: vec![], lok: u64::MAX } }
 /// the create of `coin` by `creator`, as the side channel tells it
 fn create(slot: u32, idx: u32, ms: u64, coin: u32, creator: u32, name: &str) -> VTx { let mut m = vtx(slot, idx, ms, vec![]); m.cr = vec![(pk(coin, 1), pk(creator, 2))]; m.fee = 1_610_000; m.note = Some(feed::Note { tip: 0, n12: 255, create: Some(feed::Create { nix: 12, refused: false, mayhem: false, names: vec![(pk(coin, 1), cv::name_key(name.as_bytes()))] }) }); m }
 /// (a test that loaded CV's files turned the feed's side channel on: off again at its end)
@@ -139,7 +139,7 @@ fn dip121_cv_fails_closed() {
     // the two replay keys in a run: refused aloud
     let mut k = K::new("rep", r#", "cv_tape": "/nowhere/x.cvx", "cv_dump": "/nowhere/d""#); let mut m = vtx(1100, 1, 1, vec![ct(4, 11, 30.0, 40.0)]); m.virt = false; k.k.tx(&m); let r = k.recs(); assert!(of(&r, "cv_file").iter().any(|x| x["what"] == "tape" && x["err"].as_str().unwrap().contains("replay only")) && of(&r, "cv_file").iter().any(|x| x["what"] == "dump" && x["err"].as_str().unwrap().contains("replay only")), "{r:?}");
 }
-fn ptx(slot: u32, idx: u32, evs: Vec<PoolEv>, mints: Vec<(u64, Pk)>) -> feed::PTx { feed::PTx { slot: slot as u64, idx, t: T0 + slot as u64 * MS, fee: 5_000, tip: 0, evs, mints, beyond: 0 } }
+fn ptx(slot: u32, idx: u32, evs: Vec<PoolEv>, mints: Vec<(u64, Pk)>) -> feed::PTx { feed::PTx { lv: vec![], slot: slot as u64, idx, t: T0 + slot as u64 * MS, fee: 5_000, tip: 0, evs, mints, beyond: 0 } }
 /// its own PumpSwap stream: a pool that opens, its trades, a would-buy in the pool; "cv_pools" off: curve trades only, said in every record; a stream that came back is a hole; the day's turn
 #[test]
 fn dip121_cv_the_pool_the_pools_key_and_the_days_turn() {
@@ -163,36 +163,6 @@ fn dip121_cv_the_pool_the_pools_key_and_the_days_turn() {
     k.k.tx(&at(9_000, t + day + 5 * 60 * S + S, vec![ct(4, 13, 43.8, 43.9)])); assert_eq!(k.k.core.as_ref().unwrap().n.turns, 2, "and the next day's");
 }
 fn code(t: &str) -> String { t.lines().map(|l| match l.find("//") { Some(i) if !l[..i].ends_with(':') => &l[..i], _ => l }).collect::<Vec<_>>().join("\n") }
-/// NOTHING CAN BE SENT, AND NOTHING OF ANOTHER ARM IS IN IT: the text of CV's files; who names it in the engine, and with which lines
-#[test]
-fn dip121_nothing_can_be_sent() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")); let rd = |f: &str| code(&std::fs::read_to_string(root.join(f)).unwrap());
-    for f in ["src/bin/snipe_engine/ps128_cv.rs", "src/cv.rs", "src/feeds/grpc_cv.rs"] {
-        let c = rd(f).replace("crate::markhor_sleep::Sleep", "Sleep").replace("super::ps95_pp1::PP1_FEEDS", "RUN_FEEDS").replace("copysign(", "");
-        for bad in ["Sh2", "Lv2", "ShM", "YesM", "ShC", "ps100", "ps101", "ps102", "ps106", "ps111", "ps112", "ps113", "ps114", "ps116", "ps118", "ps119", "ps120", "ps121", "ps122", "ps124", "ps125", "ps126", "ps127", "ps62", "ps95", "crate::send", "arbx::send", "Paths", "ALL_PATHS", "SigningKey", "Keypair", "sign(", "BLOCKHASH", "TcpStream", "UdpSocket", "reqwest", "hyper", "http", "send_tx", "sendTransaction", "Attempt", "atx", "n_picks", ".wins", "Command::new", ".yes", "unsafe",
-            ".sl1.", ".sl2.", ".sl3.", ".sw1.", ".mk2.", ".mk2p.", ".pp1.", ".crew.", "crew", "Crew", "CREW", "seller", "markhor", "buyers::", "lwr3", "want.store", ".give(", "fn give(", "offers", "Fast", "fastfire", "prepare_", "Lane", "nonce", "rtwin", "bl_hit", "blocklist", "fire_exec", "trigger_exit", "budget", "size_sol", "lamports_out", "Msg::", "launch_refusal"] { assert!(!c.contains(bad), "{f} names {bad}"); }
-    }
-    let c = rd("src/bin/snipe_engine/ps128_cv.rs");
-    // what its threads and the main loop share: counts, the stream's last error, the tip accounts. No list of picks, nothing another arm reads
-    let i = c.find("pub struct ShV").unwrap(); let sh = &c[i..i + c[i..].find("}\n").unwrap()]; for w in ["tap_drop", "pool_drop", "dead", "stop", "msgs", "bytes", "conns", "errs", "last_rx", "last_err", "per_min", "tips"] { assert!(sh.contains(&format!("pub {w}:")), "{w}"); } assert_eq!(sh.matches("pub ").count(), 13, "{sh}");
-    // every channel is the journal, its own queue, or the answer at the run's end; the only thing it takes of the engine's other parts is the run's list of feeds
-    assert_eq!(c.matches("Sender<").count(), c.matches("Sender<Out>").count() + c.matches("Sender<VIn>").count() + c.matches("Sender<serde_json::Value>").count()); assert_eq!(c.matches("super::").count(), 2, "use super::*, and the run's yellowstone feeds"); assert_eq!(c.matches("super::ps95_pp1::PP1_FEEDS").count(), 1);
-    // every word of the mode but off | log is refused; no arm of the parser can yield "live"; there is no key of a size, a budget or a limit
-    assert!(c.contains(r#"Some("live") => { errs.push"#) && c.matches(r#"Some("log") => Some(true)"#).count() == 1 && c.matches("Some(true)").count() == 2 && !c.contains("\"live\" }")); assert_eq!(c.matches(r#"if self.cv.on { "log" } else { "off" }"#).count(), 1, "the mode it says is off or log");
-    for k in KEYS { assert!(!["size", "budget", "cap", "limit", "live", "sol", "spend", "lane", "route"].iter().any(|w| k.contains(w)), "{k}"); }
-    // the pure core and the feed's side open no socket and start no thread; the stream is the feed's own subscription code
-    let (core, fd) = (rd("src/cv.rs"), rd("src/feeds/grpc_cv.rs")); for bad in ["std::thread", "tokio", "tonic", "now_ns", "Instant"] { assert!(!core.contains(bad), "cv.rs names {bad}"); } assert_eq!(fd.matches("tonic::").count(), 1); assert_eq!(fd.matches("bidi(").count(), 1); assert!(fd.contains("failed: Some(false)") && fd.contains("\"/geyser.Geyser/Subscribe\""));
-    // who names this arm at all, and with which lines
-    let d = root.join("src/bin/snipe_engine"); let mine = |l: &str| ["ps128_cv", "cv_start(", "cv_exec(", "cv_tick(", "cv_finish(", "cv_fs(", "cv_apply(", "cv_state(", "cv_thread", "cv_feed_", "cv_ctl_check(", "self.cv.tap", "self.cv.ctl", "p.cv."].iter().any(|w| l.contains(w)); let (mut who, mut lines) = (Vec::new(), Vec::new());
-    for e in std::fs::read_dir(&d).unwrap().flatten() { let n = e.file_name().into_string().unwrap(); if !n.ends_with(".rs") || n.contains("_tests") || n == "ps128_cv.rs" { continue; } let c = code(&std::fs::read_to_string(e.path()).unwrap()); let l: Vec<String> = c.lines().filter(|l| mine(l) && !l.contains("cv: Default::default()")).map(|l| l.trim().to_string()).collect(); if !l.is_empty() { who.push(n); lines.extend(l); } }
-    who.sort(); assert_eq!(who, ["psctl47.rs", "pslive.rs"]); lines.sort(); let mut want: Vec<String> = HOOKS.iter().map(|s| s.to_string()).collect(); want.sort(); assert_eq!(lines, want);
-    assert_eq!(rd("src/bin/snipe_engine/pslive.rs").matches("cv: Default::default()").count(), 2, "its default in the two constructors");
-    // the feed: the module line and ONE guarded call; while the channel is off that call is one relaxed load
-    let g = rd("src/feeds/grpc.rs"); let gl: Vec<&str> = g.lines().filter(|l| l.contains("cv::") || l.contains("mod cv") || l.contains("grpc_cv")).map(|l| l.trim()).collect(); assert_eq!(gl, ["if cv::tap_is_on() { cv::note(&info.signature, m, &pb, &lw, &lr, !creates.is_empty()); }", "#[path = \"grpc_cv.rs\"]", "pub mod cv;"]);
-    assert!(fd.contains("pub fn tap_is_on() -> bool { ON.load(Ordering::Relaxed) }")); for f in ["src/feeds/mod.rs", "src/lib.rs"] { let n = rd(f).lines().filter(|l| l.contains("cv")).filter(|l| !l.contains("recv") && !l.contains("_cv")).count(); assert_eq!(n, (f == "src/lib.rs") as usize, "{f}"); }
-}
-/// the engine's lines that name CV (each runs nothing while "cv_mode" is absent)
-const HOOKS: [&str; 8] = ["pub mod ps128_cv;", "cv: ps128_cv::Cv,", "p.cv_start();", "p.cv_start();", "if self.cv.tap.is_some() { self.cv_exec(a, x); }", "if self.cv.ctl.is_some() || self.cv.used { self.cv_tick(); }", r#"if let Some(j) = self.cv_finish() { fin["dip121_cv"] = j; }"#, r#"if let Some(j) = self.cv_fs() { put("dip121_cv", j); }"#];
 fn passes(ctl_json: &str) -> Vec<(u8, Vec<String>)> {
     [(121u8, 5u64), (122, 0)].into_iter().map(|(tag, fe)| {
         let ctl = ctl_file(&format!("d121cv{tag}"), ctl_json); let fl = ra_flags(&ctl); let ex: Vec<&str> = fl.iter().map(|s| s.as_str()).collect();
@@ -225,15 +195,15 @@ fn feed_note(a: &arbx::feeds::Arrival, tip: u64, create: bool) { let keys = [pk(
 fn dip121_cv_its_queue_and_the_side_channel() {
     let _tap = TAP.lock().unwrap_or_else(|e| e.into_inner());
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner()); let (mut p, _rx) = engine(&[]); let a = |p: &mut PsLive, j: &str| { let k = p.cv.k.clone(); p.cv_apply(ctl_parse(j.as_bytes(), &k), "t"); };
-    assert!(!feed::tap_is_on()); feed_note(&arrival(699, 1), 5, false); assert!(feed::take(&arrival(699, 1).tx.sig).is_none(), "off: the note is not looked at"); p.cv_exec(&arrival(699, 1), &buy(1));
+    assert!(!feed::tap_is_on()); feed_note(&arrival(699, 1), 5, false); assert!(feed::take(&arrival(699, 1).tx.sig).is_none(), "off: the note is not looked at"); p.cv_exec(&arrival(699, 1), &buy(1), &|_| None);
     a(&mut p, r#"{"cv_mode": "log"}"#); assert!(!feed::tap_is_on(), "the side channel goes on when its thread has the tables (their tip accounts), not before"); feed::tap_set(true, Some(vec![pk(7, 9)]));
-    let ar = arrival(700, 1); feed_note(&ar, 123_456, false); p.cv_exec(&ar, &buy(7)); let mut bad = buy(2); bad.ok = false; p.cv_exec(&arrival(700, 2), &bad); p.cv_exec(&arrival(701, 3), &buy(3));
-    let mut cr = buy(4); cr.trades.clear(); cr.creates = vec![CreateEvent { mint: pk(0x42, 1), bonding_curve: pk(1, 3), user: pk(4, 2), creator: pk(9, 2) }]; cr.fee = 1_610_000; let ac = arrival(702, 4); feed_note(&ac, 0, true); p.cv_exec(&ac, &cr); let mut empty = buy(5); empty.trades.clear(); p.cv_exec(&arrival(702, 5), &empty);
+    let ar = arrival(700, 1); feed_note(&ar, 123_456, false); p.cv_exec(&ar, &buy(7), &|_| None); let mut bad = buy(2); bad.ok = false; p.cv_exec(&arrival(700, 2), &bad, &|_| None); p.cv_exec(&arrival(701, 3), &buy(3), &|_| None);
+    let mut cr = buy(4); cr.trades.clear(); cr.creates = vec![CreateEvent { mint: pk(0x42, 1), bonding_curve: pk(1, 3), user: pk(4, 2), creator: pk(9, 2) }]; cr.fee = 1_610_000; let ac = arrival(702, 4); feed_note(&ac, 0, true); p.cv_exec(&ac, &cr, &|_| None); let mut empty = buy(5); empty.trades.clear(); p.cv_exec(&arrival(702, 5), &empty, &|_| None);
     let q = p.cv.parked.take().unwrap().1; let got: Vec<VTx> = q.try_iter().filter_map(|m| match m { VIn::Tx(x) => Some(*x), _ => None }).collect(); assert_eq!(got.len(), 3, "a failed tx and one without a trade or a create are not told");
     assert!(got[0].slot == 700 && got[0].idx == 7 && got[0].note.as_ref().is_some_and(|n| n.tip == 123_456 && n.n12 == 255 && n.create.is_none()) && got[0].payer == pk(4, 2) && got[0].tr.len() == 1 && got[0].tr[0].vsol == 32 * S && got[0].fee == 5_000 && !got[0].virt && got[0].to_tap_us >= 0.0); assert!(got[1].note.is_none(), "a tx the feed told nothing of");
     assert!(got[2].cr == vec![(pk(0x42, 1), pk(9, 2))] && got[2].fee == 1_610_000 && got[2].note.as_ref().unwrap().create.as_ref().is_some_and(|c| c.nix == 2 && !c.refused && !c.mayhem));
-    let n = Q_TAP as u64; let t = Instant::now(); for i in 0..n + 100 { p.cv_exec(&arrival(800 + i, 5), &buy(1)); } let lost = p.cv.sh.tap_drop.load(Ordering::Relaxed); assert!((100..=103).contains(&lost), "{lost}"); assert!(t.elapsed() < Duration::from_secs(5), "nobody waits");
-    a(&mut p, r#"{"cv_mode": "off"}"#); p.cv_exec(&arrival(9_000_000, 6), &buy(1)); assert_eq!(q.try_iter().filter(|m| matches!(m, VIn::Tx(x) if x.slot == 9_000_000)).count(), 0); assert!(!feed::tap_is_on());
+    let n = Q_TAP as u64; let t = Instant::now(); for i in 0..n + 100 { p.cv_exec(&arrival(800 + i, 5), &buy(1), &|_| None); } let lost = p.cv.sh.tap_drop.load(Ordering::Relaxed); assert!((100..=103).contains(&lost), "{lost}"); assert!(t.elapsed() < Duration::from_secs(5), "nobody waits");
+    a(&mut p, r#"{"cv_mode": "off"}"#); p.cv_exec(&arrival(9_000_000, 6), &buy(1), &|_| None); assert_eq!(q.try_iter().filter(|m| matches!(m, VIn::Tx(x) if x.slot == 9_000_000)).count(), 0); assert!(!feed::tap_is_on());
     // the feed's map is bounded and emptied when the channel goes off
     feed::tap_set(true, None); for i in 0..feed::MAX as u64 + 10 { feed_note(&arrival(i, 9), i, false); } assert!(feed::take(&arrival(3, 9).tx.sig).is_none(), "the oldest left"); assert!(feed::take(&arrival(5_000, 9).tx.sig).is_some()); assert!(feed::take(&arrival(5_000, 9).tx.sig).is_none(), "taken once"); feed::tap_set(false, None); feed::tap_set(true, None); assert!(feed::take(&arrival(6_000, 9).tx.sig).is_none()); feed::tap_set(false, None);
 }
@@ -243,7 +213,7 @@ fn dip121_cv_its_thread() {
     let _tap = TAP.lock().unwrap_or_else(|e| e.into_inner());
     let _acct = ACCT_TESTS.lock().unwrap_or_else(|e| e.into_inner()); let (mut p, rx) = engine(&[]); p.cv.no_threads = false; let base = threads("cv-core"); let (f, kw) = files("thr"); let slot = std::cell::Cell::new(700u64);
     let a = |p: &mut PsLive, j: &str| { let k = p.cv.k.clone(); p.cv_apply(ctl_parse(j.as_bytes(), &k), "t"); };
-    let feedn = |p: &mut PsLive, n: u64| { for _ in 0..n { slot.set(slot.get() + 1); p.sh.slot.store(slot.get(), Ordering::Relaxed); if p.cv.tap.is_some() { p.cv_exec(&arrival(slot.get(), 1), &buy(1)); } p.cv_tick(); std::thread::sleep(Duration::from_millis(3)); } };
+    let feedn = |p: &mut PsLive, n: u64| { for _ in 0..n { slot.set(slot.get() + 1); p.sh.slot.store(slot.get(), Ordering::Relaxed); if p.cv.tap.is_some() { p.cv_exec(&arrival(slot.get(), 1), &buy(1), &|_| None); } p.cv_tick(); std::thread::sleep(Duration::from_millis(3)); } };
     for _ in 0..3 { a(&mut p, &kw); feedn(&mut p, 10); wait("its thread", || threads("cv-core") == base + 1); wait("the side channel", feed::tap_is_on); a(&mut p, r#"{"cv_mode": "off"}"#); assert!(p.cv.tap.is_none() && !feed::tap_is_on(), "log -> off: at once"); feedn(&mut p, 3); wait("its thread ends", || threads("cv-core") == base); }
     a(&mut p, &kw); feedn(&mut p, 12); let j = p.cv_finish().unwrap(); assert!(j["ready"] == true && j["mode"] == "log" && j["seen"]["pump_txs"].as_u64().unwrap() >= 12 && j["dead"] == false && j["keys"]["cv_mode"] == "log" && j["tap_lost"] == 0 && j["tap_us"][0].as_f64().unwrap() >= 0.0, "{j}"); wait("its thread ends", || threads("cv-core") == base);
     let r = recs(&rx); assert!(r.iter().any(|r| r["ev"] == "cv_file" && r["what"] == "table" && r["ok"] == true) && r.iter().any(|r| r["ev"] == "cv_start") && r.iter().any(|r| r["ev"] == "cv_status" && r["end"] == true) && r.iter().any(|r| r["ev"] == "cv_file" && r["what"] == "pool stream" && r["ok"] == false), "no yellowstone feed in a test: said, curve trades only: {r:?}");

@@ -159,7 +159,10 @@ enum Msg { Land(Pk, Landed), Sold(Pk, SellOut), Ps(pslive::PsMsg),
     Rt(rtwin::RtMsg),
     /// dip118: CREW's pick or its sale's word (routed by the event loop to ps126_crewlive, never on_msg). None exists unless the engine was started with
     /// --presend-live-crew on and "crew_mode" is live
-    Crew(Box<pslive::ps126_crewlive::CrewMsg>) }
+    Crew(Box<pslive::ps126_crewlive::CrewMsg>),
+    /// dip122: CV's live thread asks for a coin (the same-coin lock; routed by the event loop to ps129_cvlive, never on_msg). None exists unless the engine was started with
+    /// --presend-live-cv on and "cv_mode" is live
+    Cv(Box<pslive::ps129_cvlive::CvAsk>) }
 
 const TXC: f64 = 0.0008;    // the replay's per-tx cost (value math for TP / SL, as the study)
 /// dip15: the run ends this long after the pre-send stop even if its bookkeeping never goes idle (AMS run 17, 10-25: 9 attempts
@@ -597,6 +600,8 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 ACCT.bal.store(b, Ordering::SeqCst);
                 if a.seq.load(Ordering::SeqCst) != seq0 { continue; }
                 let pnl = (b + open) as i64 - start_bal as i64;
+                // (dip122: bags of CV an earlier engine left open stand in `open` at cost, and the start balance does not have them: 0 but after such a start)
+                let pnl = pnl - pslive::ps129_cvlive::carried();
                 // dip62m: the cap now (the start flag's unless the hot key "max_loss_sol" moved it)
                 let cap = KS_CAP.load(Ordering::SeqCst);
                 let (v, _) = ks_eval(&mut st, pnl, realized, pending, inflight, cap, &[]);
@@ -819,6 +824,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                 match m { Msg::Ps(m) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
                     Msg::Rt(m) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
                     Msg::Crew(m) => crew_msg!(m),
+                    Msg::Cv(a) => if let Some(p) = pslive.as_mut() { p.cv_ask(*a, &|k| open.contains_key(k)); },
                     m => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3, pslive.as_mut()) }
                 continue;
             }
@@ -840,6 +846,7 @@ pub async fn run_dip(probe: &Probe, key: &SigningKey, user: Pk, rpc: &Arc<rpc::R
                     Some(Msg::Ps(m)) => { if let Some(p) = pslive.as_mut() { p.on_msg(m, &|k| open.contains_key(k)); } }
                     Some(Msg::Rt(m)) => rtwin::emit(rtwin.on_msg(m, rpc, stop, &log), &log),
                     Some(Msg::Crew(m)) => crew_msg!(m),
+                    Some(Msg::Cv(a)) => if let Some(p) = pslive.as_mut() { p.cv_ask(*a, &|k| open.contains_key(k)); },
                     Some(m) => on_msg(m, &mut open, &log, &mut n_closed, rpc, &mut reg, &mut lr1, &mut lwr3, pslive.as_mut()),
                     None => {}
                 }
@@ -2233,6 +2240,7 @@ fn on_msg(m: Msg, open: &mut HashMap<Pk, LivePos>, log: &Arc<DipLog>, n_closed: 
     match m {
         // dip118: routed by the event loop to CREW (never here)
         Msg::Crew(_) => {}
+        Msg::Cv(_) => {}
         // PRE-SEND LIVE: routed to the probe by the event loop (never here)
         Msg::Ps(_) => {}
         // dip76: a paired twin's land poll

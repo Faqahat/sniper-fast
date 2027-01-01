@@ -1747,6 +1747,9 @@ fn dip48_fresh_skip_rearm_lane() {
 mod dip61_rearm;
 
 // dip62f (size_t2 / size_rearm up and down; the re-arm positions' own exit): its own file, a child of this one (it uses these helpers)
+// dip122: the same-coin lock with CV, at T2 and RE-ARM themselves
+#[path = "dip122_lock_tests.rs"]
+mod dip122_lock_tests;
 #[path = "dip62f_tests.rs"]
 mod dip62f;
 

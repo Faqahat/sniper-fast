@@ -24,6 +24,7 @@ pub mod crowding;
 pub mod crew;
 /// dip121 CV (Coin Value): the pure core
 pub mod cv;
+pub mod cv_live;
 pub mod cu_table;
 pub mod dip;
 pub mod dip_imit;

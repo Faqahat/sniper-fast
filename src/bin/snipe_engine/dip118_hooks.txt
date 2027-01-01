@@ -1,5 +1,5 @@
 dipmode.rs	Crew { score: f32, rows: u32, cross: bool, from: u64 } }
-dipmode.rs	Crew(Box<pslive::ps126_crewlive::CrewMsg>) }
+dipmode.rs	Crew(Box<pslive::ps126_crewlive::CrewMsg>),
 dipmode.rs	FireLine::Crew { score, rows, cross, from } => eprintln!("  DIP CREW FIRE {} score {:.4} group of {} rows{} | {:.3} SOL | guard from slot {} | route {} leader {} ({}) | buy {}{nnote}", b58(&mint), score, rows,
 dipmode.rs	Msg::Crew(_) => {}
 dipmode.rs	Msg::Crew(m) => crew_msg!(m),
@@ -29,7 +29,8 @@ ps100_replay.rs	if let Some(c) = crew_dry.as_mut() { c.trades(&x.trades); c.pump
 ps100_replay.rs	if slot_ms > 0.0 && z % 16 == 0 { wait(&mut p, &mut crew_dry, z as f64 / tr.len() as f64); }
 ps100_replay.rs	let (crew_lanes, crew_key) = (lanes.clone(), key.clone());
 ps100_replay.rs	let mut crew_dry = match (argv.iter().any(|x| x == "--sl1-replay-crew-live"), crew_lanes.as_ref()) { (false, _) => None, (true, Some(l)) => Some(crewdry::Dry::start(&mut p, &crew_key, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-crew-live needs --sl1-replay-live and --sl1-replay-paths") };
-ps100_replay.rs	let wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
+ps100_replay.rs	let mut cv_dry = match (argv.iter().any(|x| x == "--sl1-replay-cv-live"), crew_lanes.as_ref()) { (false, _) => None, (true, _) if crew_dry.is_some() => anyhow::bail!("--sl1-replay-cv-live and --sl1-replay-crew-live: one at a time"), (true, Some(l)) => Some(ps131_cvdry::Pump::start(&mut p, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-cv-live needs --sl1-replay-live and --sl1-replay-paths") };
+ps100_replay.rs	let mut wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
 ps100_replay.rs	mod crewdry;
 ps100_replay.rs	p.on_exec(&a, &x, s, launch, &|k| crew_dry.as_ref().is_some_and(|c| c.holds(k)), None);
 ps100_replay.rs	ps126_crewlive::open(arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;

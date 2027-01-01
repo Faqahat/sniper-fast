@@ -1,0 +1,17 @@
+dipmode.rs	Cv(Box<pslive::ps129_cvlive::CvAsk>) }
+dipmode.rs	Msg::Cv(_) => {}
+dipmode.rs	Msg::Cv(a) => if let Some(p) = pslive.as_mut() { p.cv_ask(*a, &|k| open.contains_key(k)); },
+dipmode.rs	Some(Msg::Cv(a)) => if let Some(p) = pslive.as_mut() { p.cv_ask(*a, &|k| open.contains_key(k)); },
+dipmode.rs	let pnl = pnl - pslive::ps129_cvlive::carried();
+ps122_mk2plive.rs	if !super::ps130_cvlock::pools_may(&mint, slot) { return Some("cv_has_the_coin"); }
+pslive.rs	&& self.atts.values().all(|x| x.1) && self.lands.is_empty() && self.wins.values().all(|w| w.disarmed.is_some() && w.resolved >= w.sent) && self.gd67.idle() && self.pp1_idle() && self.mk2pl_idle() && self.cvl_idle()
+pslive.rs	if !self.cvl_idle() { v.push(self.cvl_why()); }
+pslive.rs	if ps129_cvlive::open(crate::arg(ps129_cvlive::FLAG).as_deref()).map_err(anyhow::Error::msg)? { desc.push("CV can be made live in this run".into()); }
+pslive.rs	if ps130_cvlock::has(&w.mint) { sh.skip("cv_has_the_coin"); continue; }
+pslive.rs	if ps130_cvlock::has(mint) { return Some("cv_has_the_coin"); }
+pslive.rs	let with_cv = |m: &Pk| reactive_open(m) || ps130_cvlock::has(m); let reactive_open: &dyn Fn(&Pk) -> bool = &with_cv;
+pslive.rs	let with_cv = |m: &Pk| reactive_open(m) || ps130_cvlock::has(m); let reactive_open: &dyn Fn(&Pk) -> bool = &with_cv;
+pslive.rs	pub mod ps129_cvlive;
+pslive.rs	pub mod ps130_cvlock;
+pslive.rs	pub mod ps131_cvdry;
+pslive.rs	self.idle() || (self.pos.is_empty() && self.gd67.pos.is_empty() && self.pp1_open() == 0 && self.mk2pl_open() == 0 && self.cvl_open() == 0 && self.stopped_at.is_some_and(|t| t.elapsed() >= grace))

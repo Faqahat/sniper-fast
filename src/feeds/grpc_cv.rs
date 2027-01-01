@@ -8,6 +8,8 @@
 //     OFF: one relaxed load a pump transaction in grpc.rs, nothing else; the map is emptied.
 //   THE POOL STREAM (its own Yellowstone subscription: successful transactions that name PumpSwap): the events as the collector took them, from the
 //     first 12 "Program data" lines of the log; fee and tips. Nothing runs unless CV's own thread starts it ("cv_pools" on).
+//     dip122, only in a run started with CV's start option (`live`): a second filter on the same stream, every transaction that names our wallet, FAILED ONES TOO (`Own`: what became of a buy or
+//     a sale of CV, and what the wallet's SOL changed by); and of each pool trade what a buy or sale of ours must name (`PoolLv`).
 // =====================================================================================================================
 use super::*;
 use crate::cv::{self, PoolEv};
@@ -83,9 +85,18 @@ pub fn note(sig: &[u8], m: &PbMeta, pb: &PbTransaction, lw: &[Vec<u8>], lr: &[Ve
 pub fn take(sig: &[u8; 64]) -> Option<Note> { if !tap_is_on() { return None; } NOTES.lock().unwrap_or_else(|e| e.into_inner()).0.remove(sig) }
 
 // ---------------------------------------------------------------------------------------------------------------- the pool stream
+/// dip122: a pool's opening or the state behind a trade of it, with the addresses a transaction of ours names
+#[derive(Clone, Debug, PartialEq)]
+pub struct PoolLv { pub pool: Pk, /// the coin (an opening only)
+    pub mint: Option<Pk>, pub prog: Pk, pub st: crate::gd::PoolSt, pub creator: Pk, pub fee_to: Pk, pub user: Pk }
+/// dip122: a transaction of our own wallet, landed or failed
+#[derive(Clone, Debug, PartialEq)]
+pub struct Own { pub sig: [u8; 64], pub slot: u64, pub idx: u32, pub t: u64, pub ok: bool, pub err: Option<u32>, pub err_ix: Option<u8>, pub fee: u64, pub delta: i64, /// pump's and PumpSwap's events of a landed one
+    pub evs: Vec<Vec<u8>> }
 /// one successful PumpSwap transaction as CV's stream hands it over
 #[derive(Clone, Debug)]
-pub struct PTx { pub slot: u64, pub idx: u32, pub t: u64, pub fee: u64, pub tip: u64, pub evs: Vec<PoolEv>, /// the whole address of the coin of each pool that opens in it
+pub struct PTx { /// dip122: empty but in a run that may have CV live
+    pub lv: Vec<PoolLv>, pub slot: u64, pub idx: u32, pub t: u64, pub fee: u64, pub tip: u64, pub evs: Vec<PoolEv>, /// the whole address of the coin of each pool that opens in it
     pub mints: Vec<(u64, Pk)>, /// PumpSwap events the transaction holds beyond the first 12 log lines (the tape does not have them, so they are not taken)
     pub beyond: u32 }
 /// a PumpSwap event's bytes -> what the study's extractor takes of it (pxp.cpp)
@@ -96,8 +107,25 @@ pub fn pool_ev(raw: &[u8]) -> Option<PoolEv> {
     }
     match crate::pool::event(raw)? { crate::pool::Ev::Trade(t) => Some(PoolEv::Trade { pool: cv::key(&t.pool), user: cv::key(&t.user), buy: t.buy, base: t.base, q: t.q, y: t.pool_base, x: t.pool_quote, virt: t.virt, lp_bps: t.lp_bps }), crate::pool::Ev::Bad => Some(PoolEv::Bad), crate::pool::Ev::Create(_) => None }
 }
+/// dip122: an update -> our own transaction (None: our wallet does not pay it). Pure
+pub fn own_tx(u: &UpdateTx, t: u64, own: &Pk) -> Option<Own> {
+    let info = u.transaction.as_ref()?; if info.is_vote { return None; } let pb = info.transaction.as_ref()?; let meta = info.meta.as_ref()?; if pb.message.as_ref()?.account_keys.first()?.as_slice() != own.as_slice() { return None; } let e = meta.err.as_ref();
+    // (InstructionError: the variant's number 8, the instruction's place)
+    Some(Own { sig: info.signature.as_slice().try_into().unwrap_or([0u8; 64]), slot: u.slot, idx: info.index as u32, t, ok: e.is_none(), err: e.and_then(|e| crate::feeds::custom_code(&e.err)), err_ix: e.and_then(|e| (e.err.get(0..4) == Some(&8u32.to_le_bytes()[..])).then(|| e.err.get(4).copied()).flatten()), fee: meta.fee,
+        delta: meta.post_balances.first().copied().unwrap_or(0) as i64 - meta.pre_balances.first().copied().unwrap_or(0) as i64, evs: if e.is_none() { data_lines(&meta.log_messages, usize::MAX) } else { Vec::new() } })
+}
+/// dip122: what a trade or an opening says of the pool for a transaction of ours
+fn pool_lv(raws: &[Vec<u8>], m: &PbMeta, keys: &[Vec<u8>]) -> Vec<PoolLv> {
+    raws.iter().filter_map(|r| match crate::pool::event(r)? {
+        crate::pool::Ev::Trade(t) => Some(PoolLv { pool: t.pool, mint: None, prog: [0; 32], st: t.after(), creator: t.coin_creator, fee_to: t.fee_to, user: t.user }),
+        crate::pool::Ev::Create(c) => { let has = |p: &Pk| { let a = crate::pda::ata(&c.pool, &c.base_mint, p); keys.iter().chain(&m.loaded_writable_addresses).chain(&m.loaded_readonly_addresses).any(|k| k.as_slice() == a.as_slice()) }; let prog = if has(&crate::pda::TOKEN_2022) || !has(&crate::pda::TOKEN_PROGRAM) { *crate::pda::TOKEN_2022 } else { *crate::pda::TOKEN_PROGRAM };
+            Some(PoolLv { pool: c.pool, mint: Some(c.base_mint), prog, st: Default::default(), creator: c.coin_creator, fee_to: [0; 32], user: c.creator }) }
+        crate::pool::Ev::Bad => None }).collect()
+}
 /// one Yellowstone transaction update -> PTx (None: a vote, a failed one, or one without a PumpSwap event). Pure
-pub fn pool_tx(u: UpdateTx, t: u64, tips: Option<&HashSet<Pk>>) -> Option<PTx> {
+pub fn pool_tx(u: UpdateTx, t: u64, tips: Option<&HashSet<Pk>>) -> Option<PTx> { pool_tx_lv(u, t, tips, false) }
+/// dip122: the same; `lv`: with what a transaction of ours must name
+pub fn pool_tx_lv(u: UpdateTx, t: u64, tips: Option<&HashSet<Pk>>, lv: bool) -> Option<PTx> {
     let info = u.transaction?; if info.is_vote { return None; } let pb = info.transaction.as_ref()?; let meta = info.meta.as_ref()?; if meta.err.is_some() { return None; }
     let keys: &[Vec<u8>] = pb.message.as_ref().map_or(&[], |x| &x.account_keys[..]);
     let raws = data_lines(&meta.log_messages, cv::EV_CAP); let evs: Vec<PoolEv> = raws.iter().filter_map(|r| pool_ev(r)).collect();
@@ -105,19 +133,20 @@ pub fn pool_tx(u: UpdateTx, t: u64, tips: Option<&HashSet<Pk>>) -> Option<PTx> {
     let all = meta.log_messages.iter().filter(|l| l.starts_with("Program data: ")).count();
     let beyond = if all > cv::EV_CAP { data_lines(&meta.log_messages, usize::MAX)[cv::EV_CAP..].iter().filter(|r| pool_ev(r).is_some()).count() as u32 } else { 0 };
     if evs.is_empty() && beyond == 0 { return None; }
-    Some(PTx { slot: u.slot, idx: info.index as u32, t, fee: meta.fee, tip: tip_of(meta, keys, &meta.loaded_writable_addresses, &meta.loaded_readonly_addresses, tips), evs, mints, beyond })
+    Some(PTx { lv: if lv { pool_lv(&raws, meta, keys) } else { Vec::new() }, slot: u.slot, idx: info.index as u32, t, fee: meta.fee, tip: tip_of(meta, keys, &meta.loaded_writable_addresses, &meta.loaded_readonly_addresses, tips), evs, mints, beyond })
 }
 /// CV's subscription, once: every update to `sink` (its size on the wire; the PumpSwap transaction in it, if it is one that counts). false: stop. The caller reconnects
-pub async fn pool_once(url: &str, token: Option<&str>, header: Option<&str>, tips: Option<Arc<HashSet<Pk>>>, sink: &mut (dyn FnMut(usize, Option<PTx>, Option<i64>) -> bool + Send)) -> Result<()> {
+pub async fn pool_once(url: &str, token: Option<&str>, header: Option<&str>, tips: Option<Arc<HashSet<Pk>>>, own: Option<Pk>, sink: &mut (dyn FnMut(usize, Option<PTx>, Option<Own>, Option<i64>) -> bool + Send)) -> Result<()> {
     let mut grpc = tonic::client::Grpc::new(channel(url).await?).max_decoding_message_size(256 * 1024 * 1024);
     grpc.ready().await.context("service not ready")?;
     let filter = FilterTx { vote: Some(false), failed: Some(false), account_include: vec![bs58::encode(*crate::gd::PUMPSWAP).into_string()], ..Default::default() };
-    let first = SubscribeRequest { transactions: HashMap::from([("cv".to_string(), filter)]), commitment: Some(0), ..Default::default() };
+    let mut tx = HashMap::from([("cv".to_string(), filter)]); if let Some(w) = own { tx.insert("own".to_string(), FilterTx { vote: Some(false), failed: None, account_include: vec![bs58::encode(w).into_string()], ..Default::default() }); }
+    let first = SubscribeRequest { transactions: tx, commitment: Some(0), ..Default::default() };
     let ping = SubscribeRequest { ping: Some(Ping { id: 1 }), ..Default::default() };
     bidi(&mut grpc, "/geyser.Geyser/Subscribe", first, ping, token, header, |m: SubscribeUpdate| {
         let t = now_ns(); let bytes = prost::Message::encoded_len(&m);
         let lag = m.created_at.as_ref().map(|c| t as i64 - (c.seconds * 1_000_000_000 + c.nanos as i64));
-        let x = m.transaction.and_then(|u| pool_tx(u, t, tips.as_deref())); sink(bytes, x, lag)
+        let o = own.and_then(|w| m.transaction.as_ref().and_then(|u| own_tx(u, t, &w))); let x = m.transaction.and_then(|u| pool_tx_lv(u, t, tips.as_deref(), own.is_some())); sink(bytes, x, o, lag)
     }).await
 }
 /// the update a provider would send (the tests): events as log lines, balances of the named accounts before and after

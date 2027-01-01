@@ -161,6 +161,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     ps119_sl3live::open(arg(ps119_sl3live::FLAG).as_deref()).map_err(anyhow::Error::msg)?; ps122_mk2plive::open(arg(ps122_mk2plive::FLAG).as_deref()).map_err(anyhow::Error::msg)?; ps124_mk2live::open(arg(ps124_mk2live::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
     // dip118: CREW's start option, for a dry run
     ps126_crewlive::open(arg(ps126_crewlive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
+    // dip122: CV's, for a dry run with its model of a chain (ps131_cvdry.rs)
+    ps129_cvlive::open(arg(ps129_cvlive::FLAG).as_deref()).map_err(anyhow::Error::msg)?;
     // the run's lanes are built before the engine (its parts look for their lanes at their first read of the control file)
     let lanes = match &paths_f {
         Some(f) => {
@@ -227,6 +229,8 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
     } else { None };
     // dip120 --sl1-replay-crew-live: CREW's pump (nothing without the flag)
     let mut crew_dry = match (argv.iter().any(|x| x == "--sl1-replay-crew-live"), crew_lanes.as_ref()) { (false, _) => None, (true, Some(l)) => Some(crewdry::Dry::start(&mut p, &crew_key, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-crew-live needs --sl1-replay-live and --sl1-replay-paths") };
+    // dip122 --sl1-replay-cv-live: CV's questions for a coin are taken as the main loop takes them, its transactions are played on a small model of a chain (ps131_cvdry.rs)
+    let mut cv_dry = match (argv.iter().any(|x| x == "--sl1-replay-cv-live"), crew_lanes.as_ref()) { (false, _) => None, (true, _) if crew_dry.is_some() => anyhow::bail!("--sl1-replay-cv-live and --sl1-replay-crew-live: one at a time"), (true, Some(l)) => Some(ps131_cvdry::Pump::start(&mut p, l, &outp, argv)?), (true, None) => anyhow::bail!("--sl1-replay-cv-live needs --sl1-replay-live and --sl1-replay-paths") };
     let mut keep = |out: &mut std::io::BufWriter<std::fs::File>, sm: &mut Option<sim::Sim>| -> std::io::Result<()> {
         if let Some(m) = sm { return m.take(&orx, out, &mut lg, &mut n_rec); }
         for o in orx.try_iter() { match o { Out::Rec(v) => { n_rec += 1; writeln!(out, "{v}")? } Out::Line(l) => writeln!(lg, "{l}")? } } lg.flush() };
@@ -256,9 +260,9 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         let top = v.last().map_or(1_500, |e| e.idx + 1).max(1_500) as f64;
         // the slot's events by their place in the block; the tries spread evenly over it
         let mut z = 0usize;
-        let wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
+        let mut wait = |p: &mut PsLive, c: &mut Option<crewdry::Dry>, part: f64| { if slot_ms > 0.0 { loop { let due = (i as f64 + part) * slot_ms / 1e3; let d = due - t0.elapsed().as_secs_f64(); if d <= 0.0 { break; }
             // (with CREW's pump the 5 ms of a wait are slept in pieces of 0.2 ms, its messages looked at between them: a pick does not wait for the tape's next tx)
-            match c.as_mut() { None => std::thread::sleep(Duration::from_secs_f64(d.min(0.005))), Some(c) => { let end = Instant::now() + Duration::from_secs_f64(d.min(0.005)); while Instant::now() < end { std::thread::sleep(Duration::from_micros(200)); c.msgs(p); } } }
+            match c.as_mut() { None if cv_dry.is_some() => { let v = cv_dry.as_mut().unwrap(); let end = Instant::now() + Duration::from_secs_f64(d.min(0.005)); while Instant::now() < end { std::thread::sleep(Duration::from_micros(100)); v.msgs(p); } } None => std::thread::sleep(Duration::from_secs_f64(d.min(0.005))), Some(c) => { let end = Instant::now() + Duration::from_secs_f64(d.min(0.005)); while Instant::now() < end { std::thread::sleep(Duration::from_micros(200)); c.msgs(p); } } }
             p.tick(s - (part == 0.0) as u64, None); if let Some(c) = c.as_mut() { c.pump(p, s - (part == 0.0) as u64); } } } };
         wait(&mut p, &mut crew_dry, 0.0);
         if let (Some(t), Some(f)) = (ptape.as_mut(), p.mk2p.feed_tx.as_ref()) { if slot_ms > 0.0 { t.send(s as u32, f, false); } }
@@ -315,6 +319,7 @@ pub fn replay_main(argv: &[String]) -> anyhow::Result<()> {
         if s % 20 == 0 && has("--sl1-replay-table") { ps121_rep::Tables::read(&p, s as u64); }
         p.tick(s, None);
         if let Some(c) = crew_dry.as_mut() { c.pump(&mut p, s); }
+        if let Some(v) = cv_dry.as_mut() { v.keep_up(&mut p); }
         if let Some(m) = sm.as_mut() { m.cmds(&mut p, s + 1, 0); if let Some(b) = BLOCKHASH_CACHE.lock().unwrap().as_mut() { b.1 = Instant::now(); } }
         let _ = p.take_cmds();
         // as fast as it goes: the arm's thread keeps up with the tape (else its queues overflow, which 216 ms a slot never do)

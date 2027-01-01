@@ -294,6 +294,8 @@ impl Lv {
             match self.sh.bl.get(&mint, slot as u32) { None => return Some("blocklist_not_asked"), Some(Some(_)) if self.k.bl_live => return Some("blocklist"), Some(Some(_)) => self.n.bl_would += 1, Some(None) => {} }
             self.pools.get_mut(pool)?.armed[j].ok = true;
         }
+        // dip122: the same-coin lock with CV: this try is written down, then it is asked whether CV has the coin (one load in a run without CV's start option)
+        if !super::ps130_cvlock::pools_may(&mint, slot) { return Some("cv_has_the_coin"); }
         self.n.most = self.n.most.max(sol + size); None
     }
     fn send_buy(&mut self, pool: &Pk, j: usize, i: u64, now: u64) -> Result<(), &'static str> {
