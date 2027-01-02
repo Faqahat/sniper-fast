@@ -20,7 +20,8 @@ use arbx::snipe_build as sb;
 #[derive(Clone)]
 pub struct Params { pub land: u64, pub lose: u64, pub dark: u64, pub alt: Option<Arc<build::Alt>>, /// `--sl1-replay-cv-port`: every copy ALSO goes the real way out, to the dry run's lanes (closed ports of this machine, checked at the start): for the times alone
     pub port: Option<tokio::runtime::Handle>, /// from handing a copy over to its task's first step, us
-    pub step: Arc<Mutex<Vec<f32>>>, /// where each coin's curve stands on the tape (only behind a restart: nobody tells the live thread of a coin it finds again)
+    pub step: Arc<Mutex<Vec<f32>>>, /// `--sl1-replay-cv-stuck N` / `-cv-never N`: every sale of one coin in N fails on chain / never lands at all
+    pub stuck: u64, pub never: u64, /// where each coin's curve stands on the tape (only behind a restart: nobody tells the live thread of a coin it finds again)
     pub tape: Option<Arc<Mutex<FxHashMap<Pk, (u64, u64)>>>> }
 static SET: Mutex<Option<Params>> = Mutex::new(None);
 pub fn set(p: Option<Params>) { *SET.lock().unwrap_or_else(|e| e.into_inner()) = p; }
@@ -59,6 +60,8 @@ pub fn read(raw: &[u8], user: &Pk, guard: &ps43_guard::G43, alt: Option<&build::
 #[derive(Clone, Debug, Default)]
 pub struct SimN { pub sent: u64, pub copies: u64, pub bought: u64, pub sold: u64, pub failed: u64, pub dead: u64, pub lost: u64, pub dark: u64, pub bad: Vec<String>, /// what the wallet's SOL changed by, all in
     pub wallet: i64 }
+/// is the coin one of the N-th ones?
+fn one_in(m: &Pk, n: u64) -> bool { n > 0 && u64::from_le_bytes(m[8..16].try_into().unwrap()) % n == 0 }
 /// the tape's trades, for a bag found again at a start
 pub fn trades(v: &[arbx::dip::TradeEvent]) { if let Some(t) = params().and_then(|p| p.tape) { let mut m = t.lock().unwrap_or_else(|e| e.into_inner()); for x in v { m.insert(x.mint, (x.vsol, x.vtok)); } } }
 pub struct Sim { p: Params, user: Pk, g: ps43_guard::G43, nonces: Option<Arc<noncefan::Pool>>, vals: FxHashMap<Pk, [u8; 32]>, coins: FxHashMap<Pk, Coin>, /// our accounts: tokens in them
@@ -73,7 +76,7 @@ impl Sim {
         self.n.copies += 1; let r = match read(raw, &self.user, &self.g, self.p.alt.as_deref(), clock) { Ok(r) => r, Err(e) => { self.n.bad.push(e.clone()); self.recs.push(serde_json::json!({"ev": "cv_dry_tx", "lane": lane, "err": e})); return } };
         // (a sale is one transaction over several lanes)
         if !self.sigs.insert(r.sig) { return; } self.k += 1; self.n.sent += 1;
-        self.recs.push(serde_json::json!({"ev": "cv_dry_tx", "label": "DRY", "lane": lane, "sig": bs58::encode(&r.sig).into_string(), "bytes": r.bytes, "clock": clock, "tip": r.tip, "deadline": r.deadline, "instructions": r.words})); let lost = self.p.lose > 0 && self.k % self.p.lose == 0; if lost { self.n.lost += 1; return; } self.q.push((clock + self.p.land, r));
+        self.recs.push(serde_json::json!({"ev": "cv_dry_tx", "label": "DRY", "lane": lane, "sig": bs58::encode(&r.sig).into_string(), "bytes": r.bytes, "clock": clock, "tip": r.tip, "deadline": r.deadline, "instructions": r.words})); let lost = self.p.lose > 0 && self.k % self.p.lose == 0 || r.trade.is_some_and(|t| !t.0 && one_in(&t.2, self.p.never)); if lost { self.n.lost += 1; return; } self.q.push((clock + self.p.land, r));
     }
     pub fn ask(&mut self, n: u64, m: Pk, chain: bool) { self.asked.push((self.slot + 2, n, m, chain)); }
     /// a coin we hold that no stream has shown this engine: where the tape says its curve stands
@@ -108,7 +111,7 @@ impl Sim {
     }
     #[allow(clippy::too_many_arguments)]
     fn sale(&mut self, x: &mut OwnTx, r: &Read, m: Pk, id: Pk, amt: u64, least: u64, i: u8, out: u64, paid: i64, no: &mut dyn FnMut(&mut OwnTx, u8, u32)) {
-        let have = self.have.get(&m).copied(); if have.is_none() { no(x, i, 3012); return; } if have != Some(amt) && amt > have.unwrap_or(0) { no(x, i, 1); return; } if out < least { self.would = Some((out, least)); no(x, i, 6004); return; }
+        if one_in(&m, self.p.stuck) { no(x, i, 6003); return; } let have = self.have.get(&m).copied(); if have.is_none() { no(x, i, 3012); return; } if have != Some(amt) && amt > have.unwrap_or(0) { no(x, i, 1); return; } if out < least { self.would = Some((out, least)); no(x, i, 6004); return; }
         let ours = r.close.iter().any(|a| [*pda::TOKEN_2022, *pda::TOKEN_PROGRAM].iter().any(|p| pda::ata(&self.user, &m, p) == *a)); let left = have.unwrap() - amt; if ours && left > 0 { no(x, i + 1, 11); return; }
         if ours { self.have.remove(&m); } else { self.have.insert(m, left); } x.ok = true; x.trade = Some((id, false, amt, out)); x.delta = Some(out as i64 - paid + if ours { RENT } else { 0 });
     }
@@ -129,7 +132,7 @@ impl Pump {
         let nonces: Vec<(Pk, [u8; 32])> = (0..16u8).map(|i| { let (mut a, mut v) = ([0xD0u8; 32], [0x1Eu8; 32]); a[0] = i; v[0] = i; (a, v) }).collect(); let _ = noncefan::POOL.set(Arc::new(noncefan::Pool::new(&nonces)));
         let list: Vec<Pk> = arbx::markhor_alt::list(&user, p.cx68.allowlist).into_iter().map(|e| e.key).collect(); let alt = build::Alt::new([0xA7; 32], &list);
         if let Some(spec) = argv.iter().position(|x| x == "--sl1-replay-cv-routes").and_then(|i| argv.get(i + 1)) { let r = lat::parse_routes(spec, lanes)?; let _ = lat::ROUTES.set(r); }
-        set(Some(Params { land: arg("--sl1-replay-cv-land", 1), lose: arg("--sl1-replay-cv-lose", 0), dark: arg("--sl1-replay-cv-dark", 0), alt: Some(Arc::new(build::Alt::new([0xA7; 32], &list))), step: Default::default(), tape: argv.iter().any(|x| x == "--sl1-replay-caps-on").then(Default::default), port: if argv.iter().any(|x| x == "--sl1-replay-cv-port") { if let Some(l) = lanes.list.iter().find(|l| !l.host().starts_with("127.0.0.1")) { anyhow::bail!("--sl1-replay-cv-port: lane {} is not on this machine", l.name); } Some(tokio::runtime::Handle::try_current()?) } else { None } }));
+        set(Some(Params { land: arg("--sl1-replay-cv-land", 1), lose: arg("--sl1-replay-cv-lose", 0), dark: arg("--sl1-replay-cv-dark", 0), alt: Some(Arc::new(build::Alt::new([0xA7; 32], &list))), step: Default::default(), stuck: arg("--sl1-replay-cv-stuck", 0), never: arg("--sl1-replay-cv-never", 0), tape: argv.iter().any(|x| x == "--sl1-replay-caps-on").then(Default::default), port: if argv.iter().any(|x| x == "--sl1-replay-cv-port") { if let Some(l) = lanes.list.iter().find(|l| !l.host().starts_with("127.0.0.1")) { anyhow::bail!("--sl1-replay-cv-port: lane {} is not on this machine", l.name); } Some(tokio::runtime::Handle::try_current()?) } else { None } }));
         let (mtx, mrx) = tokio::sync::mpsc::unbounded_channel::<Msg>(); p.mtx = mtx; p.path = lanes.list.first().cloned(); let f = format!("{outp}.cvbook"); if !argv.iter().any(|x| x == "--sl1-replay-caps-on") { let _ = std::fs::remove_file(&f); } p.cv.lv.path = Some(f); p.cv_start();
         eprintln!("sl1 replay: CV's dry chain is on: a transaction lands {} slot(s) behind its send (MODELLED); lanes {}", arg("--sl1-replay-cv-land", 1), lanes.list.iter().map(|l| l.name.as_str()).collect::<Vec<_>>().join("+")); Ok(Pump { mrx, alt, asks: 0, stop: arg("--sl1-replay-cv-stop", 0) })
     }
