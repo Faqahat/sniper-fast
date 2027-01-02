@@ -7,6 +7,9 @@
 // FAIL CLOSED: no file, a wrong sha256, other inputs, a model or a start file older than "sl3_age_h", a table that is not V3, a coin or a holder it does not know, a slot told too late: no pick. Said once.
 // KEYS  sl3_mode off | log | live · sl3_model + _sha256 (SL3M: SELLER 3's twelve forests, its lines and the forecast st1_V in one file) · sl3_state + _sha256 (BFS1: the wallets' records, the same file as
 //   "sl2_buyers_state"; counts at the thread's start) · sl3_age_h 36 · sl3_save (a path prefix: .bfs1 every 30 minutes and at the end; the newer of it and the start file is taken)
+//   dip123: sl3_limit_x 1.0 .. 1.5 (absent: 1.5), the factor on V3's limit for the price alone (never for the forecast's inputs) · sl3_limit_split off | half (absent: off): the key's factor in half of the
+//   slots, 1.5 in the other half (seller3.rs `split_new`). A pick takes its factor when it is made, by its landing slot, and keeps it: the price sent, "limit_used", the paper result. With a key the records
+//   sl3_pick, sl3_settled, sl3_slot and a fill say "limit_x" and "limit_side": new | old | all
 // RECORDS sl3_file (files, holes) · sl3_pick (a coin-slot it would try: both forecasts, st1_V, size, limit) · sl3_settled (27 slots later, one whose check opened: what a buy made, normal and cautious, with
 //   all 13 tries and with the tries that really leave, and in how many of the 12 landing patterns the book bought it) · sl3_status each 256 slots and sl3_end: both books. The places of 13 tries are MODELLED.
 // =====================================================================================================================
@@ -17,23 +20,28 @@ use arbx::feeds::clock::now_ns;
 use arbx::seller::two::pick::{Rule, Table};
 use arbx::seller::two::vers::Ntx;
 use arbx::seller::Row;
-use arbx::seller3::{price_of, Books, Model3, Money, Offer, Places3, Say, CUT, KNOWN, LIMIT_X, SETS, SHARE, SIZES, WAIT};
+use arbx::seller3::{price_of, Books, Lx, Model3, Money, Offer, Places3, Say, CUT, KNOWN, LIMIT_X, LIMIT_X_MIN, SETS, SHARE, SIZES, WAIT};
 use std::collections::VecDeque;
 
-pub const KEYS5: [&str; 14] = ["sl3_mode", "sl3_model", "sl3_model_sha256", "sl3_state", "sl3_state_sha256", "sl3_age_h", "sl3_save", "sl3_size_cap", "sl3_fee_cap", "sl3_loss_cap", "sl3_buys_day", "sl3_next_slot", "sl3_min_sold", "sl3_min_sold_small"];
+pub const KEYS5: [&str; 16] = ["sl3_mode", "sl3_model", "sl3_model_sha256", "sl3_state", "sl3_state_sha256", "sl3_age_h", "sl3_save", "sl3_size_cap", "sl3_fee_cap", "sl3_loss_cap", "sl3_buys_day", "sl3_next_slot", "sl3_min_sold", "sl3_min_sold_small", "sl3_limit_x", "sl3_limit_split"];
 /// the notes run (`on`: "log" or "live"); `live`: the file asks for live (what really runs: ps119_sl3live.rs). The sending part's four limits (lamports, buys in 24 hours): None = not said, no live
 #[derive(Clone, Debug, PartialEq)]
 pub struct Keys3 { pub on: bool, pub live: bool, pub model: Fl, pub state: Fl, pub age_h: f64, pub save: Option<String>, pub size_cap: Option<u64>, pub fee_cap: Option<u64>, pub loss_cap: Option<u64>, pub buys_day: Option<u64>, /// its tries are good for the next slot too
     pub next: bool, /// dip116 (ps119_sl3live.rs): the least SOL his sale must have brought (lamports, 0: not asked); a bag worth less: no try (false: 90 % of it must be gone)
     pub min_sold: u64, pub small_skip: bool, /// dip119 (ps125_sl3plan2.rs): how its tries leave; all off without its keys
-    pub p2: super::ps125_sl3plan2::K2 }
-impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, live: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None, size_cap: None, fee_cap: None, loss_cap: None, buys_day: None, next: false, min_sold: 0, small_skip: false, p2: Default::default() } } }
+    pub p2: super::ps125_sl3plan2::K2, /// dip123: the factor on V3's limit for the price; true: in half of the slots only
+    pub limit_x: f64, pub limit_half: bool }
+impl Default for Keys3 { fn default() -> Keys3 { Keys3 { on: false, live: false, model: Fl::default(), state: Fl::default(), age_h: 36.0, save: None, size_cap: None, fee_cap: None, loss_cap: None, buys_day: None, next: false, min_sold: 0, small_skip: false, p2: Default::default(), limit_x: LIMIT_X, limit_half: false } } }
 impl Keys3 {
+    /// dip123: the factor of a pick for the landing slot `s`
+    pub fn lx(&self, s: u32) -> Lx { Lx::of(self.limit_x, self.limit_half, s) }
+    /// for the line a person reads before he says yes ("" without a key)
+    pub fn lx_words(&self) -> String { if self.limit_x == LIMIT_X && !self.limit_half { String::new() } else { format!("; THE PRICE LIMIT is V3's x {} {}", self.limit_x, if self.limit_half { format!("in HALF of the slots, x {LIMIT_X} in the other half") } else { format!("for every pick (x {LIMIT_X} without the key)") }) } }
     /// only what differs from "absent" stands in the state
     pub fn state(&self) -> Vec<(&'static str, serde_json::Value)> {
         let sol = |x: Option<u64>| serde_json::Value::from(x.map(|x| x as f64 / 1e9));
-        let v = |k: &Keys3| -> [serde_json::Value; 14] { [if k.live { "live" } else if k.on { "log" } else { "off" }.into(), k.model.path.clone().into(), k.model.sha.clone().into(), k.state.path.clone().into(), k.state.sha.clone().into(), k.age_h.into(), k.save.clone().into(),
-            sol(k.size_cap), sol(k.fee_cap), sol(k.loss_cap), k.buys_day.into(), if k.next { "on" } else { "off" }.into(), (k.min_sold as f64 / 1e9).into(), if k.small_skip { "skip" } else { "all" }.into()] };
+        let v = |k: &Keys3| -> [serde_json::Value; 16] { [if k.live { "live" } else if k.on { "log" } else { "off" }.into(), k.model.path.clone().into(), k.model.sha.clone().into(), k.state.path.clone().into(), k.state.sha.clone().into(), k.age_h.into(), k.save.clone().into(),
+            sol(k.size_cap), sol(k.fee_cap), sol(k.loss_cap), k.buys_day.into(), if k.next { "on" } else { "off" }.into(), (k.min_sold as f64 / 1e9).into(), if k.small_skip { "skip" } else { "all" }.into(), k.limit_x.into(), if k.limit_half { "half" } else { "off" }.into()] };
         KEYS5.into_iter().zip(v(self)).zip(v(&Keys3::default())).filter(|x| x.0 .1 != x.1).map(|x| x.0).chain(self.p2.state()).collect()
     }
 }
@@ -45,9 +53,9 @@ const STATUS_SLOTS: u32 = 256;
 /// one holder of V3's list; for the sending part: his token account and what is really in it, the coin's SOL at the end of the slot the list was made in
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct P3 { pub mint: Pk, pub holder: Pk, pub m8: u64, pub g8: u64, pub sc: f32, pub limit: f64, pub real: Option<(Pk, u64)>, pub v: f64 }
-/// a yes of the frozen rule for the sending part: `limit` as it is used (x 1.5), `size` SOL by the forecast
+/// a yes of the frozen rule for the sending part: `limit` as it is used (x its factor `lx`), `size` SOL by the forecast
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Yes3 { pub p: P3, pub slot: u32, pub limit: f64, pub size: f64, pub f: [f32; 2] }
+pub struct Yes3 { pub p: P3, pub slot: u32, pub limit: f64, pub size: f64, pub f: [f32; 2], pub lx: Lx }
 /// slot t is over: V3's list for t + 2 (None: SELLER2 has no model or no table), the coin-slots left out of it before SELLER 3 saw them (told too late, no balance, off the curve)
 #[derive(Default)]
 pub struct Cl3 { /// when slot t + 1 began (unix ns); told too late to be tried
@@ -77,7 +85,10 @@ pub fn not_v3(t: &Table) -> Option<String> {
 pub fn list_of(t: &Table) -> Table { t.with(&RULES) }
 pub const RULES: arbx::seller::two::book::Rules = arbx::seller::two::book::Rules { cut: Some(0.006), bar: Some(0.0), limit: None, share: None, size: None, size_max: 0.49, place: 40, own: false, by_score: false };
 
-struct Wait { p: P3, say: Say, lead: u8 }
+/// dip123: a record says its factor and its side (nothing without a key)
+pub fn put_lx(j: &mut serde_json::Value, l: &Lx) { if let Some(s) = l.side { j["limit_x"] = l.x.into(); j["limit_side"] = s.into(); } }
+struct Wait { p: P3, say: Say, lead: u8, /// dip123: the pick's factor on V3's limit, fixed here
+    lx: Lx }
 /// THE KERNEL (its tests drive it without a thread). Its only way out is the journal's queue
 pub struct Ker3 { k: Keys3, own: Vec<Pk>, out: crossbeam_channel::Sender<Out>, pub sh: Arc<Sh3>, pub core: Option<Core>, m: Option<Model3>, asked: Option<Fl>, said: Option<String>, lost: u64, last_save: u64, ntx: Ntx,
     wait: VecDeque<(u32, Vec<Wait>)>, pub books: Books, from: serde_json::Value, first: u32, last: u32, pub n: N3, us_slot: Ring, us_ask: Ring, us_price: Ring }
@@ -162,11 +173,11 @@ impl Ker3 {
                 if !(p.sc > CUT) { continue; } self.n.asked += 1; let b = Instant::now();
                 if !c.ask(p.m8, p.g8, &mut x) { self.n.unknown += 1; continue; }
                 let say = m.say(&x, p.sc, p.limit as f32, q.lead); self.us_ask.add(b.elapsed().as_nanos() as f32 / 1e3);
-                if let Some(z) = say.size { self.n.picks += 1; self.n.big += z as u64; w.push(Wait { p, say, lead: q.lead }); }
+                if let Some(z) = say.size { self.n.picks += 1; self.n.big += z as u64; w.push(Wait { p, say, lead: q.lead, lx: self.k.lx(t + 2) }); }
             }
         } else { self.n.no_answer += list.len() as u64; }
         if self.ill() { w.clear(); self.sh.ready.store(false, Ordering::Release); }
-        if !q.late { self.sh.give(t + 2, w.iter().map(|w| Yes3 { p: w.p, slot: t + 2, limit: w.p.limit * LIMIT_X, size: SIZES[w.say.size.unwrap_or(0) as usize], f: w.say.f }).collect(), q.t_slot); }
+        if !q.late { self.sh.give(t + 2, w.iter().map(|w| Yes3 { p: w.p, slot: t + 2, limit: w.p.limit * w.lx.x, size: SIZES[w.say.size.unwrap_or(0) as usize], f: w.say.f, lx: w.lx }).collect(), q.t_slot); }
         for w in &w { self.rec("sl3_pick", Self::pick_json(t + 2, w)); }
         if !w.is_empty() { self.sh.launch.ask(t + 2, w.iter().map(|w| w.p.mint)); self.wait.push_back((t + 2, w)); }
         while self.wait.front().is_some_and(|w| w.0 + WAIT <= t) { let (s, w) = self.wait.pop_front().unwrap(); self.settle(s, w); }
@@ -176,14 +187,15 @@ impl Ker3 {
     }
     fn pick_json(s: u32, w: &Wait) -> serde_json::Value {
         let z = w.say.size.unwrap_or(0) as usize;
-        serde_json::json!({"slot": s, "mint": b58(&w.p.mint), "holder": b58(&w.p.holder), "lead": LEAD[w.lead.min(3) as usize], "score": r6(w.p.sc as f64), "limit": w.p.limit, "limit_used": r6(w.p.limit * LIMIT_X), "st1_v": r6(w.say.st1 as f64), "f49": r6(w.say.f[0] as f64), "f98": r6(w.say.f[1] as f64), "size": SIZES[z]})
+        let mut j = serde_json::json!({"slot": s, "mint": b58(&w.p.mint), "holder": b58(&w.p.holder), "lead": LEAD[w.lead.min(3) as usize], "score": r6(w.p.sc as f64), "limit": w.p.limit, "limit_used": r6(w.p.limit * w.lx.x), "st1_v": r6(w.say.st1 as f64), "f49": r6(w.say.f[0] as f64), "f98": r6(w.say.f[1] as f64), "size": SIZES[z]});
+        put_lx(&mut j, &w.lx); j
     }
     /// slot s and the 27 behind it are over
     fn settle(&mut self, s: u32, w: Vec<Wait>) {
         let (pl, t0) = (Places3::embedded(), Instant::now()); let n = [self.ntx.txs(s - 1), self.ntx.txs(s), self.ntx.txs(s + 1)]; let mut o: Vec<Offer> = Vec::new(); let k = w.len() as f32;
         for w in &w {
             match self.sh.launch.get(&w.p.mint, s) { Some(Some(_)) => { self.n.refused += 1; continue; } None => self.n.no_word += 1, _ => {} }
-            let Some(p) = self.core.as_ref().filter(|_| n[1] > 0).and_then(|c| price_of(c, w.p.m8, w.p.g8, s, w.p.limit, w.lead as usize, n, pl)) else { self.n.not_priced += 1; continue };
+            let Some(p) = self.core.as_ref().filter(|_| n[1] > 0).and_then(|c| price_of(c, w.p.m8, w.p.g8, s, w.p.limit, w.lx.x, w.lead as usize, n, pl)) else { self.n.not_priced += 1; continue };
             self.n.opened += p.opens() as u64; o.push(Offer { s, m8: w.p.m8, g8: w.p.g8, score: w.p.sc, lead: w.lead, size: w.say.size.unwrap_or(0), p });
         }
         self.us_price.add(t0.elapsed().as_nanos() as f32 / 1e3 / k.max(1.0)); if o.is_empty() { return; }

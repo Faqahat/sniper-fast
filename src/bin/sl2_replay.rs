@@ -636,7 +636,7 @@ fn seller3(a: &[String]) -> anyhow::Result<()> {
         while w < q && u4(&ask, 32 * w) <= l {
             let y = &ask[32 * w..32 * w + 32]; w += 1; if u4(y, 0) != l || o[w - 1][5] == u32::MAX { continue; } let i = Instant::now();
             let size = o[w - 1][5] as u8; let lead = u4(y, 4) as u8; let limit = (f4(y, 28) as f64 * 100.0).round() / 100.0;
-            let Some(p) = price_of(&c, u8_(y, 8), u8_(y, 16), l, limit, lead as usize, [nt(l - 1), nt(l), nt(l + 1)], pl) else { k[5] += 1; continue }; up.push(i.elapsed().as_nanos() as f32 / 1e3);
+            let Some(p) = price_of(&c, u8_(y, 8), u8_(y, 16), l, limit, LIMIT_X, lead as usize, [nt(l - 1), nt(l), nt(l + 1)], pl) else { k[5] += 1; continue }; up.push(i.elapsed().as_nanos() as f32 / 1e3);
             o[w - 1][4] = p.f1.to_bits(); for h in 0..2 { for (j, v) in p.mean(h, size as usize).iter().enumerate() { o[w - 1][6 + 4 * h + j] = (*v as f32).to_bits(); } }
             f.push(Offer { s: l, m8: u8_(y, 8), g8: u8_(y, 16), score: f4(y, 24), lead, size, p });
         }

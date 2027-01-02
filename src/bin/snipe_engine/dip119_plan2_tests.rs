@@ -307,7 +307,7 @@ fn tb(c: &mut Ctx, slot: u64, idx: u64, e: arbx::dip::TradeEvent, acct: Pk, bal:
 fn coin(c: &mut Ctx, k: u8, s0: u64) -> Tk { let mut t = c.token(k, s0, &[]); let e = t.buy_tok(H, pct(5.0)); tb(c, s0, 50, e, HA, pct(5.0)); t }
 /// a pick of coin `t` for slot `s`, brought to the loop while our clock is in s - 1 -> its sl3_slot record (Null: no try)
 fn try_at(c: &mut Ctx, z: &mut Tk, t: &Tk, s: u64) -> serde_json::Value {
-    let n = c.ev("sl3_slot").len(); let y = Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: s as u32, limit: 0.15, size: 0.49, f: [2.5, 1.0] };
+    let n = c.ev("sl3_slot").len(); let y = Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: s as u32, limit: 0.15, size: 0.49, f: [2.5, 1.0], lx: arbx::seller3::Lx { x: arbx::seller3::LIMIT_X, side: None } };
     { let h = &c.p.sl2.sh.s3; *h.yes.lock().unwrap() = vec![(y.slot, vec![y], arbx::feeds::clock::now_ns())]; h.n_yes.store(1, Ordering::Release); } c.clock(z, s - 1, s - 1);
     let v = c.ev("sl3_slot"); if v.len() > n { v.last().cloned().unwrap() } else { serde_json::Value::Null }
 }

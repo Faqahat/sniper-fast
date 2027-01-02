@@ -44,7 +44,7 @@ fn sl3_live(c: &mut Ctx) {
     super::super::ps119_sl3live::TEST_OPEN.with(|t| t.set(true)); let q = |c: &mut Ctx, w: &str| { let k = c.p.sl2.k.clone(); c.p.sl2_apply(ctl2(format!(r#"{{"sl2": "log", "sl3_mode": "{w}", "sl3_size_cap": 0.98, "sl3_fee_cap": 0.3, "sl3_loss_cap": 3.0, "sl3_buys_day": 60}}"#).as_bytes(), &k, S), "t"); c.drain(); };
     q(c, "log"); let s = &c.p.sl2.sh; s.ready.store(true, Ordering::Release); s.warm.store(500, Ordering::Release); s.closed.store(900, Ordering::Release); s.s3.ready.store(true, Ordering::Release); q(c, "live"); assert!(c.p.sl3.lv.on, "{:?}", c.p.sl3.lv.said);
 }
-fn give3(c: &mut Ctx, z: &mut Tk, s: u64, t: &Tk) { let y = Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: s as u32 + 1, limit: 0.15, size: 0.49, f: [2.5, 1.0] }; let h = &c.p.sl2.sh.s3; *h.yes.lock().unwrap() = vec![(y.slot, vec![y], now_ns())]; h.n_yes.store(1, Ordering::Release); c.clock(z, s, s); }
+fn give3(c: &mut Ctx, z: &mut Tk, s: u64, t: &Tk) { let y = Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: s as u32 + 1, limit: 0.15, size: 0.49, f: [2.5, 1.0], lx: arbx::seller3::Lx { x: arbx::seller3::LIMIT_X, side: None } }; let h = &c.p.sl2.sh.s3; *h.yes.lock().unwrap() = vec![(y.slot, vec![y], now_ns())]; h.n_yes.store(1, Ordering::Release); c.clock(z, s, s); }
 fn sl1_live(c: &mut Ctx) {
     for w in ["log", "live"] { let j = format!(r#"{{"sl1": "{w}", "sl1_size": 0.25, "sl1_loss_cap": 0.5, "sl1_fee_cap": 0.3}}"#); let k = c.p.sl1.k.clone(); c.p.sl1_apply(super::super::ps100_sl1::ctl_parse(j.as_bytes(), &k, S), "t"); }
     c.drain(); assert_eq!(c.p.sl1.mode, M3::Live);

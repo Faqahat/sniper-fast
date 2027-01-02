@@ -4067,6 +4067,8 @@ impl PsLive {
         if self.sl1.tap.is_some() { self.sl1_rec(&mut v); }
         // dip94 (one branch without its keys): a fill / exit of a window the SEND PLAN's part knows says how its filling try was sent ("sp1")
         if self.bh90.sp1.used { self.sp1_rec(&mut v); }
+        // dip123 (one branch without its keys): a fill of SELLER 3 says the factor of its price limit
+        if !self.sl3.lx.is_empty() { self.sl3_lx_rec(&mut v); }
         // dip107 (one branch without its keys): a fill through a GBX copy says so ("gbx": lane, fee, the run's counts)
         if self.bh90.gbx.used { self.gbx_rec(&mut v); }
         // dip98 (one branch without its keys): a T2 / RA fill / exit says its try's flags and size; the fill's trades are followed from here

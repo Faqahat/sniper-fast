@@ -49,7 +49,7 @@ fn tb(c: &mut Ctx, slot: u64, idx: u64, e: arbx::dip::TradeEvent, acct: Pk, bal:
     c.tx_sig(slot, idx, sig, e.user, vec![e], vec![]);
 }
 fn coin(c: &mut Ctx, k: u8, s0: u64, more: &[(Pk, f64)]) -> Tk { let mut t = c.token(k, s0, more); let e = t.buy_tok(H, pct(5.0)); tb(c, s0, 50, e, HA, pct(5.0)); t }
-fn pick(t: &Tk, slot: u64) -> Yes3 { Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: slot as u32, limit: 0.15, size: 0.49, f: [2.5, 1.0] } }
+fn pick(t: &Tk, slot: u64) -> Yes3 { Yes3 { p: P3 { mint: t.mint, holder: H, m8: 1, g8: 1, sc: 0.02, limit: 0.10, real: Some((HA, pct(5.0))), v: t.v as f64 }, slot: slot as u32, limit: 0.15, size: 0.49, f: [2.5, 1.0], lx: arbx::seller3::Lx { x: arbx::seller3::LIMIT_X, side: None } } }
 fn big(t: &Tk, slot: u64) -> Yes3 { Yes3 { size: 0.98, f: [1.0, 3.0], ..pick(t, slot) } }
 fn put(c: &Ctx, v: Vec<Yes3>) { let h = &c.p.sl2.sh.s3; *h.yes.lock().unwrap() = vec![(v[0].slot, v, now_ns())]; h.n_yes.store(1, Ordering::Release); }
 /// the yes-list of a slot; the next tx of another coin (in slot `s`, where our clock is) brings it to the loop
@@ -461,3 +461,5 @@ fn dip114_words_of_a_start() {
 }
 #[path = "dip116_minsold_tests.rs"]
 mod dip116_minsold_tests;
+#[path = "dip123_limitx_live_tests.rs"]
+mod dip123_limitx_live_tests;

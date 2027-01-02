@@ -81,6 +81,8 @@ fn set_key(k: &mut Keys2, key: &str, x: &serde_json::Value, cap: u64) -> Result<
         "sl3_next_slot" => k.s3.next = match x.as_str() { Some("off") => false, Some("on") => true, _ => return Err("off | on".into()) },
         // dip116: SOL the curve pays him before the fee; 0 = as without the key
         "sl3_min_sold" => k.s3.min_sold = if x.as_f64() == Some(0.0) { 0 } else { lam(flt(x, 0.1, 10.0).map_err(|e| format!("{e}, or 0"))?) }, "sl3_min_sold_small" => k.s3.small_skip = match x.as_str() { Some("all") => false, Some("skip") => true, _ => return Err("all | skip".into()) },
+        // dip123: the factor on V3's limit for the price SELLER 3 pays at most; in all slots or in half of them
+        "sl3_limit_x" => k.s3.limit_x = flt(x, arbx::seller3::LIMIT_X_MIN, arbx::seller3::LIMIT_X)?, "sl3_limit_split" => k.s3.limit_half = match x.as_str() { Some("off") => false, Some("half") => true, _ => return Err("off | half".into()) },
         "sl2_cut" => k.cut = Some(flt(x, 0.0, 1.0)?), "sl2_versions" => k.vers = match x.as_str() { Some("off") => false, Some("log") => true, _ => return Err("off | log".into()) },
         "sl2_own" => k.own = match x.as_str() { Some("leave") => OwnM::Leave, Some("take") => OwnM::Take, Some("off") => OwnM::Off, _ => return Err("leave | take | off".into()) },
         "sl2_order" => k.by_score = match x.as_str() { Some("seller") => false, Some("score") => true, _ => return Err("seller | score".into()) },

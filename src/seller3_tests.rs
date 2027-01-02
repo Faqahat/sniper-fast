@@ -52,7 +52,7 @@ fn coin(x: &[(u32, u32, u32, f64)]) -> Vec<T> {
 fn one(places: &[f64], late: &[f64]) -> Places3 { let f = |x: &[f64]| (x.repeat(PATS), (1..=PATS as u32).map(|k| k * x.len() as u32).collect::<Vec<_>>()); Places3 { sha256: String::new(), head: serde_json::Value::Null, left: [0.5; 4], p: (0..16).map(|k| f(if k % 8 < 4 { places } else { late })).collect() } }
 #[test]
 fn sl3_price_in_s_and_in_the_next_slot() {
-    let n = [1_000, 1_000, 1_000]; let p = |a: &[T], lim: f64, pl: &Places3| price3(a, 2, 110, lim, 0, n, pl);
+    let n = [1_000, 1_000, 1_000]; let p = |a: &[T], lim: f64, pl: &Places3| price3(a, 2, 110, lim, LIMIT_X, 0, n, pl);
     // he sells in slot 110 at place 300: a try at 0.2 stands before it, one at 0.4 behind it
     let a = coin(&[(110, 300, 2, 0.0), (111, 600, 4, 6.0)]); let r = p(&a, 0.08, &one(&[0.2, 0.4], &[0.1])); let s = *r.at(0, 7).unwrap(); assert!(!s.late && r.f1 == 9.0 && r.st.len() == 1 && r.opens(), "{r:?}");
     // cautious: the 6 SOL behind us are first what we put in. At twice the size a buy moves more; the end counts from the slot of the buy: 111 is traded, so 111 + 3
@@ -69,7 +69,7 @@ fn sl3_price_in_s_and_in_the_next_slot() {
     // he sold in s-1: from where on that was is said; the check stands open when s begins: the first try buys. A trade right behind his (2 places) is one bundle with it
     let e = coin(&[(109, 450, 2, 0.0), (110, 300, 4, 6.0)]); let r = p(&e, 0.08, &one(&[0.2, 0.4], &[])); assert_eq!(r.f1, 0.45); assert!(r.at(0, 0).unwrap().plain[0] > 0.0); let e = coin(&[(110, 300, 2, 0.0), (110, 302, 4, 6.0)]); let r = p(&e, 0.08, &one(&[0.3005], &[])); let u = coin(&[(110, 300, 2, 0.0), (110, 303, 4, 6.0)]); let r2 = p(&u, 0.08, &one(&[0.3005], &[])); assert!(r.at(0, 0).is_none_or(|s| s.plain[0] < 0.0) && r2.at(0, 0).unwrap().plain[0] > 0.0);
     // unknown: no trade before s-1, no bag of his, a coin that leaves the curve takes the whole stake
-    assert!(!price3(&a, 77, 110, 0.08, 0, n, &one(&[0.4], &[])).opens() && !price3(&a, 2, 100, 0.08, 0, n, &one(&[0.4], &[])).opens()); let g = coin(&[(110, 300, 2, 0.0), (111, 5, 4, 85.0)]); assert_eq!(p(&g, 0.08, &one(&[0.4], &[])).at(0, 0).unwrap().plain, [-0.49 - COST, -0.98 - COST]);
+    assert!(!price3(&a, 77, 110, 0.08, LIMIT_X, 0, n, &one(&[0.4], &[])).opens() && !price3(&a, 2, 100, 0.08, LIMIT_X, 0, n, &one(&[0.4], &[])).opens()); let g = coin(&[(110, 300, 2, 0.0), (111, 5, 4, 85.0)]); assert_eq!(p(&g, 0.08, &one(&[0.4], &[])).at(0, 0).unwrap().plain, [-0.49 - COST, -0.98 - COST]);
     // THE LATEST END OF FOUR SIZES: with 1.96 SOL in it a coin reaches 100 SOL that it does not reach with less: that ends it sooner for that size, the later end counts
     let h = coin(&[(105, 5, 4, 53.5), (110, 300, 2, 0.0), (111, 5, 4, 14.0), (112, 5, 4, 0.5), (113, 5, 4, 0.5), (114, 5, 4, 0.5)]); let s = *p(&h, 0.08, &one(&[0.4], &[])).at(0, 0).unwrap(); assert!(s.exit >= 113, "{s:?}");
     let mut seen = 0; for k in 0..60 { let h = coin(&[(105, 5, 4, 53.5), (110, 300, 2, 0.0), (111, 5, 4, 43.6 + 0.04 * k as f64), (112, 5, 4, 0.5), (113, 5, 4, 0.5), (114, 5, 4, 0.5)]); let Some(s) = p(&h, 0.08, &one(&[0.4], &[])).at(0, 0).copied() else { continue };
@@ -122,4 +122,21 @@ fn sl3_the_bound_in_the_book() {
     assert_eq!([tried(None, z), tried(Some((0.98, false)), z), tried(Some((0.98, true)), z), tried(Some((0.49, false)), z)], [6.0, 3.0, 2.0, 3.0]);
     // the same coin slot after slot is one buy
     let mut b = Books::new(1).most(0.49, true); for s in 100..106 { b.slot(s, &mut vec![o(s, 7, 0)], pl); } assert_eq!(b.money_at(0, 0).tried, 6.0);
+}
+/// dip123 THE SPLIT, pure: half of the slots in every stretch of 64, whole blocks of 32 (whole turns of 4), both orders; and the factor of a slot
+#[test]
+fn sl3_the_split_of_the_price_limit() {
+    let (n, a) = (SPLIT_SLOTS, 488_000_000 / (2 * SPLIT_SLOTS) * (2 * SPLIT_SLOTS)); let mut first = [0u32; 2];
+    for k in 0..4_000 { let s = a + k * 2 * n; let f = split_new(s); first[f as usize] += 1; assert!((s..s + n).all(|x| split_new(x) == f) && (s + n..s + 2 * n).all(|x| split_new(x) != f), "{s}"); }
+    assert!(n % 4 == 0 && first.iter().all(|x| (1_850..=2_150).contains(x)), "{first:?}"); assert!((1..3_000).any(|k| split_new(a + k * 2 * n) == split_new(a + (k - 1) * 2 * n)), "no plain alternation");
+    let (new, old) = ((a..).find(|s| split_new(*s)).unwrap(), (a..).find(|s| !split_new(*s)).unwrap());
+    assert_eq!(Lx::of(1.275, true, new), Lx { x: 1.275, side: Some("new") }); assert_eq!(Lx::of(1.275, true, old), Lx { x: 1.5, side: Some("old") }); assert_eq!(Lx::of(1.5, true, new), Lx { x: 1.5, side: Some("new") });
+    for s in [new, old] { assert_eq!(Lx::of(1.275, false, s), Lx { x: 1.275, side: Some("all") }); assert_eq!(Lx::of(LIMIT_X, false, s), Lx { x: 1.5, side: None }, "no key"); }
+}
+/// dip123 THE PRICE with a factor: the fall it asks for is limit x factor, for every factor; the state it buys in and its money are the same ones
+#[test]
+fn sl3_the_price_with_another_factor() {
+    let a = coin(&[(110, 300, 2, 0.0), (111, 600, 4, 6.0)]); let n = [1_000, 1_000, 1_000]; let pl = one(&[0.4], &[]); let p = |lim: f64, x: f64| price3(&a, 2, 110, lim, x, 0, n, &pl); let fall = 1.0 - (a[2].va / a[1].va).powi(2);
+    for x in [1.0, 1.275, 1.4, 1.5] { assert!(p(fall / x - 1e-6, x).opens() && !p(fall / x + 1e-6, x).opens(), "{x}"); }
+    let l = fall / 1.4; assert!(!p(l, 1.5).opens() && p(l, 1.275).opens()); assert_eq!(p(0.08, 1.275).at(0, 3), p(0.08, 1.5).at(0, 3));
 }

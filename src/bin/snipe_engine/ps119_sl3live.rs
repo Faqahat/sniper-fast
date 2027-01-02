@@ -19,6 +19,7 @@
 //   WHAT THE CURVE PAYS OUT BEFORE THE FEE (the TradeEvent's "sol"), and all he sold since the pick counts together. `most_left`: the fewest tokens that bring it on the curve as our newest trade left
 //   it, off his balance at the pick, never looser than 0.99. It is fixed when a coin-slot's tries are made, for all 13 of them and the next slot; another value in the file: from the next coin-slot on.
 //   sl3_min_sold_small all | skip (default all): his whole bag brings less than that: nine tenths of it must be gone, or the pick is not tried ("bag_small", the next one may have the slot).
+//   sl3_limit_x / sl3_limit_split (dip123, ps118_sl3.rs): the pick brings its price limit and says its factor; here they are only written down (sl3_slot, and the fill by its filling coin-slot).
 // WHO GOES FIRST  T2, RA, BOTH, SELLER: as SELLER2 (its "sl2_ra_look", "sl2_yield", "sl2_inflight", "sl2_give_way", "sl2_blocklist" count here too).
 // PICKS   only the notes' yes-list of the slot, best score first; a pick that cannot be tried for a reason of its own lets the next one in. A hole, a lost queue, an old model, an unknown holder: the notes
 //   give nothing. Their thread or SELLER2's dead: back to log.
@@ -100,7 +101,11 @@ pub struct Lv3 {
 impl Lv3 { #[inline] pub fn any(&self) -> bool { self.run || self.asked } }
 #[derive(Default)]
 pub struct Sl3 { pub lv: Lv3, /// dip119: the start table of its sending plan 2 (ps125_sl3plan2.rs)
-    pub p2: super::ps125_sl3plan2::Main }
+    pub p2: super::ps125_sl3plan2::Main, /// dip123: the coin-slots tried while a key of the price limit was there, for their fills' record (empty without one)
+    pub lx: VecDeque<LxShot> }
+/// dip123: a tried coin-slot: its window, its slot, the last slot a try can land in, its smallest amount of tokens, the limit used and its factor
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LxShot { w: u64, slot: u64, end: u64, min_out: u64, limit: f64, lx: arbx::seller3::Lx }
 /// a pick that is not tried: why, a detail, the next one may have the slot
 type No3 = (&'static str, Option<&'static str>, bool);
 
@@ -196,7 +201,7 @@ impl PsLive {
     fn sl3_meaning(&self) -> String {
         let (k, l, sol) = (&self.sl2.k.s3, &self.sl2.k.l, |x: Option<u64>| x.unwrap_or(0) as f64 / 1e9);
         format!("  SELLER 3 LIVE{}: buys of 0.49 or 0.98 SOL by its forecast, never over {} SOL, which is also the most that is out at once; behind V3's named holders, {TRIES} tries for each coin-slot from {} ms into the slot before{}, every try with the check on his balance and the slot, no nozomi; T2 / RA / BOTH / SELLER first; sold after {QUIET} slots without a buy, {HOLD} at the latest{}; blocklist {}; back to log at {} SOL fees of failed tries, {} SOL lost, {} buys in 24 hours",
-            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if k.min_sold > 0 { format!("; HIS SALE must have brought at least {} SOL before the fee (a smaller bag: {})", k.min_sold as f64 / 1e9, if k.small_skip { "no try" } else { "nine tenths of it gone" }) } else { String::new() }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0)) + &k.p2.words()
+            if self.cfg.dry { " IN A DRY RUN (nothing is sent)" } else { "" }, self.sl3_cap() as f64 / 1e9, l.start_ms, if k.next { ", good for the next slot too" } else { "" }, if k.min_sold > 0 { format!("; HIS SALE must have brought at least {} SOL before the fee (a smaller bag: {})", k.min_sold as f64 / 1e9, if k.small_skip { "no try" } else { "nine tenths of it gone" }) } else { String::new() }, if l.bl_live { "live" } else { "LOG ONLY" }, sol(k.fee_cap), sol(k.loss_cap), k.buys_day.unwrap_or(0)) + &k.p2.words() + &k.lx_words()
     }
 
     // ---- the limits ----
@@ -348,9 +353,20 @@ impl PsLive {
         let c = &mut self.sl3.lv.n; c.most = c.most.max(sol + own); c.coins = c.coins.max(n + 1); c.slots += 1;
         let mut r = j;
         if let Some((_, x)) = &st3 { r["start"] = self.p2_note(id, s, x); }
+        super::ps118_sl3::put_lx(&mut r, &y.lx);
+        if y.lx.side.is_some() { let l = &mut self.sl3.lx; if l.len() >= 256 { l.pop_front(); } l.push_back(LxShot { w: id, slot: s, end: shot.end(), min_out, limit: y.limit, lx: y.lx }); }
         r["ev"] = "sl3_slot".into(); r["w"] = id.into(); r["mint"] = b58(&p.mint).into(); r["t"] = now_ns().into(); r["dry"] = self.cfg.dry.into(); r["size"] = (spend as f64 / 1e9).into();
         self.rec(r);
         Ok(())
+    }
+    /// dip123 (rec(), only while `lx` holds something): A FILL OF OURS SAYS THE FACTOR OF THE COIN-SLOT WHOSE TRY FILLED. A window may hold coin-slots of both sides: the try's smallest amount of tokens names
+    /// its coin-slot, and it landed in the slot before, in it, or up to its last one. More than one that fits with different factors, or none (a fill known by a status read only): nothing is written
+    pub(super) fn sl3_lx_rec(&self, v: &mut serde_json::Value) {
+        if v["ev"] != "presend_live_fill" { return; }
+        let (Some(w), Some(m), Some(s)) = (v["w"].as_u64(), v["min_out"].as_u64(), v["slot"].as_u64()) else { return };
+        let mut it = self.sl3.lx.iter().rev().filter(|x| x.w == w && x.min_out == m && s + 1 >= x.slot && s <= x.end);
+        let Some(x) = it.next() else { return }; if it.any(|y| y.lx != x.lx) { return; }
+        super::ps118_sl3::put_lx(v, &x.lx); v["limit_used"] = x.limit.into(); v["limit_slot"] = x.slot.into();
     }
     /// disarm(): the last slot a try of this window can still land in (None: not ours; Some(0): no try went out)
     pub(super) fn sl3_hi(&self, id: u64) -> Option<u64> { if !self.sl3.lv.run { return None; } let w = self.sh.f47.sl3.get(id)?; w.shots.close(); Some(w.out.load(Ordering::SeqCst)) }

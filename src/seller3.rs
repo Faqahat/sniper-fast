@@ -5,7 +5,7 @@
 //   THE FORECAST  the money of a buy in % of it, cautious, at 0.49 and at 0.98 SOL. 83 inputs: buyers.rs' 78, V3's score, SELLER's score (always empty), the limit as V3 gives it, the share, the kind of
 //                 leader. Six targets (median / mean at two sizes, two teaching speeds: c49a .. m98b), each the mean of two forests; over them, V3's score and dip113's own forecast (st1_V) a straight line.
 //   THE CHOICE    max(0.49 x f49, 0.98 x f98) over 1 (% of a SOL = 0.01 SOL): bought, at 0.98 when that one is the larger, else at 0.49. In 32-bit numbers, as the study.
-//   THE TRIES     13, share 99 %, the limit x 1.5, good for slot s AND s+1. Places: src/sl3_tables/places.bin (tools/sl3_places.py), MODELLED from the places of our 8 real tries. Two sets: "all" (all 13
+//   THE TRIES     13, share 99 %, the limit x 1.5 (dip123: or x the factor of "sl3_limit_x", 1.0 .. 1.5, `Lx`), good for slot s AND s+1. Places: src/sl3_tables/places.bin (tools/sl3_places.py), MODELLED from the places of our 8 real tries. Two sets: "all" (all 13
 //                 leave, the study) and "left" (the tries that really left in a dry run of this engine).
 //   THE BOOK      the study's (cb.py `simc`), not SELLER2's: highest score first; one position; busy up to and with the slot the position ends in; a coin again 3 slots after its sale. A buy that landed in s+1
 //                 has the first offer of s+1 "in the air": its fee is paid, and if it fills it is a second position, at cautious money on both lines.
@@ -24,7 +24,28 @@ pub const SIZES: [f64; 2] = [0.49, 0.98];
 /// the end of a position is the latest of these four sizes' (the study's table holds one end for all)
 const ENDS: [f64; 4] = [0.49, 0.98, 1.47, 1.96];
 pub const SHARE: f64 = 0.99;
+/// the factor on V3's limit for the price alone: today's, and the one without a key
 pub const LIMIT_X: f64 = 1.5;
+/// dip123: what "sl3_limit_x" may say
+pub const LIMIT_X_MIN: f64 = 1.0;
+/// dip123 "sl3_limit_split": "half": THE SPLIT. The slots stand in stretches of 2 x SPLIT_SLOTS (64 slots, about 14 seconds); in each stretch one half takes the key's factor and the other today's 1.5, and a fixed draw
+/// of the stretch's number says which half comes first. By the landing slot alone: whoever knows the slot knows the side. Exactly half of all slots, whole turns of 4 of a leader; and because the order is
+/// drawn, no rhythm of the windows' ids (the send plan's odd / even) can run in step with it, as it could with a plain "every second block"
+/// (32: longer than a position, 25 slots at most; on the 16,313 coin-slots of r153 shorter blocks leave the two sides closer to half each than 128 or 256 did)
+pub const SPLIT_SLOTS: u32 = 32;
+/// does the landing slot `s` stand on the key's side of the split?
+pub fn split_new(s: u32) -> bool {
+    let b = s / SPLIT_SLOTS; let mut x = (b as u64 / 2 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    x ^= x >> 30; x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9); x ^= x >> 27; x = x.wrapping_mul(0x94D0_49BB_1331_11EB); x ^= x >> 31;
+    (b as u64 & 1) == (x & 1)
+}
+/// dip123: THE ONE FACTOR OF A PICK, fixed when it is made: price sent, notes and paper result read it here. `side`: "new" | "old" (the two sides of the split), "all" (no split), None: no key, nothing is written
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lx { pub x: f64, pub side: Option<&'static str> }
+impl Lx {
+    /// `x`: "sl3_limit_x"; `half`: "sl3_limit_split" is "half"; `s`: the landing slot
+    pub fn of(x: f64, half: bool, s: u32) -> Lx { if half { if split_new(s) { Lx { x, side: Some("new") } } else { Lx { x: LIMIT_X, side: Some("old") } } } else { Lx { x, side: (x != LIMIT_X).then_some("all") } } }
+}
 /// V3's score a coin needs, SOL a buy
 pub const CUT: f32 = 0.006;
 pub const TRIES: u8 = 13;
@@ -127,8 +148,8 @@ fn walk(a: &[T], v: f64, sl: u32, spend: f64, absorb: bool) -> (f64, u32) {
 }
 /// slots after s that must be over before a coin-slot can be priced: a buy in s+1, 25 slots
 pub const WAIT: u32 = 27;
-/// THE PRICE of a coin-slot (late.py `opensL`, core.py `opens` for f1). `all`: the coin's trades, `g` the holder's number, `s` the landing slot, `limit` V3's (x 1.5 here), `ntx`: how many txs s-1, s, s+1 had
-pub(crate) fn price3(all: &[T], g: u32, s: u32, limit: f64, lead: usize, ntx: [u32; 3], pl: &Places3) -> Priced3 {
+/// THE PRICE of a coin-slot (late.py `opensL`, core.py `opens` for f1). `all`: the coin's trades, `g` the holder's number, `s` the landing slot, `limit` V3's, `lx` the pick's factor on it (1.5 without a key), `ntx`: how many txs s-1, s, s+1 had
+pub(crate) fn price3(all: &[T], g: u32, s: u32, limit: f64, lx: f64, lead: usize, ntx: [u32; 3], pl: &Places3) -> Priced3 {
     let mut r = Priced3 { f1: 9.0, to: [vec![-1; PATS], vec![-1; PATS]], st: Vec::new() };
     let lo = all.partition_point(|x| x.s < s - 1); if lo == 0 { return r; }
     let mut bag = 0.0; for x in &all[..lo] { if x.u == g { bag -= x.dt; } } if bag <= 0.0 { return r; }
@@ -136,7 +157,7 @@ pub(crate) fn price3(all: &[T], g: u32, s: u32, limit: f64, lead: usize, ntx: [u
     let mut a: Vec<T> = all[lo..all.partition_point(|x| x.s <= s + 1 + WAIT)].to_vec();
     { let i0: Vec<u32> = a.iter().map(|x| x.i).collect(); for k in 1..a.len() { if a[k].s == a[k - 1].s && i0[k].saturating_sub(i0[k - 1]) <= BUNDLE { a[k].i = a[k - 1].i; } } }
     let (b, e1, e2) = (a.partition_point(|x| x.s < s), a.partition_point(|x| x.s <= s), a.partition_point(|x| x.s <= s + 1));
-    let mut v = all[lo - 1].va; let lm = v * (1.0 - limit * LIMIT_X).sqrt() * (1.0 + 1e-9); let (mut bal, bl) = (bag, (bag * SHARE).floor());
+    let mut v = all[lo - 1].va; let lm = v * (1.0 - limit * lx).sqrt() * (1.0 + 1e-9); let (mut bal, bl) = (bag, (bag * SHARE).floor());
     // state k: behind the first k trades from the start of s-1 on
     let mut rows = Vec::with_capacity(e2 + 1); rows.push((v, false));
     for (k, x) in a[..e2].iter().enumerate() {
@@ -238,7 +259,7 @@ impl Books {
     pub fn money(&self, set: usize) -> Money { (0..3).map(|k| self.money_at(set, k)).min_by(|a, b| a.cautious.total_cmp(&b.cautious)).unwrap() }
 }
 /// a coin's trades of `Core` and the holder's number in them, priced; None: the coin is not known any more
-pub fn price_of(c: &Core, m8: u64, g8: u64, s: u32, limit: f64, lead: usize, ntx: [u32; 3], pl: &Places3) -> Option<Priced3> { Some(price3(c.trades_of(m8)?, c.number(g8)?, s, limit, lead, ntx, pl)) }
+pub fn price_of(c: &Core, m8: u64, g8: u64, s: u32, limit: f64, lx: f64, lead: usize, ntx: [u32; 3], pl: &Places3) -> Option<Priced3> { Some(price3(c.trades_of(m8)?, c.number(g8)?, s, limit, lx, lead, ntx, pl)) }
 
 #[cfg(test)]
 #[path = "seller3_tests.rs"]
