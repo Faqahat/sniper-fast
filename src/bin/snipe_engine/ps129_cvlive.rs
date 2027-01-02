@@ -54,6 +54,10 @@ const SAY_FROM: u64 = 300;
 const SAY_EVERY: u64 = 3_000;
 /// a run that ends gives up a bag that cannot be sold after so many slots
 const GIVE_UP: u64 = 150;
+/// a sale that FAILS on chain costs its fee each time: the first ones are sent again in the next slot, then as every other, and after 40 tries only now and then (a person is called)
+const FAIL_AT_ONCE: u32 = 3;
+const BY_HAND: u32 = 40;
+fn sell_gap(tries: u32, stop: bool) -> u64 { if tries < QUICK_SELLS { 2 } else if stop { 10 } else if tries < BY_HAND { 50 } else { 1_000 } }
 pub const Q_LIVE: usize = 65_536;
 /// pump's BondingCurveComplete
 pub const E_FULL: u32 = 6005;
@@ -184,7 +188,8 @@ enum Kind { Buy, Sell(u32), Close }
 struct Tr { n: u64, kind: Kind, slot: u64, tip: u64, tips: u8, lane: String, t: u64, close: bool }
 struct Bag { f: BagF, coin: u64, s: S, p: f64, v: f64, min_out: u64, fbp: u64, curve: (u64, u64), st: Option<PoolSt>, /// the coin's newest trade was the pool's
     in_pool: bool, acc: Acc, /// the cost is an estimate until our stream shows the transaction; the signature of the fill
-    est: Option<[u8; 64]>, rows: Vec<(u64, u32, f64, bool)>, tries: u32, last_sell: u64, lane_wait: Option<u64>, waits: bool, full: Option<u64>, asked_at: u64, said_at: u64, probe_at: u64, closes: u32, left_at: u64, /// times, ns: feed, forecast, the limits passed and the loop asked, its answer, bytes handed over
+    est: Option<[u8; 64]>, rows: Vec<(u64, u32, f64, bool)>, tries: u32, last_sell: u64, /// the last sale was seen to fail
+    seen_fail: bool, lane_wait: Option<u64>, waits: bool, full: Option<u64>, asked_at: u64, said_at: u64, probe_at: u64, closes: u32, left_at: u64, /// times, ns: feed, forecast, the limits passed and the loop asked, its answer, bytes handed over
     t: [u64; 5], t_exit: u64, sell_us: f32, cv_id: u64, gone: Option<u64>, restart: bool, out: i64, t_fill: Option<Instant> }
 #[derive(Clone, Debug, Default)]
 pub struct Cnt { pub picks: u64, pub buys: u64, pub copies: u64, pub fills: u64, pub failed: u64, pub not_landed: u64, pub unseen: u64, pub sales: u64, pub sells: u64, pub sold: u64, pub wins: u64, pub sell_fail: u64, pub given_up: u64, pub adopted: u64, pub to_pool: u64, pub waited: u64, pub skips: BTreeMap<&'static str, u64>, pub exits: BTreeMap<String, u64>, pub res: BTreeMap<String, u64>, pub most_bags: u64, pub most_out: u64, pub bytes: usize, pub rpc: u64, pub bl_would: u64 }
@@ -262,7 +267,7 @@ impl Lv {
         let Some(min_out) = min else { self.skip(id, "no_quote"); self.tie.let_go(p.coin); return };
         self.next += 1; let n = self.next; let t = now_ns();
         let f = BagF { n, mint: p.mint, in_pool: p.pool.is_some(), size, dl: p.slot + self.k.dl_n, slot: p.slot, creator: p.creator.unwrap_or_default(), bb: *arbx::snipe::DEFAULT_BUYBACK, fill: None, tokens: 0, sol: 0, cost: 0, pool: p.pool.map(|x| x.0), first: if p.pool.is_some() { Some(p.first.unwrap_or(p.slot)) } else { None }, exit: None };
-        let b = Bag { coin: p.coin, s: S::Asked, p: p.p, v: p.v, min_out, fbp: p.fbp, curve: p.curve, st: p.pool.map(|x| x.1), in_pool: p.pool.is_some(), acc: Acc { mint: p.mint, cost: 0, s: AS::Out }, est: None, rows: Vec::new(), tries: 0, last_sell: 0, lane_wait: None, waits: false, full: None, asked_at: self.clock, said_at: 0, probe_at: 0, closes: 0, left_at: 0, t: [p.t_rx, p.t_ready, t, 0, 0], t_exit: 0, sell_us: 0.0, cv_id: p.cv_id, gone: None, restart: false, out: 0, t_fill: None, f };
+        let b = Bag { coin: p.coin, s: S::Asked, p: p.p, v: p.v, min_out, fbp: p.fbp, curve: p.curve, st: p.pool.map(|x| x.1), in_pool: p.pool.is_some(), acc: Acc { mint: p.mint, cost: 0, s: AS::Out }, est: None, rows: Vec::new(), tries: 0, last_sell: 0, seen_fail: false, lane_wait: None, waits: false, full: None, asked_at: self.clock, said_at: 0, probe_at: 0, closes: 0, left_at: 0, t: [p.t_rx, p.t_ready, t, 0, 0], t_exit: 0, sell_us: 0.0, cv_id: p.cv_id, gone: None, restart: false, out: 0, t_fill: None, f };
         self.us_ask.add(t.saturating_sub(p.t_ready) as f32 / 1e3); self.bags.insert(n, b); self.by.insert(p.coin, n); (self.wake)(CvAsk { n, mint: p.mint, in_pool: p.pool.is_some(), user: p.user, slot: p.slot, cost: size, t });
     }
     /// the main loop's word: the coin is CV's (the lock is taken), or why not
@@ -354,7 +359,7 @@ impl Lv {
                 None => self.nofill(tr.n, x.fee, "failed", land) } }
             Kind::Sell(_) => { let Some(b) = self.bags.get_mut(&tr.n) else { return };
                 if x.ok { let out = x.delta.unwrap_or_else(|| x.trade.map_or(0, |t| t.3 as i64) - paid as i64 + if tr.close { RENT as i64 } else { 0 }); b.out += out; if !tr.close { b.left_at = x.slot; } self.sold(tr.n, (x.slot, x.idx), Some(land), tr.close); }
-                else { b.f.cost += paid; let c = b.f.cost; b.acc.cost(c); if x.err == Some(E_FULL) { b.full.get_or_insert(x.slot); if b.v <= V_FULL { b.v = V_CAP + 0.1; } } b.last_sell = 0; let v = serde_json::json!({"id": tr.n, "what": "failed", "land": land}); self.book.step(serde_json::json!({"e": "cost", "n": tr.n, "cost": c})); self.rec("cv_sale", v); self.n.sell_fail += 1; self.limits(); } }
+                else { b.f.cost += paid; let c = b.f.cost; b.acc.cost(c); if x.err == Some(E_FULL) { b.full.get_or_insert(x.slot); if b.v <= V_FULL { b.v = V_CAP + 0.1; } } b.seen_fail = true; if b.tries <= FAIL_AT_ONCE { b.last_sell = 0; } let v = serde_json::json!({"id": tr.n, "what": "failed", "land": land}); self.book.step(serde_json::json!({"e": "cost", "n": tr.n, "cost": c})); self.rec("cv_sale", v); self.n.sell_fail += 1; self.limits(); } }
             Kind::Close => { self.money(x.delta.unwrap_or(if x.ok { RENT as i64 } else { 0 } - paid as i64)); if x.ok { self.over(tr.n); } }
         }
         self.limits(); self.share();
@@ -409,7 +414,7 @@ impl Lv {
         let all = self.lanes(true); let lanes: Vec<Arc<send::Path>> = all.iter().filter(|p| p.fast_budget()).cloned().collect(); let b = self.bags.get_mut(&n).unwrap(); b.waits = false;
         // no lane has room now: nothing is sent, and it is due again at every step as the same try
         if lanes.is_empty() { if b.lane_wait.is_none() { b.lane_wait = Some(clock); *self.n.skips.entry("sale_waits_for_a_lane").or_default() += 1; } return; }
-        if round || b.lane_wait.is_some() { b.tries += 1; } b.lane_wait = None; b.last_sell = clock; let k = b.tries; let (f, fbp, curve, st, clean) = (b.f.clone(), b.fbp, b.curve, b.st, b.closes == 0); let price = self.k.cu_price + k as u64;
+        if round || b.lane_wait.is_some() { b.tries += 1; } b.lane_wait = None; b.last_sell = clock; b.seen_fail = false; let k = b.tries; let (f, fbp, curve, st, clean) = (b.f.clone(), b.fbp, b.curve, b.st, b.closes == 0); let price = self.k.cu_price + k as u64;
         // the account goes with the sale (its rent comes back); from the third try on it is left open: a token of somebody else's in it would fail the close, and the sale with it
         let close = k <= 2 && clean; let pool = way == Way::Pool;
         let (ixs, est) = if pool { let p = f.pool.unwrap(); let keys = gd::PoolKeys::new(p.pool, f.mint, p.creator, p.prog); let est = st.and_then(|s| s.sell_out(f.tokens)).unwrap_or(0); (gd::sell_tx_ixs(&keys, self.user, &self.recipients(&p), f.tokens, LEAST_SOL, CU_SELL_POOL, price, close), est) }
@@ -490,7 +495,7 @@ impl Lv {
         for f in v {
             let (n, mint) = (f.n, f.mint); let est = f.size + self.k.fee(CU_POOL) + 1_000_000 + RENT; let cost = if f.cost > 0 { f.cost } else { est }; let coin = arbx::cv::key(&mint); lock::adopt(&mint, cost); let acc = Acc::adopted(mint, cost); self.n.adopted += 1; if let Wire::Sim(_, w) = &mut self.wire { if f.tokens > 0 { w.holds(mint, f.tokens, f.pool.filter(|_| f.first.is_some())); } }
             let mut f = f; f.cost = cost; let in_pool = f.first.is_some() && f.pool.is_some(); let line = format!("  CV #{n} {} WAS LEFT OPEN by an earlier engine ({:.4} SOL, {}): found again, its account is being read", b58(&mint), sol(cost), if f.fill.is_some() { "filled" } else { "its buy was on its way" });
-            self.bags.insert(n, Bag { coin, s: S::Doubt, p: 0.0, v: if in_pool { 0.0 } else { 1.0 }, min_out: 0, fbp: 125, curve: (0, 0), st: None, in_pool, acc, est: None, rows: Vec::new(), tries: 0, last_sell: 0, lane_wait: None, waits: false, full: None, asked_at: 0, said_at: 0, probe_at: 0, closes: 0, left_at: 0, t: [t; 5], t_exit: 0, sell_us: 0.0, cv_id: 0, gone: None, restart: true, out: 0, t_fill: None, f }); self.by.insert(coin, n);
+            self.bags.insert(n, Bag { coin, s: S::Doubt, p: 0.0, v: if in_pool { 0.0 } else { 1.0 }, min_out: 0, fbp: 125, curve: (0, 0), st: None, in_pool, acc, est: None, rows: Vec::new(), tries: 0, last_sell: 0, seen_fail: false, lane_wait: None, waits: false, full: None, asked_at: 0, said_at: 0, probe_at: 0, closes: 0, left_at: 0, t: [t; 5], t_exit: 0, sell_us: 0.0, cv_id: 0, gone: None, restart: true, out: 0, t_fill: None, f }); self.by.insert(coin, n);
             self.line(line); self.rec("cv_bag", serde_json::json!({"id": n, "mint": b58(&mint), "what": "left open by an earlier engine", "cost": cost}));
         }
         let k = self.bags.len(); self.aloud(arbx::alerts::Level::Warning, "dip_cv_found", "found", "CV: bags of an earlier engine", format!("{k} bag(s) were left open; each is read and sold")); self.share();
@@ -510,8 +515,8 @@ impl Lv {
             let v: Vec<u64> = self.bags.values().filter(|b| b.s == S::Fly && c > b.f.dl + 3 || b.s == S::Doubt && c >= b.asked_at + 10).map(|b| b.f.n).collect();
             for n in v { if self.bags[&n].restart { self.bags.get_mut(&n).unwrap().asked_at = c; self.ask(n, true); } else { self.doubt(n); } self.nag(n, "nobody can say whether its buy filled: no node answers"); }
             // sales: those that waited for the pool, those not seen
-            let v: Vec<(u64, bool)> = self.bags.values().filter(|b| b.s == S::Exit && b.lane_wait.is_none() && (b.waits || c > b.last_sell + if b.tries < QUICK_SELLS || stop { 2 } else { 50 })).map(|b| (b.f.n, b.waits)).collect();
-            for (n, w) in v { if !w && self.bags[&n].tries > 0 && self.bags[&n].last_sell > 0 { self.n.sell_fail += 1; self.limits(); } self.sell(n, true); if self.bags.get(&n).is_some_and(|b| b.waits) { self.look_for_pool(n); } else { self.nag(n, "its sale does not land"); } }
+            let v: Vec<(u64, bool)> = self.bags.values().filter(|b| b.s == S::Exit && b.lane_wait.is_none() && (b.waits || c > b.last_sell + sell_gap(b.tries, stop))).map(|b| (b.f.n, b.waits)).collect();
+            for (n, w) in v { if !w && self.bags[&n].tries > 0 && self.bags[&n].last_sell > 0 && !self.bags[&n].seen_fail { self.n.sell_fail += 1; self.limits(); } self.sell(n, true); if self.bags.get(&n).is_some_and(|b| b.waits) { self.look_for_pool(n); } else { self.nag(n, "its sale does not land"); if self.bags.get(&n).is_some_and(|b| b.tries == BY_HAND) { let m = b58(&self.bags[&n].f.mint); self.rec("cv_bag", serde_json::json!({"id": n, "mint": m, "what": "40 sales did not land: SELL BY HAND", "tokens": self.bags[&n].f.tokens})); self.line(format!("  CV #{n} {m}: 40 SALES DID NOT LAND: SELL BY HAND (it goes on trying, once in 1,000 slots)")); self.aloud(arbx::alerts::Level::Critical, "dip_cv_hand", "hand", "CV: a bag cannot be sold", format!("{m}: 40 sales did not land, sell by hand")); } } }
             let v: Vec<u64> = self.bags.values().filter(|b| b.s == S::Left && c > b.left_at + 4).map(|b| b.f.n).collect(); for n in v { self.close(n); }
             if stop { let v: Vec<u64> = self.bags.values_mut().filter_map(|b| { let g = *b.gone.get_or_insert(c); (c > g + GIVE_UP).then_some(b.f.n) }).collect(); for n in v { self.give_up(n); } }
             let b = &self.bags; self.pend.retain(|_, t| c < t.slot + 400 || t.kind == Kind::Buy && b.contains_key(&t.n));
